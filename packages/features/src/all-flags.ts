@@ -18,6 +18,7 @@ export { default as chatSkillCardShare } from "@openwork/features/flags/chat-ski
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
 export { default as composerInlineSuggestions } from "@openwork/features/flags/composer-inline-suggestions"
 export { default as computers } from "@openwork/features/flags/computers"
+export { default as configPrivateItems } from "@openwork/features/flags/config-private-items"
 export { default as connectionSelectedScopesOnly } from "@openwork/features/flags/connection-selected-scopes-only"
 export { default as desktopSystemProxy } from "@openwork/features/flags/desktop-system-proxy"
 export { default as endedSandboxNotice } from "@openwork/features/flags/ended-sandbox-notice"
