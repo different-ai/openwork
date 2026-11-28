@@ -124,9 +124,11 @@ With the `slackRichMessages` feature on for the member, the final answer, task
 reports and desktop results go through one composer (`rich-message.ts`) instead
 of a single Markdown block: headings become header blocks, Markdown tables
 become table blocks, and one fenced `slack` block of validated JSON adds a
-context line, fields, link buttons or a question with choice buttons. Slack's
-limits are enforced there, the top-level `text` carries the whole message, and
-blocks Slack refuses are posted again as plain sections. A press on a choice
+context line, fields, a chart, link buttons or a question with choice buttons.
+Slack's limits are enforced there, the top-level `text` carries the whole
+message (a chart's numbers included), a chart outside Slack's limits is sent as
+a table, and blocks Slack refuses are posted again, a chart first as a table
+and then everything as plain sections. A press on a choice
 button is queued by the interactions route and acknowledged; the worker settles
 it (`choice.ts`): only the member it was addressed to, with the feature still
 on, starts anything, the first press becomes their next request in the thread,

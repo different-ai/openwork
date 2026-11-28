@@ -3,13 +3,16 @@
 Every picture here is drawn by the **sample renderer**, not by Slack. It is the sample Slack that ships with sandbox
 organizations (`evals/packages/open-workplace`, "Open Slack"): it checks each block against the limits Slack documents
 and draws it from the Block Kit reference. None of these messages was sent to a real Slack workspace, so spacing, type
-and anything Slack decides for itself (wrapping, truncation, notifications) are not shown.
+and anything Slack decides for itself (wrapping, truncation, notifications) are not shown. That goes most of all for
+charts: the sample renderer draws a `data_visualization` block its own way, so Slack's colors, axes, legends and
+hover values will differ from the pictures here.
 
 Each picture is the message OpenWork's own code produced for the input above it. "Flag on" and "flag off" are the
 same branch with `slackRichMessages` on or off for the member; they are not a comparison with another branch.
 
 Regenerate with `pnpm --filter @openwork-ee/den-api slack:examples`. This file and its pictures are written by
-`ee/apps/den-api/scripts/slack-rich-examples.ts`, so an input here is always the one that made its picture.
+`ee/apps/den-api/scripts/slack-rich-examples.ts`, so an input here is always the one that made its picture. Add
+`--only=chart` to redraw only the pictures whose file name contains that word.
 
 ## A status report with a table (flag on)
 
@@ -377,6 +380,262 @@ Flag on, after the member presses **Send it**. This picture shows the buttons be
 ````
 
 ![An Automation that could not run, flag on, drawn by the sample renderer](./automation-blocked.png)
+
+## Weekly active users as a line chart (flag on)
+
+**Where:** The Slack assistant's answer to a mention or DM
+
+**Made with:** `advanceSlackRun` posting the turn's last message. The sentence is Markdown; the fenced `slack` block holds the chart and the source line. The notification text carries every week's number.
+
+**The assistant's last message:**
+
+````markdown
+Weekly active users reached **1,402** last week, up 32% in eight weeks. The one dip was the week of Nov 9, when imports were down for two days.
+
+```slack
+[
+  {
+    "type": "chart",
+    "kind": "line",
+    "title": "Weekly active users",
+    "categories": [
+      "Oct 5",
+      "Oct 12",
+      "Oct 19",
+      "Oct 26",
+      "Nov 2",
+      "Nov 9",
+      "Nov 16",
+      "Nov 23"
+    ],
+    "series": [
+      {
+        "name": "Users",
+        "values": [
+          1062,
+          1098,
+          1120,
+          1180,
+          1240,
+          1228,
+          1315,
+          1402
+        ]
+      }
+    ],
+    "xLabel": "Week starting",
+    "yLabel": "Active users"
+  },
+  {
+    "type": "context",
+    "text": "From the product database, read just now"
+  }
+]
+```
+````
+
+![Weekly active users as a line chart, flag on, drawn by the sample renderer](./chart-weekly-active-users.png)
+
+## Pipeline by stage as a bar chart (flag on)
+
+**Where:** An Automation run sending with `slack_send_as_bot`
+
+**Made with:** `executeSlackSendAsBot` and the DM sender. Two series compare this week with last week across four stages.
+
+**Tool call:**
+
+````json
+{
+  "target": "me",
+  "text": "Pipeline by stage: $264k open, up $20k on last week. Negotiation is the only stage that shrank.",
+  "components": [
+    {
+      "type": "chart",
+      "kind": "bar",
+      "title": "Pipeline by stage",
+      "categories": [
+        "Qualified",
+        "Proposal",
+        "Negotiation",
+        "Won this month"
+      ],
+      "series": [
+        {
+          "name": "Last week",
+          "values": [
+            88,
+            71,
+            61,
+            24
+          ]
+        },
+        {
+          "name": "This week",
+          "values": [
+            96,
+            82,
+            54.5,
+            31.5
+          ]
+        }
+      ],
+      "xLabel": "Stage",
+      "yLabel": "Value ($k)"
+    },
+    {
+      "type": "context",
+      "text": "Weekly pipeline report, ran Mon Nov 23 at 9:00 AM"
+    },
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "Open the pipeline",
+          "url": "https://crm.example.com/pipeline"
+        }
+      ]
+    }
+  ]
+}
+````
+
+![Pipeline by stage as a bar chart, flag on, drawn by the sample renderer](./chart-pipeline-by-stage.png)
+
+## Spend by model as a pie chart (flag on)
+
+**Where:** A chat or Automation sending with `slack_send_as_bot`
+
+**Made with:** `executeSlackSendAsBot` and the DM sender. The model names are made up.
+
+**Tool call:**
+
+````json
+{
+  "target": "me",
+  "text": "AI spend so far in November is $1,040. Atlas Large is most of it.",
+  "components": [
+    {
+      "type": "chart",
+      "kind": "pie",
+      "title": "Spend by model",
+      "segments": [
+        {
+          "label": "Atlas Large",
+          "value": 620
+        },
+        {
+          "label": "Atlas Fast",
+          "value": 255
+        },
+        {
+          "label": "Embeddings",
+          "value": 125
+        },
+        {
+          "label": "Other",
+          "value": 40
+        }
+      ]
+    },
+    {
+      "type": "context",
+      "text": "From the billing export, Nov 1 to Nov 27, in dollars"
+    }
+  ]
+}
+````
+
+![Spend by model as a pie chart, flag on, drawn by the sample renderer](./chart-spend-by-model.png)
+
+## A chart with more points than Slack draws, sent as a table (flag on)
+
+**Where:** A chat or Automation sending with `slack_send_as_bot`
+
+**Made with:** `executeSlackSendAsBot`. Twenty-six weeks is past Slack's twenty points for a chart, so OpenWork sends the title and the same numbers as a table instead of a block Slack would refuse.
+
+**Tool call:**
+
+````json
+{
+  "target": "me",
+  "text": "Signups by week since June: 468 last week, the highest so far.",
+  "components": [
+    {
+      "type": "chart",
+      "kind": "line",
+      "title": "Signups by week",
+      "categories": [
+        "Jun 1",
+        "Jun 8",
+        "Jun 15",
+        "Jun 22",
+        "Jun 29",
+        "Jul 6",
+        "Jul 13",
+        "Jul 20",
+        "Jul 27",
+        "Aug 3",
+        "Aug 10",
+        "Aug 17",
+        "Aug 24",
+        "Aug 31",
+        "Sep 7",
+        "Sep 14",
+        "Sep 21",
+        "Sep 28",
+        "Oct 5",
+        "Oct 12",
+        "Oct 19",
+        "Oct 26",
+        "Nov 2",
+        "Nov 9",
+        "Nov 16",
+        "Nov 23"
+      ],
+      "series": [
+        {
+          "name": "Signups",
+          "values": [
+            251,
+            263,
+            258,
+            270,
+            284,
+            279,
+            291,
+            305,
+            298,
+            312,
+            320,
+            317,
+            331,
+            344,
+            339,
+            352,
+            360,
+            371,
+            366,
+            380,
+            395,
+            389,
+            404,
+            398,
+            412,
+            468
+          ]
+        }
+      ],
+      "xLabel": "Week starting"
+    },
+    {
+      "type": "context",
+      "text": "From the product database"
+    }
+  ]
+}
+````
+
+![A chart with more points than Slack draws, sent as a table, flag on, drawn by the sample renderer](./chart-too-many-points.png)
 
 ## A finished desktop task with a table (flag on)
 

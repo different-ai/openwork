@@ -24,6 +24,13 @@ export const SLACK_LIMITS = {
   actionId: 255,
   blockId: 255,
   fallbackText: 4_000,
+  chartsPerMessage: 2,
+  chartTitle: 50,
+  chartLabel: 20,
+  chartAxisLabel: 50,
+  chartSeries: 12,
+  chartPoints: 20,
+  chartSegments: 12,
 } as const
 
 const MARKDOWN_BUDGET = 11_000
@@ -68,7 +75,29 @@ const tableCell = z.union([
     .strict(),
 ])
 
+const chartLabel = z.string().min(1).max(SLACK_LIMITS.chartLabel)
+const chartAxisLabel = z.string().min(1).max(SLACK_LIMITS.chartAxisLabel)
+const chartPayload = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("pie"),
+      segments: z.array(z.object({ label: chartLabel, value: z.number().positive() }).strict()).min(1).max(SLACK_LIMITS.chartSegments),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.enum(["bar", "area", "line"]),
+      series: z
+        .array(z.object({ name: chartLabel, data: z.array(z.object({ label: chartLabel, value: z.number() }).strict()).min(1).max(SLACK_LIMITS.chartPoints) }).strict())
+        .min(1)
+        .max(SLACK_LIMITS.chartSeries),
+      axis_config: z.object({ categories: z.array(chartLabel).min(1).max(SLACK_LIMITS.chartPoints), x_label: chartAxisLabel.optional(), y_label: chartAxisLabel.optional() }).strict(),
+    })
+    .strict(),
+])
+
 export const slackBlockSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("data_visualization"), title: z.string().min(1).max(SLACK_LIMITS.chartTitle), chart: chartPayload }).strict(),
   z.object({ type: z.literal("header"), text: plainText.extend({ text: z.string().min(1).max(SLACK_LIMITS.headerText) }) }).strict(),
   z.object({ type: z.literal("markdown"), text: z.string().min(1).max(SLACK_LIMITS.markdownText) }).strict(),
   z
@@ -122,6 +151,7 @@ export function slackBlockProblems(blocks: readonly unknown[]): string[] {
   if (blocks.length > SLACK_LIMITS.blocks) problems.push(`${blocks.length} blocks, Slack allows ${SLACK_LIMITS.blocks}`)
   let markdown = 0
   let cells = 0
+  let charts = 0
   for (const [index, raw] of blocks.entries()) {
     const parsed = slackBlockSchema.safeParse(raw)
     if (!parsed.success) {
@@ -136,7 +166,19 @@ export function slackBlockProblems(blocks: readonly unknown[]): string[] {
       const ids = block.elements.map((element) => element.action_id)
       if (new Set(ids).size !== ids.length) problems.push(`block ${index}: action ids repeat`)
     }
+    if (block.type === "data_visualization") {
+      charts += 1
+      if (block.chart.type !== "pie") {
+        const categories = block.chart.axis_config.categories
+        const names = block.chart.series.map((series) => series.name)
+        if (new Set(names).size !== names.length) problems.push(`block ${index}: series names repeat`)
+        if (new Set(categories).size !== categories.length) problems.push(`block ${index}: categories repeat`)
+        if (block.chart.series.some((series) => series.data.length !== categories.length || series.data.some((point, at) => point.label !== categories[at])))
+          problems.push(`block ${index}: every series needs exactly one point for every category`)
+      }
+    }
   }
+  if (charts > SLACK_LIMITS.chartsPerMessage) problems.push(`${charts} charts, Slack allows ${SLACK_LIMITS.chartsPerMessage}`)
   if (markdown > SLACK_LIMITS.markdownText) problems.push(`${markdown} Markdown characters, Slack allows ${SLACK_LIMITS.markdownText}`)
   if (cells > SLACK_LIMITS.tableCharacters) problems.push(`${cells} table characters, Slack allows ${SLACK_LIMITS.tableCharacters}`)
   return problems
@@ -151,6 +193,7 @@ function httpsUrl(value: string): string | null {
   }
 }
 
+const CHART_KINDS = ["line", "bar", "area", "pie"] as const
 const short = (max: number) => z.string().trim().min(1).max(max)
 const safeUrl = z.string().trim().max(2_000).refine((value) => httpsUrl(value) !== null, "Use an https:// URL without credentials.")
 
@@ -177,6 +220,21 @@ export const slackComponentSchema = z.discriminatedUnion("type", [
     })
     .strict()
     .describe("A real table: columns is the header row and every row has one cell per column. A cell that is only a Markdown link, [label](https://…), shows as a link. One table per message."),
+  z
+    .object({
+      type: z.literal("chart"),
+      kind: z.enum(CHART_KINDS),
+      title: short(150),
+      categories: z.array(short(60)).min(1).max(60).optional(),
+      series: z.array(z.object({ name: short(60), values: z.array(z.number()).min(1).max(60) }).strict()).min(1).max(19).optional(),
+      segments: z.array(z.object({ label: short(60), value: z.number() }).strict()).min(1).max(40).optional(),
+      xLabel: short(150).optional(),
+      yLabel: short(150).optional(),
+    })
+    .strict()
+    .describe(
+      'A chart. kind "line", "area" or "bar" takes categories (the x axis, in order) and series, each with a name and one value per category; kind "pie" takes segments, each with a label and a value above 0. Use a line or area for a trend over time, a pie for a share of a whole, a bar to compare a few categories. Use a table instead for exact figures people will copy or for more than about 20 points, and never chart a single number. Slack draws at most two charts a message, with a title up to 50 characters, up to 12 series or segments, up to 20 categories, and names and labels up to 20 characters; anything beyond that is shown as a table.',
+    ),
   z
     .object({ type: z.literal("image"), url: safeUrl, alt: short(300), title: short(150).optional() })
     .strict()
@@ -211,6 +269,14 @@ export const slackComponentsSchema = z
         const characters = [component.columns, ...component.rows].flat().reduce((sum, cell) => sum + cell.length, 0)
         if (characters > 8_000) context.addIssue({ code: "custom", path: [index], message: "The table is too large for one Slack message (8,000 characters across cells). Send fewer rows." })
       }
+      if (component.type === "chart" && component.kind === "pie" && (!component.segments || component.categories || component.series))
+        context.addIssue({ code: "custom", path: [index], message: "A pie chart takes segments, each with a label and a value, and no categories or series." })
+      if (component.type === "chart" && component.kind !== "pie") {
+        if (!component.categories || !component.series || component.segments)
+          context.addIssue({ code: "custom", path: [index], message: "A line, bar or area chart takes categories and series, and no segments." })
+        else if (component.series.some((series) => series.values.length !== component.categories?.length))
+          context.addIssue({ code: "custom", path: [index, "series"], message: "Every series needs exactly one value for every category, in the same order." })
+      }
       if (component.type === "choices" && new Set(component.options.map((option) => option.toLowerCase())).size !== component.options.length)
         context.addIssue({ code: "custom", path: [index, "options"], message: "Give each option a different name." })
     }
@@ -231,6 +297,7 @@ type SectionBlock = { type: "section"; text: { type: "mrkdwn"; text: string } }
 export type SlackOutgoingMessage = {
   text: string
   blocks: SlackBlock[]
+  withoutCharts?: SlackBlock[]
   plain: { text: string; blocks: SectionBlock[]; body: string }
   choice: boolean
 }
@@ -269,8 +336,101 @@ function linkOf(component: Extract<SlackComponent, { type: "buttons" }>["buttons
   return (options.link ?? httpsUrl)(component.url)
 }
 
+type ChartPart = Extract<SlackComponent, { type: "chart" }>
+type TablePart = Extract<SlackComponent, { type: "table" }>
+type ChartBlock = Extract<SlackBlock, { type: "data_visualization" }>
+
+const chartNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 })
+
+function chartRows(part: ChartPart): { label: string; values: { name: string; value: number }[] }[] {
+  if (part.kind === "pie") return (part.segments ?? []).map((segment) => ({ label: segment.label, values: [{ name: "", value: segment.value }] }))
+  const series = part.series ?? []
+  return (part.categories ?? []).map((label, index) => ({ label, values: series.map((entry) => ({ name: entry.name, value: entry.values[index] ?? 0 })) }))
+}
+
+function pieShares(part: ChartPart) {
+  const values = (part.segments ?? []).map((segment) => segment.value)
+  const total = values.reduce((sum, value) => sum + value, 0)
+  return part.kind === "pie" && total > 0 && values.every((value) => value > 0) ? values.map((value) => `${chartNumber.format(Math.round((value / total) * 1000) / 10)}%`) : null
+}
+
+function chartMrkdwn(part: ChartPart) {
+  const label = (value: string, limit: number) => slackSafeText(plain(value, limit))
+  const shares = pieShares(part)
+  const single = part.kind !== "pie" && part.series?.length === 1 ? part.series[0]?.name : undefined
+  const axis = [part.yLabel ?? single, part.xLabel].flatMap((value) => (value ? [label(value, 150)] : [])).join(" by ")
+  const lines = chartRows(part).map((row, index) => {
+    const values = row.values.map((entry) => `${entry.name && !single ? `${label(entry.name, 60)} ` : ""}${chartNumber.format(entry.value)}`).join(" · ")
+    return `• ${label(row.label, 60)}: ${values}${shares ? ` (${shares[index]})` : ""}`
+  })
+  return [`*${label(part.title, 150)}*${axis ? ` (${axis})` : ""}`, ...lines].join("\n")
+}
+
+function chartTable(part: ChartPart): TablePart {
+  const shares = pieShares(part)
+  const rows = chartRows(part)
+  if (part.kind === "pie")
+    return {
+      type: "table",
+      columns: ["Item", part.yLabel ?? "Value", ...(shares ? ["Share"] : [])],
+      rows: rows.map((row, index) => [row.label, chartNumber.format(row.values[0]?.value ?? 0), ...(shares ? [shares[index] ?? ""] : [])]),
+    }
+  return {
+    type: "table",
+    columns: [part.xLabel ?? "Item", ...(part.series ?? []).map((series) => series.name)],
+    rows: rows.map((row) => [row.label, ...row.values.map((entry) => chartNumber.format(entry.value))]),
+  }
+}
+
+function chartBlock(part: ChartPart): ChartBlock | null {
+  const text = (value: string) => plain(value, 200)
+  const title = text(part.title)
+  const fits = (value: string, limit: number) => value.length >= 1 && value.length <= limit
+  const distinct = (values: readonly string[]) => new Set(values).size === values.length
+  if (!fits(title, SLACK_LIMITS.chartTitle)) return null
+  if (part.kind === "pie") {
+    const segments = (part.segments ?? []).map((segment) => ({ label: text(segment.label), value: segment.value }))
+    const drawable = segments.length >= 1 && segments.length <= SLACK_LIMITS.chartSegments && segments.every((segment) => fits(segment.label, SLACK_LIMITS.chartLabel) && Number.isFinite(segment.value) && segment.value > 0)
+    return drawable ? { type: "data_visualization", title, chart: { type: "pie", segments } } : null
+  }
+  const categories = (part.categories ?? []).map(text)
+  const series = (part.series ?? []).map((entry) => ({ name: text(entry.name), values: entry.values }))
+  const xLabel = part.xLabel ? text(part.xLabel) : ""
+  const yLabel = part.yLabel ? text(part.yLabel) : ""
+  const drawable =
+    categories.length >= 1 &&
+    categories.length <= SLACK_LIMITS.chartPoints &&
+    series.length >= 1 &&
+    series.length <= SLACK_LIMITS.chartSeries &&
+    categories.every((label) => fits(label, SLACK_LIMITS.chartLabel)) &&
+    series.every((entry) => fits(entry.name, SLACK_LIMITS.chartLabel) && entry.values.length === categories.length && entry.values.every((value) => Number.isFinite(value))) &&
+    distinct(categories) &&
+    distinct(series.map((entry) => entry.name)) &&
+    xLabel.length <= SLACK_LIMITS.chartAxisLabel &&
+    yLabel.length <= SLACK_LIMITS.chartAxisLabel
+  if (!drawable) return null
+  return {
+    type: "data_visualization",
+    title,
+    chart: {
+      type: part.kind,
+      series: series.map((entry) => ({ name: entry.name, data: categories.map((label, index) => ({ label, value: entry.values[index] ?? 0 })) })),
+      axis_config: { categories, ...(xLabel ? { x_label: xLabel } : {}), ...(yLabel ? { y_label: yLabel } : {}) },
+    },
+  }
+}
+
+function chartAsBlocks(part: ChartPart, asTable: boolean): SlackBlock[] {
+  const table = asTable ? tableChunks(chartTable(part)) : []
+  const [only, ...more] = table
+  if (only && more.length === 0) return [section(`*${slackSafeText(plain(part.title, 150))}*`), tableBlock(only)]
+  return splitSlackText(chartMrkdwn(part), SLACK_LIMITS.sectionText).map(section)
+}
+
 function partMrkdwn(part: SlackPart, options: SlackComposeOptions): string {
   switch (part.type) {
+    case "chart":
+      return chartMrkdwn(part)
     case "mrkdwn":
       return sectionText(part)
     case "header":
@@ -381,10 +541,10 @@ function tableChunks(part: Extract<SlackComponent, { type: "table" }>) {
   return chunks
 }
 
-type Unit = { part: SlackPart; block: SlackBlock; markdown: number; table: boolean }
+type Unit = { part: SlackPart | null; block: SlackBlock; markdown: number; table: boolean; weight: number }
 
-function unitsOf(part: SlackPart, options: SlackComposeOptions): Unit[] {
-  const unit = (block: SlackBlock, source: SlackPart = part): Unit => ({ part: source, block, markdown: block.type === "markdown" ? block.text.length : 0, table: block.type === "table" })
+function unitsOf(part: Exclude<SlackPart, { type: "chart" }>, options: SlackComposeOptions): Unit[] {
+  const unit = (block: SlackBlock, source: SlackPart = part): Unit => ({ part: source, block, markdown: block.type === "markdown" ? block.text.length : 0, table: block.type === "table", weight: 1 })
   switch (part.type) {
     case "mrkdwn":
       return splitSlackText(sectionText(part), SLACK_LIMITS.sectionText).map((text) => unit(section(text), { type: "mrkdwn", text, trusted: true }))
@@ -440,10 +600,12 @@ function unitsOf(part: SlackPart, options: SlackComposeOptions): Unit[] {
   }
 }
 
-function outgoing(blocks: SlackBlock[], parts: readonly SlackPart[], options: SlackComposeOptions, choice: boolean): SlackOutgoingMessage {
-  const fallback = plainVersion(parts, options, SLACK_LIMITS.blocks - (options.reservedBlocks ?? 0))
+function outgoing(blocks: SlackBlock[], parts: readonly SlackPart[], options: SlackComposeOptions, choice: boolean, withoutCharts?: SlackBlock[]): SlackOutgoingMessage {
+  const room = SLACK_LIMITS.blocks - (options.reservedBlocks ?? 0)
+  const fallback = plainVersion(parts, options, room)
   const valid = slackBlockProblems(blocks).length === 0
-  return { text: fallback.text, blocks: valid ? blocks : fallback.blocks, plain: fallback, choice: choice && valid }
+  const alternate = valid && withoutCharts && withoutCharts.length <= room && slackBlockProblems(withoutCharts).length === 0 ? withoutCharts : undefined
+  return { text: fallback.text, blocks: valid ? blocks : fallback.blocks, ...(alternate ? { withoutCharts: alternate } : {}), plain: fallback, choice: choice && valid }
 }
 
 function choiceMessage(part: Extract<SlackComponent, { type: "choices" }>, slackUserId: string, options: SlackComposeOptions): SlackOutgoingMessage {
@@ -473,12 +635,35 @@ export function composeSlackMessages(parts: readonly SlackPart[], options: Slack
   const maxBlocks = Math.max(1, SLACK_LIMITS.blocks - (options.reservedBlocks ?? 0))
   const messages: SlackOutgoingMessage[] = []
   let units: Unit[] = []
+  let charts = new Map<SlackBlock, ChartPart>()
   const flush = () => {
     while (units[0]?.block.type === "divider") units.shift()
     while (units.at(-1)?.block.type === "divider") units.pop()
     if (units.length === 0) return
-    messages.push(outgoing(units.map((unit) => unit.block), units.map((unit) => unit.part), options, false))
+    const tabled = units.some((unit) => unit.table)
+    const firstChart = units.find((unit) => charts.has(unit.block))?.block
+    const withoutCharts = firstChart
+      ? units.flatMap((unit) => {
+          const chart = charts.get(unit.block)
+          return chart ? chartAsBlocks(chart, !tabled && unit.block === firstChart) : [unit.block]
+        })
+      : undefined
+    messages.push(outgoing(units.map((unit) => unit.block), units.flatMap((unit) => (unit.part ? [unit.part] : [])), options, false, withoutCharts))
     units = []
+    charts = new Map()
+  }
+  const explicitTables = parts.some((part) => part.type === "table")
+  let chartTables = 0
+  const chartUnits = (part: ChartPart): Unit[] => {
+    const block = chartBlock(part)
+    if (block && charts.size < SLACK_LIMITS.chartsPerMessage) {
+      charts.set(block, part)
+      return [{ part, block, markdown: 0, table: false, weight: 2 }]
+    }
+    const asTable = !explicitTables && chartTables === 0
+    const blocks = chartAsBlocks(part, asTable)
+    if (blocks.some((entry) => entry.type === "table")) chartTables += 1
+    return blocks.map((entry, index) => ({ part: index === 0 ? part : null, block: entry, markdown: 0, table: entry.type === "table", weight: 1 }))
   }
   const addressed = options.choiceFor && /^[UW][A-Z0-9]{2,}$/.test(options.choiceFor) ? options.choiceFor : null
   for (const part of parts) {
@@ -487,10 +672,16 @@ export function composeSlackMessages(parts: readonly SlackPart[], options: Slack
       messages.push(choiceMessage(part, addressed, options))
       continue
     }
-    const produced = part.type === "choices" ? [{ part, block: section(partMrkdwn(part, options)), markdown: 0, table: false }] : unitsOf(part, options)
+    const produced =
+      part.type === "choices" ? [{ part, block: section(partMrkdwn(part, options)), markdown: 0, table: false, weight: 1 }] : part.type === "chart" ? chartUnits(part) : unitsOf(part, options)
     for (const unit of produced) {
       const markdown = units.reduce((sum, entry) => sum + entry.markdown, 0)
-      if (units.length + 1 > maxBlocks || markdown + unit.markdown > MARKDOWN_BUDGET || (unit.table && units.some((entry) => entry.table))) flush()
+      const weight = units.reduce((sum, entry) => sum + entry.weight, 0)
+      if (weight + unit.weight > maxBlocks || markdown + unit.markdown > MARKDOWN_BUDGET || (unit.table && units.some((entry) => entry.table))) {
+        const chart = charts.get(unit.block)
+        flush()
+        if (chart) charts.set(unit.block, chart)
+      }
       units.push(unit)
     }
   }
@@ -606,8 +797,8 @@ export function markdownToSlackParts(markdown: string, options: { directives?: b
 
 const BLOCK_REJECTIONS: ReadonlySet<string> = new Set(["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_blocks_too_many", "invalid_attachments", "block_mismatch"])
 
-function slackRejectedBlocks(error: unknown): error is SlackApiError {
-  return error instanceof SlackApiError && BLOCK_REJECTIONS.has(error.code)
+function slackRejectedBlocks(error: unknown, chart = false): error is SlackApiError {
+  return error instanceof SlackApiError && (BLOCK_REJECTIONS.has(error.code) || (chart && error.code === "invalid_arguments"))
 }
 
 export async function postSlackFollowUps(
@@ -640,16 +831,17 @@ export async function postSlackMessage(
   const base = { ...target, unfurl_links: false, unfurl_media: false }
   const withBlocks = (text: string, blocks: readonly Record<string, unknown>[]) => ({ ...base, text: `${prefix}${text}`, blocks: [...before, ...blocks, ...after] })
   const plainBlocks = message.plain.blocks.length <= room ? message.plain.blocks : fitSections(message.plain.blocks.map((block) => block.text.text), room)
-  const attempts: Record<string, unknown>[] = [
-    ...(message.blocks.length <= room ? [withBlocks(message.text, message.blocks)] : []),
-    ...(room >= 1 ? [withBlocks(message.plain.text, plainBlocks)] : []),
+  const attempts: { body: Record<string, unknown>; chart: boolean }[] = [
+    ...(message.blocks.length <= room ? [{ body: withBlocks(message.text, message.blocks), chart: message.blocks.some((block) => block.type === "data_visualization") }] : []),
+    ...(message.withoutCharts && message.withoutCharts.length <= room ? [{ body: withBlocks(message.text, message.withoutCharts), chart: false }] : []),
+    ...(room >= 1 ? [{ body: withBlocks(message.plain.text, plainBlocks), chart: false }] : []),
   ]
   if (message.blocks.length > room) options.onRejected?.("blocks_over_limit")
-  for (const body of attempts) {
+  for (const { body, chart } of attempts) {
     try {
       return await slack("chat.postMessage", body)
     } catch (error) {
-      if (!slackRejectedBlocks(error)) throw error
+      if (!slackRejectedBlocks(error, chart)) throw error
       options.onRejected?.(error.code)
     }
   }
