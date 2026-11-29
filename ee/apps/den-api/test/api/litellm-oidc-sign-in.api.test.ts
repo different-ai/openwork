@@ -2,8 +2,8 @@
  * LiteLLM with company SSO sign-in: a proxy that accepts sign-in tokens from
  * the organization's own OpenID Connect identity provider (Okta, Auth0, ...).
  * An admin stores the issuer, an OIDC web app and one API scope; each person
- * signs in, first without a screen (prompt=none), then interactively when the
- * identity provider asks for it.
+ * signs in through the identity provider's normal sign-in, which skips its own
+ * screen when the person is already signed in there.
  *
  * The identity provider is a stand-in served by this file over HTTP, so these
  * tests prove what OpenWork requests, stores and returns, not that a real
@@ -114,7 +114,7 @@ async function startConnect(member: Member, providerId: string) {
   return text(new URL(text(field(started.body, "authUrl"), "connect page URL")).searchParams.get("attempt"), "attempt")
 }
 
-/** The silent authorize URL Den sends the browser to. */
+/** The authorize URL Den sends the browser to. */
 async function authorizeUrl(member: Member, providerId: string) {
   const attempt = await startConnect(member, providerId)
   const start = await browser(member, `/v1/inference-providers/oauth/browser-start?attempt=${encodeURIComponent(attempt)}`)
@@ -126,8 +126,8 @@ function callback(member: Member, query: Record<string, string>) {
   return browser(member, `/v1/inference-providers/oauth/callback?${new URLSearchParams(query)}`)
 }
 
-/** Already signed in to the identity provider: the silent attempt comes back with a code. */
-async function silentSignIn(member: Member, providerId: string) {
+/** The identity provider signs the person in and comes back with a code. */
+async function signIn(member: Member, providerId: string) {
   const authorize = await authorizeUrl(member, providerId)
   idp.nonce = text(authorize.searchParams.get("nonce"), "nonce")
   const done = await callback(member, { code: "fixture-code", state: text(authorize.searchParams.get("state"), "state") })
@@ -205,7 +205,7 @@ test("there is no LiteLLM key to sync with or to paste", async () => {
   assert.equal(field(entraSettings.body, "error"), "litellm_not_entra")
 })
 
-test("a person who must sign in is sent from the silent attempt to the identity provider's page, then gets the models", async () => {
+test("a person signs in once at the identity provider and gets the models", async () => {
   const before = await usable(person, providerId)
   assert.equal(before?.credentialStatus, "member_auth_required")
   assert.equal(list(list(before?.authorizationRequests)[0]?.models).length, 2)
@@ -215,33 +215,21 @@ test("a person who must sign in is sent from the silent attempt to the identity 
   assert.equal(status.status, 200, summary(status))
   assert.equal(field(status.body, "method"), "oidc")
 
-  const silent = await authorizeUrl(person, providerId)
-  assert.equal(`${silent.origin}${silent.pathname}`, `${ISSUER}/v1/authorize`)
-  assert.equal(silent.searchParams.get("prompt"), "none")
-  assert.equal(silent.searchParams.get("scope"), `openid profile offline_access ${API_SCOPE}`)
-  assert.equal(silent.searchParams.get("client_id"), CLIENT)
-  assert.equal(silent.searchParams.get("response_type"), "code")
-  assert.equal(silent.searchParams.get("code_challenge_method"), "S256")
-  assert.equal(silent.searchParams.get("redirect_uri"), "http://127.0.0.1:8790/v1/inference-providers/oauth/callback")
-  const silentState = text(silent.searchParams.get("state"), "state")
-  assert.match(silentState, /^oidcs\.[A-Za-z0-9_-]{43}$/)
+  const authorize = await authorizeUrl(person, providerId)
+  assert.equal(`${authorize.origin}${authorize.pathname}`, `${ISSUER}/v1/authorize`)
+  // No prompt=none: some identity providers strand the person on their own error page when it fails.
+  assert.equal(authorize.searchParams.get("prompt"), null)
+  assert.equal(authorize.searchParams.get("scope"), `openid profile offline_access ${API_SCOPE}`)
+  assert.equal(authorize.searchParams.get("client_id"), CLIENT)
+  assert.equal(authorize.searchParams.get("response_type"), "code")
+  assert.equal(authorize.searchParams.get("code_challenge_method"), "S256")
+  assert.equal(authorize.searchParams.get("redirect_uri"), "http://127.0.0.1:8790/v1/inference-providers/oauth/callback")
+  const state = text(authorize.searchParams.get("state"), "state")
+  assert.match(state, /^oidc\.[A-Za-z0-9_-]{43}$/)
 
-  // The identity provider has no session for the person: Den starts a fresh, interactive attempt.
-  const redirected = await callback(person, { error: "login_required", state: silentState })
-  assert.equal(redirected.status, 302, summary(redirected))
-  const interactive = new URL(text(redirected.headers.get("location"), "interactive authorize URL"))
-  assert.equal(`${interactive.origin}${interactive.pathname}`, `${ISSUER}/v1/authorize`)
-  assert.equal(interactive.searchParams.get("prompt"), null)
-  assert.equal(interactive.searchParams.get("scope"), `openid profile offline_access ${API_SCOPE}`)
-  const interactiveState = text(interactive.searchParams.get("state"), "state")
-  assert.match(interactiveState, /^oidc\.[A-Za-z0-9_-]{43}$/)
-  assert.notEqual(interactive.searchParams.get("code_challenge"), silent.searchParams.get("code_challenge"))
-  // The silent state is used up.
-  assert.equal((await callback(person, { code: "fixture-code", state: silentState })).status, 400)
-
-  idp.nonce = text(interactive.searchParams.get("nonce"), "nonce")
+  idp.nonce = text(authorize.searchParams.get("nonce"), "nonce")
   tokenRequests.length = 0
-  const done = await callback(person, { code: "fixture-code", state: interactiveState })
+  const done = await callback(person, { code: "fixture-code", state })
   assert.equal(done.status, 200, summary(done))
   assert.match(done.text, /is connected to OpenWork/)
   assert.equal(tokenRequests.length, 1)
@@ -249,6 +237,8 @@ test("a person who must sign in is sent from the silent attempt to the identity 
   assert.equal(tokenRequests[0]?.get("client_id"), CLIENT)
   assert.equal(tokenRequests[0]?.get("client_secret"), CLIENT_SECRET)
   assert.ok(tokenRequests[0]?.get("code_verifier"))
+  // The sign-in link works once.
+  assert.equal((await callback(person, { code: "fixture-code", state })).status, 400)
 
   const after = await usable(person, providerId)
   assert.equal(after?.credentialStatus, "ready")
@@ -262,18 +252,22 @@ test("a person who must sign in is sent from the silent attempt to the identity 
   assert.deepEqual(list(field(details.body, "inferenceProvider", "credentials")).map((credential) => [credential.kind, credential.status, credential.orgMembershipId]), [["oauth_oidc", "active", person.memberId]])
 })
 
-test("a person already signed in to the identity provider is connected without a screen", async () => {
-  const other = await den.newMember(workspace.owner, workspace.orgId, "Company Silent")
-  const { callback: done } = await silentSignIn(other, providerId)
-  assert.equal(done.status, 200, summary(done))
-  assert.equal((await usable(other, providerId))?.credentialStatus, "ready")
+test("an identity provider error ends the attempt instead of starting another one", async () => {
+  const other = await den.newMember(workspace.owner, workspace.orgId, "Company Login Required")
+  const authorize = await authorizeUrl(other, providerId)
+  const state = text(authorize.searchParams.get("state"), "state")
+  const failed = await callback(other, { error: "login_required", state })
+  assert.equal(failed.status, 400, summary(failed))
+  assert.match(failed.text, /did not return an authorization code/)
+  assert.equal((await callback(other, { code: "fixture-code", state })).status, 400)
+  assert.equal((await usable(other, providerId))?.credentialStatus, "member_auth_required")
 })
 
 test("a sign-in is not stored when its token is from another issuer, lacks offline access, or was denied", async () => {
   const wrongIssuer = await den.newMember(workspace.owner, workspace.orgId, "Company Org Server")
   idp.accessIssuer = server.url
   try {
-    const { callback: done } = await silentSignIn(wrongIssuer, providerId)
+    const { callback: done } = await signIn(wrongIssuer, providerId)
     assert.equal(done.status, 400, summary(done))
     assert.match(done.text, /token LiteLLM cannot check/)
   } finally { idp.accessIssuer = "" }
@@ -282,7 +276,7 @@ test("a sign-in is not stored when its token is from another issuer, lacks offli
   const noRefresh = await den.newMember(workspace.owner, workspace.orgId, "Company No Refresh")
   idp.refreshToken = undefined
   try {
-    const { callback: done } = await silentSignIn(noRefresh, providerId)
+    const { callback: done } = await signIn(noRefresh, providerId)
     assert.equal(done.status, 400, summary(done))
     assert.match(done.text, /offline access/)
   } finally { idp.refreshToken = REFRESH_TOKEN }
@@ -291,7 +285,7 @@ test("a sign-in is not stored when its token is from another issuer, lacks offli
   const otherScope = await den.newMember(workspace.owner, workspace.orgId, "Company Other Scope")
   idp.scope = "something.else"
   try {
-    const { callback: done } = await silentSignIn(otherScope, providerId)
+    const { callback: done } = await signIn(otherScope, providerId)
     assert.equal(done.status, 400, summary(done))
   } finally { idp.scope = API_SCOPE }
   assert.equal((await usable(otherScope, providerId))?.credentialStatus, "member_auth_required")
@@ -333,14 +327,14 @@ test("editing the model list keeps people signed in; changing the scope signs th
 
   idp.scope = "litellm.models"
   try {
-    const { authorize, callback: done } = await silentSignIn(person, providerId)
+    const { authorize, callback: done } = await signIn(person, providerId)
     assert.equal(authorize.searchParams.get("scope"), "openid profile offline_access litellm.models")
     assert.equal(done.status, 200, summary(done))
   } finally { idp.scope = API_SCOPE }
   assert.equal((await usable(person, providerId))?.credentialStatus, "ready")
   // Keep the rest of the file on the original scope.
   assert.equal((await owner("PATCH", `/v1/inference-providers/${providerId}/litellm`, { oidcScope: API_SCOPE })).status, 200)
-  assert.equal((await silentSignIn(person, providerId)).callback.status, 200)
+  assert.equal((await signIn(person, providerId)).callback.status, 200)
 })
 
 test("turning the feature off hides the models and blocks sign-in, and turning it on again restores them", async () => {

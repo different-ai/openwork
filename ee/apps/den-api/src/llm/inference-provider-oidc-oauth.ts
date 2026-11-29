@@ -33,14 +33,13 @@ export async function discoverOidcIssuer(issuer: string, fetchImpl: OidcFetch = 
   }
 }
 
-export function buildOidcAuthorizeUrl(input: { discovery: OidcDiscovery; clientId: string; redirectUri: string; state: string; codeChallenge: string; nonce: string; apiScope: string; silent: boolean }) {
+export function buildOidcAuthorizeUrl(input: { discovery: OidcDiscovery; clientId: string; redirectUri: string; state: string; codeChallenge: string; nonce: string; apiScope: string }) {
   const url = new URL(input.discovery.authorizationEndpoint)
   url.searchParams.set("client_id", input.clientId)
   url.searchParams.set("redirect_uri", input.redirectUri)
   url.searchParams.set("response_type", "code")
   url.searchParams.set("response_mode", "query")
   url.searchParams.set("scope", oidcSignInScopes(input.apiScope))
-  if (input.silent) url.searchParams.set("prompt", "none")
   url.searchParams.set("code_challenge", input.codeChallenge)
   url.searchParams.set("code_challenge_method", "S256")
   url.searchParams.set("state", input.state)
