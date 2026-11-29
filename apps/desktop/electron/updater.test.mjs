@@ -593,6 +593,19 @@ describe("pre-activation guard", () => {
 });
 
 describe("downloaded update lifecycle", () => {
+  for (const platform of ["win32", "linux", "darwin"]) {
+    it(`uses the appropriate differential download strategy on ${platform}`, async () => {
+      const { handlers, updater, feeds, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform });
+      try {
+        await handlers.get("openwork:updater:check")(null, "stable");
+        assert.equal(updater.disableDifferentialDownload, platform === "darwin");
+        assert.equal(feeds.at(-1).useMultipleRangeRequest, false);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("does not start a staged Windows update while the session is ending", async () => {
     const { tempDir, handlers, updater, controls } = await registerFakeUpdaterIpc({
       version: "0.17.1",

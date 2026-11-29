@@ -249,6 +249,8 @@ async function applyElectronUpdaterFeed(
     updater.setFeedURL({
       provider: "generic",
       url: state.feedUrl,
+      // GitHub release assets can reject multipart byte ranges.
+      useMultipleRangeRequest: false,
       ...(manifestChannel !== "latest" ? { channel: manifestChannel } : {}),
     });
   }
@@ -408,7 +410,7 @@ export function registerUpdaterIpc({
             // feeds Squirrel's fragile move-based install, and is a common trigger
             // for the "Failed to copy bundle … no such file" abort. Download the
             // full zip instead — alpha builds are swapped wholesale anyway.
-            autoUpdaterInstance.disableDifferentialDownload = true;
+            autoUpdaterInstance.disableDifferentialDownload = platform === "darwin";
             // Make Squirrel.Mac write contents in place rather than moving whole
             // bundles (see enableSquirrelDirectContentsWrite for why).
             await enableSquirrelDirectContentsWrite(shipItDefaultsDomain, writeDefaults);
