@@ -9,7 +9,7 @@ import { LpCta } from "./lp-cta";
 import { LpHeroBackground } from "./lp-hero-background";
 import { LpParityTable } from "./lp-parity-table";
 import { LpProductsShowcase } from "./lp-products-showcase";
-import { LpSectionHeader } from "./lp-primitives";
+import { LpArrowLink, LpSectionHeader } from "./lp-primitives";
 import { SiteFooter } from "./site-footer";
 import { SiteNav } from "./site-nav";
 import { LpTrustRow } from "./lp-trust-row";
@@ -75,8 +75,11 @@ export function LandingHome(props: Props) {
                 <span className="block">Without vendor lock-in.</span>
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
-                The open-source alternative to Claude Cowork and Codex. Run any
-                model on any infrastructure.
+                The open-source{" "}
+                <Link href="/alternatives/claude-cowork" className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-current">
+                  Claude Cowork alternative
+                </Link>
+                , and an alternative to Codex. Run any model on any infrastructure.
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -137,6 +140,9 @@ export function LandingHome(props: Props) {
             </a>
             <div className="mt-10">
               <LpParityTable />
+            </div>
+            <div className="mt-6">
+              <LpArrowLink href="/alternatives/claude-cowork">Claude Cowork alternative: the full comparison</LpArrowLink>
             </div>
           </section>
 

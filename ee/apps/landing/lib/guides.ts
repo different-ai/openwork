@@ -842,10 +842,10 @@ export const guides: Guide[] = [
       }
     ],
     cards: [
-      { icon: "migrate", title: "Compare features and cost for your team size", link: { label: "OpenWork vs Claude Cowork", href: "/alternatives/claude-cowork" } },
+      { icon: "migrate", title: "Compare features and cost for your team size", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } },
       { icon: "cloud", title: "On Bedrock, Vertex, or Foundry?", link: { label: "Compare with Claude on 3P", href: "/alternatives/claude-cowork-3p" } },
       { icon: "key", title: "Pay less for the same task", link: { label: "Reduce LLM costs", href: "/guides/reduce-llm-costs" } },
-      { icon: "monitor", title: "Try the free desktop app", link: { label: "Download", href: "/download" } }
+      { icon: "route", title: "Cap what a team can spend", link: { label: "Keep AI costs under control", href: "/guides/control-ai-costs" } }
     ],
     faq: [
       {
@@ -1456,6 +1456,123 @@ export const guides: Guide[] = [
       sub: "Schedule the first task today, and ask about the Agents alpha when you want more.",
       primary: { label: "Download OpenWork free", href: "/download" },
       secondary: { label: "Ask about the Agents alpha", href: "/contact" }
+    }
+  },
+  {
+    slug: "open-source-claude",
+    label: "Open source Claude",
+    title: "Is Claude open source? What is open, and what to use instead",
+    description:
+      "Claude's models and apps are not open source. The Claude Agent SDK for Python and the Model Context Protocol are. Here is the line, plus an open-source app that runs Claude or any other model.",
+    heading: "Is Claude open source?",
+    answer:
+      "No. Anthropic does not publish Claude's model weights, and Claude Code ships under an all-rights-reserved license. What is open: the Claude Agent SDK for Python and the Model Context Protocol. If you want an open-source app around Claude, OpenWork is a free, MIT-licensed desktop app that runs Claude with your own key, or any other model.",
+    updated: "2026-11-28",
+    keyFacts: [
+      "Claude models: weights not published",
+      "Claude Code: all rights reserved",
+      "Open: Python Agent SDK and MCP",
+      "OpenWork desktop app: MIT license"
+    ],
+    sections: [
+      {
+        id: "what-is-open",
+        heading: "What is open and what is not",
+        paragraphs: [
+          "A public GitHub repository is not the same as an open-source license. Claude Code has a public repository for issues and releases, and its license file reserves all rights to Anthropic."
+        ],
+        table: {
+          caption: "Which parts of Claude are open source",
+          columns: ["Part", "Open source?", "License"],
+          rows: [
+            ["Claude models", "No", "Weights are not published. You use them through Anthropic's apps, its API, or a cloud platform."],
+            ["Claude Code", "No", "All rights reserved, under Anthropic's Commercial Terms"],
+            ["Claude Agent SDK for Python", "Yes", "MIT"],
+            ["Model Context Protocol (MCP)", "Yes", "Apache-2.0 for new contributions, MIT for older ones"]
+          ]
+        },
+        sources: [
+          { label: "Claude Code license", href: "https://github.com/anthropics/claude-code/blob/main/LICENSE.md" },
+          { label: "Claude Agent SDK for Python license", href: "https://github.com/anthropics/claude-agent-sdk-python/blob/main/LICENSE" },
+          { label: "MCP license", href: "https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/LICENSE" },
+          { label: "Claude models overview", href: "https://platform.claude.com/docs/en/about-claude/models/overview" }
+        ]
+      },
+      {
+        id: "claude-for-open-source",
+        heading: "Claude for Open Source is a program, not a license",
+        paragraphs: [
+          "If you searched for Claude for Open Source, you may be looking for Anthropic's program for maintainers. It gives eligible open-source contributors 6 months of Claude Ultra for free. It does not change how Claude is licensed."
+        ],
+        bullets: [
+          "Maintainers and library authors: 500 or more dependent repos, 100 or more dependent packages, or 200,000 or more combined monthly downloads",
+          "Core contributors to a recognized foundation or language project",
+          "Active contributors: 100 or more pull requests merged into repos you don't own in the last 12 months",
+          "Community builders: a repo with 20 or more unique external contributors in the last 12 months",
+          "Critical infrastructure: a repo with an OpenSSF criticality score of 0.4 or above"
+        ],
+        sources: [{ label: "Claude for Open Source", href: "https://claude.com/contact-sales/claude-for-oss" }]
+      },
+      {
+        id: "open-source-app",
+        heading: "An open-source app that runs Claude",
+        paragraphs: [
+          "You cannot get Claude's weights, but the app around the model can be open. OpenWork is a desktop app for macOS, Windows, and Linux, built on OpenCode, and the desktop app is MIT-licensed. You can read the code, change it, and build it yourself."
+        ],
+        bullets: [
+          "Use Claude with your own Anthropic API key, or through Amazon Bedrock, Google Cloud, or Microsoft Foundry.",
+          "Switch to another model for any chat, including GPT, Gemini, and open-weight models.",
+          "Use the same SKILL.md skills, plugins, and MCP servers you use with Claude.",
+          "Your files stay on your computer. The app sends requests to the model provider you pick."
+        ]
+      },
+      {
+        id: "open-weight",
+        heading: "If you need the model itself to be open",
+        paragraphs: [
+          "Then Claude is not an option, and you want an open-weight model. OpenWork has a built-in Ollama screen, and works with LM Studio, vLLM, and any server with an OpenAI-compatible API. In our published benchmark, a low-cost model with a one-page skill held quality against Claude Opus 5.5 at 11% of the cost."
+        ],
+        sources: benchmarkSources
+      }
+    ],
+    cards: [
+      { icon: "migrate", title: "Compare OpenWork with Claude Cowork", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } },
+      { icon: "key", title: "Use Claude with your own key", link: { label: "Add an Anthropic API key", href: "/docs/start-here/connect-your-stack/add-anthropic-api-key" } },
+      { icon: "cpu", title: "Run an open-weight model locally", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
+      { icon: "monitor", title: "Get the app", link: { label: "Download", href: "/download" } }
+    ],
+    faq: [
+      {
+        question: "Is Claude Code open source?",
+        answer:
+          "No. Its repository is public, and its license file reads \"All rights reserved\" with use subject to Anthropic's Commercial Terms of Service."
+      },
+      {
+        question: "Can I run Claude locally?",
+        answer:
+          "No. Anthropic does not publish the weights. You use Claude through Anthropic's apps and API, or through Amazon Bedrock, Google Cloud, or Microsoft Foundry. For a model that runs on your own hardware, use an open-weight model."
+      },
+      {
+        question: "Is there an open-source alternative to Claude?",
+        answer:
+          "For the app, yes: OpenWork is an open-source desktop app that does the same kind of work and runs any model, including Claude. For the model, pick an open-weight model and run it with Ollama or your own server."
+      },
+      {
+        question: "What is Claude for Open Source?",
+        answer:
+          "Anthropic's program that gives eligible open-source maintainers and contributors 6 months of Claude Ultra for free. You apply on Anthropic's site."
+      },
+      {
+        question: "Is OpenWork fully open source?",
+        answer:
+          "The desktop app is MIT-licensed. The code for teams and enterprise is in the same public repository under the OpenWork EE License, and self-hosting it is free for organizations with up to 5 users."
+      }
+    ],
+    cta: {
+      heading: "Keep Claude. Open up the app around it.",
+      sub: "Free, open source, and no account needed to start.",
+      primary: { label: "Download OpenWork free", href: "/download" },
+      secondary: { label: "Compare with Claude Cowork", href: "/alternatives/claude-cowork" }
     }
   }
 ];

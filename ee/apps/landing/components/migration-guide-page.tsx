@@ -46,7 +46,11 @@ export function MigrationGuidePage({ stars }: Props) {
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
                 Bring your Cowork plugins and Claude skills to OpenWork, the
-                open-source Claude Cowork alternative. Your agent moves them and
+                open-source{" "}
+                <a href="/alternatives/claude-cowork" className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-current">
+                  Claude Cowork alternative
+                </a>
+                . Your agent moves them and
                 tells you what is left.
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-3">

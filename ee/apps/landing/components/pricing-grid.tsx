@@ -241,6 +241,17 @@ export function PricingGrid(props: PricingGridProps) {
         </a>
         .
       </p>
+      <p className="text-center text-[12px] font-medium text-gray-500">
+        Planning a budget? See how to{" "}
+        <a href="/guides/control-ai-costs" className="underline">
+          keep AI costs under control
+        </a>{" "}
+        and{" "}
+        <a href="/guides/reduce-llm-costs" className="underline">
+          reduce LLM costs
+        </a>
+        .
+      </p>
     </section>
   );
 }
