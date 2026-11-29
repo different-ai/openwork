@@ -27,7 +27,7 @@ With the flag off, Den refuses to create or edit an `oidc` provider and refuses 
 | Credential set "Company sign-in" | `oauth_client_id`, encrypted `oauth_client_secret` |
 | Member credential | kind `oauth_oidc`: `accessToken`, `refreshToken`, `tokenType`, `oidcIdentity { issuer, subject, userName, clientId, scope, authorizationRevision }` |
 
-Migration `0226_gateway_oidc_sign_in.sql` adds the `oauth_oidc` credential kind. Nothing existing is renamed.
+Migration `0227_gateway_oidc_sign_in.sql` adds the `oauth_oidc` credential kind. Nothing existing is renamed.
 
 ## Evidence
 

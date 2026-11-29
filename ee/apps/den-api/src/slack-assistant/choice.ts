@@ -12,6 +12,7 @@ export const slackInteractionSchema = z.object({
   team: z.object({ id: z.string() }),
   user: z.object({ id: z.string() }),
   api_app_id: z.string(),
+  type: z.string().optional(),
   channel: z.object({ id: z.string() }).optional(),
   container: z.object({ channel_id: z.string().optional(), message_ts: z.string().optional(), thread_ts: z.string().optional() }).optional(),
   message: z.object({ ts: z.string(), thread_ts: z.string().optional(), blocks: z.array(z.unknown()).optional() }).optional(),

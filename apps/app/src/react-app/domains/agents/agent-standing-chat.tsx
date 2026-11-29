@@ -10,6 +10,7 @@ import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcr
 import { useLocal } from "@/react-app/kernel/local-provider";
 
 import { AgentChatDock } from "./agent-chat-dock";
+import { AgentStarterChoices } from "./agent-greeting";
 import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
 import { agentThreadTimeline } from "./agent-thread-messages";
@@ -143,7 +144,10 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
           <Skeleton className="h-9 w-40 self-end rounded-2xl" />
           <Skeleton className="h-4 w-56 max-w-full" />
         </div> : !thread.isError && timeline.length === 0 ?
-          <div className={AGENT_ROW_INSET}><p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p></div> : null}
+          <div className={`${AGENT_ROW_INSET} flex flex-col gap-3`}>
+            <p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p>
+            {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && <AgentStarterChoices onSelect={setText} />}
+          </div> : null}
         {timeline.map((item, index) => item.kind === "request"
           ? agent && <div key={item.key} className={AGENT_ROW_INSET}>
             {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < timeline.length - 1} />

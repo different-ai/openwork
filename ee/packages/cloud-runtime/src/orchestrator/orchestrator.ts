@@ -778,12 +778,13 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
       } catch (error) {
         logger.warn("failed to destroy instance", { worker_id: workerId, instance: record.sandbox.ref, error })
       }
-
-      await eraseWorkerData(workerId)
-      return
     }
 
-    const orphans = await provider.list({ labels: labels(workerId) })
+    const orphans = await provider.list({ labels: labels(workerId) }).catch((error: unknown) => {
+      if (!record) throw error
+      logger.warn("failed to list additional worker instances", { worker_id: workerId, error })
+      return []
+    })
     for (const orphan of orphans) {
       await provider.destroy(orphan, { timeoutMs: config.destroyTimeoutMs }).catch((error) => {
         logger.warn("failed to destroy instance", { worker_id: workerId, instance: orphan.ref.ref, error })

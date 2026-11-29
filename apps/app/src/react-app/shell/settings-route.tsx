@@ -795,6 +795,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     [connectionsStore],
   );
   const providerFilterSyncFixEnabled = useDesktopFeature("providerFilterSyncFix");
+  const providerOauthPollSingleFlight = useDesktopFeature("providerOauthPollSingleFlight");
   const providerFilterSyncFixRef = useRef(providerFilterSyncFixEnabled);
   providerFilterSyncFixRef.current = providerFilterSyncFixEnabled;
   const providerAuthStore = useMemo(
@@ -2909,6 +2910,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onSubmitApiKey={providerAuthStore.submitProviderApiKey}
         onSubmitOAuth={providerAuthStore.completeProviderAuthOAuth}
         onRefreshProviders={providerAuthStore.refreshProviders}
+        providerOauthPollSingleFlight={providerOauthPollSingleFlight}
         hideOpenWorkModelsDeviceRow={!openWorkModelsRow.showDeviceRow}
         openWorkModelsState={visibleAutoPreferences ? !visibleAutoPreferences.enabled ? "off" : visibleAutoPreferences.available ? "included" : "unavailable" : undefined}
         organizationName={cloudSession.activeOrgName}

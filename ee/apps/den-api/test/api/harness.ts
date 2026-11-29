@@ -453,6 +453,7 @@ export async function bootDen(options: { env?: Record<string, string>; productio
     RESEND_API_KEY: "",
     STRIPE_SECRET_KEY: "",
     LOOPS_API_KEY: "",
+    POSTHOG_KEY: "",
     OTEL_SDK_DISABLED: "true",
     ...(readUser ? { DATABASE_READ_USERNAME: readUser.username, DATABASE_READ_PASSWORD: readUser.password } : {}),
     ...options.env,
