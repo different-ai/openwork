@@ -5,8 +5,7 @@ import { readWorkbotContextPrompt, workbotDocumentNavigationSchema, type Workbot
 /** Runner message ids for Workbot turns are the page's own ids with this prefix. */
 export const WORKBOT_MESSAGE_PREFIX = "wb_"
 
-// Den uses these receipt IDs for MCP events and gap/termination notices.
-const MCP_EVENT_TURN_ID = /^wb_(?:event|notice)_[A-Za-z0-9_-]{43}$/
+const MCP_DELIVERY_RECEIPT_ID = /^wb_(?:event|notice)_[A-Za-z0-9_-]{43}$/
 
 /** The turn in which Workbot says hello first, on the person's first visit: one per conversation. */
 export const GREETING_RUNNER_ID = `${WORKBOT_MESSAGE_PREFIX}hello`
@@ -674,7 +673,7 @@ export function buildWorkbotTurns(snapshot: RunnerSnapshot, files: FileNames = n
     }
     const outputs = [...outputsOf(files, turn.createdAt ?? null, working ? null : (turn.updatedAt ?? null)), ...appsOf(messages)]
     const task = turn.kind === "report" ? snapshot.turns.find((entry) => entry.messageId === turn.parent) : undefined
-    const hideInput = turn.kind === "report" || greeting || MCP_EVENT_TURN_ID.test(turn.messageId)
+    const hideInput = turn.kind === "report" || greeting || MCP_DELIVERY_RECEIPT_ID.test(turn.messageId)
     const visible = hideInput ? null : readWorkbotContextPrompt(readBrowserSkillRunPrompt(readBrowserTeachingPrompt(user.text)))
     turns.push({
       id: turn.messageId.slice(WORKBOT_MESSAGE_PREFIX.length),
