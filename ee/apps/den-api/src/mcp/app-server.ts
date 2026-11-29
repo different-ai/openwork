@@ -20,6 +20,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   MCP_APP_INITIAL_RESULTS_META,
   MCP_APP_LAUNCH_TOOL_NAME,
+  MCP_APP_PARALLEL_RESOLVE_CAPABILITY,
   MCP_APP_STORAGE_META,
   mcpAppIdSchema,
   parseMcpAppResourceUri,
@@ -161,6 +162,7 @@ export function createMcpAppServer(input: {
   instructions?: string
   storage?: McpAppStorageBinding
   storageUsage?: { organizationId: string; memberId: string }
+  parallelResolve?: boolean
 }) {
   const { app, tools } = input.definition
   const storage = input.storage
@@ -168,6 +170,7 @@ export function createMcpAppServer(input: {
   const server = new Server({ name: app.title, version: "1.0.0" }, {
     capabilities: {
       tools: { listChanged: false },
+      ...(input.parallelResolve ? { experimental: { [MCP_APP_PARALLEL_RESOLVE_CAPABILITY]: {} } } : {}),
       resources: { listChanged: false, subscribe: false },
       extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } },
     },
@@ -285,6 +288,7 @@ async function handleMcpAppServerRequestUntimed(input: {
   const server = createMcpAppServer({
     definition,
     scopes: principal.scopes,
+    parallelResolve: organizationFeatures.artifactFastOpen,
     ...(definition.storage ? {
       storage: bindMcpAppStorage({
         organizationId,
