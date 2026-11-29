@@ -31,7 +31,8 @@ export function AgentCanUse({ runtime, agentId, onOpen }: {
   const summary = agentCanUseSummary(catalog.data, catalog.isError);
   const connections = catalog.data?.connections ?? [];
   const usable = connections.filter(canUse);
-  const off = connections.length - usable.length;
+  const offComputer = !catalog.isError && connections.find((connection) => connection.connectionId === "computer" && !canUse(connection));
+  const off = connections.length - usable.length - (offComputer ? 1 : 0);
   const title = t("agents.permissions_tools");
   return (
     <section data-agent-can-use-list className="flex flex-col">
@@ -63,6 +64,14 @@ export function AgentCanUse({ runtime, agentId, onOpen }: {
               </li>
             ))}
           </ul>}
+      {offComputer && <Button type="button" variant="ghost" data-agent-computer-access className="h-auto min-h-11 w-full justify-start gap-2.5 px-1.5 py-1.5 text-start" onClick={onOpen}>
+        <AgentConnectionLogo connectionId={offComputer.connectionId} name={offComputer.name} muted />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium">{offComputer.name}</span>
+          <span className="block text-xs font-normal text-dls-secondary">{toolAccessSummary(offComputer)}</span>
+        </span>
+        <ChevronRight aria-hidden="true" className="size-3.5 text-dls-secondary" />
+      </Button>}
       {usable.length > 0 && off > 0 && <p className="px-1.5 pt-1 text-xs text-dls-secondary">{t("agents.can_use_off", { count: off })}</p>}
     </section>
   );
