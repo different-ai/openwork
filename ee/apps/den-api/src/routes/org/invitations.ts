@@ -26,6 +26,7 @@ import { freePlanLimitReachedMessage, planLimitReachedMessage } from "../../orga
 import { seatPlanQuoteSchema } from "@openwork/types/den/billing-plans"
 import { DenEmailSendError, sendEmail } from "../../utils/email/send-email.js"
 import { organizationInviteEmailProps } from "../../invitation-email.js"
+import { captureProductEvent, inviteRoleForAnalytics } from "../../product-analytics.js"
 import type { ResourceActionContext, ResourceOrganizationContext } from "./declarative.js"
 import type { OrgRouteVariables } from "./shared.js"
 import {
@@ -456,6 +457,12 @@ export async function createInvitationAction(
     }
     if (invitationWrite.status === "plan_limit_reached") {
       const { plan } = invitationWrite.seatEligibility
+      captureProductEvent({
+        event: "den_invite_blocked",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { reason: "plan_limit_reached" },
+      })
       return c.json({
         error: "org_limit_reached",
         limitType: "members",
@@ -466,6 +473,12 @@ export async function createInvitationAction(
     }
     if (invitationWrite.status === "payment_required") {
       const { seatEligibility } = invitationWrite
+      captureProductEvent({
+        event: "den_invite_blocked",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { reason: "payment_required" },
+      })
       const quote = await getSeatPlanQuote({
         organizationId: payload.organization.id,
         currentCount: seatEligibility.currentCount,
@@ -493,6 +506,16 @@ export async function createInvitationAction(
       refreshed,
     } = invitationWrite
     options.onSaved?.(invitationId)
+    captureProductEvent({
+      event: "den_invite_sent",
+      organizationId: payload.organization.id,
+      actor: { userId: payload.currentMember.userId },
+      properties: {
+        role: inviteRoleForAnalytics(assignedRole),
+        refreshed,
+        delivery: options.sendEmail === false ? "link" : "email",
+      },
+    })
 
     const billingMemberId = createdOrgMemberId ?? (reactivatesExpiredInvitation ? invitationOrgMemberId : null)
     if (billingMemberId) {
