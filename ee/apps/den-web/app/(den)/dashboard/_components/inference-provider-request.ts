@@ -95,7 +95,7 @@ const accessGrantSchema: z.ZodType<GatewayAccessGrant> = z.object({
 });
 const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
   mode: z.enum(["org", "member"]),
-  keySource: z.enum(["personal", "issued", "entra"]).nullable().catch(null),
+  keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable().catch(null),
   issueStrategy: z.enum(["per_team", "mirror"]).nullable().catch(null),
   mirrorFallback: z.enum(["per_team", "error"]).nullable().catch(null),
   issuedMemberCount: z.number().catch(0),
@@ -105,6 +105,8 @@ const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
   lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(),
   modelCount: z.number(), teamCount: z.number(), connectedMemberCount: z.number(),
   entraScope: z.string().optional().catch(undefined),
+  oidcIssuer: z.string().optional().catch(undefined),
+  oidcScope: z.string().optional().catch(undefined),
 });
 const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
   controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),
@@ -172,13 +174,14 @@ export function supportsMemberCredentialMode(providerId: string): boolean {
 }
 
 export function getMemberSignInBrand(method: GatewayMemberSignInMethod): string {
-  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : "AWS";
+  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "AWS";
 }
 
 export const MEMBER_SIGN_IN_DOC_URLS: Record<GatewayMemberSignInMethod, string> = {
   google: "https://openworklabs.com/docs/ai-gateway/google-agent-platform",
   aws_sso: "https://openworklabs.com/docs/ai-gateway/amazon-bedrock",
   microsoft: "https://openworklabs.com/docs/ai-gateway/microsoft-foundry",
+  oidc: "https://openworklabs.com/docs/ai-gateway/litellm#company-sso-sign-in",
 };
 
 export type AwsSsoInput = GatewayAwsSsoSettings;

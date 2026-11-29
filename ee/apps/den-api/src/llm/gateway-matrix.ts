@@ -14,6 +14,7 @@ import { bedrockSettingsError, microsoftFoundrySettingsError, isAwsGatewayNpm, b
 import { memberSignInConfigurationError, memberSignInCredentialKind, memberSignInCredentialUsable, memberSignInExtraneousFields, providerMemberSignInMethod, providerMemberSignInScope, readAwsSsoSettings, sameMemberSignInConfiguration } from "./gateway-member-sign-in.js"
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
 import { liteLlmCatalogProvider, liteLlmStatus, readLiteLlmSettings } from "./litellm-settings.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { trueFoundryCatalogProvider, trueFoundryStatus } from "./truefoundry-settings.js"
 import { customCatalogProvider, customProviderStatus } from "./gateway-custom-provider.js"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
@@ -301,7 +302,7 @@ export function normalizeCredential(input: GatewayCredentialSetPatch, provider: 
   try {
     const parsed = parseGatewayProviderSecret(credential.kind, credential.secret)
     if (!isInferenceCredentialKindSupported(parsed.kind, provider.provider_id)
-      || parsed.kind === "aws_sso" || parsed.kind === "oauth_azure"
+      || parsed.kind === "aws_sso" || parsed.kind === "oauth_azure" || parsed.kind === "oauth_oidc"
       || parsed.kind === "api_key_map" && !pickInferenceApiKeyFromMap(parsed.apiKeys, envNames)
       || parsed.kind === "aws_keys" && parsed.awsKeys.region !== undefined && !isAwsRegion(parsed.awsKeys.region)) throw new Error("invalid")
   } catch { throw new GatewayWriteError(400, "invalid_credential", "Credential kind and key fields must match the trusted provider catalog.") }
@@ -346,7 +347,7 @@ export async function writeGatewaySet(
   provider: GatewayProvider,
   input: GatewayCredentialSetPatch,
   target: GatewaySet["id"] | { createdByOrgMembershipId: GatewayMemberId },
-  options: { awaitOrganizationKey?: boolean; createId?: GatewaySet["id"]; liteLlmEntraSignIn?: { scopeChanged: boolean } } = {},
+  options: { awaitOrganizationKey?: boolean; createId?: GatewaySet["id"]; liteLlmTokenSignIn?: { scopeChanged: boolean } } = {},
 ) {
   const setId = typeof target === "string" ? target : undefined
   let creatorId: GatewayMemberId | null = null
@@ -384,9 +385,9 @@ export async function writeGatewaySet(
   const litellm = isLiteLlmProviderId(provider.provider_id)
   const method = providerMemberSignInMethod(provider)
   const signInScope = providerMemberSignInScope(provider)
-  if (signInScope !== null && !options.liteLlmEntraSignIn && (!existing || (input.credentialMode !== undefined && input.credentialMode !== existing.credential_mode)
+  if (signInScope !== null && !options.liteLlmTokenSignIn && (!existing || (input.credentialMode !== undefined && input.credentialMode !== existing.credential_mode)
     || input.oauthClientId !== undefined || input.oauthClientSecret !== undefined || input.oauthTenantId !== undefined)) {
-    throw new GatewayWriteError(400, "litellm_entra_managed", "Change this provider's Microsoft sign-in settings with PATCH /v1/inference-providers/{inferenceProviderId}/litellm.")
+    throw new GatewayWriteError(400, "litellm_entra_managed", "Change this provider's member sign-in settings with PATCH /v1/inference-providers/{inferenceProviderId}/litellm.")
   }
   if (mode === "member" && ((!method && !litellm) || input.credential !== undefined || input.apiKeys !== undefined)) {
     throw new GatewayWriteError(400, "unsupported_credential_mode", "Member sets use each member's own sign-in or key, never an uploaded shared credential.")
@@ -396,7 +397,7 @@ export async function writeGatewaySet(
   if (extraneous) throw new GatewayWriteError(400, "unsupported_sign_in_settings", extraneous)
   const id = existing?.id ?? options.createId ?? createDenTypeId("gatewayCredentialSet")
   const modeChanged = existing && mode !== existing.credential_mode
-  const clientChanged = existing && (options.liteLlmEntraSignIn?.scopeChanged === true || !sameMemberSignInConfiguration(signIn, existing))
+  const clientChanged = existing && (options.liteLlmTokenSignIn?.scopeChanged === true || !sameMemberSignInConfiguration(signIn, existing))
   const disabled = existing?.status === "active" && input.status === "disabled"
   const enabled = existing && existing.status !== "active" && input.status === "active"
   if (mode === "member" && method && (!existing || modeChanged || clientChanged || enabled)) {
@@ -469,7 +470,7 @@ export type GatewaySummaryOptions = {
 }
 
 function withoutLiteLlmUpstreamConfiguration(status: GatewayLiteLlmStatus): GatewayLiteLlmStatus {
-  const { entraScope: _entraScope, ...shared } = status
+  const { entraScope: _entraScope, oidcIssuer: _oidcIssuer, oidcScope: _oidcScope, ...shared } = status
   return { ...shared, baseUrl: null, attention: [] }
 }
 
@@ -488,7 +489,18 @@ export type GatewaySummaryReads = {
   manage: boolean
   memberId: GatewayMemberId
   providers: ReadonlyMap<GatewayProvider["id"], GatewaySummaryRows>
+  signInDisabled: ReadonlySet<GatewayProvider["id"]>
   teamIds: string[]
+}
+
+function usesCompanySignIn(provider: GatewayProvider) {
+  return isLiteLlmProviderId(provider.provider_id) && readLiteLlmSettings(provider.settings)?.keySource === "oidc"
+}
+
+async function disabledSignInProviders(organizationId: GatewayProvider["organization_id"], providers: GatewayProvider[]) {
+  const signIn = providers.filter(usesCompanySignIn)
+  if (!signIn.length || await organizationFeatureEnabled(organizationId, "ssoModelSignIn")) return new Set<GatewayProvider["id"]>()
+  return new Set(signIn.map((provider) => provider.id))
 }
 
 function rowsByProvider<Row>(rows: Row[], providerId: (row: Row) => GatewayProvider["id"]) {
@@ -506,7 +518,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
   const reader = input.primary ? db.$primary : db
   const providerIds = input.providers.map((provider) => provider.id)
   if (input.providers.some((provider) => provider.organization_id !== organizationId)) throw new Error("gateway_summary_organization_mismatch")
-  const [[member], catalogModels, groups, sets, links, access, credentials, teams] = await Promise.all([
+  const [[member], catalogModels, groups, sets, links, access, credentials, teams, signInDisabled] = await Promise.all([
     reader.select({ userId: MemberTable.userId }).from(MemberTable).where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt))),
     providerIds.length ? reader.select().from(GatewayProviderModelTable).where(inArray(GatewayProviderModelTable.gateway_provider_id, providerIds))
       .orderBy(asc(GatewayProviderModelTable.gateway_provider_id), asc(GatewayProviderModelTable.model_id)) : [],
@@ -528,6 +540,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
         )))
       .orderBy(asc(GatewayProviderCredentialTable.gateway_provider_id), asc(GatewayProviderCredentialTable.id)) : [],
     memberGatewayTeams(reader, organizationId, memberId),
+    disabledSignInProviders(organizationId, input.providers),
   ])
   if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
   const creatorIds = [...new Set(sets.flatMap((set) => set.created_by_org_membership_id ? [set.created_by_org_membership_id] : []))]
@@ -553,13 +566,14 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
       links: (linksByProvider.get(id) ?? []).map((row) => row.link),
       sets: setsByProvider.get(id) ?? [],
     }])),
+    signInDisabled,
     teamIds: teams.map((team) => team.id),
   }
 }
 
 export function effectiveGatewaySummaryGrants(provider: GatewayProvider, memberId: GatewayMemberId, reads: GatewaySummaryReads) {
   const rows = reads.providers.get(provider.id)
-  if (!rows) return []
+  if (!rows || reads.signInDisabled.has(provider.id)) return []
   const activeGroupIds = new Set(rows.groups.filter((group) => group.status === "active").map((group) => group.id))
   const activeSetIds = new Set(rows.sets.filter((set) => set.status === "active").map((set) => set.id))
   const activeAccess = rows.access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
@@ -588,7 +602,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   }
   const modelsByGroupId = new Map(groups.map((group) => [group.id, models.filter((model) => linkedModelIds.get(group.id)?.has(model.id))]))
   const activeAccess = access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
-  const grants = provider.status === "active" ? effectiveGatewayGrants(activeAccess, memberId, summaryReads.teamIds) : []
+  const grants = provider.status === "active" && !summaryReads.signInDisabled.has(provider.id) ? effectiveGatewayGrants(activeAccess, memberId, summaryReads.teamIds) : []
   const creators = summaryReads.creators
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {
     const creator = creators.find((member) => member.id === set.created_by_org_membership_id)
@@ -607,7 +621,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
           && (set.credential_mode === "member"
             ? litellm ? parsed.kind === "api_key" && (!token.expires_at || token.expires_at.getTime() > Date.now())
               : Boolean(method && memberSignInCredentialUsable(method, set, token, parsed, Date.now(), signInScope))
-            : parsed.kind !== "oauth_azure" && parsed.kind !== "aws_sso"
+            : parsed.kind !== "oauth_azure" && parsed.kind !== "oauth_oidc" && parsed.kind !== "aws_sso"
               && (parsed.kind !== "oauth_google" || token.last_error !== "invalid_client")
               && (parsed.kind !== "oauth_google" || Boolean(token.expires_at && Number.isFinite(token.expires_at.getTime())))
               && (parsed.kind !== "api_key_map" || Boolean(pickInferenceApiKeyFromMap(parsed.apiKeys, readProviderEnvNames(provider.provider_config))))

@@ -1,20 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, CircleAlert, Info, KeyRound, LoaderCircle, LockKeyhole } from "lucide-react";
+import { Building2, Check, CircleAlert, Info, KeyRound, LoaderCircle, LockKeyhole } from "lucide-react";
 import { DenButton } from "../../(den)/_components/ui/button";
 import { DenSecretInput } from "../../(den)/_components/ui/secret-input";
 import { DenStatusScreen } from "../../../components/den-status-screen";
 import { gatewayBrowserEndpoint } from "./gateway-browser-endpoint";
 
 type BrowserStep = "loading" | "sign_in_required" | "account_mismatch" | "ready" | "error" | "blocked" | "restart" | "connected" | "handoff";
-type ConnectMethod = "google" | "microsoft" | "aws_sso" | "litellm_key" | "litellm_issued" | "truefoundry_issued";
+type ConnectMethod = "google" | "microsoft" | "aws_sso" | "oidc" | "litellm_key" | "litellm_issued" | "truefoundry_issued";
 type AwsDevice = { attempt: string; userCode: string; verificationUrl: string; expiresAt: number };
-type RedirectBrand = "Google" | "Microsoft";
+type RedirectBrand = "Google" | "Microsoft" | "Company SSO";
 type Handoff = { brand: RedirectBrand; phase: "opening" | "returned" };
 type AttemptMarker = { kind: "handoff"; brand: RedirectBrand } | { kind: "connected"; providerName: string };
 
-const METHOD_BRAND: Record<"google" | "microsoft" | "aws_sso", string> = { google: "Google", microsoft: "Microsoft", aws_sso: "AWS" };
+const METHOD_BRAND: Record<"google" | "microsoft" | "aws_sso" | "oidc", string> = { google: "Google", microsoft: "Microsoft", aws_sso: "AWS", oidc: "Company SSO" };
 const MARKER_PREFIX = "openwork.gateway-connect.";
 
 async function attemptMarkerKey(attempt: string) {
@@ -40,7 +40,7 @@ async function recallAttempt(attempt: string): Promise<AttemptMarker | null> {
     const kind = readString(value, "kind");
     const brand = readString(value, "brand");
     const providerName = readString(value, "providerName");
-    if (kind === "handoff" && (brand === "Google" || brand === "Microsoft")) return { kind, brand };
+    if (kind === "handoff" && (brand === "Google" || brand === "Microsoft" || brand === "Company SSO")) return { kind, brand };
     if (kind === "connected" && providerName) return { kind, providerName };
   } catch {
     return null;
@@ -51,6 +51,11 @@ async function recallAttempt(attempt: string): Promise<AttemptMarker | null> {
 function isAuthorizationUrl(method: ConnectMethod, url: URL) {
   if (url.username || url.password) return false;
   if (method === "microsoft") return url.origin === "https://login.microsoftonline.com" && /^\/[0-9a-f-]{36}\/oauth2\/v2\.0\/authorize$/i.test(url.pathname);
+  if (method === "oidc") {
+    const loopback = url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+    return (url.protocol === "https:" || loopback) && url.searchParams.get("response_type") === "code"
+      && Boolean(url.searchParams.get("client_id")) && url.searchParams.get("code_challenge_method") === "S256";
+  }
   return url.origin === "https://accounts.google.com" && url.pathname === "/o/oauth2/v2/auth";
 }
 
@@ -172,7 +177,7 @@ export function GatewayConnect() {
       ready.current = status === "ready";
       if (status === "ready") {
         const reported = readString(payload, "method");
-        const nextMethod = reported === "litellm_key" || reported === "litellm_issued" || reported === "truefoundry_issued" || reported === "microsoft" || reported === "aws_sso" ? reported : "google";
+        const nextMethod = reported === "litellm_key" || reported === "litellm_issued" || reported === "truefoundry_issued" || reported === "microsoft" || reported === "aws_sso" || reported === "oidc" ? reported : "google";
         setMethod(nextMethod);
         setProviderName(readString(payload, "providerName") ?? "LiteLLM");
         const nextIssue = typeof payload === "object" && payload !== null
@@ -298,7 +303,7 @@ export function GatewayConnect() {
       if (!url || !isAuthorizationUrl(method, url)) {
         throw new Error("invalid_authorization_url");
       }
-      const brand: RedirectBrand = method === "microsoft" ? "Microsoft" : "Google";
+      const brand: RedirectBrand = method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "Google";
       await rememberAttempt(attempt, { kind: "handoff", brand });
       if (!current()) return;
       setHandoff({ brand, phase: "opening" });
@@ -307,7 +312,7 @@ export function GatewayConnect() {
       if (!current()) return;
       setStep(startAttempted.current ? "restart" : "error");
       setError(startAttempted.current
-        ? `Could not confirm whether ${method === "microsoft" ? "Microsoft" : "Google"} sign-in started. Start signing in again in OpenWork.`
+        ? `Could not confirm whether ${method === "microsoft" ? "Microsoft" : method === "oidc" ? "company SSO" : "Google"} sign-in started. Start signing in again in OpenWork.`
         : "Could not verify your sign-in. Check your connection and retry.");
     } finally {
       if (current()) {
@@ -596,7 +601,7 @@ export function GatewayConnect() {
 
   const liteLlm = method === "litellm_key";
   const issued = method === "litellm_issued" || method === "truefoundry_issued";
-  const brand = method === "google" || method === "microsoft" || method === "aws_sso" ? METHOD_BRAND[method] : null;
+  const brand = method === "google" || method === "microsoft" || method === "aws_sso" || method === "oidc" ? METHOD_BRAND[method] : null;
   const consentNote = "Only continue if you started signing in from the OpenWork app.";
 
   if (step === "loading") {
@@ -682,7 +687,7 @@ export function GatewayConnect() {
       </>,
     };
     if (step === "ready" && brand) {
-      const mark = method === "microsoft" ? <MicrosoftMark /> : method === "google" ? <GoogleMark /> : <span aria-hidden="true" className="text-[10px] font-semibold tracking-tight">AWS</span>;
+      const mark = method === "microsoft" ? <MicrosoftMark /> : method === "google" ? <GoogleMark /> : method === "oidc" ? <Building2 aria-hidden="true" strokeWidth={1.5} className="size-3.5 shrink-0" /> : <span aria-hidden="true" className="text-[10px] font-semibold tracking-tight">AWS</span>;
       const start = method === "aws_sso" ? () => void startAwsSignIn() : () => void continueToProvider();
       return {
         title: `Sign in to ${brand}`,

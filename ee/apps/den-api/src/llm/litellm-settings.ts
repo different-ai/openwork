@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayProviderCredentialTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { LITELLM_ADMIN_CREDENTIAL_SUBJECT, LITELLM_DOC_URL, LITELLM_ENTRA_KEY_SOURCE, LITELLM_ENV, LITELLM_NPM, LITELLM_PROVIDER_ID, LITELLM_PROVIDER_NAME, isLiteLlmProviderId, liteLlmSpendTrackingEnabled } from "@openwork-ee/gateway-catalog"
+import { LITELLM_ADMIN_CREDENTIAL_SUBJECT, LITELLM_DOC_URL, LITELLM_ENTRA_KEY_SOURCE, LITELLM_ENV, LITELLM_OIDC_KEY_SOURCE, LITELLM_NPM, LITELLM_PROVIDER_ID, LITELLM_PROVIDER_NAME, isLiteLlmProviderId, liteLlmSpendTrackingEnabled } from "@openwork-ee/gateway-catalog"
 import type { GatewayLiteLlmStatus } from "@openwork/types/den/gateway"
 import { db } from "../db.js"
 import { normalizeLiteLlmBaseUrl } from "./litellm.js"
@@ -18,16 +18,27 @@ const settingsSchema = z.object({
   members: z.record(z.string(), z.object({ grantId: z.string().nullable(), groupId: z.string(), teamId: z.string().nullable(), matchedAt: z.string() })),
   lastSyncedAt: z.string().nullable(),
   lastSyncError: z.string().nullable(),
-  keySource: z.enum(["personal", "issued", LITELLM_ENTRA_KEY_SOURCE]).default("personal"),
+  keySource: z.enum(["personal", "issued", LITELLM_ENTRA_KEY_SOURCE, LITELLM_OIDC_KEY_SOURCE]).default("personal"),
   entraScope: z.string().min(1).max(512).optional(),
+  oidcIssuer: z.string().min(1).max(2048).optional(),
+  oidcScope: z.string().min(1).max(1024).optional(),
   issueStrategy: z.enum(["per_team", "mirror"]).default("per_team"),
   mirrorFallback: z.enum(["per_team", "error"]).default("per_team"),
   teamSets: z.record(z.string(), z.string()).default({}),
 }).refine((settings) => settings.keySource !== LITELLM_ENTRA_KEY_SOURCE || (settings.mode === "member" && settings.entraScope !== undefined), "Microsoft Entra sign-in needs member mode and an API scope.")
+  .refine((settings) => settings.keySource !== LITELLM_OIDC_KEY_SOURCE || (settings.mode === "member" && settings.oidcIssuer !== undefined && settings.oidcScope !== undefined), "Company sign-in needs member mode, an issuer and an API scope.")
 export type LiteLlmSettings = z.infer<typeof settingsSchema>
 
 export function isLiteLlmEntraSignIn(settings: LiteLlmSettings | null): settings is LiteLlmSettings & { entraScope: string } {
   return settings?.mode === "member" && settings.keySource === LITELLM_ENTRA_KEY_SOURCE && settings.entraScope !== undefined
+}
+
+export function isLiteLlmOidcSignIn(settings: LiteLlmSettings | null): settings is LiteLlmSettings & { oidcIssuer: string; oidcScope: string } {
+  return settings?.mode === "member" && settings.keySource === LITELLM_OIDC_KEY_SOURCE && settings.oidcIssuer !== undefined && settings.oidcScope !== undefined
+}
+
+export function isLiteLlmTokenSignInSettings(settings: LiteLlmSettings | null) {
+  return isLiteLlmEntraSignIn(settings) || isLiteLlmOidcSignIn(settings)
 }
 
 export function readLiteLlmSettings(settings: Record<string, unknown>): LiteLlmSettings | null {
@@ -57,6 +68,7 @@ export async function liteLlmStatus(provider: { id: typeof GatewayCredentialSetT
   try { baseUrl = typeof provider.settings.upstreamBaseUrl === "string" ? normalizeLiteLlmBaseUrl(provider.settings.upstreamBaseUrl).adminBaseUrl : null } catch { baseUrl = null }
   const issued = settings.mode === "member" && settings.keySource === "issued"
   const entra = isLiteLlmEntraSignIn(settings)
+  const oidc = isLiteLlmOidcSignIn(settings)
   const issuedRows = issued ? await reader.select({ memberId: GatewayLiteLlmIssuedKeyTable.org_membership_id, slot: GatewayLiteLlmIssuedKeyTable.slot, status: GatewayLiteLlmIssuedKeyTable.status })
     .from(GatewayLiteLlmIssuedKeyTable).where(eq(GatewayLiteLlmIssuedKeyTable.gateway_provider_id, provider.id)) : []
   const attentionRows = issuedRows.filter((row) => row.slot === "member" && ATTENTION_STATUSES.some((status) => status === row.status))
@@ -76,12 +88,13 @@ export async function liteLlmStatus(provider: { id: typeof GatewayCredentialSetT
     }),
     baseUrl,
     spendTracking: liteLlmSpendTrackingEnabled(settings.mode),
-    hasSyncKey: !entra && credentials.some((row) => row.subject === syncSubject && row.memberId === null && row.status === "active"),
+    hasSyncKey: !entra && !oidc && credentials.some((row) => row.subject === syncSubject && row.memberId === null && row.status === "active"),
     lastSyncedAt: settings.lastSyncedAt,
     lastSyncError: settings.lastSyncError,
     modelCount: settings.catalog.length,
     teamCount: settings.teams.length,
     connectedMemberCount: settings.mode === "member" ? new Set(credentials.filter((row) => row.memberId !== null && row.status === "active").map((row) => row.memberId)).size : 0,
     ...(entra ? { entraScope: settings.entraScope } : {}),
+    ...(oidc ? { oidcIssuer: settings.oidcIssuer, oidcScope: settings.oidcScope } : {}),
   }
 }

@@ -8,7 +8,7 @@ import { GatewayWriteError, writeGatewayGrant, writeGatewayGroup, writeGatewayMo
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
 import { LiteLlmError, createLiteLlmClient, liteLlmCatalogModels, liteLlmModelSetKey, liteLlmPersonalModels, liteLlmTeamModels, normalizeLiteLlmBaseUrl, type LiteLlmClient, type LiteLlmEndpoints, type LiteLlmModel, type LiteLlmTeam } from "./litellm.js"
 export { readLiteLlmSettings, liteLlmCatalogProvider, type LiteLlmSettings } from "./litellm-settings.js"
-import { isLiteLlmEntraSignIn, readLiteLlmSettings, type LiteLlmSettings } from "./litellm-settings.js"
+import { isLiteLlmEntraSignIn, isLiteLlmOidcSignIn, isLiteLlmTokenSignInSettings, readLiteLlmSettings, type LiteLlmSettings } from "./litellm-settings.js"
 
 export type LiteLlmMode = "org" | "member"
 type Credential = typeof GatewayProviderCredentialTable.$inferSelect
@@ -28,7 +28,7 @@ export function requireSettings(provider: GatewayProvider): LiteLlmSettings {
 
 function requireKeySettings(provider: GatewayProvider): LiteLlmSettings {
   const settings = requireSettings(provider)
-  if (isLiteLlmEntraSignIn(settings)) throw new GatewayWriteError(409, "litellm_sync_unavailable", "This provider uses Microsoft sign-in, so OpenWork has no LiteLLM key to read its models with. Edit its model list instead.")
+  if (isLiteLlmTokenSignInSettings(settings)) throw new GatewayWriteError(409, "litellm_sync_unavailable", `This provider uses ${isLiteLlmOidcSignIn(settings) ? "company sign-in" : "Microsoft sign-in"}, so OpenWork has no LiteLLM key to read its models with. Edit its model list instead.`)
   return settings
 }
 
@@ -95,7 +95,7 @@ export async function verifyLiteLlmKey(client: LiteLlmClient, key: string, admin
 
 export async function liteLlmAdminKey(provider: GatewayProvider): Promise<string | null> {
   const settings = requireSettings(provider)
-  if (settings.mode !== "member" || isLiteLlmEntraSignIn(settings)) return null
+  if (settings.mode !== "member" || isLiteLlmTokenSignInSettings(settings)) return null
   const set = await activeSet(db, provider, settings)
   try { return (await syncKey(db, set, settings.mode)).key } catch { return null }
 }
@@ -361,7 +361,7 @@ export function emptyEntraSettings(scope: string): LiteLlmSettings {
   return { ...emptySettings("member", "pending", { keySource: "entra", issueStrategy: "per_team", mirrorFallback: "per_team" }), entraScope: scope }
 }
 
-function entraResult(settings: LiteLlmSettings): LiteLlmSyncResult {
+function tokenSignInResult(settings: LiteLlmSettings): LiteLlmSyncResult {
   return { modelCount: settings.catalog.length, groupCount: Object.keys(settings.groups).length, teamCount: 0, members: { matched: 0, rejected: 0, unavailable: 0, removed: 0 }, warnings: [] }
 }
 
@@ -371,7 +371,7 @@ function requireEntraSettings(provider: GatewayProvider) {
   return settings
 }
 
-async function writeEntraModels(tx: GatewayTx, provider: GatewayProvider, settings: LiteLlmSettings, models: LiteLlmModel[]): Promise<GroupId> {
+async function writeTokenSignInModels(tx: GatewayTx, provider: GatewayProvider, settings: LiteLlmSettings, models: LiteLlmModel[]): Promise<GroupId> {
   settings.catalog = models
   await writeGatewayModels(tx, provider, models)
   return ensureGroup(tx, provider, settings, ALL_MODELS_GROUP_KEY, "All LiteLLM models", "Every model on this provider's list.", models.map((model) => model.id))
@@ -382,12 +382,12 @@ export async function createLiteLlmEntraProvider(tx: GatewayTx, provider: Gatewa
   await tx.insert(GatewayProviderTable).values(provider)
   const set = await writeGatewaySet(tx, provider,
     { name: LITELLM_ENTRA_SET_NAME, credentialMode: "member", oauthTenantId: input.signIn.tenantId, oauthClientId: input.signIn.clientId, oauthClientSecret: input.signIn.clientSecret },
-    { createdByOrgMembershipId: input.creatorId }, { liteLlmEntraSignIn: { scopeChanged: false } })
+    { createdByOrgMembershipId: input.creatorId }, { liteLlmTokenSignIn: { scopeChanged: false } })
   settings.credentialSetId = set.id
-  const groupId = await writeEntraModels(tx, provider, settings, input.models)
+  const groupId = await writeTokenSignInModels(tx, provider, settings, input.models)
   await saveSettings(tx, provider, settings)
   for (const audience of input.audiences) await writeGatewayGrant(tx, provider, { modelGroupId: groupId, credentialSetId: set.id, audience })
-  return entraResult(settings)
+  return tokenSignInResult(settings)
 }
 
 export async function updateLiteLlmEntraProvider(tx: GatewayTx, lockedProvider: GatewayProvider, input: Partial<LiteLlmEntraSignIn> & { scope?: string; models?: LiteLlmModel[] }) {
@@ -400,10 +400,10 @@ export async function updateLiteLlmEntraProvider(tx: GatewayTx, lockedProvider: 
     await saveSettings(tx, provider, settings)
   }
   const revoked = scopeChanged || input.tenantId !== undefined || input.clientId !== undefined || input.clientSecret !== undefined
-    ? (await writeGatewaySet(tx, provider, { oauthTenantId: input.tenantId, oauthClientId: input.clientId, oauthClientSecret: input.clientSecret }, set.id, { liteLlmEntraSignIn: { scopeChanged } })).revoked
+    ? (await writeGatewaySet(tx, provider, { oauthTenantId: input.tenantId, oauthClientId: input.clientId, oauthClientSecret: input.clientSecret }, set.id, { liteLlmTokenSignIn: { scopeChanged } })).revoked
     : []
   if (input.models) {
-    await writeEntraModels(tx, provider, settings, input.models)
+    await writeTokenSignInModels(tx, provider, settings, input.models)
     const pinned = (provider.pinned_model_ids ?? []).filter((id) => input.models?.some((model) => model.id === id))
     if (pinned.length !== (provider.pinned_model_ids ?? []).length) {
       await tx.update(GatewayProviderTable).set({ pinned_model_ids: pinned }).where(eq(GatewayProviderTable.id, provider.id))
@@ -412,7 +412,60 @@ export async function updateLiteLlmEntraProvider(tx: GatewayTx, lockedProvider: 
   }
   await saveSettings(tx, provider, settings)
   Object.assign(lockedProvider, provider)
-  return { sync: entraResult(settings), revoked }
+  return { sync: tokenSignInResult(settings), revoked }
+}
+
+export const LITELLM_OIDC_SET_NAME = "Company sign-in"
+
+export type LiteLlmOidcSignIn = { clientId: string; clientSecret: string }
+
+export function emptyOidcSettings(issuer: string, scope: string): LiteLlmSettings {
+  return { ...emptySettings("member", "pending", { keySource: "oidc", issueStrategy: "per_team", mirrorFallback: "per_team" }), oidcIssuer: issuer, oidcScope: scope }
+}
+
+function requireOidcSettings(provider: GatewayProvider) {
+  const settings = requireSettings(provider)
+  if (!isLiteLlmOidcSignIn(settings)) throw new GatewayWriteError(409, "litellm_not_oidc", "Only LiteLLM providers that use company sign-in have these settings.")
+  return settings
+}
+
+export async function createLiteLlmOidcProvider(tx: GatewayTx, provider: GatewayProvider, input: { signIn: LiteLlmOidcSignIn; models: LiteLlmModel[]; audiences: GatewayAudience[]; creatorId: GatewayMemberId }): Promise<LiteLlmSyncResult> {
+  const settings = requireOidcSettings(provider)
+  await tx.insert(GatewayProviderTable).values(provider)
+  const set = await writeGatewaySet(tx, provider,
+    { name: LITELLM_OIDC_SET_NAME, credentialMode: "member", oauthClientId: input.signIn.clientId, oauthClientSecret: input.signIn.clientSecret },
+    { createdByOrgMembershipId: input.creatorId }, { liteLlmTokenSignIn: { scopeChanged: false } })
+  settings.credentialSetId = set.id
+  const groupId = await writeTokenSignInModels(tx, provider, settings, input.models)
+  await saveSettings(tx, provider, settings)
+  for (const audience of input.audiences) await writeGatewayGrant(tx, provider, { modelGroupId: groupId, credentialSetId: set.id, audience })
+  return tokenSignInResult(settings)
+}
+
+export async function updateLiteLlmOidcProvider(tx: GatewayTx, lockedProvider: GatewayProvider, input: Partial<LiteLlmOidcSignIn> & { issuer?: string; scope?: string; models?: LiteLlmModel[] }) {
+  const provider = await loadProviderForUpdate(tx, lockedProvider)
+  const settings = requireOidcSettings(provider)
+  const set = await activeSet(tx, provider, settings)
+  const scopeChanged = (input.scope !== undefined && input.scope !== settings.oidcScope) || (input.issuer !== undefined && input.issuer !== settings.oidcIssuer)
+  if (scopeChanged) {
+    settings.oidcScope = input.scope ?? settings.oidcScope
+    settings.oidcIssuer = input.issuer ?? settings.oidcIssuer
+    await saveSettings(tx, provider, settings)
+  }
+  const revoked = scopeChanged || input.clientId !== undefined || input.clientSecret !== undefined
+    ? (await writeGatewaySet(tx, provider, { oauthClientId: input.clientId, oauthClientSecret: input.clientSecret }, set.id, { liteLlmTokenSignIn: { scopeChanged } })).revoked
+    : []
+  if (input.models) {
+    await writeTokenSignInModels(tx, provider, settings, input.models)
+    const pinned = (provider.pinned_model_ids ?? []).filter((id) => input.models?.some((model) => model.id === id))
+    if (pinned.length !== (provider.pinned_model_ids ?? []).length) {
+      await tx.update(GatewayProviderTable).set({ pinned_model_ids: pinned }).where(eq(GatewayProviderTable.id, provider.id))
+      provider.pinned_model_ids = pinned
+    }
+  }
+  await saveSettings(tx, provider, settings)
+  Object.assign(lockedProvider, provider)
+  return { sync: tokenSignInResult(settings), revoked }
 }
 
 export function emptySettings(mode: LiteLlmMode, credentialSetId: string, issue?: Pick<LiteLlmSettings, "keySource" | "issueStrategy" | "mirrorFallback">): LiteLlmSettings {
@@ -454,6 +507,7 @@ export async function liteLlmMemberSet(database: GatewayTx | typeof db, provider
   if (settings.mode !== "member") throw new GatewayWriteError(409, "litellm_org_key_mode", "This LiteLLM provider uses one organization key; there is nothing to connect.")
   if (settings.keySource === "issued") throw new GatewayWriteError(409, "litellm_keys_managed", "OpenWork creates your LiteLLM key for this provider; there is nothing to paste.")
   if (isLiteLlmEntraSignIn(settings)) throw new GatewayWriteError(409, "litellm_microsoft_sign_in", "This provider uses Microsoft sign-in, not a LiteLLM key. Select Connect in OpenWork to sign in.")
+  if (isLiteLlmOidcSignIn(settings)) throw new GatewayWriteError(409, "litellm_company_sign_in", "This provider uses your company sign-in, not a LiteLLM key. Select Connect in OpenWork to sign in.")
   if (credentialSetId !== undefined && credentialSetId !== settings.credentialSetId) throw new GatewayWriteError(404, "credential_set_not_found")
   const set = await activeSet(database, provider, settings)
   if (set.status !== "active") throw new GatewayWriteError(403, "forbidden", "Personal LiteLLM keys are turned off for this provider.")

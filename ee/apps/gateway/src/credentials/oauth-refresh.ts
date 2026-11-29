@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderCredentialTable, GatewayProviderTable, MemberTable } from "@openwork-ee/den-db"
-import { AwsSsoError, refreshAwsSsoToken, type FetchLike, createInferenceEgressFetch, classifyMicrosoftTokenError, isMicrosoftAccessTokenForApp, microsoftRefreshScopes, microsoftTokenUrl, readMicrosoftTokens } from "@openwork-ee/gateway-upstreams"
-import { liteLlmEntraScope } from "@openwork-ee/gateway-catalog"
+import { AwsSsoError, refreshAwsSsoToken, type FetchLike, createInferenceEgressFetch, classifyMicrosoftTokenError, classifyOidcTokenError, fetchOidcDiscovery, isMicrosoftAccessTokenForApp, isOidcAccessTokenFromIssuer, microsoftRefreshScopes, microsoftTokenUrl, OidcDiscoveryError, readMicrosoftTokens, readOidcTokens } from "@openwork-ee/gateway-upstreams"
+import { liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
 import { parseGatewayProviderSecret, type GatewayProviderCredentialKind } from "@openwork/types/den/gateway"
 import { loadGatewayAccess, sameGatewaySelection, selectGatewayGrant } from "../provider-access.js"
 import type { GatewayCredentialLookup } from "../provider-credentials.js"
@@ -13,7 +13,7 @@ const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platf
 const LOCK_MS = 30_000
 const TOKEN_REQUEST_TIMEOUT_MS = 15_000
 
-export const REFRESHABLE_CREDENTIAL_KINDS = ["oauth_google", "oauth_azure", "aws_sso"] as const
+export const REFRESHABLE_CREDENTIAL_KINDS = ["oauth_google", "oauth_azure", "oauth_oidc", "aws_sso"] as const
 export type RefreshableCredentialKind = (typeof REFRESHABLE_CREDENTIAL_KINDS)[number]
 export function isRefreshableCredentialKind(kind: GatewayProviderCredentialKind): kind is RefreshableCredentialKind {
   return REFRESHABLE_CREDENTIAL_KINDS.some((entry) => entry === kind)
@@ -23,7 +23,7 @@ type CredentialRow = typeof GatewayProviderCredentialTable.$inferSelect
 type CredentialSnapshot = Pick<CredentialRow, "id" | "secret" | "expires_at" | "status"> & Partial<Pick<CredentialRow, "last_error">> & { kind: RefreshableCredentialKind }
 export type OauthCredentialRow = CredentialSnapshot & Pick<CredentialRow,
   "gateway_provider_id" | "credential_set_id" | "organization_id" | "subject" | "org_membership_id" | "updated_at" | "last_refreshed_at" | "refreshing_until"> & { secret_revision: string }
-export type OauthClient = { id: string; oauth_client_id: string | null; oauth_client_secret: string | null; oauth_tenant_id?: string | null; api_scope?: string | null }
+export type OauthClient = { id: string; oauth_client_id: string | null; oauth_client_secret: string | null; oauth_tenant_id?: string | null; api_scope?: string | null; api_issuer?: string | null }
 export type RefreshScope = { credentialId: CredentialRow["id"]; provider: OauthClient; subject: string; authorization: GatewayCredentialLookup }
 export type RefreshLock = { scope: RefreshScope; credential: OauthCredentialRow }
 
@@ -60,15 +60,17 @@ export type RefreshMemberToken = (input: {
 const providerIdsByKind: Record<RefreshableCredentialKind, readonly string[]> = {
   oauth_google: ["google-vertex", "google-vertex-anthropic"],
   oauth_azure: ["microsoft-foundry"],
+  oauth_oidc: [],
   aws_sso: ["amazon-bedrock", "amazon-bedrock-mantle"],
 }
 
 export function providerHoldsRefreshableKind(provider: { provider_id: string; settings: unknown }, kind: RefreshableCredentialKind) {
   return providerIdsByKind[kind].includes(provider.provider_id) || (kind === "oauth_azure" && liteLlmEntraScope(provider) !== null)
+    || (kind === "oauth_oidc" && liteLlmOidcSettings(provider) !== null)
 }
 
 export function isAdminRepairableKind(kind: GatewayProviderCredentialKind) {
-  return kind === "oauth_google" || kind === "oauth_azure"
+  return kind === "oauth_google" || kind === "oauth_azure" || kind === "oauth_oidc"
 }
 
 function isTokenMaterial(value: unknown): value is string {
@@ -157,6 +159,45 @@ const refreshMicrosoft: RefreshProtocol = async ({ secret, client, fetchToken })
   }) }
 }
 
+const refreshOidc: RefreshProtocol = async ({ secret, client, fetchToken }) => {
+  const parsed = parseGatewayProviderSecret("oauth_oidc", secret)
+  const refreshToken = parsed.kind === "oauth_oidc" ? parsed.token.refreshToken : undefined
+  if (parsed.kind !== "oauth_oidc" || !refreshToken || refreshToken.length > 32_768 || !/^[\x21-\x7e]+$/.test(refreshToken)) return { kind: "failed", error: "invalid_token_secret", permanent: true }
+  const identity = parsed.token.oidcIdentity
+  if (!identity || !client.api_issuer || !client.api_scope || identity.issuer !== client.api_issuer
+    || identity.clientId !== client.oauth_client_id || identity.scope !== client.api_scope) {
+    return { kind: "failed", error: "invalid_token_secret", permanent: true }
+  }
+  let tokenEndpoint: string
+  try {
+    tokenEndpoint = (await fetchOidcDiscovery(identity.issuer, fetchToken)).tokenEndpoint
+  } catch (error) {
+    if (error instanceof OidcDiscoveryError && error.code === "oidc_discovery_invalid") return { kind: "failed", error: "issuer_invalid", permanent: false }
+    return unavailable
+  }
+  let response: Response
+  let body: unknown
+  try {
+    response = await fetchToken(tokenEndpoint, {
+      method: "POST", redirect: "error",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: client.oauth_client_id ?? "", client_secret: client.oauth_client_secret ?? "" }),
+      signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
+    })
+    body = await response.json()
+  } catch { return unavailable }
+  if (!response.ok) {
+    const error = classifyOidcTokenError(response.status, body)
+    return { kind: "failed", error: error === "token_exchange_failed" ? "token_endpoint_unavailable" : error, permanent: error === "invalid_grant" }
+  }
+  const tokens = readOidcTokens(body, identity.scope)
+  if (!tokens) return { kind: "failed", error: "invalid_token_response", permanent: false }
+  if (!isOidcAccessTokenFromIssuer(tokens.accessToken, identity.issuer)) return { kind: "failed", error: "invalid_token_response", permanent: true }
+  return { kind: "refreshed", expiresIn: tokens.expiresIn, secret: JSON.stringify({
+    accessToken: tokens.accessToken, refreshToken: tokens.refreshToken ?? refreshToken, tokenType: "Bearer", oidcIdentity: identity,
+  }) }
+}
+
 const refreshAwsSso: RefreshProtocol = async ({ secret, fetchToken, requestedAt }) => {
   const parsed = parseGatewayProviderSecret("aws_sso", secret)
   if (parsed.kind !== "aws_sso") return { kind: "failed", error: "invalid_token_secret", permanent: true }
@@ -176,6 +217,7 @@ const refreshAwsSso: RefreshProtocol = async ({ secret, fetchToken, requestedAt 
 const protocols: Record<RefreshableCredentialKind, RefreshProtocol> = {
   oauth_google: refreshGoogle,
   oauth_azure: refreshMicrosoft,
+  oauth_oidc: refreshOidc,
   aws_sso: refreshAwsSso,
 }
 
@@ -186,7 +228,7 @@ export function needsOauthRefresh(credential: { expires_at: Date | null }, hasRe
 
 export function hasRefreshToken(secret: ReturnType<typeof parseGatewayProviderSecret>) {
   return secret.kind === "aws_sso" ? Boolean(secret.awsSso.refreshToken)
-    : secret.kind === "oauth_google" || secret.kind === "oauth_azure" ? Boolean(secret.token.refreshToken) : false
+    : secret.kind === "oauth_google" || secret.kind === "oauth_azure" || secret.kind === "oauth_oidc" ? Boolean(secret.token.refreshToken) : false
 }
 
 export function sameOauthVersion(a: OauthCredentialRow, b: OauthCredentialRow) {
@@ -219,6 +261,7 @@ export function createOauthRefresher(deps: {
   waitMs?: number
 }): RefreshMemberToken {
   const fetchToken = deps.tokenFetch ?? createInferenceEgressFetch({ allowedOrigins: new Set() })
+  const fetchIssuerToken = deps.tokenFetch ?? createInferenceEgressFetch()
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const pollMs = Math.max(1, deps.pollMs ?? 250)
   const attempts = Math.ceil((deps.waitMs ?? 5_000) / pollMs)
@@ -276,7 +319,7 @@ export function createOauthRefresher(deps: {
     }
     const requestedAt = clock()
     if (!current.refreshing_until || current.refreshing_until <= requestedAt) return latest("refresh_busy")
-    const result = await protocols[current.kind]({ secret: current.secret, client: input.provider, fetchToken, requestedAt })
+    const result = await protocols[current.kind]({ secret: current.secret, client: input.provider, fetchToken: current.kind === "oauth_oidc" ? fetchIssuerToken : fetchToken, requestedAt })
       .catch((): RefreshResult => ({ kind: "failed", error: "invalid_token_secret", permanent: true }))
     if (result.kind === "failed") {
       await deps.store.recordRefreshFailure({ lock, error: result.error, permanent: result.permanent, now: clock() })
@@ -325,7 +368,8 @@ export function createDbOauthRefreshStore(db: Db): OauthRefreshStore {
     if (set.credential_mode !== "member" || set.id !== scope.provider.id
       || set.oauth_client_id !== scope.provider.oauth_client_id || set.oauth_client_secret !== scope.provider.oauth_client_secret
       || (set.oauth_tenant_id ?? null) !== (scope.provider.oauth_tenant_id ?? null)
-      || liteLlmEntraScope(provider) !== (scope.provider.api_scope ?? null)) return null
+      || (liteLlmOidcSettings(provider)?.scope ?? liteLlmEntraScope(provider)) !== (scope.provider.api_scope ?? null)
+      || (liteLlmOidcSettings(provider)?.issuer ?? null) !== (scope.provider.api_issuer ?? null)) return null
     const [result] = await db.select({ credential: table, secret_revision: sql<string>`sha2(${table.secret}, 256)` })
       .from(table).where(where(scope))
     const row = result?.credential

@@ -78,7 +78,7 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
   const customProvider = isGatewayCustomProviderId(provider.providerId);
   const sets = provider.credentialSets ?? [];
   const memberSignInConfigured = sets.some((set) => set.credentialMode === "member" && set.configured);
-  const keyReady = litellm?.keySource === "entra" ? memberSignInConfigured
+  const keyReady = litellm?.keySource === "entra" || litellm?.keySource === "oidc" ? memberSignInConfigured
     : litellm ? litellm.hasSyncKey && (litellm.mode === "member" || provider.credentialStatus === "ready")
       : truefoundry ? truefoundry.hasAdminKey
         : provider.credentialStatus === "ready" || memberSignInConfigured || sets.some((set) => set.credentialMode === "org" && set.credentialStatus === "ready");

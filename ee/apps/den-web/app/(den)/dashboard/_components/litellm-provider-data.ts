@@ -1,20 +1,29 @@
 import type { GatewayLiteLlmAttentionReason, GatewayLiteLlmStatus, GatewayLiteLlmSyncResult } from "@openwork/types/den/gateway";
 import { auditOperationHeaders, type AuditOperationContext } from "@openwork/types/den/audit";
-import { microsoftApiScopeError, microsoftTenantIdSchema } from "@openwork/types/den/inference";
+import { microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError } from "@openwork/types/den/inference";
 import { z } from "zod";
 import { getRequestError, requestJson } from "../../_lib/den-flow";
+import { parseOrgSsoConnectionsPayload } from "../../_lib/den-org";
 import { readInferenceProviderFromPayload, type DenInferenceProvider } from "./inference-provider-request";
 
 export { LITELLM_PROVIDER_ID } from "@openwork-ee/gateway-catalog";
 export const LITELLM_DOC_URL = "https://docs.litellm.ai";
 export const LITELLM_ENTRA_DOC_URL = "https://openworklabs.com/docs/ai-gateway/litellm#microsoft-sign-in";
+export const LITELLM_OIDC_DOC_URL = "https://openworklabs.com/docs/ai-gateway/litellm#company-sso-sign-in";
 
-export type LiteLlmMode = "org" | "member" | "issued" | "entra";
+export type LiteLlmMode = "org" | "member" | "issued" | "entra" | "oidc";
 export type LiteLlmIssueStrategy = "per_team" | "mirror";
 export type LiteLlmMirrorFallback = "per_team" | "error";
 
 export type LiteLlmEntraInput = { tenantId: string; clientId: string; clientSecret: string; scope: string; models: string };
 export const EMPTY_LITELLM_ENTRA: LiteLlmEntraInput = { tenantId: "", clientId: "", clientSecret: "", scope: "", models: "" };
+
+export type LiteLlmOidcInput = { issuer: string; clientId: string; clientSecret: string; scope: string; models: string };
+export const EMPTY_LITELLM_OIDC: LiteLlmOidcInput = { issuer: "", clientId: "", clientSecret: "", scope: "", models: "" };
+
+export function isLiteLlmSignInMode(mode: LiteLlmMode): mode is "entra" | "oidc" {
+  return mode === "entra" || mode === "oidc";
+}
 
 export type LiteLlmCreateInput = {
   name: string;
@@ -25,10 +34,11 @@ export type LiteLlmCreateInput = {
   issueStrategy?: LiteLlmIssueStrategy;
   mirrorFallback?: LiteLlmMirrorFallback;
   entra?: LiteLlmEntraInput;
+  oidc?: LiteLlmOidcInput;
 };
 
 export function liteLlmStatusMode(status: Pick<GatewayLiteLlmStatus, "mode" | "keySource">): LiteLlmMode {
-  return status.mode === "org" ? "org" : status.keySource === "issued" ? "issued" : status.keySource === "entra" ? "entra" : "member";
+  return status.mode === "org" ? "org" : status.keySource === "issued" ? "issued" : status.keySource === "entra" ? "entra" : status.keySource === "oidc" ? "oidc" : "member";
 }
 
 export function parseLiteLlmModelList(value: string): string[] {
@@ -55,6 +65,20 @@ export function buildLiteLlmCreateBody(input: LiteLlmCreateInput) {
       ...access,
     };
   }
+  if (input.mode === "oidc") {
+    const oidc = input.oidc ?? EMPTY_LITELLM_OIDC;
+    return {
+      name: input.name.trim() || "LiteLLM",
+      baseUrl: input.baseUrl.trim(),
+      mode: input.mode,
+      oidcIssuer: normalizeLiteLlmOidcIssuer(oidc.issuer),
+      oidcScope: oidc.scope.trim(),
+      oauthClientId: oidc.clientId.trim(),
+      oauthClientSecret: oidc.clientSecret.trim(),
+      modelIds: parseLiteLlmModelList(oidc.models),
+      ...access,
+    };
+  }
   return {
     name: input.name.trim() || "LiteLLM",
     baseUrl: input.baseUrl.trim(),
@@ -71,11 +95,42 @@ export function liteLlmEntraError(entra: LiteLlmEntraInput, saved = false): stri
   if (!saved && !entra.clientSecret.trim()) return "Paste a client secret of your Entra app registration.";
   const scopeError = microsoftApiScopeError(entra.scope);
   if (scopeError) return scopeError;
-  const models = parseLiteLlmModelList(entra.models);
+  return liteLlmModelsError(entra.models);
+}
+
+function liteLlmModelsError(value: string): string | null {
+  const models = parseLiteLlmModelList(value);
   if (!models.length) return "Enter at least one LiteLLM model name, one per line.";
   if (models.some((model) => model.includes("*"))) return "Enter model names, not wildcards such as openai/*.";
   if (models.length > 500) return "Enter at most 500 models.";
   return null;
+}
+
+export function normalizeLiteLlmOidcIssuer(value: string) {
+  return value.trim().replace(/\/+$/, "");
+}
+
+export function liteLlmOidcError(oidc: LiteLlmOidcInput, saved = false): string | null {
+  const issuer = normalizeLiteLlmOidcIssuer(oidc.issuer);
+  let url: URL | null = null;
+  try { url = new URL(issuer); } catch { url = null; }
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.search || url.hash) {
+    return "Enter the issuer URL of your identity provider, for example https://example.okta.com/oauth2/default.";
+  }
+  if (!oidc.clientId.trim()) return "Enter the client ID of the app people sign in through.";
+  if (!saved && !oidc.clientSecret.trim()) return "Paste the client secret of that app.";
+  const scopeError = oidcApiScopeError(oidc.scope);
+  if (scopeError) return scopeError;
+  return liteLlmModelsError(oidc.models);
+}
+
+export function suggestedLiteLlmOidcIssuer(ssoIssuer: string): string {
+  const issuer = normalizeLiteLlmOidcIssuer(ssoIssuer);
+  try {
+    const url = new URL(issuer);
+    const okta = /\.(okta|oktapreview|okta-emea)\.com$/.test(url.hostname);
+    return okta && (url.pathname === "/" || url.pathname === "") ? `${url.origin}/oauth2/default` : issuer;
+  } catch { return issuer; }
 }
 
 export function liteLlmCreateError(input: LiteLlmCreateInput): string | null {
@@ -86,6 +141,7 @@ export function liteLlmCreateError(input: LiteLlmCreateInput): string | null {
     if (url.protocol !== "https:" && url.protocol !== "http:") return "The LiteLLM URL must start with https://.";
   } catch { return "Enter a full URL, for example https://litellm.example.com."; }
   if (input.mode === "entra") return liteLlmEntraError(input.entra ?? EMPTY_LITELLM_ENTRA);
+  if (input.mode === "oidc") return liteLlmOidcError(input.oidc ?? EMPTY_LITELLM_OIDC);
   if (!input.apiKey.trim()) return input.mode === "org" ? "Paste the LiteLLM key everyone will share."
     : input.mode === "issued" ? "Paste a LiteLLM admin key so OpenWork can create each person's key."
       : "Paste a LiteLLM admin key so OpenWork can read your models and teams.";
@@ -97,11 +153,11 @@ export function liteLlmKeyLabel(mode: LiteLlmMode) {
 }
 
 export function liteLlmModeLabel(mode: LiteLlmMode) {
-  return mode === "org" ? "One organization key" : mode === "issued" ? "OpenWork creates keys" : mode === "entra" ? "Microsoft sign-in" : "Each person's own key";
+  return mode === "org" ? "One organization key" : mode === "issued" ? "OpenWork creates keys" : mode === "entra" ? "Microsoft sign-in" : mode === "oidc" ? "Company SSO sign-in" : "Each person's own key";
 }
 
-export function liteLlmModeOptions(): Array<{ value: LiteLlmMode; label: string }> {
-  const modes: LiteLlmMode[] = ["org", "member", "issued", "entra"];
+export function liteLlmModeOptions(options: { companySso?: boolean } = {}): Array<{ value: LiteLlmMode; label: string }> {
+  const modes: LiteLlmMode[] = ["org", "member", "issued", "entra", ...(options.companySso ? ["oidc" as const] : [])];
   return modes.map((value) => ({ value, label: liteLlmModeLabel(value) }));
 }
 
@@ -121,11 +177,11 @@ export function liteLlmAttentionLabel(reason: GatewayLiteLlmAttentionReason) {
 }
 
 export function liteLlmSpendLabel(status: Pick<GatewayLiteLlmStatus, "spendTracking"> & { keySource?: GatewayLiteLlmStatus["keySource"] }) {
-  return status.spendTracking ? "Tracked, priced from LiteLLM" : status.keySource === "entra" ? "Not tracked, LiteLLM budgets each person" : "Not tracked, LiteLLM budgets each key";
+  return status.spendTracking ? "Tracked, priced from LiteLLM" : status.keySource === "entra" || status.keySource === "oidc" ? "Not tracked, LiteLLM budgets each person" : "Not tracked, LiteLLM budgets each key";
 }
 
 export function liteLlmAccessTitle(mode: LiteLlmMode) {
-  return mode === "org" ? "Who can use it" : mode === "issued" ? "Who gets a key" : mode === "entra" ? "Who can sign in" : "Who can connect a key";
+  return mode === "org" ? "Who can use it" : mode === "issued" ? "Who gets a key" : isLiteLlmSignInMode(mode) ? "Who can sign in" : "Who can connect a key";
 }
 
 export function liteLlmAccessGroupId(provider: Pick<DenInferenceProvider, "litellm" | "modelGroups">): string | null {
@@ -199,6 +255,25 @@ export function liteLlmEntraUpdateSignsPeopleOut(body: Record<string, string | s
   return ["oauthTenantId", "oauthClientId", "oauthClientSecret", "oauthScope"].some((key) => key in body);
 }
 
+export function buildLiteLlmOidcUpdateBody(saved: LiteLlmOidcInput, next: LiteLlmOidcInput): Record<string, string | string[]> | null {
+  const body: Record<string, string | string[]> = {};
+  if (normalizeLiteLlmOidcIssuer(next.issuer) !== normalizeLiteLlmOidcIssuer(saved.issuer)) body.oidcIssuer = normalizeLiteLlmOidcIssuer(next.issuer);
+  if (next.clientId.trim() !== saved.clientId.trim()) body.oauthClientId = next.clientId.trim();
+  if (next.clientSecret.trim()) body.oauthClientSecret = next.clientSecret.trim();
+  if (next.scope.trim() !== saved.scope.trim()) body.oidcScope = next.scope.trim();
+  const models = parseLiteLlmModelList(next.models);
+  if (JSON.stringify(models) !== JSON.stringify(parseLiteLlmModelList(saved.models))) body.modelIds = models;
+  return Object.keys(body).length ? body : null;
+}
+
+export function liteLlmOidcUpdateSignsPeopleOut(body: Record<string, string | string[]>): boolean {
+  return ["oidcIssuer", "oauthClientId", "oauthClientSecret", "oidcScope"].some((key) => key in body);
+}
+
+export async function updateLiteLlmOidc(providerId: string, body: Record<string, string | string[]>, auditContext?: AuditOperationContext) {
+  return updateLiteLlm(providerId, body, auditContext, "Could not save the company sign-in settings");
+}
+
 export async function updateLiteLlmEntra(providerId: string, body: Record<string, string | string[]>, auditContext?: AuditOperationContext) {
   return updateLiteLlm(providerId, body, auditContext, "Could not save the Microsoft sign-in settings");
 }
@@ -222,4 +297,15 @@ export function liteLlmSyncSummary(sync: GatewayLiteLlmSyncResult) {
   if (sync.members.rejected) parts.push(`${sync.members.rejected} ${sync.members.rejected === 1 ? "key" : "keys"} rejected by LiteLLM`);
   if (sync.members.removed) parts.push(`${sync.members.removed} ${sync.members.removed === 1 ? "person" : "people"} lost access`);
   return `Synced ${parts.join(", ")}.`;
+}
+
+export async function loadLiteLlmOidcPrefill(orgId: string): Promise<{ issuer: string; clientId: string; oktaDefault: boolean } | null> {
+  try {
+    const { response, payload } = await requestJson("/v1/sso/connections", { method: "GET", headers: { "x-openwork-legacy-org-id": orgId } }, 12000);
+    if (!response.ok) return null;
+    const connection = parseOrgSsoConnectionsPayload(payload).find((entry) => entry.kind === "oidc" && entry.status === "enabled");
+    if (!connection) return null;
+    const issuer = suggestedLiteLlmOidcIssuer(connection.issuer);
+    return { issuer, clientId: connection.oidc?.clientId ?? "", oktaDefault: issuer !== normalizeLiteLlmOidcIssuer(connection.issuer) };
+  } catch { return null; }
 }
