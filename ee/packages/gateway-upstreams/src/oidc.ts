@@ -100,11 +100,6 @@ export function classifyOidcTokenError(status: number, body: unknown): OidcToken
   return "token_exchange_failed"
 }
 
-/** Authorization errors a `prompt=none` attempt answers with when the person must sign in or consent themselves. */
-export function isOidcInteractionRequired(error: unknown) {
-  return error === "login_required" || error === "interaction_required" || error === "consent_required" || error === "account_selection_required"
-}
-
 export type OidcTokens = { accessToken: string; refreshToken: string | null; expiresIn: number; idToken: string | null; scope: string | null }
 
 /**

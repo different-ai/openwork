@@ -9,7 +9,7 @@ import { readInferenceProviderFromPayload, type DenInferenceProvider } from "./i
 export { LITELLM_PROVIDER_ID } from "@openwork-ee/gateway-catalog";
 export const LITELLM_DOC_URL = "https://docs.litellm.ai";
 export const LITELLM_ENTRA_DOC_URL = "https://openworklabs.com/docs/ai-gateway/litellm#microsoft-sign-in";
-export const LITELLM_OIDC_DOC_URL = "https://openworklabs.com/docs/ai-gateway/litellm#company-sso-sign-in";
+export const LITELLM_OIDC_DOC_URL = "https://openworklabs.com/docs/ai-gateway/litellm-company-sso";
 
 export type LiteLlmMode = "org" | "member" | "issued" | "entra" | "oidc";
 export type LiteLlmIssueStrategy = "per_team" | "mirror";

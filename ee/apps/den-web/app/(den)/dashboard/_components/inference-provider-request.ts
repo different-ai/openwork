@@ -181,7 +181,7 @@ export const MEMBER_SIGN_IN_DOC_URLS: Record<GatewayMemberSignInMethod, string> 
   google: "https://openworklabs.com/docs/ai-gateway/google-agent-platform",
   aws_sso: "https://openworklabs.com/docs/ai-gateway/amazon-bedrock",
   microsoft: "https://openworklabs.com/docs/ai-gateway/microsoft-foundry",
-  oidc: "https://openworklabs.com/docs/ai-gateway/litellm#company-sso-sign-in",
+  oidc: "https://openworklabs.com/docs/ai-gateway/litellm-company-sso",
 };
 
 export type AwsSsoInput = GatewayAwsSsoSettings;
