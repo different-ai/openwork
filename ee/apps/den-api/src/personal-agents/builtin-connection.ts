@@ -1,13 +1,13 @@
 import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
 import { personalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { toolPermissionRefusal, type ToolPermissionRefusal } from "../tool-permissions/dispatch.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME } from "./connector-access.js"
+import { COMPUTER_CONNECTION_ID, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME } from "./connector-access.js"
 import { personalAgentExecutionContext, personalAgentPolicyRefusal } from "./permissions-dispatch.js"
 
 export { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME }
 
 export function isBuiltInAgentConnection(connectionId: string): boolean {
-  return connectionId === OPENWORK_CONNECTION_ID || Object.hasOwn(NATIVE_OAUTH_PROVIDERS, connectionId)
+  return connectionId === OPENWORK_CONNECTION_ID || connectionId === COMPUTER_CONNECTION_ID || Object.hasOwn(NATIVE_OAUTH_PROVIDERS, connectionId)
 }
 
 type Operation = { name: string; method: string; path: string; operation: { summary?: string } }
@@ -19,6 +19,12 @@ export function operationTool(operation: Operation) {
     title: (operation.operation.summary ?? operation.name).slice(0, 240),
     annotations: { readOnlyHint: method === "GET" || method === "HEAD", destructiveHint: method === "DELETE" },
   }
+}
+
+export const SKILLS_TOOL = { name: "get_skill", title: "Read your skills", annotations: { readOnlyHint: true, destructiveHint: false } } as const
+
+export function openWorkConnectionTools(operations: readonly Operation[]) {
+  return [...operations.map(operationTool), SKILLS_TOOL]
 }
 
 const ORGANIZATION_AGENT_PATHS = ["/v1/org/personal-agent-policy", "/v1/org/personal-agents"]

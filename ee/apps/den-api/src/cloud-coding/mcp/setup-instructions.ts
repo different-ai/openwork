@@ -17,7 +17,7 @@ export function buildCloudCodingSetup(input: SetupInput): { setupCommand: string
   return {
     setupCommand: `mkdir -p ${root} && curl -fsSL ${shellQuote(`${api}/v1/cloud-coding/gateway/helper.mjs`)} -o ${helper} && node ${helper} setup --api ${shellQuote(api)} --code ${shellQuote(input.setupCode)} --root ${root}`,
     instructions: [
-      "Run the returned setupCommand once in this chat's shell. The setup code is single use and expires after 10 minutes. Never share the setup code or task token.",
+      "Run the returned setupCommand once in this chat's own shell, never on another computer through computers:shell. The setup code is single use and expires after 10 minutes. Never share the setup code or task token.",
       `Work in ${shellQuote(input.workFolder)}. Confirm install and test commands from the repository itself (README, package.json, Makefile, or CI config). Make the smallest change that completes the task and run the tests that cover it.`,
       "Never push with git or look for other credentials. Never change files under .github/workflows. Report tests honestly: if keys are missing, say what could not run and report not_run or failed, as appropriate.",
       `When ready, write the pull request description to ${body} and run this command with the placeholders replaced:`,

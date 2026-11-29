@@ -115,6 +115,28 @@ CREATE TABLE `cloud_coding_repository` (
 	CONSTRAINT `cloud_coding_repository_org_github` UNIQUE(`organization_id`,`github_repository_id`)
 );
 --> statement-breakpoint
+CREATE TABLE `cloud_coding_slack_notice` (
+	`approval_id` varchar(64) NOT NULL,
+	`organization_id` varchar(64) NOT NULL,
+	`org_membership_id` varchar(64) NOT NULL,
+	`connection_id` varchar(64) NOT NULL,
+	`event_id` varchar(64) NOT NULL,
+	`team_id` varchar(64) NOT NULL,
+	`channel_id` varchar(64) NOT NULL,
+	`thread_ts` varchar(64) NOT NULL,
+	`requester_slack_user_id` varchar(64) NOT NULL,
+	`message_ts` varchar(64),
+	`shown_status` enum('pending','approved','denied','pushed','expired','superseded'),
+	`continued_at` timestamp(3),
+	`attempts` int NOT NULL DEFAULT 0,
+	`available_at` timestamp(3) NOT NULL DEFAULT (now()),
+	`lease_until` timestamp(3),
+	`lease_owner` varchar(64),
+	`created_at` timestamp(3) NOT NULL DEFAULT (now()),
+	`updated_at` timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+	CONSTRAINT `cloud_coding_slack_notice_approval_id` PRIMARY KEY(`approval_id`)
+);
+--> statement-breakpoint
 CREATE TABLE `cloud_coding_task` (
 	`id` varchar(64) NOT NULL,
 	`organization_id` varchar(64) NOT NULL,
@@ -131,6 +153,10 @@ CREATE TABLE `cloud_coding_task` (
 	`token_expires_at` timestamp(3),
 	`remote_session_id` varchar(128),
 	`worker_id` varchar(64),
+	`surface` enum('workbot','slack','web') NOT NULL DEFAULT 'web',
+	`conversation_id` varchar(240),
+	`run_token_id` varchar(64),
+	`runner_message_id` varchar(160),
 	`failure_code` varchar(64),
 	`created_at` timestamp(3) NOT NULL DEFAULT (now()),
 	`updated_at` timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -143,4 +169,5 @@ CREATE INDEX `cloud_coding_pull_request_org_opened` ON `cloud_coding_pull_reques
 CREATE INDEX `cloud_coding_push_approval_member_status` ON `cloud_coding_push_approval` (`organization_id`,`org_membership_id`,`status`);--> statement-breakpoint
 CREATE INDEX `cloud_coding_push_approval_task` ON `cloud_coding_push_approval` (`task_id`);--> statement-breakpoint
 CREATE INDEX `cloud_coding_repository_org_name` ON `cloud_coding_repository` (`organization_id`,`full_name`);--> statement-breakpoint
+CREATE INDEX `cloud_coding_slack_notice_queue` ON `cloud_coding_slack_notice` (`available_at`);--> statement-breakpoint
 CREATE INDEX `cloud_coding_task_member_status` ON `cloud_coding_task` (`organization_id`,`org_membership_id`,`status`);

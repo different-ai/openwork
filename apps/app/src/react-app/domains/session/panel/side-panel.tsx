@@ -23,6 +23,7 @@ import { AGENT_VIEWPORTS, DEFAULT_AGENT_VIEWPORT, type AgentViewportKey } from "
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import {
   InputGroup,
@@ -59,7 +60,6 @@ import {
   hasNativeBrowserOccluder,
 } from "./utils";
 import { computeBrowserBounds, createBrowserBoundsSync } from "./browser-bounds-sync";
-import { browserOperationLabels } from "./browser-status";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
 import { isBrowserSecretsDialogTarget } from "./browser-secrets";
@@ -84,6 +84,7 @@ type SidePanelProps = {
   onShowEmptyChooser: () => void;
   onOpenFiles: () => void;
   compactChrome?: boolean;
+  titlebar?: boolean;
   files?: OpenTarget[];
   onOpenFile?: (target: OpenTarget) => void;
   onOpenBrowser?: () => void;
@@ -385,19 +386,7 @@ export function BrowserPanelContent({
     <>
       {failure?.owner === failureOwner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
         actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
-      {isAvailable && tab.browserTask ? (
-        <div data-browser-shortcut-tab={tab.id} className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
-          <span className="shrink-0 font-medium">Built-in browser</span>
-          <span role="status" className="min-w-0 flex-1 truncate text-muted-foreground">
-            {tab.browserTask?.status === "paused" ? "You have control · your next message hands it back" : tab.browserTask?.status === "running" ? browserOperationLabels[tab.browserTask.operation ?? ""] ?? "Working on this page" : tab.browserTask?.status === "needs_attention" ? browserOperationLabels[tab.browserTask.operation ?? ""] ?? "Review this page" : "This conversation's tab"}
-          </span>
-          <Button variant="outline" size="sm" className="h-6 px-2 text-xs"
-            onClick={() => { void window.__OPENWORK_ELECTRON__?.browser?.taskControl?.(tab.id, tab.browserTask?.status === "paused" ? "resume" : "pause"); }}>
-            {tab.browserTask?.status === "paused" ? "Resume browser" : "Take over"}
-          </Button>
-        </div>
-      ) : null}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+      <div data-browser-toolbar className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
         {isAvailable ? (
           <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
             <Tooltip>
@@ -586,7 +575,7 @@ export function BrowserPanelContent({
           {tab.loadError.message}
         </div>
       ) : null}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div data-browser-page className="relative min-h-0 flex-1 overflow-hidden">
         {isAvailable ? (
           <div ref={contentRef} data-browser-shortcut-tab={tab.id} className={`h-full overflow-hidden${tab.agentViewport ? " bg-muted" : ""}`}>
             {blockedSite && !suspended ? (
@@ -632,6 +621,7 @@ export function SidePanel({
   sideChat,
   onOpenRemoteTask,
   compactChrome = false,
+  titlebar = false,
   files,
   onOpenFile,
   onOpenBrowser,
@@ -829,9 +819,10 @@ export function SidePanel({
           event.stopPropagation();
         }}
       >
-        {!(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <div className="shrink-0 border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
-          <div className="flex h-10 items-center gap-1 border-b border-border/60 px-2">
-            <div className="no-scrollbar min-w-0 flex-1 overflow-x-auto">
+        {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <div data-panel-titlebar-row={titlebar ? "" : undefined} className={cn("shrink-0", titlebar ? null : "border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150")}>
+          <div data-panel-titlebar={titlebar ? "" : undefined} className={cn("flex items-center gap-1", titlebar ? "window-titlebar pe-2 electron:titlebar-drag [&_[data-panel-tab-active=true]]:bg-dls-surface [&_[data-panel-tab-active=true]]:shadow-sm" : "h-10 border-b border-border/60 px-2")}>
+            {titlebar ? <span data-panel-titlebar-separator aria-hidden="true" className="me-1 h-4 w-px shrink-0 bg-foreground/20" /> : null}
+            <div className={cn("no-scrollbar min-w-0 overflow-x-auto", titlebar ? "titlebar-no-drag" : "flex-1")}>
               <PanelTabList
                 values={tabs.map((tab) => tab.id)}
                 onReorder={reorderTabs}
@@ -867,7 +858,7 @@ export function SidePanel({
                 />
                 <TooltipContent>{compactChrome ? "Choose panel destination" : "New tab"}</TooltipContent>
               </Tooltip>
-            ) : !activeTab ? (
+            ) : !activeTab && !titlebar ? (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -877,8 +868,21 @@ export function SidePanel({
                 <X />
               </Button>
             ) : null}
+            {titlebar ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="ms-auto rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag"
+                onClick={onClose}
+                aria-label="Close side panel"
+                title="Close side panel"
+              >
+                <PanelRight />
+              </Button>
+            ) : null}
           </div>
         </div> : null}
+        <div data-panel-card={titlebar ? "" : undefined} className={titlebar ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-r-[14px] border border-border bg-dls-surface [&_[data-browser-toolbar]]:!bg-transparent [&_[data-browser-toolbar]]:!backdrop-filter-none [&_[data-browser-page]]:mx-1.5 [&_[data-browser-page]]:mb-1.5" : "contents"}>
         {!activeTab ? (
           <PanelEmpty
             view={emptyView}
@@ -948,6 +952,7 @@ export function SidePanel({
             />
           </div>
         ) : null}
+        </div>
       </div>
     </TooltipProvider>
   );

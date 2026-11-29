@@ -74,6 +74,11 @@ and hands the same agent one setup command to run in its own shell.
 | Slack thread, Workbot web | That conversation's own Linux computer | `/workspace/cloud-coding/<taskId>` |
 | OpenWork Web chat | The chat's cloud computer | `/tmp/openwork-cloud-coding/<key>/<taskId>`, `<key>` being the first 16 hex characters of `sha256(conversation id)` |
 
+With [Computers](../computers/README.md) on, Workbot can also send shell and
+file calls to a person's own laptop. Cloud coding never uses that path: the
+setup command belongs in the conversation's own shell, and a laptop's sandbox
+has no network, so the helper could not reach Den or GitHub from there.
+
 **The computer never holds a credential that can write to GitHub.** It gets a
 task credential for Den's git gateway and, on request, a GitHub installation
 token limited to one repository and `contents: read`. Pushes and pull requests
@@ -385,8 +390,8 @@ up to date by the Slack assistant worker (`DEN_SLACK_ASSISTANT_WORKER_ENABLED`).
 ## Rollout
 
 1. Create the GitHub App and set the variables above on Den API (cloud).
-2. Apply migrations `0223_cloud_coding` and `0224_cloud_coding_surfaces`, and
-   rebuild the cloud computer snapshot.
+2. Apply migration `0226_cloud_coding` and rebuild the cloud computer
+   snapshot.
 3. Turn `cloudCoding` on for our own organization in `/admin`, connect one
    test repository and open one pull request end to end from each of Slack,
    Workbot web and OpenWork Web.

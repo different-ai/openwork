@@ -131,6 +131,19 @@ function permissionCopy(permission: string): Pick<PermissionPresentation, "title
   };
 }
 
+function permissionTitle(permission: PendingPermission, title: string): string {
+  const name = permission.metadata?.computer;
+  const computer = typeof name === "string" ? name.trim() : "";
+  if (!computer) return title;
+  switch (permission.permission) {
+    case "bash":
+    case "shell": return t("session.permission_title_shell_on_computer", { computer });
+    case "edit": return t("session.permission_title_edit_on_computer", { computer });
+    case "read": return t("session.permission_title_read_on_computer", { computer });
+    default: return t("session.permission_title_on_computer", { title: title.replace(/\s*[?？]$/, ""), computer });
+  }
+}
+
 function fileChangeLine(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
@@ -258,7 +271,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   return (
     <ComposerApprovalPanel data-permission-approval="">
       <ComposerApprovalHeader stacked={canAlways} icon={<Icon size={16} strokeWidth={1.9} />}
-        title={presentation?.title ?? remote?.remotePermission.title}
+        title={permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title}
         actions={<ComposerApprovalActions disabled={props.busy || !(remote || local?.respondPermission)}
           onDeny={() => respond("reject")} onAllowOnce={() => respond("once")}>
             {canRemember ? (

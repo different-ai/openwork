@@ -6,7 +6,7 @@ import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
 import { Effect } from "effect"
 import { z } from "zod"
 import { connectionActionAppSchemaVersion } from "@openwork/types/connection-action-app"
-import type { FeatureMap } from "../features.js"
+import { organizationFeatureEnabled, type FeatureMap } from "../features.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { AuditUnavailableError, auditUnavailableToolResult, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus, type McpAuditPrincipal } from "../audit/mcp-service-audit.js"
 import type { AuditServiceActionName } from "../audit/service-actions.js"
@@ -103,8 +103,9 @@ import {
 } from "./search.js"
 import { externalToolContent } from "./tool-content.js"
 import { capabilityCallInput } from "./capability-tool.js"
+import { computerSource } from "./computer-capabilities.js"
 
-export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "slackSendAsBot", "cloudCoding", "admin"] as const
+export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "cloudCoding", "admin"] as const
 export type CapabilitySourceKind = (typeof CAPABILITY_SOURCE_KINDS)[number]
 
 const SCRIPT_SOURCE_KINDS: readonly CapabilitySourceKind[] = CAPABILITY_SOURCE_KINDS.filter((kind) => kind !== "admin")
@@ -116,6 +117,7 @@ export type ParsedCapability =
   | { kind: "marketplace"; name: string; configObjectId: string; pluginId: string }
   | { kind: "builtinSkill"; name: string }
   | { kind: "remoteSession"; name: string; action: RemoteSessionAction }
+  | { kind: "computers"; name: string }
   | { kind: "slackSendAsBot"; name: string }
   | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" }
   | { kind: "admin"; name: string; toolName: string }
@@ -152,6 +154,7 @@ export type CapabilityRegistryContext = {
   managedDeploymentsEnabled: boolean
   artifactStorageEnabled?: boolean
   toolPermissionsEnabled?: boolean
+  slackRichMessagesEnabled?: boolean
   limitedAgentRun: boolean
   agentExecution: boolean
   agentToolFilter: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
@@ -174,7 +177,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -228,6 +231,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     managedDeploymentsEnabled: input.organizationFeatures.managedDeployments === true,
     artifactStorageEnabled: input.organizationFeatures.artifactStorage === true,
     toolPermissionsEnabled: input.organizationToolPermissions,
+    slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,
@@ -844,7 +848,7 @@ const slackSendAsBotSource: CapabilitySource = {
   parseName: (name) => isSlackSendAsBotCapabilityName(name) ? { kind: "slackSendAsBot", name } : null,
   search: async (ctx, query) => {
     if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || !slackSendAsBotAvailable(ctx)) return []
-    return searchSlackSendAsBotCapability(query)
+    return searchSlackSendAsBotCapability(query, { rich: ctx.slackRichMessagesEnabled === true })
   },
   enumerate: () => Promise.resolve([]),
   execute: async (ctx, parsed, input) => {
@@ -854,6 +858,7 @@ const slackSendAsBotSource: CapabilitySource = {
       userId: ctx.principal.userId,
       memberId: ctx.member?.orgMembershipId ?? null,
       hasWriteScope: ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE),
+      richEnabled: ctx.slackRichMessagesEnabled === true,
       body: input.body,
     })
     if (!ctx.audit) return run()
@@ -914,6 +919,7 @@ export const CAPABILITY_SOURCES: Record<CapabilitySourceKind, CapabilitySource> 
   marketplace: marketplaceSource,
   builtinSkill: builtinSkillSource,
   remoteSession: remoteSessionSource,
+  computers: computerSource,
   slackSendAsBot: slackSendAsBotSource,
   cloudCoding: cloudCodingSource,
   admin: adminSource,
@@ -962,6 +968,9 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
         const source = sources[kind]
         const parsed = source.parseName(input.name)
         if (!parsed) continue
+        if (parsed.kind === "computers" && (!ctx.member || !await organizationFeatureEnabled(ctx.organizationId, "computers", { userId: ctx.principal.userId }))) {
+          return unknownCapabilityResult(input.name)
+        }
         const refusal = await personalAgentRunDispatchRefusal(ctx.principal.scopes, ctx.organizationId)
         if (refusal) return capabilityErrorResult(refusal)
         if (ctx.agentExecution && capabilityHasNoApprovalPath(parsed)) {
@@ -1002,6 +1011,7 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
 
 function capabilityHasNoApprovalPath(parsed: ParsedCapability): boolean {
   if (parsed.kind === "admin" || parsed.kind === "slackSendAsBot") return true
+  if (parsed.kind === "computers") return parsed.name !== "computers:list"
   if (parsed.kind === "cloudCoding") return parsed.action === "start"
   return parsed.kind === "remoteSession" && !["read", "list", "targets", "status"].includes(parsed.action)
 }
