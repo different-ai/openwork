@@ -14,6 +14,7 @@ import {
   denLegacyProviders,
   desktopCloudProviders,
 } from "./providers.ts";
+import { denLiteLlmCompanySsoForm } from "./litellm-company-sso.ts";
 import { openworkWebTab } from "./web-tab.ts";
 
 export const shots: Shot[] = [
@@ -31,4 +32,5 @@ export const shots: Shot[] = [
   denLegacyProviderCustomForm,
   denLegacyProviderDetail,
   desktopCloudProviders,
+  denLiteLlmCompanySsoForm,
 ];

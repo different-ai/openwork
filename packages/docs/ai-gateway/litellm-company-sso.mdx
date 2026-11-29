@@ -1,0 +1,106 @@
+---
+title: "Sign in to LiteLLM with your company SSO"
+sidebarTitle: "LiteLLM with company SSO"
+description: "Let each person sign in to your LiteLLM proxy with your OpenID Connect identity provider, such as Okta, instead of a LiteLLM key."
+noindex: true
+---
+
+<Warning>
+Company SSO sign-in is in private alpha. OpenWork does not officially support this feature yet, and how it works may change. To try it, ask your OpenWork contact to turn it on for your organization.
+</Warning>
+
+Use this when your [LiteLLM proxy](/ai-gateway/litellm) runs LiteLLM's JWT auth with an OpenID Connect identity provider other than Microsoft Entra ID, such as Okta, Auth0, Keycloak or Ping. For Entra ID, use [Microsoft sign-in](/ai-gateway/litellm#microsoft-sign-in).
+
+Each person signs in once in the browser. OpenWork keeps and renews the sign-in on the server, and sends the person's own **access token** to LiteLLM. You enter the model names, LiteLLM budgets each person, and OpenWork's spend limits don't apply.
+
+OpenWork sends the person to your identity provider's normal sign-in page. If they're already signed in there in that browser, the identity provider can skip straight back to OpenWork.
+
+## What you need
+
+- A LiteLLM proxy with JWT auth turned on (`enable_jwt_auth: true`), reachable from OpenWork over HTTPS.
+- An administrator of your identity provider who can add an app, a scope and an access rule.
+- **Company SSO sign-in** turned on for your organization.
+
+## 1. Add an app in your identity provider
+
+Create an OpenID Connect **web** app for OpenWork with a client secret. Allow the **Authorization Code** and **Refresh Token** grants, and assign the people who may use the models. Leave the redirect URI for later: you copy it from OpenWork after you save the provider.
+
+In Okta, go to **Applications → Applications → Create App Integration**, choose **OIDC - OpenID Connect** and **Web Application**, and select **Refresh Token** under **Grant type**.
+
+## 2. Pick the authorization server and add a scope
+
+The issuer must be an authorization server that issues access tokens LiteLLM can check, with an API scope you add.
+
+In Okta, use a custom authorization server, not your Okta org's own sign-in server: Okta's org server issues tokens only Okta can check.
+
+1. Go to **Security → API → Authorization Servers** and open **default** (or your own server). Copy its **Issuer**, such as `https://<your-org>.okta.com/oauth2/default`, and note its **Audience**, `api://default` unless you changed it.
+
+   ![The Okta default authorization server with its issuer URL and audience](/images/ai-gateway-litellm-company-sso/okta-authorization-server.png)
+
+2. On **Scopes**, select **Add Scope** and name it, for example `litellm.access`. Choose **Implicit** consent so people aren't asked to approve it.
+
+   ![Adding the litellm.access scope in Okta](/images/ai-gateway-litellm-company-sso/okta-add-scope.png)
+
+3. On **Access Policies**, add a policy assigned to your OpenWork app, then a rule that allows the **Authorization Code** grant for the assigned people and your scope. Without a rule, Okta refuses the sign-in with **Policy evaluation failed for this request**.
+
+   ![An Okta access policy for the OpenWork app with a rule for the Authorization Code grant](/images/ai-gateway-litellm-company-sso/okta-access-policy.png)
+
+For other identity providers, use the issuer that signs access tokens for your API, with a custom scope for it.
+
+## 3. Let LiteLLM accept the tokens
+
+Add the issuer to `litellm_jwtauth.issuers`, with its signing keys and the access token's audience. LiteLLM picks the entry whose `issuer` matches the token's `iss`, so you can keep an Entra ID entry next to it.
+
+```yaml
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    user_id_upsert: true
+    issuers:
+      - issuer: "https://<your-org>.okta.com/oauth2/default"
+        jwks_url: "https://<your-org>.okta.com/oauth2/default/v1/keys"
+        audience: "api://default"
+        user_id_jwt_field: "uid"
+```
+
+Okta puts the person's user ID in `uid` and the scopes in `scp`, not `scope`. The person must resolve to a LiteLLM user or team allowed to call every model you list.
+
+## 4. Add the provider in OpenWork
+
+1. Go to **AI Gateway → AI Providers → Add a provider → LiteLLM** and enter your proxy URL.
+2. Choose **Company SSO sign-in**, then enter the **Issuer URL**, **Client ID**, **Client secret**, **API scope** (for example `litellm.access`) and the model names. If your organization's SSO uses OpenID Connect, OpenWork fills in the issuer and client ID from it. You can use the same app or a separate one.
+
+   ![The Add LiteLLM form in OpenWork with Company SSO sign-in chosen and an Okta issuer, client and scope filled in](/images/ai-gateway-litellm-company-sso/openwork-add-litellm.png)
+
+3. Choose who can sign in, then select **Connect LiteLLM**. OpenWork checks that the issuer's discovery document names exactly that issuer.
+4. On the provider page, copy the **Redirect URI** and add it to the app's **Sign-in redirect URIs**.
+
+OpenWork asks for `openid profile offline_access` and your API scope, and keeps a sign-in only when its access token comes from the issuer you entered. Changing the issuer, client ID, client secret or API scope signs everyone out. Editing the model list does not.
+
+## 5. Sign in
+
+Each person selects **Connect** on the provider in **My Library → Models**. OpenWork opens a page in the browser; they select **Continue to Company SSO** and sign in with your identity provider.
+
+![The OpenWork page that sends the person to their company sign-in](/images/ai-gateway-litellm-company-sso/openwork-continue-to-sso.png)
+
+When the sign-in works, OpenWork checks it with LiteLLM before it confirms.
+
+![OpenWork confirming that company sign-in is connected and verified with LiteLLM](/images/ai-gateway-litellm-company-sso/openwork-connected.png)
+
+People stay signed in as long as your identity provider keeps renewing their sign-in. **Sign out** erases the person's sign-in in OpenWork.
+
+## Troubleshooting
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| The issuer is refused when you save | The URL is not an OpenID Connect issuer, can't be reached, or its discovery document names a different issuer | Enter the issuer exactly as its `/.well-known/openid-configuration` names it. For Okta, add `/oauth2/default` or your authorization server's ID |
+| The identity provider shows a redirect URI error | The redirect URI is missing or different | Copy it again from the provider page into the app's sign-in redirect URIs |
+| Sign-in says **An administrator must repair this provider** | Your identity provider refused the client ID or client secret, for example because the secret was rotated | Copy an active client secret from the app and save it on the provider. This signs everyone out |
+| Okta says **Policy evaluation failed for this request** | No access policy rule on the authorization server allows your app and grant | Add a rule for the Authorization Code grant, as in [step 2](#2-pick-the-authorization-server-and-add-a-scope) |
+| Sign-in works, but LiteLLM answers `Invalid issuer` or `Audience doesn't match` | LiteLLM's `issuers` entry doesn't match the token's `iss` or `aud` | Use the same issuer as in OpenWork and the authorization server's audience, such as `api://default` |
+| Sign-in works, but LiteLLM refuses a model (`403`) | The person's LiteLLM user or team doesn't allow that model, or their budget is reached | Grant the model in LiteLLM, or remove it from the provider's model list in OpenWork |
+| **Company SSO sign-in** isn't offered | It isn't turned on for your organization | Ask your OpenWork contact |
+
+## API
+
+`POST /v1/inference-providers/litellm` with mode `oidc`, and `PATCH /v1/inference-providers/{id}/litellm` to change the issuer, client, scope or model list.

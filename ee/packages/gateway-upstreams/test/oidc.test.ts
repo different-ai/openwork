@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
-import { classifyOidcTokenError, clearOidcDiscoveryCache, fetchOidcDiscovery, isOidcAccessTokenFromIssuer, isOidcInteractionRequired, OidcDiscoveryError, oidcSignInScopes, oidcUrlAllowed, readOidcDiscovery, readOidcTokens } from "../src/oidc.js"
+import { classifyOidcTokenError, clearOidcDiscoveryCache, fetchOidcDiscovery, isOidcAccessTokenFromIssuer, OidcDiscoveryError, oidcSignInScopes, oidcUrlAllowed, readOidcDiscovery, readOidcTokens } from "../src/oidc.js"
 
 const ISSUER = "https://idp.example.test/oauth2/default"
 const none: ReadonlySet<string> = new Set()
@@ -55,11 +55,6 @@ test("discovery is fetched once, cached, and errors say whether to retry or fix 
 
 test("sign-in asks for the API scope, an ID token and a refresh token", () => {
   assert.equal(oidcSignInScopes(" litellm.access "), "openid profile offline_access litellm.access")
-})
-
-test("a silent attempt falls back to a screen only for interaction errors", () => {
-  for (const error of ["login_required", "interaction_required", "consent_required", "account_selection_required"]) assert.equal(isOidcInteractionRequired(error), true)
-  for (const error of ["access_denied", "invalid_scope", "server_error", undefined]) assert.equal(isOidcInteractionRequired(error), false)
 })
 
 test("token endpoint errors are sorted by who must act", () => {
