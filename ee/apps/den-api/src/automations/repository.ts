@@ -1134,7 +1134,9 @@ export class DenAutomationRepository implements AutomationRepository {
     return rows.map(mapRun)
   }
 
-  async requestCancellation(input: Parameters<AutomationRepository["requestCancellation"]>[0]): Promise<AutomationRun | null> {
+  async requestCancellation(input: Parameters<AutomationRepository["requestCancellation"]>[0] & {
+    atomicCancellation?: boolean
+  }): Promise<AutomationRun | null> {
     const owned = await db.$primary.select({ run: AutomationRunTable }).from(AutomationRunTable)
       .innerJoin(AutomationTable, eq(AutomationTable.id, AutomationRunTable.automation_id))
       .where(and(
@@ -1144,6 +1146,7 @@ export class DenAutomationRepository implements AutomationRepository {
         eq(AutomationTable.owner_member_id, normalizeMemberId(input.ownerMemberId)),
       )).limit(1)
     if (!owned[0]) return null
+    if (input.atomicCancellation) return this.requestCancellationOnCurrentRow(input)
     const immediate = owned[0].run.status === "queued"
     await db.update(AutomationRunTable).set({
       cancel_requested_at: new Date(input.now),
@@ -1163,6 +1166,32 @@ export class DenAutomationRepository implements AutomationRepository {
       })
     }
     return (await this.runById(input.runId)) ?? null
+  }
+
+  private async requestCancellationOnCurrentRow(input: Parameters<AutomationRepository["requestCancellation"]>[0]): Promise<AutomationRun | null> {
+    const id = normalizeRunId(input.runId)
+    const now = new Date(input.now)
+    const status = AutomationRunTable.status
+    const queued = sql`${status} = 'queued'`
+    const result = await db.update(AutomationRunTable).set({
+      cancel_requested_at: now,
+      finished_at: sql`case when ${queued} then ${sql.param(now, AutomationRunTable.finished_at)} else ${AutomationRunTable.finished_at} end`,
+      mcp_token_hash: sql`case when ${queued} then null else ${AutomationRunTable.mcp_token_hash} end`,
+      mcp_token_expires_at: sql`case when ${queued} then null else ${AutomationRunTable.mcp_token_expires_at} end`,
+      updated_at: now,
+      status: sql`case when ${queued} then 'cancelled' else ${status} end`,
+    }).where(and(eq(AutomationRunTable.id, id), inArray(status, ["queued", "claimed", "running"])))
+    const run = await this.runById(input.runId)
+    if (automationUpdateChangedRows(result) && run?.executionTarget === "desktop" && (run.status === "claimed" || run.status === "running")) {
+      await db.insert(AutomationRunnerNotificationTable).values({
+        organization_id: normalizeOrganizationId(input.organizationId),
+        owner_member_id: normalizeMemberId(input.ownerMemberId),
+        event_type: "cancellation",
+        run_id: id,
+        created_at: now,
+      })
+    }
+    return run
   }
 
   async registerDesktopRunner(input: {
