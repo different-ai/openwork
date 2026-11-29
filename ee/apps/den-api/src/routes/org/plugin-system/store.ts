@@ -137,6 +137,7 @@ import { resolveImportedConnectorTarget } from "../../../capability-sources/clau
 import { NATIVE_OAUTH_PROVIDERS } from "../../../capability-sources/provider-registry.js"
 import type { MemberUsableConnectionFacts } from "../mcp-connections.js"
 import { getOrganizationFeatures } from "../../../features.js"
+import { captureConnectorAdded, captureProductEvent } from "../../../product-analytics.js"
 
 type OrganizationId = PluginArchActorContext["organizationContext"]["organization"]["id"]
 const logger = appLogger.child({ component: "plugin_system_store" })
@@ -1737,6 +1738,15 @@ export async function createConfigObject(input: {
   })
 
   await firstExternalKey({ kind: "config_object", organizationId, id: configObjectId }, projection.title, input.externalKey)
+
+  if (input.objectType === "skill") {
+    captureProductEvent({
+      event: "den_skill_created",
+      organizationId,
+      actor: { userId: input.context.organizationContext.currentMember.userId },
+      properties: { source: input.sourceMode },
+    })
+  }
   return getConfigObjectDetail(input.context, configObjectId)
 }
 
@@ -5633,6 +5643,7 @@ async function createOrReusePluginMcpRequirementConnection(input: {
     organizationId,
     url: input.server.url,
   })
+  captureConnectorAdded({ connection: created, userId: input.context.organizationContext.currentMember.userId, source: "plugin" })
   return { connection: created, created: true }
 }
 
@@ -5774,6 +5785,7 @@ async function ensureImportedExternalMcpConnection(input: {
       throw error
     }
   }
+  captureConnectorAdded({ connection: created, userId: input.context.organizationContext.currentMember.userId, source: "plugin" })
   return { connection: created, ownedByImportedPlugin: true }
 }
 

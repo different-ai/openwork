@@ -168,6 +168,7 @@ import {
   externalMcpToolCallInspectionForError,
 } from "../../capability-sources/external-mcp-tool-inspection.js"
 import { ensureFreshPrivilegedSession } from "../../privileged-session.js"
+import { captureConnectorAdded, captureProductEvent, connectorForAnalytics } from "../../product-analytics.js"
 import { resolvePluginArchPluginRoles, type PluginArchActorContext } from "./plugin-system/access.js"
 import {
   hasPermission,
@@ -1535,13 +1536,57 @@ function mcpOAuthCallbackHtml(html: string, status = 200): Response {
   })
 }
 
-async function handleExternalMcpOAuthCallback(input: {
+type ExternalMcpOAuthCallbackInput = {
   request: Request
   requestId: string
   scopedConnectionId?: string
   sessionUserId: string | null
   attribute?: (owner: { organizationId: string; memberId: string; userId: string | null }) => Promise<Response | null>
-}): Promise<Response> {
+}
+
+type AttributedOAuthCallback = {
+  organizationId: string
+  memberId: string
+  userId: string | null
+  connector: string
+}
+
+async function handleExternalMcpOAuthCallback(input: ExternalMcpOAuthCallbackInput): Promise<Response> {
+  const attributed: { callback: AttributedOAuthCallback | null } = { callback: null }
+  const report = (connected: boolean) => {
+    const callback = attributed.callback
+    if (!callback) return
+    const actor = callback.userId ? { userId: callback.userId } : { memberId: callback.memberId }
+    if (connected) {
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: callback.organizationId,
+        actor,
+        properties: { connector: callback.connector, method: "oauth" },
+      })
+      return
+    }
+    captureProductEvent({
+      event: "den_connector_account_connect_failed",
+      organizationId: callback.organizationId,
+      actor,
+      properties: { connector: callback.connector, method: "oauth", reason: "callback_failed" },
+    })
+  }
+  try {
+    const response = await completeExternalMcpOAuthCallback(input, (callback) => { attributed.callback = callback })
+    report(response.ok)
+    return response
+  } catch (error) {
+    report(false)
+    throw error
+  }
+}
+
+async function completeExternalMcpOAuthCallback(
+  input: ExternalMcpOAuthCallbackInput,
+  onAttributed: (callback: AttributedOAuthCallback) => void,
+): Promise<Response> {
   const url = new URL(input.request.url)
   const state = url.searchParams.get("state")
   if (!state) {
@@ -1617,6 +1662,12 @@ async function handleExternalMcpOAuthCallback(input: {
   }
   const auditBlocked = await input.attribute?.({ organizationId: statePayload.organizationId, memberId: starter.memberId, userId: starter.userId })
   if (auditBlocked) return auditBlocked
+  onAttributed({
+    organizationId: statePayload.organizationId,
+    memberId: starter.memberId,
+    userId: starter.userId,
+    connector: connectorForAnalytics(connection),
+  })
   const recordConnectFailure = async (diagnostic: ExternalMcpDiagnostic) => {
     try {
       const current = await getExternalMcpConnection({ organizationId: connection.organizationId, connectionId: connection.id }, db.$primary)
@@ -2028,6 +2079,7 @@ export async function createExternalConnectionResponse(
     links: memberConnectLinks(refreshed ?? created),
     ...(awaitingSharedKey ? credentialPromptResponseFields(mcpConnectionKeyPrompt(created)) : {}),
   }
+  captureConnectorAdded({ connection: created, userId: payload.currentMember.userId, source: "direct" })
   return responseStatus === 201 ? c.json(responseBody, 201) : c.json(responseBody)
 }
 
@@ -2525,6 +2577,7 @@ export async function createNativeProviderConnectionResponse(
     identityManagedBy: [],
     requiredAuthTypes: new Set(),
   })
+  captureConnectorAdded({ connection: created, userId: payload.currentMember.userId, source: "direct" })
   return c.json({ ...response, links: memberConnectLinks(created) })
 }
 
@@ -3846,6 +3899,12 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       })
       if (!saved) return c.json({ error: "conflict", message: "Connection settings changed. Reload and try again." }, 409)
       await checkConnectionReadiness(connection, payload.currentMember.id, c.get("requestId"))
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { connector: connectorForAnalytics(connection), method: "apikey" },
+      })
       return c.json({ ok: true })
     },
   )
@@ -3888,12 +3947,24 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
         logger.warn("external_mcp_shared_key_rejected", { connection_id: connectionId, request_id: requestId })
         const diagnostic = externalMcpDiagnosticForResponse(error, requestId, "MCP_INITIALIZE")
         const rejected = diagnostic.httpStatus === 401 || diagnostic.httpStatus === 403
+        captureProductEvent({
+          event: "den_connector_account_connect_failed",
+          organizationId: payload.organization.id,
+          actor: { userId: payload.currentMember.userId },
+          properties: { connector: connectorForAnalytics(saved.connection), method: "apikey", reason: rejected ? "key_rejected" : "unreachable" },
+        })
         return c.json({
           error: rejected ? "credential_rejected" : "connection_validation_failed",
           message: rejected ? `${saved.connection.name} did not accept this key.` : `Could not reach ${saved.connection.name} to check this key.`,
         }, rejected ? 400 : 502)
       }
       const readiness = await checkConnectionReadiness(saved.connection, payload.currentMember.id, requestId)
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { connector: connectorForAnalytics(saved.connection), method: "apikey" },
+      })
       return c.json({ ok: true, connectionId, readiness: { status: readiness.status, checkedAt: readiness.checkedAt } })
     },
   )
