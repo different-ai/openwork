@@ -4,7 +4,13 @@ import {
   alternativeCards,
   claudeCoworkAlternativeAnswer,
   claudeCoworkAlternativeFaq,
-  claudeCoworkAlternativeHeading
+  claudeCoworkAlternativeHeading,
+  otherAlternatives,
+  otherAlternativesHeading,
+  otherAlternativesIntro,
+  recentWork,
+  recentWorkHeading,
+  recentWorkIntro
 } from "../lib/claude-cowork-alternative";
 import { CoworkComparison } from "./cowork-comparison";
 import { CoworkCostCalculator } from "./cowork-cost-calculator";
@@ -12,7 +18,7 @@ import { DownloadLink } from "./download-link";
 import { LandingFaq } from "./landing-faq";
 import { CompareCards, CompareHero, CompareSection } from "./lp-compare";
 import { LpCta } from "./lp-cta";
-import { LpArrowLink } from "./lp-primitives";
+import { LpAlphaBadge, LpArrowLink } from "./lp-primitives";
 import { SiteFooter } from "./site-footer";
 import { SiteNav } from "./site-nav";
 
@@ -47,6 +53,49 @@ export function ClaudeCoworkAlternativePage({ stars }: Props) {
 
         <CompareSection id="why-heading" heading="Why people switch">
           <CompareCards cards={alternativeCards} />
+        </CompareSection>
+
+        <CompareSection id="recent-heading" heading={recentWorkHeading}>
+          <p className="-mt-4 mb-8 max-w-[640px] text-[16px] leading-[26px] text-[var(--lp-body)]">{recentWorkIntro}</p>
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {recentWork.map((item) => (
+              <li key={item.title} className="flex flex-col rounded-[20px] bg-[var(--lp-tonal)] p-6">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[17px] font-medium leading-[24px] tracking-[-0.01em]">{item.title}</h3>
+                  {item.preview ? <LpAlphaBadge>Preview</LpAlphaBadge> : null}
+                </div>
+                <p className="mt-3 flex-1 text-[15px] leading-[24px] text-[var(--lp-body)]">{item.detail}</p>
+                {item.href ? (
+                  <div className="mt-5">
+                    <LpArrowLink href={item.href}>Read more</LpArrowLink>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </CompareSection>
+
+        <CompareSection id="others-heading" heading={otherAlternativesHeading}>
+          <p className="-mt-4 mb-8 max-w-[640px] text-[16px] leading-[26px] text-[var(--lp-body)]">{otherAlternativesIntro}</p>
+          <ul className="divide-y divide-[var(--lp-border)] border-y border-[var(--lp-border)]">
+            {otherAlternatives.map((item) => (
+              <li key={item.name} className="grid gap-3 py-6 md:grid-cols-[220px_1fr] md:gap-8">
+                <div>
+                  <h3 className="text-[17px] font-medium leading-[24px] tracking-[-0.01em]">{item.name}</h3>
+                  <p className="mt-1 text-[13px] text-[var(--lp-muted)]">{item.kind}</p>
+                </div>
+                <div>
+                  <p className="text-[15px] leading-[24px] text-[var(--lp-body)]">{item.summary}</p>
+                  <p className="mt-2 text-[15px] leading-[24px] text-[var(--lp-ink)]">Pick it if: {item.fit}</p>
+                  <div className="mt-3">
+                    <LpArrowLink href={item.source.href} external>
+                      {item.source.label}
+                    </LpArrowLink>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
         </CompareSection>
 
         <div className="py-12 md:py-16">
