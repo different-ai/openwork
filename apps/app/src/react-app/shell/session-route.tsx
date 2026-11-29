@@ -943,6 +943,7 @@ export function SessionRoute() {
 
   const attentionLocale = currentLocale();
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
+  const providerOauthPollSingleFlight = useDesktopFeature("providerOauthPollSingleFlight");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
   const sideChats = useWorkbenchStore((state) => state.sideChats);
@@ -4022,6 +4023,7 @@ export function SessionRoute() {
         },
         onSubmitOAuth: sessionProviderAuthStore.completeProviderAuthOAuth,
         onRefreshProviders: sessionProviderAuthStore.refreshProviders,
+        providerOauthPollSingleFlight,
         onClose: () => sessionProviderAuthStore.closeProviderAuthModal(),
       } : null}
       settingsSlot={

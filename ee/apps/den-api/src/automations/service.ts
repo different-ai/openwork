@@ -579,7 +579,8 @@ export class AutomationService {
 
   async cancelRun(scope: OwnerScope, runId: string): Promise<AutomationRun | null> {
     const now = Date.now()
-    const run = await automationRepository.requestCancellation({ ...scope, runId, now })
+    const atomicCancellation = await organizationFeatureEnabled(scope.organizationId, "automationAtomicCancellation", { userId: scope.userId })
+    const run = await automationRepository.requestCancellation({ ...scope, runId, now, atomicCancellation })
     if (run?.status === "cancelled") await recordAutomationRunCompleted({ runId: run.id, terminalAt: now, actor: { kind: "owner" } })
     return run
   }

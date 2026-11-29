@@ -5,6 +5,7 @@ import type { Context, Hono } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { streamMcpDiscovery } from "./mcp-discovery-stream.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import type { RequestIdVariables } from "hono/request-id"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
@@ -2613,9 +2614,12 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       const discoveryHeaders = validateExternalMcpRequestHeaders(requestHeaders ?? [], "discover")
       if (!discoveryHeaders.ok) return c.json({ error: "invalid_request", message: discoveryHeaders.message }, 400)
       const canViewSettings = await hasPermission(c, "connections.view")
+      const { organization, currentMember } = c.get("organizationContext")
+      const cancelStreamOnRequestAbort = await organizationFeatureEnabled(organization.id, "mcpDiscoveryCancelStream", { userId: currentMember.userId })
       const response = streamSSE(c, (stream) => streamMcpDiscovery({
         stream,
         signal: c.req.raw.signal,
+        cancelStreamOnRequestAbort,
         discover: async (signal, onCheck) => requirementsForCaller(await discoverConnectionRequirements({
           serverUrl: url,
           fetch: withExternalMcpRequestHeaders(externalMcpDiscoveryFetch, url, discoveryHeaders.headers),
