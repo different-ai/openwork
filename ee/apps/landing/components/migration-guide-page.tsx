@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { HeroDownloadButton } from "./hero-download-button";
 import { LandingFaq } from "./landing-faq";
 import { LandingHeroPrompt } from "./landing-hero-prompt";
@@ -47,9 +49,9 @@ export function MigrationGuidePage({ stars }: Props) {
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
                 Bring your Cowork plugins and Claude skills to OpenWork, the
                 open-source{" "}
-                <a href="/alternatives/claude-cowork" className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-current">
+                <Link href="/alternatives/claude-cowork" className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-current">
                   Claude Cowork alternative
-                </a>
+                </Link>
                 . Your agent moves them and
                 tells you what is left.
               </p>

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   ArrowUpRight,
   Clock,
@@ -243,13 +244,13 @@ export function PricingGrid(props: PricingGridProps) {
       </p>
       <p className="text-center text-[12px] font-medium text-gray-500">
         Planning a budget? See how to{" "}
-        <a href="/guides/control-ai-costs" className="underline">
+        <Link href="/guides/control-ai-costs" className="underline">
           keep AI costs under control
-        </a>{" "}
+        </Link>{" "}
         and{" "}
-        <a href="/guides/reduce-llm-costs" className="underline">
+        <Link href="/guides/reduce-llm-costs" className="underline">
           reduce LLM costs
-        </a>
+        </Link>
         .
       </p>
     </section>
