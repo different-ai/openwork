@@ -13,6 +13,7 @@ export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-g
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
 export { default as browserSecretHandles } from "@openwork/features/flags/browser-secret-handles"
 export { default as chatSkillCardShare } from "@openwork/features/flags/chat-skill-card-share"
+export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
 export { default as composerInlineSuggestions } from "@openwork/features/flags/composer-inline-suggestions"
 export { default as computers } from "@openwork/features/flags/computers"
 export { default as connectionSelectedScopesOnly } from "@openwork/features/flags/connection-selected-scopes-only"
