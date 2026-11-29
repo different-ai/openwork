@@ -5,6 +5,15 @@ import { agentChatFor, isStandingChat, useAgentChatStore } from "./agent-chat-st
 import { AgentChoices } from "./agent-choices";
 import { useAgentsRuntime } from "./agents-runtime";
 
+export function AgentStarterChoices({ onSelect }: { onSelect: (prompt: string) => void }) {
+  return <AgentChoices choices={[
+    { id: "watch", label: t("agents.starter_watch"), onSelect: () => onSelect(t("agents.starter_watch_prompt")) },
+    { id: "morning", label: t("agents.starter_morning"), onSelect: () => onSelect(t("agents.starter_morning_prompt")) },
+    { id: "follow", label: t("agents.starter_follow"), onSelect: () => onSelect(t("agents.starter_follow_prompt")) },
+    { id: "else", label: t("agents.starter_else"), muted: true, onSelect: () => onSelect("") },
+  ]} />;
+}
+
 export function AgentGreeting(props: SessionGreetingProps) {
   const runtime = useAgentsRuntime();
   const chat = useAgentChatStore((state) => agentChatFor(state.chats, runtime, props.sessionId));
@@ -20,16 +29,7 @@ export function AgentGreeting(props: SessionGreetingProps) {
   return (
     <div data-agent-greeting className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-2 pt-6 md:px-10">
       <p data-agent-line className="text-[13px] leading-relaxed text-foreground">{t("agents.greeting")}</p>
-      <div>
-        <AgentChoices
-          choices={[
-            { id: "watch", label: t("agents.starter_watch"), onSelect: () => props.setPrompt(t("agents.starter_watch_prompt")) },
-            { id: "morning", label: t("agents.starter_morning"), onSelect: () => props.setPrompt(t("agents.starter_morning_prompt")) },
-            { id: "follow", label: t("agents.starter_follow"), onSelect: () => props.setPrompt(t("agents.starter_follow_prompt")) },
-            { id: "else", label: t("agents.starter_else"), muted: true, onSelect: () => props.setPrompt("") },
-          ]}
-        />
-      </div>
+      <AgentStarterChoices onSelect={props.setPrompt} />
     </div>
   );
 }
