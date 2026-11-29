@@ -343,6 +343,7 @@ export const INFERENCE_PROVIDER_CREDENTIAL_KINDS = [
   "oauth_google",
   "oauth_azure",
   "aws_sso",
+  "oauth_oidc",
 ] as const;
 export type InferenceProviderCredentialKind =
   (typeof INFERENCE_PROVIDER_CREDENTIAL_KINDS)[number];
@@ -507,8 +508,43 @@ export const inferenceOauthTokenSecretSchema = z.object({
     authorizationRevision: authorizationRevisionSchema,
     scope: z.string().min(1).max(512).optional(),
   }).optional(),
+  oidcIdentity: z.object({
+    issuer: z.string().min(1).max(2048),
+    subject: z.string().min(1).max(255),
+    userName: z.string().min(1).max(320).nullable(),
+    clientId: z.string().min(1),
+    scope: z.string().min(1).max(1024),
+    authorizationRevision: authorizationRevisionSchema,
+  }).optional(),
 });
 export type InferenceOauthTokenSecret = z.infer<typeof inferenceOauthTokenSecretSchema>;
+
+/**
+ * The issuer of a LiteLLM provider with company SSO (OpenID Connect) member
+ * sign-in: an https URL without credentials, query or fragment. The token's
+ * `iss` must equal it exactly, so it is stored without a trailing slash only
+ * when the administrator typed none.
+ */
+export const oidcIssuerSchema = z.string().trim().max(2048).refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}, { message: "Enter the issuer URL of your identity provider, for example https://example.okta.com/oauth2/default." });
+
+/**
+ * Why a value cannot be the API scopes requested for LiteLLM with company SSO
+ * sign-in, or null when it can. One or more space-separated scopes; OpenWork
+ * adds openid and offline_access itself.
+ */
+export function oidcApiScopeError(value: string): string | null {
+  const scopes = value.trim().split(/\s+/).filter(Boolean);
+  if (scopes.length === 0) return "Enter the scope your identity provider issues for LiteLLM, for example litellm.";
+  if (value.trim().length > 1024 || scopes.some((scope) => !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))) return "Enter scopes separated by spaces, without quotes or backslashes.";
+  const reserved = scopes.find((scope) => ["openid", "offline_access"].includes(scope.toLowerCase()));
+  if (reserved) return `OpenWork adds ${reserved.toLowerCase()} itself. Enter only the scope LiteLLM needs.`;
+  return null;
+}
 
 /** AWS account IDs are 12 digits. */
 export const awsAccountIdSchema = z.string().regex(/^\d{12}$/);
@@ -563,7 +599,7 @@ export type InferenceAwsSsoSecret = z.infer<typeof inferenceAwsSsoSecretSchema>;
 export const MICROSOFT_FOUNDRY_PROVIDER_ID = "microsoft-foundry";
 
 /** How a person signs in to a Gateway provider in a member credential set. */
-export const GATEWAY_MEMBER_SIGN_IN_METHODS = ["google", "aws_sso", "microsoft"] as const;
+export const GATEWAY_MEMBER_SIGN_IN_METHODS = ["google", "aws_sso", "microsoft", "oidc"] as const;
 export type GatewayMemberSignInMethod = (typeof GATEWAY_MEMBER_SIGN_IN_METHODS)[number];
 
 /** The member credential kind each sign-in method stores. */
@@ -571,19 +607,23 @@ export const GATEWAY_MEMBER_SIGN_IN_CREDENTIAL_KINDS = {
   google: "oauth_google",
   aws_sso: "aws_sso",
   microsoft: "oauth_azure",
+  oidc: "oauth_oidc",
 } as const satisfies Record<GatewayMemberSignInMethod, InferenceProviderCredentialKind>;
 
 /**
  * The sign-in a provider supports for member credential sets, or null when
  * members cannot sign in. LiteLLM has its own per-person keys, except in its
  * member Microsoft Entra sign-in mode (`liteLlmEntraSignIn`), where each person
- * signs in with Microsoft and their own access token is sent to the proxy.
+ * signs in with Microsoft and their own access token is sent to the proxy, and
+ * its company SSO mode (`liteLlmOidcSignIn`), where they sign in with the
+ * organization's OpenID Connect identity provider.
  */
-export function gatewayMemberSignInMethod(providerId: string, options: { liteLlmEntraSignIn?: boolean } = {}): GatewayMemberSignInMethod | null {
+export function gatewayMemberSignInMethod(providerId: string, options: { liteLlmEntraSignIn?: boolean; liteLlmOidcSignIn?: boolean } = {}): GatewayMemberSignInMethod | null {
   if (providerId === "google-vertex" || providerId === "google-vertex-anthropic") return "google";
   if (providerId === "amazon-bedrock" || providerId === "amazon-bedrock-mantle") return "aws_sso";
   if (providerId === MICROSOFT_FOUNDRY_PROVIDER_ID) return "microsoft";
   if (providerId === "litellm" && options.liteLlmEntraSignIn === true) return "microsoft";
+  if (providerId === "litellm" && options.liteLlmOidcSignIn === true) return "oidc";
   return null;
 }
 
@@ -611,6 +651,7 @@ export type InferenceProviderSecret =
   | { kind: "gcp_service_account"; serviceAccount: InferenceGcpServiceAccountSecret }
   | { kind: "oauth_google"; token: InferenceOauthTokenSecret }
   | { kind: "oauth_azure"; token: InferenceOauthTokenSecret }
+  | { kind: "oauth_oidc"; token: InferenceOauthTokenSecret }
   | { kind: "aws_sso"; awsSso: InferenceAwsSsoSecret };
 
 function parseJsonSecret(raw: string): unknown {
@@ -643,6 +684,7 @@ export function parseInferenceProviderSecret(
       };
     case "oauth_google":
     case "oauth_azure":
+    case "oauth_oidc":
       return { kind, token: inferenceOauthTokenSecretSchema.parse(parseJsonSecret(raw)) };
     case "aws_sso":
       return { kind, awsSso: inferenceAwsSsoSecretSchema.parse(parseJsonSecret(raw)) };

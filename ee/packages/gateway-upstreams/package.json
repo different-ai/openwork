@@ -61,6 +61,14 @@
       "development": "./src/microsoft-entra.ts",
       "default": "./src/microsoft-entra.ts"
     },
+    "./oidc": {
+      "types": {
+        "openwork-build": "./dist/types/src/oidc.d.ts",
+        "default": "./src/oidc.ts"
+      },
+      "development": "./src/oidc.ts",
+      "default": "./src/oidc.ts"
+    },
     "./protocols": {
       "types": {
         "openwork-build": "./dist/types/src/protocols.d.ts",

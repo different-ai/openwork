@@ -3,7 +3,7 @@ import { and, desc, eq, gt, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthSessionTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, LlmProviderAccessTable, LlmProviderMemberCredentialTable, LlmProviderModelTable, LlmProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_CREDENTIAL_STATUSES, GATEWAY_PROVIDER_STATUSES, type GatewayAccessGrantWrite, type GatewayProviderConnectResponse, type GatewayProviderSummary } from "@openwork/types/den/gateway"
-import { GATEWAY_MEMBER_SIGN_IN_METHODS, gatewayAwsSsoSettingsSchema, gatewayMemberConnectionsResponseSchema, microsoftApiScopeError, microsoftTenantIdSchema } from "@openwork/types/den/inference"
+import { GATEWAY_MEMBER_SIGN_IN_METHODS, gatewayAwsSsoSettingsSchema, gatewayMemberConnectionsResponseSchema, microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
 import { sessionTokenMatches } from "../../session-token.js"
@@ -26,16 +26,18 @@ import { GatewayWriteError, normalizeCredential, reusableAwsCredential, enableGa
 import { buildProviderConfigSnapshot, gatewayConfigurationError, gatewayModelConfigurationError, nonSecretProviderConfig, readProviderConfigNpm, upstreamBaseUrlSettingError } from "../../llm/inference-provider-config.js"
 import { buildGoogleAuthorizeUrl, exchangeGoogleAuthorizationCode, googleOAuthClientBinding, googleOAuthNonce, readGoogleOAuthAttempt, revokeGoogleToken, verifyGoogleIdentity } from "../../llm/inference-provider-google-oauth.js"
 import { buildMicrosoftAuthorizeUrl, exchangeMicrosoftAuthorizationCode, microsoftOAuthNonce, verifyMicrosoftIdentity } from "../../llm/inference-provider-microsoft-oauth.js"
+import { buildOidcAuthorizeUrl, discoverOidcIssuer, exchangeOidcAuthorizationCode, oidcIssuerSetupError, oidcOAuthNonce, verifyOidcIdentity } from "../../llm/inference-provider-oidc-oauth.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import { memberSignInBinding, memberSignInBrand, memberSignInConfigurationError, providerMemberSignInMethod, providerMemberSignInScope, readAwsSsoSettings, type GatewayMemberSignInMethod } from "../../llm/gateway-member-sign-in.js"
 import { awsSsoFetch, pollAwsSsoSignIn, readAwsSsoAttempt, startAwsSsoSignIn } from "../../llm/inference-provider-aws-sso.js"
-import { AwsSsoError, logoutAwsSso } from "@openwork-ee/gateway-upstreams"
+import { AwsSsoError, isOidcInteractionRequired, logoutAwsSso, oidcUrlAllowed } from "@openwork-ee/gateway-upstreams"
 import { effectiveGatewayGrants, lockMemberOAuthAuthorization, memberGatewayTeams, revokeUpstreamCredentials } from "../../llm/inference-provider-lifecycle.js"
 import { isMigrationSourceLockConflict } from "../../llm/inference-provider-migration.js"
 import { getModelsDevCatalogProviders, getModelsDevProvider } from "../../llm/models-dev.js"
 import { LiteLlmError, createLiteLlmClient, liteLlmStaticModels, normalizeLiteLlmBaseUrl, verifyLiteLlmEntraToken } from "../../llm/litellm.js"
-import { isLiteLlmEntraSignIn, liteLlmCatalogProvider } from "../../llm/litellm-settings.js"
+import { isLiteLlmEntraSignIn, isLiteLlmOidcSignIn, liteLlmCatalogProvider } from "../../llm/litellm-settings.js"
 import { liteLlmMemberIssueStatus, provisionLiteLlmMember, pruneLiteLlmIssuedKeys, reconcileLiteLlmIssuedKeys, scheduleLiteLlmProvisioning } from "../../llm/litellm-issued.js"
-import { applyLiteLlmSync, connectLiteLlmMemberKey, createLiteLlmEntraProvider, createLiteLlmProvider, liteLlmAdminKey, updateLiteLlmEntraProvider, updateLiteLlmIssueSettings, disconnectLiteLlmMember, emptyEntraSettings, emptySettings, liteLlmEndpoints, liteLlmErrorResponse, liteLlmMemberSet, planLiteLlmCatalog, planLiteLlmSync, pruneLiteLlmAssignments, readLiteLlmSettings, recordLiteLlmSyncError, replaceLiteLlmSyncKey, verifyLiteLlmKey } from "../../llm/litellm-sync.js"
+import { applyLiteLlmSync, connectLiteLlmMemberKey, createLiteLlmEntraProvider, createLiteLlmOidcProvider, createLiteLlmProvider, liteLlmAdminKey, updateLiteLlmEntraProvider, updateLiteLlmOidcProvider, updateLiteLlmIssueSettings, disconnectLiteLlmMember, emptyEntraSettings, emptyOidcSettings, emptySettings, liteLlmEndpoints, liteLlmErrorResponse, liteLlmMemberSet, planLiteLlmCatalog, planLiteLlmSync, pruneLiteLlmAssignments, readLiteLlmSettings, recordLiteLlmSyncError, replaceLiteLlmSyncKey, verifyLiteLlmKey } from "../../llm/litellm-sync.js"
 import { isSupportedGatewayNpm, LITELLM_PROVIDER_ID, isLiteLlmProviderId, TRUEFOUNDRY_PROVIDER_ID, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
 import { TrueFoundryError, createTrueFoundryClient, normalizeTrueFoundryEndpoints } from "../../llm/truefoundry.js"
 import { applyTrueFoundryCatalog, createTrueFoundryProvider, resetTrueFoundryMemberTokens, emptyTrueFoundrySettings, planTrueFoundryCatalog, planTrueFoundrySync, provisionTrueFoundryMember, pruneTrueFoundryMembers, readTrueFoundrySettings, reconcileTrueFoundryMembers, recordTrueFoundrySyncError, scheduleTrueFoundryProvisioning, trueFoundryCall, trueFoundryCatalogProvider, trueFoundryEndpoints, trueFoundryErrorResponse, trueFoundryMemberStatus, updateTrueFoundryProvider } from "../../llm/truefoundry-sync.js"
@@ -149,7 +151,7 @@ const trueFoundryCreateSchema = z.object({ name: nameSchema.default("TrueFoundry
 const trueFoundryModelPickSchema = z.array(z.string().trim().min(1).max(255)).min(1).max(500).nullable().describe("The TrueFoundry models people get: model ids from availableModels (\"Only the ones I pick\"), or null for every TrueFoundry model, including ones added later.")
 const trueFoundrySyncResultSchema = z.object({ modelCount: z.number().int(), people: z.number().int(), tokensCreated: z.number().int(), usersCreated: z.number().int(), notInTrueFoundry: z.number().int(), noModels: z.number().int(), tokenLimit: z.number().int(), errors: z.number().int(), removed: z.number().int() })
 const trueFoundryMemberStatusSchema = z.object({ status: z.string(), message: z.string().nullable(), ready: z.boolean() })
-const liteLlmStatusSchema = z.object({ mode: z.enum(GATEWAY_PROVIDER_CREDENTIAL_MODES), keySource: z.enum(["personal", "issued", "entra"]).nullable(), issueStrategy: z.enum(["per_team", "mirror"]).nullable(), mirrorFallback: z.enum(["per_team", "error"]).nullable(), issuedMemberCount: z.number().int(), attentionCount: z.number().int(), attention: z.array(z.object({ memberId: denTypeIdSchema("member"), name: z.string().nullable(), email: z.string().nullable(), reason: z.enum(["not_in_litellm", "no_key_to_mirror", "no_models", "error"]) })), baseUrl: z.string().nullable(), spendTracking: z.boolean(), hasSyncKey: z.boolean(), lastSyncedAt: z.string().datetime().nullable(), lastSyncError: z.string().nullable(), modelCount: z.number().int(), teamCount: z.number().int(), connectedMemberCount: z.number().int(), entraScope: z.string().optional().describe("keySource entra: the API scope members' Microsoft access tokens are issued for. Only for callers who hold Manage Gateway providers.") }).meta({ ref: "GatewayLiteLlmStatus" })
+const liteLlmStatusSchema = z.object({ mode: z.enum(GATEWAY_PROVIDER_CREDENTIAL_MODES), keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable(), issueStrategy: z.enum(["per_team", "mirror"]).nullable(), mirrorFallback: z.enum(["per_team", "error"]).nullable(), issuedMemberCount: z.number().int(), attentionCount: z.number().int(), attention: z.array(z.object({ memberId: denTypeIdSchema("member"), name: z.string().nullable(), email: z.string().nullable(), reason: z.enum(["not_in_litellm", "no_key_to_mirror", "no_models", "error"]) })), baseUrl: z.string().nullable(), spendTracking: z.boolean(), hasSyncKey: z.boolean(), lastSyncedAt: z.string().datetime().nullable(), lastSyncError: z.string().nullable(), modelCount: z.number().int(), teamCount: z.number().int(), connectedMemberCount: z.number().int(), entraScope: z.string().optional().describe("keySource entra: the API scope members' Microsoft access tokens are issued for. Only for callers who hold Manage Gateway providers."), oidcIssuer: z.string().optional().describe("keySource oidc: the issuer of the company identity provider members sign in with. Only for callers who hold Manage Gateway providers."), oidcScope: z.string().optional().describe("keySource oidc: the API scope members' access tokens are issued for. Only for callers who hold Manage Gateway providers.") }).meta({ ref: "GatewayLiteLlmStatus" })
 const detailsSchema = summarySchema.extend({ litellm: liteLlmStatusSchema.optional(), truefoundry: trueFoundryStatusSchema.optional().describe("TrueFoundry providers: addresses, sync state and people OpenWork has no working token for. Never a key or token."), custom: gatewayCustomProviderStatusSchema.meta({ ref: "GatewayCustomProviderStatus" }).optional().describe("Custom OpenAI-compatible providers: address, models and whether a key is stored (never the key). Only for callers who hold Manage Gateway providers."), settings: z.record(z.string(), z.unknown()), modelGroups: z.array(groupSchema), credentialSets: z.array(setSchema), accessGrants: z.array(grantSchema), oauthCallbackUrl: z.string().optional(), credentials: z.array(z.object({ id: denTypeIdSchema("inferenceProviderCredential"), credentialSetId: denTypeIdSchema("gatewayCredentialSet"), subject: z.string(), orgMembershipId: denTypeIdSchema("member").nullable(), memberName: z.string().nullable(), memberEmail: z.string().nullable(), kind: z.enum(GATEWAY_PROVIDER_CREDENTIAL_KINDS), status: z.enum(GATEWAY_PROVIDER_CREDENTIAL_STATUSES), expiresAt: z.string().datetime().nullable() })).optional().describe("Per-person credential rows. Only for callers who hold Manage Gateway providers."), credentialCounts: z.object({ total: z.number().int(), active: z.number().int(), revoked: z.number().int(), refreshFailed: z.number().int() }).optional().describe("Credential counts by status, returned instead of credentials to callers who may only view providers.") }).meta({ ref: "GatewayProviderDetails" })
 const detailsResponse = z.object({ inferenceProvider: detailsSchema })
 const connectResponse = z.object({ inferenceProvider: summarySchema.extend({ apiKey: z.string(), apiKeys: z.record(z.string(), z.string()) }) })
@@ -175,8 +177,13 @@ const liteLlmEntraFields = {
   modelIds: z.array(z.string().trim().min(1).max(255)).min(1).max(500).describe("The LiteLLM model names people may use. OpenWork holds no LiteLLM key in this mode, so it cannot read them from the proxy."),
 }
 const liteLlmEntraCreateSchema = z.object({ name: nameSchema.default("LiteLLM"), baseUrl: z.string().trim().min(1).max(2048).describe("LiteLLM proxy URL, with or without /v1."), mode: z.literal("entra").describe("entra: the proxy accepts sign-in tokens instead of LiteLLM keys (LiteLLM JWT auth). Each allowed person signs in with Microsoft Entra ID, and their own access token is sent to LiteLLM. No LiteLLM key is stored, nothing is synced, and OpenWork spend tracking is off."), ...liteLlmEntraFields, allMembers: z.boolean().optional(), memberIds: z.array(denTypeIdSchema("member")).max(500).optional(), teamIds: z.array(denTypeIdSchema("team")).max(500).optional() }).strict()
-const liteLlmCreateSchema = z.discriminatedUnion("mode", [liteLlmKeyCreateSchema, liteLlmEntraCreateSchema])
-const liteLlmUpdateSchema = z.object({ apiKey: liteLlmKeySchema.optional(), issueStrategy: liteLlmIssueStrategySchema.optional(), mirrorFallback: liteLlmMirrorFallbackSchema.optional(), oauthTenantId: liteLlmEntraFields.oauthTenantId.optional(), oauthClientId: liteLlmEntraFields.oauthClientId.optional(), oauthClientSecret: liteLlmEntraFields.oauthClientSecret.optional(), oauthScope: liteLlmEntraFields.oauthScope.optional(), modelIds: liteLlmEntraFields.modelIds.optional() }).strict().refine((input) => Object.keys(input).length > 0, "Provide apiKey, issueStrategy or mirrorFallback.")
+const liteLlmOidcFields = {
+  oidcIssuer: z.string().trim().min(1).max(2048).describe("Issuer URL of the authorization server people sign in with, exactly as its discovery document names it, for example https://example.okta.com/oauth2/default. OpenWork reads <oidcIssuer>/.well-known/openid-configuration. It must issue signed access tokens (JWTs) LiteLLM can check; Okta's org authorization server does not, so use a custom one."),
+  oidcScope: z.string().trim().min(1).max(1024).describe("The API scopes that authorization server issues LiteLLM access tokens for, separated by spaces, for example litellm. OpenWork adds openid, profile and offline_access itself."),
+}
+const liteLlmOidcCreateSchema = z.object({ name: nameSchema.default("LiteLLM"), baseUrl: z.string().trim().min(1).max(2048).describe("LiteLLM proxy URL, with or without /v1."), mode: z.literal("oidc").describe("oidc: the proxy accepts sign-in tokens instead of LiteLLM keys (LiteLLM JWT auth), and people sign in with the company's own OpenID Connect identity provider, such as Okta. OpenWork first tries a sign-in without a screen and shows the identity provider's page only when it asks for one. No LiteLLM key is stored, nothing is synced, and OpenWork spend tracking is off. Requires the SSO model sign-in feature."), oidcIssuer: liteLlmOidcFields.oidcIssuer, oauthClientId: z.string().trim().min(1).max(255).describe("Client ID of the OIDC web app people sign in to."), oauthClientSecret: liteLlmEntraFields.oauthClientSecret.describe("A client secret of that app. Write-only."), oidcScope: liteLlmOidcFields.oidcScope, modelIds: liteLlmEntraFields.modelIds, allMembers: z.boolean().optional(), memberIds: z.array(denTypeIdSchema("member")).max(500).optional(), teamIds: z.array(denTypeIdSchema("team")).max(500).optional() }).strict()
+const liteLlmCreateSchema = z.discriminatedUnion("mode", [liteLlmKeyCreateSchema, liteLlmEntraCreateSchema, liteLlmOidcCreateSchema])
+const liteLlmUpdateSchema = z.object({ apiKey: liteLlmKeySchema.optional(), issueStrategy: liteLlmIssueStrategySchema.optional(), mirrorFallback: liteLlmMirrorFallbackSchema.optional(), oauthTenantId: liteLlmEntraFields.oauthTenantId.optional(), oauthClientId: liteLlmEntraFields.oauthClientId.optional(), oauthClientSecret: liteLlmEntraFields.oauthClientSecret.optional(), oauthScope: liteLlmEntraFields.oauthScope.optional(), oidcIssuer: liteLlmOidcFields.oidcIssuer.optional(), oidcScope: liteLlmOidcFields.oidcScope.optional(), modelIds: liteLlmEntraFields.modelIds.optional() }).strict().refine((input) => Object.keys(input).length > 0, "Provide apiKey, issueStrategy or mirrorFallback.")
 const liteLlmSyncResultSchema = z.object({ modelCount: z.number().int(), groupCount: z.number().int(), teamCount: z.number().int(), members: z.object({ matched: z.number().int(), rejected: z.number().int(), unavailable: z.number().int(), removed: z.number().int() }), warnings: z.array(z.string()), issued: z.object({ people: z.number().int(), keys: z.number().int(), notInLiteLlm: z.number().int(), noKeyToMirror: z.number().int(), noModels: z.number().int(), errors: z.number().int(), removed: z.number().int() }).optional() })
 const liteLlmIssueStatusSchema = z.object({ status: z.string(), message: z.string().nullable(), keyCount: z.number().int() })
 const liteLlmConnectResultSchema = z.object({ connected: z.literal(true), modelGroupId: denTypeIdSchema("gatewayModelGroup"), modelGroupName: z.string(), modelIds: z.array(z.string()) })
@@ -380,6 +387,31 @@ async function liteLlmEntraInput(input: { oauthTenantId?: string; oauthScope?: s
   return { tenantId: input.oauthTenantId?.toLowerCase(), scope: input.oauthScope, models }
 }
 
+async function requireSsoModelSignIn(organizationId: string) {
+  if (!await organizationFeatureEnabled(organizationId, "ssoModelSignIn")) throw new GatewayWriteError(403, "feature_disabled", "Company SSO sign-in for models is not enabled for this organization.")
+}
+
+function oidcIssuerAllowed(issuer: string) {
+  return oidcIssuerSchema.safeParse(issuer).success || (oidcUrlAllowed(issuer) && !new URL(issuer).search)
+}
+
+async function liteLlmOidcInput(input: { oidcIssuer?: string; oidcScope?: string; modelIds?: string[] }) {
+  if (input.oidcIssuer !== undefined && !oidcIssuerAllowed(input.oidcIssuer)) {
+    throw new GatewayWriteError(400, "invalid_issuer", "Enter the issuer URL of your identity provider, for example https://example.okta.com/oauth2/default.")
+  }
+  const scopeError = input.oidcScope === undefined ? null : oidcApiScopeError(input.oidcScope)
+  if (scopeError) throw new GatewayWriteError(400, "invalid_scope", scopeError)
+  const scope = input.oidcScope?.trim().split(/\s+/).join(" ")
+  const catalog = input.modelIds === undefined ? [] : await getModelsDevCatalogProviders().catch(() => [])
+  const models = input.modelIds === undefined ? undefined : liteLlmStaticModels(input.modelIds, catalog)
+  if (models && !models.length) throw new GatewayWriteError(400, "model_required", "Enter at least one LiteLLM model name. Wildcards such as openai/* are not model names.")
+  if (input.oidcIssuer !== undefined) {
+    const issuerError = await oidcIssuerSetupError(input.oidcIssuer)
+    if (issuerError) throw new GatewayWriteError(400, issuerError.code, issuerError.message)
+  }
+  return { issuer: input.oidcIssuer, scope, models }
+}
+
 async function liteLlmCall<T>(run: () => Promise<T>): Promise<T> {
   try { return await run() } catch (error) {
     if (error instanceof LiteLlmError) throw liteLlmErrorResponse(error)
@@ -428,7 +460,7 @@ async function storeMemberCredential(input: {
   browserSession: BrowserSession
   userId: string
   claim?: boolean
-  values: { kind: "oauth_google" | "oauth_azure" | "aws_sso"; secret: string; expires_at: Date; scopes: string | null }
+  values: { kind: "oauth_google" | "oauth_azure" | "oauth_oidc" | "aws_sso"; secret: string; expires_at: Date; scopes: string | null }
 }) {
   const { provider, set, state } = input
   return db.transaction(async (tx) => {
@@ -863,6 +895,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       const set = await selectOAuthSet(provider, actor.currentMember.id, query.credentialSetId)
       const signInMethod = providerMemberSignInMethod(provider)
       const signInScope = providerMemberSignInScope(provider)
+      if (signInMethod === "oidc") await requireSsoModelSignIn(provider.organization_id)
       if (signInMethod || (!isLiteLlmProviderId(provider.provider_id) && !isTrueFoundryProviderId(provider.provider_id))) {
         const configurationError = signInMethod ? memberSignInConfigurationError(signInMethod, set, signInScope) : "This provider does not support member sign-in."
         if (configurationError) throw new GatewayWriteError(400, "oauth_client_required", `An administrator must finish this credential set's sign-in setup. ${configurationError}`)
@@ -908,6 +941,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       if (!provider || !set || attempt.clientBinding !== memberAttemptBinding(provider, set, attempt.verifier)) throw new GatewayWriteError(403, "oauth_configuration_changed", "Provider configuration changed. Start Connect again.")
       oauthRedirect(entry.redirect_to ?? undefined)
       const signInMethod = providerMemberSignInMethod(provider)
+      if (signInMethod === "oidc") await requireSsoModelSignIn(provider.organization_id)
       const liteLlmMode = isLiteLlmProviderId(provider.provider_id) && signInMethod === null ? readLiteLlmSettings(provider.settings)?.keySource ?? "personal" : null
       const method = isTrueFoundryProviderId(provider.provider_id) ? "truefoundry_issued" as const : liteLlmMode === "issued" ? "litellm_issued" as const : liteLlmMode ? "litellm_key" as const : signInMethod ?? "google"
       const auditBlocked = await attributeMemberOAuthEntry(c, { organizationId: provider.organization_id, userId: session.userId, memberId: entry.org_membership_id })
@@ -946,10 +980,14 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       if (method === "aws_sso") throw new GatewayWriteError(400, "aws_device_sign_in_required", "This provider uses AWS sign-in. Start it from the connect page.")
       if (!provider || !set || !method || attempt.clientBinding !== memberSignInBinding(method, set, attempt.verifier, signInScope)) throw new GatewayWriteError(403, "oauth_configuration_changed", "Provider configuration changed. Start Connect again.")
       oauthRedirect(entry.redirect_to ?? undefined)
+      if (method === "oidc") await requireSsoModelSignIn(provider.organization_id)
       const auditBlocked = await attributeMemberOAuthEntry(c, { organizationId: provider.organization_id, userId: session.userId, memberId: entry.org_membership_id })
       if (auditBlocked) return auditBlocked
+      const discovery = method === "oidc" ? await discoverOidcIssuer(signInScope?.issuer ?? "").catch((error: unknown) => {
+        throw error instanceof OAuthTokenExchangeError ? new GatewayWriteError(409, error.code, error.message) : error
+      }) : null
       const { verifier, challenge } = createPkcePair()
-      const state = `${method}.${randomBytes(32).toString("base64url")}`
+      const state = `${method === "oidc" ? "oidcs" : method}.${randomBytes(32).toString("base64url")}`
       const clientBinding = memberSignInBinding(method, set, verifier, signInScope)
       if (!clientBinding) throw new GatewayWriteError(403, "oauth_configuration_changed", "Provider configuration changed. Start Connect again.")
       const nextAttempt = { verifier, userId: attempt.userId, clientBinding }
@@ -962,8 +1000,10 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         await tx.update(GatewayProviderOauthStateTable).set({ state, code_verifier: JSON.stringify(nextAttempt), expires_at: new Date(Date.now() + 600_000) }).where(eq(GatewayProviderOauthStateTable.id, entry.id))
       })
       const redirectUri = `${publicBase(c.req.raw)}/v1/inference-providers/oauth/callback`
-      const authUrl = method === "microsoft"
-        ? buildMicrosoftAuthorizeUrl({ tenantId: set.oauth_tenant_id ?? "", clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: microsoftOAuthNonce(verifier, state), apiScope: signInScope })
+      const authUrl = discovery
+        ? buildOidcAuthorizeUrl({ discovery, clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: oidcOAuthNonce(verifier, state), apiScope: signInScope?.scope ?? "", silent: true })
+        : method === "microsoft"
+        ? buildMicrosoftAuthorizeUrl({ tenantId: set.oauth_tenant_id ?? "", clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: microsoftOAuthNonce(verifier, state), apiScope: signInScope?.scope ?? null })
         : buildGoogleAuthorizeUrl({ clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: googleOAuthNonce(verifier, state) })
       if (c.req.header("accept")?.includes("application/json")) return c.json({ authUrl })
       return c.redirect(authUrl, 302)
@@ -984,7 +1024,9 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     c.header("Referrer-Policy", "no-referrer")
     const query = c.req.valid("query")
     const requestId = c.get("requestId")
-    const stateMethod: "google" | "microsoft" = query.state?.startsWith("microsoft.") ? "microsoft" : "google"
+    const statePrefix = query.state?.split(".", 1)[0]
+    const stateMethod: "google" | "microsoft" | "oidc" = statePrefix === "microsoft" ? "microsoft" : statePrefix === "oidc" || statePrefix === "oidcs" ? "oidc" : "google"
+    const silentAttempt = statePrefix === "oidcs"
     const brand = memberSignInBrand(stateMethod)
     const fail = (message: string, redirectTo: string | null = null, code?: string) => {
       if (redirectTo) { const url = new URL(redirectTo); url.searchParams.set("error", message); if (code) url.searchParams.set("errorCode", code); return c.redirect(url.toString(), 302) }
@@ -996,7 +1038,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     const signInMessage = "Sign in to Den in this browser with the same OpenWork account that started Connect, then start Connect again."
     if (!browserSession) return fail(signInMessage)
     if (!query.state) return fail("Missing state.")
-    if (!/^(?:google|microsoft)\.[A-Za-z0-9_-]{43}$/.test(query.state)) return fail("This sign-in link has expired or was already used. Start Connect again.")
+    if (!/^(?:google|microsoft|oidcs?)\.[A-Za-z0-9_-]{43}$/.test(query.state)) return fail("This sign-in link has expired or was already used. Start Connect again.")
     const [state] = await db.select().from(GatewayProviderOauthStateTable).where(eq(GatewayProviderOauthStateTable.state, query.state)).limit(1)
     if (!state) return fail("This sign-in link has expired or was already used. Start Connect again.")
     const [initiator] = await db.select({ userId: MemberTable.userId }).from(MemberTable).where(eq(MemberTable.id, state.org_membership_id)).limit(1)
@@ -1013,6 +1055,26 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     try { redirectTo = oauthRedirect(state.redirect_to ?? undefined) } catch { return fail("The sign-in redirect is no longer allowed.") }
     const auditBlocked = await attributeMemberOAuthEntry(c, { organizationId: provider.organization_id, userId: attempt.userId, memberId: state.org_membership_id })
     if (auditBlocked) return auditBlocked
+    if (stateMethod === "oidc" && !await organizationFeatureEnabled(provider.organization_id, "ssoModelSignIn")) return fail("Company SSO sign-in for models is not enabled for your organization.", redirectTo)
+    if (silentAttempt && !query.code && isOidcInteractionRequired(query.error)) {
+      const discovery = await discoverOidcIssuer(signInScope?.issuer ?? "").catch(() => null)
+      if (!discovery) return fail("Your company sign-in could not be reached. Try Connect again later.", redirectTo, "oauth_provider_unavailable")
+      const { verifier, challenge } = createPkcePair()
+      const nextState = `oidc.${randomBytes(32).toString("base64url")}`
+      const clientBinding = memberSignInBinding("oidc", set, verifier, signInScope)
+      if (!clientBinding) return fail("This credential set is no longer available.")
+      const rotated = await db.transaction(async (tx) => {
+        if (!await lockMemberOAuthAuthorization(tx, provider, set, state.org_membership_id, attempt.userId)) return false
+        const [liveSession] = await tx.select().from(AuthSessionTable).where(and(eq(AuthSessionTable.id, browserSession.id), eq(AuthSessionTable.token, browserSession.token), eq(AuthSessionTable.userId, browserSession.userId), gt(AuthSessionTable.expiresAt, new Date()))).for("update")
+        if (!liveSession) return false
+        const [current] = await tx.select().from(GatewayProviderOauthStateTable).where(eq(GatewayProviderOauthStateTable.id, state.id)).for("update")
+        if (!current || current.used_at || current.expires_at.getTime() <= Date.now() || current.credential_set_id !== set.id || current.state !== state.state || current.code_verifier !== state.code_verifier || current.org_membership_id !== state.org_membership_id || current.gateway_provider_id !== provider.id || current.redirect_to !== state.redirect_to) return false
+        return affectedRows(await tx.update(GatewayProviderOauthStateTable).set({ state: nextState, code_verifier: JSON.stringify({ verifier, userId: attempt.userId, clientBinding }), expires_at: new Date(Date.now() + 600_000) })
+          .where(and(eq(GatewayProviderOauthStateTable.id, state.id), eq(GatewayProviderOauthStateTable.state, state.state), isNull(GatewayProviderOauthStateTable.used_at)))) === 1
+      })
+      if (!rotated) return fail("Provider access changed or the sign-in link was already used. Start Connect again.", redirectTo)
+      return c.redirect(buildOidcAuthorizeUrl({ discovery, clientId, redirectUri: `${publicBase(c.req.raw)}/v1/inference-providers/oauth/callback`, state: nextState, codeChallenge: challenge, nonce: oidcOAuthNonce(verifier, nextState), apiScope: signInScope?.scope ?? "", silent: false }), 302)
+    }
     const claimed = await db.transaction(async (tx) => {
       if (!await lockMemberOAuthAuthorization(tx, provider, set, state.org_membership_id, attempt.userId)) return false
       const [liveSession] = await tx.select().from(AuthSessionTable).where(and(eq(AuthSessionTable.id, browserSession.id), eq(AuthSessionTable.token, browserSession.token), eq(AuthSessionTable.userId, browserSession.userId), gt(AuthSessionTable.expiresAt, new Date()))).for("update")
@@ -1026,17 +1088,25 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     const cleanupWarning = stateMethod === "google" ? " Cleanup revocation may affect existing Google connections using the same OAuth client, including your previous connection. You may need to reconnect those connections." : ""
     let issuedToken: string | null = null
     const redirectUri = `${publicBase(c.req.raw)}/v1/inference-providers/oauth/callback`
-    let entraAccessToken: string | null = null
+    let tokenSignInAccessToken: string | null = null
     try {
       const exchangeStartedAt = Date.now()
-      let values: { kind: "oauth_google" | "oauth_azure"; secret: string; expires_at: Date; scopes: string | null }
+      let values: { kind: "oauth_google" | "oauth_azure" | "oauth_oidc"; secret: string; expires_at: Date; scopes: string | null }
       if (stateMethod === "microsoft") {
         const tenantId = set.oauth_tenant_id ?? ""
-        const tokens = await exchangeMicrosoftAuthorizationCode({ tenantId, clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri, apiScope: signInScope })
+        const tokens = await exchangeMicrosoftAuthorizationCode({ tenantId, clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri, apiScope: signInScope?.scope ?? null })
         const identity = await verifyMicrosoftIdentity({ idToken: tokens.idToken, tenantId, clientId, nonce: microsoftOAuthNonce(attempt.verifier, state.state) })
-        entraAccessToken = signInScope !== null ? tokens.accessToken : null
+        tokenSignInAccessToken = signInScope !== null ? tokens.accessToken : null
         values = { kind: "oauth_azure", expires_at: new Date(exchangeStartedAt + tokens.expiresIn * 1000), scopes: tokens.scope,
-          secret: JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenType: "Bearer", microsoftIdentity: { ...identity, authorizationRevision: randomBytes(32).toString("base64url"), ...(signInScope === null ? {} : { scope: signInScope }) } }) }
+          secret: JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenType: "Bearer", microsoftIdentity: { ...identity, authorizationRevision: randomBytes(32).toString("base64url"), ...(signInScope === null ? {} : { scope: signInScope.scope }) } }) }
+      } else if (stateMethod === "oidc") {
+        const apiScope = signInScope?.scope ?? ""
+        const discovery = await discoverOidcIssuer(signInScope?.issuer ?? "")
+        const tokens = await exchangeOidcAuthorizationCode({ discovery, clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri, apiScope })
+        const identity = await verifyOidcIdentity({ idToken: tokens.idToken, discovery, clientId, nonce: oidcOAuthNonce(attempt.verifier, state.state) })
+        tokenSignInAccessToken = tokens.accessToken
+        values = { kind: "oauth_oidc", expires_at: new Date(exchangeStartedAt + tokens.expiresIn * 1000), scopes: tokens.scope,
+          secret: JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenType: "Bearer", oidcIdentity: { ...identity, scope: apiScope, authorizationRevision: randomBytes(32).toString("base64url") } }) }
       } else {
         const tokens = await exchangeGoogleAuthorizationCode({ clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri })
         issuedToken = tokens.refresh_token
@@ -1059,12 +1129,13 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     }
     let callbackDetail: string | undefined
     let callbackWarning: string | undefined
-    if (entraAccessToken !== null && isLiteLlmProviderId(provider.provider_id)) {
+    if (tokenSignInAccessToken !== null && isLiteLlmProviderId(provider.provider_id)) {
       const upstreamBaseUrl = typeof provider.settings.upstreamBaseUrl === "string" ? provider.settings.upstreamBaseUrl : ""
       const configuredModels = readLiteLlmSettings(provider.settings)?.catalog.map((model) => model.id) ?? []
-      const check = await verifyLiteLlmEntraToken({ baseUrl: upstreamBaseUrl, accessToken: entraAccessToken, configuredModels })
+      const check = await verifyLiteLlmEntraToken({ baseUrl: upstreamBaseUrl, accessToken: tokenSignInAccessToken, configuredModels, account: stateMethod === "oidc" ? "company" : "microsoft" })
       console.info("litellm_entra_connect_check", {
         requestId,
+        method: stateMethod,
         providerId: provider.id,
         outcome: check.outcome,
         ...(check.outcome === "rejected"
@@ -1182,13 +1253,25 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.post("/v1/inference-providers/litellm", route("Create LiteLLM gateway provider", "Connects the organization's own LiteLLM proxy and syncs its models. mode=entra is for a proxy that accepts sign-in tokens instead of LiteLLM keys: it stores the Entra app registration (oauthTenantId, oauthClientId, write-only oauthClientSecret), one API scope (oauthScope) and the model list (modelIds), creates an \"All LiteLLM models\" group granted to the given audiences, reads nothing from the proxy, and each person then signs in with Microsoft through oauth/start. mode=org stores one organization LiteLLM key used for everyone, creates an \"All LiteLLM models\" group granted to the given audiences, and keeps OpenWork spend tracking and limits on. mode=member stores a LiteLLM admin key used only to sync models and teams; each person then connects their own LiteLLM key, which picks the shared group matching that key's models. The given audiences are granted the empty \"Can connect a LiteLLM key\" group, and OpenWork spend tracking is off because LiteLLM budgets those keys. Keys are write-only. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", z.object({ inferenceProvider: detailsSchema, sync: liteLlmSyncResultSchema }), 201, true), orgMemberRoute(), managementWrite, jsonValidator(liteLlmCreateSchema), async (c) => {
+  app.post("/v1/inference-providers/litellm", route("Create LiteLLM gateway provider", "Connects the organization's own LiteLLM proxy and syncs its models. mode=entra is for a proxy that accepts sign-in tokens instead of LiteLLM keys: it stores the Entra app registration (oauthTenantId, oauthClientId, write-only oauthClientSecret), one API scope (oauthScope) and the model list (modelIds), creates an \"All LiteLLM models\" group granted to the given audiences, reads nothing from the proxy, and each person then signs in with Microsoft through oauth/start. mode=oidc is the same for a proxy that validates the company's own OpenID Connect access tokens (JWT auth), when the organization has SSO model sign-in: it checks and stores the authorization server's issuer (oidcIssuer, whose discovery document must name exactly that issuer), the app people sign in through (oauthClientId, write-only oauthClientSecret), one or more API scopes (oidcScope) and modelIds, and each person signs in with company SSO, silently first when their identity provider session allows it; 403 feature_disabled when the organization does not have it. mode=org stores one organization LiteLLM key used for everyone, creates an \"All LiteLLM models\" group granted to the given audiences, and keeps OpenWork spend tracking and limits on. mode=member stores a LiteLLM admin key used only to sync models and teams; each person then connects their own LiteLLM key, which picks the shared group matching that key's models. The given audiences are granted the empty \"Can connect a LiteLLM key\" group, and OpenWork spend tracking is off because LiteLLM budgets those keys. Keys are write-only. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", z.object({ inferenceProvider: detailsSchema, sync: liteLlmSyncResultSchema }), 201, true), orgMemberRoute(), managementWrite, jsonValidator(liteLlmCreateSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const input = c.req.valid("json")
       const endpoints = await liteLlmCall(async () => normalizeLiteLlmBaseUrl(input.baseUrl))
       const urlError = upstreamBaseUrlSettingError({ upstreamBaseUrl: endpoints.inferenceBaseUrl })
       if (urlError) throw new GatewayWriteError(400, "invalid_settings", urlError)
+      if (input.mode === "oidc") {
+        await requireSsoModelSignIn(actor.organization.id)
+        const oidc = await liteLlmOidcInput(input)
+        const now = new Date()
+        const provider: GatewayProvider = { id: createDenTypeId("inferenceProvider"), organization_id: actor.organization.id, created_by_org_membership_id: actor.currentMember.id, provider_id: LITELLM_PROVIDER_ID, name: input.name, model_ids: [], pinned_model_ids: [], provider_config: buildProviderConfigSnapshot(liteLlmCatalogProvider({ settings: {} })), settings: { upstreamBaseUrl: endpoints.inferenceBaseUrl, litellm: emptyOidcSettings(input.oidcIssuer, oidc.scope ?? input.oidcScope) }, credential_mode: "member", oauth_client_id: null, oauth_client_secret: null, status: "active", created_at: now, updated_at: now }
+        const sync = await db.transaction(async (tx) => {
+          const member = await liveMember(tx, actor, true)
+          await requireLiveManage(tx, actor)
+          return createLiteLlmOidcProvider(tx, provider, { signIn: { clientId: input.oauthClientId, clientSecret: input.oauthClientSecret }, models: oidc.models ?? [], audiences: liteLlmAudiences(input), creatorId: member.id })
+        })
+        return c.json({ inferenceProvider: await gatewaySummary(provider, actor.currentMember.id, publicBase(c.req.raw), true, { managerDetails: await hasPermission(c, MANAGE), primary: true }), sync }, 201)
+      }
       if (input.mode === "entra") {
         const entra = await liteLlmEntraInput(input)
         const now = new Date()
@@ -1236,13 +1319,23 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.patch("/v1/inference-providers/:inferenceProviderId/litellm", route("Update LiteLLM key or key creation", "Verifies and stores a new organization LiteLLM key (org mode) or LiteLLM admin key (member and issued modes), and in issued mode changes how keys are created, then syncs. Changing issueStrategy replaces existing created keys at that sync. For a provider whose members sign in with Microsoft: changes oauthTenantId, oauthClientId, oauthClientSecret, oauthScope and/or modelIds without contacting the proxy; changing any sign-in setting revokes every member's token and cancels pending sign-ins, so people sign in again. The proxy URL and mode are fixed; create a new provider to change them. Keys are write-only. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", z.object({ inferenceProvider: detailsSchema, sync: liteLlmSyncResultSchema }), 200, true), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(liteLlmUpdateSchema), async (c) => {
+  app.patch("/v1/inference-providers/:inferenceProviderId/litellm", route("Update LiteLLM key or key creation", "Verifies and stores a new organization LiteLLM key (org mode) or LiteLLM admin key (member and issued modes), and in issued mode changes how keys are created, then syncs. Changing issueStrategy replaces existing created keys at that sync. For a provider whose members sign in with Microsoft: changes oauthTenantId, oauthClientId, oauthClientSecret, oauthScope and/or modelIds without contacting the proxy; with company SSO: oidcIssuer, oauthClientId, oauthClientSecret, oidcScope and/or modelIds, likewise; changing any sign-in setting revokes every member's token and cancels pending sign-ins, so people sign in again. The proxy URL and mode are fixed; create a new provider to change them. Keys are write-only. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", z.object({ inferenceProvider: detailsSchema, sync: liteLlmSyncResultSchema }), 200, true), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(liteLlmUpdateSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const input = c.req.valid("json")
       const before = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
       const settings = isLiteLlmProviderId(before.provider_id) ? readLiteLlmSettings(before.settings) : null
       if (!settings) throw new GatewayWriteError(409, "litellm_not_configured", "Only LiteLLM providers have a LiteLLM key.")
+      if (isLiteLlmOidcSignIn(settings)) {
+        await requireSsoModelSignIn(actor.organization.id)
+        if (input.apiKey !== undefined || input.issueStrategy !== undefined || input.mirrorFallback !== undefined) throw new GatewayWriteError(409, "litellm_company_sign_in", "This provider uses company sign-in. It has no LiteLLM key or key creation settings.")
+        if (input.oauthTenantId !== undefined || input.oauthScope !== undefined) throw new GatewayWriteError(409, "litellm_not_entra", "Only LiteLLM providers that use Microsoft sign-in take oauthTenantId and oauthScope. Use oidcIssuer and oidcScope.")
+        const oidc = await liteLlmOidcInput(input)
+        const result = await providerTransaction(c, async (tx, provider) => ({ provider, ...await updateLiteLlmOidcProvider(tx, provider, { issuer: oidc.issuer, clientId: input.oauthClientId, clientSecret: input.oauthClientSecret, scope: oidc.scope, models: oidc.models }) }))
+        await revokeUpstreamCredentials(result.revoked)
+        return c.json({ inferenceProvider: await gatewaySummary(result.provider, actor.currentMember.id, publicBase(c.req.raw), true, { managerDetails: await hasPermission(c, MANAGE), primary: true }), sync: result.sync })
+      }
+      if (input.oidcIssuer !== undefined || input.oidcScope !== undefined) throw new GatewayWriteError(409, "litellm_not_oidc", "Only LiteLLM providers that use company sign-in have these settings.")
       if (isLiteLlmEntraSignIn(settings)) {
         if (input.apiKey !== undefined || input.issueStrategy !== undefined || input.mirrorFallback !== undefined) throw new GatewayWriteError(409, "litellm_microsoft_sign_in", "This provider uses Microsoft sign-in. It has no LiteLLM key or key creation settings.")
         const entra = await liteLlmEntraInput(input)
@@ -1308,7 +1401,8 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       const [provider] = await db.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.id, entry.gateway_provider_id))
       const [set] = await db.select().from(GatewayCredentialSetTable).where(eq(GatewayCredentialSetTable.id, entry.credential_set_id))
       if (!provider || !set || !isLiteLlmProviderId(provider.provider_id) || attempt.clientBinding !== memberAttemptBinding(provider, set, attempt.verifier)) throw new GatewayWriteError(403, "oauth_configuration_changed", "Provider configuration changed. Start Connect again.")
-      if (providerMemberSignInMethod(provider) !== null) throw new GatewayWriteError(409, "litellm_microsoft_sign_in", "This provider uses Microsoft sign-in, not a LiteLLM key.")
+      const tokenSignIn = providerMemberSignInMethod(provider)
+      if (tokenSignIn !== null) throw new GatewayWriteError(409, tokenSignIn === "oidc" ? "litellm_company_sign_in" : "litellm_microsoft_sign_in", `This provider uses ${tokenSignIn === "oidc" ? "company" : "Microsoft"} sign-in, not a LiteLLM key.`)
       const auditBlocked = await attributeMemberOAuthEntry(c, { organizationId: provider.organization_id, userId: session.userId, memberId: entry.org_membership_id })
       if (auditBlocked) return auditBlocked
       const adminKey = await liteLlmAdminKey(provider)

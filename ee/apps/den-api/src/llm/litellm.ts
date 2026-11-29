@@ -340,35 +340,42 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return new TextDecoder("utf-8", { fatal: false }).decode(merged)
 }
 
-function formatMissingModelsWarning(missingModels: readonly string[]): string {
+function formatMissingModelsWarning(missingModels: readonly string[], account: LiteLlmTokenAccount): string {
   const shown = missingModels.slice(0, 5).join(", ")
   const remainder = missingModels.length > 5 ? ` and ${missingModels.length - 5} more` : ""
-  return `LiteLLM accepted your Microsoft sign-in, but these configured models were not listed for your account: ${shown}${remainder}. Ask your LiteLLM administrator to check the model names and your user or team permissions.`
+  return `LiteLLM accepted your ${account === "company" ? "company" : "Microsoft"} sign-in, but these configured models were not listed for your account: ${shown}${remainder}. Ask your LiteLLM administrator to check the model names and your user or team permissions.`
 }
 
-function entraConnectRejectedWarning(status: 401 | 403, reason: LiteLlmAuthErrorReason): string {
+export type LiteLlmTokenAccount = "microsoft" | "company"
+
+function entraConnectRejectedWarning(status: 401 | 403, reason: LiteLlmAuthErrorReason, account: LiteLlmTokenAccount): string {
+  const brand = account === "company" ? "company" : "Microsoft"
   if (reason === "user_not_found") {
-    return "LiteLLM did not recognize your Microsoft account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM."
+    return `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
   }
   if (status === 403) {
     if (reason === "budget_exceeded") {
       return "LiteLLM blocked this check because your LiteLLM budget limit was reached. Ask your LiteLLM administrator to check your user or team budget."
     }
-    return "LiteLLM denied access for your Microsoft account. Ask your LiteLLM administrator to check your user or team permissions in LiteLLM."
+    return `LiteLLM denied access for your ${brand} account. Ask your LiteLLM administrator to check your user or team permissions in LiteLLM.`
   }
   if (reason === "jwt_mismatch") {
-    return "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings."
+    return account === "company"
+      ? "LiteLLM rejected your company sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience and signing keys (JWT_PUBLIC_KEY_URL)."
+      : "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings."
   }
-  return "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check LiteLLM JWT settings (issuer, audience, and user mapping)."
+  return `LiteLLM rejected your ${brand} sign-in token. Ask your administrator to check LiteLLM JWT settings (issuer, audience, and user mapping).`
 }
 
 export async function verifyLiteLlmEntraToken(input: {
   baseUrl: string
   accessToken: string
   configuredModels: readonly string[]
+  account?: LiteLlmTokenAccount
   fetchImpl?: LiteLlmFetch
   timeoutMs?: number
 }): Promise<LiteLlmEntraConnectCheck> {
+  const account = input.account ?? "microsoft"
   let endpoints: LiteLlmEndpoints
   try { endpoints = normalizeLiteLlmBaseUrl(input.baseUrl) } catch {
     return { outcome: "skipped", status: null, reason: "invalid_url" }
@@ -387,7 +394,7 @@ export async function verifyLiteLlmEntraToken(input: {
   }
   if (response.status === 401 || response.status === 403) {
     const reason = classifyLiteLlmAuthError(await readBoundedText(response, ENTRA_CONNECT_ERROR_BYTES))
-    return { outcome: "rejected", status: response.status, reason, warning: entraConnectRejectedWarning(response.status, reason) }
+    return { outcome: "rejected", status: response.status, reason, warning: entraConnectRejectedWarning(response.status, reason, account) }
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
@@ -407,7 +414,7 @@ export async function verifyLiteLlmEntraToken(input: {
   }
   const missingModels = input.configuredModels.filter((id) => !returned.has(id.toLowerCase()))
   if (missingModels.length > 0) {
-    return { outcome: "missing_models", missingModels, warning: formatMissingModelsWarning(missingModels) }
+    return { outcome: "missing_models", missingModels, warning: formatMissingModelsWarning(missingModels, account) }
   }
   return { outcome: "verified", listedCount: returned.size }
 }
