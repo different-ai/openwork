@@ -2715,7 +2715,7 @@ export default {
   "claude_import.learn_more": "Learn more",
   "agents.permissions_settings": "Settings",
   "agents.permissions_tools": "What it can use",
-  "agents.permissions_defaults": "Tools that only read are allowed. Tools that change something ask you first.",
+  "agents.permissions_defaults": "Choose which apps and tools this agent can use. Organization restrictions still apply.",
   "agents.permissions_owner_approves": "{name} needs to approve changes to tool settings.",
   "agents.permissions_the_owner_approves": "The owner needs to approve changes to tool settings.",
   "agents.permissions_counts": "{allow} allowed · {ask} ask · {block} blocked",
