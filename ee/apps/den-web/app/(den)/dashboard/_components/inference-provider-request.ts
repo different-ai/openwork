@@ -21,6 +21,7 @@ import type {
   GatewayUsableModel,
 } from "@openwork/types/den/gateway";
 import { gatewayCustomProviderStatusSchema, type GatewayCustomProviderStatus } from "@openwork/types/den/gateway-custom-providers";
+import { GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS } from "@openwork/types/den/gateway-litellm-sign-in";
 import { z } from "zod";
 
 export type InferenceCredentialStatus = "ready" | "member_auth_required" | "org_credential_missing";
@@ -107,6 +108,11 @@ const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
   entraScope: z.string().optional().catch(undefined),
   oidcIssuer: z.string().optional().catch(undefined),
   oidcScope: z.string().optional().catch(undefined),
+  signInCheck: z.object({
+    at: z.string(), memberId: z.string(), memberName: z.string().nullable(),
+    outcome: z.enum(GATEWAY_LITELLM_SIGN_IN_OUTCOMES), step: z.enum(GATEWAY_LITELLM_SIGN_IN_STEPS).nullable(),
+    code: z.string().nullable(), httpStatus: z.number().nullable(),
+  }).nullable().optional().catch(null),
 });
 const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
   controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),

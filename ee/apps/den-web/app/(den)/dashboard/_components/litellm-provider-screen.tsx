@@ -8,6 +8,8 @@ import { Check, Globe, Plus, RefreshCw, User, Users } from "lucide-react";
 import type { GatewayAccessGrantWrite } from "@openwork/types/den/gateway";
 import { createAuditOperationContext } from "@openwork/types/den/audit";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
+import { liteLlmOidcSetupSteps, liteLlmOidcSetupSummary } from "./litellm-oidc-setup";
+import { SetupChecks } from "./setup-checks";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenCombobox } from "../../_components/ui/combobox";
 import { DenInput } from "../../_components/ui/input";
@@ -321,6 +323,23 @@ export function LiteLlmProviderScreen({ provider, reload, embedded = false }: { 
   const oidc = oidcDraft ?? savedOidc;
   const oidcChanges = oidcDraft ? buildLiteLlmOidcUpdateBody(savedOidc, oidcDraft) : null;
   const oidcSignsPeopleOut = oidcChanges ? liteLlmOidcUpdateSignsPeopleOut(oidcChanges) : false;
+  const oidcSetup = uiMode === "oidc" && status ? liteLlmOidcSetupSteps({
+    issuer: status.oidcIssuer ?? "",
+    callbackUrl: provider.oauthCallbackUrl ?? null,
+    clientIdSaved: Boolean(set?.oauthClientId),
+    secretSaved: set?.hasOauthClientSecret === true,
+    scope: status.oidcScope ?? "",
+    modelCount: provider.catalogModels.length,
+    hasAccess: grants.length > 0,
+    signedInCount: status.connectedMemberCount,
+    check: status.signInCheck ?? null,
+  }) : null;
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshSetup = async () => {
+    setRefreshing(true);
+    setError(null);
+    try { await reload(); } catch { setError("Could not refresh. Try again."); } finally { setRefreshing(false); }
+  };
   const copyCallback = () => {
     const callback = provider.oauthCallbackUrl;
     if (!callback) return;
@@ -491,6 +510,22 @@ export function LiteLlmProviderScreen({ provider, reload, embedded = false }: { 
             {entraDraft ? <DenButton size="sm" variant="ghost" disabled={busy !== null} onClick={() => { setEntraDraft(null); setSignOutAcknowledged(false); setError(null); }}>Discard changes</DenButton> : null}
             <Link href={LITELLM_ENTRA_DOC_URL} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "secondary", size: "sm" })}>Read setup instructions</Link>
           </div>
+        </section>
+      ) : null}
+
+      {oidcSetup ? (
+        <section className="mt-3 flex flex-col gap-3" aria-labelledby="litellm-oidc-setup-heading" data-testid="litellm-oidc-setup">
+          <div className="flex items-center gap-3">
+            <h2 id="litellm-oidc-setup-heading" className={CARD_TITLE}>Setup</h2>
+            <span className="ml-auto text-[12px] text-gray-500" role="status" aria-live="polite" data-testid="litellm-oidc-setup-summary">{liteLlmOidcSetupSummary(oidcSetup)}</span>
+            <DenButton size="sm" variant="ghost" icon={RefreshCw} loading={refreshing} disabled={busy !== null} onClick={() => void refreshSetup()} data-testid="litellm-oidc-setup-refresh">Refresh</DenButton>
+          </div>
+          <SetupChecks checks={oidcSetup.map((step) => ({
+            id: `litellm-oidc-${step.id}`, title: step.title, description: step.description, status: step.status,
+            ...(step.offers.includes("copy-redirect-uri") && provider.oauthCallbackUrl
+              ? { action: <DenButton size="sm" variant="secondary" onClick={copyCallback}>{callbackCopied ? "Copied" : "Copy redirect URI"}</DenButton> }
+              : {}),
+          }))} />
         </section>
       ) : null}
 

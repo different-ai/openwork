@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GatewayAccessGrantWrite, GatewayCredentialSet, GatewayModelGroup } from "@openwork/types/den/gateway";
-import { bedrockGuardrailPatch, filterSupportedGatewayCatalogModels, readSavedGatewayResourceId, syncInferenceProviderMatrix, type GatewayResourceWrite } from "./inference-provider-request";
+import { asInferenceProvider, bedrockGuardrailPatch, filterSupportedGatewayCatalogModels, readSavedGatewayResourceId, syncInferenceProviderMatrix, type GatewayResourceWrite } from "./inference-provider-request";
 
 test("guardrail edits send paired values, explicit clears, and no settings while disabled or unchanged", () => {
   const saved = { guardrailIdentifier: "fixture123", guardrailVersion: "1" };
@@ -170,4 +170,14 @@ test("picked-model edits patch the group with unique model IDs", async () => {
   assert.deepEqual(operations, [
     { method: "PATCH", id: group.id, input: { resource: "model-groups", body: { name: group.name, description: group.description, modelIds: ["model-one", "model-two"], status: "active" } } },
   ]);
+});
+
+test("the LiteLLM sign-in check reaches the setup checklist, and an unreadable one reads as not checked", () => {
+  const litellm = { mode: "member", keySource: "oidc", issueStrategy: null, mirrorFallback: null, issuedMemberCount: 0, attentionCount: 0, attention: [], baseUrl: "https://litellm.example.test",
+    spendTracking: false, hasSyncKey: false, lastSyncedAt: null, lastSyncError: null, modelCount: 2, teamCount: 0, connectedMemberCount: 1, oidcIssuer: "https://idp.example.test", oidcScope: "litellm" };
+  const signInCheck = { at: "2026-11-29T23:42:00.000Z", memberId: "om_1", memberName: "Sam", outcome: "failed", step: "token_exchange", code: "oauth_invalid_client", httpStatus: 401 };
+  const provider = (status: Record<string, unknown>) => asInferenceProvider({ id: "ipr_1", providerId: "litellm", name: "LiteLLM", credentialMode: "member", status: "active", litellm: status });
+  assert.deepEqual(provider({ ...litellm, signInCheck })?.litellm?.signInCheck, signInCheck);
+  assert.equal(provider({ ...litellm, signInCheck: { ...signInCheck, outcome: "something_new" } })?.litellm?.signInCheck, null);
+  assert.equal(provider(litellm)?.litellm?.signInCheck, undefined);
 });

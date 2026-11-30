@@ -300,6 +300,15 @@
       "development": "./src/den/gateway.ts",
       "default": "./dist/den/gateway.js"
     },
+    "./den/gateway-litellm-sign-in": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/gateway-litellm-sign-in.d.ts",
+        "default": "./src/den/gateway-litellm-sign-in.ts"
+      },
+      "development": "./src/den/gateway-litellm-sign-in.ts",
+      "bun": "./src/den/gateway-litellm-sign-in.ts",
+      "default": "./dist/den/gateway-litellm-sign-in.js"
+    },
     "./den/gateway-usage-limits": {
       "types": {
         "openwork-build": "./dist/types/src/den/gateway-usage-limits.d.ts",

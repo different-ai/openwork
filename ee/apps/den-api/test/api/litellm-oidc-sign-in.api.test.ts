@@ -11,6 +11,7 @@
  */
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { clearOidcDiscoveryCache } from "@openwork-ee/gateway-upstreams"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { bootDen, field, list, startFakeHttpServer, strings, summary, text, type Call, type Member } from "./harness.js"
 
@@ -29,6 +30,10 @@ const idp = {
   accessIssuer: "",
   scope: API_SCOPE,
   refreshToken: REFRESH_TOKEN as string | undefined,
+  /** The issuer's sign-in settings cannot be read, as during an identity provider outage. */
+  discoveryDown: false,
+  /** An error the token endpoint answers with instead of tokens. */
+  tokenError: null as { status: number; error: string } | null,
 }
 /** An access token JWT as an authorization server would issue it. Den reads `iss`; LiteLLM verifies the signature. */
 function accessToken(iss: string) {
@@ -44,6 +49,7 @@ const server = await startFakeHttpServer(async (request, body, response) => {
     response.end(JSON.stringify(value))
   }
   if (path === "/oauth2/default/.well-known/openid-configuration") {
+    if (idp.discoveryDown) return json(503, { error: "unavailable" })
     return json(200, { issuer: ISSUER, authorization_endpoint: `${ISSUER}/v1/authorize`, token_endpoint: `${ISSUER}/v1/token`, jwks_uri: `${ISSUER}/v1/keys`,
       response_types_supported: ["code"], code_challenge_methods_supported: ["S256"] })
   }
@@ -55,6 +61,7 @@ const server = await startFakeHttpServer(async (request, body, response) => {
   if (path === "/oauth2/default/v1/token") {
     const params = new URLSearchParams(body)
     tokenRequests.push(params)
+    if (idp.tokenError) return json(idp.tokenError.status, { error: idp.tokenError.error, error_description: "Client authentication failed." })
     const idToken = await new SignJWT({ nonce: idp.nonce, preferred_username: "person@example.test" })
       .setProtectedHeader({ alg: "RS256", kid: "fixture-key" }).setIssuer(ISSUER).setAudience(CLIENT)
       .setSubject("person-subject").setIssuedAt().setExpirationTime("5m").sign(signing.privateKey)
@@ -139,6 +146,35 @@ async function usable(member: Member, providerId: string) {
   assert.equal(listed.status, 200, summary(listed))
   return list(field(listed.body, "inferenceProviders")).find((provider) => provider.id === providerId)
 }
+
+/** Everything den-api prints while `run` runs. */
+async function capturingLogs<T>(run: () => Promise<T>): Promise<{ value: T; logs: string }> {
+  const chunks: string[] = []
+  const stdout = process.stdout.write.bind(process.stdout)
+  const stderr = process.stderr.write.bind(process.stderr)
+  const capture = (chunk: string | Uint8Array): boolean => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+    return true
+  }
+  process.stdout.write = capture
+  process.stderr.write = capture
+  try {
+    return { value: await run(), logs: chunks.join("") }
+  } finally {
+    process.stdout.write = stdout
+    process.stderr.write = stderr
+  }
+}
+
+/** The last sign-in result the admin checklist shows. */
+async function savedCheck() {
+  const details = await owner("GET", `/v1/inference-providers/${providerId}`)
+  assert.equal(details.status, 200, summary(details))
+  return field(details.body, "inferenceProvider", "litellm", "signInCheck")
+}
+
+const ADMIN_MUST_FIX = /Trying again won't help until your admin changes a setting/
+const TRY_AGAIN = /Return to OpenWork to try connecting again/
 
 let providerId = ""
 
@@ -258,7 +294,7 @@ test("an identity provider error ends the attempt instead of starting another on
   const state = text(authorize.searchParams.get("state"), "state")
   const failed = await callback(other, { error: "login_required", state })
   assert.equal(failed.status, 400, summary(failed))
-  assert.match(failed.text, /did not return an authorization code/)
+  assert.match(failed.text, /needs you to finish signing in\. Start Connect again/)
   assert.equal((await callback(other, { code: "fixture-code", state })).status, 400)
   assert.equal((await usable(other, providerId))?.credentialStatus, "member_auth_required")
 })
@@ -301,7 +337,91 @@ test("a sign-in is not stored when its token is from another issuer, lacks offli
   const deniedAuthorize = await authorizeUrl(denied, providerId)
   const refused = await callback(denied, { error: "access_denied", state: text(deniedAuthorize.searchParams.get("state"), "state") })
   assert.equal(refused.status, 400, summary(refused))
-  assert.match(refused.text, /access was denied/)
+  assert.match(refused.text, /did not let you in\. Ask your administrator to assign you/)
+  assert.match(refused.text, ADMIN_MUST_FIX)
+})
+
+test("the admin sees how the last sign-in went, and the person sees whether trying again helps", async () => {
+  const signedIn = await den.newMember(workspace.owner, workspace.orgId, "Company Checked")
+  const { value: done, logs } = await capturingLogs(() => signIn(signedIn, providerId))
+  assert.equal(done.callback.status, 200, summary(done.callback))
+  const verified = await savedCheck()
+  assert.equal(field(verified, "outcome"), "verified")
+  assert.equal(field(verified, "memberId"), signedIn.memberId)
+  assert.equal(field(verified, "memberName"), "Company Checked")
+  assert.equal(field(verified, "code"), null)
+  assert.match(logs, /gateway_sign_in_connected/)
+  assert.match(logs, /gateway_sign_in_litellm_check/)
+  for (const secret of [ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET, "fixture-code"]) assert.equal(logs.includes(secret), false, "a secret was logged")
+  // Only admins see it.
+  const seen = await usable(signedIn, providerId)
+  assert.equal(JSON.stringify(seen).includes("signInCheck"), false)
+
+  // A refusal only an admin can fix: say so, save the code, and log the same decision.
+  const denied = await den.newMember(workspace.owner, workspace.orgId, "Company Not Assigned")
+  const authorize = await authorizeUrl(denied, providerId)
+  const { value: refused, logs: refusedLogs } = await capturingLogs(() => callback(denied, { error: "access_denied", error_description: "User is not assigned to the client application.", state: text(authorize.searchParams.get("state"), "state") }))
+  assert.equal(refused.status, 400, summary(refused))
+  assert.match(refused.text, ADMIN_MUST_FIX)
+  assert.doesNotMatch(refused.text, TRY_AGAIN)
+  const deniedCheck = await savedCheck()
+  assert.deepEqual([field(deniedCheck, "outcome"), field(deniedCheck, "step"), field(deniedCheck, "code"), field(deniedCheck, "memberId")], ["failed", "identity_provider", "idp_access_denied", denied.memberId])
+  const failedLine = refusedLogs.split("\n").find((line) => line.includes("gateway_sign_in_failed"))
+  assert.ok(failedLine, "the failure was logged")
+  assert.match(failedLine, /idp_access_denied/)
+  assert.match(failedLine, /admin_must_fix["\s:=]+true/)
+  // The identity provider's own words go to the server log for whoever investigates, and nowhere else.
+  assert.match(failedLine, /"idp_error_description":"User is not assigned to the client application\."/)
+  assert.equal(refused.text.includes("User is not assigned"), false)
+  assert.equal(JSON.stringify(deniedCheck).includes("User is not assigned"), false)
+
+  // Abandoning the sign-in is a retry, not a fix.
+  const abandoned = await den.newMember(workspace.owner, workspace.orgId, "Company Abandoned")
+  const abandonedAuthorize = await authorizeUrl(abandoned, providerId)
+  const gaveUp = await callback(abandoned, { error: "login_required", state: text(abandonedAuthorize.searchParams.get("state"), "state") })
+  assert.equal(gaveUp.status, 400, summary(gaveUp))
+  assert.match(gaveUp.text, TRY_AGAIN)
+  assert.doesNotMatch(gaveUp.text, ADMIN_MUST_FIX)
+  assert.equal(field(await savedCheck(), "code"), "idp_login_required")
+
+  // An error OpenWork does not know is saved without its text, as a retry.
+  const unknownCode = await den.newMember(workspace.owner, workspace.orgId, "Company Unknown Code")
+  const unknownAuthorize = await authorizeUrl(unknownCode, providerId)
+  const odd = await callback(unknownCode, { error: "something_new", state: text(unknownAuthorize.searchParams.get("state"), "state") })
+  assert.equal(odd.status, 400, summary(odd))
+  assert.match(odd.text, TRY_AGAIN)
+  assert.equal(field(await savedCheck(), "code"), "idp_other")
+
+  // The token endpoint is where a wrong client secret shows up.
+  for (const [tokenError, code, footer] of [
+    [{ status: 401, error: "invalid_client" }, "oauth_invalid_client", ADMIN_MUST_FIX],
+    [{ status: 400, error: "invalid_grant" }, "oauth_invalid_grant", TRY_AGAIN],
+  ] as const) {
+    const member = await den.newMember(workspace.owner, workspace.orgId, `Company ${tokenError.error}`)
+    idp.tokenError = tokenError
+    try {
+      const { callback: done } = await signIn(member, providerId)
+      assert.equal(done.status, 400, summary(done))
+      assert.match(done.text, footer, code)
+    } finally { idp.tokenError = null }
+    const saved = await savedCheck()
+    assert.deepEqual([field(saved, "outcome"), field(saved, "step"), field(saved, "code"), field(saved, "httpStatus")], ["failed", "token_exchange", code, tokenError.status])
+    assert.equal((await usable(member, providerId))?.credentialStatus, "member_auth_required")
+  }
+})
+
+test("an identity provider outage before the redirect is saved for the admin", async () => {
+  const blocked = await den.newMember(workspace.owner, workspace.orgId, "Company Outage")
+  const attempt = await startConnect(blocked, providerId)
+  idp.discoveryDown = true
+  clearOidcDiscoveryCache()
+  try {
+    const start = await browser(blocked, `/v1/inference-providers/oauth/browser-start?attempt=${encodeURIComponent(attempt)}`)
+    assert.equal(start.status, 409, summary(start))
+    assert.equal(field(start.body, "error"), "oauth_provider_unavailable")
+  } finally { idp.discoveryDown = false }
+  const check = await savedCheck()
+  assert.deepEqual([field(check, "outcome"), field(check, "step"), field(check, "code"), field(check, "memberId")], ["failed", "identity_provider", "oauth_provider_unavailable", blocked.memberId])
 })
 
 test("editing the model list keeps people signed in; changing the scope signs them out", async () => {
@@ -323,6 +443,8 @@ test("editing the model list keeps people signed in; changing the scope signs th
   const rescoped = await owner("PATCH", `/v1/inference-providers/${providerId}/litellm`, { oidcScope: "litellm.models" })
   assert.equal(rescoped.status, 200, summary(rescoped))
   assert.equal(field(rescoped.body, "inferenceProvider", "litellm", "oidcScope"), "litellm.models")
+  // The old result no longer says anything about the new settings.
+  assert.equal(field(rescoped.body, "inferenceProvider", "litellm", "signInCheck"), null)
   assert.equal((await usable(person, providerId))?.credentialStatus, "member_auth_required")
 
   idp.scope = "litellm.models"
