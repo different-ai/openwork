@@ -24,7 +24,10 @@ import { attemptSilentMcpReauth } from "./mcp-silent-reauth";
 import { recordCloudMcpMaintenanceOutcome } from "./cloud-mcp-maintenance-outcome";
 import {
   CLOUD_MCP_SERVER_NAME,
+  isCloudMcpSyncMarkerFresh,
+  readCloudMcpSyncMarker,
   readCloudMcpUserState,
+  type CloudMcpScope,
 } from "./cloud-mcp-user-state";
 import {
   runOpenworkCloudMcpReconciler,
@@ -33,9 +36,38 @@ import {
 import { CLOUD_INVENTORY_CHANGED_EVENT } from "./cloud-inventory-cache";
 
 export const SESSION_MCP_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1000;
+export const SESSION_MCP_FOCUS_THROTTLE_MS = 2 * 60 * 1000;
 export const SESSION_MCP_MAINTENANCE_TIMEOUT_MS = 2 * 60 * 1000;
 export const CLOUD_MCP_REFRESH_MARGIN_MS = 24 * 60 * 60 * 1000;
 export const CLOUD_MCP_MAINTENANCE_RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000, 60_000];
+
+export function shouldProbeCloudMcpHealth(input: {
+  scope: CloudMcpScope | null;
+  now?: number;
+  refreshMarginMs?: number;
+}): boolean {
+  if (!input.scope) return true;
+  const marker = readCloudMcpSyncMarker(input.scope);
+  if (!marker) return true;
+  return !isCloudMcpSyncMarkerFresh({
+    expiresAt: marker.expiresAt,
+    now: input.now ?? Date.now(),
+    refreshMarginMs: input.refreshMarginMs ?? CLOUD_MCP_REFRESH_MARGIN_MS,
+  });
+}
+
+export function shouldRunFocusMcpMaintenance(input: {
+  lastCompletedAt: number | null;
+  lastOutcome: SessionCloudMcpMaintenanceState["status"];
+  now?: number;
+  throttleMs?: number;
+}): boolean {
+  if (input.lastOutcome === "failed" || input.lastOutcome === "retrying") return true;
+  if (input.lastCompletedAt === null) return true;
+  const now = input.now ?? Date.now();
+  const throttleMs = input.throttleMs ?? SESSION_MCP_FOCUS_THROTTLE_MS;
+  return now - input.lastCompletedAt >= throttleMs;
+}
 
 type CloudMcpMaintenanceClient = CloudMcpClient & Pick<OpenworkServerClient, "listMcp">;
 
@@ -226,6 +258,7 @@ export async function syncCloudControlMcpInBackground(input: {
   client: CloudMcpMaintenanceClient;
   workspaceId: string;
   force?: boolean;
+  probe?: boolean;
   now?: number;
   settings?: DenSettings;
   mintToken?: () => Promise<DenMcpToken | null>;
@@ -277,6 +310,11 @@ export async function syncCloudControlMcpInBackground(input: {
   const configuredUrl = typeof configured?.config.url === "string" ? configured.config.url : null;
 
   const refreshCatalog = input.client.refreshOpenworkCloudMcpCatalog;
+  const probe = input.probe ?? (
+    input.force === true
+    || !configuredEnabled
+    || shouldProbeCloudMcpHealth({ scope, now: input.now })
+  );
   const result = await runOpenworkCloudMcpReconciler({
     mode: "repair",
     client: {
@@ -296,7 +334,7 @@ export async function syncCloudControlMcpInBackground(input: {
     },
     mintToken: (context) => guarded(() => input.mintToken ? input.mintToken() : mintCloudControlMcpToken(context)),
     force: input.force,
-    probe: true,
+    probe,
     refreshMarginMs: CLOUD_MCP_REFRESH_MARGIN_MS,
     now: input.now,
     configuredEnabled: configured === undefined ? null : configured.config.enabled !== false,
@@ -454,6 +492,8 @@ export function useSessionMcpMaintenance(input: {
     };
     let busyRetryTimer: number | null = null;
     let rerunRequested = false;
+    let lastCompletedAt: number | null = null;
+    let lastOutcome: SessionCloudMcpMaintenanceState["status"] = "idle";
     setCloudMcpState(input.cloudSignedIn
       ? { ...IDLE_CLOUD_MCP_MAINTENANCE_STATE, status: "checking" }
       : IDLE_CLOUD_MCP_MAINTENANCE_STATE);
@@ -477,14 +517,16 @@ export function useSessionMcpMaintenance(input: {
         retryable: issue?.retryable ?? null,
       });
       if (!isCurrent()) return;
+      const nextStatus: SessionCloudMcpMaintenanceState["status"] = attemptInput.result.outcome === "ready"
+        ? "ready"
+        : attemptInput.result.outcome === "skipped"
+          ? "skipped"
+          : attemptInput.willRetry
+            ? "retrying"
+            : "failed";
+      lastOutcome = nextStatus;
       setCloudMcpState({
-        status: attemptInput.result.outcome === "ready"
-          ? "ready"
-          : attemptInput.result.outcome === "skipped"
-            ? "skipped"
-            : attemptInput.willRetry
-              ? "retrying"
-              : "failed",
+        status: nextStatus,
         issue,
         attempt: attemptInput.attempt,
         maxAttempts: attemptInput.maxAttempts,
@@ -534,6 +576,7 @@ export function useSessionMcpMaintenance(input: {
         },
       });
       running = false;
+      if (started) lastCompletedAt = Date.now();
       if (!started || rerunRequested) {
         rerunRequested = false;
         scheduleBusyRetry();
@@ -543,7 +586,9 @@ export function useSessionMcpMaintenance(input: {
     void tick();
     const handleOnline = () => void tick();
     const handleFocus = () => {
-      if (document.visibilityState === "visible") void tick();
+      if (document.visibilityState !== "visible") return;
+      if (!shouldRunFocusMcpMaintenance({ lastCompletedAt, lastOutcome })) return;
+      void tick();
     };
     const handleCloudInventoryChanged = () => {
       if (running) rerunRequested = true;

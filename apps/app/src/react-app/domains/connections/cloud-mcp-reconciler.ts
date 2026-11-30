@@ -280,8 +280,11 @@ async function probeHealth(input: CloudMcpReconcilerInput, scope: CloudMcpScope,
     input.probe ? { probe: true } : undefined,
   );
   const marker = options?.writeFreshnessMarker ? readCloudMcpSyncMarker(scope) : null;
+  const desiredExpiresAt = typeof health.desired.token.metadata.expiresAt === "string"
+    ? health.desired.token.metadata.expiresAt
+    : null;
   const markerWritten = options?.writeFreshnessMarker === true
-    ? writeUsableMarker({ health, scope, expiresAt: marker?.expiresAt ?? null })
+    ? writeUsableMarker({ health, scope, expiresAt: desiredExpiresAt ?? marker?.expiresAt ?? null })
     : false;
   return {
     status: health.usable ? "ready" : "checked",
@@ -339,7 +342,7 @@ async function repairCloudMcp(input: CloudMcpReconcilerInput, scope: CloudMcpSco
   }
 
   const marker = readCloudMcpSyncMarker(scope);
-  if (!input.force && marker && isCloudMcpSyncMarkerFresh({
+  if (!input.force && input.probe && marker && isCloudMcpSyncMarkerFresh({
     expiresAt: marker.expiresAt,
     now,
     refreshMarginMs: input.refreshMarginMs,

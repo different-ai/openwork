@@ -25,10 +25,10 @@ export function agentPermissionRulesForActions(rules: readonly AgentPermissionRu
 const services = new WeakMap<ServerConfig, ManagedDesktopPolicy>();
 const MANAGED_PROVIDER = /^(?:lpr_|ipr_)|^openwork(?:-auto)?$/i;
 function sessionKey(session: CloudProviderDenSession) { return `${session.baseUrl}\n${session.orgId}\n${session.token}`; }
-const DEN_READ_DEADLINE_MS = 6_000;
-const DEN_READ_ATTEMPT_TIMEOUT_MS = 3_500;
+const DEN_READ_DEADLINE_MS = 22_000;
+export const DEN_READ_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEN_READ_MAX_ATTEMPTS = 2;
-const DEN_READ_RETRY_DELAY_MS = 200;
+export const DEN_READ_RETRY_DELAY_MS = 1_000;
 const RETRYABLE_DEN_STATUSES = new Set([502, 503, 504]);
 const RETRYABLE_TRANSPORT_CODES = new Set([
   "ABORT_ERR",
@@ -66,7 +66,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
   return null;
 }
 
-const SANDBOX_FRESHNESS_MS = 2_000;
+export const SANDBOX_FRESHNESS_MS = 60_000;
 type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
@@ -469,13 +469,17 @@ class ManagedDesktopPolicy {
     return fresh && fresh.revision === revision && performance.now() < fresh.until
       && (!this.session || this.desktopFresh()) ? fresh.access : undefined;
   }
-  localSandboxAccess(): Promise<SandboxAccess> {
+  localSandboxAccess(options?: { force?: boolean }): Promise<SandboxAccess> {
     const generation = this.generation;
     const revision = sandboxSettingsRevision(this.config);
-    const fresh = this.freshSandboxAccess(revision);
-    if (fresh) return Promise.resolve(fresh);
+    if (!options?.force) {
+      const fresh = this.freshSandboxAccess(revision);
+      if (fresh) return Promise.resolve(fresh);
+    } else {
+      this.sandboxFresh = undefined;
+    }
     const existing = this.sandboxRead;
-    if (existing?.generation === generation) {
+    if (existing?.generation === generation && !options?.force) {
       return existing.revision === revision ? existing.promise : existing.promise.then(() => this.localSandboxAccess());
     }
     const promise = this.refreshSandboxAccess(this.session, generation, revision);
@@ -533,13 +537,22 @@ class ManagedDesktopPolicy {
     return performance.now() - this.sandboxDesktopSentAt < this.sandboxFreshnessMs;
   }
 
-  async verifySandboxHostAuthority(): Promise<void> {
+  async cachedHostExecutionState(): Promise<"allowed" | "sandbox_only" | "unverified"> {
+    if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition) {
+      return "sandbox_only";
+    }
+    const { hostDenied, hostPolicyVerified } = this.sandboxAuthority();
+    if (hostDenied) return "sandbox_only";
+    return hostPolicyVerified ? "allowed" : "unverified";
+  }
+
+  async verifySandboxHostAuthority(options?: { force?: boolean }): Promise<void> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return;
-    if (!this.desktopFresh()) {
+    if (options?.force || !this.desktopFresh()) {
       const checkStartedAt = performance.now();
-      const current = () => this.sandboxDesktopSentAt >= checkStartedAt || this.desktopFresh();
+      const current = () => this.sandboxDesktopSentAt >= checkStartedAt || (!options?.force && this.desktopFresh());
       let verified = false;
       try {
         await this.readSandboxDesktopConfig(session, generation);
@@ -558,12 +571,12 @@ class ManagedDesktopPolicy {
     if (access.hostDenied) throw new ApiError(403, "sandbox_only", "Your organization requires the sandbox. Use the sandbox tools instead.");
   }
 
-  async assertHostExecution(): Promise<void> {
+  async assertHostExecution(options?: { force?: boolean }): Promise<void> {
     const generation = this.generation;
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition) throw this.sandboxOnly();
     this.identityChanged(generation);
     if (!this.session) return;
-    await this.verifySandboxHostAuthority();
+    await this.verifySandboxHostAuthority(options);
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition || this.sandboxOrgForce) throw this.sandboxOnly();
     this.identityChanged(generation);
   }

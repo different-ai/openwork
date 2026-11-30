@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readDenSettings } from "../../../app/lib/den";
 import { recordInspectorEvent } from "../../../app/lib/app-inspector";
 import type {
+  OpenworkCloudMcpHealth,
   OpenworkCloudMcpProviderModelContext,
   OpenworkServerClient,
 } from "../../../app/lib/openwork-server";
@@ -11,6 +12,7 @@ import type { DenAuthStatus } from "../cloud/den-auth-provider";
 import {
   normalizeCloudMcpScope,
   readCloudMcpUserState,
+  writeCloudMcpSyncMarker,
 } from "./cloud-mcp-user-state";
 import {
   createCloudMcpSubmissionCoordinator,
@@ -26,6 +28,7 @@ import {
   type CloudMcpSubmissionResult,
 } from "./cloud-mcp-submit-readiness";
 import {
+  shouldProbeCloudMcpHealth,
   syncCloudControlMcpInBackground,
 } from "./use-session-mcp-maintenance";
 
@@ -82,6 +85,38 @@ function missingContextIssue(input: {
     message: "OpenWork could not verify connected service tools for this submission.",
     recommendedAction: "Retry or open Settings → Connect for diagnostics.",
   };
+}
+
+export async function checkCloudMcpSubmissionHealth(input: {
+  client: Pick<OpenworkServerClient, "baseUrl" | "getOpenworkCloudMcpHealth">;
+  denBaseUrl: string;
+  orgId: string | null | undefined;
+  workspaceId: string;
+  providerModel: OpenworkCloudMcpProviderModelContext;
+  now?: number;
+}): Promise<OpenworkCloudMcpHealth> {
+  const activeScope = normalizeCloudMcpScope({
+    denBaseUrl: input.denBaseUrl,
+    serverBaseUrl: input.client.baseUrl,
+    orgId: input.orgId?.trim() ?? "",
+    workspaceId: input.workspaceId,
+  });
+  const probe = shouldProbeCloudMcpHealth({ scope: activeScope, now: input.now });
+  const health = await input.client.getOpenworkCloudMcpHealth(
+    input.workspaceId,
+    input.providerModel,
+    probe ? { probe: true } : undefined,
+  );
+  const expiresAt = typeof health.desired.token.metadata.expiresAt === "string"
+    ? health.desired.token.metadata.expiresAt
+    : null;
+  const tokenOrgId = health.desired.token.metadata.organizationId ?? health.desired.org?.id;
+  const orgMatches = activeScope !== null
+    && (typeof tokenOrgId !== "string" || !tokenOrgId.trim() || tokenOrgId.trim() === activeScope.orgId);
+  if (probe && activeScope && health.usable && orgMatches && expiresAt) {
+    writeCloudMcpSyncMarker({ ...activeScope, expiresAt });
+  }
+  return health;
 }
 
 export function useCloudMcpSubmitReadiness(
@@ -249,7 +284,13 @@ export function useCloudMcpSubmitReadiness(
         }
         const result = await ensureCloudMcpSubmissionReadiness({
           providerModel,
-          check: () => client.getOpenworkCloudMcpHealth(activeWorkspaceId, providerModel, { probe: true }),
+          check: () => checkCloudMcpSubmissionHealth({
+            client,
+            denBaseUrl: settings.baseUrl,
+            orgId: settings.activeOrgId,
+            workspaceId: activeWorkspaceId,
+            providerModel,
+          }),
           repair: async () => {
             const repaired = await syncCloudControlMcpInBackground({
               client,
