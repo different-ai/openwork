@@ -1,0 +1,288 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import {
+  PROVIDER_INVENTORY_FALLBACK_JITTER_MS,
+  PROVIDER_INVENTORY_FALLBACK_POLL_MS,
+  PROVIDER_INVENTORY_HEARTBEAT_MS,
+  PROVIDER_INVENTORY_MAX_AGE_MS,
+  PROVIDER_INVENTORY_POLL_MS,
+  providerInventoryEvents,
+  type InventoryWatchClock,
+} from "../src/llm/provider-inventory-watch.js"
+
+type ScheduledTask = {
+  id: number
+  at: number
+  callback: () => void
+  cancelled: boolean
+}
+
+function createFakeClock(start = 0) {
+  let current = start
+  let nextId = 1
+  const tasks: ScheduledTask[] = []
+
+  const clock: InventoryWatchClock = {
+    now: () => current,
+    schedule(callback, ms) {
+      const task: ScheduledTask = { id: nextId++, at: current + ms, callback, cancelled: false }
+      tasks.push(task)
+      return () => {
+        task.cancelled = true
+      }
+    },
+  }
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 8; i += 1) {
+      await Promise.resolve()
+    }
+  }
+
+  const advance = async (ms: number) => {
+    const target = current + ms
+    while (true) {
+      let nextTask: ScheduledTask | undefined
+      for (const task of tasks) {
+        if (task.cancelled || task.at > target) continue
+        if (!nextTask || task.at < nextTask.at || (task.at === nextTask.at && task.id < nextTask.id)) {
+          nextTask = task
+        }
+      }
+      if (!nextTask) break
+      nextTask.cancelled = true
+      current = nextTask.at
+      nextTask.callback()
+      await flushMicrotasks()
+    }
+    current = target
+    await flushMicrotasks()
+  }
+
+  const activeTaskCount = () => tasks.filter((task) => !task.cancelled).length
+
+  return { clock, advance, activeTaskCount }
+}
+
+function readStreamChunks(response: Response) {
+  const body = response.body
+  assert.ok(body, "SSE response must have a readable body")
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  const chunks: string[] = []
+  let closed = false
+
+  const drain = (async () => {
+    while (true) {
+      const next = await reader.read()
+      if (next.done) {
+        closed = true
+        return
+      }
+      chunks.push(decoder.decode(next.value, { stream: true }))
+    }
+  })()
+
+  return {
+    chunks,
+    isClosed: () => closed,
+    waitClosed: () => drain,
+    cancel: () => reader.cancel(),
+  }
+}
+
+test("when marker returns null, providerInventoryEvents backs off to the fallback interval instead of polling DB every 2s", async () => {
+  const fake = createFakeClock(1_000)
+  const controller = new AbortController()
+  let readCalls = 0
+  let revision = "rev-1"
+
+  const response = await providerInventoryEvents({
+    request: new Request("http://unit.test/v1/inference-providers/inventory/events", { signal: controller.signal }),
+    expiresAt: 1_000 + 5 * 60_000,
+    read: async () => {
+      readCalls += 1
+      return revision
+    },
+    marker: async () => null,
+    jitter: () => 0.4,
+    clock: fake.clock,
+  })
+  const stream = readStreamChunks(response)
+  await fake.advance(0)
+
+  assert.equal(readCalls, 1)
+  assert.deepEqual(stream.chunks, [`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-1" })}\n\n`])
+
+  revision = "rev-2"
+  for (let step = 0; step < 14; step += 1) {
+    await fake.advance(PROVIDER_INVENTORY_POLL_MS)
+  }
+  assert.equal(readCalls, 1)
+  assert.equal(stream.chunks.filter((chunk) => chunk === ": heartbeat\n\n").length, 1)
+
+  const jitterOffset = Math.floor(0.4 * PROVIDER_INVENTORY_FALLBACK_JITTER_MS)
+  const expectedFallbackMs = PROVIDER_INVENTORY_FALLBACK_POLL_MS + jitterOffset
+  assert.ok(expectedFallbackMs <= PROVIDER_INVENTORY_MAX_AGE_MS)
+
+  await fake.advance(expectedFallbackMs - 14 * PROVIDER_INVENTORY_POLL_MS - 1)
+  assert.equal(readCalls, 1)
+
+  await fake.advance(1)
+  assert.equal(readCalls, 2)
+  assert.ok(stream.chunks.includes(`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-2" })}\n\n`))
+
+  controller.abort()
+  await stream.waitClosed()
+  assert.equal(stream.isClosed(), true)
+  assert.equal(fake.activeTaskCount(), 0)
+})
+
+test("when a Redis marker exists, providerInventoryEvents checks every 2s and reads immediately on marker change or max age", async () => {
+  const fake = createFakeClock(0)
+  const controller = new AbortController()
+  let markerCalls = 0
+  let readCalls = 0
+  let currentMarker = "gen-1"
+  let revision = "rev-1"
+
+  const response = await providerInventoryEvents({
+    request: new Request("http://unit.test/v1/inference-providers/inventory/events", { signal: controller.signal }),
+    expiresAt: 5 * 60_000,
+    read: async () => {
+      readCalls += 1
+      return revision
+    },
+    marker: async () => {
+      markerCalls += 1
+      return currentMarker
+    },
+    clock: fake.clock,
+  })
+  const stream = readStreamChunks(response)
+  await fake.advance(0)
+
+  assert.equal(markerCalls, 1)
+  assert.equal(readCalls, 1)
+
+  await fake.advance(PROVIDER_INVENTORY_POLL_MS)
+  assert.equal(markerCalls, 2)
+  assert.equal(readCalls, 1)
+
+  currentMarker = "gen-2"
+  revision = "rev-2"
+  await fake.advance(PROVIDER_INVENTORY_POLL_MS)
+  assert.equal(markerCalls, 3)
+  assert.equal(readCalls, 2)
+  assert.ok(stream.chunks.includes(`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-2" })}\n\n`))
+
+  await fake.advance(PROVIDER_INVENTORY_MAX_AGE_MS - PROVIDER_INVENTORY_POLL_MS)
+  assert.equal(readCalls, 2)
+
+  await fake.advance(PROVIDER_INVENTORY_POLL_MS)
+  assert.equal(readCalls, 3)
+
+  controller.abort()
+  await stream.waitClosed()
+})
+
+test("when Redis drops mid-stream and later recovers, providerInventoryEvents backs off and resumes 2s checks", async () => {
+  const fake = createFakeClock(0)
+  const controller = new AbortController()
+  let marker: string | null = "gen-1"
+  let markerCalls = 0
+  let readCalls = 0
+  let revision = "rev-1"
+
+  const response = await providerInventoryEvents({
+    request: new Request("http://unit.test/v1/inference-providers/inventory/events", { signal: controller.signal }),
+    expiresAt: 5 * 60_000,
+    read: async () => {
+      readCalls += 1
+      return revision
+    },
+    marker: async () => {
+      markerCalls += 1
+      return marker
+    },
+    jitter: () => 0,
+    clock: fake.clock,
+  })
+  const stream = readStreamChunks(response)
+  await fake.advance(0)
+  assert.equal(readCalls, 1)
+
+  marker = null
+  await fake.advance(PROVIDER_INVENTORY_POLL_MS)
+  assert.equal(readCalls, 1)
+
+  const callsWhenDropped = markerCalls
+  await fake.advance(PROVIDER_INVENTORY_POLL_MS * 4)
+  assert.equal(markerCalls, callsWhenDropped)
+  assert.equal(readCalls, 1)
+
+  marker = "gen-2"
+  revision = "rev-2"
+  await fake.advance(PROVIDER_INVENTORY_HEARTBEAT_MS - PROVIDER_INVENTORY_POLL_MS * 5)
+  assert.equal(readCalls, 2)
+  assert.ok(stream.chunks.includes(`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-2" })}\n\n`))
+
+  const callsAfterRecovery = markerCalls
+  await fake.advance(PROVIDER_INVENTORY_POLL_MS)
+  assert.equal(markerCalls, callsAfterRecovery + 1)
+  assert.equal(readCalls, 2)
+
+  controller.abort()
+  await stream.waitClosed()
+})
+
+test("same-process subscribe notifications deliver changes immediately in fallback mode and clean up on close", async () => {
+  const fake = createFakeClock(0)
+  const controller = new AbortController()
+  let readCalls = 0
+  let revision = "rev-1"
+  let notify: (() => void) | undefined
+  let unsubscribed = false
+  let closedCallback = false
+
+  const response = await providerInventoryEvents({
+    request: new Request("http://unit.test/v1/inference-providers/inventory/events", { signal: controller.signal }),
+    expiresAt: 5 * 60_000,
+    read: async () => {
+      readCalls += 1
+      return revision
+    },
+    marker: async () => null,
+    subscribe: (listener) => {
+      notify = listener
+      return () => {
+        unsubscribed = true
+      }
+    },
+    jitter: () => 0,
+    clock: fake.clock,
+    onClose: () => {
+      closedCallback = true
+    },
+  })
+  const stream = readStreamChunks(response)
+  await fake.advance(0)
+  assert.equal(readCalls, 1)
+
+  await fake.advance(5_000)
+  assert.equal(readCalls, 1)
+
+  revision = "rev-2"
+  assert.ok(notify)
+  notify()
+  await fake.advance(0)
+
+  assert.equal(readCalls, 2)
+  assert.ok(stream.chunks.includes(`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-2" })}\n\n`))
+
+  controller.abort()
+  await stream.waitClosed()
+  assert.equal(unsubscribed, true)
+  assert.equal(closedCallback, true)
+  assert.equal(fake.activeTaskCount(), 0)
+})

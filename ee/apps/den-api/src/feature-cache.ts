@@ -25,7 +25,11 @@ export function createFeatureCache<Key, Value>(options: {
 
   function get(key: Key): Promise<Value> {
     const previous = entries.get(key)
-    if (previous && previous.expiresAt > now()) return Promise.resolve(previous.value)
+    if (previous && previous.expiresAt > now()) {
+      entries.delete(key)
+      entries.set(key, previous)
+      return Promise.resolve(previous.value)
+    }
     const pending = flights.get(key)
     if (pending) return pending
     const flight = Promise.resolve().then(async () => {
@@ -56,6 +60,61 @@ export function createFeatureCache<Key, Value>(options: {
     invalidate() {
       generation += 1
       for (const entry of entries.values()) entry.expiresAt = 0
+    },
+  }
+}
+
+export function createBoundedTtlCache<Key, Value>(options: {
+  maxEntries: number
+  ttlMs: number
+  now?: () => number
+}) {
+  const entries = new Map<Key, Entry<Value>>()
+  const flights = new Map<Key, Promise<Value>>()
+  const now = options.now ?? Date.now
+  let generation = 0
+
+  function remember(key: Key, entry: Entry<Value>) {
+    entries.delete(key)
+    entries.set(key, entry)
+    if (entries.size <= options.maxEntries) return
+    for (const oldest of entries.keys()) {
+      entries.delete(oldest)
+      break
+    }
+  }
+
+  function getOrLoad(key: Key, load: () => Promise<Value>): Promise<Value> {
+    const existing = entries.get(key)
+    if (existing && existing.expiresAt > now()) {
+      entries.delete(key)
+      entries.set(key, existing)
+      return Promise.resolve(existing.value)
+    }
+    const pending = flights.get(key)
+    if (pending) return pending
+    const flight = Promise.resolve().then(async () => {
+      try {
+        while (true) {
+          const lookupGeneration = generation
+          const value = await load()
+          if (generation !== lookupGeneration) continue
+          remember(key, { value, expiresAt: now() + options.ttlMs })
+          return value
+        }
+      } finally {
+        flights.delete(key)
+      }
+    })
+    flights.set(key, flight)
+    return flight
+  }
+
+  return {
+    getOrLoad,
+    invalidate() {
+      generation += 1
+      entries.clear()
     },
   }
 }

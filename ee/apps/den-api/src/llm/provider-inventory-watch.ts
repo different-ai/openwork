@@ -1,4 +1,6 @@
 export const PROVIDER_INVENTORY_POLL_MS = 2_000
+export const PROVIDER_INVENTORY_FALLBACK_POLL_MS = 30_000
+export const PROVIDER_INVENTORY_FALLBACK_JITTER_MS = 5_000
 export const PROVIDER_INVENTORY_MAX_AGE_MS = 60_000
 export const PROVIDER_INVENTORY_HEARTBEAT_MS = 15_000
 export const PROVIDER_INVENTORY_TIMEOUT_MS = 5_000
@@ -21,14 +23,26 @@ export async function providerInventoryEvents(input: {
   expiresAt: number
   read: () => Promise<string>
   marker?: () => Promise<string | null>
+  subscribe?: (onChange: () => void) => () => void
+  jitter?: () => number
   clock?: InventoryWatchClock
   onClose?: () => void
 }): Promise<Response> {
   const time = input.clock ?? clock
+  const random = input.jitter ?? Math.random
+  const fallbackPollInterval = () => {
+    const sample = random()
+    const clamped = Number.isFinite(sample) ? Math.max(0, Math.min(1, sample)) : 0
+    return Math.min(
+      PROVIDER_INVENTORY_MAX_AGE_MS,
+      PROVIDER_INVENTORY_FALLBACK_POLL_MS + Math.floor(clamped * PROVIDER_INVENTORY_FALLBACK_JITTER_MS),
+    )
+  }
   const operations = new AbortController()
   const signal = operations.signal
   let pollTimer: (() => void) | undefined
   let expiryTimer: (() => void) | undefined
+  let unsubscribe: (() => void) | undefined
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined
   let stopped = false
   const stop = () => {
@@ -37,6 +51,8 @@ export async function providerInventoryEvents(input: {
     operations.abort()
     pollTimer?.()
     expiryTimer?.()
+    unsubscribe?.()
+    unsubscribe = undefined
     input.request.signal.removeEventListener("abort", close)
     input.onClose?.()
   }
@@ -72,10 +88,13 @@ export async function providerInventoryEvents(input: {
     if (expires()) throw new Error("Provider inventory session expired.")
     let seenMarker = await readMarker()
     let readAt = time.now()
+    let fallbackIntervalMs = fallbackPollInterval()
     let revision = await checked(input.read)
     signal.throwIfAborted()
     if (expires()) throw new Error("Provider inventory session expired.")
     let heartbeatAt = time.now()
+    let polling = false
+    let refreshRequested = false
     const encoder = new TextEncoder()
     const emit = (value: string) => {
       if (!stream || stopped) return
@@ -83,31 +102,66 @@ export async function providerInventoryEvents(input: {
       stream.enqueue(encoder.encode(value))
     }
     const changed = () => emit(`event: inventory.changed\ndata: ${JSON.stringify({ revision })}\n\n`)
-    const poll = async () => {
+    const nextPollDelay = () => {
+      if (seenMarker !== null) return PROVIDER_INVENTORY_POLL_MS
+      const now = time.now()
+      const nextReadIn = Math.max(1, readAt + fallbackIntervalMs - now)
+      const nextHeartbeatIn = Math.max(1, heartbeatAt + PROVIDER_INVENTORY_HEARTBEAT_MS - now)
+      return Math.min(nextReadIn, nextHeartbeatIn)
+    }
+    const scheduleNext = () => {
+      pollTimer?.()
+      pollTimer = undefined
+      if (!stopped) pollTimer = time.schedule(() => void poll(), nextPollDelay())
+    }
+    const poll = async (force = false) => {
+      if (stopped) return
+      if (polling) {
+        if (force) refreshRequested = true
+        return
+      }
+      polling = true
+      pollTimer?.()
+      pollTimer = undefined
       try {
-        const marker = await readMarker()
-        const stale = marker === null || marker !== seenMarker || time.now() - readAt >= PROVIDER_INVENTORY_MAX_AGE_MS
-        if (stale) {
+        do {
+          const forced = force || refreshRequested
+          force = false
+          refreshRequested = false
+          const marker = await readMarker()
+          if (stopped) return
+          const now = time.now()
+          const age = now - readAt
+          const stale = forced
+            || age >= PROVIDER_INVENTORY_MAX_AGE_MS
+            || (marker !== null ? marker !== seenMarker : age >= fallbackIntervalMs)
           seenMarker = marker
-          readAt = time.now()
-        }
-        const next = stale ? await checked(input.read) : revision
-        if (stopped) return
-        if (expires()) return close()
-        if (next !== revision) { revision = next; changed() }
-        if (time.now() - heartbeatAt >= PROVIDER_INVENTORY_HEARTBEAT_MS) {
-          heartbeatAt = time.now()
-          emit(": heartbeat\n\n")
-        }
-        if (!stopped) pollTimer = time.schedule(() => void poll(), PROVIDER_INVENTORY_POLL_MS)
+          if (stale) {
+            readAt = now
+            if (marker === null) fallbackIntervalMs = fallbackPollInterval()
+          }
+          const next = stale ? await checked(input.read) : revision
+          if (stopped) return
+          if (expires()) return close()
+          if (next !== revision) { revision = next; changed() }
+          if (time.now() - heartbeatAt >= PROVIDER_INVENTORY_HEARTBEAT_MS) {
+            heartbeatAt = time.now()
+            emit(": heartbeat\n\n")
+          }
+        } while (!stopped && refreshRequested)
+        scheduleNext()
       } catch { close() }
+      finally { polling = false }
     }
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         stream = controller
         changed()
         expiryTimer = time.schedule(close, Math.min(input.expiresAt - time.now(), 2_147_483_647))
-        pollTimer = time.schedule(() => void poll(), PROVIDER_INVENTORY_POLL_MS)
+        unsubscribe = input.subscribe?.(() => {
+          if (!stopped) void poll(true)
+        })
+        scheduleNext()
       },
       cancel() { stop() },
     }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } })
