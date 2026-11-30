@@ -1205,6 +1205,55 @@ config:
 not create or mount a private CA bundle into the container; use `customCa` for
 that.
 
+## MySQL Connection Pool
+
+When `config.databaseMode` is `mysql`, Den API and Gateway pods read optional
+pool settings from `config.database.pool` via the shared ConfigMap. Leave keys
+blank to keep the runtime defaults:
+
+| Value | Environment variable | Default | Valid range |
+| --- | --- | --- | --- |
+| `config.database.pool.connectionLimit` | `DATABASE_POOL_CONNECTION_LIMIT` | `10` | `1` to `1000` |
+| `config.database.pool.maxIdle` | `DATABASE_POOL_MAX_IDLE` | `min(connectionLimit, max(4, floor(connectionLimit / 2)))` | `0` to `1000` (clamped to `connectionLimit`) |
+| `config.database.pool.idleTimeoutMs` | `DATABASE_POOL_IDLE_TIMEOUT_MS` | `60000` | `1000` to `86400000` |
+| `config.database.pool.queueLimit` | `DATABASE_POOL_QUEUE_LIMIT` | `0` (unbounded) | `0` to `100000` |
+| `config.database.pool.auxConnectionLimit` | `DATABASE_POOL_AUX_CONNECTION_LIMIT` | `min(5, connectionLimit)` | `1` to `1000` |
+
+```yaml
+config:
+  database:
+    pool:
+      connectionLimit: 15
+      maxIdle: 8
+      idleTimeoutMs: 60000
+      queueLimit: 200
+      auxConnectionLimit: 5
+```
+
+Set `denApi.env` or `gateway.env` if one workload needs different pool limits
+from the shared ConfigMap values. PlanetScale mode (`config.databaseMode: planetscale`)
+uses HTTP queries and ignores these pool settings.
+
+### Sizing against MySQL `max_connections`
+
+Before raising pool limits or replica counts, check your MySQL server budget
+with `SHOW VARIABLES LIKE 'max_connections';` (standard MySQL defaults to `151`).
+Compute worst-case steady-state connections across all replicas:
+
+- Each `den-api` pod opens up to `connectionLimit` connections (multiply by `2`
+  if a read replica user shares the same MySQL server).
+- Each `gateway` pod opens up to `connectionLimit` connections for its primary
+  pool plus up to `2 * auxConnectionLimit` connections for its lazy usage-write
+  and free-auto pools (multiply by `2` if a read replica user shares the same
+  MySQL server).
+- Keep headroom for migration jobs, administrative connections, and rolling
+  updates where old and new pods overlap briefly.
+
+For example, with default settings (`connectionLimit: 10`, `auxConnectionLimit: 5`),
+`2` Den API pods and `2` Gateway pods use at most `2 * 10 + 2 * (10 + 2 * 5) = 60`
+steady-state connections (up to `120` during a simultaneous full surge), leaving
+room inside the default `151` limit.
+
 ## Service Exposure
 
 Each service supports Kubernetes Service metadata and load balancer settings:

@@ -29,6 +29,174 @@ export type ReadReplicaCredentials = {
   password: string
 }
 
+const DEFAULT_MYSQL_POOL_CONNECTION_LIMIT = 10
+const MIN_MYSQL_POOL_CONNECTION_LIMIT = 1
+const MAX_MYSQL_POOL_CONNECTION_LIMIT = 1_000
+const MIN_MYSQL_POOL_MAX_IDLE = 0
+const DEFAULT_MYSQL_POOL_IDLE_TIMEOUT_MS = 60_000
+const MIN_MYSQL_POOL_IDLE_TIMEOUT_MS = 1_000
+const MAX_MYSQL_POOL_IDLE_TIMEOUT_MS = 86_400_000
+const DEFAULT_MYSQL_POOL_QUEUE_LIMIT = 0
+const MIN_MYSQL_POOL_QUEUE_LIMIT = 0
+const MAX_MYSQL_POOL_QUEUE_LIMIT = 100_000
+
+/** Optional MySQL connection pool overrides passed to `createDenDb`. */
+export type MySqlPoolConfig = {
+  connectionLimit?: number
+  maxIdle?: number
+  idleTimeoutMs?: number
+  queueLimit?: number
+}
+
+/** Validated, fully resolved MySQL pool settings with `maxIdle <= connectionLimit`. */
+export type ResolvedMySqlPoolConfig = {
+  connectionLimit: number
+  maxIdle: number
+  idleTimeoutMs: number
+  queueLimit: number
+}
+
+/** Environment variables that configure MySQL pool sizing. */
+export type MySqlPoolEnvSource = {
+  DATABASE_POOL_CONNECTION_LIMIT?: string
+  DATABASE_POOL_MAX_IDLE?: string
+  DATABASE_POOL_IDLE_TIMEOUT_MS?: string
+  DATABASE_POOL_QUEUE_LIMIT?: string
+  [key: string]: string | undefined
+}
+
+function defaultMySqlPoolMaxIdle(connectionLimit: number): number {
+  return Math.min(connectionLimit, Math.max(4, Math.floor(connectionLimit / 2)))
+}
+
+function parseOptionalPoolIntEnv(
+  envName: string,
+  raw: string | undefined,
+  min: number,
+  max: number,
+): number | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed) {
+    return undefined
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${envName} must be an integer between ${min} and ${max}`)
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${envName} must be an integer between ${min} and ${max}`)
+  }
+  return parsed
+}
+
+function validateOptionalPoolIntOption(
+  optionName: string,
+  value: number | undefined,
+  min: number,
+  max: number,
+): number | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`MySQL pool ${optionName} must be an integer between ${min} and ${max}`)
+  }
+  return value
+}
+
+/**
+ * Reads and validates optional DATABASE_POOL_* environment variables for MySQL mode.
+ * Blank or unset variables are omitted so defaults or explicit overrides apply.
+ */
+export function readMySqlPoolConfigFromEnv(source: MySqlPoolEnvSource): MySqlPoolConfig {
+  const connectionLimit = parseOptionalPoolIntEnv(
+    "DATABASE_POOL_CONNECTION_LIMIT",
+    source.DATABASE_POOL_CONNECTION_LIMIT,
+    MIN_MYSQL_POOL_CONNECTION_LIMIT,
+    MAX_MYSQL_POOL_CONNECTION_LIMIT,
+  )
+  const maxIdle = parseOptionalPoolIntEnv(
+    "DATABASE_POOL_MAX_IDLE",
+    source.DATABASE_POOL_MAX_IDLE,
+    MIN_MYSQL_POOL_MAX_IDLE,
+    MAX_MYSQL_POOL_CONNECTION_LIMIT,
+  )
+  const idleTimeoutMs = parseOptionalPoolIntEnv(
+    "DATABASE_POOL_IDLE_TIMEOUT_MS",
+    source.DATABASE_POOL_IDLE_TIMEOUT_MS,
+    MIN_MYSQL_POOL_IDLE_TIMEOUT_MS,
+    MAX_MYSQL_POOL_IDLE_TIMEOUT_MS,
+  )
+  const queueLimit = parseOptionalPoolIntEnv(
+    "DATABASE_POOL_QUEUE_LIMIT",
+    source.DATABASE_POOL_QUEUE_LIMIT,
+    MIN_MYSQL_POOL_QUEUE_LIMIT,
+    MAX_MYSQL_POOL_QUEUE_LIMIT,
+  )
+  return {
+    ...(connectionLimit !== undefined ? { connectionLimit } : {}),
+    ...(maxIdle !== undefined ? { maxIdle } : {}),
+    ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+    ...(queueLimit !== undefined ? { queueLimit } : {}),
+  }
+}
+
+/**
+ * Resolves effective MySQL pool settings from optional overrides, environment variables,
+ * and safe defaults, clamping `maxIdle` so it never exceeds `connectionLimit`.
+ */
+export function resolveMySqlPoolConfig(
+  overrides?: MySqlPoolConfig,
+  envSource: MySqlPoolEnvSource = process.env,
+): ResolvedMySqlPoolConfig {
+  const fromEnv = readMySqlPoolConfigFromEnv(envSource)
+  const connectionLimit =
+    validateOptionalPoolIntOption(
+      "connectionLimit",
+      overrides?.connectionLimit,
+      MIN_MYSQL_POOL_CONNECTION_LIMIT,
+      MAX_MYSQL_POOL_CONNECTION_LIMIT,
+    ) ??
+    fromEnv.connectionLimit ??
+    DEFAULT_MYSQL_POOL_CONNECTION_LIMIT
+  const explicitMaxIdle =
+    validateOptionalPoolIntOption(
+      "maxIdle",
+      overrides?.maxIdle,
+      MIN_MYSQL_POOL_MAX_IDLE,
+      MAX_MYSQL_POOL_CONNECTION_LIMIT,
+    ) ?? fromEnv.maxIdle
+  const maxIdle = Math.min(
+    explicitMaxIdle ?? defaultMySqlPoolMaxIdle(connectionLimit),
+    connectionLimit,
+  )
+  const idleTimeoutMs =
+    validateOptionalPoolIntOption(
+      "idleTimeoutMs",
+      overrides?.idleTimeoutMs,
+      MIN_MYSQL_POOL_IDLE_TIMEOUT_MS,
+      MAX_MYSQL_POOL_IDLE_TIMEOUT_MS,
+    ) ??
+    fromEnv.idleTimeoutMs ??
+    DEFAULT_MYSQL_POOL_IDLE_TIMEOUT_MS
+  const queueLimit =
+    validateOptionalPoolIntOption(
+      "queueLimit",
+      overrides?.queueLimit,
+      MIN_MYSQL_POOL_QUEUE_LIMIT,
+      MAX_MYSQL_POOL_QUEUE_LIMIT,
+    ) ??
+    fromEnv.queueLimit ??
+    DEFAULT_MYSQL_POOL_QUEUE_LIMIT
+
+  return {
+    connectionLimit,
+    maxIdle,
+    idleTimeoutMs,
+    queueLimit,
+  }
+}
+
 /**
  * Reads DATABASE_READ_USERNAME / DATABASE_READ_PASSWORD. Both must be set;
  * otherwise reads keep using the primary credentials (self-hosted and
@@ -173,14 +341,14 @@ function resolveDbMode(input: { mode?: DenDbMode; databaseUrl?: string | null })
   return input.databaseUrl ? "mysql" : "planetscale"
 }
 
-function createMySqlPool(config: mysql.PoolOptions) {
+function createMySqlPool(config: mysql.PoolOptions, pool: ResolvedMySqlPoolConfig) {
   const client = mysql.createPool({
     ...config,
     waitForConnections: true,
-    connectionLimit: 10,
-    maxIdle: 2,
-    idleTimeout: 60_000,
-    queueLimit: 0,
+    connectionLimit: pool.connectionLimit,
+    maxIdle: pool.maxIdle,
+    idleTimeout: pool.idleTimeoutMs,
+    queueLimit: pool.queueLimit,
     enableKeepAlive: true,
     keepAliveInitialDelay: 0,
   })
@@ -232,6 +400,7 @@ export function createDenDb(input: {
   readReplica?: ReadReplicaCredentials | null
   readFromPrimary?: () => boolean
   logger?: Logger
+  pool?: MySqlPoolConfig
 }) {
   const mode = resolveDbMode(input)
   const readReplica = input.readReplica ?? null
@@ -258,9 +427,10 @@ export function createDenDb(input: {
   }
 
   const connection = parseMySqlConnectionConfig(input.databaseUrl)
-  const client = createMySqlPool(connection)
+  const pool = resolveMySqlPoolConfig(input.pool)
+  const client = createMySqlPool(connection, pool)
   const readClient = readReplica
-    ? createMySqlPool({ ...connection, user: readReplica.username, password: readReplica.password })
+    ? createMySqlPool({ ...connection, user: readReplica.username, password: readReplica.password }, pool)
     : null
   const primary = drizzle(client, { schema, mode: "default", logger: input.logger }) as unknown as DenPrimaryDb
   const replica = readClient
