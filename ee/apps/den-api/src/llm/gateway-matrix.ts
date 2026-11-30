@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util"
 import { bedrockGuardrailSettingsError } from "@openwork/types/den/inference"
 import { and, asc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
+import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, GatewayTrueFoundryUserTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { createGatewayModelAlias, gatewayAudienceKey, isLiteLlmProviderId, isSupportedGatewayNpm, isTrueFoundryProviderId, MICROSOFT_FOUNDRY_PROVIDER_ID, isMicrosoftFoundryResourceName, inferenceCredentialEnvNames, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap } from "@openwork-ee/gateway-catalog"
+import { createGatewayModelAlias, gatewayAudienceKey, isLiteLlmProviderId, isSupportedGatewayNpm, isTrueFoundryProviderId, MICROSOFT_FOUNDRY_PROVIDER_ID, isMicrosoftFoundryResourceName, inferenceCredentialEnvNames, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT } from "@openwork-ee/gateway-catalog"
 import { isAwsRegion, vertexPublisherBase } from "@openwork-ee/gateway-upstreams"
 import { parseGatewayProviderSecret, type GatewayAccessGrant, type GatewayAccessGrantWrite, type GatewayCredentialSet, type GatewayCredentialSetPatch, type GatewayLiteLlmStatus, type GatewayModelGroup, type GatewayModelGroupPatch, type GatewayProviderDetails, type GatewayProviderSummary, type GatewayUsableModel } from "@openwork/types/den/gateway"
 import { loadProviderAudit, providerAuditMutation, providerSystemAuditContext, recordProviderAttempt, type ProviderAuditCapture } from "../audit/provider.js"
@@ -13,9 +13,12 @@ import { env } from "../env.js"
 import { bedrockSettingsError, microsoftFoundrySettingsError, isAwsGatewayNpm, buildGatewayModelConfig, buildGatewayProviderConfig, buildProviderConfigSnapshot, gatewayConfigurationError, gatewayModelConfigurationError, nonSecretProviderConfig, publicProviderSettings, readProviderConfigNpm, upstreamBaseUrlSettingError } from "./inference-provider-config.js"
 import { memberSignInConfigurationError, memberSignInCredentialKind, memberSignInCredentialUsable, memberSignInExtraneousFields, providerMemberSignInMethod, providerMemberSignInScope, readAwsSsoSettings, sameMemberSignInConfiguration } from "./gateway-member-sign-in.js"
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
-import { liteLlmCatalogProvider, liteLlmStatus, readLiteLlmSettings } from "./litellm-settings.js"
+import { liteLlmCatalogProvider, liteLlmStatus, liteLlmStatusLookupMemberIds, readLiteLlmSettings, type LiteLlmStatusIssuedKeyRow } from "./litellm-settings.js"
 import { organizationFeatureEnabled } from "../features.js"
-import { trueFoundryCatalogProvider, trueFoundryStatus } from "./truefoundry-settings.js"
+import { listTeamsForMember } from "../member-teams.js"
+import { requestRead } from "../request-reads.js"
+import { shouldReadFromPrimary } from "../read-routing.js"
+import { readTrueFoundrySettings, trueFoundryAttentionMemberIds, trueFoundryCatalogProvider, trueFoundryStatus, type TrueFoundryStatusUserRow } from "./truefoundry-settings.js"
 import { customCatalogProvider, customProviderStatus } from "./gateway-custom-provider.js"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { getModelsDevProvider, type ModelsDevProvider } from "./models-dev.js"
@@ -480,7 +483,9 @@ type GatewaySummaryRows = {
   credentials: Array<{ credential: typeof GatewayProviderCredentialTable.$inferSelect; memberName: string | null; memberEmail: string | null }>
   groups: Array<typeof GatewayModelGroupTable.$inferSelect>
   links: Array<typeof GatewayModelGroupModelTable.$inferSelect>
+  liteLlmIssuedKeys: LiteLlmStatusIssuedKeyRow[]
   sets: Array<typeof GatewayCredentialSetTable.$inferSelect>
+  trueFoundryUsers: TrueFoundryStatusUserRow[]
 }
 
 export type GatewaySummaryReads = {
@@ -490,6 +495,7 @@ export type GatewaySummaryReads = {
   memberId: GatewayMemberId
   providers: ReadonlyMap<GatewayProvider["id"], GatewaySummaryRows>
   signInDisabled: ReadonlySet<GatewayProvider["id"]>
+  statusPeople: Array<{ id: GatewayMemberId; name: string | null; email: string | null }>
   teamIds: string[]
 }
 
@@ -513,12 +519,194 @@ function rowsByProvider<Row>(rows: Row[], providerId: (row: Row) => GatewayProvi
   return grouped
 }
 
+function evaluateGatewayCredentialSetStatus(
+  provider: GatewayProvider,
+  set: GatewaySet,
+  memberId: GatewayMemberId,
+  credentials: readonly Credential[],
+): { configured: boolean; credentialStatus: GatewayCredentialSet["credentialStatus"] } {
+  const subject = set.credential_mode === "org" ? "org" : memberId
+  const token = credentials.find((row) => row.credential_set_id === set.id && row.subject === subject
+    && row.org_membership_id === (set.credential_mode === "org" ? null : memberId) && row.status === "active")
+  const method = providerMemberSignInMethod(provider)
+  const signInScope = providerMemberSignInScope(provider)
+  const litellm = (isLiteLlmProviderId(provider.provider_id) && method === null) || isTrueFoundryProviderId(provider.provider_id)
+  const configured = set.credential_mode === "member" ? litellm || Boolean(method && !memberSignInConfigurationError(method, set, signInScope)) : Boolean(token)
+  let usable = false
+  if (token) {
+    try {
+      const parsed = parseGatewayProviderSecret(token.kind, token.secret)
+      usable = isInferenceCredentialKindSupported(parsed.kind, provider.provider_id, provider.settings)
+        && (set.credential_mode === "member"
+          ? litellm ? parsed.kind === "api_key" && (!token.expires_at || token.expires_at.getTime() > Date.now())
+            : Boolean(method && memberSignInCredentialUsable(method, set, token, parsed, Date.now(), signInScope))
+          : parsed.kind !== "oauth_azure" && parsed.kind !== "oauth_oidc" && parsed.kind !== "aws_sso"
+            && (parsed.kind !== "oauth_google" || token.last_error !== "invalid_client")
+            && (parsed.kind !== "oauth_google" || Boolean(token.expires_at && Number.isFinite(token.expires_at.getTime())))
+            && (parsed.kind !== "api_key_map" || Boolean(pickInferenceApiKeyFromMap(parsed.apiKeys, readProviderEnvNames(provider.provider_config))))
+            && (!token.expires_at || token.expires_at.getTime() > Date.now() || parsed.kind === "oauth_google" && Boolean(parsed.token.refreshToken && set.oauth_client_id && set.oauth_client_secret)))
+    } catch { usable = false }
+  }
+  return {
+    configured,
+    credentialStatus: provider.status === "active" && set.status === "active" && configured && usable ? "ready" : set.credential_mode === "member" ? "member_auth_required" : "org_credential_missing",
+  }
+}
+
+export async function resolveGatewayMemberDefaultModel(input: {
+  provider: GatewayProvider
+  memberId: GatewayMemberId
+  teamIds: string[]
+  modelId: string
+  verifiedActiveMember?: boolean
+  ssoModelSignInEnabled?: boolean
+}): Promise<{ providerID: GatewayProvider["id"]; modelID: string } | null> {
+  const { provider, memberId, teamIds, modelId } = input
+  if (!input.verifiedActiveMember) {
+    const scope = shouldReadFromPrimary() ? "primary" : "replica"
+    const member = await requestRead(`gateway-active-member:${scope}:${provider.organization_id}:${memberId}`, async () => {
+      const [row] = await db
+        .select({ userId: MemberTable.userId })
+        .from(MemberTable)
+        .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, provider.organization_id), isNull(MemberTable.removedAt)))
+        .limit(1)
+      return row ?? null
+    })
+    if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
+  }
+  if (provider.status !== "active") return null
+  if (usesCompanySignIn(provider)) {
+    const enabled = input.ssoModelSignInEnabled ?? await organizationFeatureEnabled(provider.organization_id, "ssoModelSignIn")
+    if (!enabled) return null
+  }
+  if (provider.model_ids.length > 0 && !provider.model_ids.includes(modelId)) return null
+
+  const candidateModels = (await db
+    .select()
+    .from(GatewayProviderModelTable)
+    .where(and(
+      eq(GatewayProviderModelTable.gateway_provider_id, provider.id),
+      eq(GatewayProviderModelTable.model_id, modelId),
+    )))
+    .filter((model) => model.model_id === modelId && !gatewayModelConfigurationError(provider.provider_config, [model.model_config]))
+  if (candidateModels.length === 0) return null
+
+  const modelLinks = await db
+    .select({
+      modelGroupId: GatewayModelGroupModelTable.model_group_id,
+      modelRowId: GatewayModelGroupModelTable.gateway_provider_model_id,
+    })
+    .from(GatewayModelGroupModelTable)
+    .innerJoin(
+      GatewayModelGroupTable,
+      and(
+        eq(GatewayModelGroupTable.id, GatewayModelGroupModelTable.model_group_id),
+        eq(GatewayModelGroupTable.gateway_provider_id, provider.id),
+        eq(GatewayModelGroupTable.status, "active"),
+      ),
+    )
+    .where(inArray(GatewayModelGroupModelTable.gateway_provider_model_id, candidateModels.map((model) => model.id)))
+  if (modelLinks.length === 0) return null
+
+  const activeGroupIds = [...new Set(modelLinks.map((link) => link.modelGroupId))]
+  const accessRows = await db
+    .select({
+      grant: GatewayProviderAccessTable,
+      set: GatewayCredentialSetTable,
+    })
+    .from(GatewayProviderAccessTable)
+    .innerJoin(
+      GatewayCredentialSetTable,
+      and(
+        eq(GatewayCredentialSetTable.id, GatewayProviderAccessTable.credential_set_id),
+        eq(GatewayCredentialSetTable.gateway_provider_id, provider.id),
+        eq(GatewayCredentialSetTable.status, "active"),
+      ),
+    )
+    .where(and(
+      eq(GatewayProviderAccessTable.gateway_provider_id, provider.id),
+      inArray(GatewayProviderAccessTable.model_group_id, activeGroupIds),
+    ))
+  const grants = effectiveGatewayGrants(accessRows.map((row) => row.grant), memberId, teamIds)
+  if (grants.length === 0) return null
+
+  const setsById = new Map(accessRows.map((row) => [row.set.id, row.set]))
+  const grantedSetIds = [...new Set(grants.map((grant) => grant.credential_set_id))]
+  const credentials = await db
+    .select()
+    .from(GatewayProviderCredentialTable)
+    .where(and(
+      eq(GatewayProviderCredentialTable.gateway_provider_id, provider.id),
+      eq(GatewayProviderCredentialTable.organization_id, provider.organization_id),
+      inArray(GatewayProviderCredentialTable.credential_set_id, grantedSetIds),
+      eq(GatewayProviderCredentialTable.status, "active"),
+      or(
+        and(eq(GatewayProviderCredentialTable.subject, "org"), isNull(GatewayProviderCredentialTable.org_membership_id)),
+        and(eq(GatewayProviderCredentialTable.subject, memberId), eq(GatewayProviderCredentialTable.org_membership_id, memberId)),
+      ),
+    ))
+    .orderBy(asc(GatewayProviderCredentialTable.id))
+
+  const readySetIds = new Set(
+    grantedSetIds.filter((setId) => {
+      const set = setsById.get(setId)
+      return set ? evaluateGatewayCredentialSetStatus(provider, set, memberId, credentials).credentialStatus === "ready" : false
+    }),
+  )
+  if (readySetIds.size === 0) return null
+
+  const modelsById = new Map(candidateModels.map((model) => [model.id, model]))
+  const linkedModelIdsByGroup = new Map<string, Set<GatewayModelRow["id"]>>()
+  for (const link of modelLinks) {
+    const ids = linkedModelIdsByGroup.get(link.modelGroupId) ?? new Set<GatewayModelRow["id"]>()
+    ids.add(link.modelRowId)
+    linkedModelIdsByGroup.set(link.modelGroupId, ids)
+  }
+
+  const aliases: Array<{ id: string; name: string }> = []
+  for (const grant of grants) {
+    if (!readySetIds.has(grant.credential_set_id)) continue
+    for (const modelRowId of linkedModelIdsByGroup.get(grant.model_group_id) ?? []) {
+      const model = modelsById.get(modelRowId)
+      if (!model) continue
+      aliases.push({
+        id: createGatewayModelAlias({
+          modelGroupId: grant.model_group_id,
+          credentialSetId: grant.credential_set_id,
+          gatewayProviderModelId: model.id,
+        }),
+        name: model.name,
+      })
+    }
+  }
+  aliases.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  return aliases[0] ? { providerID: provider.id, modelID: aliases[0].id } : null
+}
+
 export async function readGatewaySummaries(input: { identities: boolean; manage: boolean; memberId: GatewayMemberId; organizationId: GatewayProvider["organization_id"]; providers: GatewayProvider[]; primary?: boolean }): Promise<GatewaySummaryReads> {
   const { manage, memberId, organizationId } = input
   const reader = input.primary ? db.$primary : db
   const providerIds = input.providers.map((provider) => provider.id)
   if (input.providers.some((provider) => provider.organization_id !== organizationId)) throw new Error("gateway_summary_organization_mismatch")
-  const [[member], catalogModels, groups, sets, links, access, credentials, teams, signInDisabled] = await Promise.all([
+  const liteLlmSettingsByProvider = new Map(
+    input.providers.flatMap((provider) => {
+      if (!isLiteLlmProviderId(provider.provider_id)) return []
+      const settings = readLiteLlmSettings(provider.settings)
+      return settings ? [[provider.id, settings] as const] : []
+    }),
+  )
+  const issuedLiteLlmProviderIds = manage
+    ? input.providers.flatMap((provider) => {
+        const settings = liteLlmSettingsByProvider.get(provider.id)
+        return settings && settings.mode === "member" && settings.keySource === "issued" ? [provider.id] : []
+      })
+    : []
+  const trueFoundryProviderIds = manage
+    ? input.providers.flatMap((provider) =>
+        isTrueFoundryProviderId(provider.provider_id) && readTrueFoundrySettings(provider.settings) ? [provider.id] : [],
+      )
+    : []
+  const [[member], catalogModels, groups, sets, links, access, credentials, teams, signInDisabled, liteLlmIssuedKeyRows, trueFoundryUserRows] = await Promise.all([
     reader.select({ userId: MemberTable.userId }).from(MemberTable).where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt))),
     providerIds.length ? reader.select().from(GatewayProviderModelTable).where(inArray(GatewayProviderModelTable.gateway_provider_id, providerIds))
       .orderBy(asc(GatewayProviderModelTable.gateway_provider_id), asc(GatewayProviderModelTable.model_id)) : [],
@@ -539,14 +727,60 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
           and(eq(GatewayProviderCredentialTable.subject, memberId), eq(GatewayProviderCredentialTable.org_membership_id, memberId)),
         )))
       .orderBy(asc(GatewayProviderCredentialTable.gateway_provider_id), asc(GatewayProviderCredentialTable.id)) : [],
-    memberGatewayTeams(reader, organizationId, memberId),
+    input.primary
+      ? memberGatewayTeams(reader, organizationId, memberId)
+      : listTeamsForMember({ organizationId, memberId }),
     disabledSignInProviders(organizationId, input.providers),
+    issuedLiteLlmProviderIds.length
+      ? reader.select({
+          providerId: GatewayLiteLlmIssuedKeyTable.gateway_provider_id,
+          memberId: GatewayLiteLlmIssuedKeyTable.org_membership_id,
+          slot: GatewayLiteLlmIssuedKeyTable.slot,
+          status: GatewayLiteLlmIssuedKeyTable.status,
+        })
+          .from(GatewayLiteLlmIssuedKeyTable)
+          .where(inArray(GatewayLiteLlmIssuedKeyTable.gateway_provider_id, issuedLiteLlmProviderIds))
+      : [],
+    trueFoundryProviderIds.length
+      ? reader.select({
+          providerId: GatewayTrueFoundryUserTable.gateway_provider_id,
+          memberId: GatewayTrueFoundryUserTable.org_membership_id,
+          status: GatewayTrueFoundryUserTable.status,
+          message: GatewayTrueFoundryUserTable.message,
+          created: GatewayTrueFoundryUserTable.truefoundry_user_created,
+        })
+          .from(GatewayTrueFoundryUserTable)
+          .where(inArray(GatewayTrueFoundryUserTable.gateway_provider_id, trueFoundryProviderIds))
+      : [],
   ])
   if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
+  const liteLlmIssuedByProvider = rowsByProvider(liteLlmIssuedKeyRows, (row) => row.providerId)
+  const trueFoundryUsersByProvider = rowsByProvider(trueFoundryUserRows, (row) => row.providerId)
   const creatorIds = [...new Set(sets.flatMap((set) => set.created_by_org_membership_id ? [set.created_by_org_membership_id] : []))]
-  const creators = input.identities && creatorIds.length ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
-    .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
-    .where(and(inArray(MemberTable.id, creatorIds), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt))) : []
+  const statusMemberIds = manage && input.identities
+    ? [...new Set([
+        ...input.providers.flatMap((provider) => {
+          const settings = liteLlmSettingsByProvider.get(provider.id)
+          if (!settings) return []
+          return liteLlmStatusLookupMemberIds(settings, liteLlmIssuedByProvider.get(provider.id) ?? [])
+        }),
+        ...trueFoundryProviderIds.flatMap((providerId) =>
+          trueFoundryAttentionMemberIds(trueFoundryUsersByProvider.get(providerId) ?? []),
+        ),
+      ])]
+    : []
+  const [creators, statusPeople] = await Promise.all([
+    input.identities && creatorIds.length
+      ? reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
+          .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
+          .where(and(inArray(MemberTable.id, creatorIds), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
+      : [],
+    statusMemberIds.length
+      ? reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
+          .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
+          .where(inArray(MemberTable.id, statusMemberIds))
+      : [],
+  ])
   const modelsByProvider = rowsByProvider(catalogModels, (row) => row.gateway_provider_id)
   const groupsByProvider = rowsByProvider(groups, (row) => row.gateway_provider_id)
   const setsByProvider = rowsByProvider(sets, (row) => row.gateway_provider_id)
@@ -564,9 +798,12 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
       credentials: credentialsByProvider.get(id) ?? [],
       groups: groupsByProvider.get(id) ?? [],
       links: (linksByProvider.get(id) ?? []).map((row) => row.link),
+      liteLlmIssuedKeys: (liteLlmIssuedByProvider.get(id) ?? []).map(({ memberId: issuedMemberId, slot, status }) => ({ memberId: issuedMemberId, slot, status })),
       sets: setsByProvider.get(id) ?? [],
+      trueFoundryUsers: (trueFoundryUsersByProvider.get(id) ?? []).map(({ memberId: tfMemberId, status, message, created }) => ({ memberId: tfMemberId, status, message, created })),
     }])),
     signInDisabled,
+    statusPeople,
     teamIds: teams.map((team) => team.id),
   }
 }
@@ -587,7 +824,8 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const summaryReads = reads ?? await readGatewaySummaries({ identities, manage, memberId, organizationId: provider.organization_id, providers: [provider], primary: options.primary })
   const rows = summaryReads.providers.get(provider.id)
   if (!rows || summaryReads.memberId !== memberId || summaryReads.manage !== manage || summaryReads.identities !== identities) throw new Error("gateway_summary_reads_mismatch")
-  const { access, catalogModels, credentials, groups, links, sets } = rows
+  const { access, catalogModels, credentials, groups, links, liteLlmIssuedKeys, sets, trueFoundryUsers } = rows
+  const credentialRows = credentials.map(({ credential }) => credential)
   const catalogModelsById = new Map(catalogModels.map((model) => [model.id, model]))
   const models = catalogModels.filter((model) => (!provider.model_ids.length || provider.model_ids.includes(model.model_id))
       && !gatewayModelConfigurationError(provider.provider_config, [model.model_config]))
@@ -606,33 +844,12 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const creators = summaryReads.creators
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {
     const creator = creators.find((member) => member.id === set.created_by_org_membership_id)
-    const subject = set.credential_mode === "org" ? "org" : memberId
-    const token = credentials.find(({ credential: row }) => row.credential_set_id === set.id && row.subject === subject
-      && row.org_membership_id === (set.credential_mode === "org" ? null : memberId) && row.status === "active")?.credential
-    const method = providerMemberSignInMethod(provider)
-    const signInScope = providerMemberSignInScope(provider)
-    const litellm = (isLiteLlmProviderId(provider.provider_id) && method === null) || isTrueFoundryProviderId(provider.provider_id)
-    const configured = set.credential_mode === "member" ? litellm || Boolean(method && !memberSignInConfigurationError(method, set, signInScope)) : Boolean(token)
-    let usable = false
-    if (token) {
-      try {
-        const parsed = parseGatewayProviderSecret(token.kind, token.secret)
-        usable = isInferenceCredentialKindSupported(parsed.kind, provider.provider_id, provider.settings)
-          && (set.credential_mode === "member"
-            ? litellm ? parsed.kind === "api_key" && (!token.expires_at || token.expires_at.getTime() > Date.now())
-              : Boolean(method && memberSignInCredentialUsable(method, set, token, parsed, Date.now(), signInScope))
-            : parsed.kind !== "oauth_azure" && parsed.kind !== "oauth_oidc" && parsed.kind !== "aws_sso"
-              && (parsed.kind !== "oauth_google" || token.last_error !== "invalid_client")
-              && (parsed.kind !== "oauth_google" || Boolean(token.expires_at && Number.isFinite(token.expires_at.getTime())))
-              && (parsed.kind !== "api_key_map" || Boolean(pickInferenceApiKeyFromMap(parsed.apiKeys, readProviderEnvNames(provider.provider_config))))
-              && (!token.expires_at || token.expires_at.getTime() > Date.now() || parsed.kind === "oauth_google" && Boolean(parsed.token.refreshToken && set.oauth_client_id && set.oauth_client_secret)))
-      } catch { usable = false }
-    }
+    const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows)
     const awsSso = readAwsSsoSettings(set.aws_sso)
     return { id: set.id, name: set.name, credentialMode: set.credential_mode, status: set.status, configured,
       ...(manage ? { createdAt: set.created_at.toISOString() } : {}),
       ...(identities ? { createdBy: set.created_by_org_membership_id ? { id: set.created_by_org_membership_id, name: creator?.name ?? null, email: creator?.email ?? null } : null } : {}),
-      credentialStatus: provider.status === "active" && set.status === "active" && configured && usable ? "ready" : set.credential_mode === "member" ? "member_auth_required" : "org_credential_missing",
+      credentialStatus,
       oauthClientId: identities ? set.oauth_client_id : null, hasOauthClientSecret: Boolean(set.oauth_client_secret),
       ...(identities && set.oauth_tenant_id ? { oauthTenantId: set.oauth_tenant_id } : {}), ...(identities && awsSso ? { awsSso } : {}) }
   })
@@ -686,9 +903,26 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   if (!manage) return summary
   const modelGroups: GatewayModelGroup[] = groups.map((group) => ({ id: group.id, name: group.name, description: group.description, status: group.status,
     modelIds: (modelsByGroupId.get(group.id) ?? []).map((model) => model.model_id) }))
-  const status = await liteLlmStatus(provider, options.primary)
+  const status = await liteLlmStatus(provider, options.primary, {
+    setIds: sets.map((set) => set.id),
+    credentials: credentialRows.map((credential) => ({
+      credentialSetId: credential.credential_set_id,
+      subject: credential.subject,
+      status: credential.status,
+      memberId: credential.org_membership_id,
+    })),
+    issuedRows: liteLlmIssuedKeys,
+    people: identities ? summaryReads.statusPeople : [],
+  })
   const litellm = status && !identities ? withoutLiteLlmUpstreamConfiguration(status) : status
-  const tfStatus = await trueFoundryStatus(provider, options.primary)
+  const tfStatus = await trueFoundryStatus(provider, options.primary, {
+    hasAdminKey: credentialRows.some((credential) =>
+      credential.subject === TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT
+      && credential.org_membership_id === null
+      && credential.status === "active"),
+    userRows: trueFoundryUsers,
+    people: identities ? summaryReads.statusPeople : [],
+  })
   const truefoundry = tfStatus && !identities ? { ...tfStatus, controlPlaneUrl: null, gatewayBaseUrl: null, attention: [] } : tfStatus
   const settings = publicProviderSettings(provider.settings)
   if (!identities) delete settings.upstreamBaseUrl

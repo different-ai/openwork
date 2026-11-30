@@ -30,7 +30,8 @@ import { ALL_EXTERNAL_MCP_PRESETS } from "../capability-sources/external-mcp-pre
 import { getConnectedAccount, getConnectedAccountsForListing, getOrgOAuthClient, getOrgOAuthClients } from "../capability-sources/oauth-credentials.js"
 import { db } from "../db.js"
 import { latestConfigObjectVersions } from "../config-object-versions.js"
-import { requestRead } from "../request-reads.js"
+import { requestRead, requestReadMany } from "../request-reads.js"
+import { shouldReadFromPrimary } from "../read-routing.js"
 import { env } from "../env.js"
 import { recordSkillUse } from "../capability-usage.js"
 import { resolvePluginArchGrantRole } from "../routes/org/plugin-system/access.js"
@@ -117,7 +118,7 @@ type GrantRow = {
   role: "viewer" | "editor" | "manager"
   teamId: DenTypeId<"team"> | null
 }
-type GrantWithResourceId = GrantRow & { resourceId: string }
+type GrantWithResourceId<TId extends string = string> = GrantRow & { resourceId: TId }
 
 export type MarketplaceCapabilityMatch = CapabilityMatch & {
   kind: ConfigObjectType
@@ -309,8 +310,8 @@ function unique<T>(values: T[]): T[] {
   return [...new Set(values)]
 }
 
-function groupGrants<TGrant extends GrantWithResourceId>(rows: TGrant[]): Map<string, TGrant[]> {
-  const grouped = new Map<string, TGrant[]>()
+function groupGrants<TId extends string, TGrant extends GrantWithResourceId<TId>>(rows: TGrant[]): Map<TId, TGrant[]> {
+  const grouped = new Map<TId, TGrant[]>()
   for (const row of rows) {
     const existing = grouped.get(row.resourceId) ?? []
     existing.push(row)
@@ -402,18 +403,24 @@ function basePayload(row: MarketplaceCapabilityRow): MarketplaceCapabilityExecut
   }
 }
 
+function marketplaceReadScope() {
+  return shouldReadFromPrimary() ? "primary" : "replica"
+}
+
 async function getActiveMember(organizationId: OrganizationId, member: McpMemberIdentity | null): Promise<MemberRow | null> {
   if (!member) return null
-  const rows = await db
-    .select({ id: MemberTable.id, role: MemberTable.role })
-    .from(MemberTable)
-    .where(and(
-      eq(MemberTable.id, member.orgMembershipId),
-      eq(MemberTable.organizationId, organizationId),
-      isNull(MemberTable.removedAt),
-    ))
-    .limit(1)
-  return rows[0] ?? null
+  return requestRead(`active-member:${marketplaceReadScope()}:${organizationId}:${member.orgMembershipId}`, async () => {
+    const rows = await db
+      .select({ id: MemberTable.id, role: MemberTable.role })
+      .from(MemberTable)
+      .where(and(
+        eq(MemberTable.id, member.orgMembershipId),
+        eq(MemberTable.organizationId, organizationId),
+        isNull(MemberTable.removedAt),
+      ))
+      .limit(1)
+    return rows[0] ?? null
+  })
 }
 
 async function listActiveMarketplaceRows(organizationId: OrganizationId, configObjectId?: ConfigObjectId): Promise<MarketplaceCapabilityRow[]> {
@@ -613,58 +620,85 @@ async function listActiveRowsForCapability(input: {
   return listGrantOnlyRowsForCapability(input)
 }
 
-async function listConfigObjectGrants(organizationId: OrganizationId, configObjectIds: ConfigObjectId[]) {
-  if (configObjectIds.length === 0) return []
-  return db
-    .select({
-      resourceId: ConfigObjectAccessGrantTable.configObjectId,
-      orgMembershipId: ConfigObjectAccessGrantTable.orgMembershipId,
-      orgWide: ConfigObjectAccessGrantTable.orgWide,
-      removedAt: ConfigObjectAccessGrantTable.removedAt,
-      role: ConfigObjectAccessGrantTable.role,
-      teamId: ConfigObjectAccessGrantTable.teamId,
-    })
-    .from(ConfigObjectAccessGrantTable)
-    .where(and(
-      eq(ConfigObjectAccessGrantTable.organizationId, organizationId),
-      inArray(ConfigObjectAccessGrantTable.configObjectId, configObjectIds),
-    ))
+async function listConfigObjectGrants(organizationId: OrganizationId, configObjectIds: ConfigObjectId[]): Promise<Map<ConfigObjectId, GrantRow[]>> {
+  if (configObjectIds.length === 0) return new Map()
+  const scope = marketplaceReadScope()
+  return requestReadMany(
+    configObjectIds,
+    (id) => `config-object-grants:${scope}:${organizationId}:${id}`,
+    async (missing) => {
+      const rows = await db
+        .select({
+          resourceId: ConfigObjectAccessGrantTable.configObjectId,
+          orgMembershipId: ConfigObjectAccessGrantTable.orgMembershipId,
+          orgWide: ConfigObjectAccessGrantTable.orgWide,
+          removedAt: ConfigObjectAccessGrantTable.removedAt,
+          role: ConfigObjectAccessGrantTable.role,
+          teamId: ConfigObjectAccessGrantTable.teamId,
+        })
+        .from(ConfigObjectAccessGrantTable)
+        .where(and(
+          eq(ConfigObjectAccessGrantTable.organizationId, organizationId),
+          inArray(ConfigObjectAccessGrantTable.configObjectId, missing),
+        ))
+      return groupGrants(rows)
+    },
+    [],
+  )
 }
 
-async function listPluginGrants(organizationId: OrganizationId, pluginIds: PluginId[]) {
-  if (pluginIds.length === 0) return []
-  return db
-    .select({
-      resourceId: PluginAccessGrantTable.pluginId,
-      orgMembershipId: PluginAccessGrantTable.orgMembershipId,
-      orgWide: PluginAccessGrantTable.orgWide,
-      removedAt: PluginAccessGrantTable.removedAt,
-      role: PluginAccessGrantTable.role,
-      teamId: PluginAccessGrantTable.teamId,
-    })
-    .from(PluginAccessGrantTable)
-    .where(and(
-      eq(PluginAccessGrantTable.organizationId, organizationId),
-      inArray(PluginAccessGrantTable.pluginId, pluginIds),
-    ))
+async function listPluginGrants(organizationId: OrganizationId, pluginIds: PluginId[]): Promise<Map<PluginId, GrantRow[]>> {
+  if (pluginIds.length === 0) return new Map()
+  const scope = marketplaceReadScope()
+  return requestReadMany(
+    pluginIds,
+    (id) => `plugin-grants:${scope}:${organizationId}:${id}`,
+    async (missing) => {
+      const rows = await db
+        .select({
+          resourceId: PluginAccessGrantTable.pluginId,
+          orgMembershipId: PluginAccessGrantTable.orgMembershipId,
+          orgWide: PluginAccessGrantTable.orgWide,
+          removedAt: PluginAccessGrantTable.removedAt,
+          role: PluginAccessGrantTable.role,
+          teamId: PluginAccessGrantTable.teamId,
+        })
+        .from(PluginAccessGrantTable)
+        .where(and(
+          eq(PluginAccessGrantTable.organizationId, organizationId),
+          inArray(PluginAccessGrantTable.pluginId, missing),
+        ))
+      return groupGrants(rows)
+    },
+    [],
+  )
 }
 
-async function listMarketplaceGrants(organizationId: OrganizationId, marketplaceIds: DenTypeId<"marketplace">[]) {
-  if (marketplaceIds.length === 0) return []
-  return db
-    .select({
-      resourceId: MarketplaceAccessGrantTable.marketplaceId,
-      orgMembershipId: MarketplaceAccessGrantTable.orgMembershipId,
-      orgWide: MarketplaceAccessGrantTable.orgWide,
-      removedAt: MarketplaceAccessGrantTable.removedAt,
-      role: MarketplaceAccessGrantTable.role,
-      teamId: MarketplaceAccessGrantTable.teamId,
-    })
-    .from(MarketplaceAccessGrantTable)
-    .where(and(
-      eq(MarketplaceAccessGrantTable.organizationId, organizationId),
-      inArray(MarketplaceAccessGrantTable.marketplaceId, marketplaceIds),
-    ))
+async function listMarketplaceGrants(organizationId: OrganizationId, marketplaceIds: DenTypeId<"marketplace">[]): Promise<Map<DenTypeId<"marketplace">, GrantRow[]>> {
+  if (marketplaceIds.length === 0) return new Map()
+  const scope = marketplaceReadScope()
+  return requestReadMany(
+    marketplaceIds,
+    (id) => `marketplace-grants:${scope}:${organizationId}:${id}`,
+    async (missing) => {
+      const rows = await db
+        .select({
+          resourceId: MarketplaceAccessGrantTable.marketplaceId,
+          orgMembershipId: MarketplaceAccessGrantTable.orgMembershipId,
+          orgWide: MarketplaceAccessGrantTable.orgWide,
+          removedAt: MarketplaceAccessGrantTable.removedAt,
+          role: MarketplaceAccessGrantTable.role,
+          teamId: MarketplaceAccessGrantTable.teamId,
+        })
+        .from(MarketplaceAccessGrantTable)
+        .where(and(
+          eq(MarketplaceAccessGrantTable.organizationId, organizationId),
+          inArray(MarketplaceAccessGrantTable.marketplaceId, missing),
+        ))
+      return groupGrants(rows)
+    },
+    [],
+  )
 }
 
 async function filterVisibleRows(input: {
@@ -672,14 +706,11 @@ async function filterVisibleRows(input: {
   organizationId: OrganizationId
   rows: MarketplaceCapabilityRow[]
 }): Promise<MarketplaceCapabilityRow[]> {
-  const [configObjectGrantRows, pluginGrantRows, marketplaceGrantRows] = await Promise.all([
+  const [configObjectGrants, pluginGrants, marketplaceGrants] = await Promise.all([
     listConfigObjectGrants(input.organizationId, unique(input.rows.map((row) => row.configObject.id))),
     listPluginGrants(input.organizationId, unique(input.rows.map((row) => row.plugin.id))),
     listMarketplaceGrants(input.organizationId, unique(input.rows.flatMap((row) => row.marketplace ? [row.marketplace.id] : []))),
   ])
-  const configObjectGrants = groupGrants(configObjectGrantRows)
-  const pluginGrants = groupGrants(pluginGrantRows)
-  const marketplaceGrants = groupGrants(marketplaceGrantRows)
 
   return input.rows.filter((row) => {
     if (grantRole(input.member, configObjectGrants.get(row.configObject.id) ?? [])) return true

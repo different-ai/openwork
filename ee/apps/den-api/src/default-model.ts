@@ -29,8 +29,9 @@ import type { DesktopConfig } from "@openwork/types/den/desktop-policies"
 import { db } from "./db.js"
 import { gatewayManagementUnavailable } from "./gateway-deployment.js"
 import { organizationAllowsManagedModels, readInferenceMetadata } from "./inference.js"
-import { gatewaySummary } from "./llm/gateway-matrix.js"
+import { resolveGatewayMemberDefaultModel } from "./llm/gateway-matrix.js"
 import { gatewayModelConfigurationError } from "./llm/inference-provider-config.js"
+import { listTeamsForMember } from "./member-teams.js"
 import { listAccessibleLlmProviderAccess } from "./routes/org/llm-provider-access.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -261,7 +262,16 @@ export async function deleteOrganizationDefaultModels(database: Database, organi
   await database.delete(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, organizationId))
 }
 
-async function memberModelReference(input: { organizationId: OrganizationId; memberId: MemberId; teamIds: TeamId[] }, choice: DefaultModelChoice): Promise<{ providerID: string; modelID: string } | null> {
+async function memberModelReference(
+  input: {
+    organizationId: OrganizationId
+    memberId: MemberId
+    teamIds: TeamId[]
+    verifiedActiveMember?: boolean
+    ssoModelSignInEnabled?: boolean
+  },
+  choice: DefaultModelChoice,
+): Promise<{ providerID: string; modelID: string } | null> {
   if (isGatewayProviderId(choice.providerId)) {
     if (gatewayManagementUnavailable()) return null
     const [provider] = await db
@@ -270,9 +280,14 @@ async function memberModelReference(input: { organizationId: OrganizationId; mem
       .where(and(eq(GatewayProviderTable.id, choice.providerId), eq(GatewayProviderTable.organization_id, input.organizationId)))
       .limit(1)
     if (!provider || provider.status !== "active") return null
-    const summary = await gatewaySummary(provider, input.memberId, "", false)
-    const alias = summary.models.find((model) => model.upstreamModelId === choice.modelId)
-    return alias ? { providerID: provider.id, modelID: alias.id } : null
+    return resolveGatewayMemberDefaultModel({
+      provider,
+      memberId: input.memberId,
+      teamIds: input.teamIds,
+      modelId: choice.modelId,
+      verifiedActiveMember: input.verifiedActiveMember,
+      ssoModelSignInEnabled: input.ssoModelSignInEnabled,
+    })
   }
 
   const access = await listAccessibleLlmProviderAccess({ organizationId: input.organizationId, currentMemberId: input.memberId, teamIds: input.teamIds })
@@ -297,14 +312,19 @@ async function memberModelReference(input: { organizationId: OrganizationId; mem
   return model ? { providerID: choice.providerId, modelID: model.id } : null
 }
 
-export async function readDefaultModelForMember(input: { organizationId: OrganizationId; memberId: MemberId }): Promise<DesktopDefaultModel | null> {
+export async function readDefaultModelForMember(input: {
+  organizationId: OrganizationId
+  memberId: MemberId
+  teams?: readonly { id: TeamId; name: string }[]
+  verifiedActiveMember?: boolean
+  ssoModelSignInEnabled?: boolean
+}): Promise<DesktopDefaultModel | null> {
   const rows = await db.select().from(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, input.organizationId))
   if (rows.length === 0) return null
-  const teams = await db
-    .select({ id: TeamTable.id, name: TeamTable.name })
-    .from(TeamMemberTable)
-    .innerJoin(TeamTable, eq(TeamMemberTable.teamId, TeamTable.id))
-    .where(and(eq(TeamTable.organizationId, input.organizationId), eq(TeamMemberTable.orgMembershipId, input.memberId)))
+  const teams = input.teams ?? await listTeamsForMember({
+    organizationId: input.organizationId,
+    memberId: input.memberId,
+  })
   const everyone = rows.find((row) => row.scopeKey === DEFAULT_MODEL_EVERYONE_SCOPE)
   const resolved = resolveDefaultModel({
     everyone: everyone ? choiceOf(everyone) : null,
@@ -314,7 +334,13 @@ export async function readDefaultModelForMember(input: { organizationId: Organiz
     }),
   })
   if (!resolved) return null
-  const reference = await memberModelReference({ ...input, teamIds: teams.map((team) => team.id) }, resolved.model)
+  const reference = await memberModelReference({
+    organizationId: input.organizationId,
+    memberId: input.memberId,
+    teamIds: teams.map((team) => team.id),
+    verifiedActiveMember: input.verifiedActiveMember,
+    ssoModelSignInEnabled: input.ssoModelSignInEnabled,
+  }, resolved.model)
   if (!reference) return null
   return resolved.from.kind === "team"
     ? { ...reference, source: "team", teamName: resolved.from.teamName }
@@ -322,11 +348,11 @@ export async function readDefaultModelForMember(input: { organizationId: Organiz
 }
 
 export async function desktopConfigDefaultModel(
-  input: { organizationId: OrganizationId; memberId: MemberId },
+  input: Parameters<typeof readDefaultModelForMember>[0],
   read: typeof readDefaultModelForMember = readDefaultModelForMember,
 ): Promise<DesktopDefaultModel | null> {
   try {
-    return await read({ organizationId: input.organizationId, memberId: input.memberId })
+    return await read(input)
   } catch (error) {
     console.warn("[default-model] could not resolve a member's default model", error instanceof Error ? error.message : error)
     return null
