@@ -88,6 +88,8 @@ export const NATIVE_OAUTH_PROVIDERS: Record<string, NativeOAuthProviderConfig> =
       teamsTranscriptRead: ["OnlineMeetings.Read", "OnlineMeetingTranscript.Read.All"],
       directoryRead: ["User.ReadBasic.All"],
       teamsChannelList: ["Team.ReadBasic.All", "Channel.ReadBasic.All"],
+      teamsChannelRead: ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"],
+      teamsChannelSend: ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send"],
     },
     scopeImplications: {
       "Mail.ReadWrite": ["Mail.Read"],

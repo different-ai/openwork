@@ -21,9 +21,18 @@ test("the rollout gates new permissions but lets admins clear a selected permiss
   assert.equal(off.flatMap(({ permissions }) => permissions).some(({ key }) => optIn.includes(key)), false);
   const on = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, (key) => key === "microsoft365ReadResources", []);
   const shown = on.flatMap(({ permissions }) => permissions.map(({ key }) => key));
-  assert.deepEqual(shown, MICROSOFT_365_PERMISSION_GROUPS.flatMap(({ permissions }) => permissions.map(({ key }) => key)).filter((key) => key !== "teamsTranscriptRead"));
-  const both = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, (key) => key === "microsoft365ReadResources" || key === "teamsMeetingTranscripts", []);
-  assert.deepEqual(both, MICROSOFT_365_PERMISSION_GROUPS);
+  assert.deepEqual(
+    shown,
+    MICROSOFT_365_PERMISSION_GROUPS.flatMap(({ permissions }) => permissions.map(({ key }) => key)).filter(
+      (key) => key !== "teamsTranscriptRead" && key !== "teamsChannelRead" && key !== "teamsChannelSend",
+    ),
+  );
+  const allOn = visibleNativePermissionGroups(
+    MICROSOFT_365_PERMISSION_GROUPS,
+    (key) => key === "microsoft365ReadResources" || key === "teamsMeetingTranscripts" || key === "microsoft365CollaborationTools",
+    [],
+  );
+  assert.deepEqual(allOn, MICROSOFT_365_PERMISSION_GROUPS);
   const selected = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, () => false, ["directoryRead"]);
   assert.deepEqual(selected.flatMap(({ permissions }) => permissions.map(({ key }) => key)).filter((key) => optIn.includes(key)), ["directoryRead"]);
 });
