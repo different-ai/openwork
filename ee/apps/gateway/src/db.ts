@@ -58,6 +58,9 @@ export function usageWriteDatabase() {
   usageWrites ??= createDenDb(auxConfiguration)
   return usageWrites.db
 }
+export function usageWriteDatabaseClient() {
+  return usageWrites?.client
+}
 let freeAuto: ReturnType<typeof createDenDb> | undefined
 export function freeAutoDatabase() {
   freeAuto ??= createDenDb(auxConfiguration)

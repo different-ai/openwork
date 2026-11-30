@@ -59,33 +59,30 @@ config:
       connectionLimit: 25
       maxIdle: 0
       idleTimeoutMs: 1800000
-      queueLimit: 0
       auxConnectionLimit: 6
 YAML
 render -f "$pool_values"
 contains 'DATABASE_POOL_CONNECTION_LIMIT: "25"'
 contains 'DATABASE_POOL_MAX_IDLE: "0"'
 contains 'DATABASE_POOL_IDLE_TIMEOUT_MS: "1800000"'
-contains 'DATABASE_POOL_QUEUE_LIMIT: "0"'
 contains 'DATABASE_POOL_AUX_CONNECTION_LIMIT: "6"'
+absent 'DATABASE_POOL_QUEUE_LIMIT'
 
 # String values and partial settings render only the configured keys.
 render \
   --set-string config.database.pool.connectionLimit=15 \
-  --set-string config.database.pool.maxIdle=8 \
-  --set-string config.database.pool.queueLimit=200
+  --set-string config.database.pool.maxIdle=8
 contains 'DATABASE_POOL_CONNECTION_LIMIT: "15"'
 contains 'DATABASE_POOL_MAX_IDLE: "8"'
-contains 'DATABASE_POOL_QUEUE_LIMIT: "200"'
 absent 'DATABASE_POOL_IDLE_TIMEOUT_MS'
 absent 'DATABASE_POOL_AUX_CONNECTION_LIMIT'
+absent 'DATABASE_POOL_QUEUE_LIMIT'
 
 # Null values omit the keys cleanly.
 render \
   --set config.database.pool.connectionLimit=null \
   --set config.database.pool.maxIdle=null \
   --set config.database.pool.idleTimeoutMs=null \
-  --set config.database.pool.queueLimit=null \
   --set config.database.pool.auxConnectionLimit=null
 absent 'DATABASE_POOL_'
 
@@ -102,18 +99,19 @@ helm template openwork-ee "$copied_chart" --skip-tests --show-only templates/con
 diff -u "$tmp_dir/default.yaml" "$tmp_dir/legacy.yaml"
 assertions=$((assertions + 1))
 
-# Invalid values fail fast at render time.
+# Invalid values (including leading-zero strings that Sprig int would parse as octal) fail fast at render time.
 fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set config.database.pool.connectionLimit=0
 fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set config.database.pool.connectionLimit=1001
 fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set-string config.database.pool.connectionLimit=abc
+fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set-string config.database.pool.connectionLimit=010
+fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set-string config.database.pool.connectionLimit=08
 fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set config.database.pool.connectionLimit=10.5
 fails_with 'config.database.pool.connectionLimit must be an integer between 1 and 1000' --set config.database.pool.connectionLimit=true
 fails_with 'config.database.pool.maxIdle must be an integer between 0 and 1000' --set config.database.pool.maxIdle=-1
 fails_with 'config.database.pool.maxIdle must be an integer between 0 and 1000' --set config.database.pool.maxIdle=1001
+fails_with 'config.database.pool.maxIdle must be an integer between 0 and 1000' --set-string config.database.pool.maxIdle=00
 fails_with 'config.database.pool.idleTimeoutMs must be an integer between 1000 and 86400000' --set config.database.pool.idleTimeoutMs=500
 fails_with 'config.database.pool.idleTimeoutMs must be an integer between 1000 and 86400000' --set config.database.pool.idleTimeoutMs=86400001
-fails_with 'config.database.pool.queueLimit must be an integer between 0 and 100000' --set config.database.pool.queueLimit=-1
-fails_with 'config.database.pool.queueLimit must be an integer between 0 and 100000' --set config.database.pool.queueLimit=100001
 fails_with 'config.database.pool.auxConnectionLimit must be an integer between 1 and 1000' --set config.database.pool.auxConnectionLimit=0
 fails_with 'config.database.pool.auxConnectionLimit must be an integer between 1 and 1000' --set config.database.pool.auxConnectionLimit=1001
 fails_with 'config.database must be a map' --set-string config.database=invalid

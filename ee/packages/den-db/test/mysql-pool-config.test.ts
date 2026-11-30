@@ -93,7 +93,7 @@ test("readMySqlPoolConfigFromEnv rejects invalid and out-of-range values", () =>
   }
 })
 
-test("resolveMySqlPoolConfig applies safe defaults and scales default maxIdle", () => {
+test("resolveMySqlPoolConfig applies safe defaults and keeps default maxIdle < connectionLimit when connectionLimit > 1", () => {
   assert.deepEqual(resolveMySqlPoolConfig(undefined, {}), {
     connectionLimit: 10,
     maxIdle: 5,
@@ -101,10 +101,12 @@ test("resolveMySqlPoolConfig applies safe defaults and scales default maxIdle", 
     queueLimit: 0,
   })
   assert.equal(resolveMySqlPoolConfig({ connectionLimit: 1 }, {}).maxIdle, 1)
-  assert.equal(resolveMySqlPoolConfig({ connectionLimit: 3 }, {}).maxIdle, 3)
-  assert.equal(resolveMySqlPoolConfig({ connectionLimit: 4 }, {}).maxIdle, 4)
+  assert.equal(resolveMySqlPoolConfig({ connectionLimit: 2 }, {}).maxIdle, 1)
+  assert.equal(resolveMySqlPoolConfig({ connectionLimit: 3 }, {}).maxIdle, 2)
+  assert.equal(resolveMySqlPoolConfig({ connectionLimit: 4 }, {}).maxIdle, 3)
   assert.equal(resolveMySqlPoolConfig({ connectionLimit: 5 }, {}).maxIdle, 4)
   assert.equal(resolveMySqlPoolConfig({ connectionLimit: 8 }, {}).maxIdle, 4)
+  assert.equal(resolveMySqlPoolConfig({ connectionLimit: 10 }, {}).maxIdle, 5)
   assert.equal(resolveMySqlPoolConfig({ connectionLimit: 15 }, {}).maxIdle, 7)
   assert.equal(resolveMySqlPoolConfig({ connectionLimit: 20 }, {}).maxIdle, 10)
 })

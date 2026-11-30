@@ -1214,9 +1214,8 @@ blank to keep the runtime defaults:
 | Value | Environment variable | Default | Valid range |
 | --- | --- | --- | --- |
 | `config.database.pool.connectionLimit` | `DATABASE_POOL_CONNECTION_LIMIT` | `10` | `1` to `1000` |
-| `config.database.pool.maxIdle` | `DATABASE_POOL_MAX_IDLE` | `min(connectionLimit, max(4, floor(connectionLimit / 2)))` | `0` to `1000` (clamped to `connectionLimit`) |
+| `config.database.pool.maxIdle` | `DATABASE_POOL_MAX_IDLE` | `connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2)))` | `0` to `1000` (clamped to `connectionLimit`) |
 | `config.database.pool.idleTimeoutMs` | `DATABASE_POOL_IDLE_TIMEOUT_MS` | `60000` | `1000` to `86400000` |
-| `config.database.pool.queueLimit` | `DATABASE_POOL_QUEUE_LIMIT` | `0` (unbounded) | `0` to `100000` |
 | `config.database.pool.auxConnectionLimit` | `DATABASE_POOL_AUX_CONNECTION_LIMIT` | `min(5, connectionLimit)` | `1` to `1000` |
 
 ```yaml
@@ -1226,9 +1225,13 @@ config:
       connectionLimit: 15
       maxIdle: 8
       idleTimeoutMs: 60000
-      queueLimit: 200
       auxConnectionLimit: 5
 ```
+
+Keep `maxIdle` strictly lower than `connectionLimit` if you rely on
+`idleTimeoutMs`. In `mysql2`, the idle-connection sweeper only runs when
+`maxIdle < connectionLimit`, so setting `maxIdle === connectionLimit` disables
+idle connection expiry.
 
 Set `denApi.env` or `gateway.env` if one workload needs different pool limits
 from the shared ConfigMap values. PlanetScale mode (`config.databaseMode: planetscale`)

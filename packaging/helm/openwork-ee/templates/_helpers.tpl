@@ -64,8 +64,8 @@ app.kubernetes.io/component: {{ .component }}
   {{- if kindIs "string" $val -}}
     {{- $trimmed := trim $val -}}
     {{- if ne $trimmed "" -}}
-      {{- if not (regexMatch `^[0-9]{1,9}$` $trimmed) -}}{{- fail $message -}}{{- end -}}
-      {{- $num := int $trimmed -}}
+      {{- if not (regexMatch `^(0|[1-9][0-9]{0,8})$` $trimmed) -}}{{- fail $message -}}{{- end -}}
+      {{- $num := atoi $trimmed -}}
       {{- if or (lt $num $min) (gt $num $max) -}}{{- fail $message -}}{{- end -}}
       {{- printf "%d" $num -}}
     {{- end -}}
@@ -98,7 +98,6 @@ app.kubernetes.io/component: {{ .component }}
   (dict "key" "connectionLimit" "env" "DATABASE_POOL_CONNECTION_LIMIT" "min" 1 "max" 1000)
   (dict "key" "maxIdle" "env" "DATABASE_POOL_MAX_IDLE" "min" 0 "max" 1000)
   (dict "key" "idleTimeoutMs" "env" "DATABASE_POOL_IDLE_TIMEOUT_MS" "min" 1000 "max" 86400000)
-  (dict "key" "queueLimit" "env" "DATABASE_POOL_QUEUE_LIMIT" "min" 0 "max" 100000)
   (dict "key" "auxConnectionLimit" "env" "DATABASE_POOL_AUX_CONNECTION_LIMIT" "min" 1 "max" 1000)
 -}}
   {{- if hasKey $pool $spec.key -}}

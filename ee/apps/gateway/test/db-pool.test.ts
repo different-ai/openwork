@@ -4,7 +4,13 @@ import test from "node:test"
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 
-const { client, closeUsageWriteDatabase, resolveGatewayAuxMySqlPoolConfig, usageWriteDatabase } = await import("../src/db.js")
+const {
+  client,
+  closeUsageWriteDatabase,
+  resolveGatewayAuxMySqlPoolConfig,
+  usageWriteDatabase,
+  usageWriteDatabaseClient,
+} = await import("../src/db.js")
 
 test.after(async () => {
   await closeUsageWriteDatabase()
@@ -25,7 +31,7 @@ test("resolveGatewayAuxMySqlPoolConfig bounds auxiliary pools by default", () =>
     resolveGatewayAuxMySqlPoolConfig({ DATABASE_POOL_CONNECTION_LIMIT: "3" }),
     {
       connectionLimit: 3,
-      maxIdle: 3,
+      maxIdle: 2,
       idleTimeoutMs: 60_000,
       queueLimit: 0,
     },
@@ -94,8 +100,14 @@ test("resolveGatewayAuxMySqlPoolConfig rejects invalid DATABASE_POOL_AUX_CONNECT
   }
 })
 
-test("usageWriteDatabase initializes lazily and closes cleanly", async () => {
+test("usageWriteDatabase initializes lazily with bounded pool defaults and closes cleanly", async () => {
+  assert.equal(usageWriteDatabaseClient(), undefined)
   const usageDb = usageWriteDatabase()
   assert.ok(usageDb)
+  const usageClient = usageWriteDatabaseClient()
+  assert.ok(usageClient && "pool" in usageClient)
+  assert.equal(usageClient.pool.config.connectionLimit, 5)
+  assert.equal(usageClient.pool.config.maxIdle, 4)
   await closeUsageWriteDatabase()
+  assert.equal(usageWriteDatabaseClient(), undefined)
 })

@@ -66,7 +66,9 @@ export type MySqlPoolEnvSource = {
 }
 
 function defaultMySqlPoolMaxIdle(connectionLimit: number): number {
-  return Math.min(connectionLimit, Math.max(4, Math.floor(connectionLimit / 2)))
+  return connectionLimit <= 1
+    ? 1
+    : Math.min(connectionLimit - 1, Math.max(4, Math.floor(connectionLimit / 2)))
 }
 
 function parseOptionalPoolIntEnv(
@@ -144,6 +146,8 @@ export function readMySqlPoolConfigFromEnv(source: MySqlPoolEnvSource): MySqlPoo
 /**
  * Resolves effective MySQL pool settings from optional overrides, environment variables,
  * and safe defaults, clamping `maxIdle` so it never exceeds `connectionLimit`.
+ * Note: in `mysql2`, idle connection expiry (`idleTimeoutMs`) only runs when
+ * `maxIdle < connectionLimit`; setting `maxIdle === connectionLimit` disables idle expiry.
  */
 export function resolveMySqlPoolConfig(
   overrides?: MySqlPoolConfig,
