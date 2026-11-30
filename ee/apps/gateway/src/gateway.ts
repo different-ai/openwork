@@ -28,7 +28,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { loadProviderCredentialFromDb, resolveUpstreamCredential } from "./provider-credentials.js"
 import type { GatewayCredential, GatewayProvider, LoadProviderCredential } from "./provider-credentials.js"
-import { isEventStreamContentType, isJsonContentType, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
+import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
 import { env } from "./env.js"
 import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
@@ -84,6 +84,7 @@ export type GatewayDependencies = {
   fundedModelGuard?: FundedModelGuard
   responseStartMs?: number
   responseHeartbeatMs?: number
+  relayKeepaliveMs?: number
 }
 
 export type GatewayRouteDependencies =
@@ -610,7 +611,8 @@ function relayStreamResponse(
   headers: Headers,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
-  sseKeepaliveMs = env.responseHeartbeatMs,
+  sseKeepaliveMs = env.relayKeepaliveMs,
+  leadingHeartbeatEmitted: boolean | (() => boolean) = false,
 ) {
   if (!upstream.body) {
     lifetime.dispose()
@@ -638,6 +640,8 @@ function relayStreamResponse(
       responseBytes,
     })
   }
+  const plaintextEventStream = isEventStreamContentType(contentType)
+    && isIdentityContentEncoding(upstream.headers.get("content-encoding"))
   const body = trackStream(upstream.body, {
     chunk(value) {
       if (value.byteLength) recorder.markFirstByte()
@@ -655,7 +659,7 @@ function relayStreamResponse(
       })
       finish(outcome)
     },
-  }, lifetime, isEventStreamContentType(contentType) ? { sseKeepaliveMs } : undefined)
+  }, lifetime, plaintextEventStream ? { sseKeepaliveMs, leadingHeartbeatEmitted } : undefined)
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
 }
 
@@ -778,6 +782,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     autoRouterRoutingConfigured: input.autoRouterRoutingConfigured ?? Boolean(env.autoRouter.typesafeApiKey),
     responseStartMs: input.responseStartMs,
     responseHeartbeatMs: input.responseHeartbeatMs,
+    relayKeepaliveMs: input.relayKeepaliveMs,
   }
 
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
@@ -1104,6 +1109,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     const lifetime = upstreamLifetime(request.signal, env.upstreamTimeoutMs)
+    let committedEarly = false
+    const relayKeepaliveMs = dependencies.relayKeepaliveMs ?? dependencies.responseHeartbeatMs ?? env.relayKeepaliveMs
     const dispatch = async (): Promise<Response> => {
       let upstream: Response
       try {
@@ -1261,7 +1268,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (guardrailApplied && upstream.ok) upstream = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
-      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, dependencies.responseHeartbeatMs ?? env.responseHeartbeatMs)
+      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, relayKeepaliveMs, () => committedEarly)
     }
     const pending = dispatch()
     const earlyProtocol = earlyStreamProtocol(resolved.protocol, prepared)
@@ -1273,6 +1280,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       heartbeatMs: dependencies.responseHeartbeatMs ?? env.responseHeartbeatMs,
       headers: { "x-openwork-request-id": openworkRequestId },
       onCommit() {
+        committedEarly = true
         console.info("[gateway] Committed stream before upstream headers", {
           openworkRequestId,
           organizationId: identity.organizationId,

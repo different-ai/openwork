@@ -8,9 +8,61 @@ export type StreamHooks = {
 
 export type TrackStreamOptions = {
   sseKeepaliveMs?: number
+  leadingHeartbeatEmitted?: boolean | (() => boolean)
 }
 
 const SSE_KEEPALIVE = new TextEncoder().encode(": keepalive\n\n")
+const UTF8_BOM = new Uint8Array([0xef, 0xbb, 0xbf])
+
+function concatBytes(first: Uint8Array, second: Uint8Array): Uint8Array {
+  const combined = new Uint8Array(first.byteLength + second.byteLength)
+  combined.set(first, 0)
+  combined.set(second, first.byteLength)
+  return combined
+}
+
+export function isIdentityContentEncoding(contentEncoding: string | null) {
+  if (!contentEncoding) return true
+  const codings = contentEncoding
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+  return codings.every((coding) => coding === "identity")
+}
+
+export function createLeadingUtf8BomStripper() {
+  let pending = new Uint8Array(0)
+  let done = false
+
+  return {
+    push(chunk: Uint8Array): Uint8Array {
+      if (done || chunk.byteLength === 0) return chunk
+      const combined = pending.byteLength > 0 ? concatBytes(pending, chunk) : chunk
+      const checkLen = Math.min(combined.byteLength, UTF8_BOM.byteLength)
+      for (let i = 0; i < checkLen; i += 1) {
+        if (combined[i] !== UTF8_BOM[i]) {
+          done = true
+          pending = new Uint8Array(0)
+          return combined
+        }
+      }
+      if (combined.byteLength < UTF8_BOM.byteLength) {
+        pending = combined.slice()
+        return new Uint8Array(0)
+      }
+      done = true
+      pending = new Uint8Array(0)
+      return combined.subarray(UTF8_BOM.byteLength)
+    },
+    flush(): Uint8Array {
+      done = true
+      if (pending.byteLength === 0) return pending
+      const remaining = pending
+      pending = new Uint8Array(0)
+      return remaining
+    },
+  }
+}
 
 type SseBoundaryState = "boundary" | "boundary_cr" | "comment" | "in_line" | "line_cr" | "line_end" | "blank_cr"
 
@@ -202,6 +254,8 @@ export function trackStream(
     ? options.sseKeepaliveMs
     : null
   const boundary = keepaliveMs !== null ? createSseFrameBoundaryTracker() : null
+  let hasReceivedUpstreamBytes = false
+  let bomStripper: ReturnType<typeof createLeadingUtf8BomStripper> | null = null
   let ended = false
   let keepaliveTimer: ReturnType<typeof setTimeout> | undefined
   let lastActivityAt = performance.now()
@@ -235,6 +289,9 @@ export function trackStream(
       if (boundary?.atBoundary && (streamController.desiredSize === null || streamController.desiredSize >= 0)) {
         try {
           streamController.enqueue(SSE_KEEPALIVE)
+          if (!hasReceivedUpstreamBytes && bomStripper === null) {
+            bomStripper = createLeadingUtf8BomStripper()
+          }
           lastActivityAt = performance.now()
         } catch {
           stopKeepalive()
@@ -268,25 +325,44 @@ export function trackStream(
       }
     },
     async pull(controller) {
-      try {
-        const chunk = await reader.read()
-        if (ended) return
-        if (chunk.done) {
-          finish(false)
-          controller.close()
+      while (!ended) {
+        try {
+          const chunk = await reader.read()
+          if (ended) return
+          if (chunk.done) {
+            const trailing = bomStripper?.flush()
+            if (trailing && trailing.byteLength > 0) {
+              boundary?.push(trailing)
+              controller.enqueue(trailing)
+            }
+            finish(false)
+            controller.close()
+            return
+          }
+          if (chunk.value.byteLength === 0) continue
+          if (!hasReceivedUpstreamBytes) {
+            hasReceivedUpstreamBytes = true
+            const hadLeadingHeartbeat = typeof options?.leadingHeartbeatEmitted === "function"
+              ? options.leadingHeartbeatEmitted()
+              : Boolean(options?.leadingHeartbeatEmitted)
+            if (hadLeadingHeartbeat && bomStripper === null) {
+              bomStripper = createLeadingUtf8BomStripper()
+            }
+          }
+          lastActivityAt = performance.now()
+          observe(() => hooks.chunk(chunk.value))
+          const out = bomStripper ? bomStripper.push(chunk.value) : chunk.value
+          if (out.byteLength === 0) continue
+          boundary?.push(out)
+          controller.enqueue(out)
+          return
+        } catch {
+          if (ended) return
+          finish(true)
+          lifetime?.abort()
+          controller.error(new Error("Inference upstream body failed"))
           return
         }
-        if (chunk.value.byteLength > 0) {
-          lastActivityAt = performance.now()
-          boundary?.push(chunk.value)
-        }
-        observe(() => hooks.chunk(chunk.value))
-        controller.enqueue(chunk.value)
-      } catch {
-        if (ended) return
-        finish(true)
-        lifetime?.abort()
-        controller.error(new Error("Inference upstream body failed"))
       }
     },
     async cancel(reason) {

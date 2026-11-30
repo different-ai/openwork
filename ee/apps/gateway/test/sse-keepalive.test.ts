@@ -11,8 +11,9 @@ import type { OrganizationVariables } from "../src/middleware/org-context.js"
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 const { registerGatewayRoutes, gatewayPathPrefix } = await import("../src/gateway.js")
+const { parseRelayKeepaliveMs } = await import("../src/env.js")
 const { serveGatewayHttp } = await import("../src/http-server.js")
-const { createSseFrameBoundaryTracker, trackStream, upstreamLifetime } = await import("../src/relay.js")
+const { createLeadingUtf8BomStripper, createSseFrameBoundaryTracker, isIdentityContentEncoding, trackStream, upstreamLifetime } = await import("../src/relay.js")
 const { createProviderCatalog } = await import("@openwork-ee/gateway-catalog")
 const { encodeEventStreamFrame, readEventStreamFrames } = await import("@openwork-ee/gateway-protocols")
 
@@ -96,6 +97,7 @@ function createGatewayTestApp(options: {
   credential?: GatewayCredential
   responseStartMs?: number
   responseHeartbeatMs?: number
+  relayKeepaliveMs?: number
 }) {
   const logs: GatewayRequestLogRow[] = []
   const provider = options.provider ?? customProvider
@@ -121,6 +123,7 @@ function createGatewayTestApp(options: {
     now: () => now,
     responseStartMs: options.responseStartMs ?? 5_000,
     responseHeartbeatMs: options.responseHeartbeatMs ?? 35,
+    relayKeepaliveMs: options.relayKeepaliveMs,
   })
   return { api, logs }
 }
@@ -583,4 +586,233 @@ test("trackStream clears keepalive timer on upstream completion and upstream err
   await sleep(70)
   assert.equal(done, 0)
   assert.equal(failed, 1)
+})
+
+test("isIdentityContentEncoding allows absent or identity encodings and rejects compressed or custom encodings", () => {
+  assert.equal(isIdentityContentEncoding(null), true)
+  assert.equal(isIdentityContentEncoding(""), true)
+  assert.equal(isIdentityContentEncoding("   "), true)
+  assert.equal(isIdentityContentEncoding("identity"), true)
+  assert.equal(isIdentityContentEncoding("Identity, identity"), true)
+  assert.equal(isIdentityContentEncoding("gzip"), false)
+  assert.equal(isIdentityContentEncoding("br"), false)
+  assert.equal(isIdentityContentEncoding("zstd"), false)
+  assert.equal(isIdentityContentEncoding("gzip, identity"), false)
+  assert.equal(isIdentityContentEncoding("x-custom"), false)
+})
+
+test("relayed SSE skips keepalive injection when upstream carries a non-identity content-encoding, while still injecting for identity", async () => {
+  const opaquePayload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
+  const { api: compressedApi } = createGatewayTestApp({
+    responseHeartbeatMs: 25,
+    fetch: async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(opaquePayload.slice(0, 5))
+          await sleep(80)
+          controller.enqueue(opaquePayload.slice(5))
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "content-encoding": "gzip",
+        },
+      })
+    },
+  })
+
+  const compressedRes = await compressedApi.request(`${gatewayPathPrefix}/${customProviderId}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture-model", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(compressedRes.status, 200)
+  assert.equal(compressedRes.headers.get("x-accel-buffering"), "no")
+  const actualCompressed = new Uint8Array(await compressedRes.arrayBuffer())
+  assert.deepEqual(actualCompressed, opaquePayload)
+
+  const { api: identityApi } = createGatewayTestApp({
+    responseHeartbeatMs: 25,
+    fetch: async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(encoder.encode("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n"))
+          await sleep(85)
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "content-encoding": "identity",
+        },
+      })
+    },
+  })
+
+  const identityRes = await identityApi.request(`${gatewayPathPrefix}/${customProviderId}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture-model", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(identityRes.status, 200)
+  const identityRaw = await identityRes.text()
+  assert.ok(identityRaw.includes(": keepalive\n\n"))
+})
+
+test("createLeadingUtf8BomStripper strips a single leading UTF-8 BOM across split chunks and preserves non-BOM prefixes", () => {
+  const splitBom = createLeadingUtf8BomStripper()
+  assert.deepEqual(splitBom.push(new Uint8Array([0xef])), new Uint8Array(0))
+  assert.deepEqual(splitBom.push(new Uint8Array([0xbb])), new Uint8Array(0))
+  assert.deepEqual(
+    decoder.decode(splitBom.push(new Uint8Array([0xbf, ...encoder.encode("data: ok\n\n")]))),
+    "data: ok\n\n",
+  )
+  assert.deepEqual(splitBom.flush(), new Uint8Array(0))
+
+  const doubleBom = createLeadingUtf8BomStripper()
+  const doubleInput = new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, ...encoder.encode("data: 2\n\n")])
+  assert.deepEqual(doubleBom.push(doubleInput), doubleInput.subarray(3))
+
+  const nonBomPrefix = createLeadingUtf8BomStripper()
+  assert.deepEqual(nonBomPrefix.push(new Uint8Array([0xef, 0xbb])), new Uint8Array(0))
+  assert.deepEqual(nonBomPrefix.push(new Uint8Array([0x80, 0x61])), new Uint8Array([0xef, 0xbb, 0x80, 0x61]))
+
+  const truncated = createLeadingUtf8BomStripper()
+  assert.deepEqual(truncated.push(new Uint8Array([0xef, 0xbb])), new Uint8Array(0))
+  assert.deepEqual(truncated.flush(), new Uint8Array([0xef, 0xbb]))
+})
+
+test("a leading UTF-8 BOM split across chunks is stripped after an emitted keepalive or early-response heartbeat", async () => {
+  // Case 1: Midstream keepalive emitted before first upstream bytes arrive.
+  const { api: keepaliveFirstApi } = createGatewayTestApp({
+    responseStartMs: 5_000,
+    responseHeartbeatMs: 25,
+    fetch: async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          await sleep(75)
+          controller.enqueue(new Uint8Array([0xef]))
+          controller.enqueue(new Uint8Array([0xbb]))
+          controller.enqueue(new Uint8Array([0xbf, ...encoder.encode("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"after-keepalive\"}}]}\n\n")]))
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" },
+      })
+    },
+  })
+
+  const res1 = await keepaliveFirstApi.request(`${gatewayPathPrefix}/${customProviderId}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture-model", stream: true, messages: [{ role: "user", content: "bom" }] }),
+  })
+  assert.equal(res1.status, 200)
+  const raw1 = await res1.text()
+  assert.ok(raw1.startsWith(": keepalive\n\n"))
+  assert.equal(raw1.includes("\uFEFF"), false)
+  const events1 = parseSseDataEvents(raw1)
+  assert.equal(events1.length, 2)
+  const parsed1: unknown = JSON.parse(events1[0])
+  assert.ok(typeof parsed1 === "object" && parsed1 !== null)
+  const choices1 = Reflect.get(parsed1, "choices")
+  assert.ok(Array.isArray(choices1) && choices1.length === 1)
+  assert.equal(Reflect.get(Reflect.get(choices1[0], "delta"), "content"), "after-keepalive")
+
+  // Case 2: Early-response heartbeat emitted before upstream headers arrive, even with relayed keepalives disabled (0).
+  const { api: earlyCommitApi } = createGatewayTestApp({
+    responseStartMs: 25,
+    responseHeartbeatMs: 25,
+    relayKeepaliveMs: 0,
+    fetch: async () => {
+      await sleep(65)
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0xef, 0xbb]))
+          controller.enqueue(new Uint8Array([0xbf, ...encoder.encode("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"after-early\"}}]}\n\n")]))
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" },
+      })
+    },
+  })
+
+  const res2 = await earlyCommitApi.request(`${gatewayPathPrefix}/${customProviderId}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture-model", stream: true, messages: [{ role: "user", content: "early bom" }] }),
+  })
+  assert.equal(res2.status, 200)
+  const raw2 = await res2.text()
+  assert.ok(raw2.startsWith(": processing\n\n"))
+  assert.equal(raw2.includes("\uFEFF"), false)
+  assert.equal(raw2.includes(": keepalive\n\n"), false)
+  const events2 = parseSseDataEvents(raw2)
+  assert.equal(events2.length, 2)
+  const parsed2: unknown = JSON.parse(events2[0])
+  assert.ok(typeof parsed2 === "object" && parsed2 !== null)
+  const choices2 = Reflect.get(parsed2, "choices")
+  assert.ok(Array.isArray(choices2) && choices2.length === 1)
+  assert.equal(Reflect.get(Reflect.get(choices2[0], "delta"), "content"), "after-early")
+})
+
+test("parseRelayKeepaliveMs accepts 0 or 1000..90000 and defaults to responseHeartbeatMs", () => {
+  assert.equal(parseRelayKeepaliveMs(undefined, 15000), 15000)
+  assert.equal(parseRelayKeepaliveMs(undefined, 12000), 12000)
+  assert.equal(parseRelayKeepaliveMs("0", 15000), 0)
+  assert.equal(parseRelayKeepaliveMs("1000", 15000), 1000)
+  assert.equal(parseRelayKeepaliveMs("90000", 15000), 90000)
+  assert.throws(() => parseRelayKeepaliveMs("500", 15000), /GATEWAY_RELAY_KEEPALIVE_MS/)
+  assert.throws(() => parseRelayKeepaliveMs("-1", 15000), /GATEWAY_RELAY_KEEPALIVE_MS/)
+  assert.throws(() => parseRelayKeepaliveMs("90001", 15000), /GATEWAY_RELAY_KEEPALIVE_MS/)
+  assert.throws(() => parseRelayKeepaliveMs("abc", 15000), /GATEWAY_RELAY_KEEPALIVE_MS/)
+})
+
+test("setting relayKeepaliveMs to 0 disables relayed SSE keepalives while keeping x-accel-buffering: no", async () => {
+  const frame1 = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"quiet\"}}]}\n\n"
+  const frame2 = "data: [DONE]\n\n"
+  const { api } = createGatewayTestApp({
+    responseStartMs: 5_000,
+    responseHeartbeatMs: 25,
+    relayKeepaliveMs: 0,
+    fetch: async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(encoder.encode(frame1))
+          await sleep(95)
+          controller.enqueue(encoder.encode(frame2))
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" },
+      })
+    },
+  })
+
+  const response = await api.request(`${gatewayPathPrefix}/${customProviderId}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture-model", stream: true, messages: [{ role: "user", content: "quiet" }] }),
+  })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("x-accel-buffering"), "no")
+  assert.equal(response.headers.get("cache-control"), "no-cache")
+  const raw = await response.text()
+  assert.equal(raw, frame1 + frame2)
+  assert.equal(raw.includes(": keepalive\n\n"), false)
 })
