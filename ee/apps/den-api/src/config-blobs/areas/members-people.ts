@@ -154,6 +154,7 @@ async function listPeopleRows(ctx: ConfigAreaContext, memberIds: readonly Member
       eq(MemberTable.organizationId, organizationId),
       isNull(MemberTable.removedAt),
       eq(MemberTable.isSetupAgent, false),
+      isNull(MemberTable.sponsorMemberId),
       memberIds ? inArray(MemberTable.id, [...memberIds]) : undefined,
     ))
     .orderBy(asc(MemberTable.createdAt), asc(MemberTable.id))

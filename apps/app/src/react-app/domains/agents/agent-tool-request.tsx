@@ -36,6 +36,7 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onChoose
   const catalog = useAgentToolsQuery(runtime, agent.agent.id);
   const known = request.toolName ? catalog.data?.connections.find((entry) => entry.connectionId === request.connectionId)?.tools.find((entry) => entry.name === request.toolName) : undefined;
   const computer = request.connectionId === "computer";
+  const skills = request.connectionId === "skills";
 
   return (
     <ToolApprovalCard data-agent-ask={request.id}
@@ -43,8 +44,11 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onChoose
       icon={<AgentConnectionLogo connectionId={request.connectionId} name={connection} size="md" />}
       eyebrow={t("agents.ask_eyebrow", { agent: name })}
       title={request.toolName ? tool : computer ? connection : t("agents.ask_whole_connection", { connection })}
-      tag={known ? t(known.write ? "agents.permissions_changes" : "agents.permissions_reads") : undefined}
-      line={connectorAccess && computer ? t("agents.computer_ask_line") : connectorAccess ? t(request.toolName ? "agents.connector_ask_tool_line" : "agents.connector_ask_line", { connection }) : t("agents.permission_ask_in_connection", { connection })}
+      tag={skills && request.toolName ? t("agents.permissions_skill_tag") : known ? t(known.write ? "agents.permissions_changes" : "agents.permissions_reads") : undefined}
+      line={connectorAccess && computer ? t("agents.computer_ask_line")
+        : connectorAccess && skills && request.toolName ? t("agents.permissions_skill_ask_line")
+        : connectorAccess ? t(request.toolName ? "agents.connector_ask_tool_line" : "agents.connector_ask_line", { connection })
+        : t("agents.permission_ask_in_connection", { connection })}
       details={onChooseTools && (request.toolName || !connectorAccess || agent.role !== "owner") ? { label: t("agents.ask_view_permissions"), run: onChooseTools } : undefined}
       decisions={request.canDecide.filter((choice) => choice !== "approve" && choice !== "turn_on")}
       turnOn={connectorAccess && request.canDecide.includes("turn_on") ? {

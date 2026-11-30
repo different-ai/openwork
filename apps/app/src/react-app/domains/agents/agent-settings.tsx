@@ -1,4 +1,4 @@
-import type { PersonalAgentAccess, PersonalAgentConnectionTools, PersonalAgentDetail, PersonalAgentSpend, PersonalAgentTool } from "@openwork/types/den/personal-agents";
+import type { PersonalAgentAccess, PersonalAgentConnectionTools, PersonalAgentDetail, PersonalAgentSkill, PersonalAgentSpend, PersonalAgentTool } from "@openwork/types/den/personal-agents";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronRight, Lock } from "lucide-react";
 import { useId, useState } from "react";
@@ -17,7 +17,7 @@ import { AgentConnectionLogo } from "./agent-connection-logo";
 import { agentOwnerFirstName, agentSpendLine, formatAgentMoney, parseBudgetDollars, toolAccessSummary, toolControlState } from "./agent-permission-words";
 import { firstName } from "./agent-words";
 import type { AgentsRuntime } from "./agents-runtime";
-import { useAgentToolsQuery, useSaveAgentSettings, useShareAgentLogin } from "./use-agent-permissions";
+import { useAgentToolsQuery, useSaveAgentSettings, useShareAgentLogin, useToggleAgentSkill } from "./use-agent-permissions";
 
 import { agentsQueryRoot, pendingRoutineMessage } from "./use-agents";
 
@@ -160,6 +160,35 @@ function ConnectionRow({ connection, collaboratorReason, sentTool, sentConnectio
   );
 }
 
+function SkillRow({ skill, collaboratorReason, onChange }: {
+  skill: PersonalAgentSkill;
+  collaboratorReason: string | null;
+  onChange: (granted: boolean) => void;
+}) {
+  const titleId = useId();
+  const reasonId = useId();
+  return (
+    <li data-agent-skill={skill.name} className="border-t border-dls-border py-1.5">
+      <div className="flex min-h-10 items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <AgentConnectionLogo connectionId="skills" name={skill.title} muted={!skill.granted} />
+          <span id={titleId} className="block truncate text-[13px] font-medium text-dls-text">{skill.title}</span>
+        </div>
+        <Switch
+          size="sm"
+          data-agent-skill-switch={skill.name}
+          aria-labelledby={titleId}
+          aria-describedby={collaboratorReason ? reasonId : undefined}
+          checked={skill.granted}
+          disabled={Boolean(collaboratorReason)}
+          onCheckedChange={onChange}
+        />
+      </div>
+      {collaboratorReason && <p id={reasonId} className="pb-1 ps-9 text-xs text-dls-secondary">{collaboratorReason}</p>}
+    </li>
+  );
+}
+
 function Spend({ spend }: { spend: PersonalAgentSpend }) {
   const { budgetMicros, monthMicros, unpricedTokens, overBudget } = spend;
   const line = agentSpendLine(spend);
@@ -248,6 +277,7 @@ export function AgentSettings({ runtime, agent, onBack }: { runtime: AgentsRunti
   const catalog = useAgentToolsQuery(runtime, agent.agent.id);
   const save = useSaveAgentSettings(runtime, agent);
   const share = useShareAgentLogin(runtime, agent.agent.id);
+  const toggleSkill = useToggleAgentSkill(runtime, agent.agent.id);
   const [confirm, setConfirm] = useState<PersonalAgentConnectionTools | null>(null);
   const directory = useQuery({
     queryKey: [...agentsQueryRoot(runtime), "directory"],
@@ -306,6 +336,21 @@ export function AgentSettings({ runtime, agent, onBack }: { runtime: AgentsRunti
             />
           ))}
         </section>
+        {(catalog.data?.skills?.length ?? 0) > 0 && (
+          <section data-agent-skills className="space-y-1.5 border-t border-dls-border pt-3">
+            <h3 className="text-[13px] font-medium">{t("agents.permissions_skills")}</h3>
+            <ul>
+              {catalog.data?.skills.map((skill) => (
+                <SkillRow
+                  key={skill.id}
+                  skill={skill}
+                  collaboratorReason={collaboratorReason}
+                  onChange={(granted) => toggleSkill.mutate({ skillId: skill.id, granted })}
+                />
+              ))}
+            </ul>
+          </section>
+        )}
         <Spend spend={agent.spend} />
         <MonthlyBudget
           owner={agent.role === "owner"}

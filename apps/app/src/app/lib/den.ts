@@ -3688,6 +3688,14 @@ export function createDenClient(options: {
       );
     },
 
+    async setPersonalAgentSkill(orgId: string, agentId: string, skillId: string, granted: boolean): Promise<PersonalAgentToolCatalog> {
+      return requestJson<PersonalAgentToolCatalog>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+        { method: "PUT", token, organizationId: orgId, body: { granted } },
+      );
+    },
+
     async updatePersonalAgentRoutine(orgId: string, agentId: string, routineId: string, input: UpdatePersonalAgentRoutine): Promise<AutomationDetail | PersonalAgentPendingChange> {
       return requestJson<AutomationDetail | PersonalAgentPendingChange>(
         baseUrls,

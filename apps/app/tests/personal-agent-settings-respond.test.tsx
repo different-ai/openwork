@@ -97,7 +97,7 @@ test("a request for a whole app offers choosing tools instead of only turning ev
   const baseUrl = "https://den.example.test";
   const runtime: AgentsRuntime = {
     denBaseUrl: baseUrl, organizationId: "org", principal: "member", workspaceId: "workspace", selectedSessionId: "agent-chat",
-    client: createDenClient({ baseUrl }),
+    client: { ...createDenClient({ baseUrl }), getPersonalAgentTools: async () => ({ connections: [], skills: [] }) },
     createSession: async () => null, openSession: () => {}, sessionState: async () => "open", renameSession: () => {},
   };
   const container = document.createElement("div");
@@ -112,5 +112,64 @@ test("a request for a whole app offers choosing tools instead of only turning ev
   expect(container.textContent).toContain("every tool");
   await act(async () => choose.click());
   expect(chose).toBe(1);
+  await act(async () => root.unmount());
+});
+
+test("skills in settings toggle immediately and skill approval cards show the Skill tag", async () => {
+  const { AgentSettings } = await import("../src/react-app/domains/agents/agent-settings");
+  const { AgentToolDecision } = await import("../src/react-app/domains/agents/agent-tool-request");
+  const { agentToolsKey } = await import("../src/react-app/domains/agents/use-agent-permissions");
+  const { agentListKey } = await import("../src/react-app/domains/agents/use-agents");
+  const timestamp = "2026-11-26T12:00:00.000Z";
+  const agent = personalAgentDetailSchema.parse({
+    agent: { id: "agent", organizationId: "org", ownerMemberId: "member", memberId: "om_agent", name: "Inbox helper", state: "active", currentRevisionId: "revision", createdAt: timestamp, updatedAt: timestamp, archivedAt: null },
+    revision: { id: "revision", agentId: "agent", version: 1, brief: "Triage", toolPolicy: { tools: {}, connections: {} }, defaultExecutionTarget: "cloud", monthlyBudgetMicros: null, digest: "0123456789abcdef", createdAt: timestamp },
+    routineCount: 0, routines: [],
+  });
+  const skillCalls: Array<{ skillId: string; granted: boolean }> = [];
+  const baseUrl = "https://den.example.test";
+  const skill = { id: "cobj_1", capability: "plugin:plg_1:cobj_1", name: "triage-playbook", title: "Triage playbook", description: "How to triage", granted: false };
+  const runtime: AgentsRuntime = {
+    denBaseUrl: baseUrl, organizationId: "org", principal: "member", workspaceId: "workspace", selectedSessionId: "agent-chat",
+    client: {
+      ...createDenClient({ baseUrl }),
+      getPersonalAgentTools: () => new Promise(() => {}),
+      setPersonalAgentSkill: async (_orgId, _agentId, skillId, granted) => {
+        skillCalls.push({ skillId, granted });
+        return { connections: [], skills: [{ ...skill, granted }] };
+      },
+    },
+    createSession: async () => null, openSession: () => {}, sessionState: async () => "open", renameSession: () => {},
+  };
+  const cache = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  cache.setQueryData(agentListKey(runtime), [agent]);
+  cache.setQueryData(agentToolsKey(runtime, "agent"), { connections: [], skills: [skill] });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = (await import("react-dom/client")).createRoot(container);
+  const askRequest = personalAgentRequestSchema.parse({
+    id: "req_skill", agentId: "agent", kind: "tool", status: "pending", requestedBy: { memberId: "member", name: "Ada Example" }, requestedByCaller: true,
+    runId: null, connectionId: "skills", connectionName: "Skills", toolName: "plugin:plg_1:cobj_1", toolTitle: "Triage playbook", summary: null, change: null,
+    decidedBy: null, decidedAt: null, createdAt: timestamp, connectorAccess: true, canDecide: ["deny", "allow_once", "always_allow"],
+  });
+  await act(async () => root.render(
+    <QueryClientProvider client={cache}>
+      <AgentSettings runtime={runtime} agent={agent} onBack={() => {}} />
+      <AgentToolDecision runtime={runtime} agent={agent} request={askRequest} />
+    </QueryClientProvider>,
+  ));
+  expect(container.textContent).toContain("A skill from your library. Your other skills stay private.");
+  const element = (selector: string) => {
+    const found = container.querySelector(selector);
+    if (!(found instanceof HTMLElement)) throw new Error(`Missing ${selector}`);
+    return found;
+  };
+  expect(element('[data-agent-skill-switch="triage-playbook"]').getAttribute("aria-checked")).toBe("false");
+  await act(async () => {
+    element('[data-agent-skill-switch="triage-playbook"]').click();
+    await Bun.sleep(5);
+  });
+  expect(element('[data-agent-skill-switch="triage-playbook"]').getAttribute("aria-checked")).toBe("true");
+  expect(skillCalls).toEqual([{ skillId: "cobj_1", granted: true }]);
   await act(async () => root.unmount());
 });

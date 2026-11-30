@@ -4,13 +4,14 @@ import { createExternalMcpLifecycleDeadline } from "../capability-sources/extern
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkConnectionTools, operationTool } from "../personal-agents/builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkConnectionTools, operationTool, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
+import { listSponsoredAgentSkills } from "../personal-agents/agent-member.js"
 import { COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS, listRequestablePersonalAgentConnections, normalizedPersonalAgentConnectorName, personalAgentComputerOffered, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
 import { personalAgentExecutionContext } from "../personal-agents/permissions-dispatch.js"
 import { personalAgentToolTitle } from "../personal-agents/permissions-policy.js"
-import type { PersonalAgentExecution } from "./workbot-turn-limits.js"
-import { agentApprovalContext, CONNECTOR_ONLY_TOOL_NAME, requestAgentConnectorApproval } from "../tool-permissions/approvals.js"
+import { personalAgentExecution, type PersonalAgentExecution } from "./workbot-turn-limits.js"
+import { agentApprovalContext, approvedAgentConnectorTools, CONNECTOR_ONLY_TOOL_NAME, requestAgentConnectorApproval } from "../tool-permissions/approvals.js"
 import { openWorkOperations, type CapabilityRegistryContext } from "./capability-registry.js"
 import type { McpToolOperation } from "./catalog.js"
 import { cachedSearchTools, listExternalMcpToolsThroughSearchCache, type McpMemberIdentity } from "./external-capabilities.js"
@@ -31,7 +32,7 @@ const outputSchema = z.object({
 })
 
 type ExternalConnection = Awaited<ReturnType<typeof listRequestablePersonalAgentConnections>>[number]
-type NamedTool = { name: string; title: string }
+type NamedTool = { name: string; title: string; aliases?: readonly string[]; description?: string }
 type RequestableConnection = { id: string; name: string } & ({ external: ExternalConnection } | { operations: readonly McpToolOperation[] } | { tools: readonly NamedTool[] })
 
 async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
@@ -40,12 +41,39 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
   const scope = { organizationId: ctx.organizationId, memberId: member.orgMembershipId, scopes: ctx.principal.scopes }
   const access = await personalAgentConnectorAccess(scope)
   if (!access?.canRequest) return null
-  const [computerOffered, external, native] = await Promise.all([
+  const execution = personalAgentExecution(ctx.principal.scopes)
+  const execContext = execution ? await personalAgentExecutionContext(execution, ctx.organizationId, member.orgMembershipId) : null
+  const approvedSkills = execution && execContext
+    ? await approvedAgentConnectorTools({
+        organizationId: ctx.organizationId,
+        memberId: member.orgMembershipId,
+        connectionId: SKILLS_CONNECTION_ID,
+        context: agentApprovalContext(execContext, execution),
+      })
+    : undefined
+  const [computerOffered, external, native, skills] = await Promise.all([
     personalAgentComputerOffered(ctx.organizationId),
     listRequestablePersonalAgentConnections(scope),
     listNativeProviderUsableEntries({ organizationId: ctx.organizationId, orgMembershipId: member.orgMembershipId, teamIds: member.teamIds }),
+    execContext
+      ? listSponsoredAgentSkills({
+          organizationId: ctx.organizationId,
+          agentId: execContext.agentId,
+          callerMemberId: member.orgMembershipId,
+          approvedOnce: approvedSkills,
+        })
+      : Promise.resolve(null),
   ])
+  const offSkills: NamedTool[] = (skills?.offForCaller ?? []).map((skill) => ({
+    name: skill.capability,
+    title: skill.title,
+    aliases: [skill.name],
+    description: skill.description,
+  }))
   const all: RequestableConnection[] = [
+    ...(offSkills.length > 0 && access.state(SKILLS_CONNECTION_ID) !== "blocked"
+      ? [{ id: SKILLS_CONNECTION_ID, name: SKILLS_CONNECTION_NAME, tools: offSkills }]
+      : []),
     ...(access.state(OPENWORK_CONNECTION_ID) === "off" ? [{ id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, tools: openWorkConnectionTools(openWorkOperations(ctx)) }] : []),
     ...(computerOffered && access.state(COMPUTER_CONNECTION_ID) === "off" ? [{ id: COMPUTER_CONNECTION_ID, name: COMPUTER_CONNECTION_NAME, tools: COMPUTER_CONNECTION_TOOLS }] : []),
     ...native.filter((entry) => entry.connectedForMe && access.state(entry.id) === "off")
@@ -65,7 +93,7 @@ export async function listRequestableAgentConnections(ctx: CapabilityRegistryCon
 }
 
 async function requestableConnectionTools(connection: RequestableConnection, input: { member: McpMemberIdentity; redirectUriBase: string; waitMs: number }): Promise<NamedTool[]> {
-  if ("tools" in connection) return connection.tools.map(({ name, title }) => ({ name, title }))
+  if ("tools" in connection) return connection.tools.map(({ name, title, aliases, description }) => ({ name, title, ...(aliases ? { aliases } : {}), ...(description ? { description } : {}) }))
   if ("operations" in connection) return connection.operations.map(operationTool).map(({ name, title }) => ({ name, title }))
   if (connection.external.toolPolicy?.allDisabled) return []
   const tools = cachedSearchTools(connection.external, input.member) ?? await listExternalMcpToolsThroughSearchCache({
@@ -111,7 +139,7 @@ export async function searchOffAgentTools(ctx: CapabilityRegistryContext, input:
       .filter((tool) => tool.name.length <= 128 && tool.name !== CONNECTOR_ONLY_TOOL_NAME && !reachable?.(tool.name) && !access.toolBlocked(connection.id, tool.name))
       .map((tool) => ({
         connector: connection.name, tool: tool.name, title: personalAgentToolTitle(tool),
-        score: wordScore(words, tool.name, tool.title) * 2 + named + (input.alsoMatch?.(connection.id, tool.name) ? 2 : 0),
+        score: wordScore(words, tool.name, tool.title, ...(tool.aliases ?? []), ...(tool.description ? [tool.description] : [])) * 2 + named + (input.alsoMatch?.(connection.id, tool.name) ? 2 : 0),
       }))
   }))).flat()
   return {
@@ -154,12 +182,16 @@ export function registerAgentConnectorRequestTool(server: McpServer, input: {
     const external = "external" in connection ? connection.external : null
     if (action && !external?.toolPolicy?.allDisabled) {
       const tools = await requestableConnectionTools(connection, { member: input.member, redirectUriBase, waitMs: 3000 })
-      const exact = tools.filter((tool) => tool.name === action)
-      const matches = exact.length ? exact : tools.filter((tool) => normalizedPersonalAgentConnectorName(personalAgentToolTitle(tool)) === normalizedPersonalAgentConnectorName(action))
+      const normalizedAction = normalizedPersonalAgentConnectorName(action)
+      const exact = tools.filter((tool) => tool.name === action || (tool.aliases?.includes(action) ?? false))
+      const matches = exact.length ? exact : tools.filter((tool) =>
+        normalizedPersonalAgentConnectorName(personalAgentToolTitle(tool)) === normalizedAction
+        || (tool.aliases?.some((alias) => normalizedPersonalAgentConnectorName(alias) === normalizedAction) ?? false))
       const [match] = matches
       if (matches.length === 1 && match && match.name !== CONNECTOR_ONLY_TOOL_NAME && match.name.length <= 128) {
         const access = await personalAgentConnectorAccess(scope)
-        if (!access || access.state(connection.id) !== "off" || access.toolBlocked(connection.id, match.name) || (external && isToolDisabled(external.toolPolicy, match.name))) {
+        const stateAllowed = connection.id === SKILLS_CONNECTION_ID ? access?.state(connection.id) !== "blocked" : access?.state(connection.id) === "off"
+        if (!access || !stateAllowed || access.toolBlocked(connection.id, match.name) || (external && isToolDisabled(external.toolPolicy, match.name))) {
           return respond({ ...unavailable, status: "unavailable" })
         }
         toolName = match.name

@@ -90,6 +90,7 @@ export function parseExternalCapabilityName(name: string): { connectionId: strin
 export type McpMemberIdentity = {
   orgMembershipId: DenTypeId<"member">
   teamIds: DenTypeId<"team">[]
+  includeOrgWide?: boolean
   withheldConnectionIds?: ReadonlySet<string>
   withheldTools?: ReadonlyMap<string, ReadonlySet<string>>
   personalAgentScopes?: ReadonlySet<string>

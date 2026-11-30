@@ -24,7 +24,7 @@ async function organizationDetail(id: typeof OrganizationTable.$inferSelect.id, 
   const [organization] = await db.select({ id: OrganizationTable.id, name: OrganizationTable.name, slug: OrganizationTable.slug, metadata: OrganizationTable.metadata, createdAt: OrganizationTable.createdAt })
     .from(OrganizationTable).where(eq(OrganizationTable.id, id)).limit(1)
   if (!organization) return null
-  const scope = and(eq(MemberTable.organizationId, id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false))
+  const scope = and(eq(MemberTable.organizationId, id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false), isNull(MemberTable.sponsorMemberId))
   const pattern = `%${sanitizeAdminSearchForLike(request.search)}%`
   const filter = and(scope, request.search ? sql`(lower(${AuthUserTable.name}) like ${pattern} escape '|' or lower(${AuthUserTable.email}) like ${pattern} escape '|' or lower(${MemberTable.role}) like ${pattern} escape '|')` : undefined)
   const [members, totals, matching] = await Promise.all([

@@ -127,7 +127,16 @@ function marketplaceMcpServerEntries(spec: Record<string, unknown>, fallbackName
   return entries
 }
 
-function grantFilter(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[] }) {
+function grantFilter(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[]; includeOrgWide?: boolean }) {
+  const includeOrgWide = input.includeOrgWide !== false
+  if (!includeOrgWide) {
+    return input.teamIds.length > 0
+      ? or(
+          eq(ExternalMcpConnectionAccessGrantTable.orgMembershipId, input.orgMembershipId),
+          inArray(ExternalMcpConnectionAccessGrantTable.teamId, input.teamIds),
+        )
+      : eq(ExternalMcpConnectionAccessGrantTable.orgMembershipId, input.orgMembershipId)
+  }
   return input.teamIds.length > 0
     ? or(
         eq(ExternalMcpConnectionAccessGrantTable.orgWide, true),
@@ -145,8 +154,9 @@ async function directlyUsableExternalMcpConnections(input: {
   orgMembershipId: OrgMembershipId
   teamIds: TeamId[]
   connectionIds?: ExternalMcpConnectionId[]
+  includeOrgWide?: boolean
 }) {
-  const key = `usable-external-mcp-connections:${input.organizationId}:${input.orgMembershipId}:${[...input.teamIds].sort().join(",")}:${input.connectionIds ? [...input.connectionIds].sort().join(",") : "*"}`
+  const key = `usable-external-mcp-connections:${input.organizationId}:${input.orgMembershipId}:${input.includeOrgWide === false ? "explicit" : "all"}:${[...input.teamIds].sort().join(",")}:${input.connectionIds ? [...input.connectionIds].sort().join(",") : "*"}`
   return requestRead(key, async () => {
     const rows = await db
       .selectDistinct({ connection: ExternalMcpConnectionTable })
@@ -165,37 +175,44 @@ async function directlyUsableExternalMcpConnections(input: {
   })
 }
 
-function resourceGrantFilters(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[] }) {
+function resourceGrantFilters(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[]; includeOrgWide?: boolean }) {
+  const includeOrgWide = input.includeOrgWide !== false
   const configObjectAccess = input.teamIds.length > 0
     ? or(
-        eq(ConfigObjectAccessGrantTable.orgWide, true),
+        ...(includeOrgWide ? [eq(ConfigObjectAccessGrantTable.orgWide, true)] : []),
         eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId),
         inArray(ConfigObjectAccessGrantTable.teamId, input.teamIds),
       )
-    : or(
-        eq(ConfigObjectAccessGrantTable.orgWide, true),
-        eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId),
-      )
+    : includeOrgWide
+      ? or(
+          eq(ConfigObjectAccessGrantTable.orgWide, true),
+          eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId),
+        )
+      : eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId)
   const pluginAccess = input.teamIds.length > 0
     ? or(
-        eq(PluginAccessGrantTable.orgWide, true),
+        ...(includeOrgWide ? [eq(PluginAccessGrantTable.orgWide, true)] : []),
         eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId),
         inArray(PluginAccessGrantTable.teamId, input.teamIds),
       )
-    : or(
-        eq(PluginAccessGrantTable.orgWide, true),
-        eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId),
-      )
+    : includeOrgWide
+      ? or(
+          eq(PluginAccessGrantTable.orgWide, true),
+          eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId),
+        )
+      : eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId)
   const marketplaceAccess = input.teamIds.length > 0
     ? or(
-        eq(MarketplaceAccessGrantTable.orgWide, true),
+        ...(includeOrgWide ? [eq(MarketplaceAccessGrantTable.orgWide, true)] : []),
         eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId),
         inArray(MarketplaceAccessGrantTable.teamId, input.teamIds),
       )
-    : or(
-        eq(MarketplaceAccessGrantTable.orgWide, true),
-        eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId),
-      )
+    : includeOrgWide
+      ? or(
+          eq(MarketplaceAccessGrantTable.orgWide, true),
+          eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId),
+        )
+      : eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId)
   return { configObjectAccess, pluginAccess, marketplaceAccess }
 }
 
@@ -204,6 +221,7 @@ async function accessiblePluginMcpBindingKeys(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
   teamIds: TeamId[]
+  includeOrgWide?: boolean
 }) {
   const configObjectIds = unique(input.bindings.map((binding) => binding.configObjectId))
   const pluginIds = unique(input.bindings.map((binding) => binding.pluginId))
@@ -282,6 +300,7 @@ async function sourcedUsableExternalMcpConnections(input: {
   teamIds: TeamId[]
   connectionIds?: ExternalMcpConnectionId[]
   includeAuthMismatches?: boolean
+  includeOrgWide?: boolean
 }) {
   const rows = await db
     .selectDistinct({
@@ -334,6 +353,7 @@ async function sourcedUsableExternalMcpConnections(input: {
     organizationId: input.organizationId,
     orgMembershipId: input.orgMembershipId,
     teamIds: input.teamIds,
+    includeOrgWide: input.includeOrgWide,
   })
 
   return rows.flatMap((row) => {
@@ -785,6 +805,7 @@ export async function listDirectExternalMcpConnectionAccess(input: {
       eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
       eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionId),
       isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+      eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
     ))
 }
 
@@ -801,6 +822,7 @@ export async function listDirectExternalMcpConnectionAccessByConnection(input: {
       eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
       inArray(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionIds),
       isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+      eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
     ))
     .orderBy(
       asc(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId),
@@ -879,6 +901,7 @@ export async function replaceExternalMcpConnectionAccess(input: {
     const existing = await tx.select().from(ExternalMcpConnectionAccessGrantTable).where(and(
       eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionId),
       isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+      eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
     ))
     if (sameAccess(existing, input.access)) return
     await writeDirectAccessDiff(tx, existing, input)
@@ -1097,6 +1120,7 @@ export async function updateExternalMcpConnection(
         eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
         eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionId),
         isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+        eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
       ))
       .for("update")
     const accessChanged = !sameAccess(directGrants, input.access)
@@ -1391,6 +1415,7 @@ export async function listUsableExternalMcpConnections(input: {
   teamIds: TeamId[]
   connectionIds?: ExternalMcpConnectionId[]
   withheldConnectionIds?: ReadonlySet<string>
+  includeOrgWide?: boolean
 }): Promise<ExternalMcpConnectionRow[]> {
   if (input.connectionIds?.length === 0) return []
   const directConnections = await directlyUsableExternalMcpConnections(input)
@@ -1587,6 +1612,7 @@ export async function deleteExternalMcpConnectionIfUnreferenced(input: {
         eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
         eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, existing.id),
         isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+        eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
       ))
       .limit(1)
     if (binding || directAccess) return false
@@ -1795,14 +1821,18 @@ export async function memberApiKeyReachesMember(database: ExternalMcpDatabase, i
   orgMembershipId: OrgMembershipId
   lockMember?: boolean
 }): Promise<boolean> {
-  const memberQuery = database.select({ id: MemberTable.id }).from(MemberTable).where(and(
+  const memberQuery = database.select({ id: MemberTable.id, sponsorMemberId: MemberTable.sponsorMemberId }).from(MemberTable).where(and(
     eq(MemberTable.id, input.orgMembershipId),
     eq(MemberTable.organizationId, input.connection.organizationId),
     isNull(MemberTable.removedAt),
     eq(MemberTable.isSetupAgent, false),
   )).limit(1)
   const members = input.lockMember ? await memberQuery.for("update") : await memberQuery
-  if (!members[0]) return false
+  const member = members[0]
+  if (!member) return false
+  if (member.sponsorMemberId && member.sponsorMemberId !== member.id) {
+    if (!await memberApiKeyReachesMember(database, { ...input, orgMembershipId: member.sponsorMemberId })) return false
+  }
   const teams = await database.select({ id: TeamTable.id }).from(TeamMemberTable)
     .innerJoin(TeamTable, eq(TeamTable.id, TeamMemberTable.teamId))
     .where(and(eq(TeamTable.organizationId, input.connection.organizationId), eq(TeamMemberTable.orgMembershipId, input.orgMembershipId)))
@@ -1810,7 +1840,7 @@ export async function memberApiKeyReachesMember(database: ExternalMcpDatabase, i
     eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.connection.organizationId),
     eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connection.id),
     isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
-    grantFilter({ orgMembershipId: input.orgMembershipId, teamIds: teams.map((team) => team.id) }),
+    grantFilter({ orgMembershipId: input.orgMembershipId, teamIds: teams.map((team) => team.id), includeOrgWide: !member.sponsorMemberId }),
   )).limit(1)
   return Boolean(grants[0])
 }

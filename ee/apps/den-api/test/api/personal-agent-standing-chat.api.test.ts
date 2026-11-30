@@ -168,8 +168,8 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   }
   const search = async (token: string, query = "agent routine") => names(await call(token, "search_capabilities", { query }))
   const list = (token: string) => call(token, "execute_capability", { name: "listPersonalAgentRoutines", path: { id: agentId } })
-  const ask = async (token: string, action: string) => {
-    const asked = await call(token, "request_agent_connector_access", { connectionName: "OpenWork", action })
+  const ask = async (token: string, action: string, connectionName = "OpenWork") => {
+    const asked = await call(token, "request_agent_connector_access", { connectionName, action })
     return text(field(result(asked), "structuredContent", "requestId"), asked.text)
   }
   const decide = (requestId: string, decision: string) => asOwner("POST", `${path}/requests/${requestId}/decision`, { decision })
@@ -195,10 +195,10 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.deepEqual(closed.matches, [])
   assert.ok(closed.off.includes("OpenWork"), JSON.stringify(closed))
   assert.ok((await offTools(first.token, "list agent routines")).includes("OpenWork:listPersonalAgentRoutines"))
-  assert.deepEqual((await offTools(first.token, "do you have access to my skills?")).slice(0, 1), ["OpenWork:get_skill"])
+  assert.ok((await offTools(first.token, "create a skill")).includes("Skills:skill:create-skill"))
   assert.equal(field(payloadOf(await call(first.token, "search_capabilities", { query: "skills" })), "skills"), undefined)
   assert.equal(field(result(await readSkill(first.token)), "isError"), true)
-  assert.equal((await decide(await ask(first.token, "get_skill"), "always_allow")).status, 200)
+  assert.equal((await decide(await ask(first.token, "skill:create-skill", "Skills"), "always_allow")).status, 200)
   assert.equal(field(result(await list(first.token)), "isError"), true)
   const listAsk = await ask(first.token, "listPersonalAgentRoutines")
   const items = field((await asOwner("GET", `${path}/requests`)).body, "items")
@@ -206,7 +206,7 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.deepEqual(field(waiting, "canDecide"), ["deny", "allow_once", "always_allow", "turn_on"])
   assert.equal((await decide(listAsk, "always_allow")).status, 200)
   const picked = personalAgentDetailSchema.parse((await asOwner("GET", path)).body).revision.toolPolicy
-  assert.deepEqual(picked, { connections: { openwork: "ask" }, tools: { openwork: { get_skill: "allow", listPersonalAgentRoutines: "allow" } } })
+  assert.deepEqual(picked, { connections: { openwork: "ask", skills: "ask" }, tools: { openwork: { listPersonalAgentRoutines: "allow" }, skills: { "skill:create-skill": "allow" } } })
   const limited = await openWorkTools()
   assert.equal(field(limited, "blocked"), true)
   assert.equal(field(limited, "onlyChosenTools"), true)
@@ -215,7 +215,9 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   const second = await turn("openwork-second")
   const listed = field(payloadOf(await call(second.token, "search_capabilities", { query: "skills" })), "skills")
   assert.ok(Array.isArray(listed) && listed.some((skill) => field(skill, "name") === "skill:create-skill"), JSON.stringify(listed))
-  assert.ok(!(await offTools(second.token, "skills")).includes("OpenWork:get_skill"))
+  assert.ok(!Array.isArray(listed) || !listed.some((skill) => field(skill, "name") === "skill:build-an-app"), JSON.stringify(listed))
+  assert.ok(!(await offTools(second.token, "create a skill")).includes("Skills:skill:create-skill"))
+  assert.ok((await offTools(second.token, "build an app")).includes("Skills:skill:build-an-app"))
   const skillRead = await readSkill(second.token)
   assert.equal(field(result(skillRead), "isError"), false, skillRead.text)
   assert.match(skillRead.text, /name: create-skill/)
