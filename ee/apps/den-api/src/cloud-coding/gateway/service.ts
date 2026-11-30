@@ -167,7 +167,12 @@ export async function pollGatewayPush(gateway: Gateway, approvalId: string, wait
   const end = Date.now() + Math.min(25_000, Math.max(0, waitMs))
   let row = await approvalFor(gateway, approvalId)
   while (row.status === "pending" && Date.now() < end) {
-    await sleep(Math.max(0, Math.min(1000, end - Date.now())), undefined, { signal })
+    try {
+      await sleep(Math.max(0, Math.min(1000, end - Date.now())), undefined, { signal })
+    } catch (error) {
+      if (signal.aborted && error instanceof Error && error.name === "AbortError") return null
+      throw error
+    }
     row = await approvalFor(gateway, approvalId)
   }
   if (waitMs > 0) {

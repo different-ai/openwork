@@ -127,6 +127,20 @@ const restoreOut = intercept(process.stdout)
 const restoreErr = intercept(process.stderr)
 after(() => { restoreOut(); restoreErr() })
 
+test("disconnecting an approval poll leaves the approval pending", async () => {
+  const task = await newTask()
+  const approval = await requested(task, change("disconnect-during-poll"))
+  const path = `/push-approvals/${approval.id}`
+  const response = await den.app.request(`${gateway}${path}?waitMs=25000`, {
+    headers: { authorization: `Bearer ${task.token}` },
+    signal: AbortSignal.timeout(150),
+  })
+
+  assert.equal(response.status, 499)
+  assert.equal(await response.text(), "")
+  assert.equal(envelope.parse(status(await task.call("GET", path), 200)).approval.status, "pending")
+})
+
 test("setup, read-only clone, signed-in decision, exact Git commit and one pull request", async () => {
   const task = await newTask()
   const repeated = save(await den.request(null, "POST", `${gateway}/setup`, { body: { code: task.setupCode } }))
