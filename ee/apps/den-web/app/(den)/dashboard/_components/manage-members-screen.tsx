@@ -111,6 +111,8 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
     orgError,
     mutationBusy,
     inviteMember,
+    invitationSavedWithoutEmail,
+    dismissInvitationSavedWithoutEmail,
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,
@@ -135,7 +137,6 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   const [pageError, setPageError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [showInviteForm, setShowInviteForm] = useState(false);
-  const [savedInvitation, setSavedInvitation] = useState<{ email: string; invitationId: string; message: string } | null>(null);
   const [savedInvitationLink, setSavedInvitationLink] = useState<{ copied: boolean; error: string | null }>({ copied: false, error: null });
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("member");
@@ -233,7 +234,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
 
   function resetInviteForm() {
     setFormError(null);
-    setSavedInvitation(null);
+    dismissInvitationSavedWithoutEmail();
     setSavedInvitationLink({ copied: false, error: null });
     setInviteEmail("");
     setInviteRole("member");
@@ -345,8 +346,9 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   }
 
   const emailDelivery = inviteEmailAvailability(orgContext.deploymentCapabilities);
+  const savedInvitation = invitationSavedWithoutEmail?.organizationId === orgContext.organization.id ? invitationSavedWithoutEmail : null;
   const inviteForm = (
-    <MembersFormDialog open={showInviteForm && access.canInviteMembers} title={savedInvitation ? "Invitation saved" : "Add member"} onClose={resetInviteForm} testId="invite-dialog">
+    <MembersFormDialog open={(showInviteForm || Boolean(savedInvitation)) && access.canInviteMembers} title={savedInvitation ? "Invitation saved" : "Add member"} onClose={resetInviteForm} testId="invite-dialog">
       {savedInvitation ? (
         <InvitationSaved
           email={savedInvitation.email}
@@ -381,10 +383,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
                 if (!invited.memberId) throw new Error(`${inviteEmail} was invited as a Member. Give them ${chosen.label} from their row once they show in the list.`);
                 await setMemberRole.mutateAsync({ memberId: invited.memberId, permissionSetId: state.setId });
               }
-              if (invited.emailNotSent) {
-                setSavedInvitation({ email: inviteEmail.trim(), invitationId: invited.emailNotSent.invitationId, message: invited.emailNotSent.message });
-                return;
-              }
+              if (invited.emailNotSent) return;
               resetInviteForm();
             } catch (error) {
               const paymentRequiredError = getOrgPaymentRequiredError(error);

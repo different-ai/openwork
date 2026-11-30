@@ -87,7 +87,7 @@ export type SsoDomainCheck = {
   domain: string
   status: SsoDomainCheckStatus
   dnsName: string
-  foundAt: string | null
+  publishedName: string | null
   message: string
 }
 
@@ -113,23 +113,23 @@ async function readTxt(lookup: SsoDomainTxtLookup, name: string): Promise<TxtAns
   }
 }
 
-type Misplacement = { foundAt: string; message: string }
+type Misplacement = { publishedName: string; message: string }
 
 function misplacedCandidates(label: string, record: SsoDomainVerificationRecord): Misplacement[] {
   const [own, ...parents] = record.hosts
   const candidates: Misplacement[] = [{
-    foundAt: record.domain,
+    publishedName: record.domain,
     message: `The value is published on ${record.domain} itself. Move it to the Host ${own?.host ?? label}, so the record is at ${record.dnsName}.`,
   }]
   for (const entry of record.hosts) {
     candidates.push({
-      foundAt: `${record.dnsName}.${entry.zone}`,
+      publishedName: `${record.dnsName}.${entry.zone}`,
       message: `The value is published at ${record.dnsName}.${entry.zone}: the domain was added twice. Your DNS provider adds ${entry.zone} for you, so enter only ${entry.host} as the Host.`,
     })
   }
   for (const parent of parents) {
     candidates.push({
-      foundAt: `${label}.${parent.zone}`,
+      publishedName: `${label}.${parent.zone}`,
       message: `The value is published at ${label}.${parent.zone}, but it has to be at ${record.dnsName}. In the ${parent.zone} zone, enter ${parent.host} as the Host.`,
     })
   }
@@ -138,7 +138,7 @@ function misplacedCandidates(label: string, record: SsoDomainVerificationRecord)
 
 async function findMisplacement(lookup: SsoDomainTxtLookup, label: string, record: SsoDomainVerificationRecord, token: string): Promise<Misplacement | null> {
   const candidates = misplacedCandidates(label, record)
-  const answers = await Promise.all(candidates.map((candidate) => readTxt(lookup, candidate.foundAt)))
+  const answers = await Promise.all(candidates.map((candidate) => readTxt(lookup, candidate.publishedName)))
   const index = answers.findIndex((answer) => answer.state === "records" && answer.records.some((value) => ssoDomainVerificationValueMatches(value, token)))
   return index >= 0 ? candidates[index] ?? null : null
 }
@@ -174,8 +174,8 @@ export async function checkSsoDomains(input: { providerId: string; domains: read
   return Promise.all(results.map(async (result): Promise<SsoDomainCheck> => {
     const base = { domain: result.record.domain, dnsName: result.record.dnsName }
     const misplaced = explain.has(result) ? await findMisplacement(input.lookup, label, result.record, input.challenge.token) : null
-    if (misplaced) return { ...base, status: "misplaced", foundAt: misplaced.foundAt, message: misplaced.message }
-    return { ...base, status: result.status, foundAt: null, message: checkMessage(result.status, result.record.dnsName) }
+    if (misplaced) return { ...base, status: "misplaced", publishedName: misplaced.publishedName, message: misplaced.message }
+    return { ...base, status: result.status, publishedName: null, message: checkMessage(result.status, result.record.dnsName) }
   }))
 }
 

@@ -69,7 +69,7 @@ async function domainVerified(setup: Setup) {
 }
 
 function checks(body: unknown) {
-  return list(field(body, "domains")).map((entry) => ({ domain: entry.domain, status: entry.status, foundAt: entry.foundAt }))
+  return list(field(body, "domains")).map((entry) => ({ domain: entry.domain, status: entry.status, publishedName: entry.publishedName }))
 }
 
 function domainOf(name: string) {
@@ -135,7 +135,7 @@ test("a missing record, a different value and a failed lookup are told apart, an
   assert.equal(missing.status, 409, summary(missing))
   assert.equal(field(missing.body, "error"), "sso_domain_not_verified")
   assert.equal(field(missing.body, "reason"), "not_verified")
-  assert.deepEqual(checks(missing.body), [{ domain, status: "not_found", foundAt: null }])
+  assert.deepEqual(checks(missing.body), [{ domain, status: "not_found", publishedName: null }])
   assert.match(text(field(missing.body, "message"), "message"), new RegExp(`No TXT record was found at ${name.replaceAll(".", "\\.")}`))
   assert.equal(dns.queried[0], name)
 
@@ -143,14 +143,14 @@ test("a missing record, a different value and a failed lookup are told apart, an
   dns.zone.set(name, [[stale]])
   const wrong = await setup.api("POST", `${setup.base}/verify-domain`, {})
   assert.equal(wrong.status, 409, summary(wrong))
-  assert.deepEqual(checks(wrong.body), [{ domain, status: "wrong_value", foundAt: null }])
+  assert.deepEqual(checks(wrong.body), [{ domain, status: "wrong_value", publishedName: null }])
   assert.ok(!wrong.text.includes(stale), "TXT data that was found is never echoed")
   assert.ok(!wrong.text.includes(setup.token), "the expected value is not repeated in an error")
 
   dns.failing.add(name)
   const failed = await setup.api("POST", `${setup.base}/verify-domain`, {})
   assert.equal(failed.status, 409, summary(failed))
-  assert.deepEqual(checks(failed.body), [{ domain, status: "lookup_failed", foundAt: null }])
+  assert.deepEqual(checks(failed.body), [{ domain, status: "lookup_failed", publishedName: null }])
   assert.equal(await domainVerified(setup), false)
 })
 
@@ -163,19 +163,19 @@ test("a value published at the wrong name is pointed out and never accepted", as
   dns.zone.set(`${name}.${parent}`, [[setup.token]])
   const doubled = await setup.api("POST", `${setup.base}/verify-domain`, {})
   assert.equal(doubled.status, 409, summary(doubled))
-  assert.deepEqual(checks(doubled.body), [{ domain, status: "misplaced", foundAt: `${name}.${parent}` }])
+  assert.deepEqual(checks(doubled.body), [{ domain, status: "misplaced", publishedName: `${name}.${parent}` }])
   assert.match(text(field(doubled.body, "message"), "message"), new RegExp(`enter only ${setup.host}\\.login as the Host`))
 
   dns.zone.clear()
   dns.zone.set(`${setup.host}.${parent}`, [[setup.token]])
   const parentLevel = await setup.api("POST", `${setup.base}/verify-domain`, {})
-  assert.deepEqual(checks(parentLevel.body), [{ domain, status: "misplaced", foundAt: `${setup.host}.${parent}` }])
+  assert.deepEqual(checks(parentLevel.body), [{ domain, status: "misplaced", publishedName: `${setup.host}.${parent}` }])
   assert.match(text(field(parentLevel.body, "message"), "message"), new RegExp(`enter ${setup.host}\\.login as the Host`))
 
   dns.zone.clear()
   dns.zone.set(domain, [["v=spf1 -all"], [setup.token]])
   const apex = await setup.api("POST", `${setup.base}/verify-domain`, {})
-  assert.deepEqual(checks(apex.body), [{ domain, status: "misplaced", foundAt: domain }])
+  assert.deepEqual(checks(apex.body), [{ domain, status: "misplaced", publishedName: domain }])
   assert.equal(await domainVerified(setup), false, "a parent or doubled name proves nothing")
 })
 
@@ -188,8 +188,8 @@ test("every domain of a connection needs the record: all or nothing", async () =
   const partial = await setup.api("POST", `${setup.base}/verify-domain`, {})
   assert.equal(partial.status, 409, summary(partial))
   assert.deepEqual(checks(partial.body), [
-    { domain: first, status: "verified", foundAt: null },
-    { domain: second, status: "not_found", foundAt: null },
+    { domain: first, status: "verified", publishedName: null },
+    { domain: second, status: "not_found", publishedName: null },
   ])
   assert.equal(await domainVerified(setup), false)
 
@@ -244,7 +244,7 @@ test("an expired value is replaced: the old one stops verifying and the new one 
 
   const old = await setup.api("POST", `${setup.base}/verify-domain`, {})
   assert.equal(old.status, 409, summary(old))
-  assert.deepEqual(checks(old.body), [{ domain, status: "wrong_value", foundAt: null }])
+  assert.deepEqual(checks(old.body), [{ domain, status: "wrong_value", publishedName: null }])
   assert.equal(await domainVerified(setup), false)
 
   dns.zone.set(name, [[replacement]])
@@ -262,11 +262,11 @@ test("another organization cannot verify a domain with someone else's record or 
   dns.zone.set(`${holder.host}.${domain}`, [[holder.token]])
   const borrowedRecord = await claimant.api("POST", `${claimant.base}/verify-domain`, {})
   assert.equal(borrowedRecord.status, 409, summary(borrowedRecord))
-  assert.deepEqual(checks(borrowedRecord.body), [{ domain, status: "not_found", foundAt: null }])
+  assert.deepEqual(checks(borrowedRecord.body), [{ domain, status: "not_found", publishedName: null }])
 
   dns.zone.set(`${claimant.host}.${domain}`, [[holder.token]])
   const borrowedValue = await claimant.api("POST", `${claimant.base}/verify-domain`, {})
-  assert.deepEqual(checks(borrowedValue.body), [{ domain, status: "wrong_value", foundAt: null }])
+  assert.deepEqual(checks(borrowedValue.body), [{ domain, status: "wrong_value", publishedName: null }])
   assert.equal(await domainVerified(claimant), false)
 
   const reach = await claimant.api("POST", `/v1/sso/connections/${holder.connectionId}/verify-domain`, {})

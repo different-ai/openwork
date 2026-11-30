@@ -223,7 +223,7 @@ const domainCheckSchema = z.object({
   domain: z.string(),
   status: z.enum(["verified", "not_found", "wrong_value", "misplaced", "lookup_failed"]),
   dnsName: z.string().describe("The full name the TXT record was looked up at."),
-  foundAt: z.string().nullable().describe("misplaced: the name the value is published at instead."),
+  publishedName: z.string().nullable().describe("misplaced: the name the value is published at instead."),
   message: z.string(),
 }).meta({ ref: "OrganizationSsoDomainCheck" })
 

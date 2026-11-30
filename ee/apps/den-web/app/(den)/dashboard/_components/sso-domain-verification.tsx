@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronRight, Copy, KeyRound, RefreshCw, ShieldAlert } from "lucide-react";
+import { Check, Copy, KeyRound, RefreshCw, ShieldAlert } from "lucide-react";
 import { DNS_PROVIDER_HOST_MAX_LENGTH } from "@openwork-ee/den-sso";
 import { DenButton } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
@@ -9,6 +9,7 @@ import {
   SSO_DOMAIN_CHECK_LABELS,
   type SsoDomainChallenge,
   type SsoDomainCheck,
+  type SsoDomainHost,
   type SsoDomainRecord,
   type SsoDomainVerificationFailure,
 } from "../../_lib/sso-domain-verification";
@@ -28,7 +29,7 @@ export type SsoDomainVerificationProps = {
 
 type CopyControls = Pick<SsoDomainVerificationProps, "copiedKey" | "onCopy">;
 
-function RecordField({ label, value, placeholder, hint, copyKey, copiedKey, onCopy }: CopyControls & {
+function RecordField({ label, value, placeholder, hint, copyKey, copiedKey, onCopy }: Partial<CopyControls> & {
   label: string;
   value: string | null;
   placeholder?: string;
@@ -36,7 +37,7 @@ function RecordField({ label, value, placeholder, hint, copyKey, copiedKey, onCo
   copyKey: string;
 }) {
   return (
-    <div className="grid gap-1 px-5 py-3 sm:grid-cols-[8rem_minmax(0,1fr)_auto] sm:items-start sm:gap-4" data-testid={`sso-domain-${copyKey}`}>
+    <div className="grid gap-1.5 px-5 py-3 sm:grid-cols-[8rem_minmax(0,1fr)_auto] sm:items-start sm:gap-4" data-testid={`sso-domain-${copyKey}`}>
       <p className="pt-0.5 text-[13px] font-medium text-[var(--dls-text-secondary)]">{label}</p>
       <div className="min-w-0">
         {value
@@ -44,8 +45,8 @@ function RecordField({ label, value, placeholder, hint, copyKey, copiedKey, onCo
           : <p className="text-[13px] leading-6 text-[var(--dls-text-secondary)]">{placeholder}</p>}
         {hint ? <p className="mt-0.5 text-[12px] leading-5 text-[var(--dls-text-secondary)]">{hint}</p> : null}
       </div>
-      {value ? (
-        <DenButton variant="secondary" size="sm" icon={copiedKey === copyKey ? Check : Copy} aria-label={`Copy ${label.toLowerCase()}`} onClick={() => onCopy(value, copyKey)}>
+      {value && onCopy ? (
+        <DenButton variant="secondary" size="sm" className="justify-self-start sm:justify-self-end" icon={copiedKey === copyKey ? Check : Copy} aria-label={`Copy ${label.toLowerCase()}`} onClick={() => onCopy(value, copyKey)}>
           {copiedKey === copyKey ? "Copied" : "Copy"}
         </DenButton>
       ) : null}
@@ -53,20 +54,30 @@ function RecordField({ label, value, placeholder, hint, copyKey, copiedKey, onCo
   );
 }
 
+function hostHint(record: SsoDomainRecord, entry: SsoDomainHost) {
+  if (entry.exceedsProviderHostLimit) {
+    return `For the ${entry.zone} zone. ${entry.host.length} characters: some DNS providers accept at most ${DNS_PROVIDER_HOST_MAX_LENGTH} in this field. If yours refuses it, manage ${record.domain} as its own zone.`;
+  }
+  return record.hosts.length === 1
+    ? `Enter this when your DNS provider adds ${entry.zone} for you. Most do.`
+    : `Enter this when the DNS zone you edit is ${entry.zone}.`;
+}
+
 function DomainRecord({ record, grouped, copiedKey, onCopy }: CopyControls & { record: SsoDomainRecord; grouped: boolean }) {
-  const [own, ...parents] = record.hosts;
-  if (!own) return null;
   return (
     <div className="divide-y divide-[var(--dls-border)]" data-testid="sso-domain-record" data-domain={record.domain}>
       {grouped ? <p className="bg-[var(--dls-hover)] px-5 py-2 text-[13px] font-medium text-[var(--dls-text-primary)]">{record.domain}</p> : null}
-      <RecordField
-        label="Host / name"
-        value={own.host}
-        hint={`Enter this when your DNS provider adds ${own.zone} for you. Most do.`}
-        copyKey={`host-${record.domain}`}
-        copiedKey={copiedKey}
-        onCopy={onCopy}
-      />
+      {record.hosts.map((entry) => (
+        <RecordField
+          key={entry.zone}
+          label="Host / name"
+          value={entry.host}
+          hint={hostHint(record, entry)}
+          copyKey={`host-${record.domain}-${entry.zone}`}
+          copiedKey={copiedKey}
+          onCopy={onCopy}
+        />
+      ))}
       <RecordField
         label="Full DNS name"
         value={record.dnsName}
@@ -75,38 +86,19 @@ function DomainRecord({ record, grouped, copiedKey, onCopy }: CopyControls & { r
         copiedKey={copiedKey}
         onCopy={onCopy}
       />
-      {parents.length > 0 ? (
-        <details className="group">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 px-5 py-3 text-[13px] font-medium text-[var(--dls-text-primary)]">
-            <ChevronRight size={14} aria-hidden="true" className="transition-transform group-open:rotate-90" />
-            Managing DNS for a parent domain?
-          </summary>
-          <div className="divide-y divide-[var(--dls-border)] border-t border-[var(--dls-border)]">
-            {parents.map((parent) => (
-              <RecordField
-                key={parent.zone}
-                label={`In ${parent.zone}`}
-                value={parent.host}
-                hint={parent.exceedsProviderHostLimit
-                  ? `${parent.host.length} characters. Some DNS providers accept at most ${DNS_PROVIDER_HOST_MAX_LENGTH} in the Host field; if yours refuses it, manage ${record.domain} as its own zone or use a provider without that limit.`
-                  : `The Host when you edit the ${parent.zone} zone.`}
-                copyKey={`host-${record.domain}-${parent.zone}`}
-                copiedKey={copiedKey}
-                onCopy={onCopy}
-              />
-            ))}
-          </div>
-        </details>
-      ) : null}
     </div>
   );
 }
 
-function CheckResult({ check }: { check: SsoDomainCheck }) {
+function CheckResult({ check, named }: { check: SsoDomainCheck; named: boolean }) {
+  const verified = check.status === "verified";
   return (
     <li className="grid gap-1 px-5 py-3 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-4" data-testid="sso-domain-check" data-status={check.status}>
-      <p className={`text-[13px] font-medium ${check.status === "verified" ? "text-emerald-700" : "text-[var(--dls-text-primary)]"}`}>{SSO_DOMAIN_CHECK_LABELS[check.status]}</p>
-      <p className="min-w-0 break-words text-[13px] leading-5 text-[var(--dls-text-secondary)]">{check.message}</p>
+      <p className={`text-[13px] font-medium ${verified ? "text-emerald-700" : "text-[var(--dls-text-primary)]"}`}>{SSO_DOMAIN_CHECK_LABELS[check.status]}</p>
+      <div className="min-w-0 text-[13px] leading-5 text-[var(--dls-text-secondary)]">
+        {named ? <p className="break-all font-medium text-[var(--dls-text-primary)]">{check.domain}</p> : null}
+        {verified ? null : <p className="break-words">{check.message}</p>}
+      </div>
     </li>
   );
 }
@@ -125,7 +117,7 @@ export function SsoDomainVerification({ records, challenge, failure, canManage, 
               <span className="rounded-full border border-amber-300 bg-white/80 px-2.5 py-0.5 text-[12px] font-medium text-amber-800">Pending verification</span>
             </div>
             <p className="mt-1 max-w-2xl leading-6 text-[var(--dls-text-secondary)]">
-              This connection stays off until a DNS TXT record proves your workspace controls <strong>{domains.join(", ")}</strong>.{several ? " Add one record with the same value for each domain." : ""}
+              This connection stays off until a DNS TXT record proves your workspace controls <strong className="[overflow-wrap:anywhere]">{domains.join(", ")}</strong>.{several ? " Add one record with the same value for each domain." : ""}
             </p>
           </div>
         </div>
@@ -147,7 +139,7 @@ export function SsoDomainVerification({ records, challenge, failure, canManage, 
                 {several ? "Not verified yet. Here is what DNS shows for each domain." : "Not verified yet. Here is what DNS shows."}
               </p>
               <ul className="divide-y divide-[var(--dls-border)]" role="status">
-                {failure.domains.map((check) => <CheckResult key={check.domain} check={check} />)}
+                {failure.domains.map((check) => <CheckResult key={check.domain} check={check} named={several} />)}
               </ul>
             </>
           ) : (
@@ -157,7 +149,7 @@ export function SsoDomainVerification({ records, challenge, failure, canManage, 
       ) : null}
 
       <div className="divide-y divide-[var(--dls-border)]">
-        <RecordField label="Record type" value="TXT" copyKey="type" copiedKey={copiedKey} onCopy={onCopy} />
+        <RecordField label="Record type" value="TXT" copyKey="type" />
         {records.map((record) => <DomainRecord key={record.domain} record={record} grouped={several} copiedKey={copiedKey} onCopy={onCopy} />)}
         <RecordField
           label="Value"

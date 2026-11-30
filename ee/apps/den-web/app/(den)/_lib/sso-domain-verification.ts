@@ -16,7 +16,7 @@ const checkSchema = z.object({
   domain: z.string().min(1),
   status: z.enum(["verified", "not_found", "wrong_value", "misplaced", "lookup_failed"]),
   dnsName: z.string().min(1),
-  foundAt: z.string().nullable().catch(null),
+  publishedName: z.string().nullable().catch(null),
   message: z.string(),
 });
 

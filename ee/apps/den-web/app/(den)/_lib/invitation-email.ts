@@ -11,6 +11,13 @@ const emailNotSentSchema = z.object({
 
 export type InvitationEmailNotSent = Omit<z.infer<typeof emailNotSentSchema>, "error">;
 
+export type InvitationSavedWithoutEmail = {
+  organizationId: string | null;
+  email: string;
+  invitationId: string;
+  message: string;
+};
+
 export class InvitationEmailNotSentError extends Error {
   readonly invitationId: string;
   readonly memberId: string | null;

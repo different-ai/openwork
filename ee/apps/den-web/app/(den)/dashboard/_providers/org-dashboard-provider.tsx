@@ -15,7 +15,7 @@ import { linkedWorkbotOrganization, workbotSignInRoute } from "../_lib/workbot-t
 import { usePathname, useRouter } from "next/navigation";
 import { useDenFlow } from "../../_providers/den-flow-provider";
 import { getErrorMessage, getOrgLimitError, getOrgPaymentRequiredError, getRequestError, isReauthRequiredError, requestJson, WORKSPACE_REAUTH_SECURITY_MESSAGE } from "../../_lib/den-flow";
-import { InvitationEmailNotSentError, parseInvitationEmailNotSent, type InvitationEmailNotSent } from "../../_lib/invitation-email";
+import { InvitationEmailNotSentError, parseInvitationEmailNotSent, type InvitationEmailNotSent, type InvitationSavedWithoutEmail } from "../../_lib/invitation-email";
 import { ReauthDialog } from "../../_components/reauth-dialog";
 import {
   type DenOrgContext,
@@ -73,6 +73,8 @@ type OrgDashboardContextValue = {
   deleteOrganization: () => Promise<void>;
   switchOrganization: (slug: string) => void;
   inviteMember: (input: { email: string; role: string; teamId?: string | null }) => Promise<string | null>;
+  invitationSavedWithoutEmail: InvitationSavedWithoutEmail | null;
+  dismissInvitationSavedWithoutEmail: () => void;
   startSeatCheckout: () => Promise<void>;
   cancelInvitation: (invitationId: string) => Promise<void>;
   getInvitationLink: (invitationId: string) => Promise<string>;
@@ -143,6 +145,7 @@ export function OrgDashboardProvider({
   const [orgBusy, setOrgBusy] = useState(true);
   const [orgError, setOrgError] = useState<string | null>(null);
   const [mutationBusy, setMutationBusy] = useState<string | null>(null);
+  const [invitationSavedWithoutEmail, setInvitationSavedWithoutEmail] = useState<InvitationSavedWithoutEmail | null>(null);
   const [orgSettingsCompletion, setOrgSettingsCompletion] = useState<OrgSettingsCompletion | null>(null);
   const pendingReauthMutationsRef = useRef<PendingReauthMutation[]>([]);
   const pathnameRef = useRef(pathname);
@@ -842,7 +845,15 @@ export function OrgDashboardProvider({
       }
       outcome.memberId = stringField(payload, "memberId");
     });
-    if (outcome.emailNotSent) throw new InvitationEmailNotSentError(outcome.emailNotSent);
+    if (outcome.emailNotSent) {
+      setInvitationSavedWithoutEmail({
+        organizationId: orgContext?.organization.id ?? null,
+        email: input.email.trim(),
+        invitationId: outcome.emailNotSent.invitationId,
+        message: outcome.emailNotSent.message,
+      });
+      throw new InvitationEmailNotSentError(outcome.emailNotSent);
+    }
     return outcome.memberId;
   }
 
@@ -1159,6 +1170,8 @@ export function OrgDashboardProvider({
     deleteOrganization,
     switchOrganization,
     inviteMember,
+    invitationSavedWithoutEmail,
+    dismissInvitationSavedWithoutEmail: () => setInvitationSavedWithoutEmail(null),
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,

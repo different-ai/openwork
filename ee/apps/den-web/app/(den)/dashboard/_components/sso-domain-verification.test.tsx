@@ -48,29 +48,30 @@ function field(html: string, testId: string) {
 
 test("an apex domain shows the Host and the full name as separate, separately copied fields", () => {
   const html = render();
-  assert.match(field(html, "sso-domain-host-example.com"), new RegExp(`<code[^>]*>${LABEL}</code>`));
-  assert.match(field(html, "sso-domain-host-example.com"), /when your DNS provider adds example\.com for you/);
+  assert.match(field(html, "sso-domain-host-example.com-example.com"), new RegExp(`<code[^>]*>${LABEL}</code>`));
+  assert.match(field(html, "sso-domain-host-example.com-example.com"), /when your DNS provider adds example\.com for you/);
   assert.match(field(html, "sso-domain-name-example.com"), new RegExp(`<code[^>]*>${LABEL}\\.example\\.com</code>`));
   assert.match(field(html, "sso-domain-value"), new RegExp(`<code[^>]*>${VALUE}</code>`));
   assert.match(field(html, "sso-domain-value"), /stops working on Dec 7, 2026 \(UTC\)/);
   assert.match(html, /Host or full DNS name, never both\./);
-  assert.doesNotMatch(html, /Managing DNS for a parent domain\?/);
+  assert.doesNotMatch(html, /aria-label="Copy record type"/);
   assert.equal(html.match(/aria-label="Copy host \/ name"/g)?.length, 1);
   assert.equal(html.match(/aria-label="Copy full dns name"/g)?.length, 1);
 });
 
 test("a subdomain offers the Host for each parent zone, each naming the same record", () => {
   const html = render({ records: [record("login.eng.example.com")] });
-  assert.match(html, /Managing DNS for a parent domain\?/);
-  assert.match(field(html, "sso-domain-host-login.eng.example.com-eng.example.com"), new RegExp(`${LABEL}\\.login<`));
-  assert.match(field(html, "sso-domain-host-login.eng.example.com-example.com"), new RegExp(`${LABEL}\\.login\\.eng<`));
+  assert.match(field(html, "sso-domain-host-login.eng.example.com-login.eng.example.com"), new RegExp(`${LABEL}<(?:(?!data-testid).)*when the DNS zone you edit is login\\.eng\\.example\\.com\\.`, "s"));
+  assert.match(field(html, "sso-domain-host-login.eng.example.com-eng.example.com"), new RegExp(`${LABEL}\\.login<(?:(?!data-testid).)*when the DNS zone you edit is eng\\.example\\.com\\.`, "s"));
+  assert.match(field(html, "sso-domain-host-login.eng.example.com-example.com"), new RegExp(`${LABEL}\\.login\\.eng<(?:(?!data-testid).)*when the DNS zone you edit is example\\.com\\.`, "s"));
+  assert.equal(html.match(/aria-label="Copy host \/ name"/g)?.length, 3);
   assert.doesNotMatch(html, new RegExp(`${LABEL}\\.login\\.eng\\.example\\.com\\.example\\.com`), "no Host repeats its zone");
 });
 
 test("a Host longer than some providers accept says so instead of being shortened", () => {
   const html = render({ records: [record("identity.platform.engineering.example.com")] });
   const longest = field(html, "sso-domain-host-identity.platform.engineering.example.com-example.com");
-  assert.match(longest, /71 characters\. Some DNS providers accept at most 60 in the Host field/);
+  assert.match(longest, /71 characters: some DNS providers accept at most 60 in this field/);
   assert.match(longest, new RegExp(`${LABEL}\\.identity\\.platform\\.engineering<`));
 });
 
@@ -94,8 +95,8 @@ test("a failed check names what DNS shows for each domain", () => {
     reason: "not_verified",
     message: "1 of 2 domains are not verified yet: example.org.",
     domains: [
-      { domain: "example.com", status: "verified", dnsName: `${LABEL}.example.com`, foundAt: null, message: "Verified." },
-      { domain: "example.org", status: "misplaced", dnsName: `${LABEL}.example.org`, foundAt: `${LABEL}.example.org.example.org`, message: `The value is published at ${LABEL}.example.org.example.org: the domain was added twice.` },
+      { domain: "example.com", status: "verified", dnsName: `${LABEL}.example.com`, publishedName: null, message: "Verified." },
+      { domain: "example.org", status: "misplaced", dnsName: `${LABEL}.example.org`, publishedName: `${LABEL}.example.org.example.org`, message: `The value is published at ${LABEL}.example.org.example.org: the domain was added twice.` },
     ],
     domainVerificationToken: null,
     domainVerificationExpiresAt: null,
@@ -103,8 +104,8 @@ test("a failed check names what DNS shows for each domain", () => {
   assert.ok(failure);
   const html = render({ records: [record("example.com"), record("example.org")], failure });
   assert.match(html, /data-reason="not_verified"/);
-  assert.match(html, /data-status="verified"[^>]*>(?:(?!<\/li>).)*Verified/s);
-  assert.match(html, /data-status="misplaced"[^>]*>(?:(?!<\/li>).)*Wrong name(?:(?!<\/li>).)*the domain was added twice/s);
+  assert.match(html, /data-status="verified"[^>]*>(?:(?!<\/li>).)*Verified(?:(?!<\/li>).)*example\.com/s);
+  assert.match(html, /data-status="misplaced"[^>]*>(?:(?!<\/li>).)*Wrong name(?:(?!<\/li>).)*example\.org(?:(?!<\/li>).)*the domain was added twice/s);
 });
 
 test("an expired value is replaced by the new one with the reason", () => {
