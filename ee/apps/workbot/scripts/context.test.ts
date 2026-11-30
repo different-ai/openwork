@@ -75,6 +75,32 @@ test("only an accepted request to open a document in the person's own message be
   assert.ok(workbotInstructions({ ...base, guidedNavigation: true }).includes("use open_document"))
 })
 
+test("MCP delivery inputs are private in both queued and completed Workbot turns", () => {
+  const envelope = "An MCP event arrived for a subscription requested in this chat.\n\nSaved instruction: Report the result.\n\n{\"example\":\"internal payload\"}"
+  const event = `wb_event_${"a".repeat(43)}`
+  const notice = `wb_notice_${"b".repeat(43)}`
+  const human = "wb_event_example"
+  const snapshot = {
+    status: "running", finalAssistantText: "The watch ended.", hasEarlier: false,
+    turns: [
+      { messageId: notice, status: "completed", createdAt: 100, updatedAt: 200, error: null },
+      { messageId: event, status: "queued", createdAt: 200, updatedAt: 200, error: null, prompt: envelope },
+      { messageId: human, status: "queued", createdAt: 300, updatedAt: 300, error: null, prompt: envelope },
+    ],
+    messages: [
+      { messageId: notice, role: "user", text: "An MCP watch ended.\n\nSaved instruction: Report the result." },
+      { messageId: notice, role: "assistant", text: "The watch ended.", toolCalls: [] },
+    ],
+  } satisfies RunnerSnapshot
+  const turns = buildWorkbotTurns(snapshot)
+  assert.deepEqual(turns.map(turn => [turn.id, turn.status, turn.text]), [
+    [notice.slice(3), "done", ""],
+    [event.slice(3), "queued", ""],
+    [human.slice(3), "queued", envelope],
+  ])
+  assert.deepEqual(turns[0]?.parts, [{ kind: "text", text: "The watch ended.", step: 0 }])
+})
+
 test("a runner without document navigation keeps a strict side chat's other settings", async () => {
   const requests: Record<string, unknown>[] = []
   const client = createHeadlessRunnerClient({ config: { url: "http://runner", token: "x".repeat(32) }, mintToken: async () => ({ token: "scoped-test-token" }), maxTokenTtlMs: 60000, fetch: async (_url, init) => {
