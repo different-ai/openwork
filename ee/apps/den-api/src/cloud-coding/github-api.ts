@@ -16,12 +16,13 @@ type ApiRequest<T> = Auth & {
   path: string
   body?: unknown
   allowStatuses?: readonly number[]
+  timeoutMs?: number
   schema: z.ZodType<T>
 }
 
-async function request(url: string, init: RequestInit): Promise<Response> {
+async function request(url: string, init: RequestInit, timeoutMs = 10_000): Promise<Response> {
   try {
-    return await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(10_000) })
+    return await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(timeoutMs) })
   } catch {
     throw new CloudCodingGithubError(502)
   }
@@ -51,7 +52,7 @@ async function githubResponse(input: Omit<ApiRequest<unknown>, "schema">) {
     method: input.method ?? "GET",
     headers: apiHeaders(`Bearer ${input.token}`, input.body !== undefined),
     body: input.body === undefined ? undefined : JSON.stringify(input.body),
-  })
+  }, input.timeoutMs)
   if (!response.ok && !input.allowStatuses?.includes(response.status)) throw new CloudCodingGithubError(response.status)
   return response
 }

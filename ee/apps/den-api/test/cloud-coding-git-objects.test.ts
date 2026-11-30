@@ -14,6 +14,7 @@ import {
   gitTreeSha,
   normalizeCommitMessage,
   planCommitTrees,
+  splitCommitMessage,
   type GitTreeEntry,
   type PlannedFile,
 } from "../src/cloud-coding/gateway/git-objects.js"
@@ -135,6 +136,7 @@ test("a planned change produces the same tree and commit git builds from the sam
   const expectedCommit = git(["commit-tree", expectedTree, "-p", baseSha, "-F", "-"], message)
 
   assert.equal(plan.rootTreeSha, expectedTree)
+  assert.equal(plan.requiresFileModeChange, true)
   assert.equal(gitCommitSha({ treeSha: plan.rootTreeSha, parentSha: baseSha, identity, time: commitTime, message }), expectedCommit)
   assert.deepEqual(plan.changes, [
     { path: "docs/returns/policy.md", change: "deleted" },
@@ -208,4 +210,37 @@ test("identity names and messages are stored the way git stores them", () => {
   assert.equal(gitIdentityName("  Maya <Chen>\n", "maya-chen"), "Maya Chen")
   assert.equal(gitIdentityName("<>", "maya-chen"), "maya-chen")
   assert.equal(normalizeCommitMessage("Title\r\n\r\nBody\r\n\n\n"), "Title\n\nBody\n")
+  assert.deepEqual(splitCommitMessage("Title\n"), { headline: "Title" })
+  assert.deepEqual(splitCommitMessage("Title\r\n\r\nBody line 1\r\nBody line 2  \r\n"), { headline: "Title", body: "Body line 1\nBody line 2" })
+  assert.deepEqual(splitCommitMessage("Title\nSecond line\n"), { headline: "Title", body: "Second line" })
+})
+
+test("requiresFileModeChange detects new executable files and mode flips, not edits to existing executables", async () => {
+  const regularEdit = await planCommitTrees({
+    baseTreeSha,
+    readTree,
+    files: [{ path: "README.md", mode: "100644", blobSha: gitBlobSha(Buffer.from("# Updated\n")) }],
+  })
+  assert.equal(regularEdit.requiresFileModeChange, false)
+
+  const existingExecutableEdit = await planCommitTrees({
+    baseTreeSha,
+    readTree,
+    files: [{ path: "scripts/build.sh", mode: "100755", blobSha: gitBlobSha(Buffer.from("#!/bin/sh\necho updated\n")) }],
+  })
+  assert.equal(existingExecutableEdit.requiresFileModeChange, false)
+
+  const modeFlip = await planCommitTrees({
+    baseTreeSha,
+    readTree,
+    files: [{ path: "README.md", mode: "100755", blobSha: gitBlobSha(Buffer.from("# Storefront\n")) }],
+  })
+  assert.equal(modeFlip.requiresFileModeChange, true)
+
+  const newExecutable = await planCommitTrees({
+    baseTreeSha,
+    readTree,
+    files: [{ path: "scripts/new.sh", mode: "100755", blobSha: gitBlobSha(Buffer.from("#!/bin/sh\necho new\n")) }],
+  })
+  assert.equal(newExecutable.requiresFileModeChange, true)
 })

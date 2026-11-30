@@ -33,9 +33,10 @@ const overview: CloudCodingOverview = {
 };
 const disconnected = { ...overview, connection: null };
 const unlinked = { ...overview, me: { ...overview.me, github: null } };
+const pushedHeadSha = "abcdef0123456789abcdef0123456789abcdef01";
 const approval: CloudCodingPushApproval = {
   id: "approval", taskId: "task", status: "pending", repositoryFullName: "acme/storefront", branch: "fix-checkout-rounding", baseBranch: "main",
-  headSha: "abcdef0123456789abcdef0123456789abcdef01", title: "Fix one-cent rounding in checkout total", requestedAt: date, expiresAt: date, decidedAt: null,
+  headSha: null, title: "Fix one-cent rounding in checkout total", requestedAt: date, expiresAt: date, decidedAt: null,
   files: [{ path: "src/total.ts", change: "modified" }, { path: "test/total.test.ts", change: "added" }, { path: "src/old-total.ts", change: "deleted" }],
   fileCount: 5, tests: { status: "passed", command: "pnpm test", summary: "12 tests passed" }, pullRequest: null,
 };
@@ -250,12 +251,15 @@ test("the link page shows the reason and no action when blocked", () => {
 
 test("pending approval names the operation and exactly two decision actions", () => {
   const html = push({ approval });
-  for (const text of ["Push to acme/storefront?", "OpenWork will push this as a new branch and open a pull request in your name. Nothing has been sent to GitHub yet.", "fix-checkout-rounding", "main", "abcdef0", "Passed", "pnpm test", "12 tests passed", "5 files", "src/total.ts", "Changed", "Added", "Removed", "and 2 more"]) assert.ok(html.includes(text), text);
-  assert.ok(!html.includes(approval.headSha));
+  for (const text of ["Push to acme/storefront?", "OpenWork will push this as a new branch and open a pull request in your name. Nothing has been sent to GitHub yet.", "fix-checkout-rounding", "main", "Passed", "pnpm test", "12 tests passed", "5 files", "src/total.ts", "Changed", "Added", "Removed", "and 2 more"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, />Commit</);
   assert.deepEqual(buttons(html), ["Deny", "Allow once"]);
   const pending = push({ approval, decisionPending: true });
   disabled(pending, "Deny");
   disabled(pending, "Allow once");
+  const pushed = push({ approval: { ...approval, status: "pushed", headSha: pushedHeadSha } });
+  assert.ok(pushed.includes("abcdef0"));
+  assert.ok(!pushed.includes(pushedHeadSha));
 });
 
 test("approval lays out the tests label opposite the status and command, with a secondary summary", () => {

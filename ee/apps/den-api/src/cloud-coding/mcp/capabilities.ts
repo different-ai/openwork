@@ -43,7 +43,7 @@ const definitions = {
   status: {
     args: statusArgs,
     summary: "Check the person's own Cloud coding task for progress, the push approval, or the GitHub pull request link.",
-    result: "Returns taskId, repository, baseBranch, status, approval (id, status, branch, headSha, fileCount, tests, approvalUrl) or null, pullRequest (number, url, state) or null, and a note about what to tell the person.",
+    result: "Returns taskId, repository, baseBranch, status, approval (id, status, branch, headSha or null before push, fileCount, tests, approvalUrl) or null, pullRequest (number, url, state) or null, and a note about what to tell the person.",
     aliases: "progress check follow status",
   },
   repositories: {
