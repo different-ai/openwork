@@ -207,7 +207,7 @@ import {
   connectGatewayProvider,
   GATEWAY_CONNECT_TIMEOUT_MESSAGE,
   isPendingGatewaySignInConnected,
-  type GatewayConnectProvider,
+  type GatewayConnectTarget,
   isCloudManagedProviderKey,
   resolvePendingGatewaySignIns,
   resolveGatewayCloudProviderIds,
@@ -1206,7 +1206,7 @@ export function SessionRoute() {
       window.removeEventListener(denSettingsChangedEvent, cancel);
     };
   }, []);
-  const handleConnectGatewayProvider = useCallback(async function connect(provider: GatewayConnectProvider, request?: { signal: AbortSignal; model: ModelRef }) {
+  const handleConnectGatewayProvider = useCallback(async function connect(provider: GatewayConnectTarget, request?: { signal: AbortSignal; model: ModelRef }) {
     gatewayConnectAbort.current?.abort();
     const controller = new AbortController();
     gatewayConnectAbort.current = controller;
@@ -1731,6 +1731,7 @@ export function SessionRoute() {
         modelPicker.setCompactOpen(false);
       },
       providerConnectedCount: hasUsableModel ? 1 : providerConnectedIds.length,
+      onConnectFailedModel: handleConnectGatewayProvider,
       onOpenSettingsSection: (section: ComposerSettingsSection) => {
         openComposerConfigure(section, {
           openLibrary: handleOpenExtensions,
@@ -2005,6 +2006,7 @@ export function SessionRoute() {
     modelPicker.compactOpen,
     handleOpenExtensions,
     handleOpenSettings,
+    handleConnectGatewayProvider,
     hasUsableModel,
     handleApplyEnvironmentChanges,
     environmentRuntimeKey,

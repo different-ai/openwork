@@ -1268,8 +1268,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const sessionId = sessionIdFromProperties(event.properties);
     if (sessionId) {
       const sessionError = sessionErrorFromProperties(event.properties);
-      const errorPresentation = presentOpencodeSessionError(sessionError);
       const credentialRun = entry.gatewayUsageRuns.get(sessionId);
+      const failedModel = credentialRun && !credentialRun.completed && !credentialRun.failed && credentialRun.providerId && credentialRun.modelId
+        ? credentialRun : taskRunQuality.model(sessionId);
+      const errorPresentation = presentOpencodeSessionError(sessionError, undefined, {
+        providerID: failedModel?.providerId, modelID: failedModel?.modelId,
+      });
       if (credentialRun) {
         credentialRun.failed = true;
         if (credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
