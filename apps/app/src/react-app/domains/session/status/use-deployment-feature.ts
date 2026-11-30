@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 
 import { createDenClient, readDenSettings } from "@/app/lib/den"
 
-const FEATURE_STALE_MS = 30_000
+const FEATURE_STALE_MS = 5 * 60_000
 
 export type DeploymentFeatureSnapshot = { enabled: boolean | undefined; updatedAt: number }
 
