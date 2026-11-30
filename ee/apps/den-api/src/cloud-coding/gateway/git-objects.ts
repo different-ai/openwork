@@ -25,6 +25,7 @@ export type CommitTreePlan = {
   rootTreeSha: string
   newTrees: PlannedTree[]
   changes: CloudCodingFileChange[]
+  requiresFileModeChange: boolean
 }
 
 function gitObjectSha(type: "blob" | "tree" | "commit", body: Uint8Array): string {
@@ -69,6 +70,15 @@ export function gitIdentityName(name: string, fallback: string): string {
 
 export function normalizeCommitMessage(message: string): string {
   return `${message.replace(/\r\n?/g, "\n").trimEnd()}\n`
+}
+
+export function splitCommitMessage(message: string): { headline: string; body?: string } {
+  const normalized = normalizeCommitMessage(message).replace(/^\n+/, "").trimEnd()
+  const newline = normalized.indexOf("\n")
+  if (newline === -1) return { headline: normalized }
+  const headline = normalized.slice(0, newline)
+  const body = normalized.slice(newline + 1).replace(/^\n/, "")
+  return body.length > 0 ? { headline, body } : { headline }
 }
 
 export function gitCommitSha(input: { treeSha: string; parentSha: string; identity: GitIdentity; time: number; message: string }): string {
@@ -193,6 +203,7 @@ export async function planCommitTrees(input: { baseTreeSha: string; files: reado
     changes.set(file.path, "deleted")
   }
 
+  let requiresFileModeChange = false
   for (const file of input.files) {
     if ("deleted" in file) continue
     if (!SHA_PATTERN.test(file.blobSha)) throw new Error("git_blob_sha_invalid")
@@ -204,9 +215,13 @@ export async function planCommitTrees(input: { baseTreeSha: string; files: reado
     const existing = entries.get(target.name)
     if (existing?.mode === TREE_MODE && !emptied(existing.node)) conflict(file.path)
     if (existing && existing.sha === file.blobSha && existing.mode === file.mode) continue
+    const replacingExistingFile = existing !== undefined && existing.mode !== TREE_MODE
+    if (replacingExistingFile ? existing.mode !== file.mode : file.mode !== "100644") {
+      requiresFileModeChange = true
+    }
     entries.set(target.name, { mode: file.mode, sha: file.blobSha, node: null })
     for (const node of target.parents) node.dirty = true
-    changes.set(file.path, existing && existing.mode !== TREE_MODE ? "modified" : "added")
+    changes.set(file.path, replacingExistingFile ? "modified" : "added")
   }
 
   const newTrees = new Map<string, PlannedTree>()
@@ -241,5 +256,6 @@ export async function planCommitTrees(input: { baseTreeSha: string; files: reado
     rootTreeSha,
     newTrees: [...newTrees.values()],
     changes: [...changes.entries()].map(([path, change]) => ({ path, change })).sort((left, right) => left.path.localeCompare(right.path)),
+    requiresFileModeChange,
   }
 }

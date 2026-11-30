@@ -1,21 +1,22 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-function git(dir: string, args: string[], input: string | Uint8Array = ""): Promise<Buffer> {
+function git(dir: string, args: string[], input: string | Uint8Array = "", env?: Record<string, string>): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile("git", ["-C", dir, ...args], {
       encoding: "buffer", maxBuffer: 16_000_000, timeout: 15_000,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", ...env },
     }, (error, stdout) => error ? reject(error) : resolve(stdout));
     child.stdin?.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") reject(error); });
     child.stdin?.end(input);
   });
 }
-const text = async (dir: string, args: string[], input?: string | Uint8Array) => (await git(dir, args, input)).toString();
+const text = async (dir: string, args: string[], input?: string | Uint8Array, env?: Record<string, string>) => (await git(dir, args, input, env)).toString();
 const ref = (branch: string) => `refs/heads/${branch}`;
 const refSha = (dir: string, name: string) => text(dir, ["show-ref", "--verify", "--hash", "--", name]).then(value => value.trim(), () => null);
 const createRef = (dir: string, name: string, hash: string) => git(dir, ["update-ref", name, hash, "0".repeat(40)]);
@@ -23,6 +24,20 @@ const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const identity = z.object({ name: z.string().regex(/^[^\n\r<>\0]+$/), email: z.string().regex(/^[^\n\r<>\0]+$/), date: z.iso.datetime({ offset: true }) });
 const tree = z.object({ tree: z.array(z.object({ path: z.string().regex(/^[^/\0]+$/), mode: z.enum(["040000", "100644", "100755", "120000", "160000"]), type: z.enum(["blob", "tree", "commit"]), sha })) });
 const commit = z.object({ message: z.string(), tree: sha, parents: z.array(sha), author: identity, committer: identity });
+const graphqlCommitInput = z.object({
+  query: z.string(),
+  variables: z.object({
+    input: z.object({
+      branch: z.object({ repositoryNameWithOwner: z.string(), branchName: z.string() }),
+      expectedHeadOid: sha,
+      message: z.object({ headline: z.string().min(1), body: z.string().optional() }),
+      fileChanges: z.object({
+        additions: z.array(z.object({ path: z.string(), contents: z.string() })).optional(),
+        deletions: z.array(z.object({ path: z.string() })).optional(),
+      }).optional(),
+    }),
+  }),
+});
 const pull = z.object({ title: z.string(), body: z.string(), head: z.string(), base: z.string() });
 const contents = `export function checkoutTotal(cents, taxRate) {\n  return Math.floor(cents * (1 + taxRate));\n}\n`;
 const testContents = `import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { checkoutTotal } from "./src/total.js";\ntest("rounds the checkout total to the nearest cent", () => assert.equal(checkoutTotal(99, 0.05), 104));\n`;
@@ -86,6 +101,7 @@ export async function startAcmeGithubGit(names: readonly string[], parent = tmpd
         author: headers.find(line => line.startsWith("author "))?.slice(7),
         committer: headers.find(line => line.startsWith("committer "))?.slice(10),
         parent: headers.find(line => line.startsWith("parent "))?.slice(7),
+        signed: headers.some(line => line.startsWith("gpgsig ")),
       };
     },
     async handle(request: IncomingMessage, response: ServerResponse, url: URL, auth: Credentials) {
@@ -133,6 +149,58 @@ export async function startAcmeGithubGit(names: readonly string[], parent = tmpd
         }
         return missing();
       }
+      if (request.method === "POST" && url.pathname === "/graphql") {
+        writes.push({ path: "/graphql", credential: auth.userLogin ? "user" : auth.installationExists(auth.installationToken) ? "installation" : "unknown", login: auth.userLogin });
+        const parsed = graphqlCommitInput.parse(await input()).variables.input;
+        const repository = parsed.branch.repositoryNameWithOwner;
+        const dir = repositories.get(repository);
+        if (!dir || !auth.repositorySelected(repository)) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "NOT_FOUND", message: "Repository not found" }] });
+        if (auth.userLogin !== "maya-chen" || repository !== "acme/storefront") return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "FORBIDDEN", message: "Write access denied" }] });
+        const branchRefName = ref(parsed.branch.branchName);
+        const currentHead = await refSha(dir, branchRefName);
+        if (!currentHead || currentHead !== parsed.expectedHeadOid) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "STALE_DATA", message: "Branch head does not match expectedHeadOid" }] });
+        const output = await text(dir, ["ls-tree", "-z", "-r", currentHead]);
+        const existing = new Map(output.split("\0").filter(Boolean).map(line => {
+          const entry = /^([0-9]+) (blob|tree|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(line);
+          if (!entry) throw new Error("Invalid Git tree entry.");
+          return [entry[4] ?? "", { mode: entry[1] ?? "100644", sha: entry[3] ?? "" }] as const;
+        }));
+        for (const del of parsed.fileChanges?.deletions ?? []) {
+          if (!existing.delete(del.path)) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "UNPROCESSABLE", message: `File not found: ${del.path}` }] });
+        }
+        for (const add of parsed.fileChanges?.additions ?? []) {
+          const prev = existing.get(add.path);
+          const blobSha = (await text(dir, ["hash-object", "-w", "--stdin"], Buffer.from(add.contents, "base64"))).trim();
+          existing.set(add.path, { mode: prev?.mode ?? "100644", sha: blobSha });
+        }
+        const indexFile = join(folder, `index-${randomUUID()}`);
+        let treeSha: string;
+        try {
+          const indexLines = [...existing.entries()].map(([filePath, entry]) => `${entry.mode} ${entry.sha}\t${filePath}\0`).join("");
+          await git(dir, ["update-index", "-z", "--index-info"], indexLines, { GIT_INDEX_FILE: indexFile });
+          treeSha = (await text(dir, ["write-tree"], "", { GIT_INDEX_FILE: indexFile })).trim();
+        } finally {
+          await rm(indexFile, { force: true });
+        }
+        const nowSec = Math.floor(Date.now() / 1000);
+        const commitMessage = parsed.message.body ? `${parsed.message.headline}\n\n${parsed.message.body}\n` : `${parsed.message.headline}\n`;
+        const rawCommit = [
+          `tree ${treeSha}`,
+          `parent ${currentHead}`,
+          `author Maya Chen <101+maya-chen@users.noreply.github.com> ${nowSec} +0000`,
+          `committer GitHub <noreply@github.com> ${nowSec} +0000`,
+          "gpgsig -----BEGIN PGP SIGNATURE-----",
+          " ",
+          " fake-github-web-flow-signature",
+          " -----END PGP SIGNATURE-----",
+          "",
+          commitMessage,
+        ].join("\n");
+        const commitSha = (await text(dir, ["hash-object", "-t", "commit", "-w", "--stdin"], rawCommit)).trim();
+        const updated = await git(dir, ["update-ref", branchRefName, commitSha, currentHead]).then(() => true, () => false);
+        if (!updated) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "STALE_DATA", message: "Branch updated concurrently" }] });
+        return json(200, { data: { createCommitOnBranch: { commit: { oid: commitSha, tree: { oid: treeSha }, parents: { nodes: [{ oid: currentHead }] } } } } });
+      }
       const match = /^\/repos\/([^/]+\/[^/]+)(\/git\/.+|\/pulls)$/.exec(url.pathname);
       if (!match?.[1] || !match[2]) return false;
       const repository = decodeURIComponent(match[1]);
@@ -146,8 +214,13 @@ export async function startAcmeGithubGit(names: readonly string[], parent = tmpd
         if (path.startsWith("/git/commits/")) {
           const hash = sha.safeParse(path.slice(13));
           if (!hash.success) return missing();
-          const root = await text(dir, ["rev-parse", "--verify", `${hash.data}^{tree}`]).catch(() => null);
-          return root ? json(200, { sha: hash.data, tree: { sha: root.trim() } }) : missing();
+          const rawCommit = await text(dir, ["cat-file", "commit", hash.data]).catch(() => null);
+          if (!rawCommit) return missing();
+          const headers = rawCommit.split("\n\n", 1)[0]?.split("\n") ?? [];
+          const root = headers.find(line => line.startsWith("tree "))?.slice(5);
+          if (!root) return missing();
+          const parents = headers.filter(line => line.startsWith("parent ")).map(line => ({ sha: line.slice(7) }));
+          return json(200, { sha: hash.data, tree: { sha: root }, parents });
         }
         if (path.startsWith("/git/trees/")) {
           const hash = sha.safeParse(path.slice(11));
