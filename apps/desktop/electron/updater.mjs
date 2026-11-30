@@ -1,8 +1,15 @@
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { execFile } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  evaluateUpdateOsSupport,
+  parseManifestMinimumOs,
+  readRuntimeSystemVersion,
+  UNSUPPORTED_OS_UPDATE_REASON,
+} from "./os-version-gate.mjs";
 import {
   cacheVerifiedRecoveryArtifact,
   compatibleRecoveryReleases,
@@ -338,6 +345,8 @@ export function registerUpdaterIpc({
   distribution = "public",
   platform = process.platform,
   arch = process.arch,
+  osRelease = os.release(),
+  systemVersion = undefined,
   env = process.env,
   // Throws while the installation still has to be activated. Until then no Den
   // is known, so the organization's allowed-versions policy cannot be honoured
@@ -349,14 +358,36 @@ export function registerUpdaterIpc({
   let checkedUpdateVersion = null;
   let checkedUpdateTargetVersion = null;
   let checkedUpdateChannel = null;
+  let checkedUpdateInfo = null;
   let updateDownloaded = false;
   let macStagedVersion = null;
   let stagedUpdate = null;
+  let stagedUpdateInfo = null;
+  let lastLoggedUnsupportedOsKey = null;
   let recoveryReleases = [];
   const recoveryWitness = { installRequests: [], openedArtifactUrls: [], quitRequested: false };
   let updaterOperationQueue = Promise.resolve();
   // Set once Windows starts ending the session; never cleared for this process.
   let sessionEnding = false;
+
+  const runtimeOs = {
+    platform,
+    osRelease,
+    systemVersion: systemVersion === undefined ? readRuntimeSystemVersion() : systemVersion,
+  };
+
+  function logUnsupportedOsSkip(version, osSupport) {
+    const required = osSupport.minimumMacOSVersion
+      ? `macOS ${osSupport.minimumMacOSVersion}`
+      : `OS kernel ${osSupport.minimumSystemVersion}`;
+    const running = osSupport.runningVersion ?? "unknown";
+    const key = `${version ?? "unknown"}:${required}:${running}`;
+    if (lastLoggedUnsupportedOsKey === key) return;
+    lastLoggedUnsupportedOsKey = key;
+    console.info(
+      `[updater] skipping update ${version ?? "unknown"}: requires ${required} (running ${running})`,
+    );
+  }
 
   function queueUpdaterOperation(operation) {
     const result = updaterOperationQueue.then(operation, operation);
@@ -503,7 +534,13 @@ export function registerUpdaterIpc({
       const manifestUrl = `https://github.com/different-ai/openwork/releases/download/v${version}/${recoveryManifestName(platform, arch, distribution)}`;
       const response = await electronNet.fetch(manifestUrl, { headers: { Accept: "text/yaml, text/plain, */*" } });
       if (!response.ok) return null;
-      return selectRecoveryArtifact(parseRecoveryManifest(await response.text()), {
+      const rawManifest = await response.text();
+      const osSupport = evaluateUpdateOsSupport(parseManifestMinimumOs(rawManifest), runtimeOs);
+      if (!osSupport.supported) {
+        logUnsupportedOsSkip(version, osSupport);
+        return null;
+      }
+      return selectRecoveryArtifact(parseRecoveryManifest(rawManifest), {
         version,
         platform,
         arch,
@@ -665,6 +702,14 @@ export function registerUpdaterIpc({
         if (compareVersions(result?.updateInfo?.version ?? "", release.version) !== 0) {
           throw new Error("Recovery manifest resolved to a different version.");
         }
+        const osSupport = evaluateUpdateOsSupport(result?.updateInfo, runtimeOs);
+        if (!osSupport.supported) {
+          logUnsupportedOsSkip(release.version, osSupport);
+          throw new Error(UNSUPPORTED_OS_UPDATE_REASON);
+        }
+        if (result?.isUpdateAvailable === false) {
+          throw new Error("That recovery version is not available for this system.");
+        }
         if (compareStableVersions(release.version, currentVersion) === null) {
           throw new Error("Installed version could not be validated.");
         }
@@ -718,7 +763,11 @@ export function registerUpdaterIpc({
     checkedUpdateVersion = null;
     checkedUpdateTargetVersion = null;
     checkedUpdateChannel = null;
+    checkedUpdateInfo = null;
     updateDownloaded = false;
+    macStagedVersion = null;
+    stagedUpdate = null;
+    stagedUpdateInfo = null;
     const updater = await ensureAutoUpdater();
     if (updater) {
       // A channel change invalidates any previously downloaded update. This
@@ -769,22 +818,42 @@ export function registerUpdaterIpc({
       if (targetVersion && compareVersions(info?.version ?? "", targetVersion) !== 0) {
         throw new Error(`Target update manifest did not resolve to v${targetVersion}.`);
       }
-      const available = Boolean(info?.version && isVersionNewer(info.version, currentVersion));
-      if (!preserveStaged && platform === "darwin" && info?.version !== macStagedVersion) {
+      const osSupport = evaluateUpdateOsSupport(info, runtimeOs);
+      const unsupportedOs = !osSupport.supported;
+      if (unsupportedOs) {
+        logUnsupportedOsSkip(targetVersion ?? info?.version ?? null, osSupport);
+      }
+      const updaterRejected = result?.isUpdateAvailable === false;
+      const available = !unsupportedOs
+        && !updaterRejected
+        && Boolean(info?.version && isVersionNewer(info.version, currentVersion));
+      if (!preserveStaged && platform === "darwin" && (!available || info?.version !== macStagedVersion)) {
         updateDownloaded = false;
+        macStagedVersion = null;
+        stagedUpdate = null;
+        stagedUpdateInfo = null;
         preventPendingUpdaterInstall(updater);
       }
       checkedUpdateVersion = available ? info.version : null;
       checkedUpdateTargetVersion = available ? targetVersion : null;
       checkedUpdateChannel = available ? channelState.channel : null;
-      if (!available && !preserveStaged) updateDownloaded = false;
+      checkedUpdateInfo = available ? info : null;
+      if (!available && !preserveStaged) {
+        updateDownloaded = false;
+        stagedUpdate = null;
+        stagedUpdateInfo = null;
+        preventPendingUpdaterInstall(updater);
+      }
       return {
         available,
+        ...(unsupportedOs ? { unsupportedOs: true } : {}),
+        ...(osSupport.minimumSystemVersion ? { minimumSystemVersion: osSupport.minimumSystemVersion } : {}),
+        ...(osSupport.minimumMacOSVersion ? { minimumMacOSVersion: osSupport.minimumMacOSVersion } : {}),
         currentVersion,
         latestVersion: targetVersion ?? info?.version ?? null,
         releaseDate: info?.releaseDate ?? null,
         releaseNotes: info?.releaseNotes ?? null,
-        totalBytes: updateTotalBytes(info, updater),
+        totalBytes: unsupportedOs ? null : updateTotalBytes(info, updater),
         ...stagedResponse(),
         ...channelState,
       };
@@ -792,6 +861,7 @@ export function registerUpdaterIpc({
       checkedUpdateVersion = null;
       checkedUpdateTargetVersion = null;
       checkedUpdateChannel = null;
+      checkedUpdateInfo = null;
       // A transient failed check must not invalidate an already-downloaded update.
       return {
         available: false,
@@ -831,12 +901,36 @@ export function registerUpdaterIpc({
         ) {
           throw new Error(`Target update manifest did not resolve to v${checkedUpdateTargetVersion}.`);
         }
+        const osSupport = evaluateUpdateOsSupport(info, runtimeOs);
+        if (!osSupport.supported) {
+          logUnsupportedOsSkip(checkedUpdateTargetVersion ?? info?.version ?? null, osSupport);
+          preventPendingUpdaterInstall(updater);
+          updateDownloaded = false;
+          checkedUpdateVersion = null;
+          checkedUpdateInfo = null;
+          return { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON, unsupportedOs: true };
+        }
+        if (result?.isUpdateAvailable === false) {
+          checkedUpdateVersion = null;
+          checkedUpdateInfo = null;
+          return { ok: false, reason: "No update available." };
+        }
         checkedUpdateVersion = info?.version && isVersionNewer(info.version, currentVersion)
           ? info.version
           : null;
+        checkedUpdateInfo = checkedUpdateVersion ? info : null;
       }
       if (!checkedUpdateVersion) {
         return { ok: false, reason: "No update available." };
+      }
+      const checkedOsSupport = evaluateUpdateOsSupport(checkedUpdateInfo, runtimeOs);
+      if (!checkedOsSupport.supported) {
+        logUnsupportedOsSkip(checkedUpdateVersion, checkedOsSupport);
+        preventPendingUpdaterInstall(updater);
+        updateDownloaded = false;
+        checkedUpdateVersion = null;
+        checkedUpdateInfo = null;
+        return { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON, unsupportedOs: true };
       }
       await cacheCurrentHealthyRelease().catch((error) => {
         console.warn("[updater] could not cache the current healthy installer", error);
@@ -846,6 +940,7 @@ export function registerUpdaterIpc({
       await cleanStaleUpdaterState(app, shipItDefaultsDomain);
       await downloadAndStageUpdate(updater, checkedUpdateVersion);
       stagedUpdate = { version: checkedUpdateVersion, channel: channelState.channel };
+      stagedUpdateInfo = checkedUpdateInfo;
       updateDownloaded = true;
       // The main-process log is the only place an installed app records this;
       // support and the packaged-update journey read it.
@@ -862,6 +957,16 @@ export function registerUpdaterIpc({
     if (!updateDownloaded) return { ok: false, reason: "update-not-downloaded" };
     const updater = await ensureAutoUpdater();
     if (!updater) return { ok: false, reason: "unavailable" };
+    const stagedOsSupport = evaluateUpdateOsSupport(stagedUpdateInfo, runtimeOs);
+    if (!stagedOsSupport.supported) {
+      logUnsupportedOsSkip(stagedUpdate?.version ?? macStagedVersion ?? null, stagedOsSupport);
+      preventPendingUpdaterInstall(updater);
+      updateDownloaded = false;
+      macStagedVersion = null;
+      stagedUpdate = null;
+      stagedUpdateInfo = null;
+      return { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON, unsupportedOs: true };
+    }
     try {
       // Re-assert the in-place-write default right before the swap; the ShipIt
       // defaults domain may have been wiped when stale state was cleaned.

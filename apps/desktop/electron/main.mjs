@@ -28,6 +28,7 @@ import { createSystemProxyRelay, systemProxyRelayEnv } from "./system-proxy-rela
 import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, resolveRemoteDebugPort } from "./remote-debug-port.mjs";
 import { registerSessionPins } from "./session-pins.mjs";
 import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
+import { evaluateUpdateOsSupport, parseManifestMinimumOs } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
@@ -608,7 +609,20 @@ async function resolveCorrectArchitectureDownloadUrl(arch) {
       headers: { Accept: "text/yaml, text/plain, */*" },
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const selected = selectDownloadFile(parseUpdaterManifestFiles(await response.text()), arch);
+    const rawManifest = await response.text();
+    const osSupport = evaluateUpdateOsSupport(parseManifestMinimumOs(rawManifest), {
+      platform: process.platform,
+    });
+    if (!osSupport.supported) {
+      const required = osSupport.minimumMacOSVersion
+        ? `macOS ${osSupport.minimumMacOSVersion}`
+        : `OS kernel ${osSupport.minimumSystemVersion}`;
+      console.info(
+        `[architecture] skipping latest download URL: requires ${required} (running ${osSupport.runningVersion ?? "unknown"})`,
+      );
+      return null;
+    }
+    const selected = selectDownloadFile(parseUpdaterManifestFiles(rawManifest), arch);
     if (!selected?.url) return null;
     return /^https?:\/\//i.test(selected.url)
       ? selected.url

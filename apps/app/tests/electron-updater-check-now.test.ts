@@ -750,4 +750,132 @@ describe("Settings staged-update discovery", () => {
     expect(downloads).toEqual([newerVersion]);
     expect(updater.updateStatus).toMatchObject({ state: "ready", version: newerVersion });
   });
+
+  test("unsupported macOS release shows neutral status without auto-downloading or erroring", async () => {
+    checkResult = async () => ({
+      available: false,
+      unsupportedOs: true,
+      minimumSystemVersion: "22.0.0",
+      minimumMacOSVersion: "13.0",
+      channel: "stable",
+      currentVersion,
+      latestVersion: newerVersion,
+      totalBytes: null,
+    });
+    await click("Check now");
+    expect(downloads).toEqual([]);
+    expect(installs).toBe(0);
+    expect(updater.updateStatus).toMatchObject({
+      state: "unsupported",
+      version: newerVersion,
+      message: "This version of macOS is no longer supported by new OpenWork updates.",
+    });
+    expect(host.querySelector('[data-testid="updates-status"]')?.textContent).toBe(
+      "This version of macOS is no longer supported by new OpenWork updates.",
+    );
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(button("Download").disabled).toBe(true);
+    expect(button("Install & restart").disabled).toBe(true);
+  });
+
+  test("renderer version gate blocks a 13.0-min release on macOS 12 even if bridge returns available", async () => {
+    Reflect.set(window, "__OPENWORK_ELECTRON__", {
+      ...window.__OPENWORK_ELECTRON__,
+      meta: { platform: "darwin", osVersion: "12.7.6", osRelease: "21.6.0" },
+    });
+    checkResult = async () => ({
+      available: true,
+      minimumMacOSVersion: "13.0",
+      minimumSystemVersion: "22.0.0",
+      channel: "stable",
+      currentVersion,
+      latestVersion: newerVersion,
+      totalBytes: artifactBytes,
+    });
+    await click("Check now");
+    expect(downloads).toEqual([]);
+    expect(updater.updateStatus?.state).toBe("unsupported");
+    expect(button("Download").disabled).toBe(true);
+  });
+
+  test("unsupported newer release preserves an already-staged compatible build", async () => {
+    await stage();
+    checkResult = async () => ({
+      available: false,
+      unsupportedOs: true,
+      minimumSystemVersion: "22.0.0",
+      minimumMacOSVersion: "13.0",
+      channel: "stable",
+      currentVersion,
+      latestVersion: newerVersion,
+      stagedVersion,
+      totalBytes: null,
+    });
+    await click("Check now");
+    expect(downloads).toEqual([]);
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: stagedVersion });
+    expect(updater.updateStatus?.candidate).toBeUndefined();
+    expect(button("Download").disabled).toBe(true);
+    expect(button("Install & restart").disabled).toBe(false);
+  });
+
+  test("macOS 13+ updates normally when a release declares a 13.0 minimum", async () => {
+    Reflect.set(window, "__OPENWORK_ELECTRON__", {
+      ...window.__OPENWORK_ELECTRON__,
+      meta: { platform: "darwin", osVersion: "13.6.9", osRelease: "22.6.0" },
+    });
+    checkResult = async () => ({
+      available: true,
+      minimumMacOSVersion: "13.0",
+      minimumSystemVersion: "22.0.0",
+      channel: "stable",
+      currentVersion,
+      latestVersion: stagedVersion,
+      totalBytes: artifactBytes,
+    });
+    await click("Check now");
+    expect(downloads).toEqual([stagedVersion]);
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: stagedVersion });
+  });
+
+  test("automatic check falls back to an org-pinned compatible release when latest is unsupported on this OS", async () => {
+    const pinnedVersion = "0.18.6";
+    config = { allowedDesktopVersions: [pinnedVersion] };
+    window.__openworkReadDesktopVersionMetadataEval = () => ({
+      minAppVersion: "0.1.0",
+      latestAppVersion: newerVersion,
+      publishedDesktopVersions: [pinnedVersion, newerVersion],
+    });
+    checkResult = async () => {
+      const lastCheck = checks.at(-1);
+      if (lastCheck?.targetVersion === pinnedVersion) {
+        selectedVersion = pinnedVersion;
+        return {
+          available: true,
+          channel: "stable",
+          currentVersion,
+          latestVersion: pinnedVersion,
+          totalBytes: artifactBytes,
+        };
+      }
+      return {
+        available: false,
+        unsupportedOs: true,
+        minimumSystemVersion: "22.0.0",
+        minimumMacOSVersion: "13.0",
+        channel: "stable",
+        currentVersion,
+        latestVersion: newerVersion,
+        totalBytes: null,
+      };
+    };
+    autoCheck = true;
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(checks).toEqual([
+      { channel: "stable", targetVersion: undefined, options: undefined },
+      { channel: "stable", targetVersion: pinnedVersion, options: undefined },
+    ]);
+    expect(downloads).toEqual([pinnedVersion]);
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: pinnedVersion });
+  });
 });

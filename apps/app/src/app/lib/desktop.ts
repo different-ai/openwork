@@ -184,6 +184,9 @@ declare global {
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
+          unsupportedOs?: boolean;
+          minimumSystemVersion?: string | null;
+          minimumMacOSVersion?: string | null;
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -194,8 +197,8 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; reason?: string }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string }>;
+        download?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
+        installAndRestart?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;
@@ -266,6 +269,8 @@ declare global {
         initialDeepLinks?: string[];
         platform?: "darwin" | "linux" | "windows";
         arch?: string;
+        osVersion?: string | null;
+        osRelease?: string;
         isPackaged?: boolean;
         version?: string;
         evalFatalBootstrapFailure?: string | null;

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
+import os from "node:os";
 import { installBrowserShortcutFocusTracking } from "./browser-shortcut-focus.mjs";
 
 const NATIVE_DEEP_LINK_EVENT = "openwork:deep-link-native";
@@ -370,6 +371,15 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     initialDeepLinks: [],
     platform: normalizePlatform(process.platform),
     arch: process.arch,
+    osVersion: (() => {
+      try {
+        const value = typeof process.getSystemVersion === "function" ? process.getSystemVersion() : null;
+        return typeof value === "string" && value.trim() ? value.trim() : null;
+      } catch {
+        return null;
+      }
+    })(),
+    osRelease: os.release(),
     isPackaged: ipcRenderer.sendSync("openwork:app-packaged-sync") === true,
     version: process.versions.electron,
     evalFatalBootstrapFailure: process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE ?? null,

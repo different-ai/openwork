@@ -8,6 +8,7 @@ import {
   isAlphaUpdateAllowed,
   isUpdateAllowed,
   isUpdateAllowedByDesktopConfig,
+  isUpdateSupportedOnOs,
   resolveAutomaticStableDesktopUpdate,
   resolveDesktopUpdateChannel,
   resolveFreshStableDesktopUpdate,
@@ -19,7 +20,7 @@ import { useUpdateCheckRequestStore } from "./update-check-request";
 import { updateAnalytics } from "../../../../app/lib/analytics";
 
 export type SettingsUpdateStatus = {
-  state: "idle" | "checking" | "available" | "blocked" | "downloading" | "ready" | "error";
+  state: "idle" | "checking" | "available" | "blocked" | "unsupported" | "downloading" | "ready" | "error";
   lastCheckedAt?: number | null;
   version?: string;
   date?: string;
@@ -90,9 +91,27 @@ export function shouldScheduleElectronUpdateAutoCheck(input: {
 export function resolveCheckedUpdateState(input: {
   available: boolean;
   allowed: boolean;
-}): "idle" | "available" | "blocked" {
+  unsupportedOs?: boolean;
+}): "idle" | "available" | "blocked" | "unsupported" {
+  if (input.unsupportedOs) return "unsupported";
   if (!input.available) return "idle";
   return input.allowed ? "available" : "blocked";
+}
+
+function isUnsupportedOsCheckResult(result: {
+  unsupportedOs?: boolean;
+  minimumSystemVersion?: string | null;
+  minimumMacOSVersion?: string | null;
+}): boolean {
+  if (result.unsupportedOs === true) return true;
+  const electronMeta = typeof window !== "undefined" ? window.__OPENWORK_ELECTRON__?.meta : undefined;
+  return !isUpdateSupportedOnOs({
+    platform: electronMeta?.platform,
+    osVersion: electronMeta?.osVersion,
+    osRelease: electronMeta?.osRelease,
+    minimumMacOSVersion: result.minimumMacOSVersion,
+    minimumSystemVersion: result.minimumSystemVersion,
+  });
 }
 
 type ElectronUpdaterEnvAction =
@@ -358,6 +377,16 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const result = await bridge.download();
       if (!isCurrentReleaseChannel()) return;
       if (!result?.ok) {
+        if (result?.unsupportedOs) {
+          availableReleaseChannelRef.current = null;
+          downloadedReleaseChannelRef.current = null;
+          setUpdateStatus({
+            state: "unsupported",
+            lastCheckedAt: Date.now(),
+            message: t("settings.update_unsupported_os"),
+          });
+          return;
+        }
         const message = result?.reason ?? "Update download failed.";
         updateAnalytics.failed(appVersion, "download");
         setUpdateStatus({
@@ -487,7 +516,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         !result.reason &&
         !manual &&
         checkedReleaseChannel === "stable" &&
-        result.available &&
+        (result.available || result.unsupportedOs) &&
         result.latestVersion &&
         !targetVersion &&
         !isUpdateAllowedByDesktopConfig(result.latestVersion, freshDesktopConfig)
@@ -529,17 +558,19 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const latestDesktopConfig = checkedReleaseChannel === "alpha"
         ? desktopConfigRef.current
         : freshDesktopConfig;
-      const availableAllowed = result.available && result.latestVersion
+      const unsupportedOs = isUnsupportedOsCheckResult(result);
+      const availableAllowed = !unsupportedOs && result.available && result.latestVersion
         ? targetVersion
           ? result.latestVersion === targetVersion
           : checkedReleaseChannel === "alpha"
             ? isAlphaUpdateAllowed(result.latestVersion, latestDesktopConfig)
             : await isUpdateAllowed(result.latestVersion, latestDesktopConfig)
-        : result.available;
+        : !unsupportedOs && result.available;
       if (!isCurrentRequest()) return;
       const checkedUpdateState = resolveCheckedUpdateState({
         available: result.available,
         allowed: Boolean(availableAllowed),
+        unsupportedOs,
       });
       const nextStatus: Exclude<SettingsUpdateStatus, null> = {
         state: checkedUpdateState,
@@ -553,7 +584,11 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
                 version: result.latestVersion ?? "",
               }),
             }
-          : {}),
+          : checkedUpdateState === "unsupported"
+            ? {
+                message: t("settings.update_unsupported_os"),
+              }
+            : {}),
       };
       availableReleaseChannelRef.current = availableAllowed
         ? checkedReleaseChannel
@@ -600,7 +635,8 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     const comparison = result.latestVersion
       ? compareVersions(result.latestVersion, stagedVersion)
       : null;
-    const allowed = result.available && result.latestVersion && comparison === 1
+    const unsupportedOs = isUnsupportedOsCheckResult(result);
+    const allowed = !unsupportedOs && result.available && result.latestVersion && comparison === 1
       ? channel === "stable"
         ? result.latestVersion === targetVersion
         : isAlphaUpdateAllowed(result.latestVersion, desktopConfigRef.current)

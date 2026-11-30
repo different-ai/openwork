@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  compareOsVersions,
   isAlphaChannelAllowedByDesktopConfig,
   isAlphaUpdateAllowed,
+  isOsVersionAtLeast,
+  isUpdateSupportedOnOs,
   resolveAutomaticStableDesktopUpdate,
   resolveDesktopUpdateChannel,
   resolveFreshStableDesktopUpdate,
@@ -228,5 +231,66 @@ describe("resolveAutomaticStableDesktopUpdate", () => {
 
     expect(targetVersion).toBeNull();
     expect(metadataReads).toBe(0);
+  });
+});
+
+describe("OS version comparison and update OS gate", () => {
+  test("compares dotted numeric OS versions accurately", () => {
+    expect(compareOsVersions("12.7.6", "13.0")).toBe(-1);
+    expect(compareOsVersions("12.0", "13.0.0")).toBe(-1);
+    expect(compareOsVersions("13.0", "13.0.0")).toBe(0);
+    expect(compareOsVersions("13.6.9", "13.0")).toBe(1);
+    expect(compareOsVersions("14.5", "13.0")).toBe(1);
+    expect(compareOsVersions("26.5.2", "13.0")).toBe(1);
+    expect(compareOsVersions("21.6.0", "22.0.0")).toBe(-1);
+    expect(compareOsVersions("22.0.0", "22.0.0")).toBe(0);
+    expect(compareOsVersions("not-a-version", "13.0")).toBeNull();
+  });
+
+  test("blocks macOS 12.x for a 13.0-min release, allows 13.x+, and allows missing minimums", () => {
+    expect(isOsVersionAtLeast("12.7.6", "13.0")).toBe(false);
+    expect(isOsVersionAtLeast("12.0", "13.0")).toBe(false);
+    expect(isOsVersionAtLeast("13.0", "13.0")).toBe(true);
+    expect(isOsVersionAtLeast("13.6.9", "13.0")).toBe(true);
+    expect(isOsVersionAtLeast("14.2.1", "13.0")).toBe(true);
+    expect(isOsVersionAtLeast("26.5.2", "13.0")).toBe(true);
+    expect(isOsVersionAtLeast("12.7.6", null)).toBe(true);
+    expect(isOsVersionAtLeast("12.7.6", undefined)).toBe(true);
+    expect(isOsVersionAtLeast("12.7.6", "")).toBe(true);
+
+    expect(isUpdateSupportedOnOs({
+      platform: "darwin",
+      osVersion: "12.7.6",
+      osRelease: "21.6.0",
+      minimumMacOSVersion: "13.0",
+    })).toBe(false);
+
+    expect(isUpdateSupportedOnOs({
+      platform: "darwin",
+      osVersion: "12.7.6",
+      osRelease: "21.6.0",
+      minimumSystemVersion: "22.0.0",
+    })).toBe(false);
+
+    expect(isUpdateSupportedOnOs({
+      platform: "darwin",
+      osVersion: "13.0",
+      osRelease: "22.0.0",
+      minimumMacOSVersion: "13.0",
+      minimumSystemVersion: "22.0.0",
+    })).toBe(true);
+
+    expect(isUpdateSupportedOnOs({
+      platform: "darwin",
+      osVersion: "12.7.6",
+      osRelease: "21.6.0",
+    })).toBe(true);
+
+    expect(isUpdateSupportedOnOs({
+      platform: "windows",
+      osVersion: "10.0.22621",
+      osRelease: "10.0.22621",
+      minimumMacOSVersion: "13.0",
+    })).toBe(true);
   });
 });

@@ -126,13 +126,15 @@ export function UpdatesView(props: UpdatesViewProps) {
       ? t("updates.available")
       : updateState === "blocked"
         ? t("settings.update_blocked_version", undefined, { version: updateVersion ?? "" })
-        : updateState === "downloading"
-          ? t("settings.update_downloading")
-          : updateState === "ready"
-            ? t(props.updateStatus?.newest ? "updates.ready_newest" : "settings.update_ready_version", undefined, { version: updateVersion ?? "" })
-            : updateState === "error"
-              ? updateErrorTitle
-              : latestVersion ? t("settings.update_uptodate") : null;
+        : updateState === "unsupported"
+          ? (updateErrorMessage ?? t("settings.update_unsupported_os"))
+          : updateState === "downloading"
+            ? t("settings.update_downloading")
+            : updateState === "ready"
+              ? t(props.updateStatus?.newest ? "updates.ready_newest" : "settings.update_ready_version", undefined, { version: updateVersion ?? "" })
+              : updateState === "error"
+                ? updateErrorTitle
+                : latestVersion ? t("settings.update_uptodate") : null;
 
   const updateRestartActiveRunsMessage =
     updateState === "ready" && props.anyActiveRuns
@@ -194,7 +196,7 @@ export function UpdatesView(props: UpdatesViewProps) {
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
 
-        {(updateState === "idle" || updateState === "blocked") && updateLastCheckedAt ? (
+        {(updateState === "idle" || updateState === "blocked" || updateState === "unsupported") && updateLastCheckedAt ? (
           <LayoutSectionItemDescription>
             {t("settings.update_last_checked", undefined, { time: formatRelativeTime(updateLastCheckedAt) })}
           </LayoutSectionItemDescription>
