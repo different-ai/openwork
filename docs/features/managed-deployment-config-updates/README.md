@@ -375,6 +375,8 @@ owner ticks the consent sentence:
 
 ![Edit configuration: Outbound email with sender address, SMTP host, port, TLS choice and a credentials secret ARN](./outbound-email.png)
 
+![The same section at a 390px-wide window: fields stack in one column](./outbound-email-narrow.png)
+
 ![Review: the five outbound email values, from Not set to the requested ones](./outbound-email-review.png)
 
 ![Review: runtime from Core services only to Gateway runtime, Daytona computers with their secret ARN and snapshot, and the consent sentence](./review-changes.png)
