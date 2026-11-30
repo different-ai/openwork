@@ -2538,7 +2538,7 @@ export async function refreshOpenworkCloudMcpCatalog(input: ReadOpenworkCloudMcp
   if (input.config.readOnly || !input.directory || !health.usable || health.appHostAuthorizationReady !== true) return health;
   const cloudMcp = await readPersistedDesiredConfig(input.config, input.workspace.id);
   if (!cloudMcp || cloudMcp.enabled === false) return health;
-  const servers = await reconcileConnectMcpCatalog({ ...input, directory: input.directory, cloudMcp });
+  const servers = await reconcileConnectMcpCatalog({ ...input, directory: input.directory, cloudMcp, force: true });
   if (servers.directNames.length > 0) {
     void input.registerRuntimeMcp(input.config, input.workspace, servers.directNames, { throwOnFailure: false })
       .catch(() => undefined);

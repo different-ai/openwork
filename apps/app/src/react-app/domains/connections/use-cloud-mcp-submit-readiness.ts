@@ -114,7 +114,7 @@ export async function checkCloudMcpSubmissionHealth(input: {
   const orgMatches = activeScope !== null
     && (typeof tokenOrgId !== "string" || !tokenOrgId.trim() || tokenOrgId.trim() === activeScope.orgId);
   if (probe && activeScope && health.usable && orgMatches && expiresAt) {
-    writeCloudMcpSyncMarker({ ...activeScope, expiresAt });
+    writeCloudMcpSyncMarker({ ...activeScope, expiresAt, lastRealProbeAt: input.now ?? Date.now() });
   }
   return health;
 }

@@ -612,13 +612,13 @@ async function privateConnectMcpConfigUntimed(input: {
     { connectionId: input.connectionId, serverName: input.serverName },
   );
   if (!descriptor) {
-    let refreshed = await refreshOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId);
+    let refreshed = await refreshOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId, undefined, { force: true });
     if (refreshed.diagnostic === "discovery_unavailable") {
       const deadline = AbortSignal.timeout(CONNECT_CATALOG_RECOVERY_BUDGET_MS);
       refreshed = await refreshOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId, (url, init) => externalFetch(url, {
         ...init,
         signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
-      }));
+      }), { force: true });
     }
     if (refreshed.diagnostic !== "ready" && refreshed.diagnostic !== "empty") {
       throw connectCatalogError(refreshed.diagnostic);
@@ -775,7 +775,7 @@ export async function listMcpAppCatalog(input: {
   const configured = await listMcp(input.serverConfig, input.workspaceId, input.workspaceRoot);
   let connectCatalog = await readOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId);
   if (connectCatalog.servers.length === 0) {
-    const refreshed = await refreshOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId);
+    const refreshed = await refreshOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId, undefined, { force: true });
     if (refreshed.status === "synced") {
       connectCatalog = await readOpenWorkConnectMcpAppHostCatalog(input.serverConfig, input.workspaceId);
     }

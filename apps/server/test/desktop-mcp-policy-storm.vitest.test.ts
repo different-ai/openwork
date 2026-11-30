@@ -7,7 +7,9 @@ import { ApiError } from "../src/errors.js";
 import {
   DEN_READ_ATTEMPT_TIMEOUT_MS,
   DEN_READ_RETRY_DELAY_MS,
+  DEN_READ_RETRY_MAX_DELAY_MS,
   SANDBOX_FRESHNESS_MS,
+  denReadRetryDelayMs,
   managedDesktopPolicy,
 } from "../src/managed-desktop-policy.js";
 import {
@@ -21,12 +23,16 @@ import {
   clearOpenworkCloudMcpProbeFlights,
   readOpenworkCloudMcpHealth,
   reconcileOpenworkCloudMcp,
+  refreshOpenworkCloudMcpCatalog,
 } from "../src/cloud-mcp-health.js";
 import {
   CONNECT_MCP_SERVER_INDEX_SCHEMA_VERSION,
   CONNECT_MCP_SERVER_INDEX_URI,
   clearOpenWorkConnectMcpCatalogCache,
+  findOpenWorkConnectMcpAppHostServer,
   reconcileOpenWorkConnectMcpServers,
+  refreshOpenWorkConnectMcpAppHostCatalog,
+  writeOpenWorkConnectMcpAppHostAuthorization,
 } from "../src/connect-mcp-server-catalog.js";
 import { applySandboxSettings, writeSandboxSettings } from "../src/sandbox-settings-store.js";
 import { writeGlobalRuntimeOpencodeConfig } from "../src/runtime-opencode-config-store.js";
@@ -115,6 +121,20 @@ test("transient policy_unavailable or timeout does not evict openwork-cloud whil
   expect(unavailablePlan.update).toEqual([]);
   expect(unavailablePlan.restart).toEqual([]);
 
+  const rotatedEntry = mcpEntry("https://api.openwork.software/mcp/agent?v=2");
+  const changedConfigured = new Map<string, WorkspaceMcpDesiredEntry>([["openwork-cloud", rotatedEntry]]);
+  const stalePlan = planWorkspaceMcpReconcile({
+    configured: changedConfigured,
+    applied,
+    live,
+    reconnect,
+    backedOff,
+    hostPolicy: unavailablePolicy,
+  });
+  expect(stalePlan.remove).toEqual(["openwork-cloud"]);
+  expect(stalePlan.register).toEqual([]);
+  expect(stalePlan.update).toEqual([]);
+
   const timeoutPolicy = await resolveWorkspaceMcpHostPolicy({
     policy: {
       assertHostExecution: async () => {
@@ -175,12 +195,20 @@ test("healthy background MCP health tick uses cached host execution state withou
   expect(assertCalls).toBe(1);
 });
 
-test("managedDesktopPolicy uses 60s freshness window, 10s attempt timeout, and explicit force refresh", async () => {
+test("managedDesktopPolicy uses 60s freshness window, 10s attempt timeout, and exponential full-jitter backoff", async () => {
   expect(SANDBOX_FRESHNESS_MS).toBe(60_000);
   expect(DEN_READ_ATTEMPT_TIMEOUT_MS).toBe(10_000);
   expect(DEN_READ_RETRY_DELAY_MS).toBe(1_000);
+  expect(DEN_READ_RETRY_MAX_DELAY_MS).toBe(8_000);
   expect(MCP_POST_TIMEOUT_MS).toBe(15_000);
   expect(CLOUD_MCP_PROBE_TIMEOUT_MS).toBe(15_000);
+
+  expect(denReadRetryDelayMs(2, () => 0)).toBe(0);
+  expect(denReadRetryDelayMs(2, () => 0.5)).toBe(500);
+  expect(denReadRetryDelayMs(2, () => 1)).toBe(1_000);
+  expect(denReadRetryDelayMs(3, () => 1)).toBe(2_000);
+  expect(denReadRetryDelayMs(4, () => 1)).toBe(4_000);
+  expect(denReadRetryDelayMs(6, () => 1)).toBe(8_000);
 
   const f = await createFixture();
   const baseNow = performance.now.bind(performance);
@@ -214,7 +242,8 @@ test("managedDesktopPolicy uses 60s freshness window, 10s attempt timeout, and e
     expect(desktopReads).toBe(1);
 
     forceOrg = true;
-    await expect(policy.assertHostExecution({ force: true })).rejects.toMatchObject({ code: "sandbox_only" });
+    offsetMs += 6_000;
+    await expect(policy.assertHostExecution()).rejects.toMatchObject({ code: "sandbox_only" });
     expect(desktopReads).toBe(2);
     expect(await policy.cachedHostExecutionState()).toBe("sandbox_only");
 
@@ -508,6 +537,139 @@ test("connect MCP server catalog caches successful reads and refreshes on force 
     expect(failed2.status).toBe("unavailable");
     expect(mcpPosts).toBe(11);
   } finally {
+    if (previousDevMode === undefined) delete process.env.OPENWORK_DEV_MODE;
+    else process.env.OPENWORK_DEV_MODE = previousDevMode;
+    await f.cleanup();
+  }
+});
+
+test("missing-connector descriptor refresh and refreshOpenworkCloudMcpCatalog bypass cached index", async () => {
+  const f = await createFixture();
+  const previousDevMode = process.env.OPENWORK_DEV_MODE;
+  process.env.OPENWORK_DEV_MODE = "1";
+  let includeConnectorX = false;
+  let includeConnectorY = false;
+  let catalogReads = 0;
+
+  const mcpServer = await serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const payload: unknown = await request.json();
+      const method = typeof payload === "object" && payload !== null && "method" in payload ? payload.method : "";
+      const id = typeof payload === "object" && payload !== null && "id" in payload ? payload.id : undefined;
+      if (method === "initialize") {
+        return Response.json(
+          { jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: {} } },
+          { headers: { "mcp-session-id": "cat-refresh-sess" } },
+        );
+      }
+      if (method === "notifications/initialized") {
+        return new Response(null, { status: 202 });
+      }
+      if (method === "resources/read") {
+        catalogReads += 1;
+        const origin = new URL(request.url).origin;
+        const servers = [
+          {
+            connectionId: "conn_base",
+            name: "Base",
+            description: "Base connector",
+            url: `${origin}/mcp/agent/connections/conn_base`,
+            exposeDirectly: true,
+          },
+          ...(includeConnectorX ? [{
+            connectionId: "conn_x",
+            name: "Connector X",
+            description: "Added connector X",
+            url: `${origin}/mcp/agent/connections/conn_x`,
+            exposeDirectly: true,
+          }] : []),
+          ...(includeConnectorY ? [{
+            connectionId: "conn_y",
+            name: "Connector Y",
+            description: "Added connector Y",
+            url: `${origin}/mcp/agent/connections/conn_y`,
+            exposeDirectly: true,
+          }] : []),
+        ];
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: CONNECT_MCP_SERVER_INDEX_URI,
+                text: JSON.stringify({
+                  schemaVersion: CONNECT_MCP_SERVER_INDEX_SCHEMA_VERSION,
+                  servers,
+                }),
+              },
+            ],
+          },
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+
+  const mcpUrl = `http://127.0.0.1:${mcpServer.port}/mcp/agent`;
+  const nativeEngine = {
+    version: "2.2.6",
+    request: async (path: string) => {
+      if (path === "/api/mcp") {
+        return { data: [{ name: "openwork-cloud", status: { status: "connected" } }] };
+      }
+      return { data: [] };
+    },
+  };
+
+  try {
+    await writeGlobalRuntimeOpencodeConfig(f.config, () => ({
+      mcp: {
+        "openwork-cloud": {
+          type: "remote",
+          enabled: true,
+          url: mcpUrl,
+          headers: { Authorization: "Bearer model-tok" },
+          oauth: false,
+        },
+      },
+    }));
+    await writeOpenWorkConnectMcpAppHostAuthorization(f.config, f.workspace.id, "Bearer app-host-tok", mcpUrl);
+
+    const initial = await refreshOpenWorkConnectMcpAppHostCatalog(f.config, f.workspace.id);
+    expect(initial.status).toBe("synced");
+    expect(catalogReads).toBe(1);
+    expect(await findOpenWorkConnectMcpAppHostServer(f.config, f.workspace.id, { connectionId: "conn_x" })).toBeNull();
+
+    includeConnectorX = true;
+    const forcedMissingRefresh = await refreshOpenWorkConnectMcpAppHostCatalog(f.config, f.workspace.id, undefined, { force: true });
+    expect(forcedMissingRefresh.status).toBe("synced");
+    expect(catalogReads).toBe(2);
+    expect(await findOpenWorkConnectMcpAppHostServer(f.config, f.workspace.id, { connectionId: "conn_x" })).toMatchObject({
+      connectionId: "conn_x",
+    });
+
+    includeConnectorY = true;
+    const inventoryRefresh = await refreshOpenworkCloudMcpCatalog({
+      config: f.config,
+      workspace: f.workspace,
+      directory: f.workspace.path,
+      createWorkspaceOpencodeClient: () => {
+        throw new Error("Unexpected legacy client");
+      },
+      nativeEngineForWorkspace: () => nativeEngine,
+      registerRuntimeMcp: async () => ({ registered: [], failures: [] }),
+    });
+    expect(inventoryRefresh.usable).toBe(true);
+    expect(inventoryRefresh.connectCatalogDiagnostic).toBe("ready");
+    expect(catalogReads).toBe(3);
+    expect(await findOpenWorkConnectMcpAppHostServer(f.config, f.workspace.id, { connectionId: "conn_y" })).toMatchObject({
+      connectionId: "conn_y",
+    });
+  } finally {
+    await mcpServer.stop();
     if (previousDevMode === undefined) delete process.env.OPENWORK_DEV_MODE;
     else process.env.OPENWORK_DEV_MODE = previousDevMode;
     await f.cleanup();

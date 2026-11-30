@@ -267,9 +267,14 @@ function writeUsableMarker(input: {
   health: OpenworkCloudMcpHealth | null;
   scope: CloudMcpScope;
   expiresAt: string | null;
+  lastRealProbeAt?: number;
 }): boolean {
   if (!usableForOrganization(input.health, input.scope) || !input.expiresAt) return false;
-  writeCloudMcpSyncMarker({ ...input.scope, expiresAt: input.expiresAt });
+  writeCloudMcpSyncMarker({
+    ...input.scope,
+    expiresAt: input.expiresAt,
+    ...(input.lastRealProbeAt !== undefined ? { lastRealProbeAt: input.lastRealProbeAt } : {}),
+  });
   return true;
 }
 
@@ -284,7 +289,12 @@ async function probeHealth(input: CloudMcpReconcilerInput, scope: CloudMcpScope,
     ? health.desired.token.metadata.expiresAt
     : null;
   const markerWritten = options?.writeFreshnessMarker === true
-    ? writeUsableMarker({ health, scope, expiresAt: desiredExpiresAt ?? marker?.expiresAt ?? null })
+    ? writeUsableMarker({
+      health,
+      scope,
+      expiresAt: desiredExpiresAt ?? marker?.expiresAt ?? null,
+      ...(input.probe ? { lastRealProbeAt: input.now ?? Date.now() } : {}),
+    })
     : false;
   return {
     status: health.usable ? "ready" : "checked",
@@ -387,7 +397,7 @@ async function repairCloudMcp(input: CloudMcpReconcilerInput, scope: CloudMcpSco
   } else if (health?.appHostAuthorizationReady === true) {
     clearCloudMcpUnhealthyRemintAttempt(scope);
   }
-  const markerWritten = writeUsableMarker({ health, scope, expiresAt: token.expiresAt });
+  const markerWritten = writeUsableMarker({ health, scope, expiresAt: token.expiresAt, lastRealProbeAt: now });
   const repaired = health?.usable === true && health.appHostAuthorizationReady !== false;
   if (repaired) markCloudCredentialRefreshed(scope);
   return {

@@ -655,8 +655,11 @@ export function planWorkspaceMcpReconcile(input: {
   for (const [name, appliedFingerprint] of input.applied) {
     const wanted = desired.get(name);
     if (!wanted) plan.remove.push(name);
-    else if (input.hostPolicy === "allowed" && wanted.fingerprint !== appliedFingerprint && !input.backedOff(name, wanted.fingerprint)) {
-      plan.update.push({ name, entry: wanted });
+    else if (wanted.fingerprint !== appliedFingerprint) {
+      if (input.hostPolicy === "unavailable") plan.remove.push(name);
+      else if (input.hostPolicy === "allowed" && !input.backedOff(name, wanted.fingerprint)) {
+        plan.update.push({ name, entry: wanted });
+      }
     }
   }
   if (input.hostPolicy !== "allowed") return plan;

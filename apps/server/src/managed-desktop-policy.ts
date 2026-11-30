@@ -29,6 +29,14 @@ const DEN_READ_DEADLINE_MS = 22_000;
 export const DEN_READ_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEN_READ_MAX_ATTEMPTS = 2;
 export const DEN_READ_RETRY_DELAY_MS = 1_000;
+export const DEN_READ_RETRY_MAX_DELAY_MS = 8_000;
+
+export function denReadRetryDelayMs(attempt: number, random: () => number = Math.random): number {
+  const retryIndex = Math.max(0, attempt - 2);
+  const capMs = Math.min(DEN_READ_RETRY_MAX_DELAY_MS, DEN_READ_RETRY_DELAY_MS * 2 ** retryIndex);
+  const sample = Math.max(0, Math.min(1, random()));
+  return Math.floor(sample * capMs);
+}
 const RETRYABLE_DEN_STATUSES = new Set([502, 503, 504]);
 const RETRYABLE_TRANSPORT_CODES = new Set([
   "ABORT_ERR",
@@ -160,8 +168,9 @@ class ManagedDesktopPolicy {
     for (let attempt = 1; attempt <= DEN_READ_MAX_ATTEMPTS; attempt += 1) {
       this.identityChanged(generation);
       if (attempt > 1) {
-        if (deadline - performance.now() <= DEN_READ_RETRY_DELAY_MS) throw new Error("Den read deadline exceeded");
-        await delay(DEN_READ_RETRY_DELAY_MS);
+        const retryDelayMs = denReadRetryDelayMs(attempt);
+        if (deadline - performance.now() <= retryDelayMs) throw new Error("Den read deadline exceeded");
+        if (retryDelayMs > 0) await delay(retryDelayMs);
         this.identityChanged(generation);
       }
       const remainingMs = Math.floor(deadline - performance.now());
@@ -469,17 +478,13 @@ class ManagedDesktopPolicy {
     return fresh && fresh.revision === revision && performance.now() < fresh.until
       && (!this.session || this.desktopFresh()) ? fresh.access : undefined;
   }
-  localSandboxAccess(options?: { force?: boolean }): Promise<SandboxAccess> {
+  localSandboxAccess(): Promise<SandboxAccess> {
     const generation = this.generation;
     const revision = sandboxSettingsRevision(this.config);
-    if (!options?.force) {
-      const fresh = this.freshSandboxAccess(revision);
-      if (fresh) return Promise.resolve(fresh);
-    } else {
-      this.sandboxFresh = undefined;
-    }
+    const fresh = this.freshSandboxAccess(revision);
+    if (fresh) return Promise.resolve(fresh);
     const existing = this.sandboxRead;
-    if (existing?.generation === generation && !options?.force) {
+    if (existing?.generation === generation) {
       return existing.revision === revision ? existing.promise : existing.promise.then(() => this.localSandboxAccess());
     }
     const promise = this.refreshSandboxAccess(this.session, generation, revision);
@@ -546,13 +551,13 @@ class ManagedDesktopPolicy {
     return hostPolicyVerified ? "allowed" : "unverified";
   }
 
-  async verifySandboxHostAuthority(options?: { force?: boolean }): Promise<void> {
+  async verifySandboxHostAuthority(): Promise<void> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return;
-    if (options?.force || !this.desktopFresh()) {
+    if (!this.desktopFresh()) {
       const checkStartedAt = performance.now();
-      const current = () => this.sandboxDesktopSentAt >= checkStartedAt || (!options?.force && this.desktopFresh());
+      const current = () => this.sandboxDesktopSentAt >= checkStartedAt || this.desktopFresh();
       let verified = false;
       try {
         await this.readSandboxDesktopConfig(session, generation);
@@ -571,12 +576,12 @@ class ManagedDesktopPolicy {
     if (access.hostDenied) throw new ApiError(403, "sandbox_only", "Your organization requires the sandbox. Use the sandbox tools instead.");
   }
 
-  async assertHostExecution(options?: { force?: boolean }): Promise<void> {
+  async assertHostExecution(): Promise<void> {
     const generation = this.generation;
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition) throw this.sandboxOnly();
     this.identityChanged(generation);
     if (!this.session) return;
-    await this.verifySandboxHostAuthority(options);
+    await this.verifySandboxHostAuthority();
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition || this.sandboxOrgForce) throw this.sandboxOnly();
     this.identityChanged(generation);
   }

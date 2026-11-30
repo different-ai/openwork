@@ -39,21 +39,30 @@ export const SESSION_MCP_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1000;
 export const SESSION_MCP_FOCUS_THROTTLE_MS = 2 * 60 * 1000;
 export const SESSION_MCP_MAINTENANCE_TIMEOUT_MS = 2 * 60 * 1000;
 export const CLOUD_MCP_REFRESH_MARGIN_MS = 24 * 60 * 60 * 1000;
+export const CLOUD_MCP_REAL_PROBE_INTERVAL_MS = 30 * 60 * 1000;
 export const CLOUD_MCP_MAINTENANCE_RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000, 60_000];
 
 export function shouldProbeCloudMcpHealth(input: {
   scope: CloudMcpScope | null;
   now?: number;
   refreshMarginMs?: number;
+  realProbeIntervalMs?: number;
 }): boolean {
   if (!input.scope) return true;
   const marker = readCloudMcpSyncMarker(input.scope);
   if (!marker) return true;
-  return !isCloudMcpSyncMarkerFresh({
+  const now = input.now ?? Date.now();
+  if (!isCloudMcpSyncMarkerFresh({
     expiresAt: marker.expiresAt,
-    now: input.now ?? Date.now(),
+    now,
     refreshMarginMs: input.refreshMarginMs ?? CLOUD_MCP_REFRESH_MARGIN_MS,
-  });
+  })) {
+    return true;
+  }
+  if (marker.lastRealProbeAt === undefined) return true;
+  const realProbeIntervalMs = input.realProbeIntervalMs ?? CLOUD_MCP_REAL_PROBE_INTERVAL_MS;
+  const elapsed = now - marker.lastRealProbeAt;
+  return elapsed < 0 || elapsed >= realProbeIntervalMs;
 }
 
 export function shouldRunFocusMcpMaintenance(input: {
@@ -167,8 +176,20 @@ export function cloudMcpMaintenanceFailure(error: unknown, serverBaseUrl?: strin
   });
 }
 
-export function waitForCloudMcpRetry(delayMs: number, signal?: AbortSignal, onlineTarget?: EventTarget): Promise<void> {
+export function jitterCloudMcpRetryDelay(delayMs: number, random: () => number = Math.random): number {
+  if (delayMs <= 0) return 0;
+  const sample = Math.max(0, Math.min(1, random()));
+  return Math.round(delayMs * (0.5 + sample * 0.5));
+}
+
+export function waitForCloudMcpRetry(
+  delayMs: number,
+  signal?: AbortSignal,
+  onlineTarget?: EventTarget,
+  random?: () => number,
+): Promise<void> {
   signal?.throwIfAborted();
+  const effectiveDelayMs = jitterCloudMcpRetryDelay(delayMs, random);
   return new Promise((resolve) => {
     const finish = () => {
       clearTimeout(timer);
@@ -176,7 +197,7 @@ export function waitForCloudMcpRetry(delayMs: number, signal?: AbortSignal, onli
       onlineTarget?.removeEventListener("online", finish);
       resolve();
     };
-    const timer = setTimeout(finish, delayMs);
+    const timer = setTimeout(finish, effectiveDelayMs);
     signal?.addEventListener("abort", finish, { once: true });
     onlineTarget?.addEventListener("online", finish, { once: true });
   });

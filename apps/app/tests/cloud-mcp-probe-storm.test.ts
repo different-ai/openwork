@@ -15,8 +15,10 @@ import {
 } from "../src/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { checkCloudMcpSubmissionHealth } from "../src/react-app/domains/connections/use-cloud-mcp-submit-readiness";
 import {
+  CLOUD_MCP_REAL_PROBE_INTERVAL_MS,
   CLOUD_MCP_REFRESH_MARGIN_MS,
   SESSION_MCP_FOCUS_THROTTLE_MS,
+  jitterCloudMcpRetryDelay,
   shouldProbeCloudMcpHealth,
   shouldRunFocusMcpMaintenance,
   syncCloudControlMcpInBackground,
@@ -154,10 +156,10 @@ afterEach(() => {
 });
 
 describe("cloud MCP probe storm prevention", () => {
-  test("healthy prompt submission skips probe: true when token is fresh and still accepts connected readiness", async () => {
+  test("healthy prompt submission skips probe: true when token and recent real probe are fresh", async () => {
     const now = Date.parse("2026-11-30T12:00:00.000Z");
     const freshExpiresAt = new Date(now + 5 * 24 * 60 * 60 * 1_000).toISOString();
-    writeCloudMcpSyncMarker({ ...scope, expiresAt: freshExpiresAt });
+    writeCloudMcpSyncMarker({ ...scope, expiresAt: freshExpiresAt, lastRealProbeAt: now - 60_000 });
 
     const probeOptions: Array<{ probe?: boolean } | undefined> = [];
     const health = await checkCloudMcpSubmissionHealth({
@@ -177,6 +179,7 @@ describe("cloud MCP probe storm prevention", () => {
 
     expect(probeOptions).toEqual([undefined]);
     expect(assessCloudMcpSubmissionReadiness({ health, providerModel })).toMatchObject({ ready: true });
+    expect(readCloudMcpSyncMarker(scope)?.lastRealProbeAt).toBe(now - 60_000);
   });
 
   test("first submit with missing marker probes once, caches freshness marker, and skips probing next submit", async () => {
@@ -300,7 +303,7 @@ describe("cloud MCP probe storm prevention", () => {
 
   test("routine healthy background maintenance skips probe: true while disconnected state repairs", async () => {
     const now = Date.parse("2026-11-30T12:00:00.000Z");
-    writeCloudMcpSyncMarker({ ...scope, expiresAt: freshToken(now).expiresAt });
+    writeCloudMcpSyncMarker({ ...scope, expiresAt: freshToken(now).expiresAt, lastRealProbeAt: now - 5 * 60_000 });
 
     const healthyProbeCalls: Array<{ probe?: boolean } | undefined> = [];
     const healthyResult = await syncCloudControlMcpInBackground({
@@ -314,7 +317,7 @@ describe("cloud MCP probe storm prevention", () => {
         }),
         getOpenworkCloudMcpHealth: async (_workspaceId, _model, options) => {
           healthyProbeCalls.push(options);
-          return makeHealth({ usable: true, engineStatus: "connected", directChecked: false });
+          return makeHealth({ usable: true, engineStatus: "connected", directChecked: false, expiresAt: freshToken(now).expiresAt });
         },
         reconcileOpenworkCloudMcp: async () => {
           throw new Error("Unexpected reconcile on healthy maintenance tick");
@@ -323,6 +326,7 @@ describe("cloud MCP probe storm prevention", () => {
     });
     expect(healthyResult).toMatchObject({ outcome: "ready", status: "unchanged" });
     expect(healthyProbeCalls).toEqual([undefined]);
+    expect(readCloudMcpSyncMarker(scope)?.lastRealProbeAt).toBe(now - 5 * 60_000);
 
     const disconnectedProbeCalls: Array<{ probe?: boolean } | undefined> = [];
     let reminted = 0;
@@ -374,5 +378,58 @@ describe("cloud MCP probe storm prevention", () => {
       lastOutcome: "retrying",
       now: start + 1_000,
     })).toBe(true);
+  });
+
+  test("long-lived tokens still run a periodic real probe after CLOUD_MCP_REAL_PROBE_INTERVAL_MS without non-probed overwrites", async () => {
+    const t0 = Date.parse("2026-11-30T12:00:00.000Z");
+    const expiresAt = freshToken(t0).expiresAt;
+    writeCloudMcpSyncMarker({ ...scope, expiresAt, lastRealProbeAt: t0 });
+
+    const probeOptions: Array<{ probe?: boolean } | undefined> = [];
+    const runAt = (now: number) => syncCloudControlMcpInBackground({
+      workspaceId: scope.workspaceId,
+      now,
+      settings: { baseUrl: scope.denBaseUrl, authToken: "den-session", activeOrgId: scope.orgId },
+      client: {
+        baseUrl: scope.serverBaseUrl,
+        listMcp: async () => ({
+          items: [{ name: "openwork-cloud", config: { type: "remote", enabled: true }, source: "config.project" }],
+        }),
+        getOpenworkCloudMcpHealth: async (_workspaceId, _model, options) => {
+          probeOptions.push(options);
+          return makeHealth({
+            usable: true,
+            engineStatus: "connected",
+            directChecked: options?.probe === true,
+            expiresAt,
+          });
+        },
+        reconcileOpenworkCloudMcp: async () => {
+          throw new Error("Unexpected reconcile");
+        },
+      },
+    });
+
+    await runAt(t0 + 10 * 60_000);
+    await runAt(t0 + 25 * 60_000);
+    expect(probeOptions).toEqual([undefined, undefined]);
+    expect(readCloudMcpSyncMarker(scope)?.lastRealProbeAt).toBe(t0);
+
+    const tDue = t0 + CLOUD_MCP_REAL_PROBE_INTERVAL_MS;
+    await runAt(tDue);
+    expect(probeOptions).toEqual([undefined, undefined, { probe: true }]);
+    expect(readCloudMcpSyncMarker(scope)?.lastRealProbeAt).toBe(tDue);
+
+    await runAt(tDue + 5 * 60_000);
+    expect(probeOptions).toEqual([undefined, undefined, { probe: true }, undefined]);
+    expect(readCloudMcpSyncMarker(scope)?.lastRealProbeAt).toBe(tDue);
+  });
+
+  test("maintenance retry jitter spreads delays within [50%, 100%] of the scheduled delay", () => {
+    expect(jitterCloudMcpRetryDelay(0, () => 0.5)).toBe(0);
+    expect(jitterCloudMcpRetryDelay(1_000, () => 0)).toBe(500);
+    expect(jitterCloudMcpRetryDelay(1_000, () => 0.5)).toBe(750);
+    expect(jitterCloudMcpRetryDelay(1_000, () => 1)).toBe(1_000);
+    expect(jitterCloudMcpRetryDelay(60_000, () => 0)).toBe(30_000);
   });
 });
