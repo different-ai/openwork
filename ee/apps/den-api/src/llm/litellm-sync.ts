@@ -8,7 +8,8 @@ import { GatewayWriteError, writeGatewayGrant, writeGatewayGroup, writeGatewayMo
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
 import { LiteLlmError, createLiteLlmClient, liteLlmCatalogModels, liteLlmModelSetKey, liteLlmPersonalModels, liteLlmTeamModels, normalizeLiteLlmBaseUrl, type LiteLlmClient, type LiteLlmEndpoints, type LiteLlmModel, type LiteLlmTeam } from "./litellm.js"
 export { readLiteLlmSettings, liteLlmCatalogProvider, type LiteLlmSettings } from "./litellm-settings.js"
-import { isLiteLlmEntraSignIn, isLiteLlmOidcSignIn, isLiteLlmTokenSignInSettings, readLiteLlmSettings, type LiteLlmSettings } from "./litellm-settings.js"
+import { isLiteLlmEntraSignIn, isLiteLlmOidcSignIn, isLiteLlmTokenSignInSettings, readLiteLlmSettings, type LiteLlmSettings, type LiteLlmSignInCheck } from "./litellm-settings.js"
+import { appLogger } from "../observability/logger.js"
 
 export type LiteLlmMode = "org" | "member"
 type Credential = typeof GatewayProviderCredentialTable.$inferSelect
@@ -326,6 +327,19 @@ export async function recordLiteLlmSyncError(providerId: GatewayProvider["id"], 
   })
 }
 
+export async function recordLiteLlmSignInCheck(providerId: GatewayProvider["id"], check: Omit<LiteLlmSignInCheck, "at">) {
+  try {
+    await db.transaction(async (tx) => {
+      const [provider] = await tx.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.id, providerId)).for("update")
+      const settings = provider ? readLiteLlmSettings(provider.settings) : null
+      if (!provider || !isLiteLlmTokenSignInSettings(settings)) return
+      await saveSettings(tx, provider, { ...settings, signInCheck: { ...check, at: new Date().toISOString() } })
+    })
+  } catch (error) {
+    appLogger.warn("gateway_sign_in_check_not_saved", { provider_id: providerId, error })
+  }
+}
+
 export type LiteLlmCreateInput = {
   name: string
   mode: LiteLlmMode
@@ -399,9 +413,11 @@ export async function updateLiteLlmEntraProvider(tx: GatewayTx, lockedProvider: 
     settings.entraScope = input.scope
     await saveSettings(tx, provider, settings)
   }
-  const revoked = scopeChanged || input.tenantId !== undefined || input.clientId !== undefined || input.clientSecret !== undefined
+  const signInChanged = scopeChanged || input.tenantId !== undefined || input.clientId !== undefined || input.clientSecret !== undefined
+  const revoked = signInChanged
     ? (await writeGatewaySet(tx, provider, { oauthTenantId: input.tenantId, oauthClientId: input.clientId, oauthClientSecret: input.clientSecret }, set.id, { liteLlmTokenSignIn: { scopeChanged } })).revoked
     : []
+  if (signInChanged) settings.signInCheck = null
   if (input.models) {
     await writeTokenSignInModels(tx, provider, settings, input.models)
     const pinned = (provider.pinned_model_ids ?? []).filter((id) => input.models?.some((model) => model.id === id))
@@ -452,9 +468,11 @@ export async function updateLiteLlmOidcProvider(tx: GatewayTx, lockedProvider: G
     settings.oidcIssuer = input.issuer ?? settings.oidcIssuer
     await saveSettings(tx, provider, settings)
   }
-  const revoked = scopeChanged || input.clientId !== undefined || input.clientSecret !== undefined
+  const signInChanged = scopeChanged || input.clientId !== undefined || input.clientSecret !== undefined
+  const revoked = signInChanged
     ? (await writeGatewaySet(tx, provider, { oauthClientId: input.clientId, oauthClientSecret: input.clientSecret }, set.id, { liteLlmTokenSignIn: { scopeChanged } })).revoked
     : []
+  if (signInChanged) settings.signInCheck = null
   if (input.models) {
     await writeTokenSignInModels(tx, provider, settings, input.models)
     const pinned = (provider.pinned_model_ids ?? []).filter((id) => input.models?.some((model) => model.id === id))
@@ -470,7 +488,7 @@ export async function updateLiteLlmOidcProvider(tx: GatewayTx, lockedProvider: G
 
 export function emptySettings(mode: LiteLlmMode, credentialSetId: string, issue?: Pick<LiteLlmSettings, "keySource" | "issueStrategy" | "mirrorFallback">): LiteLlmSettings {
   return { version: 1, mode, credentialSetId, catalog: [], teams: [], groups: {}, members: {}, lastSyncedAt: null, lastSyncError: null,
-    keySource: issue?.keySource ?? "personal", issueStrategy: issue?.issueStrategy ?? "per_team", mirrorFallback: issue?.mirrorFallback ?? "per_team", teamSets: {} }
+    keySource: issue?.keySource ?? "personal", issueStrategy: issue?.issueStrategy ?? "per_team", mirrorFallback: issue?.mirrorFallback ?? "per_team", teamSets: {}, signInCheck: null }
 }
 
 export async function upsertKeyRow(tx: GatewayTx, provider: GatewayProvider, set: GatewaySet, subject: string, memberId: GatewayMemberId | null, apiKey: string) {

@@ -17,7 +17,7 @@ function safeFixLink(link: ConnectCallbackFixLink | undefined): ConnectCallbackF
 
 export function connectCallbackPage(input:
   | { ok: true; name: string; detail?: string; warning?: string }
-  | { ok: false; name: string; message: string; referenceId?: string; fixLink?: ConnectCallbackFixLink }, workbotReturn?: WorkbotOAuthReturn & { connectionId: string }): string {
+  | { ok: false; name: string; message: string; referenceId?: string; fixLink?: ConnectCallbackFixLink; adminMustFix?: boolean }, workbotReturn?: WorkbotOAuthReturn & { connectionId: string }): string {
   const fixLink = input.ok ? undefined : safeFixLink(input.fixLink)
   const brand = workbotReturn ? "Workbot" : "OpenWork"
   const title = workbotReturn ? input.ok ? `Signed in to ${input.name}` : "Connection not verified" : input.ok ? "You're connected" : "Connection failed"
@@ -44,7 +44,9 @@ export function connectCallbackPage(input:
       </div>
       ${fixLink ? `<p><a class="fix-link" href="${escapeHtml(fixLink.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(fixLink.label)}</a></p>` : ""}
       ${input.referenceId ? `<p class="reference">Diagnostic reference: <code>${escapeHtml(input.referenceId)}</code></p>` : ""}
-      <p>Return to OpenWork to try connecting again. You can close this window.</p>`
+      <p>${input.adminMustFix
+        ? "Trying again won't help until your admin changes a setting. They can see what went wrong in OpenWork. You can close this window."
+        : "Return to OpenWork to try connecting again. You can close this window."}</p>`
   const completion = workbotReturn ? JSON.stringify({ type: "openwork:connection-result", requestId: workbotReturn.requestId, connectionId: workbotReturn.connectionId, ok: input.ok }).replace(/</g, "\\u003c") : null
   const returnUrl = workbotReturn ? new URL(workbotReturn.returnPath, workbotReturn.origin).toString() : null
   const targetOrigin = workbotReturn ? JSON.stringify(workbotReturn.origin).replace(/</g, "\\u003c") : null

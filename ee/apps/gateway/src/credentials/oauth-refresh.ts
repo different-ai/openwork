@@ -5,6 +5,7 @@ import { liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-cat
 import { parseGatewayProviderSecret, type GatewayProviderCredentialKind } from "@openwork/types/den/gateway"
 import { loadGatewayAccess, sameGatewaySelection, selectGatewayGrant } from "../provider-access.js"
 import type { GatewayCredentialLookup } from "../provider-credentials.js"
+import { gatewayLog } from "../log.js"
 
 export const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 export const REFRESH_WINDOW_MS = 60_000
@@ -321,20 +322,27 @@ export function createOauthRefresher(deps: {
     if (!current.refreshing_until || current.refreshing_until <= requestedAt) return latest("refresh_busy")
     const result = await protocols[current.kind]({ secret: current.secret, client: input.provider, fetchToken: current.kind === "oauth_oidc" ? fetchIssuerToken : fetchToken, requestedAt })
       .catch((): RefreshResult => ({ kind: "failed", error: "invalid_token_secret", permanent: true }))
+    const logFields = { provider_id: current.gateway_provider_id, set_id: current.credential_set_id, member_id: current.org_membership_id, kind: current.kind }
     if (result.kind === "failed") {
+      gatewayLog.warn("gateway_token_refresh_failed", { ...logFields, error_code: result.error, permanent: result.permanent })
       await deps.store.recordRefreshFailure({ lock, error: result.error, permanent: result.permanent, now: clock() })
       return latest("refresh_unavailable")
     }
     const expiresAt = new Date(requestedAt.getTime() + result.expiresIn * 1000)
     if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= clock()) {
+      gatewayLog.warn("gateway_token_refresh_failed", { ...logFields, error_code: "invalid_token_expiry", permanent: false })
       await deps.store.recordRefreshFailure({ lock, error: "invalid_token_expiry", permanent: false, now: clock() })
       return latest("refresh_unavailable")
     }
     const secret = result.secret
-    await deps.store.saveRefreshedToken({ lock, secret, expiresAt, now: clock() })
+    const saved = await deps.store.saveRefreshedToken({ lock, secret, expiresAt, now: clock() })
+    gatewayLog.info("gateway_token_refreshed", { ...logFields, saved, expires_in_s: result.expiresIn })
     return latest("credential_changed")
   }
-  return (input) => refresh(input).catch((): OauthRefreshOutcome => ({ kind: "retry", reason: "refresh_unavailable" }))
+  return (input) => refresh(input).catch((error: unknown): OauthRefreshOutcome => {
+    gatewayLog.error("gateway_token_refresh_unexpected_error", { provider_id: input.authorization.scope.gatewayProviderId, kind: input.credential.kind, error_name: error instanceof Error ? error.name : typeof error })
+    return { kind: "retry", reason: "refresh_unavailable" }
+  })
 }
 
 type Db = Pick<typeof import("../db.js").db, "select" | "update">

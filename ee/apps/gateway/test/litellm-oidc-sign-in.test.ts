@@ -244,6 +244,38 @@ test("renewal failures distinguish member sign-in from administrator repair and 
   assert.equal(unreachable.current().status, "active")
 })
 
+/** Everything the gateway prints while `run` runs. */
+async function capturingLogs<T>(run: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+  const chunks: string[] = []
+  const stdout = process.stdout.write.bind(process.stdout)
+  process.stdout.write = (chunk: string | Uint8Array): boolean => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+    return true
+  }
+  try {
+    return { value: await run(), lines: chunks.join("").split("\n").filter(Boolean) }
+  } finally {
+    process.stdout.write = stdout
+  }
+}
+
+test("each renewal logs its outcome with ids and codes, never a token or the client secret", async () => {
+  const secrets = ["company-access-old", "company-refresh-old", ACCESS_NEW, "company-refresh-new", "client-secret-fixture"]
+  const renewed = await capturingLogs(() => refresh({}))
+  const done = renewed.lines.find((line) => line.includes("gateway_token_refreshed"))
+  assert.ok(done, "a renewal is logged")
+  for (const fieldText of [providerId, setId, orgMembershipId, "oauth_oidc", "\"saved\":true"]) assert.ok(done.includes(fieldText), fieldText)
+
+  const refused = await capturingLogs(() => refresh({ token: () => Response.json({ error: "invalid_client" }, { status: 401 }) }))
+  const failed = refused.lines.find((line) => line.includes("gateway_token_refresh_failed"))
+  assert.ok(failed, "a failed renewal is logged")
+  assert.ok(failed.includes("\"error_code\":\"invalid_client\""), failed)
+
+  for (const line of [...renewed.lines, ...refused.lines]) {
+    for (const secret of secrets) assert.equal(line.includes(secret), false, `a secret was logged: ${line.slice(0, 200)}`)
+  }
+})
+
 function app(input: {
   settings: Record<string, unknown>
   credential: GatewayCredential

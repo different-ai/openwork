@@ -107,3 +107,36 @@ export function memberSignInCredentialUsable(method: GatewayMemberSignInMethod, 
 export function memberSignInBrand(method: GatewayMemberSignInMethod) {
   return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "AWS"
 }
+
+export type OAuthCallbackFailReason =
+  | "browser_session_missing" | "state_missing" | "state_malformed" | "state_not_found" | "account_mismatch" | "state_expired"
+  | "configuration_changed" | "redirect_not_allowed" | "feature_disabled" | "claim_failed" | "idp_error" | "no_code"
+  | "access_changed" | "sign_in_error"
+
+const IDENTITY_PROVIDER_ERRORS = [
+  "access_denied", "invalid_scope", "unauthorized_client", "invalid_request", "invalid_client", "consent_required", "login_required",
+  "interaction_required", "unsupported_response_type", "server_error", "temporarily_unavailable",
+] as const
+type IdentityProviderErrorCode = `idp_${(typeof IDENTITY_PROVIDER_ERRORS)[number] | "other"}`
+
+export function identityProviderErrorCode(error: string): IdentityProviderErrorCode {
+  return `idp_${IDENTITY_PROVIDER_ERRORS.find((known) => known === error) ?? "other"}`
+}
+
+export function identityProviderErrorMessage(method: GatewayMemberSignInMethod, brand: string, code: IdentityProviderErrorCode) {
+  if (method !== "oidc") return code === "idp_access_denied" ? `${brand} access was denied.` : `${brand} sign-in stopped with an error. Start Connect again.`
+  switch (code) {
+    case "idp_access_denied": return "Your company sign-in did not let you in. Ask your administrator to assign you to the OpenWork app in your identity provider, then Connect again."
+    case "idp_invalid_scope": return "Your company sign-in refused the access OpenWork asked for. An administrator must allow the API scope on the authorization server and its access policy, then you can Connect again."
+    case "idp_unauthorized_client":
+    case "idp_invalid_client": return "Your company sign-in does not allow this app to sign you in. An administrator must check the app's client ID and that it allows the authorization code grant."
+    case "idp_invalid_request":
+    case "idp_unsupported_response_type": return "Your company sign-in rejected the request. An administrator must check the app's sign-in settings in your identity provider."
+    case "idp_consent_required":
+    case "idp_login_required":
+    case "idp_interaction_required": return "Your company sign-in needs you to finish signing in. Start Connect again."
+    case "idp_server_error":
+    case "idp_temporarily_unavailable": return "Your company sign-in is having trouble right now. Try Connect again later."
+    default: return "Your company sign-in stopped with an error. Start Connect again, or ask your administrator."
+  }
+}

@@ -2,12 +2,22 @@ import { z } from "zod"
 import { eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayProviderCredentialTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { LITELLM_ADMIN_CREDENTIAL_SUBJECT, LITELLM_DOC_URL, LITELLM_ENTRA_KEY_SOURCE, LITELLM_ENV, LITELLM_OIDC_KEY_SOURCE, LITELLM_NPM, LITELLM_PROVIDER_ID, LITELLM_PROVIDER_NAME, isLiteLlmProviderId, liteLlmSpendTrackingEnabled } from "@openwork-ee/gateway-catalog"
-import type { GatewayLiteLlmStatus } from "@openwork/types/den/gateway"
+import { GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS, type GatewayLiteLlmSignInCheck, type GatewayLiteLlmStatus } from "@openwork/types/den/gateway"
+import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
 import { normalizeLiteLlmBaseUrl } from "./litellm.js"
 import type { ModelsDevProvider } from "./models-dev.js"
 
 const storedModelSchema = z.object({ id: z.string().min(1).max(255), name: z.string().min(1).max(255), config: z.record(z.string(), z.unknown()) })
+const signInCheckSchema = z.object({
+  at: z.string().min(1).max(64),
+  memberId: z.string().min(1).max(255),
+  outcome: z.enum(GATEWAY_LITELLM_SIGN_IN_OUTCOMES),
+  step: z.enum(GATEWAY_LITELLM_SIGN_IN_STEPS).nullable(),
+  code: z.string().regex(/^[a-z0-9_]{1,64}$/).nullable(),
+  httpStatus: z.number().int().min(100).max(599).nullable(),
+})
+export type LiteLlmSignInCheck = z.infer<typeof signInCheckSchema>
 const settingsSchema = z.object({
   version: z.literal(1),
   mode: z.enum(["org", "member"]),
@@ -25,6 +35,7 @@ const settingsSchema = z.object({
   issueStrategy: z.enum(["per_team", "mirror"]).default("per_team"),
   mirrorFallback: z.enum(["per_team", "error"]).default("per_team"),
   teamSets: z.record(z.string(), z.string()).default({}),
+  signInCheck: signInCheckSchema.nullable().catch(null).default(null),
 }).refine((settings) => settings.keySource !== LITELLM_ENTRA_KEY_SOURCE || (settings.mode === "member" && settings.entraScope !== undefined), "Microsoft Entra sign-in needs member mode and an API scope.")
   .refine((settings) => settings.keySource !== LITELLM_OIDC_KEY_SOURCE || (settings.mode === "member" && settings.oidcIssuer !== undefined && settings.oidcScope !== undefined), "Company sign-in needs member mode, an issuer and an API scope.")
 export type LiteLlmSettings = z.infer<typeof settingsSchema>
@@ -72,8 +83,15 @@ export async function liteLlmStatus(provider: { id: typeof GatewayCredentialSetT
   const issuedRows = issued ? await reader.select({ memberId: GatewayLiteLlmIssuedKeyTable.org_membership_id, slot: GatewayLiteLlmIssuedKeyTable.slot, status: GatewayLiteLlmIssuedKeyTable.status })
     .from(GatewayLiteLlmIssuedKeyTable).where(eq(GatewayLiteLlmIssuedKeyTable.gateway_provider_id, provider.id)) : []
   const attentionRows = issuedRows.filter((row) => row.slot === "member" && ATTENTION_STATUSES.some((status) => status === row.status))
-  const people = attentionRows.length ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
-    .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, attentionRows.slice(0, 50).map((row) => row.memberId))) : []
+  const tokenSignIn = entra || oidc
+  const check = tokenSignIn ? settings.signInCheck : null
+  const checkMemberId = check && isDenTypeId("member", check.memberId) ? check.memberId : null
+  const lookupIds = [...attentionRows.slice(0, 50).map((row) => row.memberId), ...(checkMemberId ? [checkMemberId] : [])]
+  const people = lookupIds.length ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
+    .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, lookupIds)) : []
+  const signInCheck: GatewayLiteLlmSignInCheck | null = check
+    ? { ...check, memberName: people.find((entry) => entry.id === check.memberId)?.name ?? null }
+    : null
   return {
     mode: settings.mode,
     keySource: settings.mode === "member" ? settings.keySource : null,
@@ -96,5 +114,6 @@ export async function liteLlmStatus(provider: { id: typeof GatewayCredentialSetT
     connectedMemberCount: settings.mode === "member" ? new Set(credentials.filter((row) => row.memberId !== null && row.status === "active").map((row) => row.memberId)).size : 0,
     ...(entra ? { entraScope: settings.entraScope } : {}),
     ...(oidc ? { oidcIssuer: settings.oidcIssuer, oidcScope: settings.oidcScope } : {}),
+    ...(tokenSignIn ? { signInCheck } : {}),
   }
 }

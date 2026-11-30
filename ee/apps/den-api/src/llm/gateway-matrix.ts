@@ -470,7 +470,7 @@ export type GatewaySummaryOptions = {
 }
 
 function withoutLiteLlmUpstreamConfiguration(status: GatewayLiteLlmStatus): GatewayLiteLlmStatus {
-  const { entraScope: _entraScope, oidcIssuer: _oidcIssuer, oidcScope: _oidcScope, ...shared } = status
+  const { entraScope: _entraScope, oidcIssuer: _oidcIssuer, oidcScope: _oidcScope, signInCheck: _signInCheck, ...shared } = status
   return { ...shared, baseUrl: null, attention: [] }
 }
 

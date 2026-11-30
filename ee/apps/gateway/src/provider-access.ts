@@ -10,6 +10,7 @@ import type { GatewaySelectionConflict, GatewayUsableModel } from "@openwork/typ
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterModelId, autoRouterModelName } from "@openwork/types/den/auto-router"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
 import { ssoModelSignInEnabled } from "./features.js"
+import { gatewayLog } from "./log.js"
 
 export type GatewayAccessScope = GatewayContext & { gatewayProviderId: typeof GatewayProviderTable.$inferSelect.id }
 export type GatewayAccessRow = {
@@ -35,7 +36,9 @@ export async function loadMemberGatewayAccess(scope: GatewayContext, executor: A
 export async function withoutDisabledSignIn<T extends { provider: GatewayAccessProvider }>(organizationId: string, rows: T[], enabled = ssoModelSignInEnabled): Promise<T[]> {
   if (!rows.some((row) => row.provider.litellmKeySource === "oidc")) return rows
   if (await enabled(organizationId)) return rows
-  return rows.filter((row) => row.provider.litellmKeySource !== "oidc")
+  const kept = rows.filter((row) => row.provider.litellmKeySource !== "oidc")
+  gatewayLog.info("gateway_sso_sign_in_rows_hidden", { organization_id: organizationId, hidden: rows.length - kept.length, reason: "feature_disabled" })
+  return kept
 }
 
 export const loadMemberGatewayAccessFromDb: LoadMemberGatewayAccess = async (scope) => loadMemberGatewayAccess(scope, (await import("./db.js")).db)

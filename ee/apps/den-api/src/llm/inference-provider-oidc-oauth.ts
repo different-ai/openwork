@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto"
 import { createLocalJWKSet, errors, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey } from "jose"
 import { classifyOidcTokenError, createInferenceEgressFetch, fetchOidcDiscovery, isOidcAccessTokenFromIssuer, OidcDiscoveryError, oidcDiscoveryUrl, oidcSignInScopes, readOidcTokens, type OidcDiscovery, type OidcFetch, type OidcTokens } from "@openwork-ee/gateway-upstreams"
 import { OAuthTokenExchangeError } from "../capability-sources/generic-oauth.js"
+import { appLogger } from "../observability/logger.js"
 
 const TOKEN_REQUEST_TIMEOUT_MS = 15_000
 const JWKS_TTL_MS = 10 * 60_000
@@ -27,7 +28,7 @@ export async function discoverOidcIssuer(issuer: string, fetchImpl: OidcFetch = 
       throw new OAuthTokenExchangeError(error.code === "oidc_discovery_unreachable"
         ? "Your company sign-in could not be reached. Try Connect again later."
         : "An administrator must repair this provider's company sign-in: its issuer URL does not match the identity provider.",
-      error.code === "oidc_discovery_unreachable" ? "oauth_provider_unavailable" : "oauth_invalid_client")
+      error.code === "oidc_discovery_unreachable" ? "oauth_provider_unavailable" : "oauth_issuer_mismatch")
     }
     throw error
   }
@@ -76,12 +77,16 @@ export async function exchangeOidcAuthorizationCode(input: {
     const code = kind === "invalid_client" ? "oauth_invalid_client" : kind === "invalid_grant" ? "oauth_invalid_grant" : kind === "token_endpoint_unavailable" ? "oauth_token_endpoint_unavailable" : "oauth_token_exchange_failed"
     throw new OAuthTokenExchangeError(kind === "invalid_client"
       ? "An administrator must repair this provider's company sign-in: check the client ID and that the client secret has not expired."
+      : kind === "token_exchange_failed"
+      ? "Your company sign-in refused to issue tokens. An administrator must check that the app allows the authorization code and refresh token grants, then you can Connect again."
+      : kind === "token_endpoint_unavailable"
+      ? "Your company sign-in is having trouble right now. Try Connect again later."
       : "Your company sign-in could not complete. Start Connect again.", code, { httpStatus: response.status })
   }
   const tokens = readOidcTokens(body, input.apiScope)
-  if (!tokens || !tokens.idToken) throw new OAuthTokenExchangeError("Your company sign-in returned an invalid token response. Sign in again.", "oauth_token_response_invalid")
+  if (!tokens || !tokens.idToken) throw new OAuthTokenExchangeError("Your company sign-in did not grant the access OpenWork asked for. An administrator must allow the API scope and openid for this app, then you can Connect again.", "oauth_token_response_invalid")
   if (!isOidcAccessTokenFromIssuer(tokens.accessToken, input.discovery.issuer)) {
-    throw new OAuthTokenExchangeError("Your company sign-in issued a token LiteLLM cannot check. An administrator must use an authorization server that issues signed access tokens (JWTs) for this issuer, then Connect again.", "oauth_token_response_invalid")
+    throw new OAuthTokenExchangeError("Your company sign-in issued a token LiteLLM cannot check. An administrator must use an authorization server that issues signed access tokens (JWTs) for this issuer, then Connect again.", "oauth_access_token_not_jwt")
   }
   if (!tokens.refreshToken) throw new OAuthTokenExchangeError("Your company sign-in did not grant offline access. Ask your administrator to allow refresh tokens (offline_access) for this app, then Connect again.", "oauth_refresh_token_required")
   return { ...tokens, refreshToken: tokens.refreshToken, idToken: tokens.idToken }
@@ -137,6 +142,10 @@ export async function verifyOidcIdentity(input: { idToken: string; discovery: Oi
     return { issuer: input.discovery.issuer, subject: payload.sub, userName: name ?? null, clientId: input.clientId }
   } catch (error) {
     if (error instanceof OAuthTokenExchangeError && error.code === "oauth_identity_unavailable") throw error
+    appLogger.warn("gateway_sign_in_id_token_rejected", {
+      reason: error instanceof errors.JOSEError ? error.code : error instanceof Error ? error.message : "unknown",
+      claim: error instanceof errors.JWTClaimValidationFailed ? error.claim : undefined,
+    })
     throw new OAuthTokenExchangeError("Account verification failed. Start Connect again.", "oauth_identity_invalid")
   }
 }
