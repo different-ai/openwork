@@ -29,6 +29,13 @@ export type CloudSkillContext = {
   };
   session?: { hook(name: "prompt", callback: (event: PromptEvent) => void | Promise<void>): Promise<Registration> };
   tool?: { hook(name: "execute.before", callback: (event: ToolEvent) => void | Promise<void>): Promise<Registration> };
+  event?: { subscribe(options: { types: readonly string[]; signal: AbortSignal }): AsyncIterable<unknown> };
+};
+
+export type CloudSkillDiscoveryOptions = {
+  random?: () => number;
+  schedule?: (callback: () => void, delayMs: number) => () => void;
+  subscribeRefresh?: (trigger: (force?: boolean) => void) => () => void;
 };
 
 function skillToolId(event: ToolEvent): string | null {
@@ -37,6 +44,28 @@ function skillToolId(event: ToolEvent): string | null {
 }
 
 export const CLOUD_SKILL_ID_PREFIX = "openwork-cloud-";
+export const CLOUD_SKILL_POLL_BASE_MS = 5 * 60_000;
+export const CLOUD_SKILL_POLL_JITTER_RATIO = 0.2;
+export const CLOUD_SKILL_POLL_MAX_BACKOFF_MS = 30 * 60_000;
+export const CLOUD_SKILL_REFRESH_EVENTS = [
+  "mcp.tools.changed",
+  "mcp.resources.changed",
+  "catalog.updated",
+  "config.updated",
+] as const;
+
+export function nextCloudSkillPollDelayMs(
+  consecutiveFailures: number,
+  random: () => number = Math.random,
+): number {
+  const failures = Math.max(0, Math.floor(consecutiveFailures));
+  const baseDelay = Math.min(
+    CLOUD_SKILL_POLL_MAX_BACKOFF_MS,
+    CLOUD_SKILL_POLL_BASE_MS * (2 ** failures),
+  );
+  const jitter = 1 + (random() * 2 - 1) * CLOUD_SKILL_POLL_JITTER_RATIO;
+  return Math.max(1, Math.min(CLOUD_SKILL_POLL_MAX_BACKOFF_MS, Math.round(baseDelay * jitter)));
+}
 const MAX_SKILLS = 150;
 const NATIVE_BUDGET_CHARS = 64_000;
 const NATIVE_DESCRIPTION_CHARS = 1_024;
@@ -133,12 +162,26 @@ export function mentionedSkillIds(text: string, skills: ReadonlyArray<Pick<Nativ
   return ids;
 }
 
-export async function registerCloudSkillDiscovery(context: CloudSkillContext) {
+export async function registerCloudSkillDiscovery(
+  context: CloudSkillContext,
+  options: CloudSkillDiscoveryOptions = {},
+) {
   let skills: NativeSkill[] = [];
   let catalog: Catalog = { skills: [] };
   let fingerprint = "[]";
   let closed = false;
   let refreshing = false;
+  let consecutiveFailures = 0;
+  let pendingRefresh = false;
+  let pendingForce = false;
+  let cancelTimer: (() => void) | undefined;
+  let inflightRefresh: Promise<void> | undefined;
+  const random = options.random ?? Math.random;
+  const schedule = options.schedule ?? ((callback: () => void, delayMs: number) => {
+    const handle = setTimeout(callback, delayMs);
+    handle.unref();
+    return () => clearTimeout(handle);
+  });
   const contents = new Map<string, string>();
   const folders = new Map<string, string>();
   const warm: string[] = [];
@@ -214,9 +257,75 @@ export async function registerCloudSkillDiscovery(context: CloudSkillContext) {
     return publishing;
   };
 
+  const clearTimer = () => {
+    cancelTimer?.();
+    cancelTimer = undefined;
+  };
+
+  const scheduleNext = () => {
+    if (closed) return;
+    clearTimer();
+    const delayMs = nextCloudSkillPollDelayMs(consecutiveFailures, random);
+    cancelTimer = schedule(() => {
+      cancelTimer = undefined;
+      void refresh(false);
+    }, delayMs);
+  };
+
+  const refresh = (force = false): Promise<void> => {
+    if (closed) return Promise.resolve();
+    if (refreshing) {
+      pendingRefresh = true;
+      pendingForce = pendingForce || force;
+      return inflightRefresh ?? Promise.resolve();
+    }
+    clearTimer();
+    refreshing = true;
+    const run = (async () => {
+      let succeeded = false;
+      try {
+        const value = await call("openwork_skills", force ? { force: true } : {});
+        if (value !== null) {
+          catalog = catalogSchema.parse(value);
+          await readBodies(warmEntries().filter(skill => skill.digest && !contents.has(skill.digest)), false);
+          await publish();
+          succeeded = true;
+        }
+      } catch {
+      } finally {
+        refreshing = false;
+        if (!closed) {
+          consecutiveFailures = succeeded ? 0 : consecutiveFailures + 1;
+          if (pendingRefresh) {
+            const nextForce = pendingForce;
+            pendingRefresh = false;
+            pendingForce = false;
+            void refresh(nextForce);
+          } else {
+            scheduleNext();
+          }
+        }
+      }
+    })();
+    inflightRefresh = run;
+    return run;
+  };
+
+  const waitForRefresh = async (force: boolean) => {
+    await refresh(force);
+    while (!closed && (refreshing || pendingRefresh) && inflightRefresh) {
+      await inflightRefresh;
+    }
+  };
+
   const use = async (ids: Iterable<string>) => {
+    const requested = [...new Set(ids)];
     const registered = new Set(skills.map(skill => skill.id));
-    const used = new Set([...ids].filter(id => registered.has(id)));
+    if (requested.some(id => id.startsWith(CLOUD_SKILL_ID_PREFIX) && !registered.has(id))) {
+      await waitForRefresh(true);
+    }
+    const currentRegistered = new Set(skills.map(skill => skill.id));
+    const used = new Set(requested.filter(id => currentRegistered.has(id)));
     const entries = catalog.skills.filter(skill => used.has(skillId(skill)));
     if (entries.length === 0) return;
     try {
@@ -235,9 +344,8 @@ export async function registerCloudSkillDiscovery(context: CloudSkillContext) {
   const ensureHooks = async () => {
     if (!promptHook && context.session) {
       promptHook = await context.session.hook("prompt", async event => {
-        if (skills.length === 0) return;
         const attached = new Set((event.prompt.skills ?? []).map(skill => skill.id));
-        const mentioned = mentionedSkillIds(event.prompt.text, skills).filter(id => !attached.has(id));
+        const mentioned = skills.length === 0 ? [] : mentionedSkillIds(event.prompt.text, skills).filter(id => !attached.has(id));
         if (mentioned.length) event.prompt.skills = [...(event.prompt.skills ?? []), ...mentioned.map(id => ({ id }))];
         await use([...attached, ...mentioned]);
       });
@@ -250,27 +358,32 @@ export async function registerCloudSkillDiscovery(context: CloudSkillContext) {
     }
   };
 
-  const refresh = async () => {
-    if (closed || refreshing) return;
-    refreshing = true;
-    try {
-      const value = await call("openwork_skills", {});
-      if (value === null) return;
-      catalog = catalogSchema.parse(value);
-      await readBodies(warmEntries().filter(skill => skill.digest && !contents.has(skill.digest)), false);
-      await ensureHooks();
-      await publish();
-    } catch {
-    } finally {
-      refreshing = false;
-    }
-  };
-  const timer = setInterval(() => void refresh(), 30_000);
-  timer.unref();
-  void refresh();
+  const unsubscribeRefresh = options.subscribeRefresh?.((force = true) => {
+    void refresh(force);
+  });
+
+  if (context.event) {
+    void (async () => {
+      try {
+        const events = context.event?.subscribe({ types: [...CLOUD_SKILL_REFRESH_EVENTS], signal: controller.signal });
+        if (!events) return;
+        for await (const _event of events) {
+          if (closed || controller.signal.aborted) break;
+          void refresh(true);
+        }
+      } catch {
+      }
+    })();
+  }
+
+  await ensureHooks();
+  void refresh(false);
   return async () => {
     closed = true;
-    clearInterval(timer);
+    pendingRefresh = false;
+    pendingForce = false;
+    clearTimer();
+    unsubscribeRefresh?.();
     controller.abort();
     skills = [];
     contents.clear();

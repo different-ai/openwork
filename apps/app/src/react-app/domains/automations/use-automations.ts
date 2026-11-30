@@ -6,6 +6,11 @@ import { createDenClient, DenApiError, readDenSettings, type DenClient } from "@
 import { toast } from "@/components/ui/sonner"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider"
+import {
+  ORG_FEATURE_STALE_MS,
+  orgFeatureRefetchInterval,
+  useOrgFeatureInvalidation,
+} from "@/react-app/infra/org-feature-polling"
 import { dispatchAutomationsStateChanged } from "./automation-events"
 import { automationModelOptions, type AutomationProviderCatalog } from "./automation-model-options"
 
@@ -51,17 +56,24 @@ export function useAutomationListQuery(context: AutomationsDenContext) {
   })
 }
 
+const AUTOMATION_ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
+
 function useAutomationFeatureEnabled(context: AutomationsDenContext, feature: "automationSharing" | "automationArchiveRestore") {
+  useOrgFeatureInvalidation(AUTOMATION_ORG_FEATURES_QUERY_PREFIX)
+  const enabled = context.ready && Boolean(context.client && context.organizationId)
   const features = useQuery({
     queryKey: ["den", "org-features", context.organizationId],
-    queryFn: () => context.client!.getOrgFeatures(context.organizationId!),
-    enabled: context.ready,
-    staleTime: 30_000,
+    queryFn: () => {
+      if (!context.client || !context.organizationId) throw new Error("Organization is not ready")
+      return context.client.getOrgFeatures(context.organizationId)
+    },
+    enabled,
+    staleTime: ORG_FEATURE_STALE_MS,
     retry: false,
-    refetchInterval: AUTOMATIONS_SLOW_POLL_MS,
-    refetchIntervalInBackground: true,
+    refetchInterval: orgFeatureRefetchInterval,
+    refetchIntervalInBackground: false,
   })
-  return context.ready && features.data?.[feature] === true
+  return enabled && features.data?.[feature] === true
 }
 
 export function useAutomationSharingEnabled(context: AutomationsDenContext) {

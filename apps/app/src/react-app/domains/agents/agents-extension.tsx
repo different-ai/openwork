@@ -4,6 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import type { DenClient } from "@/app/lib/den";
 
 import type { SessionExtensions } from "@/react-app/kernel/session-extensions";
+import {
+  ORG_FEATURE_STALE_MS,
+  orgFeatureRefetchInterval,
+  useOrgFeatureInvalidation,
+} from "@/react-app/infra/org-feature-polling";
 import { t } from "@/i18n";
 
 import { AgentStandingChat } from "./agent-standing-chat";
@@ -30,11 +35,14 @@ const COMPONENTS = {
   Panel: AgentPanel,
 };
 
+const PERSONAL_AGENT_FEATURES_QUERY_PREFIX = ["den", "personal-agent-features"] as const;
+
 export function agentFeatureSnapshotKey(scope: AgentScope | null) {
   return ["den", "personal-agent-features", scope?.denBaseUrl, scope?.organizationId, scope?.principal];
 }
 
 export function useStandingChatFeature(scope: AgentScope | null, client: DenClient | null): StandingChatFeature {
+  useOrgFeatureInvalidation(PERSONAL_AGENT_FEATURES_QUERY_PREFIX);
   const snapshot = useQuery({
     queryKey: agentFeatureSnapshotKey(scope),
     queryFn: () => {
@@ -42,9 +50,9 @@ export function useStandingChatFeature(scope: AgentScope | null, client: DenClie
       return client.getOrgFeatures(scope.organizationId);
     },
     enabled: Boolean(scope && client),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: true,
+    staleTime: ORG_FEATURE_STALE_MS,
+    refetchInterval: orgFeatureRefetchInterval,
+    refetchIntervalInBackground: false,
     retry: false,
   });
   return standingChatFeature(scope && client && snapshot.isSuccess ? snapshot.data : undefined);
