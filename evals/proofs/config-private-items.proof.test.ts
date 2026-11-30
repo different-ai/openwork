@@ -10,13 +10,8 @@ const test = spec.world(configPrivateItemsWorld, {
 test("an administrator downloads private work with Whole organization and reviews it in a second Den", async ({ world, user, step }) => {
   const source = user.on(world.sourceWeb);
   const target = user.on(world.targetWeb);
-  await step("the notice reflects whether private export is enabled", async () => {
+  await step("the export notice explains that private items are included", async () => {
     await source.see({ role: "tab", label: "Export" }, { timeoutMs: 90_000 });
-    await source.click({ role: "tab", label: "Export" });
-    await source.see({ text: /Private skills and plugins are not included/ });
-    await source.screenshot();
-    await world.enable();
-    await source.reload();
     await source.click({ role: "tab", label: "Export" });
     await source.see({ text: /This export can include private server-stored skills and plugins/ });
     await source.screenshot();

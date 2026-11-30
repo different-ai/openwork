@@ -240,7 +240,6 @@ function isCreatorGrant(grant: GrantRow, creatorId: string): boolean {
   return !grant.orgWide && !grant.teamId && grant.orgMembershipId === creatorId
 }
 
-const PRIVATE_FLAG_REQUIRED = "Enable private Config migrations in this organization before importing creator-only items."
 const PRIVATE_OWNER_REQUIRED = "A creator-only item needs exactly one owner. Map the owner or skip this item."
 
 export async function exportablePrivateCreators(ctx: ConfigAreaContext, grants: readonly GrantRow[]) {
@@ -266,9 +265,8 @@ function privateManagerRef(spec: Record<string, unknown>) {
     && Object.values(teams).every((refs) => refs.length === 0)
 }
 
-export function privateImportPreflight(ctx: ConfigAreaContext, op: ConfigApplyOp, info: ConfigPreflightInfo) {
+export function privateImportPreflight(op: ConfigApplyOp, info: ConfigPreflightInfo) {
   if (op.kind === "delete" || op.item.spec.creatorOnly !== true) return null
-  if (!ctx.features.configPrivateItems) return { block: PRIVATE_FLAG_REQUIRED }
   const owner = info.refs?.find((ref) => ref.path === "access.members.manager[0]")
   if (!privateManagerRef(op.item.spec) || !owner || owner.resolution === "drop" || owner.resolution === "unresolved") return { block: PRIVATE_OWNER_REQUIRED }
   return null
@@ -276,7 +274,6 @@ export function privateImportPreflight(ctx: ConfigAreaContext, op: ConfigApplyOp
 
 export async function privateImportOwner(ctx: ConfigAreaContext, spec: Record<string, unknown>) {
   if (spec.creatorOnly !== true) return undefined
-  if (!ctx.features.configPrivateItems) throw new ConfigApplyError("private_migration_disabled", PRIVATE_FLAG_REQUIRED, 409)
   const grants = desiredGrants(spec.access)
   const [grant] = grants
   if (grants.length !== 1 || grant?.role !== "manager" || !grant.value.orgMembershipId) {

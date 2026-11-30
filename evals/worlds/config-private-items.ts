@@ -2,7 +2,6 @@ import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { connect } from "@openwork/cdp/cdp";
 import { createAdmin, type Seed } from "@openwork/env";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 import { isRecord } from "./library.ts";
 
 export async function configPrivateItemsWorld(seed: Seed) {
@@ -74,10 +73,6 @@ export async function configPrivateItemsWorld(seed: Seed) {
           if (!edit.response.ok) throw new Error(`The recipient could not edit the imported skill: HTTP ${edit.response.status}.`);
         },
       };
-    },
-    async enable() {
-      await enableOrganizationCapabilities(seed, source.admin, { configPrivateItems: true });
-      await enableOrganizationCapabilities(seed, target.admin, { configPrivateItems: true });
     },
     async download() {
       const files = (await readdir(directory)).filter((file) => file.endsWith(".json"));

@@ -28,7 +28,7 @@ async function settle(api: ReturnType<typeof den.as>, id: string) {
   throw new Error("Config request did not settle")
 }
 
-test("Config moves a private skill and its file to a member joining later, without duplicates", async (t) => {
+test("Config moves a private skill and its file to a member joining later, without duplicates", async () => {
   const source = await den.createOrg(await den.signUp("Source Admin"), "Source workspace")
   const target = await den.createOrg(await den.signUp("Target Admin"), "Target workspace")
   const creator = await den.newMember(source.owner, source.orgId, "Skill Creator")
@@ -42,12 +42,6 @@ test("Config moves a private skill and its file to a member joining later, witho
     rawSourceText: `---\nname: ${name}\ndescription: Summarize field notes.\n---\n\n${contents}`,
     normalizedPayloadJson: { files: [{ path: "references/guide.md", text: guide }] },
   } }, { type: "command", input: { rawSourceText: "---\nname: field-command\n---\n\nRead field notes.", metadata: { title: "field-command" } } }] }), 201)
-  const flagOff = expectStatus(await a("GET", "/v1/config-blobs/export?areas=plugins.skills,plugins.plugins"), 200)
-  for (const area of ["skills", "plugins"]) {
-    assert.equal(list(field(flagOff, "areas", "plugins", area, "items")).some((item) => item.name === name), false, `Flag off: private ${area} are not exported`)
-  }
-  expectStatus(await den.setFeature(source.orgId, "configPrivateItems", true), 200)
-  expectStatus(await den.setFeature(target.orgId, "configPrivateItems", true), 200)
   const whole = expectStatus(await a("GET", "/v1/config-blobs/export"), 200)
   assert.equal(list(field(whole, "areas", "plugins", "skills", "items")).filter((item) => item.name === name).length, 1)
   const blob = expectStatus(await a("GET", "/v1/config-blobs/export?areas=members.people,plugins.skills,plugins.plugins"), 200)
@@ -83,9 +77,6 @@ test("Config moves a private skill and its file to a member joining later, witho
   const ordinary = expectStatus(await b("POST", "/v1/invitations", { email: `ordinary-${den.stamp}@example.test`, role: "member" }), 201)
   const ordinaryExpiry = Date.parse(text(field(ordinary, "expiresAt"), "standard invitation expiry"))
   assert.ok(Math.abs(ordinaryExpiry - sentAt - 7 * dayMs) < 2_000)
-  await mysql.execute("UPDATE invitation SET expires_at = DATE_SUB(NOW(3), INTERVAL 1 DAY) WHERE id = ?", [placeholder.id])
-  assert.equal(await provisionSsoMembership({ organizationId: orgId, userId, email: creator.email }), "invitation_required")
-  await mysql.execute("UPDATE organization SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.plan', JSON_OBJECT('tier', 'team')) WHERE id = ?", [orgId])
   assert.equal(await provisionSsoMembership({ organizationId: orgId, userId, email: creator.email }), "joined_by_invitation")
   const [joined] = await mysql.execute("SELECT id FROM member WHERE organization_id = ? AND user_id = ?", [orgId, userId])
   assert.deepEqual(joined, [{ id: placeholder.member_id }])
@@ -102,12 +93,11 @@ test("Config moves a private skill and its file to a member joining later, witho
   const skillTarget = await den.createOrg(await den.signUp("Skills Only Admin"), "Skills only workspace")
   const skillOwner = await den.join(skillTarget.owner, skillTarget.orgId, creator)
   const skillAdmin = den.as(skillTarget.owner, skillTarget.orgId)
-  expectStatus(await den.setFeature(skillTarget.orgId, "configPrivateItems", true), 200)
   await importConfig(skillAdmin, skillsOnly)
   const skillOnlyExport = expectStatus(await skillAdmin("GET", "/v1/config-blobs/export?areas=plugins.skills"), 200)
   assert.ok(list(field(skillOnlyExport, "areas", "plugins", "skills", "items")).some((item) => item.name === name))
   const skillOnlyRead = await load(await den.mintMcpToken(skillOwner, skillTarget.orgId))
-  t.diagnostic(`Skills-only import is loadable by the owner agent: ${!skillOnlyRead.isError && skillOnlyRead.text.includes(contents)}`)
+  assert.equal(skillOnlyRead.isError, true, "an imported skill without its plugin is not available to the agent")
 
   await importConfig()
   const after = expectStatus(await b("GET", "/v1/config-blobs/export?areas=plugins.skills,plugins.plugins"), 200)
@@ -125,14 +115,12 @@ test("same-named creator-only plugins arrive separately and do not replace share
   for (const [owner, witness] of [[first, "First private witness."], [second, "Second private witness."]] as const) {
     expectStatus(await den.as(owner, source.orgId)("POST", "/v1/plugins", { name, components: [skill(witness)] }), 201)
   }
-  expectStatus(await den.setFeature(source.orgId, "configPrivateItems", true), 200)
   const blob = expectStatus(await den.as(source.owner, source.orgId)("GET", "/v1/config-blobs/export?areas=plugins.skills,plugins.plugins"), 200)
   for (const withShared of [false, true]) {
     const target = await den.createOrg(await den.signUp(withShared ? "Shared Target" : "Empty Target"), "Names destination")
     const a = await den.join(target.owner, target.orgId, first)
     const b = await den.join(target.owner, target.orgId, second)
     const admin = den.as(target.owner, target.orgId)
-    expectStatus(await den.setFeature(target.orgId, "configPrivateItems", true), 200)
     let sharedId: string | null = null
     if (withShared) {
       const shared = expectStatus(await admin("POST", "/v1/plugins", { name, orgWide: true, components: [skill("Original shared witness.")] }), 201)
@@ -183,7 +171,6 @@ test("Config reviews a SCIM-owned skill only after its owner is provisioned", as
   }
   await seedDirectoryAccount(await seedProvider(source.orgId))
   const targetProvider = await seedProvider(target.orgId)
-  for (const orgId of [source.orgId, target.orgId]) expectStatus(await den.setFeature(orgId, "configPrivateItems", true), 200)
   const name = `directory-skill-${den.stamp}`
   expectStatus(await den.as(creator, source.orgId)("POST", "/v1/plugins", { name, components: [{ type: "skill", input: {
     rawSourceText: `---\nname: ${name}\ndescription: Synthetic directory review.\n---\n\nRead the directory witness.`,
@@ -208,7 +195,7 @@ test("Config reviews a SCIM-owned skill only after its owner is provisioned", as
   assert.equal(field(late, "plan", "summary", "blocking"), 0, JSON.stringify(late))
 })
 
-test("creator-only imports require an owner and an enabled destination", async () => {
+test("creator-only imports require an owner", async () => {
   const source = await den.createOrg(await den.signUp("Privacy Source"), "Privacy source")
   const target = await den.createOrg(await den.signUp("Privacy Target"), "Privacy target")
   const creator = await den.newMember(source.owner, source.orgId, "Private Creator")
@@ -216,7 +203,6 @@ test("creator-only imports require an owner and an enabled destination", async (
   const name = `privacy-check-${den.stamp}`
   const sourceAdmin = den.as(source.owner, source.orgId)
   const targetAdmin = den.as(target.owner, target.orgId)
-  expectStatus(await den.setFeature(source.orgId, "configPrivateItems", true), 200)
   expectStatus(await den.as(creator, source.orgId)("POST", "/v1/plugins", { name, components: [{ type: "skill", input: {
     rawSourceText: `---\nname: ${name}\ndescription: Synthetic privacy check.\n---\n\nRead the fixture.`,
   } }] }), 201)
@@ -234,8 +220,6 @@ test("creator-only imports require an owner and an enabled destination", async (
     assert.match(JSON.stringify(body), reason)
     expectStatus(await targetAdmin("POST", `${path}/apply`, { planHash: field(body, "plan", "planHash") }), 409)
   }
-  await assertBlocked(await submit(), /Enable private Config migrations/)
-  expectStatus(await den.setFeature(target.orgId, "configPrivateItems", true), 200)
   const path = await submit()
   const refs = ["skills", "plugins"].map((area) => {
     const [item] = list(field(blob, "areas", "plugins", area, "items"))

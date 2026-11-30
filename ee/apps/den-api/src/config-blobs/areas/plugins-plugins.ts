@@ -154,7 +154,7 @@ async function readPlugins(ctx: ConfigAreaContext, ids: readonly string[] | null
   const organizationId = normalizeDenTypeId("organization", ctx.organizationId)
   const { rows: allRows, shared } = await loadSharedPlugins(ctx.db, organizationId)
   const wanted = ids ? new Set(ids) : null
-  const rows = allRows.filter((row) => wanted ? wanted.has(row.id) : ctx.features.configPrivateItems || shared.ids.has(row.id))
+  const rows = wanted ? allRows.filter((row) => wanted.has(row.id)) : allRows
   if (rows.length === 0) return []
   const pluginIds = rows.map((row) => row.id)
 
@@ -199,9 +199,9 @@ async function readPlugins(ctx: ConfigAreaContext, ids: readonly string[] | null
   })
   const componentTitles = new Map(memberships.map((entry) => [entry.object.id, entry.object.title]))
   const names = await loadAudienceNames(ctx.db, organizationId, grants)
-  const creators = ids === null && ctx.features.configPrivateItems ? await exportablePrivateCreators(ctx, grants) : new Set<string>()
+  const creators = ids === null ? await exportablePrivateCreators(ctx, grants) : new Set<string>()
 
-  const selected = ids === null && ctx.features.configPrivateItems
+  const selected = ids === null
     ? rows.filter((row) => shared.ids.has(row.id) || canExportCreatorOnly(grants.filter((grant) => grant.resourceId === row.id), row.createdByOrgMembershipId, creators, names))
     : rows
   const items = selected.map((row): ConfigItem => {
@@ -233,7 +233,7 @@ async function readPlugins(ctx: ConfigAreaContext, ids: readonly string[] | null
         archived: row.status === "archived",
         components: ownComponents,
         access: accessSpec(ownGrants, names),
-        ...(ctx.features.configPrivateItems && !shared.ids.has(row.id) ? { creatorOnly: true } : {}),
+        ...(!shared.ids.has(row.id) ? { creatorOnly: true } : {}),
         collections: ownCollections,
         mcpConnections: ownBindings,
         sourceRepositoryUrl: row.sourceRepositoryUrl ?? null,
@@ -399,10 +399,10 @@ export const pluginsPluginsArea = defineConfigArea({
   },
 
   async preflight(ctx, op, info) {
-    const privacy = privateImportPreflight(ctx, op, info)
+    const privacy = privateImportPreflight(op, info)
     if (privacy) return privacy
     if (op.kind !== "create") return ownManagerAccessPreflight(ctx, op)
-    const ownerRef = ctx.features.configPrivateItems && op.item.spec.creatorOnly === true
+    const ownerRef = op.item.spec.creatorOnly === true
       ? info.refs?.find((ref) => ref.path === "access.members.manager[0]") : undefined
     if (ownerRef?.resolution === "planned" || ownerRef?.resolution === "invite") return null
     const ownerId = ownerRef?.resolution === "target" && ownerRef.id ? ownerRef.id : ctx.actor.memberId

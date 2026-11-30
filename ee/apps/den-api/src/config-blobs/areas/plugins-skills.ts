@@ -93,12 +93,8 @@ async function readSkills(ctx: ConfigAreaContext, ids: readonly string[] | null)
     const version = latest.get(row.id)
     return !(row.objectType === "app" && version && isAuthoredMcpAppVersion(version))
   })
-  let sharedIds = new Set<string>()
-  if (ids === null || ctx.features.configPrivateItems) {
-    const { shared } = await loadSharedPlugins(ctx.db, organizationId)
-    sharedIds = await sharedConfigObjectIds({ db: ctx.db, organizationId, objects: rows, sharedPluginIds: shared.ids })
-    if (ids === null && !ctx.features.configPrivateItems) rows = rows.filter((row) => sharedIds.has(row.id))
-  }
+  const { shared } = await loadSharedPlugins(ctx.db, organizationId)
+  const sharedIds = await sharedConfigObjectIds({ db: ctx.db, organizationId, objects: rows, sharedPluginIds: shared.ids })
   if (rows.length === 0) return []
   const objectIds = rows.map((row) => row.id)
   const instanceIds = [...new Set(rows.flatMap((row) => row.connectorInstanceId ? [row.connectorInstanceId] : []))]
@@ -110,8 +106,8 @@ async function readSkills(ctx: ConfigAreaContext, ids: readonly string[] | null)
     ctx.db.select().from(RemoteMcpAppTable).where(and(eq(RemoteMcpAppTable.organizationId, organizationId), inArray(RemoteMcpAppTable.configObjectId, objectIds))),
   ])
   const names = await loadAudienceNames(ctx.db, organizationId, grants)
-  const creators = ids === null && ctx.features.configPrivateItems ? await exportablePrivateCreators(ctx, grants) : new Set<string>()
-  if (ids === null && ctx.features.configPrivateItems) {
+  const creators = ids === null ? await exportablePrivateCreators(ctx, grants) : new Set<string>()
+  if (ids === null) {
     rows = rows.filter((row) => sharedIds.has(row.id) || canExportCreatorOnly(grants.filter((grant) => grant.resourceId === row.id), row.createdByOrgMembershipId, creators, names))
   }
   const instanceNames = new Map(instances.map((instance) => [instance.id, instance.name]))
@@ -141,7 +137,7 @@ async function readSkills(ctx: ConfigAreaContext, ids: readonly string[] | null)
           schemaVersion: version?.schemaVersion ?? null,
         },
         access: accessSpec(ownGrants, names),
-        ...(ctx.features.configPrivateItems && !sharedIds.has(row.id) ? { creatorOnly: true } : {}),
+        ...(!sharedIds.has(row.id) ? { creatorOnly: true } : {}),
         description: row.description ?? null,
         sourcePath: row.currentRelativePath ?? null,
         origin: row.sourceMode,
@@ -213,7 +209,7 @@ export const pluginsSkillsArea = defineConfigArea({
     : null,
 
   async preflight(ctx, op, info) {
-    const privacy = privateImportPreflight(ctx, op, info)
+    const privacy = privateImportPreflight(op, info)
     if (privacy) return privacy
     if (op.kind === "create") {
       if (isAgentTemplate(op.item.spec.type, op.item.spec.sourcePath)) return { skip: AGENT_TEMPLATE_SKIP }
