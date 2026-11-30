@@ -50,13 +50,15 @@ export async function artifactStorageWorld(seed: Seed) {
   if (!organizationId) throw new Error("Could not resolve the seeded organization.");
   type Member = typeof owner;
 
-  async function setSavedData(enabled: boolean) {
+  async function setArtifactFeature(feature: "artifactStorage" | "artifactFastOpen", enabled: boolean) {
     const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
       method: "PUT",
-      body: JSON.stringify({ capabilities: { artifactStorage: enabled } }),
+      body: JSON.stringify({ capabilities: { [feature]: enabled } }),
     });
-    if (!result.response.ok) throw new Error(`Setting artifact storage failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
+    if (!result.response.ok) throw new Error(`Setting ${feature} failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
   }
+
+  const setSavedData = (enabled: boolean) => setArtifactFeature("artifactStorage", enabled);
 
   async function token(member: Member) {
     const response = await seed.api(member, "/v1/mcp/token", {
@@ -90,6 +92,7 @@ export async function artifactStorageWorld(seed: Seed) {
       structured: isRecord(result?.structuredContent) ? result.structuredContent : null,
       isError: result?.isError === true,
       errorCode: error ? stringField(error.data, "error") || stringField(error, "message") : isRecord(body) ? stringField(body, "error") : "",
+      experimental: isRecord(result?.capabilities) ? result.capabilities.experimental : null,
       tools: records(result?.tools).map((tool) => stringField(tool, "name")),
       raw,
     };
@@ -131,6 +134,13 @@ export async function artifactStorageWorld(seed: Seed) {
     ownerName: "Sam Owner", teammateName: "Riley Teammate",
     title, resourceUri,
     setSavedData,
+    setFastOpen: (enabled: boolean) => setArtifactFeature("artifactFastOpen", enabled),
+    async advertisesFastOpen() {
+      const { experimental } = await rpc(ownerToken, appPath, "initialize", {
+        protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "artifact-storage-proof", version: "1" },
+      });
+      return isRecord(experimental) && isRecord(experimental["openwork/parallelArtifactResolve"]);
+    },
     /** The tools the artifact's own MCP server lists for its builder right now. */
     async artifactTools() {
       return (await rpc(await token(owner), appPath, "tools/list", {})).tools;

@@ -28,6 +28,7 @@ test("a member's equipment request is saved in the artifact and a teammate sees 
     await sam.notSee({ role: "button", label: "Add request", mcpApp: inside });
     const tools = await world.artifactTools();
     expect(tools).toEqual(["open_app"]);
+    expect(await world.advertisesFastOpen()).toBe(false);
     evidence.recordAssertionEvidence("With saved data off the artifact offers only to open",
       `The artifact reads "${UNAVAILABLE}"; its MCP server lists ${tools.join(", ")}`, tools.length === 1);
     await sam.screenshot();
@@ -66,7 +67,9 @@ test("a member's equipment request is saved in the artifact and a teammate sees 
     await sam.screenshot();
   });
 
-  await step("the teammate opens the same artifact, sees the owner's request, and adds their own", async () => {
+  await step("with faster opens on, the teammate opens the same artifact, sees the owner's request, and adds their own", async () => {
+    await world.setFastOpen(true);
+    expect(await world.advertisesFastOpen()).toBe(true);
     await open(riley);
     await riley.see({ role: "button", label: "Delete Standing desk", mcpApp: inside }, { timeoutMs: WITHIN });
     await riley.type({ role: "textbox", label: "Item", mcpApp: inside }, "Second monitor");
