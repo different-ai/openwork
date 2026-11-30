@@ -205,7 +205,7 @@ export async function decideToolApproval(input: {
       if ((input.decision === "allow_once" || input.decision === "always_allow") && row.tool_name === CONNECTOR_ONLY_TOOL_NAME) throw new Error("tool_approval_forbidden")
       if (input.decision === "always_allow") {
         if (!owner) throw new Error("tool_approval_forbidden")
-        if (row.connection_id !== SKILLS_CONNECTION_ID && state === "off") {
+        if (row.connection_id !== SKILLS_CONNECTION_ID && row.connection_id !== "computer" && state === "off") {
           await limitAgentConnectionToChosenTools(tx, { organizationId, kind: "agent", id: agent.id }, row.connection_id, memberId)
         }
       }
@@ -247,6 +247,8 @@ export async function decideToolApproval(input: {
           capability: row.tool_name,
           granted: true,
         })
+      } else if (row.connection_id === "computer") {
+        await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, { connectionId: row.connection_id, toolName: CONNECTOR_ONLY_TOOL_NAME, rule: "allow" }, memberId, tx)
       } else {
         await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, { connectionId: row.connection_id, toolName: row.tool_name, rule: "allow" }, memberId, tx)
         await syncAgentMemberConnectionGrants(organizationId, agent.id, tx)

@@ -27,7 +27,7 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onChoose
   onChooseTools?: () => void;
 }) {
   const decision = useDecideAgentToolRequest(runtime, agent.agent.id, request.id, (updated, choice) => {
-    if (updated.runId && (choice === "turn_on" ? updated.status === "always_allowed" && updated.requestedByCaller : shouldRerunAfterToolDecision(updated, choice))) onAllowed?.();
+    if (choice === "turn_on" ? updated.status === "always_allowed" && updated.requestedByCaller : shouldRerunAfterToolDecision(updated, choice)) onAllowed?.();
   });
   const name = agent.agent.name;
   const connectorAccess = request.connectorAccess === true;
@@ -83,9 +83,7 @@ export function AgentToolReceipt({ agent, request, answered = false }: { agent: 
     : toolRequestReceipt(request.toolName || !connectorAccess ? request : { ...request, toolTitle: connection }, name, deniedByYou);
   if (!receipt) return null;
   const Shield = request.status === "denied" ? ShieldX : ShieldCheck;
-  const next = agent.role === "collaborator" || answered ? null : request.runId ? toolRequestRerunLine(request)
-    : request.requestedByCaller && (request.status === "allowed_once" || request.status === "always_allowed")
-      ? t("agents.chat_permission_next") : null;
+  const next = agent.role === "collaborator" || answered ? null : request.runId ? toolRequestRerunLine(request) : null;
   return (
     <div data-agent-ask={request.id} data-agent-ask-receipt={request.status} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-dls-secondary">
       <p className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-dls-border bg-dls-surface px-2.5 py-1 text-dls-text">

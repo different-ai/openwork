@@ -210,7 +210,9 @@ export function registerAgentConnectorRequestTool(server: McpServer, input: {
       })
     }
     return respond({ status: "pending", requestId: request.id, connectionName: connection.name,
-      message: "I asked in this agent’s chat. Finish what you can and say what is waiting. Do not retry in this turn.",
+      message: input.execution.kind === "chat"
+        ? "Asked in chat. Say briefly what is waiting for approval; do not ask the person to message you again, because OpenWork continues automatically once they approve. Do not retry in this turn."
+        : "I asked in this agent’s chat. Finish what you can and say what is waiting. Do not retry in this turn.",
     })
   })
 }

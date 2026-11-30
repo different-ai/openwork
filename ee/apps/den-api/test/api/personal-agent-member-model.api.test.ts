@@ -90,6 +90,7 @@ const den = await bootDen({
 const { countBillingUsers } = await import("../../src/billing-users.js")
 const { cache } = await import("../../src/cache.js")
 const { db } = await import("../../src/db.js")
+const { getOrganizationLimitStatus } = await import("../../src/organization-limits.js")
 
 after(async () => {
   await den.close()
@@ -198,6 +199,7 @@ test("an agent is backed by a sponsored member row without adding billed seats o
   assert.equal(memberRow?.joinedAt, null)
   assert.equal(memberRow?.openworkWeb, false)
   assert.equal(await countBillingUsers(normalizedOrgId), 2)
+  assert.equal((await getOrganizationLimitStatus(normalizedOrgId, "members")).currentCount, 2)
   await cache.org.deleteMembers(normalizedOrgId)
   assert.equal((await cache.org.members(normalizedOrgId)).length, 2)
 
@@ -306,6 +308,18 @@ test("an agent is backed by a sponsored member row without adding billed seats o
   assert.equal(field(chatResult(keyedCall), "isError"), false, keyedCall.text)
   assert.match(keyedCall.text, /Bearer agent-dedicated-bot-key/)
   await finishTurn(t3)
+
+  assert.equal((await asAda("PUT", `${path}/shares/${milo.memberId}`, { role: "collaborator" })).status, 200)
+  const miloCopyRes = await asMilo("POST", `${path}/duplicate`)
+  assert.equal(miloCopyRes.status, 201, summary(miloCopyRes))
+  const miloCopy = personalAgentDetailSchema.parse(miloCopyRes.body)
+  assert.equal(miloCopy.agent.name, "Release helper copy")
+  assert.equal(miloCopy.agent.ownerMemberId, milo.memberId)
+  assert.notEqual(miloCopy.agent.memberId, agentMemberId)
+  const miloCopyCatalog = personalAgentToolCatalogSchema.parse((await asMilo("GET", `/v1/personal-agents/${miloCopy.agent.id}/tools`)).body)
+  assert.equal(miloCopyCatalog.skills.find((skill) => skill.id === orgPlaybookEntry.id)?.granted, true)
+  assert.equal(miloCopyCatalog.skills.some((skill) => skill.id === adaNotesEntry.id), false)
+  assert.equal((await getOrganizationLimitStatus(normalizedOrgId, "members")).currentCount, 2)
 
   assert.equal((await asAda("DELETE", path)).status, 200)
   const [archivedMember] = await db.$primary

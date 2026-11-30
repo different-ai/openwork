@@ -83,7 +83,7 @@ function ConnectionRow({ connection, collaboratorReason, sentTool, sentConnectio
   const reasonId = useId();
   const sharedLabelId = useId();
   const enabled = !connection.blocked && !connection.lockedByOrganization;
-  const canExpand = !connection.lockedByOrganization && connection.tools.length > 0;
+  const canExpand = !connection.lockedByOrganization && connection.connectionId !== "computer" && connection.tools.length > 0;
   const status = toolAccessSummary(connection);
   const plainOff = status === t("agents.permissions_connection_off");
   const chevron = canExpand

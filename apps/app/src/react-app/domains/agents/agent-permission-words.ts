@@ -15,8 +15,11 @@ export function toolControlState(tool: Pick<PersonalAgentTool, "access" | "chose
   return { access: tool.access, allowDisabled: false, hint: null };
 }
 
-export function toolAccessSummary(connection: Pick<PersonalAgentConnectionTools, "available" | "blocked" | "lockedByOrganization" | "tools"> & { onlyChosenTools?: boolean }): string {
+export function toolAccessSummary(connection: Pick<PersonalAgentConnectionTools, "available" | "blocked" | "lockedByOrganization" | "tools"> & { connectionId?: string; onlyChosenTools?: boolean }): string {
   if (connection.lockedByOrganization) return t("agents.permissions_admin_blocked");
+  if (connection.connectionId === "computer") {
+    return connection.blocked && !connection.onlyChosenTools ? t("agents.permissions_connection_off") : t("agents.permissions_connection_on");
+  }
   if (connection.blocked && connection.onlyChosenTools) {
     return t("agents.permissions_only_chosen", { count: connection.tools.filter((tool) => tool.chosen !== null && tool.chosen !== "block").length });
   }

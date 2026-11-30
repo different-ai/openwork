@@ -1,12 +1,13 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { PersonalAgentPerson, PersonalAgentRole } from "@openwork/types/den/personal-agents";
+import type { PersonalAgentDetail, PersonalAgentPerson, PersonalAgentRole } from "@openwork/types/den/personal-agents";
 import { toast } from "sonner";
 import type { AutomationRun } from "@openwork/types/automations";
 
 import { DenApiError } from "@/app/lib/den";
 import { t } from "@/i18n";
 
+import { standingChatSessionId } from "./agent-chat-mode";
 import { agentChatFor, useAgentChatStore } from "./agent-chat-store";
 import { firstName } from "./agent-words";
 import type { AgentScope, AgentsRuntime } from "./agents-runtime";
@@ -161,5 +162,28 @@ export function useAgentActions(runtime: AgentsRuntime | null) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: agentListKey(runtime) }),
   });
-  return { runNow, setActive };
+  const duplicate = useMutation({
+    mutationKey: [...agentsQueryRoot(runtime), "duplicate"],
+    mutationFn: async (agentId: string) => {
+      if (!runtime) throw new Error(t("agents.start_sign_in"));
+      const created = await runtime.client.duplicatePersonalAgent(runtime.organizationId, agentId);
+      queryClient.setQueryData<PersonalAgentDetail[]>(agentListKey(runtime), (items) =>
+        items?.some((item) => item.agent.id === created.agent.id) ? items : [created, ...items ?? []]);
+      const { denBaseUrl, organizationId, principal, workspaceId } = runtime;
+      const store = useAgentChatStore.getState();
+      const sessionId = standingChatSessionId(created.agent.id);
+      store.open({ denBaseUrl, organizationId, principal, workspaceId, sessionId, agentId: created.agent.id, agentName: created.agent.name });
+      runtime.openSession(workspaceId, sessionId);
+      if (workspaceId) {
+        store.save(runtime, sessionId, { chatLinkPending: true });
+        await runtime.client.setPersonalAgentChat(organizationId, created.agent.id, { workspaceId, sessionId });
+        store.save(runtime, sessionId, { chatLinkPending: false });
+      }
+      return created;
+    },
+    onSuccess: (created) => { toast.success(t("agents.panel_duplicated", { name: created.agent.name })); },
+    onError: () => { toast.error(t("agents.panel_duplicate_failed")); },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: agentListKey(runtime) }),
+  });
+  return { runNow, setActive, duplicate };
 }

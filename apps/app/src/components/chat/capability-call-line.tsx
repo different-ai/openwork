@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import type { DynamicToolUIPart } from "ai"
-import { ChevronRight, ExternalLink, LoaderCircle, Lock, RefreshCcw } from "lucide-react"
+import { ChevronRight, ExternalLink, LoaderCircle, Lock, Monitor, RefreshCcw } from "lucide-react"
 
 import { useCreatedSkills } from "@/components/chat/created-skill-card"
 import { useOptionalMessageList } from "@/components/chat/message-list-provider"
@@ -52,6 +52,15 @@ export const OPENWORK_IDENTITY: ConnectorToolIdentity = {
   connectionId: null,
 }
 
+export const COMPUTER_IDENTITY: ConnectorToolIdentity = {
+  id: "computer",
+  name: "Computer",
+  iconUrl: null,
+  serviceUrl: null,
+  toolNamespace: null,
+  connectionId: "computer",
+}
+
 const OPENWORK_MARK_SRC = resolveExtensionIconSrc("/openwork-sidebar-mark.svg")
 
 export function isOpenWorkIdentity(connector: ConnectorToolIdentity): boolean {
@@ -85,6 +94,13 @@ export function ConnectorMark({ connector }: { connector: ConnectorToolIdentity 
     return (
       <span data-connector-icon={connector.id} data-connector-name={connector.name} title={connector.name} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
         <OpenWorkMark className="size-3.5 text-foreground" />
+      </span>
+    )
+  }
+  if (connector.id === COMPUTER_IDENTITY.id) {
+    return (
+      <span data-connector-icon={connector.id} data-connector-name={connector.name} title={connector.name} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
+        <Monitor className="size-3.5 text-foreground" strokeWidth={1.8} />
       </span>
     )
   }
@@ -231,7 +247,12 @@ export function CapabilityCallLine({
   const shareRequest = skillShareRequest(part)
   const skillSentence = savedSkillSentence(part)
     ?? (shareRequest ? skillShareSentence(shareLabels.get(part.toolCallId) ?? null) : null)
-  const mark = connector ?? (isOpenWorkSkillCall(part) || isOpenWorkActivity(part) ? OPENWORK_IDENTITY : null)
+  const mark = connector
+    ?? (part.toolName === "bash" || part.toolName === "look"
+      ? COMPUTER_IDENTITY
+      : isOpenWorkSkillCall(part) || isOpenWorkActivity(part)
+        ? OPENWORK_IDENTITY
+        : null)
   const nativeSentence = openWorkNativeSentence(part)
   const sentenceFor = (includeQuery: boolean): CapabilityCallSentence => skillSentence
     ? { service: null, ...skillSentence }

@@ -68,7 +68,7 @@ export function AgentCanUse({ runtime, agentId, onOpen }: {
                 <AgentConnectionLogo connectionId={connection.connectionId} name={connection.name} />
                 <span className="min-w-0">
                   <span className="block truncate text-[13px] font-medium text-dls-text">{connection.name}</span>
-                  <span className="block truncate text-xs text-dls-secondary">{connection.onlyChosenTools && connection.blocked
+                  <span className="block truncate text-xs text-dls-secondary">{connection.connectionId !== "computer" && connection.onlyChosenTools && connection.blocked
                     ? t("agents.can_use_only", { count: connection.tools.filter((tool) => tool.chosen !== null && tool.chosen !== "block").length })
                     : toolAccessSummary(connection)}</span>
                 </span>
