@@ -60,6 +60,7 @@ export { default as workbotAgentSendCheck } from "@openwork/features/flags/workb
 export { default as workbotCalmChat } from "@openwork/features/flags/workbot-calm-chat"
 export { default as workbotConfiguredEntry } from "@openwork/features/flags/workbot-configured-entry"
 export { default as workbotDocuments } from "@openwork/features/flags/workbot-documents"
+export { default as workbotLitellmMemberModel } from "@openwork/features/flags/workbot-litellm-member-model"
 export { default as workbotMobile } from "@openwork/features/flags/workbot-mobile"
 export { default as workbotWorkspaceAssistant } from "@openwork/features/flags/workbot-workspace-assistant"
 export { default as workspaceCreateLimit } from "@openwork/features/flags/workspace-create-limit"
