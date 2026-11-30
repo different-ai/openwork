@@ -1008,7 +1008,7 @@ export async function readOrganizationComputerRecord(organizationId: Organizatio
     features: {
       remoteDevices: true,
       computerUse: true,
-      remoteComputers: features.remoteComputers,
+      remoteComputers: true,
       browserUse: true,
       sandboxGateway: false,
     },

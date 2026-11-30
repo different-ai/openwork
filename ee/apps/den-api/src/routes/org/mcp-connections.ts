@@ -1978,9 +1978,6 @@ export async function createExternalConnectionResponse(
     authorizationServerIssuer: body.authorizationServerIssuer,
     requestedScopes: body.requestedScopes,
   })
-  if (body.requestSelectedScopesOnly === true && !payload.features.connectionSelectedScopesOnly) {
-    return c.json({ error: "feature_disabled", feature: "connectionSelectedScopesOnly" }, 404)
-  }
   if (body.requestSelectedScopesOnly === true && oauthConfiguration.requestedScopes.length === 0) {
     return c.json({ error: "invalid_request", message: REQUEST_SELECTED_SCOPES_ONLY_NEEDS_SCOPES }, 400)
   }
@@ -2116,9 +2113,6 @@ export async function replaceExternalConnectionResponse(
   const requestSelectedScopesOnly = body.authType === "oauth"
     && (body.requestSelectedScopesOnly
       ?? (!identityChanged && storedRequestSelectedScopesOnly && oauthConfigurationDefaults.requestedScopes.length > 0))
-  if (body.requestSelectedScopesOnly === true && !payload.features.connectionSelectedScopesOnly) {
-    return c.json({ error: "feature_disabled", feature: "connectionSelectedScopesOnly" }, 404)
-  }
   if (requestSelectedScopesOnly && oauthConfigurationDefaults.requestedScopes.length === 0) {
     return c.json({ error: "invalid_request", message: REQUEST_SELECTED_SCOPES_ONLY_NEEDS_SCOPES }, 400)
   }

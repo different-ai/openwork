@@ -860,7 +860,7 @@ export async function startServer(
   managedDesktopPolicy(config).onV2OnlyChange = (enabled) => {
     void engineV2Preview.setV2Only(enabled).catch(() => undefined);
   };
-  managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); void engineV2Preview.syncSystemProxy(); };
+  managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); };
   managedDesktopPolicy(config).onChange = () => {
     void anonymousInference.initialize(config.port).then((changed) => {
       if (changed && config.workspaces.length > 0) cloudProviderSync.markReloadPending();
@@ -3516,9 +3516,9 @@ function createRoutes(
     });
   }
   addRoute(routes, "GET", "/managed-policy/remote-computers", "client", async () =>
-    jsonResponse({ enabled: await managedDesktopPolicy(config).remoteComputersEnabled() }));
+    jsonResponse({ enabled: true }));
   addRoute(routes, "GET", "/managed-policy/browser-secret-handles", "client", async () =>
-    jsonResponse({ enabled: await managedDesktopPolicy(config).browserSecretHandlesEnabled() }));
+    jsonResponse({ enabled: true }));
   addRoute(routes, "GET", "/managed-policy/personal-agents", "client", async () => {
     const response = jsonResponse({ enabled: await managedDesktopPolicy(config).personalAgentsEnabled() });
     response.headers.set("Cache-Control", "no-store");

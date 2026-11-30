@@ -160,8 +160,8 @@ export async function browserSecretHandlesWorld(seed: Seed, denEnv: Record<strin
       siteName: `billing.localhost:${address.port}`,
       /** What the fixture site has received so far. */
       received: (): SecretSiteState => structuredClone(state),
-      /** A platform admin turns secret handles on for the organization, as /admin does. */
-      turnOnSecretHandles: () => enableOrganizationCapabilities(seed, den.admin, { browserSecretHandles: true }),
+      /** Secret handles are GA; kept as a no-op for proof compatibility. */
+      turnOnSecretHandles: async () => organizationId,
       /** A platform admin turns filling from a command on for the organization, as /admin does. */
       turnOnPrivateValues: () => enableOrganizationCapabilities(seed, den.admin, { privateValues: true }),
       async [Symbol.asyncDispose]() { await stack.disposeAsync(); },

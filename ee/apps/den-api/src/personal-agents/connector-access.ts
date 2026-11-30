@@ -21,8 +21,8 @@ export const COMPUTER_CONNECTION_TOOLS = [
   { name: "look", title: "Look at files on its own computer", annotations: { readOnlyHint: true } },
 ] as const
 
-export function personalAgentComputerOffered(organizationId: string): Promise<boolean> {
-  return organizationFeatureEnabled(normalizeDenTypeId("organization", organizationId), "remoteComputers")
+export async function personalAgentComputerOffered(_organizationId: string): Promise<boolean> {
+  return true
 }
 
 export async function personalAgentComputerOn(input: { scopes: ReadonlySet<string>; organizationId: string; memberId: string }): Promise<boolean> {

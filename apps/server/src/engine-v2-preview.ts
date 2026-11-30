@@ -152,7 +152,6 @@ export interface EngineV2Preview {
   warmWorkspace(workspaceId: string, directory: string): void;
   settleWorkspaceSkills(directory: string): Promise<void>;
   setV2Only(enabled: boolean): Promise<EngineV2PreviewStatus>;
-  syncSystemProxy(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -685,8 +684,6 @@ export function createEngineV2Preview(options: {
   });
   let allowRunning = true;
   const systemProxy = createEngineSystemProxy(config);
-  let sidecarSystemProxy = false;
-  let systemProxySync: Promise<void> = Promise.resolve();
   let running = false;
   let version: string | undefined;
   let pid: number | undefined;
@@ -1142,8 +1139,7 @@ export function createEngineV2Preview(options: {
     const globalSkills = globalSkillDirectories();
     const historyDatabase = await selectHistoryDatabase();
     const policy = managedDesktopPolicy(config);
-    const startedWithSystemProxy = systemProxy.wanted();
-    const systemProxyEnv = startedWithSystemProxy ? await systemProxy.env() : {};
+    const systemProxyEnv = systemProxy.wanted() ? await systemProxy.env() : {};
     const managed = await createManagedOpencodeV2Server({
       ...(policy.projectIsolationTransition() && contextBridge?.sandbox ? {
         isolateProjectConfig: async () => {
@@ -1174,7 +1170,6 @@ export function createEngineV2Preview(options: {
       onExit: (error) => engineExited(managed, error),
     });
     sidecar = managed;
-    sidecarSystemProxy = startedWithSystemProxy;
     if (!enabled || !allowRunning) {
       await closeSidecar();
       return;
@@ -1262,30 +1257,6 @@ export function createEngineV2Preview(options: {
     reportEngineFailure("exit", error);
     void closeSidecar().then(scheduleRestart);
   }
-
-  async function applySystemProxy(): Promise<void> {
-    if (!systemProxy.available || stopping) return;
-    await systemProxy.record(await managedDesktopPolicy(config).systemProxyEnabled());
-    if (startPromise) await startPromise.catch(() => undefined);
-    const mismatched = () => sidecar !== undefined && sidecarSystemProxy !== systemProxy.wanted();
-    if (!mismatched() || stopping) return;
-    await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
-      const active = sidecar;
-      if (!active || !mismatched() || stopping || !enabled || !allowRunning) return;
-      await assertSandboxEngineIdle(active);
-      await stopRuntime();
-      if (stopping || !enabled) return;
-      allowRunning = true;
-      await start().catch(recordStartError);
-    } });
-  }
-  function syncSystemProxy(): Promise<void> {
-    systemProxySync = systemProxySync.then(applySystemProxy).catch(() => undefined);
-    return systemProxySync;
-  }
-
-  const signedOutSystemProxyCheck = systemProxy.available ? setTimeout(() => { void syncSystemProxy(); }, 30_000) : undefined;
-  signedOutSystemProxyCheck?.unref?.();
 
   async function stopRuntime(): Promise<void> {
     allowRunning = false;
@@ -1462,7 +1433,6 @@ export function createEngineV2Preview(options: {
 
   async function stop(): Promise<void> {
     stopping = true;
-    clearTimeout(signedOutSystemProxyCheck);
     autoUpgradeAbort.abort(new Error("Automatic upgrade paused while OpenWork closes."));
     await autoUpgradeJob;
     await v2OnlyJob;
@@ -1480,7 +1450,7 @@ export function createEngineV2Preview(options: {
     } else if (enabled && engineOrigin !== "reverted" && !(autoUpgradeEnabled && !chatRouting && !chosenV1Manually())) void start().catch(recordStartError);
   }
   if (!options.deferStart) startWhenReady();
-  return { start: startWhenReady, syncSystemProxy, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, refreshProviders,
+  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, refreshProviders,
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

@@ -439,9 +439,9 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   const watched = new Set();
   let remoteGeneration = 0;
   let remoteUpdateRevision = 0;
-  // `remoteComputers`: off, VMs are hidden and every chat uses a local computer.
-  let remoteEnabled = false;
-  let remoteRequested = false;
+  // Remote computers are GA; keep `setRemoteEnabled` for tests/runtime toggling.
+  let remoteEnabled = true;
+  let remoteRequested = true;
   let saved = null;
   let loadingChoices = null;
   let remembering = Promise.resolve();

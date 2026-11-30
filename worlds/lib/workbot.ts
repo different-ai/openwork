@@ -333,7 +333,7 @@ export async function bootWorkbot(stack: AsyncDisposableStack, preview?: { den: 
       } : {}),
     },
   });
-  const orgId = await enableWorkbot(den, signIn ? { workbotDocuments: true, ...options.features } : options.features);
+  const orgId = await enableWorkbot(den, options.features);
   if (gateway && upstream) {
     if (!den.database) throw new Error("The AI Gateway needs the world's own Den database.");
     await startAcmeGateway(stack, den.database.url, gateway);
@@ -665,7 +665,7 @@ export async function bootWorkbotOnDaytona(stack: AsyncDisposableStack, place: P
   });
   stack.defer(() => workbot.stop().catch(() => undefined));
   await verifyWorkbotPreviews(workbotPreview, runnerPreview);
-  const orgId = await enableWorkbot(den, options.computerSnapshot ? { remoteComputers: true, workbotDocuments: true } : {});
+  const orgId = await enableWorkbot(den, {});
   const world: WorkbotWorld = {
     den, orgId, workbotUrl: workbotPreview.browserOrigin, workbotInternal: workbotPreview.browserOrigin,
     denWebPublic: den.ref.webUrl, runnerUrl: runnerPreview.browserOrigin, secrets,

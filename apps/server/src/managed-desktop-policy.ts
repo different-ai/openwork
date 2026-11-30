@@ -521,14 +521,6 @@ class ManagedDesktopPolicy {
       || (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) throw new Error("Untrusted Den origin");
     return url.origin;
   }
-  private async readSignedOutFeatures(): Promise<Record<string, unknown>> {
-    const origin = await this.signedOutDenOrigin();
-    const response = await externalFetch(new URL("/v1/features", origin).href, { headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(DEN_READ_ATTEMPT_TIMEOUT_MS) });
-    if (!response.ok) throw new Error("Feature verification failed");
-    const payload: unknown = await response.json();
-    const features = isRecord(payload) && isRecord(payload.features) ? payload.features : payload;
-    return isRecord(features) ? features : {};
-  }
   private desktopFresh(): boolean {
     return performance.now() - this.sandboxDesktopSentAt < this.sandboxFreshnessMs;
   }
@@ -566,32 +558,6 @@ class ManagedDesktopPolicy {
     await this.verifySandboxHostAuthority();
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition || this.sandboxOrgForce) throw this.sandboxOnly();
     this.identityChanged(generation);
-  }
-
-  async systemProxyEnabled(): Promise<boolean | undefined> {
-    const session = this.session;
-    const generation = this.generation;
-    try {
-      let features: Record<string, unknown>;
-      if (session) {
-        const payload = await this.readDenJson(session, "/v1/org", generation);
-        features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
-      } else {
-        features = await this.readSignedOutFeatures();
-      }
-      this.identityChanged(generation);
-      return features.desktopSystemProxy === true;
-    } catch {
-      return undefined;
-    }
-  }
-
-  async remoteComputersEnabled(): Promise<boolean> {
-    return this.organizationFeatureEnabled("remoteComputers");
-  }
-
-  async browserSecretHandlesEnabled(): Promise<boolean> {
-    return this.organizationFeatureEnabled("browserSecretHandles");
   }
 
   cachedPersonalAgentsEnabled(): boolean {
@@ -650,7 +616,7 @@ class ManagedDesktopPolicy {
     return { ok: false, code: "den_unavailable" };
   }
 
-  private async organizationFeatureEnabled(key: "remoteComputers" | "browserSecretHandles" | "privateValues"): Promise<boolean> {
+  private async organizationFeatureEnabled(key: "privateValues"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

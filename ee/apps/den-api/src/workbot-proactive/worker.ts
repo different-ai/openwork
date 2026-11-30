@@ -74,7 +74,6 @@ export function defaultAgentWakeDeps(): AgentBriefWakeDeps {
     requestedChecks: readAgentCheckRequests,
     checkGate: async ({ organizationId, memberId, userId }) => {
       if (!(await agentCheckGateAllowed(organizationId, userId))) return null
-      markFeaturesUsed({ organizationId, memberId, keys: ["workbotAgentCheckGate"] })
       return {
         mail: (input) => readMemberGmailArrivals({ organizationId, orgMembershipId: memberId, ...input }),
         model: checkGateModel ? async (request, skipAt) => {
@@ -83,9 +82,8 @@ export function defaultAgentWakeDeps(): AgentBriefWakeDeps {
         } : null,
       }
     },
-    sendCheck: async ({ organizationId, memberId, userId }) => {
+    sendCheck: async ({ organizationId, userId }) => {
       if (!sendCheck || !(await agentSendCheckAllowed(organizationId, userId))) return null
-      markFeaturesUsed({ organizationId, memberId, keys: ["workbotAgentSendCheck"] })
       return async (input) => {
         await assertFundedUserAllowed(userId)
         return sendCheck(input)

@@ -72,7 +72,7 @@ test("the remote-session actions are tools of their own, named for clients that 
   assert.equal(tools.some(tool => tool.name === "remote_session_attach"), false)
 })
 
-test("without the flag a started session says nothing about events and poll delivery is not offered", async () => {
+test("registers the desktop runner before exercising events and watches", async () => {
   const minted = await den.as(org.owner, org.orgId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1,
     capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"],
@@ -83,12 +83,6 @@ test("without the flag a started session says nothing about events and poll deli
     computer: { label: "Thread laptop", platform: "darwin", appVersion: "1.6.0" },
     workspaces: [{ workspaceId: "fixture-workspace", name: "Fixture", active: true, engine: "v2", defaultModel: null, models: [] }],
   })).status, 200)
-  const created = await create(token)
-  assert.equal(created.isError, false, created.raw)
-  assert.equal(field(created.body, "event"), undefined)
-  assert.deepEqual(list(field((await rpc("events/list")).result, "events")).map(event => event.delivery), [["webhook"], ["webhook"]])
-  assert.equal(field((await rpc("events/poll", { name: SESSION, arguments: { commandId: text(field(created.body, "commandId"), "command") } })).error, "code"), -32601)
-  assert.equal((await den.setFeature(org.orgId, "mcpThreads", true)).status, 200)
 })
 
 test("a started session names its event, and a poll reports each settled change once", async () => {

@@ -10,7 +10,6 @@ import type { ServerConfig } from "../src/types.js";
 
 const VALUE = 'fake "quoted" \\ pass wörd ✓ & <b> 100% a+b=c';
 const SESSION = "conversation-one";
-const features = { remoteComputers: true, browserSecretHandles: true };
 const logged: string[] = [];
 const cleanup: (() => unknown)[] = [];
 let temp = "";
@@ -34,7 +33,7 @@ beforeAll(async () => {
   // The organization as the server reads it: its rollouts, and permissions that leave the host usable.
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
     const path = new URL(request.url).pathname;
-    return path === "/v1/org" ? Response.json({ features }) : path === "/v1/me/desktop-config" ? Response.json({ agentPermissions: { rules: [] } }) : new Response(null, { status: 404 });
+    return path === "/v1/org" ? Response.json({ features: {} }) : path === "/v1/me/desktop-config" ? Response.json({ agentPermissions: { rules: [] } }) : new Response(null, { status: 404 });
   } });
   cleanup.push(() => den.stop());
   config = {
@@ -94,15 +93,6 @@ test("cloud enrollment and approval stay disabled even with both rollouts and gu
 test("a disabled route never parses or echoes a malformed enrollment or approval", async () => {
   for (const path of ["/cloud-computer/secrets", "/cloud-computer/request"]) {
     expect(await call("POST", path, `{"value":"${VALUE}`)).toMatchObject({ status: 404, json: { code: "feature_disabled" } });
-  }
-});
-
-test("rollout changes cannot re-enable cloud secret enrollment or approval", async () => {
-  for (const off of ["browserSecretHandles", "remoteComputers"] as const) {
-    features[off] = false;
-    try {
-      for (const [method, path, body] of routes) expect(await call(method, path, body)).toMatchObject({ status: 404, json: { code: "feature_disabled" } });
-    } finally { features[off] = true; }
   }
 });
 
