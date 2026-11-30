@@ -23,6 +23,7 @@ import { agentToolLimitScopes } from "../mcp/workbot-turn-limits.js"
 import { peopleMemberCondition } from "../setup-agent-members.js"
 import { personalAgentPeople, personOrUnknown, type PersonalAgentCaller } from "./access.js"
 import { EMPTY_PERSONAL_AGENT_AUDIENCE, personalAgentAudiences, replacePersonalAgentAudience } from "./audience.js"
+import { responsorAgentMember } from "./agent-member.js"
 import { deletePersonalAgentLoans } from "./share-cleanup.js"
 import { listPersonalAgentEvents, recordPersonalAgentEvent, type PersonalAgentEventAction } from "./events.js"
 import { personalAgentRepository } from "./repository.js"
@@ -124,6 +125,7 @@ async function adminItems(organizationId: string, agents: AgentRow[]): Promise<P
         id: agent.id,
         organizationId: agent.organization_id,
         ownerMemberId: agent.owner_member_id,
+        memberId: agent.member_id ?? null,
         name: agent.name,
         state: agent.state,
         currentRevisionId: agent.current_revision_id,
@@ -198,6 +200,7 @@ export async function changeAdminPersonalAgent(caller: PersonalAgentCaller, agen
       inArray(AutomationRunTable.automation_id, tx.select({ id: AutomationTable.id }).from(AutomationTable).where(routines)),
     ))
     await tx.update(PersonalAgentTable).set(patch).where(filter)
+    await responsorAgentMember(tx, agent.organization_id, agent.id, newOwnerId)
     await tx.delete(PersonalAgentRoutineStateTable).where(and(
       eq(PersonalAgentRoutineStateTable.organization_id, agent.organization_id), eq(PersonalAgentRoutineStateTable.agent_id, agent.id),
     ))

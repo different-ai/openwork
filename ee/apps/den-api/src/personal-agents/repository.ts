@@ -21,6 +21,7 @@ import { readSubjectToolPolicies, readSubjectToolPolicy, replaceSubjectToolPolic
 import { peopleMemberCondition } from "../setup-agent-members.js"
 import { canManagePersonalAgent, organizationAllowsPersonalAgentSharing, personalAgentAccessRows, personalAgentPeople, personOrUnknown, PERSONAL_AGENT_SHARING_ADMINS_ONLY, type PersonalAgentAccess, type PersonalAgentCaller, type PersonalAgentTransaction } from "./access.js"
 import { EMPTY_PERSONAL_AGENT_AUDIENCE, personalAgentAudiences } from "./audience.js"
+import { archiveAgentMember, ensurePersonalAgentMember, insertAgentMemberRow, syncAgentMemberConnectionGrantsInTransaction } from "./agent-member.js"
 import { deletePersonalAgentLoans } from "./share-cleanup.js"
 import { recordPersonalAgentEvent } from "./events.js"
 import { openPersonalAgentRequestCounts } from "./requests.js"
@@ -37,6 +38,7 @@ function mapAgent(row: AgentRow): PersonalAgent {
     id: row.id,
     organizationId: row.organization_id,
     ownerMemberId: row.owner_member_id,
+    memberId: row.member_id ?? null,
     name: row.name,
     state: row.state,
     currentRevisionId: row.current_revision_id,
@@ -107,7 +109,12 @@ function duplicateEntry(error: unknown): boolean {
 async function details(rows: Awaited<ReturnType<typeof personalAgentAccessRows>>, input: PersonalAgentCaller): Promise<PersonalAgentDetail[]> {
   if (rows.length === 0) return []
   const caller = { ...input, memberId: normalizeDenTypeId("member", input.memberId) }
-  const agents = rows.map(({ agent }) => agent)
+  const provisioned = await Promise.all(rows.map(async (entry) => {
+    if (entry.agent.member_id) return entry
+    const identity = await ensurePersonalAgentMember(caller.organizationId, entry.agent.id)
+    return identity ? { ...entry, agent: { ...entry.agent, member_id: identity.memberId } } : entry
+  }))
+  const agents = provisioned.map(({ agent }) => agent)
   const ids = agents.map((agent) => agent.id)
   const [revisions, shares, routines, requests, audiences, chats, sharingAllowed, toolPolicies] = await Promise.all([
     db.$primary.select().from(PersonalAgentRevisionTable)
@@ -133,7 +140,7 @@ async function details(rows: Awaited<ReturnType<typeof personalAgentAccessRows>>
       adminBudgetMicros: agent.admin_monthly_budget_micros,
     }))),
   ])
-  return rows.map(({ agent, role, directlyListed, teamIds }) => {
+  return provisioned.map(({ agent, role, directlyListed, teamIds }) => {
     const revision = revisionById.get(agent.current_revision_id)
     const usage = spend.get(agent.id)
     if (!revision || !usage) throw new Error("personal_agent_detail_not_found")
@@ -192,6 +199,9 @@ export const personalAgentRepository = {
     }
     try {
       await db.transaction(async (tx) => {
+        const organizationId = normalizeDenTypeId("organization", input.organizationId)
+        const ownerMemberId = normalizeDenTypeId("member", input.ownerMemberId)
+        const agentMemberId = await insertAgentMemberRow(tx, { organizationId, sponsorMemberId: ownerMemberId })
         await tx.insert(PersonalAgentRevisionTable).values({
           id: revisionId,
           agent_id: agentId,
@@ -204,9 +214,10 @@ export const personalAgentRepository = {
         })
         await tx.insert(PersonalAgentTable).values({
           id: agentId,
-          organization_id: normalizeDenTypeId("organization", input.organizationId),
-          owner_member_id: normalizeDenTypeId("member", input.ownerMemberId),
-          created_by_member_id: normalizeDenTypeId("member", input.ownerMemberId),
+          organization_id: organizationId,
+          owner_member_id: ownerMemberId,
+          member_id: agentMemberId,
+          created_by_member_id: ownerMemberId,
           idempotency_key: input.definition.idempotencyKey ?? null,
           legacy_connector_access: input.legacyConnectorAccess,
           never_connection_ids: input.neverConnectionIds.length ? input.neverConnectionIds : null,
@@ -219,6 +230,15 @@ export const personalAgentRepository = {
         })
         if (Object.keys(input.toolPolicy.connections).length || Object.keys(input.toolPolicy.tools).length) {
           await replaceSubjectToolPolicy({ organizationId: input.organizationId, kind: "agent", id: agentId }, input.toolPolicy, input.ownerMemberId, tx)
+          await syncAgentMemberConnectionGrantsInTransaction(tx, {
+            organizationId,
+            agentId,
+            agentMemberId,
+            sponsorMemberId: ownerMemberId,
+            legacyConnectorAccess: input.legacyConnectorAccess,
+            neverConnectionIds: input.neverConnectionIds,
+            policy: input.toolPolicy,
+          })
         }
       })
     } catch (error) {
@@ -259,7 +279,21 @@ export const personalAgentRepository = {
       const now = new Date(input.now)
       const subject = { organizationId: input.organizationId, kind: "agent", id: agent.id } as const
       const toolsChanged = input.toolPolicy !== undefined && toolPolicyFingerprint(input.toolPolicy) !== toolPolicyFingerprint(await readSubjectToolPolicy(subject, tx))
-      if (toolsChanged && input.toolPolicy) await replaceSubjectToolPolicy(subject, input.toolPolicy, input.actorMemberId ?? input.ownerMemberId, tx)
+      if (toolsChanged && input.toolPolicy) {
+        await replaceSubjectToolPolicy(subject, input.toolPolicy, input.actorMemberId ?? input.ownerMemberId, tx)
+        const identity = await ensurePersonalAgentMember(input.organizationId, agent.id, tx)
+        if (identity) {
+          await syncAgentMemberConnectionGrantsInTransaction(tx, {
+            organizationId: normalizeDenTypeId("organization", input.organizationId),
+            agentId: agent.id,
+            agentMemberId: identity.memberId,
+            sponsorMemberId: identity.sponsorMemberId,
+            legacyConnectorAccess: agent.legacy_connector_access,
+            neverConnectionIds: agent.never_connection_ids,
+            policy: input.toolPolicy,
+          })
+        }
+      }
       const changed = {
         name: input.changes.name !== undefined && input.changes.name !== agent.name,
         brief: definition.brief !== current.brief,
@@ -326,6 +360,7 @@ export const personalAgentRepository = {
       const now = new Date(input.now)
       await tx.update(PersonalAgentTable).set({ state: "archived", archived_at: now, updated_at: now })
         .where(eq(PersonalAgentTable.id, agent.id))
+      await archiveAgentMember(tx, input.organizationId, agent.id, now)
       await archiveAgentRoutines(tx, { agentId: agent.id, now: input.now })
       return true
     })

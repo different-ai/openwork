@@ -1,5 +1,5 @@
 import type { PersonalAgentDetail } from "@openwork/types/den/personal-agents";
-import { BookOpen, ChevronRight, Clock, Play, SlidersHorizontal, X } from "lucide-react";
+import { BookOpen, ChevronRight, Clock, Copy, Play, SlidersHorizontal, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -149,6 +149,16 @@ function AgentPanelBody({ runtime, agent, view, compact, setView }: {
             <Play aria-hidden="true" />{t("agents.panel_run_now")}
           </Button>
           {canManage && agent.canShare !== false && <AgentShare runtime={runtime} agent={agent} />}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-agent-duplicate
+            disabled={actions.duplicate.isPending}
+            onClick={() => actions.duplicate.mutate(agentId)}
+          >
+            <Copy aria-hidden="true" />{t("agents.panel_duplicate")}
+          </Button>
           <Button type="button" variant="ghost" size="sm" onClick={() => setView("settings")}>
             <SlidersHorizontal aria-hidden="true" />{t("agents.panel_settings_button")}
           </Button>

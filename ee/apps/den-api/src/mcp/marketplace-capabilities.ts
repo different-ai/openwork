@@ -324,6 +324,7 @@ function grantRole(member: McpMemberIdentity, grants: GrantRow[]) {
     grants,
     memberId: member.orgMembershipId,
     teamIds: member.teamIds,
+    includeOrgWide: member.includeOrgWide,
   })
 }
 

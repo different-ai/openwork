@@ -114,6 +114,7 @@ export const personalAgentSchema = z.object({
   id: idSchema,
   organizationId: idSchema,
   ownerMemberId: idSchema,
+  memberId: idSchema.nullable().default(null),
   name: z.string().trim().min(1).max(PERSONAL_AGENT_NAME_MAX_LENGTH),
   state: personalAgentStateSchema,
   currentRevisionId: idSchema,
@@ -477,8 +478,24 @@ export const personalAgentConnectionToolsSchema = z.object({
 }).meta({ ref: "PersonalAgentConnectionTools" })
 export type PersonalAgentConnectionTools = z.infer<typeof personalAgentConnectionToolsSchema>
 
+export const personalAgentSkillSchema = z.object({
+  id: idSchema,
+  capability: z.string().max(400),
+  name: z.string().max(160),
+  title: z.string().max(240),
+  description: z.string().max(500),
+  granted: z.boolean(),
+}).meta({ ref: "PersonalAgentSkill" })
+export type PersonalAgentSkill = z.infer<typeof personalAgentSkillSchema>
+
+export const setPersonalAgentSkillSchema = z.object({
+  granted: z.boolean(),
+}).strict().meta({ ref: "SetPersonalAgentSkill" })
+export type SetPersonalAgentSkill = z.infer<typeof setPersonalAgentSkillSchema>
+
 export const personalAgentToolCatalogSchema = z.object({
   connections: z.array(personalAgentConnectionToolsSchema),
+  skills: z.array(personalAgentSkillSchema).default([]),
 }).meta({ ref: "PersonalAgentToolCatalog" })
 export type PersonalAgentToolCatalog = z.infer<typeof personalAgentToolCatalogSchema>
 

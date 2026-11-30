@@ -9,6 +9,8 @@ import { remoteTranscriptToUIMessages } from "@/lib/remote-transcript-messages";
 
 type PendingMessage = SendPersonalAgentChatMessage & { createdAt: number };
 
+export const APPROVAL_CONTINUE_PREFIX = "approval_continue_";
+
 function userMessage(clientMessageId: string, text: string, created: number): UIMessage {
   return {
     id: `agent-user:${clientMessageId}`,
@@ -22,7 +24,9 @@ export function agentThreadMessages(turns: readonly PersonalAgentChatTurn[], pen
   const messages: UIMessage[] = [];
   for (const turn of turns) {
     const created = Date.parse(turn.createdAt);
-    messages.push(userMessage(turn.clientMessageId, turn.message, created));
+    if (!turn.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+      messages.push(userMessage(turn.clientMessageId, turn.message, created));
+    }
     const runnerParts = turn.parts ?? [];
     const text = turn.reply ?? "";
     const parts: RemoteSessionTranscriptMessage["parts"] = text.trim()
@@ -51,7 +55,7 @@ export function agentThreadMessages(turns: readonly PersonalAgentChatTurn[], pen
       });
     }
   }
-  if (pending && !turns.some((turn) => turn.clientMessageId === pending.clientMessageId)) {
+  if (pending && !pending.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) && !turns.some((turn) => turn.clientMessageId === pending.clientMessageId)) {
     messages.push(userMessage(pending.clientMessageId, pending.message, pending.createdAt));
   }
   return messages;

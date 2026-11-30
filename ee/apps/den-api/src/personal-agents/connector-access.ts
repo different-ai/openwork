@@ -29,7 +29,12 @@ export async function personalAgentComputerOn(input: { scopes: ReadonlySet<strin
   if (!await personalAgentComputerOffered(input.organizationId)) return false
   const access = await personalAgentConnectorAccess(input)
   const reachable = access && await personalAgentConnectionToolFilter(access, COMPUTER_CONNECTION_ID)
-  return Boolean(reachable && COMPUTER_CONNECTION_TOOLS.every(({ name }) => reachable(name)))
+  return Boolean(
+    access
+    && reachable
+    && COMPUTER_CONNECTION_TOOLS.some(({ name }) => reachable(name))
+    && COMPUTER_CONNECTION_TOOLS.every(({ name }) => !access.toolBlocked(COMPUTER_CONNECTION_ID, name)),
+  )
 }
 
 type ConnectorDefaults = { defaultConnectorsOff?: boolean; legacyConnectorAccess: boolean; neverConnectionIds: readonly string[] }

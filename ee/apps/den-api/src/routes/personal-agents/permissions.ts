@@ -1,11 +1,12 @@
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
-import { createPersonalAgentChangeRequestSchema, decidePersonalAgentRequestSchema, personalAgentRequestListSchema, personalAgentRequestSchema, personalAgentToolCatalogSchema, setPersonalAgentSharedLoginSchema } from "@openwork/types/den/personal-agents"
+import { createPersonalAgentChangeRequestSchema, decidePersonalAgentRequestSchema, personalAgentRequestListSchema, personalAgentRequestSchema, personalAgentToolCatalogSchema, setPersonalAgentSharedLoginSchema, setPersonalAgentSkillSchema } from "@openwork/types/den/personal-agents"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { getCatalog } from "../../mcp/index.js"
 import { jsonResponse, notFoundSchema } from "../../openapi.js"
 import { personalAgentAccess, personalAgentOwnerScope } from "../../personal-agents/access.js"
+import { setPersonalAgentSkillGrant } from "../../personal-agents/agent-member.js"
 import { PERSONAL_AGENT_MEMORY_ERRORS } from "../../personal-agents/memory.js"
 import { personalAgentToolCatalog } from "../../personal-agents/permissions-catalog.js"
 import { personalAgentRepository } from "../../personal-agents/repository.js"
@@ -19,6 +20,7 @@ const idSchema = z.string().min(1).max(160)
 const agent = z.object({ id: idSchema })
 const request = agent.extend({ requestId: idSchema })
 const sharedLogin = agent.extend({ connectionId: idSchema })
+const skillParam = agent.extend({ skillId: idSchema })
 const errorSchema = z.object({ error: z.string(), message: z.string().optional() })
 const notFound = { error: "personal_agent_not_found" }
 const requestNotFound = { error: "personal_agent_request_not_found" }
@@ -41,6 +43,10 @@ function failure(error: unknown) {
       case "personal_agent_change_stale": return { status: 409, body: { error: error.message, message: "This agent or routine changed since this was asked. Ask for the change again." } } as const
       case "personal_agent_forbidden": return { status: 403, body: forbidden } as const
       case "personal_agent_not_found": return { status: 404, body: notFound } as const
+      case "personal_agent_skill_not_found": {
+        const status: 404 = 404
+        return { status, body: { error: error.message } }
+      }
       case "personal_agent_routine_not_found": return { status: 404, body: { error: error.message, message: "That routine does not belong to this agent." } } as const
       case "personal_agent_request_decided": return { status: 409, body: { error: error.message, message: "Someone already decided this request." } } as const
       case "personal_agent_routine_required": return { status: 409, body: { error: error.message, message: "Create a routine for this agent first." } } as const
@@ -128,6 +134,27 @@ export function registerPersonalAgentPermissionsRoutes<T extends { Variables: Ro
     try {
       await setPersonalAgentSharedLogin(member, access, connectionId, c.req.valid("json").shared)
       return c.json(await personalAgentToolCatalog(member, current.revision.toolPolicy, access, await getCatalog(app, c.env ?? undefined)))
+    } catch (error) {
+      const refused = failure(error)
+      if (!refused) throw error
+      return c.json(refused.body, refused.status)
+    }
+  })
+
+  app.put("/v1/personal-agents/:id/skills/:skillId", describe({
+    operationId: "setPersonalAgentSkill", summary: "Grant or remove a skill for an agent", description: "Shares one of your accessible skills with the agent, or removes it. Returns the updated tools and skills.",
+    responses: { 200: jsonResponse("Tools and skills.", personalAgentToolCatalogSchema), 403: jsonResponse("You cannot change this agent's skills.", errorSchema), 404: jsonResponse("Agent or skill not found.", notFoundSchema) },
+  }), orgMemberRoute(), gate, paramValidator(skillParam), jsonValidator(setPersonalAgentSkillSchema), async (c) => {
+    const member = caller(c)
+    const { id, skillId } = c.req.valid("param")
+    const access = await personalAgentAccess(member, id)
+    if (!access) return c.json(notFound, 404)
+    const current = await personalAgentRepository.get({ ...personalAgentOwnerScope(access), agentId: access.agentId })
+    if (!current) return c.json(notFound, 404)
+    try {
+      await setPersonalAgentSkillGrant(member, access, skillId, c.req.valid("json").granted)
+      const updated = await personalAgentRepository.get({ ...personalAgentOwnerScope(access), agentId: access.agentId }) ?? current
+      return c.json(await personalAgentToolCatalog(member, updated.revision.toolPolicy, access, await getCatalog(app, c.env ?? undefined)))
     } catch (error) {
       const refused = failure(error)
       if (!refused) throw error

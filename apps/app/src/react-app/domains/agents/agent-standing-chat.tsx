@@ -13,7 +13,7 @@ import { AgentChatDock } from "./agent-chat-dock";
 import { AgentStarterChoices } from "./agent-greeting";
 import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
-import { agentThreadTimeline } from "./agent-thread-messages";
+import { agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
 import { AgentChangeRequest } from "./agent-change-request";
 import { agentConnectorIdentities } from "./agent-connection-logo";
 import { AgentToolReceipt, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
@@ -49,6 +49,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const [text, setText] = useState("");
   const [queued, setQueued] = useState<ThreadSend | null>(null);
   const held = useRef<ThreadSend | null>(null);
+  const hadRunning = useRef(false);
   const hold = (message: ThreadSend | null) => {
     held.current = message;
     setQueued(message);
@@ -75,8 +76,13 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     queryKey,
     queryFn: async ({ signal }) => {
       const data = await runtime.client.getPersonalAgentThread(runtime.organizationId, agentId, signal);
+      const nowRunning = data.turns.some((turn) => turn.status === "running");
+      if (hadRunning.current && !nowRunning) {
+        void queryClient.invalidateQueries({ queryKey: agentsQueryRoot(runtime) });
+      }
+      hadRunning.current = nowRunning;
       const waiting = held.current;
-      if (waiting && !paused && !sendInProgress.current && !data.turns.some((turn) => turn.status === "running")) {
+      if (waiting && !paused && !sendInProgress.current && !nowRunning) {
         sendInProgress.current = true;
         hold(null);
         setTimeout(() => send.mutate(waiting), 0);
@@ -132,6 +138,19 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     });
     setText("");
   }
+  function continueAfterApproval(requestId: string) {
+    if (disabled) return;
+    pinned.current = true;
+    const clientMessageId = `${APPROVAL_CONTINUE_PREFIX}${requestId.replace(/[^A-Za-z0-9_-]/g, "_").toLowerCase()}`;
+    const message = "Approved — continue with the previous request.";
+    if (busy || queued) {
+      if (!queued) hold({ input: { message, clientMessageId }, createdAt: Date.now() });
+      return;
+    }
+    if (sendInProgress.current) return;
+    sendInProgress.current = true;
+    send.mutate({ input: { message, clientMessageId }, createdAt: Date.now() });
+  }
 
   return <div data-agent-thread className="flex h-full min-h-0 flex-col">
     <div role="log" aria-label={t("agents.chat_transcript")} className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
@@ -163,6 +182,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     </div>
     <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText}
       onSend={submit} disabled={disabled} sending={false}
+      onApprovalAllowed={continueAfterApproval}
       notice={<>
         {thread.isError && <div role="alert" className="mb-2 flex items-center justify-between gap-3 px-2 text-sm text-dls-secondary">
           {t("agents.chat_load_failed")}

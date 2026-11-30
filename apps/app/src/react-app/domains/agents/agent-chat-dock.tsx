@@ -20,11 +20,12 @@ export type AgentChatDockProps = {
   question?: ComposerQuestion;
   notice?: ReactNode;
   onStop?: () => void | Promise<void>;
+  onApprovalAllowed?: (requestId: string) => void;
 };
 
 const MESSAGE_LIMIT = 16_000;
 
-export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, disabled, sending, question, notice, onStop }: AgentChatDockProps) {
+export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed }: AgentChatDockProps) {
   const TextComposer = useContext(TextComposerSlot);
   const tooLong = draft.trim().length > MESSAGE_LIMIT;
   return (
@@ -41,7 +42,7 @@ export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, d
         sendLabel={t(sending ? "agents.chat_sending" : "agents.chat_send")}
         onStop={onStop}
         status={tooLong ? t("agents.chat_message_too_long") : undefined}
-        topAccessory={<AgentDockApproval sessionId={sessionId} />}
+        topAccessory={<AgentDockApproval sessionId={sessionId} onApprovalAllowed={onApprovalAllowed} />}
       />}
     </div>
   );
@@ -52,7 +53,7 @@ export function isBeingChosen(agent: PersonalAgentDetail, request: PersonalAgent
   return choosing || Object.keys(agent.revision.toolPolicy.tools[request.connectionId] ?? {}).length > 0;
 }
 
-function AgentDockApproval({ sessionId }: { sessionId: string }) {
+function AgentDockApproval({ sessionId, onApprovalAllowed }: { sessionId: string; onApprovalAllowed?: (requestId: string) => void }) {
   const runtime = useAgentsRuntime();
   const chat = useAgentChatStore((state) => agentChatFor(state.chats, runtime, sessionId));
   const agent = useAgentDetail(runtime, chat?.agentId);
@@ -71,8 +72,14 @@ function AgentDockApproval({ sessionId }: { sessionId: string }) {
     {request && <div data-composer-interaction="permission" className="px-4">
       <AgentToolDecision key={agentChatKey(runtime, request.id)} runtime={runtime} agent={agent} request={request}
         onChooseTools={() => useAgentChatStore.getState().setPanel(agentChatKey(chat, chat.sessionId), "settings")}
-        onAllowed={!request.runId ? undefined : () => {
+        onAllowed={() => {
         if (!request.requestedByCaller) return;
+        if (!request.runId) {
+          const morePending = (requests.data ?? []).some((entry) =>
+            entry.id !== request.id && entry.requestedByCaller && canDecideAgentToolRequest(entry) && isVisibleAgentRequest(agent, entry) && !isBeingChosen(agent, entry, choosing));
+          if (!morePending) onApprovalAllowed?.(request.id);
+          return;
+        }
         const previousRun = runs.data?.find((run) => run.id === request.runId);
         const firstRoutine = agent.routines.find((routine) => routine.state !== "archived");
         const routineId = previousRun?.automationId ?? (request.runId === chat.firstRunId ? chat.routineId : null) ?? firstRoutine?.id;
