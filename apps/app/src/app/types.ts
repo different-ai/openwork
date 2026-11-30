@@ -410,6 +410,8 @@ export type ModelBehaviorOption = {
   description: string;
 };
 
+export type GatewayModelAuthorization = { cloudProviderId: string; credentialSetId: string };
+
 export type ModelOption = {
   providerID: string;
   modelID: string;
@@ -427,7 +429,7 @@ export type ModelOption = {
   isRecommended?: boolean;
   source?: "cloud" | "gateway" | "local";
   organizationPinOrder?: number;
-  gatewayAuthorization?: { cloudProviderId: string; credentialSetId: string };
+  gatewayAuthorization?: GatewayModelAuthorization;
 };
 
 export type SelectedSessionSnapshot = {
