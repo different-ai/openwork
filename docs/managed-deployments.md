@@ -55,9 +55,9 @@ published release and approved customer-project install pass. Design and contrac
 4. **First sign-in**: open `https://<address>/setup` and enter the one-time code
    from the deployment's Secrets Manager secret (`ow-…-den-…`), field
    `DEN_INITIAL_ADMIN_BOOTSTRAP_CODE`. OpenWork never receives this code.
-   Configure SSO after setup. The installer has no outbound email input yet
-   (see Known limits): invitations are saved and shared with **Copy invite
-   link**.
+   Configure SSO after setup. Outbound email is off until it is set under
+   **Edit configuration** (see Outbound email); until then invitations are
+   saved and shared with **Copy invite link**.
 
 ## Gateway-backed AWS runtime
 
@@ -208,8 +208,9 @@ clear them or bypass throttling.
 
 With `managedDeploymentConfigUpdates` on (cloud only, off by default), an owner
 edits an installed AWS deployment without waiting for a newer installer:
-**Edit configuration** changes the first administrator email, adds the gateway
-runtime, or changes its cloud computers. Renaming is saved at once.
+**Edit configuration** changes the first administrator email, sets outbound
+email, adds the gateway runtime, or changes its cloud computers. Renaming is
+saved at once.
 
 - The change re-runs the installer the deployment already has, with the new
   values, through the same account-checked AWS CloudShell command an Update
@@ -228,6 +229,26 @@ runtime, or changes its cloud computers. Renaming is saved at once.
 - A change to the first administrator email matters before first sign-in or
   when no active owner is left. It never removes or replaces an administrator
   who has signed in.
+
+### Outbound email
+
+A managed AWS deployment sends invitations and sign-in codes through the
+customer's own SMTP relay, for example Amazon SES SMTP. It is off by default.
+
+1. Run **Update** if the deployment is not on the currently published
+   installer. Older installers do not know the mail settings, and the fields
+   stay locked until then.
+2. If the relay needs a sign-in, create one Secrets Manager secret in the
+   deployment's AWS account and region whose value is JSON with `username` and
+   `password` keys, encrypted with the default AWS-managed key. OpenWork is
+   given only its ARN and never reads the value.
+3. **Edit configuration → Outbound email**: sender address, SMTP host, port
+   (587 with STARTTLS by default; tick TLS for port 465) and the secret's ARN.
+   Review, then approve the command in AWS CloudShell.
+
+The API and web app restart with the new settings. If the secret cannot be read
+or lacks either key, the new tasks do not start and the run fails. Emptying every field turns outbound email off again. The sender must be an address the relay accepts (in SES, a verified identity, and
+the account out of the SES sandbox to reach unverified recipients).
 
 Agents cannot prepare configuration changes through MCP. Details, refusal codes
 and the kill switch: `docs/features/managed-deployment-config-updates/README.md`.
@@ -539,10 +560,8 @@ project.
 - The existing-VPC option still creates its own internet-facing load balancer;
   attaching to a shared load balancer is not offered yet.
 - No alert notifications yet: health is shown in OpenWork, not emailed.
-- No outbound email yet: the managed roots pass no `email_from`, `smtp` or
-  `resend_api_key` to the platform module, and Den has no in-product mail
-  settings. Den reports Email as "Not set up" and saves invitations without
-  sending them. Adding mail means new installer inputs (a sender address, a
-  relay host and a customer-owned secret reference, like the computer provider
-  key), which is not built.
+- Outbound email is SMTP only, AWS only, and set after installation under
+  **Edit configuration**; the create form and the Google Cloud installer have
+  no mail inputs. Without it Den reports Email as "Not set up" and saves
+  invitations without sending them.
 - Single NAT gateway and single-AZ database at the small size (cost over HA).

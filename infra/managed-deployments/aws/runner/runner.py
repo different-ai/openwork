@@ -84,6 +84,7 @@ def terraform_inputs():
         "managed_runtime_profile": managed_runtime_profile(),
         **network_inputs(),
         **assistant_inputs(),
+        **email_inputs(),
     }
 
 
@@ -102,6 +103,25 @@ def customer_secret_arn(name, required=False):
             not value.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}", value[len(prefix):]))):
         raise ValueError("a same-account, same-region Secrets Manager ARN is required: " + name)
     return value
+
+
+def email_inputs():
+    """Outbound mail through the customer's SMTP relay; credentials stay a reference."""
+    sender, host = os.environ.get("EMAIL_FROM", ""), os.environ.get("SMTP_HOST", "")
+    secret = customer_secret_arn("SMTP_CREDENTIALS_SECRET_ARN")
+    if not sender and not host and not secret:
+        return {}
+    if not re.fullmatch(r"[^@\s<>\"',;]{1,64}@[A-Za-z0-9.-]{1,253}", sender) or len(sender) > 254:
+        raise ValueError("outbound email needs a sender address")
+    if not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", host) or len(host) > 253:
+        raise ValueError("outbound email needs an SMTP hostname")
+    port = os.environ.get("SMTP_PORT") or "587"
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ValueError("invalid SMTP port")
+    return {"email": {
+        "from": sender, "smtp_host": host, "smtp_port": int(port), "smtp_secure": boolean_input("SMTP_SECURE"),
+        "credentials_secret_arn": secret,
+    }}
 
 
 def managed_runtime_profile():
@@ -153,12 +173,12 @@ def assistant_inputs():
         snapshot = os.environ.get("HEADLESS_COMPUTER_SNAPSHOT", "")
         if not snapshot or len(snapshot) > 512 or any(ord(c) < 32 for c in snapshot):
             raise ValueError("Daytona computers require a snapshot")
-        api_url = os.environ.get("DAYTONA_API_URL", "https://app.daytona.io/api")
+        api_url = os.environ.get("DAYTONA_API_URL") or "https://app.daytona.io/api"
         parsed_api = urlsplit(api_url)
         if (parsed_api.scheme != "https" or not parsed_api.hostname or parsed_api.username is not None
                 or parsed_api.password is not None or parsed_api.query or parsed_api.fragment):
             raise ValueError("the Daytona API endpoint must use HTTPS without credentials or a query")
-        target = os.environ.get("DAYTONA_TARGET", "us")
+        target = os.environ.get("DAYTONA_TARGET") or "us"
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", target):
             raise ValueError("invalid Daytona target")
         values["headless_computer"]["snapshot"] = snapshot

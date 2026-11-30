@@ -39,6 +39,23 @@ const modelBaseUrlSchema = z.string().trim().max(2048).url().refine((value) => {
   return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash
 }, "Use an HTTPS endpoint without credentials, query parameters or a fragment.")
 
+const SECRET_ARN = /^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$/
+/**
+ * Outbound mail for invitations and sign-in codes, through any SMTP relay.
+ * Credentials are a reference only: a customer-created secret whose value is
+ * JSON with `username` and `password` keys. A relay without sign-in needs none.
+ */
+export const awsEmailSchema = z.object({
+  from: z.string().trim().max(254).email("Enter the address OpenWork sends from, such as openwork@example.com."),
+  smtpHost: z.string().trim().toLowerCase().max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, "Enter the SMTP server's hostname, such as email-smtp.us-east-1.amazonaws.com."),
+  smtpPort: z.number().int().min(1, "Enter a port from 1 to 65535.").max(65535, "Enter a port from 1 to 65535.").default(587),
+  smtpSecure: z.boolean().default(false),
+  smtpCredentialsSecretArn: z.string().trim().max(2048)
+    .regex(SECRET_ARN, "Enter the complete ARN of a Secrets Manager secret with username and password keys, without a JSON field or version suffix.").optional(),
+}).strict()
+export type AwsEmail = z.infer<typeof awsEmailSchema>
+
 export const awsAssistantsSchema = z.object({
   headlessRunnerEnabled: z.boolean().default(false),
   workbotEnabled: z.boolean().default(false),
@@ -73,6 +90,7 @@ const awsTargetFields = {
   route53ZoneId: z.string().trim().regex(/^Z[A-Z0-9]{1,31}$/, "Enter the Route 53 hosted zone ID, starting with Z."),
   network: awsNetworkSchema.default({ mode: "dedicated" }),
   assistants: awsAssistantsSchema.default({ headlessRunnerEnabled: false, workbotEnabled: false, slackAssistantEnabled: false, computerProvider: "off" }),
+  email: awsEmailSchema.optional(),
 }
 
 /** Request parsing retains an omitted profile so only the create route can choose a rollout-aware default. */
@@ -109,6 +127,10 @@ export const awsTargetSchema = z.object({ ...awsTargetFields, runtimeProfile: aw
     if (arn && typeof arn === "string" && !arn.startsWith(`arn:aws:secretsmanager:${target.region}:${target.accountId}:secret:`)) {
       context.addIssue({ code: "custom", path: ["assistants", key], message: "Use a Secrets Manager secret in this deployment's AWS account and region." })
     }
+  }
+  const credentials = target.email?.smtpCredentialsSecretArn
+  if (credentials && !credentials.startsWith(`arn:aws:secretsmanager:${target.region}:${target.accountId}:secret:`)) {
+    context.addIssue({ code: "custom", path: ["email", "smtpCredentialsSecretArn"], message: "Use a Secrets Manager secret in this deployment's AWS account and region." })
   }
   const network = target.network
   if (network.mode !== "existing") return
@@ -242,6 +264,7 @@ export const deploymentConfigurationFieldSchema = z.enum([
   "target.assistants.modelProtocol", "target.assistants.modelBaseUrl", "target.assistants.model", "target.assistants.modelSecretArn",
   "target.assistants.computerProvider", "target.assistants.computerSecretArn", "target.assistants.computerSnapshot",
   "target.assistants.daytonaApiUrl", "target.assistants.daytonaTarget",
+  "target.email.from", "target.email.smtpHost", "target.email.smtpPort", "target.email.smtpSecure", "target.email.smtpCredentialsSecretArn",
 ])
 export type DeploymentConfigurationField = z.infer<typeof deploymentConfigurationFieldSchema>
 export const deploymentConfigurationEffectSchema = z.enum(["saved_immediately", "restarts_den", "restarts_runner", "adds_gateway_runtime"])

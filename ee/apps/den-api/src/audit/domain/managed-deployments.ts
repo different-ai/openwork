@@ -14,7 +14,10 @@ type ConfigurationChangeEvidence = {
 
 function snapshot(name: string, configuration: ManagedDeploymentAuditConfiguration): AuditSnapshot {
   const assistants = configuration.target.assistants
+  const email = configuration.target.email
   return {
+    emailFrom: auditText(email?.from), smtpHost: auditText(email?.smtpHost), smtpPort: email?.smtpPort ?? null, smtpSecure: email?.smtpSecure ?? null,
+    smtpCredentialsSecretArn: auditText(email?.smtpCredentialsSecretArn, 2048),
     name: auditText(name), ownerEmail: auditText(configuration.ownerEmail), runtimeProfile: configuration.target.runtimeProfile,
     computerProvider: assistants.computerProvider, computerSecretArn: auditText(assistants.computerSecretArn, 2048),
     computerSnapshot: auditText(assistants.computerSnapshot), daytonaApiUrl: auditText(assistants.daytonaApiUrl, 2048), daytonaTarget: auditText(assistants.daytonaTarget),
@@ -26,7 +29,7 @@ function resources(subject: ManagedDeploymentAuditSubject) {
 }
 
 function changedFieldNames(changes: readonly DeploymentConfigurationChange[]) {
-  return changes.map((change) => change.field.split(".").at(-1) ?? change.field)
+  return changes.map((change) => change.field === "target.email.from" ? "emailFrom" : change.field.split(".").at(-1) ?? change.field)
 }
 
 export function managedDeploymentRenamedEvent(subject: ManagedDeploymentAuditSubject, previousName: string, configuration: ManagedDeploymentAuditConfiguration): AuditChangeEventInput | null {
