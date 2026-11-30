@@ -121,19 +121,31 @@ record for the email domain:
 | DNS field | Value |
 | --- | --- |
 | Type | `TXT` |
-| Name | `_better-auth-token-<provider-id>` |
+| Host / name | The **Host / name** value OpenWork displays |
 | Value | The token OpenWork displays |
 
-For example, provider `openwork-sso-org_123` for `example.com` produces:
+The host is 41 characters and starts with `_openwork-sso-v1-`. For
+`example.com` the full DNS name looks like:
 
 ```text
-_better-auth-token-openwork-sso-org_123.example.com
+_openwork-sso-v1-0123456789abcdef01234567.example.com
 ```
 
-In a DNS console that automatically appends the zone, enter only
-`_better-auth-token-<provider-id>` in the name field. The token is valid for
-seven days. After the TXT record resolves publicly, select **Verify domain**
-in OpenWork and confirm the connection shows **Domain verified: Yes**.
+In a DNS console that automatically appends the zone, enter only the
+**Host / name** value. Enter the **Full DNS name** only when the console asks
+for the complete name, and never both: the record would land at a name that
+ends in the domain twice. For a subdomain such as `login.example.com` managed
+in the `example.com` zone, open **Managing DNS for a parent domain?** and use
+the host shown for that zone.
+
+The token is valid for seven days; OpenWork shows the date and issues a new
+one after that. After the TXT record resolves publicly, select **Verify
+domain** in OpenWork. If the check fails, OpenWork says what DNS shows for each
+domain: no record yet, a different value, or the value at the wrong name.
+
+Older OpenWork versions showed a longer name starting with
+`_better-auth-token-`. A record already published under that name still
+verifies the token it was created for.
 
 ## 6. Assign a test user in Okta
 
@@ -195,7 +207,7 @@ approve the synchronized team using
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| `Provider domain has not been verified` | The TXT record is missing, attached to the zone apex, or has not propagated | Put the token at `_better-auth-token-<provider-id>.<domain>`, wait for public DNS, then select **Verify domain** |
+| `Provider domain has not been verified` | The TXT record is missing, attached to the zone apex, or has not propagated | Put the token at the **Full DNS name** OpenWork displays, wait for public DNS, then select **Verify domain**; the result names what DNS shows for each domain |
 | `invalid_saml_configuration` | The OpenWork build did not persist the generated ACS callback URL in the SAML provider | Upgrade to a build containing the SAML callback configuration fix, then edit and save the connection again |
 | `invalid_audience` | Okta's Audience URI does not match OpenWork's configured auth origin | Use the OpenWork web/auth origin shown by the deployment; do not substitute a separate API host |
 | `invalid_destination` or `invalid_recipient` | Okta is posting to a different URL than OpenWork expects | Copy the generated OpenWork ACS URL into Okta and keep **Use this for Recipient URL and Destination URL** enabled |

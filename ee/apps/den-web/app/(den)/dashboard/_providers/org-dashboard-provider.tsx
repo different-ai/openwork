@@ -15,6 +15,7 @@ import { linkedWorkbotOrganization, workbotSignInRoute } from "../_lib/workbot-t
 import { usePathname, useRouter } from "next/navigation";
 import { useDenFlow } from "../../_providers/den-flow-provider";
 import { getErrorMessage, getOrgLimitError, getOrgPaymentRequiredError, getRequestError, isReauthRequiredError, requestJson, WORKSPACE_REAUTH_SECURITY_MESSAGE } from "../../_lib/den-flow";
+import { InvitationEmailNotSentError, parseInvitationEmailNotSent, type InvitationEmailNotSent } from "../../_lib/invitation-email";
 import { ReauthDialog } from "../../_components/reauth-dialog";
 import {
   type DenOrgContext,
@@ -812,7 +813,7 @@ export function OrgDashboardProvider({
       throw new Error(permissionLockReason("teams.manage"));
     }
 
-    let invitedMemberId: string | null = null;
+    const outcome: { memberId: string | null; emailNotSent: InvitationEmailNotSent | null } = { memberId: null, emailNotSent: null };
     await runMutation("invite-member", async () => {
       ensureActiveOrganizationSelected();
       const { response, payload } = await requestJson(
@@ -825,6 +826,9 @@ export function OrgDashboardProvider({
       );
 
       if (!response.ok) {
+        outcome.emailNotSent = parseInvitationEmailNotSent(payload);
+        if (outcome.emailNotSent) return;
+
         const paymentRequiredError = getOrgPaymentRequiredError(payload);
         if (paymentRequiredError) {
           throw paymentRequiredError;
@@ -836,9 +840,10 @@ export function OrgDashboardProvider({
         }
         throw getRequestError(payload, response, `Failed to invite member (${response.status}).`);
       }
-      invitedMemberId = stringField(payload, "memberId");
+      outcome.memberId = stringField(payload, "memberId");
     });
-    return invitedMemberId;
+    if (outcome.emailNotSent) throw new InvitationEmailNotSentError(outcome.emailNotSent);
+    return outcome.memberId;
   }
 
   async function startSeatCheckout() {

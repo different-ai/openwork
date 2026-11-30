@@ -28,10 +28,7 @@ import {
   renameOrganizationSsoConnection,
   type SsoRegistrationTarget,
 } from "../../sso.js"
-import {
-  getSsoDomainVerificationDnsName,
-  getSsoDomainVerificationHost,
-} from "@openwork-ee/den-sso"
+import { ensureSsoDomainChallenge, ssoDomainVerificationRecordsFor, verifySsoConnectionDomains } from "../../sso-domain-verification.js"
 import { createGuardedFetch, createRealmSafeFetch } from "../../capability-sources/url-guard.js"
 import { checkOidcDiscovery } from "../../sso-oidc-discovery.js"
 import { defaultSsoConnectionName, normalizeSsoDomains, parseSsoDomains, serializeSsoDomains } from "../../sso-domains.js"
@@ -163,6 +160,16 @@ const samlConnectionConfigSchema = z.object({
   wantAssertionsSigned: z.boolean(),
 }).meta({ ref: "OrganizationSamlSsoConfig" })
 
+const domainVerificationRecordSchema = z.object({
+  domain: z.string(),
+  dnsName: z.string().describe("The full name the TXT record is looked up at."),
+  hosts: z.array(z.object({
+    zone: z.string().describe("The DNS zone the record is edited in."),
+    host: z.string().describe("The Host to enter when the DNS provider adds the zone itself."),
+    exceedsProviderHostLimit: z.boolean().describe("True when the Host is longer than some DNS providers accept (60 characters)."),
+  })),
+}).meta({ ref: "OrganizationSsoDomainVerificationRecord" })
+
 const ssoConnectionSchema = z.object({
   id: z.string(),
   providerId: z.string(),
@@ -181,9 +188,10 @@ const ssoConnectionSchema = z.object({
   acsUrl: z.string().url().nullable(),
   metadataUrl: z.string().url().nullable(),
   domainVerified: z.boolean(),
-  domainVerificationHost: z.string(),
+  domainVerificationHost: z.string().describe("The TXT record's Host when the domain is its own DNS zone."),
   domainVerificationDnsName: z.string(),
   domainVerificationDnsNames: z.array(z.object({ domain: z.string(), dnsName: z.string() })),
+  domainVerificationRecords: z.array(domainVerificationRecordSchema).describe("The TXT record of each domain: its full DNS name and the Host to enter in each zone the domain can be managed in."),
   oidc: oidcConnectionConfigSchema.nullable(),
   saml: samlConnectionConfigSchema.nullable(),
   lastTestedAt: z.string().datetime().nullable(),
@@ -195,6 +203,7 @@ const ssoConnectionSchema = z.object({
 const ssoConnectionResponseSchema = z.object({
   connection: ssoConnectionSchema.nullable(),
   domainVerificationToken: z.string().min(1).nullable().optional(),
+  domainVerificationExpiresAt: z.string().datetime().nullable().optional(),
 }).meta({ ref: "OrganizationSsoConnectionResponse" })
 
 const ssoConnectionListResponseSchema = z.object({
@@ -207,7 +216,31 @@ const metadataQuerySchema = z.object({
 
 const domainVerificationResponseSchema = z.object({
   domainVerificationToken: z.string().min(1),
+  domainVerificationExpiresAt: z.string().datetime().describe("When this value stops verifying. A new value is issued after that."),
 }).meta({ ref: "OrganizationSsoDomainVerificationResponse" })
+
+const domainCheckSchema = z.object({
+  domain: z.string(),
+  status: z.enum(["verified", "not_found", "wrong_value", "misplaced", "lookup_failed"]),
+  dnsName: z.string().describe("The full name the TXT record was looked up at."),
+  foundAt: z.string().nullable().describe("misplaced: the name the value is published at instead."),
+  message: z.string(),
+}).meta({ ref: "OrganizationSsoDomainCheck" })
+
+const domainNotVerifiedSchema = z.object({
+  error: z.literal("sso_domain_not_verified"),
+  reason: z.enum(["not_verified", "challenge_expired", "connection_changed"]),
+  message: z.string(),
+  domains: z.array(domainCheckSchema).describe("not_verified: what was found for each domain. TXT values other than the expected one are never returned."),
+  domainVerificationToken: z.string().min(1).nullable().describe("challenge_expired: the new value to publish."),
+  domainVerificationExpiresAt: z.string().datetime().nullable(),
+}).meta({ ref: "OrganizationSsoDomainNotVerifiedError" })
+
+const domainVerificationRateLimitedSchema = z.object({
+  error: z.literal("rate_limited"),
+  message: z.string(),
+  retryAfterSeconds: z.number().int(),
+}).meta({ ref: "OrganizationSsoDomainVerificationRateLimitedError" })
 
 const ssoTestIntentResponseSchema = z.object({
   intentId: z.string(),
@@ -261,22 +294,6 @@ function invalidRequest(message: string, path?: Array<string | number>) {
   return { error: "invalid_request" as const, details: [{ message, ...(path ? { path } : {}) }] }
 }
 
-async function requestDomainVerificationToken(providerId: string, headers: Headers) {
-  const body = await auth.api.requestDomainVerification({
-    body: { providerId },
-    headers,
-  })
-
-  const token = isRecord(body) ? maybeString(body.domainVerificationToken) : null
-  if (token) {
-    await db
-      .update(SsoConnectionTable)
-      .set({ domainVerificationToken: token })
-      .where(eq(SsoConnectionTable.providerId, providerId))
-  }
-  return token
-}
-
 function serializeConnection(input: {
   connection: SsoConnection
   signInUrl: string
@@ -290,7 +307,8 @@ function serializeConnection(input: {
   const { connection, signInUrl, redirectUrl, acsUrl, metadataUrl, domainVerified, oidc, saml } = input
   const test = getSsoTestPresentation(connection)
   const domains = parseSsoDomains(connection.domain)
-  const dnsNames = domains.map((domain) => ({ domain, dnsName: getSsoDomainVerificationDnsName(connection.providerId, domain) }))
+  const records = ssoDomainVerificationRecordsFor(connection)
+  const dnsNames = records.map((record) => ({ domain: record.domain, dnsName: record.dnsName }))
   return {
     id: connection.id,
     providerId: connection.providerId,
@@ -309,9 +327,10 @@ function serializeConnection(input: {
     acsUrl,
     metadataUrl,
     domainVerified,
-    domainVerificationHost: getSsoDomainVerificationHost(connection.providerId),
-    domainVerificationDnsName: dnsNames[0]?.dnsName ?? getSsoDomainVerificationDnsName(connection.providerId, connection.domain),
+    domainVerificationHost: records[0]?.hosts[0]?.host ?? "",
+    domainVerificationDnsName: dnsNames[0]?.dnsName ?? "",
     domainVerificationDnsNames: dnsNames,
+    domainVerificationRecords: records,
     oidc,
     saml,
     lastTestedAt: connection.lastTestedAt ? connection.lastTestedAt.toISOString() : null,
@@ -375,7 +394,7 @@ export type RegistrationRequest = {
 }
 
 export type RegistrationOutcome =
-  | { ok: true; connection: SsoConnection; domainVerificationToken: string | null }
+  | { ok: true; connection: SsoConnection; domainVerificationToken: string | null; domainVerificationExpiresAt: string | null }
   | { ok: false; status: 400; body: ReturnType<typeof invalidRequest> | { error: "invalid_request"; details: Array<{ message: string; path: Array<string | number> }> } }
   | { ok: false; status: 402; body: Extract<ReturnType<typeof checkEntitlement>, { ok: false }>["response"] }
 
@@ -440,7 +459,7 @@ export async function registerConnection(request: RegistrationRequest): Promise<
     const current = await getSsoConnectionAuditState(connection, db.$primary)
     return current ? [ssoConnectionRegisteredEvent(payload.organization.id, previous, current)] : []
   })
-  const domainVerificationToken = await requestDomainVerificationToken(connection.providerId, request.headers).catch(() => null)
+  const issued = await ensureSsoDomainChallenge(connection, request.headers)
 
   await finishLegacyAuditAction(request.capture, {
     organizationId: payload.organization.id,
@@ -455,7 +474,12 @@ export async function registerConnection(request: RegistrationRequest): Promise<
     },
   }, auditEventIds)
 
-  return { ok: true, connection, domainVerificationToken }
+  return {
+    ok: true,
+    connection,
+    domainVerificationToken: issued.ok ? issued.challenge.token : null,
+    domainVerificationExpiresAt: issued.ok ? issued.challenge.expiresAt.toISOString() : null,
+  }
 }
 
 export async function deleteConnection(payload: OrganizationPayload, connection: SsoConnection, capture: AuditChangeCapture | null) {
@@ -509,42 +533,6 @@ export async function disableConnection(payload: OrganizationPayload, connection
     payload: { ssoConnectionId: disabled.connectionId, providerId: disabled.providerId },
   }, disabled.auditEventIds)
   return disabled
-}
-
-type DomainTokenOutcome =
-  | { ok: true; domainVerificationToken: string }
-  | { ok: false; message: string }
-
-async function domainVerificationTokenFor(connection: SsoConnection, headers: Headers): Promise<DomainTokenOutcome> {
-  if (connection.domainVerificationToken) {
-    return { ok: true, domainVerificationToken: connection.domainVerificationToken }
-  }
-
-  let body: { domainVerificationToken?: string } | null = null
-  try {
-    body = await auth.api.requestDomainVerification({
-      body: { providerId: connection.providerId },
-      headers,
-    })
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : "Could not request a domain verification token." }
-  }
-
-  return body?.domainVerificationToken
-    ? { ok: true, domainVerificationToken: body.domainVerificationToken }
-    : { ok: false, message: "Could not request a domain verification token." }
-}
-
-async function verifyConnectionDomain(connection: SsoConnection, headers: Headers): Promise<{ ok: true } | { ok: false; message: string }> {
-  try {
-    await auth.api.verifyDomain({
-      body: { providerId: connection.providerId },
-      headers,
-    })
-    return { ok: true }
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : "Could not verify the SSO domain." }
-  }
 }
 
 const sharedErrorResponses = {
@@ -685,7 +673,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
         const payload = c.get("organizationContext")
         const outcome = await registerConnection({ kind, payload, headers: c.req.raw.headers, capture: auditChangeCapture(c), body: await c.req.json().catch(() => null), target: undefined })
         if (!outcome.ok) return outcome.status === 402 ? c.json(outcome.body, 402) : c.json(outcome.body, 400)
-        return c.json({ connection: await buildConnectionPayload(outcome.connection, db.$primary), domainVerificationToken: outcome.domainVerificationToken }, 201)
+        return c.json({ connection: await buildConnectionPayload(outcome.connection, db.$primary), domainVerificationToken: outcome.domainVerificationToken, domainVerificationExpiresAt: outcome.domainVerificationExpiresAt }, 201)
       },
     )
 
@@ -710,7 +698,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
         const payload = c.get("organizationContext")
         const outcome = await registerConnection({ kind, payload, headers: c.req.raw.headers, capture: auditChangeCapture(c), body: await c.req.json().catch(() => null), target: null })
         if (!outcome.ok) return outcome.status === 402 ? c.json(outcome.body, 402) : c.json(outcome.body, 400)
-        return c.json({ connection: await buildConnectionPayload(outcome.connection, db.$primary), domainVerificationToken: outcome.domainVerificationToken }, 201)
+        return c.json({ connection: await buildConnectionPayload(outcome.connection, db.$primary), domainVerificationToken: outcome.domainVerificationToken, domainVerificationExpiresAt: outcome.domainVerificationExpiresAt }, 201)
       },
     )
 
@@ -737,7 +725,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
         if (!target) return c.json(notFoundBody("connection"), 404)
         const outcome = await registerConnection({ kind, payload, headers: c.req.raw.headers, capture: auditChangeCapture(c), body: await c.req.json().catch(() => null), target })
         if (!outcome.ok) return outcome.status === 402 ? c.json(outcome.body, 402) : c.json(outcome.body, 400)
-        return c.json({ connection: await buildConnectionPayload(outcome.connection, db.$primary), domainVerificationToken: outcome.domainVerificationToken }, 201)
+        return c.json({ connection: await buildConnectionPayload(outcome.connection, db.$primary), domainVerificationToken: outcome.domainVerificationToken, domainVerificationExpiresAt: outcome.domainVerificationExpiresAt }, 201)
       },
     )
   }
@@ -928,7 +916,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
       describeRoute({
         tags: ["SSO"],
         summary: scope === "primary" ? "Request an SSO domain verification token" : "Request an SSO connection's domain verification token",
-        description: `Returns the DNS TXT verification token for ${which}. One token verifies every domain the connection lists: publish it at each domain's record name.`,
+        description: `Returns the current DNS TXT verification value for ${which} and when it expires, issuing a new one when the last has expired. One value verifies every domain the connection lists: publish it at each domain's record name.`,
         security: [{ bearerAuth: [] }],
         responses: {
           201: { description: "Domain verification token returned", content: { "application/json": { schema: resolver(domainVerificationResponseSchema) } } },
@@ -952,9 +940,10 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
           return c.json(notFoundBody(scope), 404)
         }
 
-        const token = await domainVerificationTokenFor(connection, c.req.raw.headers)
-        if (!token.ok) return c.json(invalidRequest(token.message), 400)
-        return c.json({ domainVerificationToken: token.domainVerificationToken }, 201)
+        const issued = await ensureSsoDomainChallenge(connection, c.req.raw.headers)
+        if (!issued.ok) return c.json(invalidRequest(issued.message), 400)
+        c.header("Cache-Control", "no-store")
+        return c.json({ domainVerificationToken: issued.challenge.token, domainVerificationExpiresAt: issued.challenge.expiresAt.toISOString() }, 201)
       },
     )
 
@@ -963,7 +952,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
       describeRoute({
         tags: ["SSO"],
         summary: scope === "primary" ? "Verify the organization SSO domain" : "Verify an SSO connection's domains",
-        description: `Checks the DNS TXT record of every domain ${which} lists and marks them verified when all are present.`,
+        description: `Checks the DNS TXT record of every domain ${which} lists and marks them verified when all carry its current verification value. Otherwise answers 409 with what was found for each domain, or with a new value when the last one expired.`,
         security: [{ bearerAuth: [] }],
         responses: {
           204: { description: "Organization SSO domain verified" },
@@ -971,6 +960,8 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
           402: planRequired,
           403: manageForbidden,
           404: notFound,
+          409: { description: "The domains are not verified yet.", content: { "application/json": { schema: resolver(domainNotVerifiedSchema) } } },
+          429: { description: "Too many verification attempts; Retry-After says when to try again.", content: { "application/json": { schema: resolver(domainVerificationRateLimitedSchema) } } },
         },
       }),
       orgMemberRoute(),
@@ -987,9 +978,22 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
           return c.json(notFoundBody(scope), 404)
         }
 
-        const verified = await verifyConnectionDomain(connection, c.req.raw.headers)
-        if (!verified.ok) return c.json(invalidRequest(verified.message), 400)
-        return c.body(null, 204)
+        const verified = await verifySsoConnectionDomains(connection, c.req.raw.headers)
+        if (verified.ok) return c.body(null, 204)
+        if (verified.reason === "rate_limited") {
+          c.header("Retry-After", String(verified.retryAfterSeconds))
+          return c.json({ error: "rate_limited" as const, message: verified.message, retryAfterSeconds: verified.retryAfterSeconds }, 429)
+        }
+        const challenge = verified.reason === "challenge_expired" ? verified.challenge : null
+        c.header("Cache-Control", "no-store")
+        return c.json({
+          error: "sso_domain_not_verified" as const,
+          reason: verified.reason,
+          message: verified.message,
+          domains: verified.reason === "not_verified" ? verified.domains : [],
+          domainVerificationToken: challenge?.token ?? null,
+          domainVerificationExpiresAt: challenge?.expiresAt.toISOString() ?? null,
+        }, 409)
       },
     )
   }
