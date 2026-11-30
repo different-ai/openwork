@@ -76,6 +76,17 @@ function findTemplateItem(template, id) {
   return null;
 }
 
+function writeClipboardText(clipboard, text, label) {
+  try {
+    return Promise.resolve(clipboard.writeText(text)).catch((error) => {
+      console.warn(`[context-menu] Could not copy ${label}`, error);
+    });
+  } catch (error) {
+    console.warn(`[context-menu] Could not copy ${label}`, error);
+    return Promise.resolve();
+  }
+}
+
 export function contentMenuTemplate(contents, params, clipboard) {
   const items = editingMenuTemplate(contents, params);
   if (params.mediaType === "image" && params.hasImageContents) {
@@ -83,10 +94,10 @@ export function contentMenuTemplate(contents, params, clipboard) {
     items.push({ label: "Copy Image", click: () => contents.copyImageAt(params.x, params.y) });
   }
   if (params.mediaType === "image" && params.srcURL) {
-    items.push({ label: "Copy Image Address", click: () => clipboard.writeText(params.srcURL) });
+    items.push({ label: "Copy Image Address", click: () => void writeClipboardText(clipboard, params.srcURL, "image address") });
   }
   if (params.linkURL) {
-    items.push({ label: "Copy Link Address", click: () => clipboard.writeText(params.linkURL) });
+    items.push({ label: "Copy Link Address", click: () => void writeClipboardText(clipboard, params.linkURL, "link address") });
   }
   return items;
 }

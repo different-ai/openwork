@@ -116,7 +116,13 @@ import {
 } from "./process-resilience.mjs";
 import { createQuitSequencer } from "./quit-sequence.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
-import { attachFloatingViewWindow, floatingViewWindowOptions } from "./floating-view-window.mjs";
+import {
+  attachComputerPopoutWindow,
+  attachFloatingViewWindow,
+  COMPUTER_POPOUT_NAME,
+  computerPopoutWindowOptions,
+  floatingViewWindowOptions,
+} from "./floating-view-window.mjs";
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
 
@@ -162,6 +168,7 @@ const {
   screen,
   session,
   shell,
+  systemPreferences,
 } = require("electron");
 const startNativeDictation = createNativeDictation({
   platform: process.platform, menu: Menu, processId: process.pid, systemRoot: process.env.SystemRoot,
@@ -237,8 +244,6 @@ const applicationMenu = createApplicationMenu({
 });
 
 let browserPanel = null;
-// Must match COMPUTER_POPOUT_PREFIX in the app's computer-popout.ts.
-const COMPUTER_POPOUT_NAME = /^openwork-computer-view-\d+$/;
 
 // Keep each chat's chosen computer in app data outside the workspace.
 // Advanced settings switch for demos; lasts until OpenWork quits. The launch variable turns it on at start.
@@ -3165,22 +3170,8 @@ async function createMainWindowInner() {
   mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
     // The computer use watch view, popped out of the chat (see computer-popout.ts).
     // The chat renders into it, so it never loads anything else.
-    if (url === "about:blank" && COMPUTER_POPOUT_NAME.test(frameName)) {
-      return {
-        action: "allow",
-        overrideBrowserWindowOptions: {
-          title: "Computer",
-          frame: false,
-          alwaysOnTop: true,
-          fullscreenable: false,
-          maximizable: false,
-          minimizable: false,
-          skipTaskbar: true,
-          minWidth: 280,
-          minHeight: 200,
-        },
-      };
-    }
+    const computerPopout = computerPopoutWindowOptions({ url, frameName });
+    if (computerPopout) return { action: "allow", overrideBrowserWindowOptions: computerPopout };
     const floatingView = floatingViewWindowOptions({ url, frameName, dark: nativeTheme.shouldUseDarkColors });
     if (floatingView) return { action: "allow", overrideBrowserWindowOptions: floatingView };
 
@@ -3218,9 +3209,7 @@ async function createMainWindowInner() {
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
     if (!COMPUTER_POPOUT_NAME.test(frameName)) return;
     // Above other apps' windows, so the agent's work stays visible while OpenWork is behind them.
-    child.setAlwaysOnTop(true, "floating");
-    child.webContents.on("will-navigate", (event) => event.preventDefault());
-    child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    attachComputerPopoutWindow(child);
     const closeWithMain = () => { if (!child.isDestroyed()) child.close(); };
     mainWindow?.once("closed", closeWithMain);
     child.once("closed", () => mainWindow?.off("closed", closeWithMain));
@@ -3437,6 +3426,7 @@ const { ensureAutoUpdater, holdInstallForSessionEnd } = registerUpdaterIpc({
     : DESKTOP_DISTRIBUTION.flavor,
   electronNet,
   shell,
+  systemPreferences,
   distribution: DESKTOP_DISTRIBUTION.flavor,
   platform: process.platform,
   arch: process.arch,

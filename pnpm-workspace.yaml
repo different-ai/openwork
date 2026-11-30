@@ -112,6 +112,7 @@ overrides:
   "minimatch@>=9.0.0 <11.0.1": 11.0.1
   "nanoid@<3.3.18": 3.3.18
   "nanoid@>=4.0.0 <5.1.16": 5.1.16
+  "node-abi@>=4.0.0 <4.43.0": 4.43.0
   "postcss@<8.5.23": 8.5.23
   "postcss-selector-parser@<7.1.6": 7.1.6
   "protobufjs@<7.6.5": 7.6.5
