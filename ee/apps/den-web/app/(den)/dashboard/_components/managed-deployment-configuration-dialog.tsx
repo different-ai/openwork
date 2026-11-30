@@ -29,6 +29,7 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
   const emailHeading = useId();
   const emailLockId = useId();
   const tlsId = useId();
+  const secretHintId = useId();
   const gatewayLockId = useId();
   const entry = configurationEntry(deployment, { enabled: true, canManage: true });
   const locked = entry.disabled || busy;
@@ -98,10 +99,12 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
           <DenCheckbox className="mt-0.5" checked={email.smtpSecure} disabled={emailLocked} aria-labelledby={tlsId} onCheckedChange={(checked) => setEmail({ smtpSecure: checked })} />
           <span id={tlsId} className="min-w-0">Connect with TLS from the start (usually port 465). Leave off for STARTTLS on port 587.</span>
         </label>
-        <label className="block space-y-1"><span className="text-gray-700">Credentials secret ARN (optional)</span>
-          <DenInput value={email.smtpCredentialsSecretArn ?? ""} maxLength={2048} autoCapitalize="none" spellCheck={false} disabled={emailLocked} aria-invalid={emailInvalid("smtpCredentialsSecretArn")}
-            onChange={(event) => setEmail({ smtpCredentialsSecretArn: event.target.value.trim() })} />
-          <span className="block text-gray-500">A Secrets Manager secret in this AWS account and region whose value is JSON with <code>username</code> and <code>password</code> keys. The value stays in your AWS account.</span></label>
+        <div className="space-y-1">
+          <label className="block space-y-1"><span className="text-gray-700">Credentials secret ARN (optional)</span>
+          <DenInput aria-describedby={secretHintId} value={email.smtpCredentialsSecretArn ?? ""} maxLength={2048} autoCapitalize="none" spellCheck={false} disabled={emailLocked} aria-invalid={emailInvalid("smtpCredentialsSecretArn")}
+            onChange={(event) => setEmail({ smtpCredentialsSecretArn: event.target.value.trim() })} /></label>
+          <p id={secretHintId} className="text-gray-500">A Secrets Manager secret in this AWS account and region whose value is JSON with <code>username</code> and <code>password</code> keys. The value stays in your AWS account.</p>
+        </div>
       </section>
 
       <section aria-labelledby={fixedHeading} className="space-y-1 text-[13px]" data-testid="deployment-configuration-fixed">

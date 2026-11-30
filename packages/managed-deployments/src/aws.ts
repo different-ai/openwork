@@ -140,13 +140,11 @@ function launchParameters(input: AwsLaunch) {
       HeadlessComputerProvider: assistants.computerProvider,
       HeadlessComputerSecretArn: assistants.computerProvider === "off" ? "" : assistants.computerSecretArn ?? "",
       HeadlessComputerSnapshot: assistants.computerProvider === "daytona" ? assistants.computerSnapshot ?? "" : "",
-      // Sent only for Daytona computers; otherwise the installer shows them empty.
       ...(assistants.computerProvider === "daytona" ? {
         DaytonaApiUrl: assistants.daytonaApiUrl ?? "https://app.daytona.io/api",
         DaytonaTarget: assistants.daytonaTarget ?? "us",
       } : {}),
     } : {}),
-    // Only installers that know these parameters ever record `email`.
     ...(email ? {
       EmailFrom: email.from, SmtpHost: email.smtpHost, SmtpPort: String(email.smtpPort), SmtpSecure: String(email.smtpSecure),
       SmtpCredentialsSecretArn: email.smtpCredentialsSecretArn ?? "",

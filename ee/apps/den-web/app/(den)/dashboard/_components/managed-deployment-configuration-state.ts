@@ -79,7 +79,6 @@ export function gatewayLockReason(deployment: EditableDeployment, assistantsAvai
     : "This deployment's installer isn't the published one. Ask your OpenWork operator.";
 }
 
-/** Outbound email is applied by the published installer only; older installers don't know its settings. */
 export function emailLockReason(deployment: EditableDeployment): string | null {
   if (deployment.configuration.gatewayAvailable) return null;
   return deployment.updateAvailable && deployment.availableVersion
@@ -96,7 +95,6 @@ export function planLockReason(deployment: EditableDeployment, plan: Extract<Dep
 export type EmailDraft = NonNullable<AwsManagedDeploymentInput["target"]["email"]>;
 export const EMPTY_EMAIL: EmailDraft = { from: "", smtpHost: "", smtpPort: 587, smtpSecure: false };
 
-/** An entirely empty form means outbound email is off, so the draft carries no email at all. */
 export function withEmail(draft: AwsManagedDeploymentInput, email: EmailDraft): AwsManagedDeploymentInput {
   const { email: _removed, ...target } = draft.target;
   const next = { ...email, smtpCredentialsSecretArn: email.smtpCredentialsSecretArn || undefined };
