@@ -10,8 +10,9 @@ import { DenCheckbox } from "../../_components/ui/checkbox";
 import { DenInput } from "../../_components/ui/input";
 import { ManagedDeploymentAssistants } from "./managed-deployment-assistants";
 import {
-  GATEWAY_RUNTIME_NOT_ENABLED, configurationDraft, configurationEntry, consentSentence, fixedConfigurationRows, gatewayLockReason, hasConfiguration, planConfigurationDraft, planLockReason, runtimeLabel,
-  type DraftPlan, type EditableDeployment,
+  EMPTY_EMAIL, GATEWAY_RUNTIME_NOT_ENABLED, configurationDraft, configurationEntry, consentSentence, emailLockReason, fixedConfigurationRows, gatewayLockReason, hasConfiguration, planConfigurationDraft,
+  planLockReason, runtimeLabel, withEmail,
+  type DraftPlan, type EditableDeployment, type EmailDraft,
 } from "./managed-deployment-configuration-state";
 import {
   ConfigurationChangeList, ConfigurationLockLine, DeploymentConfigurationChangedError, failureMessage, loadDeployment, requestConfigurationChange,
@@ -25,6 +26,9 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
   assistantsAvailable: boolean; busy?: boolean; error?: string | null; onReview: () => void;
 }) {
   const fixedHeading = useId();
+  const emailHeading = useId();
+  const emailLockId = useId();
+  const tlsId = useId();
   const gatewayLockId = useId();
   const entry = configurationEntry(deployment, { enabled: true, canManage: true });
   const locked = entry.disabled || busy;
@@ -35,6 +39,11 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
   const planLock = planned.ok && changed ? planLockReason(deployment, planned.plan, assistantsAvailable) : null;
   const missing = !error && !planned.ok && planned.incomplete ? planned.message : null;
   const message = error ?? (planned.ok || planned.incomplete ? null : planned.message);
+  const email = draft.target.email ?? EMPTY_EMAIL;
+  const emailLock = emailLockReason(deployment);
+  const emailLocked = locked || emailLock !== null;
+  const setEmail = (change: Partial<EmailDraft>) => onDraft(withEmail(draft, { ...email, ...change }));
+  const emailInvalid = (key: keyof EmailDraft) => (!planned.ok && planned.field === `target.email.${key}` ? true : undefined);
   const setAssistants = (assistants: AwsManagedDeploymentInput["target"]["assistants"]) => onDraft({ ...draft, target: { ...draft.target, assistants } });
   const runtime = (
     <ManagedDeploymentAssistants value={draft.target.assistants} profile="gateway" onChange={setAssistants} enabled={assistantsAvailable} disabled={locked} openByDefault
@@ -68,6 +77,32 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
           <ConfigurationLockLine id={gatewayLockId} reason={gatewayLock} testId="deployment-configuration-gateway-lock" />
         </div>
       )}
+
+      <section aria-labelledby={emailHeading} aria-describedby={emailLock ? emailLockId : undefined} className="space-y-3 text-[13px]" data-testid="deployment-configuration-email">
+        <div className="space-y-1">
+          <h3 id={emailHeading} className="font-semibold text-gray-900">Outbound email</h3>
+          <p className="text-gray-500">Sends invitations and sign-in codes through your SMTP server, such as Amazon SES. Leave empty to keep email off.</p>
+        </div>
+        <ConfigurationLockLine id={emailLockId} reason={emailLock} testId="deployment-configuration-email-lock" />
+        <label className="block space-y-1"><span className="text-gray-700">Sender address</span>
+          <DenInput type="email" value={email.from} maxLength={254} placeholder="openwork@example.com" disabled={emailLocked} aria-invalid={emailInvalid("from")} onChange={(event) => setEmail({ from: event.target.value })} /></label>
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem]">
+          <label className="block space-y-1"><span className="text-gray-700">SMTP host</span>
+            <DenInput value={email.smtpHost} maxLength={253} placeholder="email-smtp.us-east-1.amazonaws.com" autoCapitalize="none" spellCheck={false} disabled={emailLocked} aria-invalid={emailInvalid("smtpHost")}
+              onChange={(event) => setEmail({ smtpHost: event.target.value })} /></label>
+          <label className="block space-y-1"><span className="text-gray-700">Port</span>
+            <DenInput inputMode="numeric" value={email.smtpPort ? String(email.smtpPort) : ""} maxLength={5} disabled={emailLocked} aria-invalid={emailInvalid("smtpPort")}
+              onChange={(event) => setEmail({ smtpPort: Number(event.target.value.replace(/\D/g, "")) })} /></label>
+        </div>
+        <label className="flex items-start gap-3 text-gray-700">
+          <DenCheckbox className="mt-0.5" checked={email.smtpSecure} disabled={emailLocked} aria-labelledby={tlsId} onCheckedChange={(checked) => setEmail({ smtpSecure: checked })} />
+          <span id={tlsId} className="min-w-0">Connect with TLS from the start (usually port 465). Leave off for STARTTLS on port 587.</span>
+        </label>
+        <label className="block space-y-1"><span className="text-gray-700">Credentials secret ARN (optional)</span>
+          <DenInput value={email.smtpCredentialsSecretArn ?? ""} maxLength={2048} autoCapitalize="none" spellCheck={false} disabled={emailLocked} aria-invalid={emailInvalid("smtpCredentialsSecretArn")}
+            onChange={(event) => setEmail({ smtpCredentialsSecretArn: event.target.value.trim() })} />
+          <span className="block text-gray-500">A Secrets Manager secret in this AWS account and region whose value is JSON with <code>username</code> and <code>password</code> keys. The value stays in your AWS account.</span></label>
+      </section>
 
       <section aria-labelledby={fixedHeading} className="space-y-1 text-[13px]" data-testid="deployment-configuration-fixed">
         <h3 id={fixedHeading} className="font-semibold text-gray-900">Fixed at installation</h3>

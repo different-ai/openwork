@@ -20,6 +20,7 @@ verified health.
 | --- | --- |
 | Name | Saved at once. Nothing in AWS changes and there is no command. |
 | First administrator email | Needs approval in AWS. |
+| Outbound email (sender address, SMTP host, port, TLS, credentials secret ARN) | Needs approval in AWS. Under either runtime profile. Only from the currently published installer; otherwise refused with `email_needs_current_installer`. |
 | Runtime profile, legacy to gateway | Needs approval in AWS. Adds the model gateway, managed runner, Workbot, Slack and Automations, file storage and daily backups. Only from the currently published installer. |
 | Cloud computers (provider, key secret ARN, snapshot, Daytona API URL and target) | Needs approval in AWS. The managed runner restarts. Only when the resulting profile is gateway. |
 
@@ -286,7 +287,7 @@ the person.
 | 400 | `field_not_editable`, `gateway_cannot_be_removed`, `computers_need_gateway`, `legacy_runtime_not_editable`, `invalid_configuration` (each with `field`), `configuration_aws_only`, `no_changes` |
 | 403 | the permission refusal |
 | 404 | `deployment_not_found` (also another organization's deployment), `feature_disabled` with `feature` |
-| 409 | `not_installed`, `run_in_progress`, `unfinished_run`, `installer_unknown`, `installer_unavailable`, `gateway_needs_current_installer`, `configuration_changed` |
+| 409 | `not_installed`, `run_in_progress`, `unfinished_run`, `installer_unknown`, `installer_unavailable`, `gateway_needs_current_installer`, `email_needs_current_installer`, `configuration_changed` |
 | 503 | `release_not_configured` |
 
 With the feature on for the caller, each deployment in list, create and launch
