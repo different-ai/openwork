@@ -133,16 +133,25 @@ export function subscribeOrgFeatureInvalidation(
     byClient.set(queryClient, byKey);
   }
   const keyId = queryKey.join("\u0000");
+  const releaseEntry = (targetEntry: ListenerEntry) => {
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      targetEntry.count -= 1;
+      if (targetEntry.count <= 0) {
+        targetEntry.stop();
+        if (byKey.get(keyId) === targetEntry) {
+          byKey.delete(keyId);
+        }
+      }
+    };
+  };
+
   const existing = byKey.get(keyId);
   if (existing) {
     existing.count += 1;
-    return () => {
-      existing.count -= 1;
-      if (existing.count <= 0) {
-        existing.stop();
-        byKey.delete(keyId);
-      }
-    };
+    return releaseEntry(existing);
   }
 
   let lastScope = readCurrentDenScope();
@@ -182,13 +191,7 @@ export function subscribeOrgFeatureInvalidation(
   };
   byKey.set(keyId, entry);
 
-  return () => {
-    entry.count -= 1;
-    if (entry.count <= 0) {
-      entry.stop();
-      byKey.delete(keyId);
-    }
-  };
+  return releaseEntry(entry);
 }
 
 const CONSTANT_SNAPSHOT = 0;

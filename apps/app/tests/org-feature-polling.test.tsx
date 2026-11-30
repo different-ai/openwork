@@ -10,7 +10,7 @@ import type { AgentScope } from "../src/react-app/domains/agents/agents-runtime"
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 
-const { focusManager, QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { focusManager, QueryClient, QueryClientProvider, timeoutManager } = await import("@tanstack/react-query");
 const { createDenClient, readDenSettings } = await import("../src/app/lib/den");
 const { dispatchDenSessionUpdated, dispatchDenSettingsChanged } = await import("../src/app/lib/den-session-events");
 const automations = await import("../src/react-app/domains/automations/use-automations");
@@ -56,9 +56,15 @@ describe("org feature polling policy", () => {
       random: () => sequence[Math.min(index++, sequence.length - 1)] ?? 0.5,
     });
 
-    const query = {
+    const query: {
       state: {
-        status: "success" as "pending" | "error" | "success",
+        status: "pending" | "error" | "success";
+        dataUpdateCount: number;
+        errorUpdateCount: number;
+      };
+    } = {
+      state: {
+        status: "success",
         dataUpdateCount: 1,
         errorUpdateCount: 0,
       },
@@ -159,16 +165,16 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     expect(agentQuery).toBeDefined();
 
     for (const query of [orgQuery, agentQuery]) {
-      expect(query).toBeDefined();
-      for (const observer of query?.observers ?? []) {
+      if (!query) throw new Error("Expected query to exist in cache");
+      for (const observer of query.observers) {
         expect(observer.options.refetchIntervalInBackground).toBe(false);
         expect(typeof observer.options.refetchInterval).toBe("function");
         const interval = typeof observer.options.refetchInterval === "function"
-          ? observer.options.refetchInterval(query!)
+          ? observer.options.refetchInterval(query)
           : observer.options.refetchInterval;
-        expect(typeof interval).toBe("number");
-        expect(interval as number).toBeGreaterThanOrEqual(240_000);
-        expect(interval as number).toBeLessThanOrEqual(360_000);
+        if (typeof interval !== "number") throw new Error("Expected numeric refetchInterval");
+        expect(interval).toBeGreaterThanOrEqual(240_000);
+        expect(interval).toBeLessThanOrEqual(360_000);
         expect(interval).not.toBe(60_000);
       }
     }
@@ -176,13 +182,20 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
 
   test("background windows do not trigger periodic GET /v1/org refetches", async () => {
     const intervals: Array<{ callback: () => void; delay: number }> = [];
-    const realSetInterval = globalThis.setInterval;
-    const realClearInterval = globalThis.clearInterval;
-    globalThis.setInterval = ((callback: () => void, delay?: number) => {
-      intervals.push({ callback, delay: delay ?? 0 });
-      return intervals.length as unknown as ReturnType<typeof setInterval>;
-    }) as typeof setInterval;
-    globalThis.clearInterval = (() => {}) as typeof clearInterval;
+    const defaultProvider = {
+      setTimeout: (callback: () => void, delay?: number) => globalThis.setTimeout(callback, delay),
+      clearTimeout: (id: ReturnType<typeof globalThis.setTimeout> | undefined) => globalThis.clearTimeout(id),
+      setInterval: (callback: () => void, delay?: number) => globalThis.setInterval(callback, delay),
+      clearInterval: (id: ReturnType<typeof globalThis.setInterval> | undefined) => globalThis.clearInterval(id),
+    };
+    timeoutManager.setTimeoutProvider({
+      ...defaultProvider,
+      setInterval: (callback, delay) => {
+        intervals.push({ callback, delay: delay ?? 0 });
+        return intervals.length;
+      },
+      clearInterval: () => {},
+    });
 
     try {
       focusManager.setFocused(false);
@@ -224,8 +237,7 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
         await Promise.resolve();
       });
     } finally {
-      globalThis.setInterval = realSetInterval;
-      globalThis.clearInterval = realClearInterval;
+      timeoutManager.setTimeoutProvider(defaultProvider);
     }
   });
 
@@ -286,7 +298,7 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     expect(getOrgFeaturesSpy.mock.calls.length).toBe(4);
   });
 
-  test("unsubscribing removes window invalidation listeners cleanly", () => {
+  test("unsubscribing is idempotent and removes window invalidation listeners cleanly", () => {
     const target = new EventTarget();
     const invalidateSpy = spyOn(queryClient, "invalidateQueries").mockResolvedValue();
     const stopA = subscribeOrgFeatureInvalidation(queryClient, ["den", "org-features"], target);
@@ -295,10 +307,13 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     target.dispatchEvent(new Event(CLOUD_INVENTORY_CHANGED_EVENT));
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
 
+    // Calling stopA twice must not decrement stopB's active reference count.
+    stopA();
     stopA();
     target.dispatchEvent(new Event(CLOUD_INVENTORY_CHANGED_EVENT));
     expect(invalidateSpy).toHaveBeenCalledTimes(2);
 
+    stopB();
     stopB();
     target.dispatchEvent(new Event(CLOUD_INVENTORY_CHANGED_EVENT));
     expect(invalidateSpy).toHaveBeenCalledTimes(2);

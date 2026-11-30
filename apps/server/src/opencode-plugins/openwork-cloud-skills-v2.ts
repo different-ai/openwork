@@ -34,8 +34,8 @@ export type CloudSkillContext = {
 
 export type CloudSkillDiscoveryOptions = {
   random?: () => number;
+  now?: () => number;
   schedule?: (callback: () => void, delayMs: number) => () => void;
-  subscribeRefresh?: (trigger: (force?: boolean) => void) => () => void;
 };
 
 function skillToolId(event: ToolEvent): string | null {
@@ -43,16 +43,23 @@ function skillToolId(event: ToolEvent): string | null {
   return typeof event.input.id === "string" ? event.input.id : null;
 }
 
+function isCloudMcpToolsChangedEvent(event: unknown): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  if ("type" in event && event.type !== "mcp.tools.changed") return false;
+  if ("data" in event && typeof event.data === "object" && event.data !== null && "server" in event.data) {
+    return event.data.server === "openwork-cloud";
+  }
+  return true;
+}
+
 export const CLOUD_SKILL_ID_PREFIX = "openwork-cloud-";
 export const CLOUD_SKILL_POLL_BASE_MS = 5 * 60_000;
 export const CLOUD_SKILL_POLL_JITTER_RATIO = 0.2;
 export const CLOUD_SKILL_POLL_MAX_BACKOFF_MS = 30 * 60_000;
-export const CLOUD_SKILL_REFRESH_EVENTS = [
-  "mcp.tools.changed",
-  "mcp.resources.changed",
-  "catalog.updated",
-  "config.updated",
-] as const;
+export const CLOUD_SKILL_FORCE_COOLDOWN_MS = 30_000;
+export const CLOUD_SKILL_MISS_TTL_MS = 60_000;
+export const CLOUD_SKILL_MISS_CACHE_MAX = 128;
+export const CLOUD_SKILL_REFRESH_EVENTS = ["mcp.tools.changed"] as const;
 
 export function nextCloudSkillPollDelayMs(
   consecutiveFailures: number,
@@ -174,9 +181,11 @@ export async function registerCloudSkillDiscovery(
   let consecutiveFailures = 0;
   let pendingRefresh = false;
   let pendingForce = false;
+  let lastForcedAt = Number.NEGATIVE_INFINITY;
   let cancelTimer: (() => void) | undefined;
   let inflightRefresh: Promise<void> | undefined;
   const random = options.random ?? Math.random;
+  const now = options.now ?? Date.now;
   const schedule = options.schedule ?? ((callback: () => void, delayMs: number) => {
     const handle = setTimeout(callback, delayMs);
     handle.unref();
@@ -184,6 +193,7 @@ export async function registerCloudSkillDiscovery(
   });
   const contents = new Map<string, string>();
   const folders = new Map<string, string>();
+  const missingSkills = new Map<string, number>();
   const warm: string[] = [];
   const controller = new AbortController();
   let registration: Registration | undefined;
@@ -272,6 +282,24 @@ export async function registerCloudSkillDiscovery(
     }, delayMs);
   };
 
+  const isCachedMissing = (id: string): boolean => {
+    const expiresAt = missingSkills.get(id);
+    if (expiresAt === undefined) return false;
+    if (expiresAt > now()) return true;
+    missingSkills.delete(id);
+    return false;
+  };
+
+  const rememberMissing = (id: string): void => {
+    missingSkills.delete(id);
+    missingSkills.set(id, now() + CLOUD_SKILL_MISS_TTL_MS);
+    while (missingSkills.size > CLOUD_SKILL_MISS_CACHE_MAX) {
+      const oldest = missingSkills.keys().next().value;
+      if (oldest === undefined) break;
+      missingSkills.delete(oldest);
+    }
+  };
+
   const refresh = (force = false): Promise<void> => {
     if (closed) return Promise.resolve();
     if (refreshing) {
@@ -280,13 +308,16 @@ export async function registerCloudSkillDiscovery(
       return inflightRefresh ?? Promise.resolve();
     }
     clearTimer();
+    const effectiveForce = force && (now() - lastForcedAt >= CLOUD_SKILL_FORCE_COOLDOWN_MS);
+    if (effectiveForce) lastForcedAt = now();
     refreshing = true;
     const run = (async () => {
       let succeeded = false;
       try {
-        const value = await call("openwork_skills", force ? { force: true } : {});
+        const value = await call("openwork_skills", effectiveForce ? { force: true } : {});
         if (value !== null) {
           catalog = catalogSchema.parse(value);
+          for (const skill of catalog.skills) missingSkills.delete(skillId(skill));
           await readBodies(warmEntries().filter(skill => skill.digest && !contents.has(skill.digest)), false);
           await publish();
           succeeded = true;
@@ -321,8 +352,15 @@ export async function registerCloudSkillDiscovery(
   const use = async (ids: Iterable<string>) => {
     const requested = [...new Set(ids)];
     const registered = new Set(skills.map(skill => skill.id));
-    if (requested.some(id => id.startsWith(CLOUD_SKILL_ID_PREFIX) && !registered.has(id))) {
+    const unknownCloudIds = requested.filter(
+      id => id.startsWith(CLOUD_SKILL_ID_PREFIX) && !registered.has(id) && !isCachedMissing(id),
+    );
+    if (unknownCloudIds.length > 0) {
       await waitForRefresh(true);
+      const refreshedRegistered = new Set(skills.map(skill => skill.id));
+      for (const id of unknownCloudIds) {
+        if (!refreshedRegistered.has(id)) rememberMissing(id);
+      }
     }
     const currentRegistered = new Set(skills.map(skill => skill.id));
     const used = new Set(requested.filter(id => currentRegistered.has(id)));
@@ -358,18 +396,14 @@ export async function registerCloudSkillDiscovery(
     }
   };
 
-  const unsubscribeRefresh = options.subscribeRefresh?.((force = true) => {
-    void refresh(force);
-  });
-
   if (context.event) {
     void (async () => {
       try {
         const events = context.event?.subscribe({ types: [...CLOUD_SKILL_REFRESH_EVENTS], signal: controller.signal });
         if (!events) return;
-        for await (const _event of events) {
+        for await (const event of events) {
           if (closed || controller.signal.aborted) break;
-          void refresh(true);
+          if (isCloudMcpToolsChangedEvent(event)) void refresh(true);
         }
       } catch {
       }
@@ -383,10 +417,10 @@ export async function registerCloudSkillDiscovery(
     pendingRefresh = false;
     pendingForce = false;
     clearTimer();
-    unsubscribeRefresh?.();
     controller.abort();
     skills = [];
     contents.clear();
+    missingSkills.clear();
     await publishing.catch(() => {});
     await promptHook?.dispose();
     await toolHook?.dispose();

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  CLOUD_SKILL_FORCE_COOLDOWN_MS,
+  CLOUD_SKILL_MISS_TTL_MS,
   CLOUD_SKILL_POLL_BASE_MS,
   CLOUD_SKILL_POLL_MAX_BACKOFF_MS,
   CLOUD_SKILL_REFRESH_EVENTS,
@@ -61,6 +63,7 @@ describe("registerCloudSkillDiscovery", () => {
     folder?: (url: string) => unknown,
     options: {
       random?: () => number;
+      now?: () => number;
       event?: CloudSkillContext["event"];
       waitForInitial?: boolean;
     } = {},
@@ -94,7 +97,6 @@ describe("registerCloudSkillDiscovery", () => {
       setIntervalCalls += 1;
       return realSetInterval(...args);
     }) as typeof setInterval;
-    let triggerRefresh: ((force?: boolean) => void) | undefined;
     // Local folder skills load first, as the engine's own skill discovery does.
     let transforms: Array<(editor: { get(id: string): unknown; add(skill: { id: string; content: string; path?: string }): void }) => void> = [
       editor => { for (const [id, content] of Object.entries(localSkills)) editor.add({ id, content }); },
@@ -119,6 +121,7 @@ describe("registerCloudSkillDiscovery", () => {
         ...(options.event ? { event: options.event } : {}),
       }, {
         random: options.random,
+        now: options.now,
         schedule(callback, delayMs) {
           scheduledDelays.push(delayMs);
           const entry = { callback, delayMs, cancelled: false };
@@ -126,12 +129,6 @@ describe("registerCloudSkillDiscovery", () => {
           return () => {
             entry.cancelled = true;
             if (activeTimer === entry) activeTimer = null;
-          };
-        },
-        subscribeRefresh(trigger) {
-          triggerRefresh = trigger;
-          return () => {
-            triggerRefresh = undefined;
           };
         },
       });
@@ -153,20 +150,18 @@ describe("registerCloudSkillDiscovery", () => {
         await Bun.sleep(10);
       }
     };
-    const refresh = async () => {
-      const scheduledBefore = scheduledDelays.length;
+    const fireScheduledTimer = () => {
       const timer = activeTimer;
       activeTimer = null;
       timer?.callback();
-      await waitForNextSchedule(scheduledBefore);
     };
-    const triggerInventoryRefresh = async (force = true) => {
+    const refresh = async () => {
       const scheduledBefore = scheduledDelays.length;
-      triggerRefresh?.(force);
+      fireScheduledTimer();
       await waitForNextSchedule(scheduledBefore);
     };
     return {
-      reads, skillCalls, registry, paths, folderCalls, scheduledDelays, refresh, triggerInventoryRefresh,
+      reads, skillCalls, registry, paths, folderCalls, scheduledDelays, refresh, fireScheduledTimer,
       hasActiveTimer: () => activeTimer !== null && !activeTimer.cancelled,
       setIntervalCalls: () => setIntervalCalls,
       prompt: async (event: Prompt) => { await promptHook?.(event); return event; },
@@ -328,25 +323,26 @@ describe("registerCloudSkillDiscovery", () => {
     expect(host.scheduledDelays.at(-1)).toBe(330_000);
   });
 
-  test("newly published skills refresh immediately on event triggers and on first skill invocation", async () => {
+  test("newly published skills refresh on mcp.tools.changed for openwork-cloud and on first skill invocation", async () => {
     const freshBody = "---\nname: fresh-skill\n---\n\nFollow the fresh steps.";
     let currentCatalog = { skills: [catalog.skills[0]!] };
-    const eventSubscribers: Array<() => void> = [];
+    let currentTime = 1_000_000;
+    const eventSubscribers: Array<(event: unknown) => void> = [];
     let subscribedTypes: readonly string[] = [];
     const event: CloudSkillContext["event"] = {
       async *subscribe({ types, signal }) {
         subscribedTypes = types;
         while (!signal.aborted) {
-          const triggered = await new Promise<boolean>(resolve => {
-            const onAbort = () => resolve(false);
+          const next = await new Promise<{ done: true } | { done: false; value: unknown }>(resolve => {
+            const onAbort = () => resolve({ done: true });
             signal.addEventListener("abort", onAbort, { once: true });
-            eventSubscribers.push(() => {
+            eventSubscribers.push((value) => {
               signal.removeEventListener("abort", onAbort);
-              resolve(true);
+              resolve({ done: false, value });
             });
           });
-          if (!triggered) break;
-          yield { type: "mcp.resources.changed" };
+          if (next.done) break;
+          yield next.value;
         }
       },
     };
@@ -356,9 +352,10 @@ describe("registerCloudSkillDiscovery", () => {
       url => url === "skill://fresh-skill/SKILL.md" ? freshBody : crmBody,
       {},
       undefined,
-      { event, random: () => 0.5 },
+      { event, random: () => 0.5, now: () => currentTime },
     );
 
+    expect(subscribedTypes).toEqual(["mcp.tools.changed"]);
     expect(subscribedTypes).toEqual([...CLOUD_SKILL_REFRESH_EVENTS]);
     expect(host.registry.has("openwork-cloud-fresh-skill")).toBe(false);
 
@@ -380,7 +377,14 @@ describe("registerCloudSkillDiscovery", () => {
     expect(host.skillCalls.at(-1)).toEqual({ force: true });
     expect(host.registry.get("openwork-cloud-fresh-skill")).toBe(freshBody);
 
-    // Publish another skill and notify via the MCP list_changed event stream: refreshes immediately with force: true.
+    // mcp.tools.changed for an unrelated MCP server is ignored.
+    const callsBeforeOtherServer = host.skillCalls.length;
+    eventSubscribers.shift()?.({ type: "mcp.tools.changed", data: { server: "other-mcp" } });
+    await Bun.sleep(20);
+    expect(host.skillCalls.length).toBe(callsBeforeOtherServer);
+
+    // Publish another skill and notify via mcp.tools.changed for openwork-cloud after the 30s force cooldown.
+    currentTime += CLOUD_SKILL_FORCE_COOLDOWN_MS;
     const secondBody = "---\nname: event-skill\n---\n\nEvent steps.";
     currentCatalog = {
       skills: [
@@ -396,13 +400,51 @@ describe("registerCloudSkillDiscovery", () => {
       ],
     };
     const beforeCalls = host.skillCalls.length;
-    eventSubscribers.shift()?.();
+    eventSubscribers.shift()?.({ type: "mcp.tools.changed", data: { server: "openwork-cloud" } });
     for (let attempt = 0; attempt < 100 && !host.registry.has("openwork-cloud-event-skill"); attempt++) {
       await Bun.sleep(10);
     }
     expect(host.skillCalls.length).toBeGreaterThan(beforeCalls);
     expect(host.skillCalls.at(-1)).toEqual({ force: true });
     expect(host.registry.has("openwork-cloud-event-skill")).toBe(true);
+  });
+
+  test("missing skill IDs are negative-cached for 60s and forced refreshes are rate-limited to once per 30s", async () => {
+    let currentTime = 500_000;
+    const host = await start(
+      () => catalog,
+      () => crmBody,
+      {},
+      undefined,
+      { random: () => 0.5, now: () => currentTime },
+    );
+
+    const startupCalls = host.skillCalls.length;
+    expect(startupCalls).toBe(1);
+
+    // Repeated invocations of the same missing ID trigger at most one refresh inside the 60s negative-miss TTL.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await host.callTool("skill", { id: "openwork-cloud-deleted-skill" });
+    }
+    expect(host.skillCalls.length).toBe(startupCalls + 1);
+    expect(host.skillCalls.at(-1)).toEqual({ force: true });
+
+    // A second distinct missing ID inside the 30s forced-refresh cooldown downgrades to a non-forced read.
+    currentTime += 5_000;
+    await host.callTool("skill", { id: "openwork-cloud-another-missing" });
+    expect(host.skillCalls.length).toBe(startupCalls + 2);
+    expect(host.skillCalls.at(-1)).toEqual({});
+
+    // Re-invoking the first missing ID before 60s elapses still hits the negative cache with zero bridge calls.
+    currentTime += 40_000;
+    await host.callTool("skill", { id: "openwork-cloud-deleted-skill" });
+    expect(host.skillCalls.length).toBe(startupCalls + 2);
+
+    // Once the 60s negative-miss TTL expires (and >30s since last force), one forced re-check is allowed.
+    currentTime += CLOUD_SKILL_MISS_TTL_MS;
+    await host.callTool("skill", { id: "openwork-cloud-deleted-skill" });
+    expect(host.skillCalls.length).toBe(startupCalls + 3);
+    expect(host.skillCalls.at(-1)).toEqual({ force: true });
   });
 
   test("dispose clears the pending timer and never schedules new timers after shutdown", async () => {
@@ -429,9 +471,9 @@ describe("registerCloudSkillDiscovery", () => {
     expect(host.hasActiveTimer()).toBe(true);
     const schedulesBeforeStop = host.scheduledDelays.length;
 
-    // Trigger an in-flight refresh, then dispose while it is still running.
+    // Trigger an in-flight refresh via the scheduled timer, then dispose while it is still running.
     blockNext = true;
-    void host.triggerInventoryRefresh(true);
+    host.fireScheduledTimer();
     for (let attempt = 0; attempt < 50 && !releaseFetch; attempt++) await Bun.sleep(10);
     await stop?.();
     stop = undefined;
