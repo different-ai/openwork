@@ -82,6 +82,8 @@ export type GatewayDependencies = {
   autoRouterReasoning: ReasoningStore
   autoRouterRoutingConfigured: boolean
   fundedModelGuard?: FundedModelGuard
+  responseStartMs?: number
+  responseHeartbeatMs?: number
 }
 
 export type GatewayRouteDependencies =
@@ -488,6 +490,10 @@ function relayHeaders(upstream: Response, openworkRequestId: string) {
     if (!droppedResponseHeaders.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-openwork-")) headers.append(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
+  if (isEventStreamContentType(upstream.headers.get("content-type"))) {
+    headers.set("x-accel-buffering", "no")
+    if (!headers.get("cache-control")?.trim()) headers.set("cache-control", "no-cache")
+  }
   return headers
 }
 
@@ -598,7 +604,14 @@ function recordUsage(recorder: RequestLogRecorder, usage: ParsedUsage, source: "
   })
 }
 
-function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>) {
+function relayStreamResponse(
+  upstream: Response,
+  protocol: GatewayRequestProtocol,
+  headers: Headers,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+  sseKeepaliveMs = env.responseHeartbeatMs,
+) {
   if (!upstream.body) {
     lifetime.dispose()
     void recorder.finish({
@@ -610,12 +623,13 @@ function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtoco
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers })
   }
 
-  const parser = createStreamUsageParser(protocol, upstream.headers.get("content-type"))
+  const contentType = upstream.headers.get("content-type")
+  const parser = createStreamUsageParser(protocol, contentType)
   const decoder = new TextDecoder()
   let responseBytes = 0
   const finish = (outcome: GatewayRequestOutcome) => {
     try {
-      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(upstream.headers.get("content-type")) ? "json" : "stream", parser.complete?.() ?? false)
+      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(contentType) ? "json" : "stream", parser.complete?.() ?? false)
     } catch {}
     void recorder.finish({
       status: upstream.status,
@@ -641,7 +655,7 @@ function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtoco
       })
       finish(outcome)
     },
-  }, lifetime)
+  }, lifetime, isEventStreamContentType(contentType) ? { sseKeepaliveMs } : undefined)
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
 }
 
@@ -762,6 +776,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }),
     autoRouterReasoning: input.autoRouterReasoning ?? createDbReasoningStore(),
     autoRouterRoutingConfigured: input.autoRouterRoutingConfigured ?? Boolean(env.autoRouter.typesafeApiKey),
+    responseStartMs: input.responseStartMs,
+    responseHeartbeatMs: input.responseHeartbeatMs,
   }
 
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
@@ -1118,7 +1134,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         }
       } catch (error) {
         const failure = describeUpstreamFetchFailure(error, {
-          clientAborted: request.signal.aborted,
+          clientAborted: request.signal.aborted || (lifetime.signal.aborted && !lifetime.timedOut),
           timedOut: lifetime.timedOut,
           target: `the model provider at ${prepared.url.hostname}`,
         })
@@ -1245,7 +1261,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (guardrailApplied && upstream.ok) upstream = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
-      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
+      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, dependencies.responseHeartbeatMs ?? env.responseHeartbeatMs)
     }
     const pending = dispatch()
     const earlyProtocol = earlyStreamProtocol(resolved.protocol, prepared)
@@ -1253,8 +1269,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     return respondBeforeUpstream({
       pending,
       protocol: earlyProtocol,
-      commitAfterMs: env.responseStartMs,
-      heartbeatMs: env.responseHeartbeatMs,
+      commitAfterMs: dependencies.responseStartMs ?? env.responseStartMs,
+      heartbeatMs: dependencies.responseHeartbeatMs ?? env.responseHeartbeatMs,
       headers: { "x-openwork-request-id": openworkRequestId },
       onCommit() {
         console.info("[gateway] Committed stream before upstream headers", {

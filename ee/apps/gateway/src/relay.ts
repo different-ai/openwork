@@ -6,6 +6,65 @@ export type StreamHooks = {
   fail(): void
 }
 
+export type TrackStreamOptions = {
+  sseKeepaliveMs?: number
+}
+
+const SSE_KEEPALIVE = new TextEncoder().encode(": keepalive\n\n")
+
+type SseBoundaryState = "boundary" | "boundary_cr" | "comment" | "in_line" | "line_cr" | "line_end" | "blank_cr"
+
+export function createSseFrameBoundaryTracker() {
+  let state: SseBoundaryState = "boundary"
+  return {
+    push(chunk: Uint8Array) {
+      for (let i = 0; i < chunk.byteLength; i += 1) {
+        const byte = chunk[i]
+        switch (state) {
+          case "boundary":
+            if (byte === 0x0a) state = "boundary"
+            else if (byte === 0x0d) state = "boundary_cr"
+            else if (byte === 0x3a) state = "comment"
+            else state = "in_line"
+            break
+          case "boundary_cr":
+            if (byte === 0x0a) state = "boundary"
+            else if (byte === 0x0d) state = "boundary_cr"
+            else if (byte === 0x3a) state = "comment"
+            else state = "in_line"
+            break
+          case "comment":
+            if (byte === 0x0a) state = "boundary"
+            else if (byte === 0x0d) state = "boundary_cr"
+            break
+          case "in_line":
+            if (byte === 0x0a) state = "line_end"
+            else if (byte === 0x0d) state = "line_cr"
+            break
+          case "line_cr":
+            if (byte === 0x0a) state = "line_end"
+            else if (byte === 0x0d) state = "blank_cr"
+            else state = "in_line"
+            break
+          case "line_end":
+            if (byte === 0x0a) state = "boundary"
+            else if (byte === 0x0d) state = "blank_cr"
+            else state = "in_line"
+            break
+          case "blank_cr":
+            if (byte === 0x0a) state = "boundary"
+            else if (byte === 0x0d) state = "blank_cr"
+            else state = "in_line"
+            break
+        }
+      }
+    },
+    get atBoundary() {
+      return state === "boundary"
+    },
+  }
+}
+
 export function upstreamLifetime(signal: AbortSignal, timeoutMs = 30 * 60_000) {
   const controller = new AbortController()
   let timedOut = false
@@ -132,29 +191,81 @@ export function isEventStreamContentType(contentType: string | null) {
   return contentType?.split(";")[0].trim().toLowerCase() === "text/event-stream"
 }
 
-export function trackStream(body: ReadableStream<Uint8Array>, hooks: StreamHooks, lifetime?: ReturnType<typeof upstreamLifetime>) {
+export function trackStream(
+  body: ReadableStream<Uint8Array>,
+  hooks: StreamHooks,
+  lifetime?: ReturnType<typeof upstreamLifetime>,
+  options?: TrackStreamOptions,
+) {
   const reader = body.getReader()
+  const keepaliveMs = options?.sseKeepaliveMs !== undefined && Number.isFinite(options.sseKeepaliveMs) && options.sseKeepaliveMs > 0
+    ? options.sseKeepaliveMs
+    : null
+  const boundary = keepaliveMs !== null ? createSseFrameBoundaryTracker() : null
   let ended = false
+  let keepaliveTimer: ReturnType<typeof setTimeout> | undefined
+  let lastActivityAt = performance.now()
+  const stopKeepalive = () => {
+    if (keepaliveTimer !== undefined) {
+      clearTimeout(keepaliveTimer)
+      keepaliveTimer = undefined
+    }
+  }
   const observe = (run: () => void) => { try { run() } catch {} }
   const finish = (failed: boolean) => {
     if (ended) return
     ended = true
+    stopKeepalive()
     lifetime?.signal.removeEventListener("abort", abort)
     lifetime?.dispose()
     observe(failed ? hooks.fail : hooks.done)
   }
   let streamController: ReadableStreamDefaultController<Uint8Array>
+  const scheduleKeepalive = (delayMs: number) => {
+    if (ended || keepaliveMs === null) return
+    stopKeepalive()
+    keepaliveTimer = setTimeout(() => {
+      keepaliveTimer = undefined
+      if (ended || keepaliveMs === null) return
+      const elapsed = performance.now() - lastActivityAt
+      if (elapsed < keepaliveMs) {
+        scheduleKeepalive(Math.max(1, Math.ceil(keepaliveMs - elapsed)))
+        return
+      }
+      if (boundary?.atBoundary && (streamController.desiredSize === null || streamController.desiredSize >= 0)) {
+        try {
+          streamController.enqueue(SSE_KEEPALIVE)
+          lastActivityAt = performance.now()
+        } catch {
+          stopKeepalive()
+          return
+        }
+      }
+      scheduleKeepalive(keepaliveMs)
+    }, delayMs)
+    keepaliveTimer.unref?.()
+  }
   const abort = () => {
+    if (ended) return
     finish(true)
-    if (lifetime?.timedOut) streamController.error(new Error("Inference upstream timed out"))
-    else streamController.close()
+    try {
+      if (lifetime?.timedOut) streamController.error(new Error("Inference upstream timed out"))
+      else streamController.close()
+    } catch {}
     void reader.cancel().catch(() => {})
   }
   return new ReadableStream<Uint8Array>({
     start(controller) {
       streamController = controller
       lifetime?.signal.addEventListener("abort", abort, { once: true })
-      if (lifetime?.signal.aborted) abort()
+      if (lifetime?.signal.aborted) {
+        abort()
+        return
+      }
+      if (keepaliveMs !== null) {
+        lastActivityAt = performance.now()
+        scheduleKeepalive(keepaliveMs)
+      }
     },
     async pull(controller) {
       try {
@@ -164,6 +275,10 @@ export function trackStream(body: ReadableStream<Uint8Array>, hooks: StreamHooks
           finish(false)
           controller.close()
           return
+        }
+        if (chunk.value.byteLength > 0) {
+          lastActivityAt = performance.now()
+          boundary?.push(chunk.value)
         }
         observe(() => hooks.chunk(chunk.value))
         controller.enqueue(chunk.value)
@@ -178,7 +293,7 @@ export function trackStream(body: ReadableStream<Uint8Array>, hooks: StreamHooks
       lifetime?.signal.removeEventListener("abort", abort)
       lifetime?.abort()
       finish(true)
-      await reader.cancel(reason)
+      await reader.cancel(reason).catch(() => {})
     },
   }, { highWaterMark: 0 })
 }
