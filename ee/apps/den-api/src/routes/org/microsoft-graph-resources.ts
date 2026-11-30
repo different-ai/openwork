@@ -36,7 +36,10 @@ export type MicrosoftGraphResource = Readonly<{
 
 const flag = "microsoft365ReadResources"
 const mailRead: MicrosoftGraphResource["permission"] = { features: ["mailRead"], label: "Outlook mail read" }
-const teamsChannelList: MicrosoftGraphResource["permission"] = { features: ["teamsChannelList"], label: "Teams and channels" }
+const teamsChannelList: MicrosoftGraphResource["permission"] = {
+  features: ["teamsChannelList", "teamsChannelRead", "teamsChannelSend"],
+  label: "Teams and channels",
+}
 const folderPage = { max: 50, default: 25 }
 const smallPage = { max: 25, default: 10 }
 const folderFields: MicrosoftGraphResource["fields"] = {

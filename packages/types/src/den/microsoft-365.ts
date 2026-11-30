@@ -15,6 +15,8 @@ export type Microsoft365Feature =
   | "teamsTranscriptRead"
   | "directoryRead"
   | "teamsChannelList"
+  | "teamsChannelRead"
+  | "teamsChannelSend"
 
 export const MICROSOFT_365_DEFAULT_FEATURES: readonly Microsoft365Feature[] = [
   "mailRead",
@@ -39,4 +41,6 @@ export const MICROSOFT_365_FEATURES: readonly Microsoft365Feature[] = [
   "teamsTranscriptRead",
   "directoryRead",
   "teamsChannelList",
+  "teamsChannelRead",
+  "teamsChannelSend",
 ]

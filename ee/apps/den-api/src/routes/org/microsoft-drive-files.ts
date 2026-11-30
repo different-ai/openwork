@@ -36,6 +36,8 @@ import {
   pagingResponseFields,
   graphItemIdSchema,
   needsConnectionSchema,
+  siteIdSchema,
+  siteSchema,
   upstreamErrorSchema,
   type Microsoft365Access,
 } from "./microsoft-365-shared.js"
@@ -56,10 +58,8 @@ const connectionIdSchema = z.string().regex(/^(microsoft-365|emc_[A-Za-z0-9]+)$/
   .describe("Selected Microsoft 365 connection; omit for the default. Unavailable selections never fall back to another account.")
 const formatSchema = z.literal("pdf").optional()
   .describe("pdf converts a Word, Excel, PowerPoint or other Office file; omit to transfer the stored bytes.")
-const siteIdSchema = z.string().min(1).max(512).regex(/^[A-Za-z0-9.,_-]+$/).describe("SharePoint site id from a site search.")
 const errorSchema = z.object({ error: z.string(), message: z.string() })
 
-const siteSchema = z.object({ id: z.string(), name: z.string(), webUrl: z.string(), description: z.string() }).meta({ ref: "Microsoft365Site" })
 const driveSchema = z.object({
   id: z.string().describe("Pass as driveId to list, read or save files in this library."),
   name: z.string(),

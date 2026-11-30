@@ -34,6 +34,7 @@ export { default as managedDeployments } from "@openwork/features/flags/managed-
 export { default as managedGoogleCloudDeployments } from "@openwork/features/flags/managed-google-cloud-deployments"
 export { default as mcpDiscoveryCancelStream } from "@openwork/features/flags/mcp-discovery-cancel-stream"
 export { default as mcpThreads } from "@openwork/features/flags/mcp-threads"
+export { default as microsoft365CollaborationTools } from "@openwork/features/flags/microsoft365-collaboration-tools"
 export { default as microsoft365ReadResources } from "@openwork/features/flags/microsoft365-read-resources"
 export { default as officeOutlinePreview } from "@openwork/features/flags/office-outline-preview"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"
