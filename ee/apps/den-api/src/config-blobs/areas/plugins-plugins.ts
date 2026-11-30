@@ -376,6 +376,7 @@ export const pluginsPluginsArea = defineConfigArea({
   },
   secretFields: [],
   arrayKeys: { components: "$ref", collections: "$ref" },
+  derivedFields: ["creatorOnly"],
   informationalFields: ["sourceRepositoryUrl", "sourceFormat", "managedBy", "builtIn"],
   requiredRefs: ["mcpConnections[].component", "mcpConnections[].connection"],
   transactional: false,

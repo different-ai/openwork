@@ -144,7 +144,7 @@ export function matchArea(input: AreaMatchInput): AreaMatchResult {
     if (!isOpen(match) || !match.blob.id) continue
     const localId = input.aliases?.get(match.blob.id)
     const target = localId ? targetsById.get(localId) : undefined
-    if (target && !taken.has(target.id) && compatible(match, target)) claim(match, target, "alias")
+    if (target && !taken.has(target.id) && (!onlyIdentity(match) || compatible(match, target))) claim(match, target, "alias")
   }
 
   for (const match of matches) {

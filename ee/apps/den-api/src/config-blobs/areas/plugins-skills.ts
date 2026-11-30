@@ -201,6 +201,7 @@ export const pluginsSkillsArea = defineConfigArea({
   },
   secretFields: [],
   containsConfidentialContent: true,
+  derivedFields: ["creatorOnly"],
   informationalFields: ["description", "sourcePath", "origin", "managedBy", "source", "remoteApp"],
   informationalName: true,
   transactional: false,
