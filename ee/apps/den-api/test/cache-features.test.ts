@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import net from "node:net"
 import { after, test } from "node:test"
 import type { FeatureOverrides, FeatureRollouts } from "@openwork/features"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
@@ -175,6 +176,7 @@ test("cache.features uses Redis generation keys when Redis is available and bump
 
   const restore = setCacheDependenciesForTest({
     redis: {
+      status: "ready",
       async get(key) {
         return store.get(key) ?? null
       },
@@ -210,17 +212,155 @@ test("cache.features uses Redis generation keys when Redis is available and bump
   }
 })
 
-test("Redis cache client disables offline queueing so unavailable Redis fails open fast", async () => {
-  assert.equal(CACHE_REDIS_OPTIONS.enableOfflineQueue, false)
+test("non-ready Redis fails open fast on read paths while keeping offline queue enabled for revocation writes", async () => {
+  assert.equal(CACHE_REDIS_OPTIONS.enableOfflineQueue, true)
 
-  const client = new Redis("redis://127.0.0.1:16399", CACHE_REDIS_OPTIONS)
-  client.on("error", () => {})
+  let redisGets = 0
+  let connectCalls = 0
+  let rolloutLoads = 0
+  let sessionLoads = 0
+  const orgId = createDenTypeId("organization")
+  const sessionId = createDenTypeId("session")
+  const userId = createDenTypeId("user")
+  const now = new Date()
+  const expiresAt = new Date(now.getTime() + 60_000)
+
+  const notReadyRedis = {
+    status: "wait",
+    async connect() {
+      connectCalls += 1
+      notReadyRedis.status = "reconnecting"
+    },
+    async get() {
+      redisGets += 1
+      return null
+    },
+    async mget() {
+      redisGets += 1
+      return []
+    },
+    async set() {
+      return "OK"
+    },
+    async del() {
+      return 0
+    },
+  }
+
+  const restoreMock = setCacheDependenciesForTest({
+    redis: notReadyRedis,
+    featureRolloutsLoader: async () => {
+      rolloutLoads += 1
+      return { personalAgents: { enabled: true, killed: false } }
+    },
+    authSessionLoader: async (token) => {
+      sessionLoads += 1
+      return {
+        session: {
+          id: sessionId,
+          token,
+          userId,
+          activeOrganizationId: null,
+          activeTeamId: null,
+          expiresAt,
+          createdAt: now,
+          updatedAt: now,
+          ipAddress: null,
+          userAgent: null,
+        },
+        user: {
+          id: userId,
+          name: "Test User",
+          email: "user@example.test",
+          emailVerified: true,
+          image: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      }
+    },
+  })
+
   try {
-    assert.equal(client.options.enableOfflineQueue, false)
-    const startedAt = Date.now()
-    await assert.rejects(() => client.get("cache:features:generation:deployment"), /enableOfflineQueue/i)
-    assert.ok(Date.now() - startedAt < 500)
+    const rollouts = await cache.features.rollouts()
+    assert.deepEqual(rollouts, { personalAgents: { enabled: true, killed: false } })
+    const session = await cache.auth.sessionResult("synthetic-token")
+    assert.equal(session.source, "loader")
+    const providerState = await cache.inventory.providerState({
+      organizationId: orgId,
+      sessionId,
+      sessionToken: "synthetic-token",
+    })
+    assert.equal(providerState, null)
+    assert.equal(redisGets, 0)
+    assert.equal(connectCalls, 1)
+    assert.equal(rolloutLoads, 1)
+    assert.equal(sessionLoads, 1)
   } finally {
-    client.disconnect()
+    restoreMock()
+  }
+
+  const receivedPayloads: string[] = []
+  const server = net.createServer((socket) => {
+    socket.on("data", (chunk) => {
+      const text = chunk.toString("utf8")
+      receivedPayloads.push(text)
+      const count = (text.match(/^\*/gm) ?? []).length
+      for (let i = 0; i < count; i += 1) {
+        socket.write("+OK\r\n")
+      }
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  assert.ok(address && typeof address === "object")
+
+  const liveClient = new Redis(`redis://127.0.0.1:${address.port}`, CACHE_REDIS_OPTIONS)
+  liveClient.on("error", () => {})
+  const restoreLive = setCacheDependenciesForTest({ redis: liveClient })
+  try {
+    assert.equal(liveClient.options.enableOfflineQueue, true)
+    assert.equal(liveClient.status, "wait")
+
+    await cache.auth.revokeSession("synthetic-signout-token")
+    await cache.features.invalidate()
+
+    assert.equal(liveClient.status, "ready")
+    const transcript = receivedPayloads.join("")
+    assert.match(transcript, /cache:auth:session-revoked:/u)
+    assert.match(transcript, /cache:features:generation:deployment/u)
+  } finally {
+    restoreLive()
+    liveClient.disconnect()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test("cache.inventory.bump notifies same-process provider-inventory subscribers per organization even without Redis", async () => {
+  const orgA = createDenTypeId("organization")
+  const orgB = createDenTypeId("organization")
+  let hitsA = 0
+  let hitsB = 0
+
+  const restore = setCacheDependenciesForTest({ redis: null })
+  const unsubA = cache.inventory.subscribeProvider(orgA, () => { hitsA += 1 })
+  const unsubB = cache.inventory.subscribeProvider(orgB, () => { hitsB += 1 })
+  try {
+    await cache.inventory.bump([orgA], { providerInventory: false })
+    assert.equal(hitsA, 0)
+    assert.equal(hitsB, 0)
+
+    await cache.inventory.bump([orgA], { providerInventory: true })
+    assert.equal(hitsA, 1)
+    assert.equal(hitsB, 0)
+
+    unsubA()
+    await cache.inventory.bump([orgA, orgB], { providerInventory: true })
+    assert.equal(hitsA, 1)
+    assert.equal(hitsB, 1)
+  } finally {
+    unsubA()
+    unsubB()
+    restore()
   }
 })

@@ -64,6 +64,8 @@ export function createFeatureCache<Key, Value>(options: {
   }
 }
 
+const MAX_INVALIDATION_RETRIES = 3
+
 export function createBoundedTtlCache<Key, Value>(options: {
   maxEntries: number
   ttlMs: number
@@ -95,12 +97,14 @@ export function createBoundedTtlCache<Key, Value>(options: {
     if (pending) return pending
     const flight = Promise.resolve().then(async () => {
       try {
-        while (true) {
+        for (let attempt = 0; ; attempt += 1) {
           const lookupGeneration = generation
           const value = await load()
-          if (generation !== lookupGeneration) continue
-          remember(key, { value, expiresAt: now() + options.ttlMs })
-          return value
+          if (generation === lookupGeneration) {
+            remember(key, { value, expiresAt: now() + options.ttlMs })
+            return value
+          }
+          if (attempt >= MAX_INVALIDATION_RETRIES) return value
         }
       } finally {
         flights.delete(key)

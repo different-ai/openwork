@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
+  PROVIDER_INVENTORY_FALLBACK_INITIAL_MS,
   PROVIDER_INVENTORY_FALLBACK_JITTER_MS,
-  PROVIDER_INVENTORY_FALLBACK_POLL_MS,
   PROVIDER_INVENTORY_HEARTBEAT_MS,
   PROVIDER_INVENTORY_MAX_AGE_MS,
   PROVIDER_INVENTORY_POLL_MS,
+  PROVIDER_INVENTORY_SLOW_READ_MS,
   providerInventoryEvents,
   type InventoryWatchClock,
 } from "../src/llm/provider-inventory-watch.js"
@@ -55,13 +56,17 @@ function createFakeClock(start = 0) {
       nextTask.callback()
       await flushMicrotasks()
     }
-    current = target
+    current = Math.max(current, target)
     await flushMicrotasks()
+  }
+
+  const jump = (ms: number) => {
+    current += ms
   }
 
   const activeTaskCount = () => tasks.filter((task) => !task.cancelled).length
 
-  return { clock, advance, activeTaskCount }
+  return { clock, advance, jump, activeTaskCount }
 }
 
 function readStreamChunks(response: Response) {
@@ -91,21 +96,23 @@ function readStreamChunks(response: Response) {
   }
 }
 
-test("when marker returns null, providerInventoryEvents backs off to the fallback interval instead of polling DB every 2s", async () => {
+test("when marker returns null, providerInventoryEvents backs off exponentially (15s -> 30s -> 60s cap) with jitter and resets on fast change", async () => {
   const fake = createFakeClock(1_000)
   const controller = new AbortController()
   let readCalls = 0
   let revision = "rev-1"
+  const jitterSample = 0.4
+  const jitterMs = Math.floor(jitterSample * PROVIDER_INVENTORY_FALLBACK_JITTER_MS)
 
   const response = await providerInventoryEvents({
     request: new Request("http://unit.test/v1/inference-providers/inventory/events", { signal: controller.signal }),
-    expiresAt: 1_000 + 5 * 60_000,
+    expiresAt: 1_000 + 10 * 60_000,
     read: async () => {
       readCalls += 1
       return revision
     },
     marker: async () => null,
-    jitter: () => 0.4,
+    jitter: () => jitterSample,
     clock: fake.clock,
   })
   const stream = readStreamChunks(response)
@@ -114,28 +121,81 @@ test("when marker returns null, providerInventoryEvents backs off to the fallbac
   assert.equal(readCalls, 1)
   assert.deepEqual(stream.chunks, [`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-1" })}\n\n`])
 
-  revision = "rev-2"
-  for (let step = 0; step < 14; step += 1) {
+  const firstInterval = PROVIDER_INVENTORY_FALLBACK_INITIAL_MS + jitterMs
+  for (let step = 0; step < 7; step += 1) {
     await fake.advance(PROVIDER_INVENTORY_POLL_MS)
   }
   assert.equal(readCalls, 1)
-  assert.equal(stream.chunks.filter((chunk) => chunk === ": heartbeat\n\n").length, 1)
 
-  const jitterOffset = Math.floor(0.4 * PROVIDER_INVENTORY_FALLBACK_JITTER_MS)
-  const expectedFallbackMs = PROVIDER_INVENTORY_FALLBACK_POLL_MS + jitterOffset
-  assert.ok(expectedFallbackMs <= PROVIDER_INVENTORY_MAX_AGE_MS)
-
-  await fake.advance(expectedFallbackMs - 14 * PROVIDER_INVENTORY_POLL_MS - 1)
+  await fake.advance(firstInterval - 7 * PROVIDER_INVENTORY_POLL_MS - 1)
   assert.equal(readCalls, 1)
-
   await fake.advance(1)
   assert.equal(readCalls, 2)
+
+  const secondInterval = PROVIDER_INVENTORY_FALLBACK_INITIAL_MS * 2 + jitterMs
+  await fake.advance(secondInterval - 1)
+  assert.equal(readCalls, 2)
+  await fake.advance(1)
+  assert.equal(readCalls, 3)
+
+  const cappedInterval = PROVIDER_INVENTORY_MAX_AGE_MS - jitterMs
+  assert.ok(cappedInterval <= PROVIDER_INVENTORY_MAX_AGE_MS)
+  await fake.advance(cappedInterval - 1)
+  assert.equal(readCalls, 3)
+
+  revision = "rev-2"
+  await fake.advance(1)
+  assert.equal(readCalls, 4)
   assert.ok(stream.chunks.includes(`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-2" })}\n\n`))
+
+  await fake.advance(firstInterval - 1)
+  assert.equal(readCalls, 4)
+  await fake.advance(1)
+  assert.equal(readCalls, 5)
+  assert.ok(stream.chunks.filter((chunk) => chunk === ": heartbeat\n\n").length >= 5)
 
   controller.abort()
   await stream.waitClosed()
   assert.equal(stream.isClosed(), true)
   assert.equal(fake.activeTaskCount(), 0)
+})
+
+test("when a no-Redis DB read is slow, providerInventoryEvents backs off even if the revision changed", async () => {
+  const fake = createFakeClock(0)
+  const controller = new AbortController()
+  let readCalls = 0
+  let revision = "rev-1"
+
+  const response = await providerInventoryEvents({
+    request: new Request("http://unit.test/v1/inference-providers/inventory/events", { signal: controller.signal }),
+    expiresAt: 5 * 60_000,
+    read: async () => {
+      readCalls += 1
+      if (readCalls === 2) {
+        fake.jump(PROVIDER_INVENTORY_SLOW_READ_MS)
+      }
+      return revision
+    },
+    marker: async () => null,
+    jitter: () => 0,
+    clock: fake.clock,
+  })
+  const stream = readStreamChunks(response)
+  await fake.advance(0)
+  assert.equal(readCalls, 1)
+
+  revision = "rev-2"
+  await fake.advance(PROVIDER_INVENTORY_FALLBACK_INITIAL_MS)
+  assert.equal(readCalls, 2)
+  assert.ok(stream.chunks.includes(`event: inventory.changed\ndata: ${JSON.stringify({ revision: "rev-2" })}\n\n`))
+
+  await fake.advance(PROVIDER_INVENTORY_FALLBACK_INITIAL_MS * 2 - PROVIDER_INVENTORY_SLOW_READ_MS - 1)
+  assert.equal(readCalls, 2)
+  await fake.advance(1)
+  assert.equal(readCalls, 3)
+
+  controller.abort()
+  await stream.waitClosed()
 })
 
 test("when a Redis marker exists, providerInventoryEvents checks every 2s and reads immediately on marker change or max age", async () => {

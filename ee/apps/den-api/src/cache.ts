@@ -30,6 +30,8 @@ type CacheKeyInput = {
 }
 
 type CacheRedisClient = {
+  status?: string
+  connect?(): Promise<unknown>
   get(key: string): Promise<string | null>
   set(key: string, value: string, mode: "EX", ttl: number): Promise<unknown>
   del(...keys: string[]): Promise<unknown>
@@ -118,7 +120,7 @@ async function getMemberTeams(input: {
   enabled: () => Promise<boolean>
   load: () => Promise<CachedMemberTeam[]>
 }) {
-  if (!activeRedisClient || !await input.enabled()) return input.load()
+  if (!readyRedisForRead() || !await input.enabled()) return input.load()
   const revision = await input.revision()
   if (revision === null) return []
   return getOrSet({
@@ -138,7 +140,7 @@ export const LOCAL_FEATURE_CACHE_TTL_MS = 10_000
 export const LOCAL_FEATURE_CACHE_MAX_ENTRIES = 2_048
 export const CACHE_REDIS_OPTIONS = {
   lazyConnect: true,
-  enableOfflineQueue: false,
+  enableOfflineQueue: true,
   maxRetriesPerRequest: 2,
   connectTimeout: 2_000,
   commandTimeout: 2_000,
@@ -164,6 +166,16 @@ let activeOrganizationFeatureOverridesLoader = (organizationId: OrgId) =>
 let activeMembersWithFeatureOverridesLoader = () => readCachedFeatures(readMembersWithFeatureOverrides)
 let activeMemberFeatureOverridesLoader = (organizationId: OrgId, userId: UserId) =>
   readCachedFeatures((database) => readMemberFeatureOverrides(database, organizationId, userId))
+
+function readyRedisForRead(): CacheRedisClient | null {
+  const redis = activeRedisClient
+  if (!redis) return null
+  if (redis.status === undefined || redis.status === "ready") return redis
+  if (redis.status === "wait" && redis.connect) {
+    void redis.connect().catch(() => {})
+  }
+  return null
+}
 
 function cachedLoaderDb() {
   return activeRedisClient ? db.$primary : db
@@ -497,7 +509,7 @@ async function getOrSet<T>(input: {
   parse: (raw: string | null) => T | null
   load: () => Promise<T>
 }) {
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (!redis) {
     return input.load()
   }
@@ -767,7 +779,7 @@ function getFeatureRollouts(): Promise<FeatureRollouts> {
     return localFeatureRolloutsCache.getOrLoad("deployment", () => activeFeatureRolloutsLoader())
   }
   return readThroughGeneration({
-    redis: activeRedisClient,
+    redis: readyRedisForRead(),
     generationKey: FEATURES_GENERATION_KEY,
     ttlSeconds: DEFAULT_CACHE_TTL_SECONDS,
     ...featureRolloutsEntry,
@@ -780,7 +792,7 @@ function getOrganizationFeatureOverrides(organizationId: OrgId): Promise<Feature
     return localFeatureOverridesCache.getOrLoad(organizationId, () => activeOrganizationFeatureOverridesLoader(organizationId))
   }
   return readThroughGeneration({
-    redis: activeRedisClient,
+    redis: readyRedisForRead(),
     generationKey: FEATURES_GENERATION_KEY,
     ttlSeconds: DEFAULT_CACHE_TTL_SECONDS,
     ...featureOverridesEntry(organizationId),
@@ -808,8 +820,9 @@ async function getOrganizationFeatureState(organizationId: OrgId, userId?: UserI
       : {}
     return { rollouts, overrides, memberOverrides }
   }
+  const redis = readyRedisForRead()
   const read = <T extends unknown[]>(entries: { [K in keyof T]: GenerationCacheEntry<T[K]> }) => readManyThroughGeneration<T>({
-    redis: activeRedisClient,
+    redis,
     generationKey: FEATURES_GENERATION_KEY,
     entries,
     ttlSeconds: DEFAULT_CACHE_TTL_SECONDS,
@@ -848,7 +861,7 @@ async function getAuthSessionResult(token: string): Promise<CacheResult<CachedAu
   const revokedKeyInput = { parent: "auth", child: "session-revoked", id: digest } as const
   const key = cacheKey(keyInput)
   const revokedKey = cacheKey(revokedKeyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       if (await redis.get(revokedKey)) {
@@ -890,7 +903,7 @@ async function getActiveSessionId(sessionId: DenTypeId<"session">) {
   const revokedKeyInput = { parent: "auth", child: "session-id-revoked", id: sessionId } as const
   const key = cacheKey(keyInput)
   const revokedKey = cacheKey(revokedKeyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       if (await redis.get(revokedKey)) {
@@ -926,7 +939,7 @@ async function getActiveGrant(grantId: OAuthConsentId) {
   const revokedKeyInput: CacheKeyInput = { parent: "auth", child: "grant-revoked", id: grantId }
   const key = cacheKey(keyInput)
   const revokedKey = cacheKey(revokedKeyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       if (await redis.get(revokedKey)) {
@@ -1081,7 +1094,7 @@ async function getOrgMembership(input: { organizationId: OrgId; userId: UserId }
   const id = `${input.organizationId}:${input.userId}`
   const keyInput = { parent: "org", child: "member", id } as const
   const key = cacheKey(keyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       const cached = parseCachedOrgMembership(await redis.get(key))
@@ -1125,7 +1138,7 @@ function inventoryGenerationKey(organizationId: string) {
 }
 
 async function getInventoryRevision(organizationId: OrgId): Promise<string | null> {
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (!redis) return null
   try {
     const keys = [inventoryGenerationKey(organizationId), FEATURES_GENERATION_KEY]
@@ -1141,8 +1154,39 @@ function providerInventoryGenerationKey(organizationId: string) {
   return cacheKey({ parent: "org", child: "provider-inventory-generation", id: organizationId })
 }
 
+const providerInventoryListeners = new Map<string, Set<() => void>>()
+
+function subscribeProviderInventory(organizationId: string, listener: () => void): () => void {
+  let listeners = providerInventoryListeners.get(organizationId)
+  if (!listeners) {
+    listeners = new Set()
+    providerInventoryListeners.set(organizationId, listeners)
+  }
+  listeners.add(listener)
+  return () => {
+    const current = providerInventoryListeners.get(organizationId)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) providerInventoryListeners.delete(organizationId)
+  }
+}
+
+function notifyProviderInventoryListeners(organizationIds: readonly string[]) {
+  for (const organizationId of organizationIds) {
+    const listeners = providerInventoryListeners.get(organizationId)
+    if (!listeners) continue
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        console.error("openwork_provider_inventory_listener_failed", { organizationId, error })
+      }
+    }
+  }
+}
+
 async function getProviderInventoryState(input: { organizationId: OrgId; sessionId: DenTypeId<"session">; sessionToken: string }) {
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (!redis) return null
   try {
     const keys = [
@@ -1159,8 +1203,12 @@ async function getProviderInventoryState(input: { organizationId: OrgId; session
 }
 
 async function bumpInventoryRevisions(organizationIds: string[], options: { providerInventory?: boolean } = {}) {
+  if (organizationIds.length === 0) return
+  if (options.providerInventory) {
+    notifyProviderInventoryListeners(organizationIds)
+  }
   const redis = activeRedisClient
-  if (!redis || organizationIds.length === 0) return
+  if (!redis) return
   const bump = async (key: string, cacheChild: CacheChild, organizationId: string) => {
     try {
       await bumpGeneration(redis, key)
@@ -1180,9 +1228,10 @@ const MAX_MCP_APP_LAUNCH_DATA_BYTES = 256 * 1024
 export const cache = {
   mcpAppLaunchData: {
     async load(key: string): Promise<unknown> {
-      if (!activeRedisClient || !/^[a-f0-9]{64}$/.test(key)) return null
+      const redis = readyRedisForRead()
+      if (!redis || !/^[a-f0-9]{64}$/.test(key)) return null
       try {
-        const raw = await activeRedisClient.get(`cache:mcp-app-launch-data:v1:${key}`)
+        const raw = await redis.get(`cache:mcp-app-launch-data:v1:${key}`)
         return raw && raw.length <= MAX_MCP_APP_LAUNCH_DATA_BYTES ? JSON.parse(raw) : null
       } catch { return null }
     },
@@ -1198,9 +1247,10 @@ export const cache = {
   },
   serviceReadiness: {
     async load(configurationFingerprint: string): Promise<DeploymentServiceReadiness | null> {
-      if (!activeRedisClient || !/^[a-f0-9]{64}$/.test(configurationFingerprint)) return null
+      const redis = readyRedisForRead()
+      if (!redis || !/^[a-f0-9]{64}$/.test(configurationFingerprint)) return null
       try {
-        const raw = await activeRedisClient.get(`cache:service-readiness:v2:${configurationFingerprint}`)
+        const raw = await redis.get(`cache:service-readiness:v2:${configurationFingerprint}`)
         if (!raw || raw.length > 32_768) return null
         const parsed = deploymentServiceReadinessSchema.safeParse(JSON.parse(raw))
         return parsed.success ? { ...parsed.data, server: null } : null
@@ -1251,6 +1301,7 @@ export const cache = {
     revision: getInventoryRevision,
     bump: bumpInventoryRevisions,
     providerState: getProviderInventoryState,
+    subscribeProvider: subscribeProviderInventory,
   },
 }
 

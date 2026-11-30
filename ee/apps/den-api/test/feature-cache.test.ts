@@ -90,3 +90,16 @@ test("bounded TTL cache retries in-flight loads if invalidated before completion
   assert.equal(calls, 2)
   assert.equal(await cache.getOrLoad("deployment", async () => "unexpected"), "fresh")
 })
+
+test("bounded TTL cache caps concurrent invalidation retries and avoids caching stale values", async () => {
+  const cache = createBoundedTtlCache<string, string>({ maxEntries: 4, ttlMs: 10, now: () => 0 })
+  let calls = 0
+  const result = await cache.getOrLoad("deployment", async () => {
+    calls += 1
+    cache.invalidate()
+    return `attempt-${calls}`
+  })
+  assert.equal(calls, 4)
+  assert.equal(result, "attempt-4")
+  assert.equal(await cache.getOrLoad("deployment", async () => "post-storm"), "post-storm")
+})

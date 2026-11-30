@@ -1,6 +1,7 @@
 export const PROVIDER_INVENTORY_POLL_MS = 2_000
-export const PROVIDER_INVENTORY_FALLBACK_POLL_MS = 30_000
+export const PROVIDER_INVENTORY_FALLBACK_INITIAL_MS = 15_000
 export const PROVIDER_INVENTORY_FALLBACK_JITTER_MS = 5_000
+export const PROVIDER_INVENTORY_SLOW_READ_MS = 1_000
 export const PROVIDER_INVENTORY_MAX_AGE_MS = 60_000
 export const PROVIDER_INVENTORY_HEARTBEAT_MS = 15_000
 export const PROVIDER_INVENTORY_TIMEOUT_MS = 5_000
@@ -30,13 +31,14 @@ export async function providerInventoryEvents(input: {
 }): Promise<Response> {
   const time = input.clock ?? clock
   const random = input.jitter ?? Math.random
-  const fallbackPollInterval = () => {
+  const fallbackPollInterval = (baseMs: number) => {
     const sample = random()
     const clamped = Number.isFinite(sample) ? Math.max(0, Math.min(1, sample)) : 0
-    return Math.min(
-      PROVIDER_INVENTORY_MAX_AGE_MS,
-      PROVIDER_INVENTORY_FALLBACK_POLL_MS + Math.floor(clamped * PROVIDER_INVENTORY_FALLBACK_JITTER_MS),
-    )
+    const jitter = Math.floor(clamped * PROVIDER_INVENTORY_FALLBACK_JITTER_MS)
+    if (baseMs >= PROVIDER_INVENTORY_MAX_AGE_MS) {
+      return Math.max(PROVIDER_INVENTORY_FALLBACK_INITIAL_MS, PROVIDER_INVENTORY_MAX_AGE_MS - jitter)
+    }
+    return Math.min(PROVIDER_INVENTORY_MAX_AGE_MS, baseMs + jitter)
   }
   const operations = new AbortController()
   const signal = operations.signal
@@ -88,8 +90,12 @@ export async function providerInventoryEvents(input: {
     if (expires()) throw new Error("Provider inventory session expired.")
     let seenMarker = await readMarker()
     let readAt = time.now()
-    let fallbackIntervalMs = fallbackPollInterval()
+    let fallbackBaseMs = PROVIDER_INVENTORY_FALLBACK_INITIAL_MS
     let revision = await checked(input.read)
+    if (seenMarker === null && time.now() - readAt >= PROVIDER_INVENTORY_SLOW_READ_MS) {
+      fallbackBaseMs = Math.min(PROVIDER_INVENTORY_MAX_AGE_MS, fallbackBaseMs * 2)
+    }
+    let fallbackIntervalMs = fallbackPollInterval(fallbackBaseMs)
     signal.throwIfAborted()
     if (expires()) throw new Error("Provider inventory session expired.")
     let heartbeatAt = time.now()
@@ -136,14 +142,23 @@ export async function providerInventoryEvents(input: {
             || age >= PROVIDER_INVENTORY_MAX_AGE_MS
             || (marker !== null ? marker !== seenMarker : age >= fallbackIntervalMs)
           seenMarker = marker
-          if (stale) {
-            readAt = now
-            if (marker === null) fallbackIntervalMs = fallbackPollInterval()
-          }
+          if (stale) readAt = now
+          const readStartedAt = time.now()
           const next = stale ? await checked(input.read) : revision
+          const readDurationMs = time.now() - readStartedAt
           if (stopped) return
           if (expires()) return close()
-          if (next !== revision) { revision = next; changed() }
+          const revisionChanged = next !== revision
+          if (revisionChanged) { revision = next; changed() }
+          if (marker !== null) {
+            fallbackBaseMs = PROVIDER_INVENTORY_FALLBACK_INITIAL_MS
+            fallbackIntervalMs = fallbackPollInterval(fallbackBaseMs)
+          } else if (stale) {
+            fallbackBaseMs = revisionChanged && readDurationMs < PROVIDER_INVENTORY_SLOW_READ_MS
+              ? PROVIDER_INVENTORY_FALLBACK_INITIAL_MS
+              : Math.min(PROVIDER_INVENTORY_MAX_AGE_MS, fallbackBaseMs * 2)
+            fallbackIntervalMs = fallbackPollInterval(fallbackBaseMs)
+          }
           if (time.now() - heartbeatAt >= PROVIDER_INVENTORY_HEARTBEAT_MS) {
             heartbeatAt = time.now()
             emit(": heartbeat\n\n")
