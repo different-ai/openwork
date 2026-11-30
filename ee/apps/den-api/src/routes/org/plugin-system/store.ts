@@ -7555,15 +7555,19 @@ async function upsertGithubConnectorAccountFromInstallation(input: { context: Pl
   } catch (error) {
     wrapGithubConnectorError(error)
   }
-  const existingRows = await db
-    .select()
-    .from(ConnectorAccountTable)
-    .where(and(
-      eq(ConnectorAccountTable.organizationId, organizationId),
-      eq(ConnectorAccountTable.connectorType, "github"),
-      eq(ConnectorAccountTable.remoteId, String(input.installationId)),
-    ))
-    .limit(1)
+  const remoteId = String(input.installationId)
+  const findExistingRow = async () => {
+    const rows = await db.$primary
+      .select()
+      .from(ConnectorAccountTable)
+      .where(and(
+        eq(ConnectorAccountTable.organizationId, organizationId),
+        eq(ConnectorAccountTable.connectorType, "github"),
+        eq(ConnectorAccountTable.remoteId, remoteId),
+      ))
+      .limit(1)
+    return rows[0] ?? null
+  }
 
   const metadata = {
     accountLogin: installation.accountLogin,
@@ -7573,29 +7577,50 @@ async function upsertGithubConnectorAccountFromInstallation(input: { context: Pl
     settingsUrl: installation.settingsUrl,
   }
 
-  if (!existingRows[0]) {
-    return insertConnectorAccount({
-      connectorType: "github",
-      context: input.context,
-      displayName: installation.displayName,
-      externalAccountRef: installation.accountLogin,
-      metadata,
-      remoteId: String(input.installationId),
+  let existingRow = await findExistingRow()
+
+  if (!existingRow) {
+    const now = new Date()
+    const row = {
+      connectorType: "github" as const,
+      createdAt: now,
+      createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+      displayName: installation.displayName.trim(),
+      externalAccountRef: normalizeOptionalString(installation.accountLogin ?? undefined),
+      id: createDenTypeId("connectorAccount"),
+      metadataJson: metadata,
+      organizationId,
+      remoteId,
+      status: "active" as const,
+      updatedAt: now,
+    }
+    // A concurrent request may insert the same (organization, type, remote id) between the
+    // lookup above and this insert. Make the insert a no-op on the unique key and fall
+    // through to the update path with whichever row won.
+    await db.insert(ConnectorAccountTable).values(row).onDuplicateKeyUpdate({
+      set: { id: sql`${ConnectorAccountTable.id}` },
     })
+    existingRow = await findExistingRow()
+    if (!existingRow) {
+      throw new Error(`GitHub connector account for installation ${remoteId} was not found after upsert.`)
+    }
+    if (existingRow.id === row.id) {
+      return serializeConnectorAccount(row)
+    }
   }
 
   await db.update(ConnectorAccountTable).set({
     displayName: installation.displayName,
     externalAccountRef: installation.accountLogin,
     metadataJson: {
-      ...(existingRows[0].metadataJson ?? {}),
+      ...(existingRow.metadataJson ?? {}),
       ...metadata,
     },
     status: "active",
     updatedAt: new Date(),
-  }).where(eq(ConnectorAccountTable.id, existingRows[0].id))
+  }).where(eq(ConnectorAccountTable.id, existingRow.id))
 
-  return getConnectorAccountDetail(input.context, existingRows[0].id)
+  return getConnectorAccountDetail(input.context, existingRow.id)
 }
 
 export async function startGithubConnectorInstall(input: { context: PluginArchActorContext; returnPath: string }) {
