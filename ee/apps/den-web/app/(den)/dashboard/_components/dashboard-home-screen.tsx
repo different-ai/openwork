@@ -1,19 +1,13 @@
 "use client";
 
 import { getOrgAccessFlags } from "../../_lib/den-org";
-import { useFeatureIntro } from "../_features/feature-intros";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { DashboardOverviewScreen } from "./dashboard-overview-screen";
-import { MemberDashboardScreen } from "./member-dashboard-screen";
+import { MemberHomeScreen } from "../_features/member-home/member-home-screen";
 
 export function DashboardHomeScreen() {
   const { orgContext, orgBusy, mutationBusy } = useOrgDashboard();
-  // Feature intros: Home answers `?` only; it never gives way to an intro.
-  useFeatureIntro("home", orgContext ? {} : null);
 
-  // A workspace switch keeps the previous orgContext around while the next one
-  // loads. Rendering the neutral placeholder during that window (and while the
-  // directory is loading) avoids flashing the wrong admin/member home layout.
   const switching = mutationBusy === "switch-organization";
   if (!orgContext || orgBusy || switching) {
     return (
@@ -29,5 +23,5 @@ export function DashboardHomeScreen() {
     orgContext.currentMember.permissions,
   );
 
-  return access.isAdmin ? <DashboardOverviewScreen /> : <MemberDashboardScreen />;
+  return access.isAdmin ? <DashboardOverviewScreen /> : <MemberHomeScreen orgContext={orgContext} />;
 }

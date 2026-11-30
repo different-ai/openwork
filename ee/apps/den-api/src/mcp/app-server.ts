@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server"
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
+import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import {
   CallToolRequestSchema,
   ErrorCode,
@@ -20,6 +20,8 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   MCP_APP_INITIAL_RESULTS_META,
   MCP_APP_LAUNCH_TOOL_NAME,
+  MCP_APP_PARALLEL_RESOLVE_CAPABILITY,
+  MCP_APP_STORAGE_META,
   mcpAppIdSchema,
   parseMcpAppResourceUri,
   type McpAppToolBinding,
@@ -41,6 +43,7 @@ import { executeCapabilityWithBudget } from "./agent.js"
 import { runsWithoutClick } from "./app-tool-access.js"
 import { launchInitialResults, launchReadHandoff, requiredScope, type LaunchReadHandoff, type McpAppLaunchDataStore } from "./app-launch-data.js"
 import { APP_SITE_HEADER } from "./app-site.js"
+import { bindMcpAppStorage, callMcpAppStorageTool, MCP_APP_STORAGE_TOOL_NAMES, mcpAppStorageTools, type McpAppStorageBinding } from "./app-storage-tools.js"
 import { callMcpAppTool, mcpAppToolKeepable } from "./app-tools.js"
 import { mcpAuditPrincipal } from "../audit/mcp-service-audit.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
@@ -49,7 +52,6 @@ import { resolveMcpMemberIdentity } from "./external-capabilities.js"
 import { getCatalog } from "./index.js"
 import { DEN_MCP_READ_SCOPE } from "./scopes.js"
 
-/** App servers share the connection endpoint path; their ids are App config objects. */
 export function isMcpAppServerId(value: string): boolean {
   return mcpAppIdSchema.safeParse(value).success
 }
@@ -89,7 +91,6 @@ function launchTool(definition: McpAppServerDefinition): Tool {
   }
 }
 
-/** Den checks a connection tool's labels again on every call. */
 function boundTool(binding: McpAppToolBinding): Tool {
   const noClick = runsWithoutClick(binding)
   return {
@@ -114,10 +115,6 @@ const REFUSAL_MESSAGES: Record<Exclude<AppRefusal, "other_organization">, string
   not_found: "The artifact is not available.",
 }
 
-/**
- * The organization an App belongs to, only when the user is also a member of
- * it, so a refusal can name it without revealing Apps in other organizations.
- */
 async function appOrganizationForMember(appId: string, userId: string) {
   const [row] = await db.select({ id: OrganizationTable.id, name: OrganizationTable.name })
     .from(ConfigObjectTable)
@@ -128,10 +125,6 @@ async function appOrganizationForMember(appId: string, userId: string) {
   return row ?? null
 }
 
-/**
- * Logs why an App server refused a request and answers with the JSON-RPC error
- * every MCP client can show, as pass-through connections do.
- */
 async function refuseAppRequest(request: Request, input: { reason: AppRefusal; organizationId: string; appId: string; organizationName?: string }): Promise<Response> {
   console.error("mcp_app_server_refused", { reason: input.reason, organizationId: input.organizationId, appId: input.appId })
   const message = input.reason === "other_organization"
@@ -140,17 +133,12 @@ async function refuseAppRequest(request: Request, input: { reason: AppRefusal; o
   return appUnavailableResponse(request, message, input.reason)
 }
 
-/**
- * A protocol-valid refusal for a member who cannot use this App, so every MCP
- * client sees the same JSON-RPC error rather than an HTTP failure.
- */
 async function appUnavailableResponse(request: Request, message = REFUSAL_MESSAGES.not_found, reason: AppRefusal = "not_found"): Promise<Response> {
   let id: string | number | null = null
   try {
     const body: unknown = await request.clone().json()
     if (typeof body === "object" && body !== null && "id" in body && (typeof body.id === "string" || typeof body.id === "number")) id = body.id
   } catch {
-    // Preflight already rejected malformed JSON; a missing id uses null.
   }
   return new Response(JSON.stringify({
     jsonrpc: "2.0",
@@ -163,58 +151,59 @@ function toolArguments(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {}
 }
 
-/**
- * One App as a standalone standard MCP server: its launch tool bound to the
- * current immutable ui:// revision, the tools it declared, and its revision
- * resources. It exposes nothing else from OpenWork Connect.
- */
 export function createMcpAppServer(input: {
   definition: McpAppServerDefinition
   scopes: ReadonlySet<string>
   loadResource: (revision: { appId: string; revisionId: string }) => Promise<McpAppResource>
   callTool: (binding: McpAppToolBinding, args: Record<string, unknown>) => Promise<ExecuteCapabilityToolResult>
   launchData?: McpAppLaunchDataStore
-  /** Whether a read's result may be kept for this caller's next open. */
   canKeep?: (binding: McpAppToolBinding) => boolean
-  /** Where a launch read past its budget waits for this caller's own call. */
   launchReads?: LaunchReadHandoff
-  /** Replaces the default instructions, which describe tools that run as the caller. */
   instructions?: string
+  storage?: McpAppStorageBinding
+  storageUsage?: { organizationId: string; memberId: string }
+  parallelResolve?: boolean
 }) {
   const { app, tools } = input.definition
-  const server = new McpServer({ name: app.title, version: "1.0.0" }, {
+  const storage = input.storage
+  const storageTools = storage?.access ? mcpAppStorageTools(app.title, storage.storage) : []
+  const server = new Server({ name: app.title, version: "1.0.0" }, {
     capabilities: {
       tools: { listChanged: false },
+      ...(input.parallelResolve ? { experimental: { [MCP_APP_PARALLEL_RESOLVE_CAPABILITY]: {} } } : {}),
       resources: { listChanged: false, subscribe: false },
       extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } },
     },
     instructions: input.instructions ?? `This is the ${app.title} artifact from OpenWork. Call ${MCP_APP_LAUNCH_TOOL_NAME} to open it. Its other tools run as you, with your own OpenWork access and connections.`,
   })
 
-  server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [launchTool(input.definition), ...tools.map(boundTool)],
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [launchTool(input.definition), ...tools.map(boundTool), ...storageTools],
   }))
-  server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const args = toolArguments(request.params.arguments)
     if (request.params.name === MCP_APP_LAUNCH_TOOL_NAME) {
       if (!input.scopes.has(DEN_MCP_READ_SCOPE)) return scopeError(MCP_APP_LAUNCH_TOOL_NAME, DEN_MCP_READ_SCOPE)
       const launchInput = toolArguments(args.input)
-      // Launch input can change what the App asks for, so only an App opened
-      // without any gets reads made ahead of it. They stay out of the model's
-      // view in _meta, which hosts pass to the App with the result.
       const initialResults = input.definition.loadsWithLaunch && Object.keys(launchInput).length === 0
         ? await launchInitialResults({ tools, scopes: input.scopes, timeZone: typeof args.timeZone === "string" ? args.timeZone : undefined, callTool: input.callTool, store: input.launchData, canKeep: input.canKeep, handoff: input.launchReads })
         : []
       return {
         content: [{ type: "text", text: app.textFallback }],
         structuredContent: { app, input: launchInput },
-        ...(initialResults.length > 0 ? { _meta: { [MCP_APP_INITIAL_RESULTS_META]: initialResults } } : {}),
+        ...(initialResults.length > 0 || storage ? {
+          _meta: {
+            ...(initialResults.length > 0 ? { [MCP_APP_INITIAL_RESULTS_META]: initialResults } : {}),
+            ...(storage ? { [MCP_APP_STORAGE_META]: storage.status } : {}),
+          },
+        } : {}),
       }
+    }
+    if (storage && MCP_APP_STORAGE_TOOL_NAMES.has(request.params.name)) {
+      return callMcpAppStorageTool({ binding: storage, name: request.params.name, args, scopes: input.scopes, usage: input.storageUsage })
     }
     const binding = tools.find((tool) => tool.name === request.params.name)
     if (!binding) throw new McpError(ErrorCode.InvalidParams, `Tool ${request.params.name} is not available on ${app.title}.`)
-    // OpenWork's host answers a cached read from its own storage. One that
-    // reaches this server came from another host and must not run the tool.
     if (request.params._meta?.["openwork/cache"] === "read") {
       return { isError: true, content: [{ type: "text", text: "No kept result is available from this host." }], _meta: { "openwork/cached": false } }
     }
@@ -224,11 +213,11 @@ export function createMcpAppServer(input: {
     return input.launchReads ? input.launchReads.call(binding, args, run) : run()
   })
 
-  server.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
     resources: [{ uri: app.resourceUri, name: app.title, mimeType: RESOURCE_MIME_TYPE, ...(app.description ? { description: app.description } : {}) }],
   }))
-  server.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))
-  server.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const revision = parseMcpAppResourceUri(request.params.uri)
     if (!revision || revision.appId !== app.appId || !input.scopes.has(DEN_MCP_READ_SCOPE)) {
       throw new McpError(ErrorCode.InvalidRequest, "The resource is not an available revision of this artifact.", { error: "mcp_app_not_found" })
@@ -254,11 +243,6 @@ export function createMcpAppServer(input: {
   return server
 }
 
-/**
- * Serves one App's MCP server for a verified member request. Access to the App
- * is rechecked on every request through its Plugin, and every bound tool runs
- * with the caller's own capability context.
- */
 async function handleMcpAppServerRequestUntimed(input: {
   app: Hono
   context: Context
@@ -277,7 +261,6 @@ async function handleMcpAppServerRequestUntimed(input: {
     getCatalog(input.app, context.env),
   ])
   if (!member) return refuse("not_a_member")
-  // A client authorized for one organization cannot reach an App built in another.
   if (home && home.id !== organizationId) return refuse("other_organization", home.name)
   if (!env.appMcpServersEnabled) return refuse("apps_off")
   const capabilityContext = createCapabilityRegistryContext({
@@ -301,27 +284,32 @@ async function handleMcpAppServerRequestUntimed(input: {
     if (error instanceof McpAppError) return refuse("not_found")
     throw error
   }
-  // The site page asks on a signed-in visitor's behalf. An App that was not
-  // made a site reads the same to it as one that does not exist.
-  if (context.req.header(APP_SITE_HEADER) && !definition.site) return refuse("not_found")
+  if (context.req.header(APP_SITE_HEADER) && !definition.site && !organizationFeatures.artifactShareLinks) return refuse("not_found")
   const server = createMcpAppServer({
     definition,
     scopes: principal.scopes,
+    parallelResolve: organizationFeatures.artifactFastOpen,
+    ...(definition.storage ? {
+      storage: bindMcpAppStorage({
+        organizationId,
+        appId: definition.app.appId,
+        storage: definition.storage,
+        memberId: member.orgMembershipId,
+        enabled: organizationFeatures.artifactStorage,
+      }),
+      storageUsage: { organizationId, memberId: member.orgMembershipId },
+    } : {}),
     loadResource: (revision) => loadMcpAppResource({ ...access, ...revision }),
     callTool: (binding, args) => executeCapabilityWithBudget({
       capability: binding.capability,
       invoke: () => callMcpAppTool(capabilityContext, binding, args),
     }),
     canKeep: (binding) => mcpAppToolKeepable(capabilityContext, binding),
-    // The launch and the App's later call arrive as separate requests, so a
-    // read is matched to its caller by everything that shapes its result.
     launchReads: launchReadHandoff(JSON.stringify([
       organizationId, member.orgMembershipId, [...member.teamIds].sort(), mcpPrincipalCredentialId(principal),
       [...principal.scopes].sort(), definition.app.appId, definition.app.revisionId,
     ])),
     launchData: {
-      // The inventory revision limits stale hits; launchInitialResults still
-      // runs every read through current authorization before accepting a hit.
       async open(timeZone) {
         const revision = await cache.inventory.revision(organizationId)
         if (!revision) return null
@@ -349,8 +337,6 @@ export async function handleMcpAppServerRequest(input: Parameters<typeof handleM
   const finish = startMcpAppTiming(`den.app-server.${stage}`)
   try {
     const response = await handleMcpAppServerRequestUntimed(input)
-    // Streamable HTTP returns its Response before a tool finishes. The profiling
-    // copy observes completion without delaying or changing the client's stream.
     if (process.env.OPENWORK_MCP_APP_TIMINGS === "1" && response.body) {
       void response.clone().arrayBuffer().then(finish, finish)
     } else finish()

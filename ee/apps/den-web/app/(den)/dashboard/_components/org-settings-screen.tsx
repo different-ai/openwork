@@ -7,6 +7,7 @@ import { getErrorMessage, requestJson } from "../../_lib/den-flow";
 import {
   getAllowedDesktopVersionsFromMetadata,
   getOrgAccessFlags,
+  orgFeatureEnabled,
   permissionLockReason,
 } from "../../_lib/den-org";
 import { DashboardPageTemplate } from "../../_components/ui/dashboard-page-template";
@@ -15,6 +16,7 @@ import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenInput } from "../../_components/ui/input";
 import { DenTextarea } from "../../_components/ui/textarea";
 import { DenNotice } from "../../_components/ui/notice";
+import { ComputerRulesSection } from "../_features/computers/computer-rules-section";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { OrgWebOriginsSection } from "./org-web-origins-section";
@@ -193,7 +195,6 @@ export function OrgSettingsScreen() {
     orgContext?.currentMember.permissions,
   );
   const canManageSettings = access.canManageSettings;
-  // admins choose the model new desktop chats start with.
 
   const canManageDesktopVersions = access.canManageSettings;
   const canDeleteOrganization = access.canDeleteOrganization;
@@ -225,7 +226,6 @@ export function OrgSettingsScreen() {
   const savedDesktopVersions = useMemo(() => orgContext && supportedDesktopVersionOptions.length > 0
     ? initialAllowedDesktopVersions(getAllowedDesktopVersionsFromMetadata(orgContext.organization.metadata), supportedDesktopVersionOptions).filter((version) => supportedDesktopVersionOptions.includes(version))
     : [], [orgContext, supportedDesktopVersionOptions]);
-  // Compare effective values, not formatting or set order. Unavailable/hidden fields are not submitted.
   const dirty = Boolean(orgContext) && settingsDraftChanged({
     name: orgContext?.organization.name ?? "", domains: savedDomains, domainRestrictionsEnabled: savedDomains.length > 0,
     desktopVersions: savedDesktopVersions,
@@ -275,7 +275,6 @@ export function OrgSettingsScreen() {
       restricted: (orgContext.organization.allowedEmailDomains?.length ?? 0) > 0,
     };
     const previous = previousSettings.current;
-    // A rollout change is not an organization switch: never erase an unsaved draft when the flag is killed.
     const sameOrganization = previous?.orgId === next.orgId;
     setOrgNameDraft((current) => refreshedDraft(current, previous?.name, next.name, sameOrganization));
     setAllowedDomainsDraft((current) => refreshedDraft(current, previous?.domains, next.domains, sameOrganization,
@@ -504,7 +503,6 @@ export function OrgSettingsScreen() {
       description={null}
       measure
     >
-      {/* Settings read as label and control side by side, so they keep a narrower measure than the lists. */}
       <div className={SETTINGS_MEASURE_CLASS}>
       {orgContext && !orgContext.entitlements.orgControls ? (
         <EnterprisePlanNotice feature="Desktop version control" />
@@ -548,7 +546,7 @@ export function OrgSettingsScreen() {
           </div>
         </ItemSection>
 
-        <section id="allowed-email-domains" aria-label="Allowed email domains" className="scroll-mt-6">
+        <section aria-label="Allowed email domains">
           <ItemSection variant="rule" title="Allowed email domains">
           <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <span className="font-medium text-[var(--dls-text-primary)]">Only people with these email domains can join</span>
@@ -626,7 +624,6 @@ export function OrgSettingsScreen() {
         <section aria-label="Allowed desktop versions">
           <ItemSection variant="rule" title="Desktop app">
           {desktopVersionOptionsError ? <p role="alert" className="border-b border-[var(--den-list-line)] py-3 text-[13px] text-[var(--ow-danger)]">{desktopVersionOptionsError}</p> : null}
-          {/* The list is long and rarely changed: the row says what is allowed, and opens to change it (DESIGN.md P3, S3). */}
           <details className="group border-b border-[var(--den-list-line)]" data-testid="desktop-version-disclosure">
             <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dls-text-secondary)] [&::-webkit-details-marker]:hidden">
               <span className="font-medium text-[var(--dls-text-primary)]">Allowed versions</span>
@@ -672,6 +669,8 @@ export function OrgSettingsScreen() {
           </DenStickyActionBar>
         ) : null}
       </form>
+
+      {orgFeatureEnabled(orgContext, "computers") ? <ComputerRulesSection key={organizationId} orgId={organizationId} canEdit={canManageSettings} /> : null}
 
       {access.canViewModelsSettings ? (
         <div className="mt-6">

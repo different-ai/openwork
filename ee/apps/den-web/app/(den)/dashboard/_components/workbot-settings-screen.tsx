@@ -30,8 +30,6 @@ import { WorkbotProactiveHealthSection } from "./workbot-proactive-health";
 import { AGENT_HEALTH_ANCHOR } from "./workbot-agent-scope";
 import { WorkbotSettingsTabs } from "./workbot-settings-tabs";
 import { workbotSettingsParts, workbotSettingsTabForHash, type WorkbotSettingsTab } from "./workbot-settings-tabs-model";
-import { FeatureIntroGate, useFeatureIntroRuntime } from "../_features/feature-intros";
-import { useWorkbotIntroFacts } from "./workbot-intro-facts";
 
 function availabilityLabel(settings: WorkbotSettings, id: string): string {
   if (!settings.runnerReachable) return "Couldn't check";
@@ -83,7 +81,6 @@ export function WorkbotSettingsScreen() {
   const query = useWorkbotSettings(orgId, Boolean(orgId));
   const save = useSaveWorkbotModel(orgId);
   const modelTest = useTestWorkbotDefaultModel(orgId);
-  // With settings per team on, the page says how many teams changed Workbot's settings for their members.
   const teamSettings = useWorkbotTeamSettings(orgId, true);
   const teamsOverriding = teamSettings.data ? workbotTeamsOverridingCount(teamSettings.data) : 0;
   const resetTest = modelTest.reset;
@@ -94,7 +91,6 @@ export function WorkbotSettingsScreen() {
 
   const settings = query.data;
   const current = settings ? effectiveWorkbotModel(settings) : null;
-  const introFacts = useWorkbotIntroFacts(useFeatureIntroRuntime().enabled, settings);
   useEffect(() => {
     setDraft(current ?? "");
   }, [current]);
@@ -104,16 +100,12 @@ export function WorkbotSettingsScreen() {
   }, [orgId, current, draft, resetTest]);
 
   const name = workbotDisplayName(parseOrganizationMetadata(orgContext?.organization.metadata ?? null)?.brandAppName);
-  // Members' agents ride on Workbot: shown only when Workbot is deployed here.
   const proactive = orgContext?.capabilities.workbot === true;
-  // Tabs split Workbot's own settings from members' agents and what they read, where there are agents to show.
   const tabs = proactive;
-  // Whether members' agents read the calendar: the calendar setting of Everyone's policy, as a row on General.
   const agentPolicy = useWorkbotProactive(orgId, proactive && Boolean(orgId));
   const saveAgentPolicy = useSaveWorkbotProactive(orgId);
   const [tab, setTab] = useState<WorkbotSettingsTab>("general");
   const parts = workbotSettingsParts(tabs, tab);
-  // "See the last 7 days" on Everyone's page links to a section under Members' agents.
   useEffect(() => {
     const linked = workbotSettingsTabForHash(window.location.hash, AGENT_HEALTH_ANCHOR);
     if (linked) setTab(linked);
@@ -133,7 +125,7 @@ export function WorkbotSettingsScreen() {
     }
   }
 
-  const page = (
+  return (
     <div data-testid="workbot-settings-screen">
       <DashboardPageTemplate
         title="Workbot"
@@ -171,7 +163,7 @@ export function WorkbotSettingsScreen() {
               )}
             />
           ) : (
-            <div id="workbot-default-model" className="scroll-mt-6 divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-100 bg-white" data-section="workbot-default-model">
+            <div className="divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-100 bg-white" data-section="workbot-default-model">
               <SettingsRow label="Default model" labelId={labelId}>
                 {!settings ? (
                   <DenSkeleton className="h-10 w-80 max-w-full" data-testid="workbot-model-skeleton" />
@@ -298,8 +290,4 @@ export function WorkbotSettingsScreen() {
       </DashboardPageTemplate>
     </div>
   );
-
-  // With feature intros on, the Workbot intro replaces the page while Workbot has nothing to answer with
-  // (DESIGN.md I1, I2); with the flag off, the page renders as before.
-  return <FeatureIntroGate introKey="workbot" facts={introFacts}>{page}</FeatureIntroGate>;
 }

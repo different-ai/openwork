@@ -1,15 +1,6 @@
-/**
- * Member Entra ID sign-in: authorization code + PKCE with the organization's
- * own confidential app registration. The Gateway renews the access token with
- * the stored refresh token (see gateway credentials/oauth-refresh).
- *
- * `apiScope` is the API the access token is for: null is Azure Cognitive
- * Services (Microsoft Foundry); a LiteLLM provider with member Microsoft Entra
- * sign-in names a scope of the organization's own app registration.
- */
 import { createHmac } from "node:crypto"
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose"
-import { classifyMicrosoftTokenError, microsoftAuthorizeUrl, microsoftIssuer, microsoftJwksUrl, microsoftSignInScopes, microsoftTokenUrl, readMicrosoftTokens, type MicrosoftTokens } from "@openwork-ee/utils/microsoft-entra"
+import { classifyMicrosoftTokenError, isMicrosoftAccessTokenForApp, microsoftAuthorizeUrl, microsoftIssuer, microsoftJwksUrl, microsoftSignInScopes, microsoftTokenUrl, readMicrosoftTokens, type MicrosoftTokens } from "@openwork-ee/gateway-upstreams"
 import { OAuthTokenExchangeError } from "../capability-sources/generic-oauth.js"
 import type { FetchLike } from "./inference-provider-google-oauth.js"
 
@@ -28,7 +19,6 @@ export function buildMicrosoftAuthorizeUrl(input: { tenantId: string; clientId: 
   url.searchParams.set("response_type", "code")
   url.searchParams.set("response_mode", "query")
   url.searchParams.set("scope", microsoftSignInScopes(input.apiScope ?? null))
-  // Always show the account picker so "Switch account" can choose another work account.
   url.searchParams.set("prompt", "select_account")
   url.searchParams.set("code_challenge", input.codeChallenge)
   url.searchParams.set("code_challenge_method", "S256")
@@ -71,6 +61,9 @@ export async function exchangeMicrosoftAuthorizationCode(input: {
   }
   const tokens = readMicrosoftTokens(body, apiScope)
   if (!tokens || !tokens.idToken) throw new OAuthTokenExchangeError("Microsoft returned an invalid token response. Sign in again.", "oauth_token_response_invalid")
+  if (apiScope !== null && !isMicrosoftAccessTokenForApp(tokens.accessToken, input.clientId)) {
+    throw new OAuthTokenExchangeError(`Microsoft issued a token for a different API than this provider's app registration. An administrator must set the API scope to one under api://${input.clientId}/ (or set the app registration to issue v2 access tokens), then Connect again.`, "oauth_token_response_invalid")
+  }
   if (!tokens.refreshToken) throw new OAuthTokenExchangeError("Microsoft did not grant offline access. Ask your administrator to allow the offline_access permission, then Connect again.", "oauth_refresh_token_required")
   return { ...tokens, refreshToken: tokens.refreshToken, idToken: tokens.idToken }
 }
@@ -87,7 +80,6 @@ function tenantKeys(tenantId: string): JWTVerifyGetKey {
 
 export type MicrosoftIdentity = { tenantId: string; objectId: string; userName: string | null; clientId: string }
 
-/** Verifies the ID token was issued by the configured tenant to this app for this sign-in attempt. */
 export async function verifyMicrosoftIdentity(input: { idToken: string; tenantId: string; clientId: string; nonce: string; keyResolver?: JWTVerifyGetKey }): Promise<MicrosoftIdentity> {
   const tenantId = input.tenantId.toLowerCase()
   const resolveKey: JWTVerifyGetKey = async (...args) => {

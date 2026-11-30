@@ -6,12 +6,17 @@ import { DEN_SHUTDOWN_DRAIN_MS, installGracefulShutdown, trackEventStreams } fro
 import { markDraining } from "./drain-state.js"
 import app from "./app.js"
 import { startSlackAssistantWorker } from "./slack-assistant/worker.js"
+import { startCloudCodingSlackNoticeWorker } from "./cloud-coding/slack/notices.js"
 import { startSlackDesktopHandoffWorker } from "./slack-assistant/desktop-handoff.js"
 import { startWorkbotProactiveWorker } from "./workbot-proactive/worker.js"
+import { startHarnessFeedbackNotifier } from "./harness-feedback/notifier.js"
+import { startHarnessFeedbackWorker } from "./harness-feedback/worker.js"
+import { startSupportTriageWorker } from "./support-triage/worker.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
 import { shutdownObservability } from "./observability/runtime.js"
 import { startScimMaintenanceLoop } from "./scim-maintenance.js"
+import { startMcpAppStorageDeleteRetries } from "./mcp-app-storage/lifecycle.js"
 import { startBillingInvitationExpiryLoop } from "./billing-invitation-expiry.js"
 import { startSandboxExpiryLoop } from "./sandbox-organizations.js"
 import { startLifecycleEmailLoop } from "./lifecycle-emails/index.js"
@@ -22,18 +27,29 @@ import { externalMcpClientRuntimeName } from "./capability-sources/external-mcp-
 import { startAutomationSchedulerLoop } from "./automations/scheduler-loop.js"
 import { startModelsAnalyticsExportLoop } from "./models-analytics-export.js"
 import { markServerListening } from "./server-start.js"
+import { externalToolCatalogCacheUsage } from "./mcp/external-tool-catalog-cache.js"
+import { externalToolsSearchCacheUsage } from "./mcp/external-tools-search-cache.js"
 import { startMcpRegistrationProbeLoop } from "./mcp-registration/probe.js"
 import { startAdminMetricsRefreshLoop } from "./admin-metrics/worker.js"
 import { startComputerFleetSampler } from "./computer-fleet/service.js"
 import { startRunnerFleetSampler } from "./runner-fleet/service.js"
 import { startConfigBlobWorker } from "./config-blobs/worker.js"
+import { configureRemoteSessionSignalRedis } from "./remote-sessions/work-signal.js"
+import { startRemoteSessionTailSweepLoop } from "./remote-sessions/tails.js"
+
+configureRemoteSessionSignalRedis(env.databaseRedisUrl)
 
 const stopSlackAssistantWorker = startSlackAssistantWorker()
 const stopSlackDesktopHandoffWorker = startSlackDesktopHandoffWorker()
+const stopCloudCodingSlackNoticeWorker = startCloudCodingSlackNoticeWorker()
 const stopMcpEventWorker = startMcpEventWorker()
 const stopNativeEventWorker = startNativeEventWorker()
 const stopWorkbotProactiveWorker = startWorkbotProactiveWorker()
+const stopHarnessFeedbackWorker = startHarnessFeedbackWorker()
+const stopSupportTriageWorker = startSupportTriageWorker()
+const stopHarnessFeedbackNotifier = startHarnessFeedbackNotifier()
 const stopScimMaintenanceLoop = startScimMaintenanceLoop()
+const stopMcpAppStorageDeleteRetries = startMcpAppStorageDeleteRetries()
 const stopBillingInvitationExpiryLoop = startBillingInvitationExpiryLoop()
 const stopSandboxExpiryLoop = startSandboxExpiryLoop()
 const stopLifecycleEmailLoop = startLifecycleEmailLoop()
@@ -46,13 +62,24 @@ const stopAdminMetricsRefreshLoop = startAdminMetricsRefreshLoop()
 const stopRunnerFleetSampler = startRunnerFleetSampler()
 const stopComputerFleetSampler = startComputerFleetSampler()
 const stopConfigBlobWorker = startConfigBlobWorker()
+const stopRemoteSessionTailSweepLoop = startRemoteSessionTailSweepLoop()
 const automationScheduler = startAutomationSchedulerLoop({ enabled: env.automations.runtimeEnabled })
+const toolCacheMaintenance = setInterval(() => {
+  const memory = process.memoryUsage()
+  appLogger.info("external MCP tool cache usage", {
+    component: "mcp_tool_cache",
+    catalog: externalToolCatalogCacheUsage(),
+    search: externalToolsSearchCacheUsage(),
+    rss_bytes: memory.rss,
+    heap_used_bytes: memory.heapUsed,
+    heap_total_bytes: memory.heapTotal,
+    external_bytes: memory.external,
+  })
+}, 60_000)
+toolCacheMaintenance.unref()
 
 appLogger.info("external mcp implementation selected", { component: "server", runtime: externalMcpClientRuntimeName })
 
-// Optional bind host: eval/testkit servers run in dev mode (unauthenticated
-// dev outbox) and must not be reachable from the LAN; production/default
-// behavior (all interfaces) is unchanged when DEN_BIND_HOST is unset.
 const bindHost = process.env.DEN_BIND_HOST?.trim()
 const server = serveDenHttp({ fetch: trackEventStreams(app.fetch), port: env.port, ...(bindHost ? { hostname: bindHost } : {}) }, (info) => {
   markServerListening()
@@ -64,7 +91,9 @@ if (!(server instanceof Server)) throw new Error("den-api expects an HTTP/1.1 se
 const OBSERVABILITY_SHUTDOWN_TIMEOUT_MS = 2_500
 
 async function stopBackgroundLoops() {
+  clearInterval(toolCacheMaintenance)
   stopModelsAnalyticsExportLoop()
+  stopMcpAppStorageDeleteRetries()
   const results = await Promise.allSettled([
     stopScimMaintenanceLoop(),
     stopBillingInvitationExpiryLoop(),
@@ -72,7 +101,11 @@ async function stopBackgroundLoops() {
     stopLifecycleEmailLoop(),
     stopSlackAssistantWorker(),
     stopSlackDesktopHandoffWorker(),
+    stopCloudCodingSlackNoticeWorker(),
     stopWorkbotProactiveWorker(),
+    stopHarnessFeedbackWorker(),
+    stopHarnessFeedbackNotifier(),
+    stopSupportTriageWorker(),
     stopMcpEventWorker(),
     stopNativeEventWorker(),
     stopCloudIdleStopLoop(),
@@ -83,6 +116,7 @@ async function stopBackgroundLoops() {
     stopRunnerFleetSampler(),
     stopComputerFleetSampler(),
     stopConfigBlobWorker(),
+    stopRemoteSessionTailSweepLoop(),
     automationScheduler.stop(),
   ])
 

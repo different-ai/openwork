@@ -1,10 +1,3 @@
-/**
- * Brand logo candidates for an LLM provider, tried in order and advanced on
- * `img` onError. Providers should almost always show their real logo, so the
- * monogram in `ProviderIcon` is the last resort rather than the default look.
- */
-
-/** Providers whose Simple Icons slug differs from their OpenCode provider id. */
 const SIMPLE_ICON_SLUGS: Record<string, string> = {
   google: "googlegemini",
   "google-vertex": "googlegemini",
@@ -21,11 +14,13 @@ const SIMPLE_ICON_SLUGS: Record<string, string> = {
   meta: "meta",
 };
 
-/** Simple Icons has no icon for these, so skip straight to the favicon step. */
 const SIMPLE_ICON_MISSES = new Set([
   "openai",
   "azure",
   "microsoftazure",
+  "azure-openai",
+  "litellm",
+  "truefoundry",
   "groq",
   "cohere",
   "together",
@@ -38,7 +33,6 @@ const SIMPLE_ICON_MISSES = new Set([
   "openwork",
 ]);
 
-/** Apex domains for providers whose id does not resolve to their own domain. */
 const PROVIDER_DOMAINS: Record<string, string> = {
   openai: "openai.com",
   anthropic: "anthropic.com",
@@ -46,6 +40,9 @@ const PROVIDER_DOMAINS: Record<string, string> = {
   "google-vertex": "cloud.google.com",
   "google-vertex-anthropic": "cloud.google.com",
   azure: "azure.microsoft.com",
+  "azure-openai": "azure.microsoft.com",
+  litellm: "litellm.ai",
+  truefoundry: "truefoundry.com",
   bedrock: "aws.amazon.com",
   "amazon-bedrock": "aws.amazon.com",
   groq: "groq.com",
@@ -65,10 +62,6 @@ const PROVIDER_DOMAINS: Record<string, string> = {
   abacus: "abacus.ai",
 };
 
-/**
- * Long-tail catalog ids are slugified domains ("abliteration-ai", "302ai"),
- * so unslugging them recovers a real favicon instead of a monogram.
- */
 function domainFromSlug(id: string): string | undefined {
   const dashed = id.match(/^(.+)-([a-z]{2,})$/);
   if (dashed) return `${dashed[1]}.${dashed[2]}`;
@@ -86,6 +79,10 @@ function faviconUrl(domain: string) {
   return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(domain)}`;
 }
 
+export function isOpaqueProviderId(normalizedId: string) {
+  return !normalizedId || /^(lpr|ipr)_/i.test(normalizedId) || /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(normalizedId);
+}
+
 /**
  * Ordered logo URLs for a provider. An id that already looks like a domain
  * ("302.ai") or a configured base URL both resolve through the favicon step,
@@ -98,7 +95,7 @@ export function providerLogoCandidates(input: {
   const id = input.providerId?.trim().toLowerCase() ?? "";
   const candidates: string[] = [];
 
-  if (id) {
+  if (!isOpaqueProviderId(id)) {
     const slug = SIMPLE_ICON_SLUGS[id] ?? id;
     if (!SIMPLE_ICON_MISSES.has(slug) && /^[a-z0-9]+$/.test(slug)) {
       candidates.push(`https://cdn.simpleicons.org/${slug}`);
@@ -115,7 +112,6 @@ export function providerLogoCandidates(input: {
     try {
       candidates.push(faviconUrl(apexDomain(new URL(baseUrl).hostname)));
     } catch {
-      // Ignore unparseable base URLs — the monogram still covers this provider.
     }
   }
 

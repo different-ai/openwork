@@ -24,7 +24,7 @@ async function organizationDetail(id: typeof OrganizationTable.$inferSelect.id, 
   const [organization] = await db.select({ id: OrganizationTable.id, name: OrganizationTable.name, slug: OrganizationTable.slug, metadata: OrganizationTable.metadata, createdAt: OrganizationTable.createdAt })
     .from(OrganizationTable).where(eq(OrganizationTable.id, id)).limit(1)
   if (!organization) return null
-  const scope = and(eq(MemberTable.organizationId, id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false))
+  const scope = and(eq(MemberTable.organizationId, id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false), isNull(MemberTable.sponsorMemberId))
   const pattern = `%${sanitizeAdminSearchForLike(request.search)}%`
   const filter = and(scope, request.search ? sql`(lower(${AuthUserTable.name}) like ${pattern} escape '|' or lower(${AuthUserTable.email}) like ${pattern} escape '|' or lower(${MemberTable.role}) like ${pattern} escape '|')` : undefined)
   const [members, totals, matching] = await Promise.all([
@@ -85,7 +85,6 @@ export function registerAdminOrganizationDetailRoutes<T extends { Variables: Aut
         if (!isDenTypeId("organization", id)) return c.json({ error: "invalid_request", message: "Invalid organization id." }, 400)
         const request = normalizeAdminPageRequest(c.req.valid("query"))
         if (insights) {
-          // Insights do not depend on the member page, so read both at once.
           const [detail, report] = await Promise.all([organizationDetail(id, request), readAdminOrganizationInsights(id)])
           if (!detail) return c.json({ error: "not_found", message: "Organization not found." }, 404)
           return c.json({ ...detail, insights: report })

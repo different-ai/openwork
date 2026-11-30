@@ -48,6 +48,7 @@ import {
   isWindowsPlatform,
 } from "../../../../app/utils";
 import { t } from "../../../../i18n";
+import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { resolveExtensionIconSrc } from "../../../design-system/extension-icon-src";
 import { useBrandAppName, useBrandLogoUrl } from "../../cloud/brand-theme";
 import { canCreateWorkspaces } from "../../../../app/lib/workspace-creation-policy";
@@ -75,7 +76,8 @@ import {
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { ActionMenuItems } from "@/components/ui/action-menu-items";
 import type { MenuAction } from "@/components/ui/action-menu-model";
-import { buildSessionMenuActions } from "./session-menu-actions";
+import { buildSelectedSessionsMenuActions, buildSessionMenuActions } from "./session-menu-actions";
+import { sessionSelectionKey, useSessionSelectionStore, visibleSessionRowOrder, type SessionSelectionRef } from "./session-selection-store";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -173,7 +175,6 @@ import { isKeyboardFocus } from "./session-title-marquee";
 import { getSessionOrder } from "./session-order";
 import { SESSION_DRAG_TYPE, SessionDragScope, SessionReorderList, useDraggedSession, useSessionReorderTarget, type SessionReorderMove } from "./session-reorder";
 
-/** Paper Desktop: unread #2FBE54, needs-action #E8933A (14px artboard → ~8px app). */
 const OUTCOME_DOT_UNREAD = "#2FBE54";
 const OUTCOME_DOT_NEEDS_ACTION = "#E8933A";
 
@@ -197,14 +198,6 @@ export function SidebarReorderScope({ children }: { children: React.ReactNode })
   );
 }
 
-/**
- * Rendered inside the scrolling sidebar list. Motion projects every row at its
- * previous position for at least one frame before a layout animation starts,
- * even with a zero duration, so rows below an expanding workspace or group
- * briefly overlap the newly revealed ones. Blocking the list's projection tree
- * skips those animations entirely, the same way Motion blocks the row being
- * dragged; a reorder gesture lifts the block so siblings still glide aside.
- */
 function SidebarLayoutAnimationGate() {
   const reorder = React.useContext(SidebarReorderContext);
   const { visualElement } = React.useContext(MotionContext);
@@ -224,7 +217,6 @@ function SidebarReorderItem(props: React.ComponentProps<typeof Reorder.Item>) {
   const ownsGesture = React.useRef(false);
   if (!reorder) throw new Error("SidebarReorderItem requires SidebarReorderScope");
 
-  // Removing a row mid-drag must not leave expansion animations enabled.
   React.useEffect(() => () => {
     if (ownsGesture.current) reorder.setIsReordering(false);
   }, [reorder.setIsReordering]);
@@ -232,9 +224,6 @@ function SidebarReorderItem(props: React.ComponentProps<typeof Reorder.Item>) {
   return (
     <Reorder.Item
       {...props}
-      // Reorder's drag prop measures layout on every update regardless of
-      // layoutDependency; SidebarLayoutAnimationGate decides whether the
-      // measured shift animates.
       layout="position"
       dragElastic={0}
       onDragStart={() => {
@@ -297,7 +286,6 @@ interface SessionStatusIndicatorProps {
   isActiveWork: boolean;
   isStarting?: boolean;
   isUnread: boolean;
-  /** Names the delegated child asking, e.g. "Needs permission: Audit four open PRs". */
   attentionLabel?: string;
   attentionSource?: "child" | "descendant";
 }
@@ -323,7 +311,6 @@ function ShowMoreSessionsButton({
   );
 }
 
-/** Activity and outcomes share the fixed glyph slot before the session title. */
 function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, attentionLabel, attentionSource }: SessionStatusIndicatorProps) {
   return (
     <SidebarGlyphSlot>
@@ -338,7 +325,6 @@ function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, at
   );
 }
 
-/** Orange = needs you, green = unread result, none = read/idle. */
 function SessionOutcomeIndicator({ status, isUnread, attentionLabel, attentionSource }: Omit<SessionStatusIndicatorProps, "isActiveWork">) {
   if (isNeedsAttentionSessionStatus(status)) {
     const title = attentionLabel
@@ -371,9 +357,6 @@ function SessionOutcomeIndicator({ status, isUnread, attentionLabel, attentionSo
 }
 
 function useCanManageSession() {
-  // Pin and group actions come from the Zustand store (always available).
-  // Rename/delete/archive depend on wired callbacks but the menu should
-  // always render so pin/group remain accessible.
   return true;
 }
 
@@ -408,9 +391,8 @@ function useSessionMenuActions({
   const { groups, assignments } = useWorkspaceGroups(workspaceId);
   const store = useSessionManagementStore;
   const assignedGroupId = assignments[sessionId] ?? null;
+  const selectedActions = useSelectedSessionsMenuActions({ workspaceId, sessionId }, groups);
 
-  // Sidebar rows are the vertical tabs: any session can be opened beside the
-  // primary session, including one owned by another workspace.
   const primary = useWorkbenchStore((state) => state.primary);
   const secondary = useWorkbenchStore((state) => state.secondary);
   const sessionRef = { workspaceId, sessionId };
@@ -432,6 +414,7 @@ function useSessionMenuActions({
   };
   const closeSplitView = () => useWorkbenchStore.getState().setSplit(null);
 
+  if (selectedActions) return selectedActions;
   return buildSessionMenuActions({
     isPinned, isArchived,
     groups, assignedGroupId,
@@ -446,7 +429,105 @@ function useSessionMenuActions({
   });
 }
 
-/** One quiet More menu in a fixed trailing slot: visible on hover, keyboard focus, touch, or while open. */
+function useRowSelection(row: SessionSelectionRef): SessionSelectionRef[] | null {
+  const selected = useSessionSelectionStore((state) => state.selected);
+  if (selected.length < 2) return null;
+  const key = sessionSelectionKey(row);
+  return selected.some((ref) => sessionSelectionKey(ref) === key) ? selected : null;
+}
+
+function useSelectedSessionsMenuActions(row: SessionSelectionRef, workspaceGroups: readonly { id: string; label: string }[]): MenuAction[] | null {
+  const ctx = useSidebarContext();
+  const selection = useRowSelection(row);
+  const pinnedIds = useSessionManagementStore((state) => state.pinnedIds);
+  if (!selection) return null;
+  const clear = () => useSessionSelectionStore.getState().clear();
+  const archived = selection.filter((ref) => ctx.isSessionArchived(ref.workspaceId, ref.sessionId));
+  const pinned = selection.filter((ref) => pinnedIds.includes(ref.sessionId));
+  const sameWorkspace = selection.every((ref) => ref.workspaceId === row.workspaceId);
+  const onArchiveSessions = ctx.onArchiveSessions;
+  return buildSelectedSessionsMenuActions({
+    count: selection.length,
+    archivedCount: archived.length,
+    pinnedCount: pinned.length,
+    onArchive: onArchiveSessions && !ctx.archiveDisabledReason ? (archive) => {
+      const changing = selection.filter((ref) => ctx.isSessionArchived(ref.workspaceId, ref.sessionId) !== archive);
+      clear();
+      onArchiveSessions(changing, archive);
+    } : undefined,
+    onPin: (pin) => {
+      const store = useSessionManagementStore.getState();
+      for (const ref of selection) if (store.pinnedIds.includes(ref.sessionId) !== pin) store.togglePin(ref.sessionId);
+      clear();
+    },
+    group: sameWorkspace ? {
+      groups: workspaceGroups,
+      onAssignGroup: (groupId) => {
+        const store = useSessionManagementStore.getState();
+        for (const ref of selection) store.assignGroup(ref.workspaceId, ref.sessionId, groupId);
+        clear();
+      },
+    } : undefined,
+    onClear: clear,
+  });
+}
+
+function SessionSelectionBar() {
+  const ctx = useSidebarContext();
+  const selected = useSessionSelectionStore((state) => state.selected);
+  if (selected.length < 2) return null;
+  const count = selected.length;
+  const clear = () => useSessionSelectionStore.getState().clear();
+  const unarchived = selected.filter((ref) => !ctx.isSessionArchived(ref.workspaceId, ref.sessionId));
+  const archive = unarchived.length > 0;
+  const changing = archive ? unarchived : selected;
+  const onArchiveSessions = ctx.onArchiveSessions;
+  const canArchive = Boolean(onArchiveSessions) && !ctx.archiveDisabledReason;
+  const archiveLabel = archive
+    ? t("session_management.archive_sessions", { count: changing.length })
+    : t("session_management.unarchive_sessions", { count: changing.length });
+  return (
+    <div
+      data-session-selection-bar
+      role="toolbar"
+      aria-label={t("session_management.sessions_selected", { count })}
+      className={cn("flex h-9 shrink-0 items-center gap-1 border-t border-sidebar-border/60", SIDEBAR_SECTION_LANE)}
+    >
+      <span className="min-w-0 flex-1 truncate text-xs text-sidebar-foreground/70" aria-live="polite">
+        {t("session_management.sessions_selected", { count })}
+      </span>
+      {canArchive ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-session-selection-bar-archive
+          className="h-7 gap-1.5 px-2 text-xs"
+          onClick={() => {
+            clear();
+            onArchiveSessions?.(changing, archive);
+          }}
+        >
+          {archive ? <Archive className="size-3.5" /> : <ArchiveRestore className="size-3.5" />}
+          {archiveLabel}
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        data-session-selection-bar-clear
+        className="size-7"
+        aria-label={t("session_management.clear_selection")}
+        title={t("session_management.clear_selection")}
+        onClick={clear}
+      >
+        <X className="size-3.5" />
+      </Button>
+    </div>
+  );
+}
+
 function SessionRowMenu({ className, sessionId, workspaceId, sessionTitle, workspaceTitle, isPinned, isArchived }: SessionRowMenuProps) {
   const actions = useSessionMenuActions({ sessionId, workspaceId, sessionTitle, workspaceTitle, isPinned, isArchived });
   if (!useCanManageSession()) return null;
@@ -573,7 +654,6 @@ export type AppSidebarProps = {
   sessionAttentionLabelById?: Record<string, string>;
   sessionAttentionSourceById?: Record<string, "child" | "descendant">;
   sessionAttentionKindById?: Record<string, SessionWaitingKind>;
-  /** List side chats and sessions the agent started under the session they came from. */
   sessionTreeEnabled?: boolean;
   connectingWorkspaceId: string | null;
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
@@ -586,6 +666,7 @@ export type AppSidebarProps = {
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean, workspaceId: string) => void;
+  onArchiveSessions?: (sessions: SessionSelectionRef[], archived: boolean) => void;
   archiveDisabledReason?: string;
   onOpenCreateGroupModal?: (workspaceId: string) => void;
   onOpenRenameWorkspace: (workspaceId: string) => void;
@@ -598,9 +679,7 @@ export type AppSidebarProps = {
   dashboardActive?: boolean;
   dashboardLabel?: string;
   onOpenDashboard?: () => void;
-  /** Opens the cross-session message search dialog (Cmd/Ctrl+Shift+F). */
   onOpenSessionSearch?: () => void;
-  /** Back/forward across recently viewed conversations, rendered at the top of the sidebar. */
   conversationHistory?: ConversationHistoryControls;
   onReorderWorkspaces?: (workspaceIds: string[]) => void;
   onStartResize?: React.PointerEventHandler<HTMLButtonElement>;
@@ -608,7 +687,6 @@ export type AppSidebarProps = {
   onOpenExtensions: () => void;
   mobileChatActions?: React.ReactNode;
   extensionsActive?: boolean;
-  /** Live app status, shown inside the footer account menu. */
   status: Omit<AccountStatusMenuProps, "onOpenAccountSettings">;
 };
 
@@ -618,9 +696,7 @@ function isSessionActivityStatus(status: string | undefined): status is SessionA
 
 export function AppSidebar(props: AppSidebarProps) {
   const { open, isMobile } = useSidebar();
-  // Lives in the UI store (not component state) so the open/closed state of
-  // each workspace group survives this sidebar unmounting, e.g. while the
-  // user is in Settings.
+  const extensions = useSessionExtensions();
   const expandedWorkspaceIdList = useUiStateStore((state) => state.expandedWorkspaceIds);
   const expandWorkspace = useUiStateStore((state) => state.expandWorkspace);
   const toggleWorkspaceExpanded = useUiStateStore((state) => state.toggleWorkspaceExpanded);
@@ -638,8 +714,6 @@ export function AppSidebar(props: AppSidebarProps) {
     [props.sessionNumberShortcuts.targets],
   );
 
-  // Green unread dots: agent finished while the user was on another session. Work starting or finishing also
-  // counts as the session's last activity, which orders the Feed.
   React.useEffect(() => {
     const statuses = props.sessionStatusById ?? {};
     const previous = previousSessionStatusRef.current;
@@ -648,7 +722,6 @@ export function AppSidebar(props: AppSidebarProps) {
 
     for (const [sessionId, status] of Object.entries(statuses)) {
       const prior = previous[sessionId];
-      // Includes the open session: chatting in it brings it back to the top of the Feed.
       if (isActiveWorkSessionStatus(status) !== isActiveWorkSessionStatus(prior)) store.noteActivity(sessionId);
       if (sessionId === selectedId) {
         store.clearUnread(sessionId);
@@ -684,7 +757,6 @@ export function AppSidebar(props: AppSidebarProps) {
   const sessionTrees = React.useMemo(() => {
     const trees = new Map<string, SessionTree>();
     if (!props.sessionTreeEnabled) return trees;
-    // Pinned sessions live in Pinned, so they are never listed under their parent.
     const standaloneIds = new Set(pinnedIds);
     for (const group of props.workspaceSessionGroups) {
       const tree = buildSessionTree(group.sessions, { standaloneIds });
@@ -695,6 +767,14 @@ export function AppSidebar(props: AppSidebarProps) {
   const sessionTreeFor = React.useCallback(
     (workspaceId: string) => sessionTrees.get(workspaceId) ?? EMPTY_SESSION_TREE,
     [sessionTrees],
+  );
+
+  const archivedSessionKeys = React.useMemo(() => new Set(props.workspaceSessionGroups.flatMap((group) =>
+    group.sessions.filter(isSessionArchived).map((session) => sessionSelectionKey({ workspaceId: group.workspace.id, sessionId: session.id })))),
+  [props.workspaceSessionGroups]);
+  const isSelectedSessionArchived = React.useCallback(
+    (workspaceId: string, sessionId: string) => archivedSessionKeys.has(sessionSelectionKey({ workspaceId, sessionId })),
+    [archivedSessionKeys],
   );
 
   const contextValue: SidebarContextValue = {
@@ -718,6 +798,8 @@ export function AppSidebar(props: AppSidebarProps) {
     onOpenRenameSession: props.onOpenRenameSession,
     onOpenDeleteSession: props.onOpenDeleteSession,
     onArchiveSession: props.onArchiveSession,
+    onArchiveSessions: props.onArchiveSessions,
+    isSessionArchived: isSelectedSessionArchived,
     archiveDisabledReason: props.archiveDisabledReason,
     onOpenCreateGroupModal: props.onOpenCreateGroupModal,
     onOpenRenameWorkspace: props.onOpenRenameWorkspace,
@@ -846,8 +928,7 @@ export function AppSidebar(props: AppSidebarProps) {
             {pinnedSessions.length > 0 ? (
               <GlobalPinnedSessions entries={pinnedSessions} />
             ) : null}
-            {/* A flex item of the scrolling list: without shrink-0 it collapses to its
-                button's height once the list overflows, shifting every row up. */}
+            <extensions.SidebarSection />
             <div className={cn("group/workspaces-header flex h-6 shrink-0 items-center mt-4", SIDEBAR_SECTION_LANE)}>
               <SidebarViewSwitch
                 view={feedView ? "feed" : "workspaces"}
@@ -902,6 +983,7 @@ export function AppSidebar(props: AppSidebarProps) {
             ) : null}
           </m.div>
           {feed ? <FeedShelfDock feed={feed} archived={archivedSessions} groups={props.workspaceSessionGroups} /> : null}
+          <SessionSelectionBar />
         </SidebarReorderScope>
 
         <SidebarFooter className="border-t border-sidebar-border/60 p-1.5 pe-0">
@@ -962,7 +1044,6 @@ const SIDEBAR_VIEWS: SidebarView[] = ["workspaces", "feed"];
 
 const SIDEBAR_HEADER_ICON_BUTTON = "flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-popup-open:bg-sidebar-accent data-popup-open:text-foreground";
 
-/** Replaces the Workspaces label: the tree, or every workspace's sessions in one feed. */
 function SidebarViewSwitch({ view, onChange }: { view: SidebarView; onChange: (view: SidebarView) => void }) {
   return (
     <div role="tablist" aria-label={t("workspace_list.sidebar_view")} className="-ms-1.5 flex items-center gap-0.5">
@@ -1007,7 +1088,6 @@ const FEED_SORT_BY_LABEL: Record<FeedSortBy, () => string> = {
   created: () => t("workspace_list.feed_sort_created"),
 };
 
-/** How the Feed groups and orders its sessions, remembered on the device. */
 function FeedOrderMenu() {
   const groupBy = useSessionManagementStore((state) => state.feedGroupBy);
   const sortBy = useSessionManagementStore((state) => state.feedSortBy);
@@ -1081,7 +1161,6 @@ function FeedOrderMenu() {
   );
 }
 
-/** Every workspace's sessions in one Feed, or null outside the Feed view. */
 function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, treeFor }: {
   enabled: boolean;
   statusById: Record<string, string> | undefined;
@@ -1116,7 +1195,6 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
   }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, pinnedIdList, placementById, selectedSessionId, sortBy, statusById, treeFor, unreadIdList, workedAtById]);
 }
 
-/** The workspace, and the group when it has one, stands in for the project on each Feed row. */
 function useFeedSubtitle() {
   const groupsByWorkspace = useSessionManagementStore((state) => state.groupsByWorkspace);
   return React.useCallback(({ group, session }: FeedEntry) => {
@@ -1138,7 +1216,6 @@ function FeedSessionRow({ entry, subtitleFor, draggable = false }: {
       session={entry.session}
       workspaceId={entry.group.workspace.id}
       workspaceName={workspaceLabel(entry.group.workspace)}
-      // A nested row sits under its parent, which already names the workspace: say what it is instead.
       feedRow={{ subtitle: entry.nested ? sessionTreeKindLabel(entry.nested.kind) : subtitleFor(entry) }}
       draggable={draggable && !entry.nested}
       nested={entry.nested}
@@ -1146,10 +1223,6 @@ function FeedSessionRow({ entry, subtitleFor, draggable = false }: {
   );
 }
 
-/**
- * The scrolling part of the Feed: the chosen sections, last interacted with first, with waiting sessions in place.
- * Sorted by last activity, any row can be dragged to a new spot; it stays there until it has new activity.
- */
 function SessionFeedList({ feed }: { feed: SessionFeed }) {
   const subtitleFor = useFeedSubtitle();
   const orderIds = React.useMemo(
@@ -1157,7 +1230,6 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
     [feed.sections],
   );
   const onReorder = React.useCallback((_ids: string[], move: SessionReorderMove) => {
-    // Neighbours come from the target's own section, so a drop never borrows a key from another section.
     const section = feed.sections.find(({ entries }) => entries.some((entry) => entry.session.id === move.targetId));
     if (!section) return;
     const ids = section.entries.map((entry) => entry.session.id).filter((id) => id !== move.sourceId);
@@ -1211,10 +1283,6 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
   );
 }
 
-/**
- * Pinned folders and Archived, fixed below the scrolling Feed so they stay apart from live work. One shelf
- * opens at a time and scrolls on its own.
- */
 function FeedShelfDock({ feed, archived, groups }: {
   feed: SessionFeed;
   archived: GlobalArchivedSessionEntry[];
@@ -1271,7 +1339,6 @@ function FeedShelfDock({ feed, archived, groups }: {
   );
 }
 
-/** A collapsed shelf below the Feed: a pinned folder or Archived. Open, it shows about three rows. */
 function FeedShelf({ shelf, icon, label, detail, attention = null, action, entries, subtitleFor, expanded, onExpandedChange }: {
   shelf: string;
   icon: React.ReactNode;
@@ -1313,7 +1380,6 @@ function FeedShelf({ shelf, icon, label, detail, attention = null, action, entri
             }
           />
           <CollapsibleContent>
-            {/* Three two-line rows (48px each, 2px apart); the rest scroll inside the shelf. */}
             <div data-feed-shelf-rows className="no-scrollbar max-h-37 overflow-x-hidden overflow-y-auto overscroll-contain">
               <SidebarMenu>
                 <SidebarMenuItem>
@@ -1443,8 +1509,6 @@ function WorkspaceHeader({
 }: WorkspaceHeaderProps) {
   const ctx = useSidebarContext();
   const label = workspaceLabel(workspace);
-  // Same reveal pattern as task rows: the name fades only where text is
-  // hidden and scrolls into view on mouse hover or keyboard focus.
   const [isTitleHovered, setIsTitleHovered] = React.useState(false);
   const [isTitleFocused, setIsTitleFocused] = React.useState(false);
   const titleIntent = isTitleFocused ? "focus" : isTitleHovered ? "hover" : null;
@@ -1472,9 +1536,6 @@ function WorkspaceHeader({
         type="button"
         data-sidebar-workspace-drag-handle
         data-sidebar-workspace-title
-        // `items-stretch` (not `items-start`) so the title viewport spans the
-        // row up to the reserved action padding instead of shrinking to its
-        // text, which put the fade on the last letters of every name.
         className="min-w-0 flex h-full flex-1 cursor-grab touch-none flex-col items-stretch justify-center border-0 bg-transparent p-0 text-left text-inherit active:cursor-grabbing pr-8 group-hover/workspace-header:pr-20 group-has-[[data-workspace-actions]:focus-within]/workspace-header:pr-20 group-has-data-popup-open/workspace-header:pr-20"
         aria-label={statusLabel ? `${label}, ${statusLabel}` : label}
         onPointerDown={onTitlePointerDown}
@@ -1553,8 +1614,6 @@ function WorkspaceSidebarGroup({
     () => partitionArchivedSessions(group.sessions),
     [group.sessions],
   );
-  // Pinned sessions live in the global Pinned section, and a session started from another is
-  // listed under it, so neither gets a row of its own in the group lists.
   const nestedIds = ctx.sessionTreeFor(workspace.id).nestedIds;
   const hiddenRootIds = React.useMemo(
     () => nestedIds.size === 0 ? pinnedIds : new Set([...pinnedIds, ...nestedIds]),
@@ -1788,7 +1847,7 @@ function SessionGroupActions({ group, groups, workspaceId, count }: {
   count: number;
 }) {
   const ctx = useSidebarContext();
-  const [expanded, setExpanded] = React.useState(false);
+  const actionsTrigger = React.useRef<HTMLButtonElement>(null);
   const [renameOpen, setRenameOpen] = React.useState(false);
   const [renameLabel, setRenameLabel] = React.useState(group.label);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
@@ -1812,85 +1871,55 @@ function SessionGroupActions({ group, groups, workspaceId, count }: {
 
   return (
     <>
-      <span
-        data-session-group-actions={group.id}
-        className={cn(
-          "relative ml-auto flex h-5 shrink-0 items-center justify-end overflow-hidden transition-[width] duration-150",
-          expanded ? "w-20" : "w-4",
-        )}
-        onMouseLeave={() => setExpanded(false)}
-      >
-        <span data-session-group-count className="text-[10px] tabular-nums text-muted-foreground/70 group-hover/separator:hidden">
+      <span data-session-group-actions={group.id} className="relative flex h-5 w-5 shrink-0 items-center justify-center">
+        <span
+          data-session-group-count
+          className="text-[10px] tabular-nums text-muted-foreground/70 group-hover/separator:opacity-0 group-focus-within/separator:opacity-0 group-has-data-popup-open/separator:opacity-0 pointer-coarse:opacity-0"
+        >
           {count}
         </span>
-        {!expanded ? (
-          <button
-            type="button"
-            className="hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground group-hover/separator:flex"
-            onMouseEnter={() => setExpanded(true)}
-            onFocus={() => setExpanded(true)}
-            onClick={(event) => event.stopPropagation()}
-            aria-label={t("session_management.group_actions")}
-          >
-            <MoreHorizontal className="size-3.5" />
-          </button>
-        ) : (
-          <span className="flex items-center">
-            <button
-              type="button"
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-              onClick={(event) => {
-                event.stopPropagation();
-                useSessionManagementStore.getState().toggleFeedFolder(workspaceId, group.id);
-                setExpanded(false);
-              }}
-              aria-label={pinnedToFeed ? t("session_management.unpin_from_feed") : t("session_management.pin_to_feed")}
-              title={pinnedToFeed ? t("session_management.unpin_from_feed") : t("session_management.pin_to_feed")}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger openOnHover render={
+            <Button
+              ref={actionsTrigger}
+              variant="ghost"
+              size="icon-xs"
+              className="absolute inset-0 size-5 rounded text-muted-foreground opacity-0 hover:bg-sidebar-accent focus-visible:opacity-100 data-popup-open:opacity-100 group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 pointer-coarse:opacity-100"
+              aria-label={t("session_management.group_actions") + ": " + group.label}
             >
-              {pinnedToFeed ? <PinOff className="size-3" /> : <Pin className="size-3" />}
-            </button>
-            <button
-              type="button"
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-              onClick={(event) => {
-                event.stopPropagation();
-                ctx.onCreateTaskInWorkspace(workspaceId, group.id);
-                setExpanded(false);
-              }}
-              aria-label={t("session_management.new_session_in_group")}
-            >
-              <Plus className="size-3" />
-            </button>
-            <button
-              type="button"
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-              onClick={(event) => {
-                event.stopPropagation();
-                setRenameLabel(group.label);
-                setRenameOpen(true);
-              }}
-              aria-label={t("session_management.rename_group")}
-            >
-              <Pencil className="size-3" />
-            </button>
-            <button
-              type="button"
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-              onClick={(event) => {
-                event.stopPropagation();
-                setDeleteDestination(UNGROUPED_GROUP_ID);
-                setDeleteOpen(true);
-              }}
-              aria-label={t("session_management.delete_group")}
-            >
-              <Trash2 className="size-3" />
-            </button>
-          </span>
-        )}
+              <MoreHorizontal aria-hidden="true" className="size-3.5" />
+            </Button>
+          } />
+          <DropdownMenuContent align="end" finalFocus={() => renameOpen || deleteOpen ? false : actionsTrigger.current}>
+            <DropdownMenuItem onClick={() => useSessionManagementStore.getState().toggleFeedFolder(workspaceId, group.id)}>
+              {pinnedToFeed ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+              {pinnedToFeed ? t("session_management.unpin_from_feed") : t("session_management.pin_to_feed")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => ctx.onCreateTaskInWorkspace(workspaceId, group.id)}>
+              <Plus aria-hidden="true" />
+              {t("session_management.new_session_in_group")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => {
+              setRenameLabel(group.label);
+              setRenameOpen(true);
+            }}>
+              <Pencil aria-hidden="true" />
+              {t("session_management.rename_group")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={() => {
+              setDeleteDestination(UNGROUPED_GROUP_ID);
+              setDeleteOpen(true);
+            }}>
+              <Trash2 aria-hidden="true" />
+              {t("session_management.delete_group")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </span>
 
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" finalFocus={actionsTrigger}>
           <DialogHeader>
             <DialogTitle>{t("session_management.rename_group")}</DialogTitle>
           </DialogHeader>
@@ -1899,7 +1928,9 @@ function SessionGroupActions({ group, groups, workspaceId, count }: {
             value={renameLabel}
             onChange={(event) => setRenameLabel(event.currentTarget.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") saveRename();
+              if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              saveRename();
             }}
             aria-label={t("session_management.group_name")}
           />
@@ -1915,7 +1946,7 @@ function SessionGroupActions({ group, groups, workspaceId, count }: {
       </Dialog>
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" finalFocus={actionsTrigger}>
           <DialogHeader>
             <DialogTitle>{t("session_management.delete_group")}</DialogTitle>
           </DialogHeader>
@@ -1971,42 +2002,43 @@ function SessionGroupSeparator({ label, count, expanded, onToggle, group, groups
   workspaceId?: string;
   onTitlePointerDown?: React.PointerEventHandler<HTMLSpanElement>;
 }) {
-  // Dragging the title to reorder releases on this same header, which the
-  // browser reports as a click. Only a press that stayed put toggles.
   const pressedAt = React.useRef<{ x: number; y: number } | null>(null);
 
   return (
     <div
       data-session-group={group?.id}
-      role="button"
-      tabIndex={0}
-      onPointerDown={(event) => {
-        pressedAt.current = { x: event.clientX, y: event.clientY };
-      }}
-      onClick={(event) => {
-        const pressed = pressedAt.current;
-        pressedAt.current = null;
-        if (pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 3) return;
-        onToggle();
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-        event.preventDefault();
-        onToggle();
-      }}
-      className={cn("group/separator flex h-8 w-full items-center gap-2 rounded-md pe-2 text-left transition-colors hover:bg-sidebar-accent/50")}
+      className="group/separator flex h-8 w-full items-center gap-2 rounded-md pe-2 transition-colors hover:bg-sidebar-accent/50"
       style={{ paddingInlineStart: sidebarRowPaddingInlineStart(0) }}
-      aria-expanded={expanded}
     >
-      <SidebarGlyphSlot>
-        <ChevronRight className={cn("size-3.5 text-muted-foreground transition-transform duration-200", expanded && "rotate-90")} />
-      </SidebarGlyphSlot>
-      <span
-        className={cn("min-w-0 flex-1 cursor-grab touch-none ow-fade-truncate active:cursor-grabbing", SIDEBAR_SECTION_LABEL)}
-        onPointerDown={onTitlePointerDown}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-full min-w-0 flex-1 justify-start gap-2 rounded-md border-0 p-0 text-left"
+        aria-expanded={expanded}
+        onPointerDown={(event) => {
+          pressedAt.current = { x: event.clientX, y: event.clientY };
+        }}
+        onPointerCancel={() => {
+          pressedAt.current = null;
+        }}
+        onClick={(event) => {
+          const pressed = pressedAt.current;
+          pressedAt.current = null;
+          if (event.detail > 0 && pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 3) return;
+          onToggle();
+        }}
       >
-        {label}
-      </span>
+        <SidebarGlyphSlot>
+          <ChevronRight aria-hidden="true" className={cn("size-3.5 text-muted-foreground transition-transform duration-200", expanded && "rotate-90")} />
+        </SidebarGlyphSlot>
+        <span
+          className={cn("min-w-0 flex-1 cursor-grab touch-none ow-fade-truncate active:cursor-grabbing", SIDEBAR_SECTION_LABEL)}
+          onPointerDown={onTitlePointerDown}
+        >
+          {label}
+        </span>
+      </Button>
       {group && groups && workspaceId ? (
         <SessionGroupActions group={group} groups={groups} workspaceId={workspaceId} count={count} />
       ) : (
@@ -2016,7 +2048,6 @@ function SessionGroupSeparator({ label, count, expanded, onToggle, group, groups
   );
 }
 
-/** Drop zone wrapping a group's header + sessions. Dropping a session anywhere in the zone assigns it to this group. */
 function GroupDropZone({ groupId, workspaceId, children }: {
   groupId: string | null;
   workspaceId: string;
@@ -2043,7 +2074,6 @@ function GroupDropZone({ groupId, workspaceId, children }: {
         }
       }}
       onDragLeave={(e) => {
-        // Only clear when leaving this container, not when entering a child.
         if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) {
           setDragOver(false);
         }
@@ -2064,7 +2094,6 @@ function GroupDropZone({ groupId, workspaceId, children }: {
   );
 }
 
-/** Renders sessions partitioned by group. Empty groups always show. Ungrouped sessions render at the end. */
 export function GroupedSessionList({ sessionRows, groups, assignments, pinnedIds, workspaceId, store, orderIds }: {
   sessionRows: FlattenedSessionRow[];
   groups: SessionGroupDefinition[];
@@ -2266,13 +2295,10 @@ type SessionMenuItemProps = {
   isPinned?: boolean;
   draggable?: boolean;
   workspaceName?: string;
-  /** Feed rows: a quiet second line naming the workspace and group. */
   feedRow?: { subtitle: string };
-  /** Set when this row is listed under the session it was started from. */
   nested?: { depth: number; kind: SessionLinkKind };
 };
 
-/** Feed rows: Archive (or Unarchive) one click away, just before the More menu, on hover or focus. */
 function FeedArchiveButton({ sessionId, workspaceId, isArchived, hidden }: { sessionId: string; workspaceId: string; isArchived: boolean; hidden: boolean }) {
   const ctx = useSidebarContext();
   if (!ctx.onArchiveSession || ctx.archiveDisabledReason) return null;
@@ -2299,7 +2325,6 @@ function FeedArchiveButton({ sessionId, workspaceId, isArchived, hidden }: { ses
   );
 }
 
-/** The shortcut lane is always reserved, so the badge appearing never moves the title. */
 function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: { digit: number | undefined; children?: React.ReactNode; sharedWithMenu?: boolean }) {
   const ctx = useSidebarContext();
   const label = digit === undefined ? null : sessionNumberShortcutLabel(ctx.sessionNumberShortcutOs, digit);
@@ -2313,7 +2338,6 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
       )}
     >
       {label === null ? children : (
-        // Mounted only once the hold delay has passed; fades in, and unmounts on release.
         <kbd
           aria-hidden="true"
           data-session-shortcut-badge={digit}
@@ -2330,7 +2354,6 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
 }
 
 const NO_NESTED_ROWS: ReturnType<SessionTree["descendantsOf"]> = [];
-/** Half the 16px glyph slot: the rail runs down the middle of the parent's glyph lane. */
 const SESSION_TREE_RAIL_OFFSET_PX = 8;
 
 export function SessionMenuItem({
@@ -2343,7 +2366,6 @@ export function SessionMenuItem({
   nested,
 }: SessionMenuItemProps) {
   const ctx = useSidebarContext();
-  // The Feed lists nested sessions as rows of its own list; elsewhere this row renders them.
   const nestedRows = nested ? NO_NESTED_ROWS : ctx.sessionTreeFor(workspaceId).descendantsOf(session.id);
   const attachedAsSideChat = useWorkbenchStore((state) => Object.values(state.sideChats).some((chat) =>
     isSameWorkbenchSession(chat, { workspaceId, sessionId: session.id })));
@@ -2368,7 +2390,20 @@ export function SessionMenuItem({
     ? undefined
     : sessionNumberAriaKeyShortcut(ctx.sessionNumberShortcutOs, shortcutDigit);
 
-  const openSession = () => {
+  const rowRef = { workspaceId, sessionId: session.id };
+  const isMultiSelected = useSessionSelectionStore((state) => state.selected.length > 1
+    && state.selected.some((ref) => ref.workspaceId === workspaceId && ref.sessionId === session.id));
+  const openSession = (event: React.MouseEvent<HTMLElement>) => {
+    const selection = useSessionSelectionStore.getState();
+    const mode = event.shiftKey ? "range" : event.metaKey || event.ctrlKey ? "toggle" : null;
+    if (mode) {
+      event.preventDefault();
+      const root = event.currentTarget.closest("[data-sidebar=content]") ?? event.currentTarget.ownerDocument;
+      const open = ctx.selectedSessionId ? { workspaceId: ctx.selectedWorkspaceId, sessionId: ctx.selectedSessionId } : null;
+      selection.click({ target: rowRef, mode, order: visibleSessionRowOrder(root), open });
+      return;
+    }
+    selection.clear();
     commitPrefetch();
     useSessionManagementStore.getState().clearUnread(session.id);
     ctx.onOpenSession(workspaceId, session.id);
@@ -2400,18 +2435,16 @@ export function SessionMenuItem({
         : isUnread
           ? `${displayTitle}, ${t("workspace_list.session_unread")}`
           : itemTitle;
-  const accessibleState = nested ? `${ownState}, ${sessionTreeKindLabel(nested.kind)}` : ownState;
+  const treeState = nested ? `${ownState}, ${sessionTreeKindLabel(nested.kind)}` : ownState;
+  const accessibleState = isMultiSelected ? `${treeState}, ${t("session_management.selected_chat")}` : treeState;
 
   const rowButtonStyle = { paddingInlineStart: sidebarRowPaddingInlineStart(nested?.depth ?? 0) };
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
-  // Feed rows name only a decision the person owes, quietly; the leading dot already marks it.
   const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
     : waitingKind === "question" ? t("common.question")
     : null;
 
-  // Pinned/archived rows identify their workspace via the tooltip title
-  // only — no workspace color dot in these sections.
   const leading = (
     <SessionStatusIndicator
       status={sessionActivityStatus}
@@ -2454,7 +2487,6 @@ export function SessionMenuItem({
       data-session-tree-kind={nested?.kind}
     >
       {nested ? (
-        // One hairline down the parent's glyph lane ties the nested rows to the session above them.
         <span
           aria-hidden="true"
           data-session-tree-rail
@@ -2478,6 +2510,7 @@ export function SessionMenuItem({
             data-testid={`sidebar-session-${session.id}`}
             data-session-tab-active={isSelected ? "true" : undefined}
             data-session-row-layout={feedRow ? "feed" : "list"}
+            data-session-multi-selected={isMultiSelected ? "true" : undefined}
             onClick={openSession}
             onPointerEnter={handlePointerEnter}
             onPointerLeave={() => setIsTitleHovered(false)}
@@ -2489,7 +2522,7 @@ export function SessionMenuItem({
             className={cn(
               SESSION_ROW_BUTTON_CLASS,
               "w-full text-start",
-              // Calm Feed: 48px two-line row, 12px × 6px padding, every lane fixed.
+              isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
               feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
             )}
             style={feedRow && !nested ? undefined : rowButtonStyle}
@@ -2502,7 +2535,6 @@ export function SessionMenuItem({
                     <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
                   </span>
                   <span className="flex h-4 min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground" data-session-feed-subtitle>
-                    {/* me-1 keeps the text clear of the Archive button that shares this lane on hover. */}
                     {decisionLabel ? (
                       <span className="me-1 min-w-0 flex-1 truncate" data-session-decision={waitingKind} title={feedRow.subtitle}>{decisionLabel}</span>
                     ) : (
@@ -2534,7 +2566,6 @@ export function SessionMenuItem({
     </SidebarMenuSubItem>
   );
 
-  // A nested row, or a row with sessions listed under it, is part of the tree and always shows.
   if (!nested && nestedRows.length === 0 && shouldHideAttachedSideChat(attachedAsSideChat, isSelected, sessionActivityStatus)) return null;
   if (feedRow) return item;
   const nestedItems = nestedRows.map((child) => (

@@ -1,3 +1,5 @@
+import { uniqueComputerLabel } from "@openwork/computers"
+import { createHash } from "node:crypto"
 import { and, desc, eq, gte, inArray, isNull, or, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
@@ -12,6 +14,7 @@ import {
 import { createDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY, type RemoteSessionAccessMode } from "@openwork/types/automations"
 import {
+  remoteDeviceEventSchema,
   ORGANIZATION_COMPUTER_PAGE_SIZE,
   ORGANIZATION_COMPUTER_STALE_MS,
   REMOTE_DEVICE_DESKTOP_RETENTION_MS,
@@ -58,23 +61,12 @@ import {
 } from "./remote-sessions/access.js"
 import { withDeadlockRetry } from "./utils/deadlock-retry.js"
 import { db } from "./db.js"
-import { getOrganizationFeatures } from "./features.js"
+import { getOrganizationFeatures, organizationFeatureEnabled } from "./features.js"
 import { listOrganizationComputerInstances, type OrganizationInstanceFilters } from "./organization-computer-instances.js"
-import { pruneRemoteDeviceEvents, recordRemoteDeviceEvent as recordEvent, type RemoteDeviceDatabase, type RemoteDeviceEventData } from "./remote-device-events.js"
+import { legacyRemoteDeviceEvent, pruneRemoteDeviceEvents, recordRemoteDeviceEvent as recordEvent, type RemoteDeviceDatabase, type RemoteDeviceEventData } from "./remote-device-events.js"
 
 export { pruneRemoteDeviceEvents }
 
-/**
- * Remote devices (feature `remoteDevices`): Den's registry of the computers a
- * member can reach through OpenWork. See packages/types/src/den/remote-devices.ts
- * for the model and docs/features/remote-devices/README.md for the rollout.
- *
- * Three writers, one table: a signed-in desktop reports itself (and the VMs it
- * is configured to reach), Workbot's server reports what happens to a chat's
- * cloud computer, and members register virtual computers by hand. Desktops
- * that only ever registered a runner are copied in when someone lists devices,
- * so the list is complete from the first read.
- */
 type OrganizationId = DenTypeId<"organization">
 type MemberId = DenTypeId<"member">
 type DeviceId = DenTypeId<"remoteDevice">
@@ -86,15 +78,14 @@ type DeviceRow = typeof RemoteDeviceTable.$inferSelect
 type EventData = RemoteDeviceEventData
 
 const DESKTOP_PROVIDER: RemoteDeviceProvider = "openwork_desktop"
-const WORKBOT_COMPUTER_LABEL = "Workbot's computer"
+export const WORKBOT_COMPUTER_LABEL = "Workbot's computer"
 const SYNC_LIMIT = 500
-/** A Workbot viewer renews its connection every 45 seconds; one event per sitting is enough. */
 const VIEWER_EVENT_QUIET_MS = 10 * 60_000
 const TOUCH_QUIET_MS = 60_000
 
 export class RemoteDeviceError extends Error {
   constructor(
-    readonly code: "remote_device_exists" | "remote_device_not_found" | "remote_device_forbidden" | "not_disconnectable" | "disconnect_first",
+    readonly code: "remote_device_exists" | "remote_device_not_found" | "remote_device_forbidden" | "not_disconnectable" | "disconnect_first" | "name_taken",
     message: string,
   ) {
     super(message)
@@ -105,7 +96,6 @@ const NOT_DISCONNECTABLE_MESSAGE = "Only a computer signed in to OpenWork Deskto
 
 const iso = (value: Date | null) => value?.toISOString() ?? null
 
-/** A losing first-registration transaction must re-read the winner before applying ownership checks. */
 async function registrationTransaction<T>(work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>): Promise<T> {
   return withDeadlockRetry(async () => {
     for (let attempt = 0; ; attempt++) {
@@ -131,7 +121,7 @@ function platformLabel(platform: RemoteDevicePlatform | null) {
   return "Computer"
 }
 
-function latest(...values: Array<Date | null | undefined>): Date | null {
+export function latestDeviceContact(...values: Array<Date | null | undefined>): Date | null {
   let result: Date | null = null
   for (const value of values) if (value && (!result || value > result)) result = value
   return result
@@ -139,12 +129,7 @@ function latest(...values: Array<Date | null | undefined>): Date | null {
 
 type RunnerFacts = { lastSeenAt: Date; capabilities: readonly string[]; appVersion: string; sessionAccess: RemoteSessionAccessMode | null }
 
-/**
- * What other devices may do on a signed-in desktop that takes tasks; null for
- * every other computer and for a disconnected desktop. `policy` is the one of
- * the computer's owner.
- */
-function remoteAccessOf(
+export function remoteAccessOf(
   row: Pick<DeviceRow, "kind" | "provider">,
   runner: Pick<RunnerFacts, "capabilities" | "sessionAccess"> | null,
   disconnected: boolean,
@@ -167,16 +152,34 @@ function availabilityOf(row: Pick<DeviceRow, "kind" | "provider" | "state">, las
   return remoteDeviceAvailability({ kind: row.kind, provider: row.provider, state: row.state, lastSeenAt: lastSeenAt?.getTime() ?? null, now })
 }
 
-/** Never heard from, or not for `ms`. A signed-in desktop that still reports would come back after being removed. */
 function quietSince(lastSeenAt: Date | null, now: number, ms: number) {
   return lastSeenAt === null || now - lastSeenAt.getTime() > ms
 }
 
-/**
- * Since when Workbot has been working in a Workbot computer's chat, from the
- * runner's own report of its running turn. A turn Den never heard end stops
- * counting after a day.
- */
+export function memberRemoteDeviceActions(row: Pick<DeviceRow, "ownerMemberId" | "provider" | "source">, input: {
+  viewer: RemoteDeviceActor; canManageShared: boolean; computersEnabled?: boolean; disconnected: boolean; lastSeenAt: Date | null; now: number
+}) {
+  const mine = row.ownerMemberId === input.viewer.memberId
+  const manages = mine || (row.ownerMemberId === null && input.canManageShared)
+  const signedIn = row.provider === DESKTOP_PROVIDER
+  return {
+    canRename: (manages && row.source === "manual") || (mine && signedIn && input.computersEnabled === true),
+    canRemove: manages && (!signedIn || input.disconnected || quietSince(input.lastSeenAt, input.now, REMOTE_DEVICE_DESKTOP_RETENTION_MS)),
+    canDisconnect: mine && signedIn && !input.disconnected,
+  }
+}
+
+export function organizationRemoteDeviceActions(row: Pick<DeviceRow, "ownerMemberId" | "provider" | "source">, input: {
+  canDisconnect: boolean; former: boolean; disconnected: boolean; lastSeenAt: Date | null; now: number
+}) {
+  const signedIn = row.provider === DESKTOP_PROVIDER
+  return {
+    canRemove: input.canDisconnect && row.provider !== "workbot"
+      && (input.former || input.disconnected || row.source === "manual" || (signedIn && quietSince(input.lastSeenAt, input.now, ORGANIZATION_COMPUTER_STALE_MS))),
+    canDisconnect: input.canDisconnect && signedIn && row.ownerMemberId !== null && !input.former && !input.disconnected,
+  }
+}
+
 function workingSinceOf(row: Pick<DeviceRow, "provider">, activeTurnSince: Date | null | undefined, now: number): string | null {
   if (row.provider !== "workbot" || !activeTurnSince) return null
   return now - activeTurnSince.getTime() <= REMOTE_DEVICE_WORKING_MAX_MS ? activeTurnSince.toISOString() : null
@@ -185,18 +188,15 @@ function workingSinceOf(row: Pick<DeviceRow, "provider">, activeTurnSince: Date 
 function deviceView(row: DeviceRow, input: {
   viewer: RemoteDeviceActor
   canManageShared: boolean
+  computersEnabled?: boolean
   runner: RunnerFacts | null
-  /** Den's index row for a Workbot computer's chat; null for every other computer. */
   session: WorkbotSession | null
   disconnectedAt: Date | null
-  /** The viewer's own policy: every desktop they see is theirs. Null when none of them takes tasks. */
   policy: RemoteSessionAccessPolicy | null
   now: number
 }): RemoteDevice {
-  const lastSeenAt = latest(row.lastSeenAt, input.runner?.lastSeenAt)
+  const lastSeenAt = latestDeviceContact(row.lastSeenAt, input.runner?.lastSeenAt)
   const mine = row.ownerMemberId === input.viewer.memberId
-  const manages = mine || (row.ownerMemberId === null && input.canManageShared)
-  const signedIn = row.provider === DESKTOP_PROVIDER
   const disconnected = input.disconnectedAt !== null
   return {
     id: row.id,
@@ -215,11 +215,8 @@ function deviceView(row: DeviceRow, input: {
     computerId: row.kind === "desktop" && input.runner?.capabilities.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY) ? row.externalId : null,
     workbotChat: row.workbotChat,
     workingSince: workingSinceOf(row, input.session?.activeTurnSince, input.now),
-    // Desktops name themselves and Workbot's computers are named after their chat.
-    canRename: manages && row.source === "manual",
-    canRemove: manages && (!signedIn || disconnected || quietSince(lastSeenAt, input.now, REMOTE_DEVICE_DESKTOP_RETENTION_MS)),
+    ...memberRemoteDeviceActions(row, { ...input, disconnected, lastSeenAt }),
     disconnectedAt: iso(input.disconnectedAt),
-    canDisconnect: mine && signedIn && !disconnected,
     remoteAccess: mine ? remoteAccessOf(row, input.runner, disconnected, input.policy) : null,
   }
 }
@@ -229,21 +226,19 @@ function labelOf(row: Pick<DeviceRow, "label" | "provider" | "workbotChat">, tit
   return `${WORKBOT_COMPUTER_LABEL} for “${title.slice(0, 60)}”`
 }
 
-function eventView(row: typeof RemoteDeviceEventTable.$inferSelect): RemoteDeviceEvent {
+export function eventView(row: typeof RemoteDeviceEventTable.$inferSelect): RemoteDeviceEvent {
   return { id: row.id, type: row.type, level: row.level, message: row.message, actor: row.actor, createdAt: row.createdAt.toISOString() }
 }
 
-function organizationComputerEventView(row: typeof RemoteDeviceEventTable.$inferSelect): OrganizationComputerEvent {
-  return { ...eventView(row), data: row.data ?? null, actorId: row.actorId }
+function legacyEventView(row: typeof RemoteDeviceEventTable.$inferSelect) {
+  return remoteDeviceEventSchema.parse(eventView(row))
 }
 
-/**
- * Copies desktops that registered a runner but never reported as a device, so
- * a desktop on an older app version (or asleep since the feature came on) is
- * still listed. Personal reads retain their age window; team inventory reconciles
- * all retained registrations in its organization in bounded batches.
- */
-async function syncDesktopsFromRunners(scope: { organizationId: OrganizationId; memberId?: MemberId; includeStale?: boolean }, now: Date) {
+function organizationComputerEventView(row: typeof RemoteDeviceEventTable.$inferSelect): OrganizationComputerEvent {
+  return { ...legacyEventView(row), data: row.data ?? null, actorId: row.actorId }
+}
+
+export async function syncDesktopsFromRunners(scope: { organizationId: OrganizationId; memberId?: MemberId; includeStale?: boolean }, now: Date) {
   const cutoff = new Date(now.getTime() - REMOTE_DEVICE_DESKTOP_RETENTION_MS)
   const missing = await db.select({
     id: AutomationRunnerTable.id,
@@ -261,7 +256,6 @@ async function syncDesktopsFromRunners(scope: { organizationId: OrganizationId; 
     ))
     .where(and(
       isNull(RemoteDeviceTable.id),
-      // Rows from before runner ids were scoped are replaced on the desktop's next registration.
       sql`${AutomationRunnerTable.id} like 'rnr|_%' escape '|'`,
       scope.includeStale ? undefined : gte(AutomationRunnerTable.last_seen_at, cutoff),
       scope.organizationId ? eq(AutomationRunnerTable.organization_id, scope.organizationId) : undefined,
@@ -302,11 +296,9 @@ async function runnerFacts(ids: readonly string[]): Promise<Map<string, RunnerFa
 
 type WorkbotSession = { title: string; activeTurnSince: Date | null }
 
-/** Den's index rows for the chats Workbot's computers belong to: the chat's name and the turn running in it. */
 async function workbotSessions(devices: readonly DeviceRow[]): Promise<Map<string, WorkbotSession>> {
   const workbot = devices.filter((row) => row.provider === "workbot" && row.ownerMemberId !== null)
   if (workbot.length === 0) return new Map()
-  // Never enrich a forged or historical device row from another tenant/member's session.
   const rows = await db.select({ deviceId: RemoteDeviceTable.id, title: HeadlessSessionIndexTable.title, activeTurnSince: HeadlessSessionIndexTable.activeTurnSince })
     .from(RemoteDeviceTable).innerJoin(HeadlessSessionIndexTable, and(
       eq(HeadlessSessionIndexTable.sessionId, RemoteDeviceTable.externalId),
@@ -317,14 +309,12 @@ async function workbotSessions(devices: readonly DeviceRow[]): Promise<Map<strin
   return new Map(rows.map((row) => [row.deviceId, { title: row.title, activeTurnSince: row.activeTurnSince }]))
 }
 
-/** What a member's view of these rows needs besides the rows; `actor` is the member whose list it is. */
 async function related(rows: readonly DeviceRow[], actor: RemoteDeviceActor) {
   const [runners, sessions, disconnections] = await Promise.all([
     runnerFacts(rows.filter((row) => row.kind === "desktop").map((row) => row.externalId)),
     workbotSessions(rows),
     deviceDisconnections(rows.filter((row) => row.provider === DESKTOP_PROVIDER).map((row) => row.id)),
   ])
-  // Read only when one of their desktops takes tasks from other devices.
   const policy = rows.some((row) => row.ownerMemberId === actor.memberId && takesRemoteTasks(row, runners.get(row.externalId) ?? null, disconnections.has(row.id)))
     ? await readRemoteSessionAccessPolicy(actor.organizationId, { memberId: actor.memberId })
     : null
@@ -341,8 +331,11 @@ function visibleTo(actor: RemoteDeviceActor) {
 
 const AVAILABILITY_ORDER: Record<RemoteDeviceAvailability, number> = { online: 0, needs_setup: 1, paused: 2, unknown: 3, offline: 4 }
 
-/** The caller's own computers and the ones shared with the organization, online first. */
-export async function listMemberRemoteDevices(actor: RemoteDeviceActor, options: { canManageShared: boolean; now?: Date }): Promise<RemoteDevice[]> {
+export async function listMemberRemoteDevices(actor: RemoteDeviceActor, options: { canManageShared: boolean; computersEnabled?: boolean; now?: Date }): Promise<RemoteDevice[]> {
+  return (await listMemberRemoteDeviceRows(actor, options)).map(({ device }) => device)
+}
+
+export async function listMemberRemoteDeviceRows(actor: RemoteDeviceActor, options: { canManageShared: boolean; computersEnabled?: boolean; now?: Date }) {
   const now = options.now ?? new Date()
   await syncDesktopsFromRunners({ organizationId: actor.organizationId, memberId: actor.memberId }, now)
   const rows = await db.$primary.select().from(RemoteDeviceTable).where(visibleTo(actor)).limit(500)
@@ -350,13 +343,16 @@ export async function listMemberRemoteDevices(actor: RemoteDeviceActor, options:
   const stale = now.getTime() - REMOTE_DEVICE_DESKTOP_RETENTION_MS
   const recent = (at: string | null) => at !== null && Date.parse(at) >= stale
   return rows
-    .map((row) => deviceView(row, {
-      viewer: actor, canManageShared: options.canManageShared, runner: runners.get(row.externalId) ?? null, session: sessions.get(row.id) ?? null,
-      disconnectedAt: disconnections.get(row.id) ?? null, policy, now: now.getTime(),
-    }))
-    // A desktop nobody has heard from in a month is gone, as its runner registration is; a disconnected one a month after that.
-    .filter((device) => device.kind !== "desktop" || recent(device.lastSeenAt) || recent(device.disconnectedAt))
-    .sort((a, b) => AVAILABILITY_ORDER[a.availability] - AVAILABILITY_ORDER[b.availability]
+    .map((row) => {
+      const runner = runners.get(row.externalId) ?? null
+      const device = deviceView(row, {
+        viewer: actor, canManageShared: options.canManageShared, computersEnabled: options.computersEnabled, runner, session: sessions.get(row.id) ?? null,
+        disconnectedAt: disconnections.get(row.id) ?? null, policy, now: now.getTime(),
+      })
+      return { row, device, runner }
+    })
+    .filter(({ device }) => device.kind !== "desktop" || recent(device.lastSeenAt) || recent(device.disconnectedAt))
+    .sort(({ device: a }, { device: b }) => AVAILABILITY_ORDER[a.availability] - AVAILABILITY_ORDER[b.availability]
       || (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "")
       || a.label.localeCompare(b.label))
 }
@@ -366,23 +362,34 @@ async function visibleRow(actor: RemoteDeviceActor, deviceId: DeviceId, database
   return row ?? null
 }
 
-async function viewOne(row: DeviceRow, actor: RemoteDeviceActor, canManageShared: boolean, now: Date) {
+async function viewWithRunner(row: DeviceRow, actor: RemoteDeviceActor, canManageShared: boolean, now: Date, computersEnabled?: boolean) {
   const { runners, sessions, disconnections, policy } = await related([row], actor)
-  return deviceView(row, {
-    viewer: actor, canManageShared, runner: runners.get(row.externalId) ?? null, session: sessions.get(row.id) ?? null,
+  const runner = runners.get(row.externalId) ?? null
+  const device = deviceView(row, {
+    viewer: actor, canManageShared, computersEnabled, runner, session: sessions.get(row.id) ?? null,
     disconnectedAt: disconnections.get(row.id) ?? null, policy, now: now.getTime(),
   })
+  return { row, device, runner }
 }
 
-export async function readMemberRemoteDevice(actor: RemoteDeviceActor, deviceId: DeviceId, options: { canManageShared: boolean; now?: Date }) {
+async function viewOne(row: DeviceRow, actor: RemoteDeviceActor, canManageShared: boolean, now: Date, computersEnabled?: boolean) {
+  return (await viewWithRunner(row, actor, canManageShared, now, computersEnabled)).device
+}
+
+export async function readMemberRemoteDeviceRow(actor: RemoteDeviceActor, deviceId: DeviceId) {
+  const row = await visibleRow(actor, deviceId)
+  return row ? viewWithRunner(row, actor, false, new Date()) : null
+}
+
+export async function readMemberRemoteDevice(actor: RemoteDeviceActor, deviceId: DeviceId, options: { canManageShared: boolean; computersEnabled?: boolean; now?: Date }) {
   const row = await visibleRow(actor, deviceId)
   if (!row) return null
   const events = await db.$primary.select().from(RemoteDeviceEventTable)
-    .where(eq(RemoteDeviceEventTable.deviceId, row.id)).orderBy(desc(RemoteDeviceEventTable.createdAt), desc(RemoteDeviceEventTable.id)).limit(20)
-  return { device: await viewOne(row, actor, options.canManageShared, options.now ?? new Date()), events: events.map(eventView) }
+    .where(and(eq(RemoteDeviceEventTable.deviceId, row.id), legacyRemoteDeviceEvent))
+    .orderBy(desc(RemoteDeviceEventTable.createdAt), desc(RemoteDeviceEventTable.id)).limit(20)
+  return { device: await viewOne(row, actor, options.canManageShared, options.now ?? new Date(), options.computersEnabled), events: events.map(legacyEventView) }
 }
 
-/** Registers a virtual computer by hand, for the caller or (with `shared`) for the whole organization. */
 export async function registerRemoteDevice(actor: RemoteDeviceActor, input: RemoteDeviceRegisterRequest, options: { canManageShared: boolean; now?: Date }): Promise<RemoteDevice> {
   const now = options.now ?? new Date()
   if (input.shared && !options.canManageShared) throw new RemoteDeviceError("remote_device_forbidden", "Only people who manage desktop policies can share a computer with the whole organization.")
@@ -397,7 +404,6 @@ export async function registerRemoteDevice(actor: RemoteDeviceActor, input: Remo
     if (existing && (existing.ownerMemberId !== actor.memberId && (existing.ownerMemberId !== null || !options.canManageShared))) {
       throw new RemoteDeviceError("remote_device_forbidden", "You cannot restore a computer owned by someone else or shared without manage permission.")
     }
-    // Restoring an entry must not silently transfer its owner or change its sharing.
     if (existing && (existing.ownerMemberId === null) !== input.shared) {
       throw new RemoteDeviceError("remote_device_forbidden", "Restoring a computer cannot change who owns it.")
     }
@@ -436,20 +442,30 @@ async function manageableRow(actor: RemoteDeviceActor, deviceId: DeviceId, canMa
   return row
 }
 
-export async function renameRemoteDevice(actor: RemoteDeviceActor, deviceId: DeviceId, label: string, options: { canManageShared: boolean; now?: Date }): Promise<RemoteDevice> {
+export async function renameRemoteDevice(actor: RemoteDeviceActor, deviceId: DeviceId, label: string, options: { canManageShared: boolean; uniqueName?: boolean; now?: Date }): Promise<RemoteDevice> {
   const now = options.now ?? new Date()
-  const row = await db.transaction(async (tx) => {
+  const rename = () => db.transaction(async (tx) => {
     const existing = await manageableRow(actor, deviceId, options.canManageShared, tx)
-    if (existing.source !== "manual") throw new RemoteDeviceError("remote_device_forbidden", "This computer names itself.")
-    if (existing.label === label) return existing
-    await tx.update(RemoteDeviceTable).set({ label, updatedAt: now }).where(eq(RemoteDeviceTable.id, existing.id))
+    const renameDesktop = options.uniqueName && existing.kind === "desktop" && existing.ownerMemberId === actor.memberId
+    if (existing.source !== "manual" && !renameDesktop) throw new RemoteDeviceError("remote_device_forbidden", "This computer names itself.")
+    if (options.uniqueName) {
+      const owned = await tx.select({ id: RemoteDeviceTable.id, label: RemoteDeviceTable.label }).from(RemoteDeviceTable).where(and(
+        eq(RemoteDeviceTable.organizationId, actor.organizationId), eq(RemoteDeviceTable.ownerMemberId, actor.memberId), isNull(RemoteDeviceTable.removedAt),
+      )).for("update")
+      if (owned.some((device) => device.id !== deviceId && device.label.toLowerCase() === label.toLowerCase())) {
+        throw new RemoteDeviceError("name_taken", "You already have a computer called that. Pick another name.")
+      }
+    }
+    if (existing.label === label && (!renameDesktop || existing.labelChosenAt)) return existing
+    const values = { label, updatedAt: now, ...(renameDesktop ? { labelChosenAt: now } : {}) }
+    await tx.update(RemoteDeviceTable).set(values).where(eq(RemoteDeviceTable.id, existing.id))
     await recordEvent(tx, { organizationId: actor.organizationId, deviceId: existing.id, type: "renamed", actor: "member", actorId: actor.memberId, message: "Renamed", now })
-    return { ...existing, label }
+    return { ...existing, ...values }
   })
-  return viewOne(row, actor, options.canManageShared, now)
+  const row = await (options.uniqueName ? withDeadlockRetry(rename) : rename())
+  return viewOne(row, actor, options.canManageShared, now, options.uniqueName)
 }
 
-/** Takes a computer off the list. Nothing is deleted at its provider, and a computer that reports again comes back. */
 export async function removeRemoteDevice(actor: RemoteDeviceActor, deviceId: DeviceId, options: { canManageShared: boolean; now?: Date }) {
   const now = options.now ?? new Date()
   await db.transaction(async (tx) => {
@@ -459,11 +475,6 @@ export async function removeRemoteDevice(actor: RemoteDeviceActor, deviceId: Dev
   })
 }
 
-/**
- * The caller disconnects their own signed-in desktop. Someone else's computer
- * is as unknown as one that does not exist; a computer that never signs in
- * cannot be disconnected.
- */
 export async function disconnectMemberRemoteDevice(actor: RemoteDeviceActor, deviceId: DeviceId, options: { sessionId: string; canManageShared: boolean; now?: Date }) {
   const now = options.now ?? new Date()
   const row = await visibleRow(actor, deviceId)
@@ -482,7 +493,6 @@ function desktopState(report: RemoteDeviceDesktopReport): { state: RemoteDeviceS
   const selected = computerUse.computers.find((computer) => computer.id === computerUse.selectedId && computer.placement === "local")
     ?? computerUse.computers.find((computer) => computer.placement === "local")
   if (!selected || selected.readiness === null || selected.readiness === "ready") return { state: "ready", detail: null }
-  // The desktop itself is running; what needs attention is its computer use.
   return { state: selected.readiness === "setup-required" ? "setup_required" : "ready", detail: selected.detail || null }
 }
 
@@ -517,15 +527,42 @@ function stateEvent(state: RemoteDeviceState, detail: string | null): { level: R
   return { level, message: detail ? `${STATE_SENTENCE[state]}: ${detail}` : STATE_SENTENCE[state] }
 }
 
-/**
- * A signed-in desktop's report about itself: creates or refreshes its row,
- * records what changed, and does the same for the VMs it is configured to
- * reach (never one that belongs to another member).
- */
+async function desktopMachineKey(tx: Database, actor: RemoteDeviceActor, machineKey: string) {
+  const [member] = await tx.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+    eq(MemberTable.organizationId, actor.organizationId), eq(MemberTable.id, actor.memberId), isNull(MemberTable.removedAt),
+  )).limit(1)
+  if (!member?.userId || !await organizationFeatureEnabled(actor.organizationId, "computers", { userId: member.userId, database: tx, lock: "share" })) return undefined
+  return createHash("sha256").update(`${actor.organizationId}\n${machineKey}`).digest("hex")
+}
+
+function reportedDesktopLabel(diagnostics: RemoteDeviceDiagnostics | null) {
+  return diagnostics && "reportedLabel" in diagnostics && typeof diagnostics.reportedLabel === "string" ? diagnostics.reportedLabel : null
+}
+
+async function desktopReportLabel(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], actor: RemoteDeviceActor, existing: DeviceRow | undefined, label: string, now: Date) {
+  if (existing?.labelChosenAt) return existing.label
+  if (existing && existing.label !== label && reportedDesktopLabel(existing.diagnostics) === label) return existing.label
+  const d = RemoteDeviceTable
+  const others = await tx.select({ id: d.id, label: d.label, lastSeenAt: d.lastSeenAt, runnerSeenAt: AutomationRunnerTable.last_seen_at })
+    .from(d).leftJoin(AutomationRunnerTable, remoteDeviceRunnerJoin).where(and(
+      eq(d.organizationId, actor.organizationId), eq(d.ownerMemberId, actor.memberId), isNull(d.removedAt),
+    )).orderBy(d.id).for("update")
+  const peers = others.filter(({ id }) => id !== existing?.id)
+  const collision = peers.some((peer) => peer.label.toLowerCase() === label.toLowerCase() &&
+    !quietSince(latestDeviceContact(peer.lastSeenAt, peer.runnerSeenAt), now.getTime(), REMOTE_DEVICE_ONLINE_WINDOW_MS))
+  return collision ? uniqueComputerLabel(label, peers.map((peer) => peer.label)) : label
+}
+
+function publicDiagnostics(diagnostics: RemoteDeviceDiagnostics | null) {
+  if (!diagnostics || !("reportedLabel" in diagnostics)) return diagnostics
+  const { reportedLabel, ...publicFields } = diagnostics
+  return publicFields
+}
+
 export async function reportDesktopDevice(
   actor: RemoteDeviceActor,
   report: RemoteDeviceDesktopReport,
-  options: { canManageShared: boolean; session: SignInSession | null; now?: Date },
+  options: { canManageShared: boolean; computersEnabled?: boolean; session: SignInSession | null; now?: Date },
 ): Promise<RemoteDevice> {
   const now = options.now ?? new Date()
   const externalId = automationRunnerRowId({ organizationId: actor.organizationId, ownerMemberId: actor.memberId, runnerId: report.installId })
@@ -537,17 +574,19 @@ export async function reportDesktopDevice(
       eq(RemoteDeviceTable.externalId, externalId),
     )
     const [existing] = await tx.select().from(RemoteDeviceTable).where(identity).limit(1).for("update")
-    // Read under the row lock a disconnect takes: a disconnected desktop's report touches nothing,
-    // and only a sign-in made after the disconnect connects it again.
     const disconnection = await findDisconnection(actor.organizationId, actor.memberId, report.installId, tx)
     if (disconnection && await reconnectIfSignedInAgain(disconnection, options.session, { database: tx, now }) === "refused") throw new ComputerDisconnectedError()
+    const machineKey = report.machineKey ? await desktopMachineKey(tx, actor, report.machineKey) : undefined
+    const label = options.computersEnabled ? await desktopReportLabel(tx, actor, existing, report.label, now) : report.label
+    const diagnostics = { ...diagnosticsOf(report, now), ...(options.computersEnabled ? { reportedLabel: report.label } : {}) }
     const values = {
+      ...(machineKey ? { machineKey } : {}),
       platform: report.platform,
-      label: report.label,
+      label,
       state,
       statusDetail: detail,
       appVersion: report.appVersion,
-      diagnostics: diagnosticsOf(report, now),
+      diagnostics,
       lastSeenAt: now,
       removedAt: null,
       updatedAt: now,
@@ -584,16 +623,14 @@ export async function reportDesktopDevice(
     if (!stored) throw new Error("remote_device_missing")
     return stored
   })
-  // A desktop that has not asked for a runner credential lately is still signed out when it is disconnected.
   if (options.session) {
     await automationRepository.noteDesktopRunnerSignIn({ organizationId: actor.organizationId, ownerMemberId: actor.memberId, runnerId: report.installId, authSessionId: options.session.id })
   }
-  return viewOne(row, actor, options.canManageShared, now)
+  return viewOne(row, actor, options.canManageShared, now, options.computersEnabled)
 }
 
 const READINESS_STATE = { ready: "ready", "setup-required": "setup_required", unsupported: "unavailable", unavailable: "unavailable" } as const
 
-/** A VM the desktop is configured to reach: registered for its member on first sight, refreshed after that. */
 async function reportReachableVm(tx: Database, actor: RemoteDeviceActor, computer: RemoteDeviceReportedComputer, now: Date, canManageShared: boolean) {
   if (computer.placement !== "remote" || !computer.provider || !computer.externalId) return
   const [existing] = await tx.select().from(RemoteDeviceTable).where(and(
@@ -601,7 +638,6 @@ async function reportReachableVm(tx: Database, actor: RemoteDeviceActor, compute
     eq(RemoteDeviceTable.provider, computer.provider),
     eq(RemoteDeviceTable.externalId, computer.externalId),
   )).limit(1).for("update")
-  // Someone else's VM: this desktop having its id does not make it this member's.
   if (existing && existing.ownerMemberId !== actor.memberId && (existing.ownerMemberId !== null || !canManageShared)) return
   const state: RemoteDeviceState | null = computer.readiness ? READINESS_STATE[computer.readiness] : null
   const detail = state && state !== "ready" ? computer.detail || null : null
@@ -615,7 +651,6 @@ async function reportReachableVm(tx: Database, actor: RemoteDeviceActor, compute
     await recordEvent(tx, { organizationId: actor.organizationId, deviceId: id, type: "registered", actor: "device", message: "Connected from OpenWork Desktop", data: { provider: computer.provider }, now })
     return
   }
-  // No probe this time (the desktop only checks the computer agents use): leave what is known alone.
   if (!state && !existing.removedAt) return
   const next = state ?? existing.state
   await tx.update(RemoteDeviceTable).set({
@@ -631,7 +666,6 @@ async function reportReachableVm(tx: Database, actor: RemoteDeviceActor, compute
 
 const VIEW_NAME = { browser: "Browser", computer: "Computer" } as const
 
-/** What a failure code from Workbot's runner means for the computer. */
 function workbotFailure(code: string | null): { state: RemoteDeviceState; detail: string; level: RemoteDeviceEventLevel } {
   if (code === "desktop_updating") return { state: "ready", detail: "Updating to a newer image", level: "warning" }
   if (code === "desktop_outdated") return { state: "setup_required", detail: "Needs a rebuild to get the current image", level: "warning" }
@@ -639,11 +673,6 @@ function workbotFailure(code: string | null): { state: RemoteDeviceState; detail
   return { state: "unavailable", detail: "Could not connect", level: "error" }
 }
 
-/**
- * What Workbot's server saw happen to a chat's cloud computer. The row is
- * created on the first report. Returns false when the session's computer
- * belongs to another member (never expected: session ids are derived per member).
- */
 export async function reportWorkbotComputer(actor: RemoteDeviceActor, report: RemoteDeviceWorkbotReport, now = new Date()): Promise<boolean> {
   return registrationTransaction(async (tx) => {
     const [session] = await tx.select().from(HeadlessSessionIndexTable)
@@ -683,7 +712,6 @@ export async function reportWorkbotComputer(actor: RemoteDeviceActor, report: Re
     } else {
       const quiet = existing.lastSeenAt !== null && now.getTime() - existing.lastSeenAt.getTime() < TOUCH_QUIET_MS
       const unchanged = existing.state === values.state && (existing.statusDetail ?? null) === values.statusDetail && !existing.removedAt === !removed && existing.workbotChat === report.chat
-      // A live viewer reports every renewal; skip the write when nothing would change.
       if (!(quiet && unchanged)) await tx.update(RemoteDeviceTable).set({ ...values, ...(removed ? {} : { lastSeenAt: now }) }).where(eq(RemoteDeviceTable.id, existing.id))
     }
     const message = workbotEventMessage(report, failure?.detail ?? null)
@@ -716,14 +744,11 @@ function workbotEventMessage(report: RemoteDeviceWorkbotReport, failure: string 
   }
 }
 
-/** Every device row, event and disconnection of an organization, when the organization is deleted. */
 export async function deleteOrganizationRemoteDevices(database: Database, organizationId: OrganizationId) {
   await deleteOrganizationComputerDisconnections(database, organizationId)
   await database.delete(RemoteDeviceEventTable).where(eq(RemoteDeviceEventTable.organizationId, organizationId))
   await database.delete(RemoteDeviceTable).where(eq(RemoteDeviceTable.organizationId, organizationId))
 }
-
-// Organization team inventory. Every read is scoped before querying the registry.
 
 export type OrganizationComputerFilters = OrganizationInstanceFilters & {
   organizationId: OrganizationId
@@ -732,19 +757,15 @@ export type OrganizationComputerFilters = OrganizationInstanceFilters & {
   provider?: RemoteDeviceProvider
   availability?: RemoteDeviceAvailability
   problems?: boolean
-  /** Also list desktops nobody has heard from for ORGANIZATION_COMPUTER_STALE_MS. */
   includeStale?: boolean
   page?: number
   pageSize?: number
 }
 
-/** What the reader may do to the computers they see: `computers.disconnect`, without the recent sign-in the action itself needs. */
 export type OrganizationComputerViewer = { canDisconnect: boolean }
 
-/** Last contact as readers see it: the device's own report or its runner's presence, whichever is newer. */
 const seenSql = sql<Date | null>`greatest(coalesce(${RemoteDeviceTable.lastSeenAt}, '1970-01-01'), coalesce(${AutomationRunnerTable.last_seen_at}, '1970-01-01'))`
 
-/** `remoteDeviceAvailability` in SQL, for filtering and counting; test/api/remote-devices.api.test.ts holds the two together. */
 function availabilitySql(now: Date) {
   const cutoff = new Date(now.getTime() - REMOTE_DEVICE_ONLINE_WINDOW_MS)
   const recent = sql`${seenSql} >= ${sql.param(cutoff, RemoteDeviceTable.lastSeenAt)}`
@@ -763,18 +784,13 @@ function likePattern(search: string) {
   return `%${search.toLowerCase().replace(/[|%_]/g, (char) => `|${char}`)}%`
 }
 
-const runnerJoin = and(
+export const remoteDeviceRunnerJoin = and(
   eq(RemoteDeviceTable.kind, "desktop"),
   eq(AutomationRunnerTable.id, RemoteDeviceTable.externalId),
   eq(AutomationRunnerTable.organization_id, RemoteDeviceTable.organizationId),
   eq(AutomationRunnerTable.owner_member_id, RemoteDeviceTable.ownerMemberId),
 )
 
-/**
- * Desktops a team list leaves out unless asked: not heard from for
- * ORGANIZATION_COMPUTER_STALE_MS, or disconnected that long ago. A disconnected
- * desktop stays listed until then however long it had been quiet before.
- */
 function staleSql(now: Date) {
   const cutoff = new Date(now.getTime() - ORGANIZATION_COMPUTER_STALE_MS)
   return sql`(${RemoteDeviceTable.provider} = ${DESKTOP_PROVIDER} and (case
@@ -790,7 +806,7 @@ function problemsSince(now: Date) {
 function hasProblemsSql(now: Date) {
   return sql`exists (select 1 from ${RemoteDeviceEventTable} where ${RemoteDeviceEventTable.deviceId} = ${RemoteDeviceTable.id}
     and ${RemoteDeviceEventTable.organizationId} = ${RemoteDeviceTable.organizationId}
-    and ${RemoteDeviceEventTable.level} in ('warning', 'error') and ${RemoteDeviceEventTable.createdAt} >= ${sql.param(problemsSince(now), RemoteDeviceEventTable.createdAt)})`
+    and ${legacyRemoteDeviceEvent} and ${RemoteDeviceEventTable.level} in ('warning', 'error') and ${RemoteDeviceEventTable.createdAt} >= ${sql.param(problemsSince(now), RemoteDeviceEventTable.createdAt)})`
 }
 
 type OrganizationComputerRow = {
@@ -802,7 +818,6 @@ type OrganizationComputerRow = {
   organizationName: string | null
   ownerName: string | null
   ownerEmail: string | null
-  /** Null when the owner's member row is gone. */
   ownerMemberRowId: MemberId | null
   ownerRemovedAt: Date | null
   ownerUserId: string | null
@@ -826,7 +841,7 @@ const organizationComputerColumns = {
 
 function organizationComputerQuery(where: SQL | undefined) {
   return db.select(organizationComputerColumns).from(RemoteDeviceTable)
-    .leftJoin(AutomationRunnerTable, runnerJoin)
+    .leftJoin(AutomationRunnerTable, remoteDeviceRunnerJoin)
     .leftJoin(ComputerDisconnectionTable, deviceDisconnectionJoin)
     .leftJoin(OrganizationTable, eq(OrganizationTable.id, RemoteDeviceTable.organizationId))
     .leftJoin(MemberTable, and(eq(MemberTable.id, RemoteDeviceTable.ownerMemberId), eq(MemberTable.organizationId, RemoteDeviceTable.organizationId)))
@@ -843,14 +858,14 @@ async function organizationComputerViews(
   const ids = rows.map((row) => row.device.id)
   const since = problemsSince(now)
   const runnerOf = (row: OrganizationComputerRow) => row.runnerCapabilities ? { capabilities: row.runnerCapabilities, sessionAccess: row.runnerSessionAccess } : null
-  // The policy is each owner's own (features can be on for some members only): one batched read for the page.
   const taskOwners = rows.flatMap((row) => row.device.ownerMemberId && takesRemoteTasks(row.device, runnerOf(row), row.disconnectedAt !== null) ? [row.device.ownerMemberId] : [])
   const [problems, lastEvents, policies, sessions] = await Promise.all([
     ids.length === 0 ? [] : db.select({ deviceId: RemoteDeviceEventTable.deviceId, total: sql<number>`count(*)` }).from(RemoteDeviceEventTable)
-      .where(and(eq(RemoteDeviceEventTable.organizationId, organizationId), inArray(RemoteDeviceEventTable.deviceId, ids), inArray(RemoteDeviceEventTable.level, ["warning", "error"]), gte(RemoteDeviceEventTable.createdAt, since)))
+      .where(and(eq(RemoteDeviceEventTable.organizationId, organizationId), inArray(RemoteDeviceEventTable.deviceId, ids), legacyRemoteDeviceEvent, inArray(RemoteDeviceEventTable.level, ["warning", "error"]), gte(RemoteDeviceEventTable.createdAt, since)))
       .groupBy(RemoteDeviceEventTable.deviceId),
-    // One short indexed read per device on the page; a page is at most ORGANIZATION_COMPUTER_PAGE_SIZE.
-    Promise.all(ids.map(async (id) => (await db.select().from(RemoteDeviceEventTable).where(and(eq(RemoteDeviceEventTable.organizationId, organizationId), eq(RemoteDeviceEventTable.deviceId, id)))
+    Promise.all(ids.map(async (id) => (await db.select().from(RemoteDeviceEventTable).where(and(
+      eq(RemoteDeviceEventTable.organizationId, organizationId), eq(RemoteDeviceEventTable.deviceId, id), legacyRemoteDeviceEvent,
+    ))
       .orderBy(desc(RemoteDeviceEventTable.createdAt), desc(RemoteDeviceEventTable.id)).limit(1))[0] ?? null)),
     readRemoteSessionAccessPolicies(organizationId, taskOwners),
     workbotSessions(rows.map((row) => row.device)),
@@ -858,11 +873,9 @@ async function organizationComputerViews(
   const problemCount = new Map(problems.map((row) => [row.deviceId, Number(row.total)]))
   return rows.map((row, index) => {
     const device = row.device
-    const lastSeenAt = latest(device.lastSeenAt, row.runnerSeenAt)
+    const lastSeenAt = latestDeviceContact(device.lastSeenAt, row.runnerSeenAt)
     const lastEvent = lastEvents[index]
-    const signedIn = device.provider === DESKTOP_PROVIDER
     const disconnected = row.disconnectedAt !== null
-    // Their computer can no longer act for them: the membership check refuses its runner credential.
     const former = device.ownerMemberId !== null && (row.ownerMemberRowId === null || row.ownerRemovedAt !== null || row.ownerUserId === null)
     return {
       id: device.id,
@@ -887,17 +900,13 @@ async function organizationComputerViews(
       removedAt: iso(device.removedAt),
       recentProblems: problemCount.get(device.id) ?? 0,
       lastEvent: lastEvent ? organizationComputerEventView(lastEvent) : null,
-      canRemove: viewer.canDisconnect && device.provider !== "workbot"
-        && (former || disconnected || device.source === "manual" || (signedIn && quietSince(lastSeenAt, now.getTime(), ORGANIZATION_COMPUTER_STALE_MS))),
+      ...organizationRemoteDeviceActions(device, { ...viewer, former, disconnected, lastSeenAt, now: now.getTime() }),
       disconnectedAt: iso(row.disconnectedAt),
-      canDisconnect: viewer.canDisconnect && signedIn && device.ownerMemberId !== null && !former && !disconnected,
-      // A former member's computer is refused by the membership check, whatever it last reported.
       remoteAccess: former ? null : remoteAccessOf(device, runnerOf(row), disconnected, device.ownerMemberId ? policies.get(device.ownerMemberId) : null),
     }
   })
 }
 
-/** All members and shared computers in this organization, filtered and paged on the server. */
 export async function listOrganizationComputerRecords(filters: OrganizationComputerFilters, viewer: OrganizationComputerViewer, now = new Date()): Promise<OrganizationComputerListResponse> {
   await syncDesktopsFromRunners({ organizationId: filters.organizationId, includeStale: true }, now)
   const pageSize = Math.max(1, Math.min(ORGANIZATION_COMPUTER_PAGE_SIZE, filters.pageSize ?? ORGANIZATION_COMPUTER_PAGE_SIZE))
@@ -919,7 +928,7 @@ export async function listOrganizationComputerRecords(filters: OrganizationCompu
   const where = filters.includeStale ? matching : and(matching, sql`not ${stale}`)
   const counted = async (condition: SQL | undefined) => {
     const [row] = await db.select({ total: sql<number>`count(*)` }).from(RemoteDeviceTable)
-      .leftJoin(AutomationRunnerTable, runnerJoin)
+      .leftJoin(AutomationRunnerTable, remoteDeviceRunnerJoin)
       .leftJoin(ComputerDisconnectionTable, deviceDisconnectionJoin)
       .leftJoin(OrganizationTable, eq(OrganizationTable.id, RemoteDeviceTable.organizationId))
       .leftJoin(MemberTable, and(eq(MemberTable.id, RemoteDeviceTable.ownerMemberId), eq(MemberTable.organizationId, RemoteDeviceTable.organizationId)))
@@ -944,14 +953,15 @@ export async function listOrganizationComputerRecords(filters: OrganizationCompu
   }
 }
 
-/** One device with everything Den knows that explains its state: the last report, its events, runner and session rows, and the owner's features. */
 export async function readOrganizationComputerRecord(organizationId: OrganizationId, deviceId: DeviceId, viewer: OrganizationComputerViewer, now = new Date()): Promise<OrganizationComputerDetailResponse | null> {
   const [row] = await organizationComputerQuery(and(eq(RemoteDeviceTable.organizationId, organizationId), eq(RemoteDeviceTable.id, deviceId))).limit(1)
   if (!row) return null
   const device = row.device
   const [[view], events, runnerRows, sessionRows, ownerRows] = await Promise.all([
     organizationComputerViews([row], now, organizationId, viewer),
-    db.select().from(RemoteDeviceEventTable).where(and(eq(RemoteDeviceEventTable.organizationId, organizationId), eq(RemoteDeviceEventTable.deviceId, device.id))).orderBy(desc(RemoteDeviceEventTable.createdAt), desc(RemoteDeviceEventTable.id)).limit(100),
+    db.select().from(RemoteDeviceEventTable).where(and(
+      eq(RemoteDeviceEventTable.organizationId, organizationId), eq(RemoteDeviceEventTable.deviceId, device.id), legacyRemoteDeviceEvent,
+    )).orderBy(desc(RemoteDeviceEventTable.createdAt), desc(RemoteDeviceEventTable.id)).limit(100),
     device.kind === "desktop"
       ? db.select({
           id: AutomationRunnerTable.id, capabilities: AutomationRunnerTable.capabilities, appVersion: AutomationRunnerTable.app_version,
@@ -981,7 +991,7 @@ export async function readOrganizationComputerRecord(organizationId: Organizatio
   const session = sessionRows[0]
   return {
     device: view,
-    diagnostics: device.diagnostics ?? null,
+    diagnostics: publicDiagnostics(device.diagnostics),
     events: events.map(organizationComputerEventView),
     runner: runner ? {
       computerId: runner.id,
@@ -1000,12 +1010,11 @@ export async function readOrganizationComputerRecord(organizationId: Organizatio
       computerUse: true,
       remoteComputers: features.remoteComputers,
       browserUse: true,
-      sandboxGateway: features.sandboxGateway,
+      sandboxGateway: false,
     },
   }
 }
 
-/** One computer of the organization as its team list shows it, to someone who holds `computers.disconnect`. */
 async function manageableOrganizationComputer(organizationId: OrganizationId, deviceId: DeviceId, now: Date, live: boolean) {
   const [row] = await organizationComputerQuery(and(
     eq(RemoteDeviceTable.organizationId, organizationId), eq(RemoteDeviceTable.id, deviceId), live ? isNull(RemoteDeviceTable.removedAt) : undefined,
@@ -1015,11 +1024,6 @@ async function manageableOrganizationComputer(organizationId: OrganizationId, de
   return { row, view }
 }
 
-/**
- * Someone with `computers.disconnect` disconnects a current member's signed-in
- * desktop. A former member's desktop is already refused by the membership
- * check, so there is nothing to disconnect: it can be removed instead.
- */
 export async function disconnectOrganizationComputer(actor: RemoteDeviceActor, deviceId: DeviceId, options: { sessionId: string | null; now?: Date }) {
   const now = options.now ?? new Date()
   const { row, view } = await manageableOrganizationComputer(actor.organizationId, deviceId, now, false)
@@ -1033,7 +1037,6 @@ export async function disconnectOrganizationComputer(actor: RemoteDeviceActor, d
   return { device: disconnected.view, signedOut, ownerMemberId }
 }
 
-/** Someone with `computers.disconnect` takes a computer off the team list. A connected desktop would only report itself back. */
 export async function removeOrganizationComputer(actor: RemoteDeviceActor, deviceId: DeviceId, now = new Date()) {
   const { row, view } = await manageableOrganizationComputer(actor.organizationId, deviceId, now, true)
   if (!view.canRemove) {

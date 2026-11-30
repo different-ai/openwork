@@ -31,8 +31,13 @@ import {
   driveItemSchema,
   graphError,
   graphErrorStatus,
+  pageTokenSchema,
+  pagingDescription,
+  pagingResponseFields,
   graphItemIdSchema,
   needsConnectionSchema,
+  siteIdSchema,
+  siteSchema,
   upstreamErrorSchema,
   type Microsoft365Access,
 } from "./microsoft-365-shared.js"
@@ -41,7 +46,6 @@ import type { OrgRouteVariables } from "./shared.js"
 const FILE_READ = ["filesRead", "filesWrite", "filesReadAll", "filesFull"]
 const FILE_WRITE = ["filesWrite", "filesFull"]
 const SITES_READ = ["sitesRead"]
-// Streams are relayed at the client's pace, so they outlive the 30 s Graph budget; a client disconnect still stops them.
 const STREAM_TIMEOUT_MS = 10 * 60 * 1000
 const RELAY_TIMEOUT_MS = 2 * 60 * 1000
 const DOWNLOAD_LINK_TTL_SECONDS = 5 * 60
@@ -54,10 +58,8 @@ const connectionIdSchema = z.string().regex(/^(microsoft-365|emc_[A-Za-z0-9]+)$/
   .describe("Selected Microsoft 365 connection; omit for the default. Unavailable selections never fall back to another account.")
 const formatSchema = z.literal("pdf").optional()
   .describe("pdf converts a Word, Excel, PowerPoint or other Office file; omit to transfer the stored bytes.")
-const siteIdSchema = z.string().min(1).max(512).regex(/^[A-Za-z0-9.,_-]+$/).describe("SharePoint site id from a site search.")
 const errorSchema = z.object({ error: z.string(), message: z.string() })
 
-const siteSchema = z.object({ id: z.string(), name: z.string(), webUrl: z.string(), description: z.string() }).meta({ ref: "Microsoft365Site" })
 const driveSchema = z.object({
   id: z.string().describe("Pass as driveId to list, read or save files in this library."),
   name: z.string(),
@@ -152,7 +154,6 @@ const linkPayloadSchema = z.object({
 })
 const uploadTokenSchema = z.object({
   v: z.literal(1), o: z.string(), m: z.string(), url: z.string().url(), s: z.number().int().min(1), e: z.number().int(),
-  /** The Graph the session came from, when it is a sandbox workplace rather than Microsoft. */
   g: z.string().url().optional(),
 })
 
@@ -176,7 +177,6 @@ function isoOrNull(value: string) {
   return Number.isFinite(time) ? new Date(time).toISOString() : null
 }
 
-/** Metadata and the exact bytes a pull would save, without downloading anything. Shortcuts resolve to their target. */
 async function describeDownload(graph: MicrosoftGraphClient, input: { ref?: Microsoft365DriveRef; link?: string; format?: "pdf" }): Promise<{ ok: true; file: DownloadFile; download: Download } | Failure> {
   const item = input.link ? await graph.resolveSharingLink(input.link) : await graph.getDriveItem(input.ref!)
   if (!item.id) return { ok: false, status: 502, body: { error: "microsoft_graph_error", message: "Microsoft did not return the requested file." } }
@@ -201,7 +201,6 @@ async function describeDownload(graph: MicrosoftGraphClient, input: { ref?: Micr
   return { ok: true, file, download: { format: null, mimeType: file.mimeType, extension: null, size: file.size, exported: false, maxBytes: MICROSOFT_DRIVE_TRANSFER_MAX_BYTES } }
 }
 
-/** Stops a stream that grows past the pull cap; the client sees a short, failed download. */
 function capped(body: ReadableStream<Uint8Array>, maxBytes: number) {
   let seen = 0
   return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -236,7 +235,6 @@ async function streamContent(c: DriveContext, graph: MicrosoftGraphClient, ref: 
   return c.body(capped(upstream.body, range ? MICROSOFT_DRIVE_PULL_CHUNK_BYTES : MICROSOFT_DRIVE_TRANSFER_MAX_BYTES), upstream.status === 206 ? 206 : 200, headers)
 }
 
-/** Check-then-write: the eTag is compared first for a readable conflict, and Graph enforces it again (If-Match). */
 async function prepareUpload(graph: MicrosoftGraphClient, input: z.infer<typeof uploadFields>) {
   if (input.itemId) {
     const current = await graph.getDriveItem({ driveId: input.driveId, itemId: input.itemId })
@@ -272,7 +270,6 @@ function nextOffset(value: unknown): number | null {
   return match ? Number(match[1]) : null
 }
 
-/** Microsoft file search beyond the member's own drive, folders, links, SharePoint sites and file transfers. */
 export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRouteVariables }>(routeApp: Hono<T>, options: MicrosoftDriveFileRouteOptions) {
   routeApp.use("/v1/direct-downloads/microsoft-365/*", contextStorage())
   routeApp.use("/v1/direct-uploads/microsoft-365/*", contextStorage())
@@ -294,7 +291,6 @@ export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRoute
     502: jsonResponse("Microsoft refused or did not return the file; the message gives Microsoft's reason.", upstreamErrorSchema.or(errorSchema)),
   }
 
-  /** Runs with a Graph client for the request's member, or answers why there is none. */
   async function withGraph(c: DriveContext, features: readonly string[], label: string, connectionId: string | null | undefined, run: (graph: MicrosoftGraphClient, context: OrganizationContext, graphBaseUrl: string | undefined) => Promise<Response>, timeoutMs?: number) {
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "unauthorized", message: "Sign in to an organization first." }, 401)
@@ -310,16 +306,17 @@ export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRoute
   app.get("/v1/capabilities/microsoft-365/drive-children", describeRoute({
     operationId: "listMicrosoft365DriveChildren", tags: ["Capability Sources"],
     summary: "List a OneDrive or SharePoint folder",
-    description: "Lists the items in a folder, or the top of a drive when folderId is omitted: the member's own OneDrive by default, or a SharePoint library or other drive with driveId. Read-only.",
-    responses: { 200: jsonResponse("Folder items.", z.object({ ok: z.literal(true), files: z.array(driveItemSchema), nextPageToken: z.string().nullable() }).meta({ ref: "Microsoft365DriveChildrenResponse" })), ...errors },
+    description: `Lists the items in a folder, or the top of a drive when folderId is omitted: the member's own OneDrive by default, or a SharePoint library or other drive with driveId. Read-only. ${pagingDescription}`,
+    responses: { 200: jsonResponse("Folder items.", z.object({ ok: z.literal(true), files: z.array(driveItemSchema), ...pagingResponseFields }).meta({ ref: "Microsoft365DriveChildrenResponse" })), ...errors },
   }), memberRoute, queryValidator(z.object({
     driveId: driveIdSchema.optional(),
     folderId: graphItemIdSchema.optional().describe("Folder id; omit for the top of the drive."),
     maxResults: z.coerce.number().int().min(1).max(100).default(25),
-    pageToken: z.string().min(1).max(2048).optional().describe("nextPageToken from the previous page of the same folder."),
+    pageToken: pageTokenSchema,
   })), (c) => withGraph(c, FILE_READ, "OneDrive read", undefined, async (graph) => {
     const query = c.req.valid("query")
-    return c.json({ ok: true, ...await graph.listDriveChildren(query) })
+    const { items: files, ...paging } = await graph.listDriveChildren(query)
+    return c.json({ ok: true, files, ...paging })
   }))
 
   app.get("/v1/capabilities/microsoft-365/drive-item-by-link", describeRoute({
@@ -334,14 +331,16 @@ export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRoute
   app.get("/v1/capabilities/microsoft-365/sites", describeRoute({
     operationId: "searchMicrosoft365Sites", tags: ["Capability Sources"],
     summary: "Search SharePoint sites",
-    description: "Finds SharePoint sites the member can open by name. List a site's document libraries next, then browse or search their files. Read-only; needs the SharePoint sites permission.",
-    responses: { 200: jsonResponse("Sites.", z.object({ ok: z.literal(true), sites: z.array(siteSchema) }).meta({ ref: "Microsoft365SitesResponse" })), ...errors },
+    description: `Finds SharePoint sites the member can open by name. List a site's document libraries next, then browse or search their files. Read-only; needs the SharePoint sites permission. ${pagingDescription}`,
+    responses: { 200: jsonResponse("Sites.", z.object({ ok: z.literal(true), sites: z.array(siteSchema), ...pagingResponseFields }).meta({ ref: "Microsoft365SitesResponse" })), ...errors },
   }), memberRoute, queryValidator(z.object({
     query: z.string().trim().min(1).max(200).describe("Words in the site name; * lists sites the member can open."),
     maxResults: z.coerce.number().int().min(1).max(50).default(20),
-  })), (c) => withGraph(c, SITES_READ, "SharePoint site access", undefined, async (graph) => (
-    c.json({ ok: true, sites: await graph.searchSites(c.req.valid("query")) })
-  )))
+    pageToken: pageTokenSchema,
+  })), (c) => withGraph(c, SITES_READ, "SharePoint site access", undefined, async (graph) => {
+    const { items: sites, ...paging } = await graph.searchSites(c.req.valid("query"))
+    return c.json({ ok: true, sites, ...paging })
+  }))
 
   app.get("/v1/capabilities/microsoft-365/sites/:siteId/drives", describeRoute({
     operationId: "listMicrosoft365SiteDrives", tags: ["Capability Sources"],
@@ -366,7 +365,6 @@ export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRoute
       v: 1, o: context.organization.id, u: context.currentMember.userId, m: context.currentMember.id,
       c: readInternalCapabilityConnectorId(c.req.raw.headers), d: described.file.driveId, f: described.file.id, x: described.download.format, e: expires,
     })
-    // In the query, which request traces strip, rather than the path they keep.
     const downloadUrl = `${resolvePublicApiBaseUrl(c.req.raw, env.apiPublicUrl)}/v1/direct-downloads/microsoft-365/drive-link?token=${token}`
     const extension = described.download.extension
     const name = `${described.file.name}${extension && !described.file.name.toLowerCase().endsWith(extension) ? extension : ""}`
@@ -482,7 +480,6 @@ export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRoute
     })
   })
 
-  /** Forwards one request to Microsoft's upload session; Microsoft's session URL never leaves Den. */
   async function relay(c: DriveContext, init: { method: "PUT" | "GET"; contentRange?: string; total?: number; body?: Uint8Array<ArrayBuffer> }) {
     const context = c.get("organizationContext")
     const session = openToken(UPLOAD_TOKEN_DOMAIN, c.req.query("token") ?? "", uploadTokenSchema)
@@ -493,7 +490,6 @@ export function registerMicrosoftDriveFileRoutes<T extends { Variables: OrgRoute
       return c.json({ error: "invalid_request", message: "TOTAL must be the size the upload was prepared with." }, 400)
     }
     if (session.g) {
-      // A sandbox's sample upload continues only while that sample connector may still be used.
       const granted = await options.access({ organizationId: context.organization.id, orgMembershipId: context.currentMember.id, features: FILE_WRITE, label: "OneDrive write" })
       if (!granted.ok) return c.json(granted.body, granted.status)
       if (granted.graphBaseUrl !== session.g) return c.json({ error: "upload_session_expired", message: "This upload is unknown or expired. Check the file before starting another upload." }, 404)

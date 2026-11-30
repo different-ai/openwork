@@ -20,7 +20,6 @@ import {
   parseStripeWebBilling,
   type StripeWebBilling,
 } from "../_lib/stripe-web-billing";
-import { useFeatureIntro } from "../_features/feature-intros";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
 export type WebPageAccessState = "loading" | "not-found" | "error" | "unsubscribed" | "confirming" | "eligible";
@@ -121,8 +120,6 @@ function clearStripeReturnParameters() {
 export default function WebPage() {
   const { orgContext, orgBusy, activeOrg, runReauthableAction } = useOrgDashboard();
   const { runtimeConfig, runtimeConfigLoaded } = useDenFlow();
-  // Feature intros: OpenWork Web answers `?` only; the page is its own next step.
-  useFeatureIntro("web", orgContext ? {} : null);
   const orgId = orgContext?.organization.id ?? null;
   const webAvailable = runtimeConfigLoaded
     && orgContext?.capabilities.openworkWeb === true;
@@ -143,7 +140,6 @@ export default function WebPage() {
     orgContext?.currentMember.isOwner ?? false,
     orgContext?.currentMember.permissions,
   );
-  // Checkout and checkout sync need `billing.manage`.
   const canPurchaseWeb = access.canManageBilling;
 
   async function requestWebBilling(expectedOrgId: string, quiet: boolean): Promise<StripeWebBilling | null> {

@@ -710,7 +710,8 @@ function extraPathEntries() {
   return [...candidates.filter((entry) => entry && isDirectory(entry)), path.join(home, ".local", "bin")];
 }
 
-function enrichedPath(sidecarDirs, currentPath) {
+/** PATH with the folders tools are usually installed in, which an app started from the Finder or the Start menu lacks. */
+export function enrichedPath(sidecarDirs, currentPath) {
   const entries = [
     ...sidecarDirs.filter(isDirectory),
     ...extraPathEntries(),
@@ -1448,6 +1449,7 @@ export function createRuntimeManager({
   desktopRoot,
   listLocalWorkspacePaths,
   trustedDenOrigin = noConfiguredDenOrigin,
+  engineSystemProxyEnv = undefined,
   localManagedMcpVaultKey,
   driveFileApproval = undefined,
   anonymousInference = undefined,
@@ -2011,6 +2013,7 @@ export function createRuntimeManager({
       freshInstallEngine,
       engineAutoUpgrade: resolveDesktopEngineAutoUpgrade(),
       trustedDenOrigin: await trustedDenOrigin(),
+      engineSystemProxyEnv,
     });
     inProcessServer = handle;
     openworkServerState.managedOpencodeExecution = handle.managedOpencodeExecution ?? null;

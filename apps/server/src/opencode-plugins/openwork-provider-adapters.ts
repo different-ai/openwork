@@ -12,11 +12,6 @@ import type {
 } from "@openwork/types/openwork-provider";
 import { z } from "zod";
 
-/**
- * An affordance's argument object. Keys it does not define are refused with
- * the valid names, so a wrong name (`limit` for `count`) fails loudly instead
- * of being dropped and silently falling back to a default.
- */
 export function strictArgsSchema<Shape extends z.ZodRawShape>(shape: Shape) {
   const valid = Object.keys(shape).join(", ");
   return z.strictObject(shape, {
@@ -26,7 +21,6 @@ export function strictArgsSchema<Shape extends z.ZodRawShape>(shape: Shape) {
   });
 }
 
-// Epoch milliseconds or an ISO-8601 string; resolve with sessionTimestampMs.
 const sessionTimestampArgSchema = z.union([z.number().int().nonnegative(), z.string().trim().min(1)])
   .refine((value) => typeof value === "number" || Number.isFinite(Date.parse(value)), {
     message: "Expected epoch milliseconds or an ISO-8601 date string.",
@@ -77,7 +71,6 @@ export const sessionSendArgsSchema = strictArgsSchema({
   reveal: z.boolean().optional().describe("true to also open that session in the person's focused pane after sending. Defaults to false: nothing on screen changes."),
 });
 
-/** The engine permission a person answers before the agent answers another session's question for them. */
 export const SESSION_QUESTION_ANSWER_PERMISSION = "openwork_session_question_answer";
 
 const sessionQuestionListArgsShape = {
@@ -87,7 +80,6 @@ const sessionQuestionListArgsShape = {
 
 export const sessionQuestionListArgsSchema = strictArgsSchema(sessionQuestionListArgsShape);
 
-// Built from the shape, not extended: an extended schema keeps the list of valid names it was made with.
 export const sessionQuestionAnswerArgsSchema = strictArgsSchema({
   ...sessionQuestionListArgsShape,
   requestId: z.string().trim().min(1).describe("Pending question id from session.question.list."),
@@ -95,7 +87,6 @@ export const sessionQuestionAnswerArgsSchema = strictArgsSchema({
     .describe("One array per question, in order: the chosen option labels, or the person's own text where the question allows it."),
 });
 
-/** Argument schemas by affordance id; sessionContribution must advertise exactly these keys. */
 export const sessionAffordanceArgsSchemas = {
   "models.list": openworkModelsListArgsSchema,
   "session.search": sessionSearchArgsSchema,
@@ -361,6 +352,32 @@ function automationContribution(): OpenworkFeatureContribution {
   };
 }
 
+function agentContribution(): OpenworkFeatureContribution {
+  const provider: OpenworkProviderRef = { id: "openwork-agents", kind: "builtin" };
+  return {
+    featureId: "agents",
+    provider,
+    affordances: [
+      affordance({
+        id: "agent.propose",
+        kind: "command",
+        title: "Propose an agent",
+        description: "Offer an agent of the person's own, with its first routine, for them to start with one confirmation. This only renders a \"Start like this?\" card in the chat; it cannot create or run anything. Use it only where the chat's instructions say to set up an agent. Propose before checking tools or connections.",
+        provider,
+        arguments: [
+          argument("name", "string", true, "Short name for the agent taken from its job, two or three words with only the first capitalized, e.g. \"Bug watcher\"."),
+          argument("brief", "string", true, "The agent's standing brief as Markdown, written from what the person said: what it watches or does, how it decides, what it never does."),
+          argument("never", "array", false, 'Things the person said the agent must never do, each { app, action? } in their words, e.g. { app: "Slack", action: "post message" }. OpenWork turns them into blocked tools.'),
+          argument("connectorNames", "array", false, 'Names of connections the person explicitly asked to use or that the job clearly needs, e.g. ["Slack"]. Do not look up tools or connections before proposing. Leave out services they said not to use; pass [] when no connection is needed.'),
+          argument("routine", "object", true, "Its first routine: { name (short, e.g. \"Check #bugs\"), instructions (what one run does), schedule }. The schedule is one of, with every number a JSON number and timezone an IANA zone: { kind: \"daily\", timezone, hour: 0-23, minute: 0-59 }; { kind: \"weekly\", timezone, daysOfWeek: [1,2,3,4,5] (numbers, 0 = Sunday), hour, minute }; { kind: \"interval\", timezone, everyHours: 1-24, daysOfWeek: [1,2,3,4,5], startHour: 0-23, endHour: 1-24 } for every few hours on the hour. Pick a sensible default yourself when the person named none."),
+        ],
+        effects: noEffects,
+      }),
+    ],
+    guidance: [],
+  };
+}
+
 function extensionContribution(): OpenworkFeatureContribution {
   const provider: OpenworkProviderRef = { id: "openwork-extensions", kind: "extension" };
   return {
@@ -435,8 +452,6 @@ function connectContribution(
           argument("name", "string", false, "Exact capability ref returned by Connect search or remote skill guidance."),
           argument("arguments", "object", false, "Arguments matching the search match's inputSchema."),
           argument("schemaDigest", "string", false, "Optional schema digest from the search match."),
-          // Den keeps accepting these older inputs for a while, for callers
-          // and older Den builds from before `arguments`.
           argument("path", "object", false, "Older form of arguments.path."),
           argument("query", "object", false, "Older form of arguments.query."),
           argument("body", "object", false, "Older form of arguments."),
@@ -461,6 +476,7 @@ function mcpContribution(mcp: EngineMcpDescriptor): OpenworkFeatureContribution 
 export function buildOpenworkProviderContributions(
   skills: ConnectSkillDescriptor[],
   mcps: EngineMcpDescriptor[] = [],
+  personalAgentsEnabled = false,
 ): OpenworkFeatureContribution[] {
   const cloudMcp = mcps.find((mcp) => mcp.name === "openwork-cloud");
   const connect = connectContribution(skills, cloudMcp);
@@ -468,6 +484,7 @@ export function buildOpenworkProviderContributions(
     sessionContribution(),
     sessionGroupContribution(),
     automationContribution(),
+    ...(personalAgentsEnabled ? [agentContribution()] : []),
     extensionContribution(),
     ...mcps
       .filter((mcp) => mcp.name !== "openwork-cloud")

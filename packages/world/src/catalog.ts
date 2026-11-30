@@ -1,25 +1,12 @@
-/**
- * What each maintained world accepts on each target, and ready-to-run commands
- * by intent. `pnpm world help <name> --json` publishes this so an agent can
- * choose a world, placement, seed and source in one call instead of reading the
- * recipes. `world up` composes `--source`/`--seed` from the same entries. The
- * world scripts still enforce every rule; tests keep this catalog in step with
- * them and parse every example command.
- */
-
 import type { SourceKind } from "./source.ts";
 
 /** A `--source` spec kind as typed on the command line: `ref:` resolves to a `sha` before launch. */
 export type GuideSourceKind = SourceKind | "ref";
 
 export interface WorldTargetGuide {
-  /** A `supportedTargets` entry, for example `freestyle/linux`. */
   target: string;
-  /** Seeds accepted on this target; empty when the world takes no seed. */
   seeds: readonly string[];
-  /** Source kinds accepted on this target. */
   sources: readonly GuideSourceKind[];
-  /** What an omitted `--source` means here. Absent when a source is required. */
   defaultSource?: string;
   note?: string;
 }
@@ -30,9 +17,7 @@ export interface WorldExample {
 }
 
 export interface WorldGuide {
-  /** How `world up` composes `--source`/`--seed` for this world. */
   family: "preview" | "web";
-  /** `--source` components; `*` is the unnamed default component. */
   components: readonly string[];
   targets: readonly WorldTargetGuide[];
   examples: readonly WorldExample[];
@@ -133,7 +118,7 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
       { intent: "Web app from latest dev on Freestyle", command: `${UP} preview-app-web --place freestyle --stage <stage> --source ref:dev ${DETACH}` },
       { intent: "This checkout's web app", command: `${UP} preview-app-web --stage <stage>` },
     ],
-    caveats: ["The source web app and its server, not Den's web UI. No Den or activation is seeded."],
+    caveats: ["The source web app and its server, not Den's web UI. No Den or activation is seeded. For real turns append -- --live-model <development-vercel-team-id> on either remote placement."],
   },
   "acme-web": {
     family: "web",

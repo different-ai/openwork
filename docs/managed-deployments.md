@@ -55,7 +55,9 @@ published release and approved customer-project install pass. Design and contrac
 4. **First sign-in**: open `https://<address>/setup` and enter the one-time code
    from the deployment's Secrets Manager secret (`ow-…-den-…`), field
    `DEN_INITIAL_ADMIN_BOOTSTRAP_CODE`. OpenWork never receives this code.
-   Configure SMTP and SSO after setup.
+   Configure SSO after setup. The installer has no outbound email input yet
+   (see Known limits): invitations are saved and shared with **Copy invite
+   link**.
 
 ## Gateway-backed AWS runtime
 
@@ -154,8 +156,9 @@ through `search_capabilities` / `execute_capability`:
    `handoff` is the one step the person takes in their own cloud: `open_link`
    (AWS install: approve the prefilled CloudFormation stack) or
    `run_in_cloud_shell` (GCP, and AWS retry/update: open the cloud shell link and
-   run the verified command). OpenWork never runs it. Calling it again reopens
-   the same pending run.
+   run the verified command; on GCP the command starts a Cloud Build build and
+   returns). OpenWork never runs it. Calling it again reopens the same pending
+   run.
 4. Follow progress (`GET /v1/managed-deployments`) and give the person `webUrl`
    once health reads operational.
 
@@ -284,19 +287,18 @@ preparation verifies the release tag's commit, exact Linux/amd64 image digests
 and OCI source identity, then runs installer and container/bootstrap checks.
 These checks are **not** a real-cloud fresh-install or approved-Update receipt.
 
-Production promotion stays an explicit, protected operator action until a real
-cloud qualification gate is automated. Qualify the exact retained candidate on
-an isolated account, including a fresh install and version-increasing Update,
-and retain the manifest SHA-256 and review URL. Dispatch the workflow from the
-trusted default branch with `promote=true`, that manifest hash, and the trusted
-repository qualification review URL. The URL is the operator's attestation,
-not an automated assertion that its contents passed. The dedicated
-`managed-installer-production` environment must have nonempty required
-reviewers and prevent self-review. The workflow verifies that policy before
-assuming the release role or publishing; an absent/unprotected environment
-fails closed. Do not assume an existing production environment has reviewers,
-or change other deployment environments as part of installer setup.
-A newer release or changed candidate invalidates the earlier review.
+After checks pass, the AWS job publishes the immutable installer objects to S3.
+Publication does not change Den. To set the latest stable AWS installer as the
+default, run **Managed Stable Installer** on `dev` with `provider=aws` and
+`promote=true`, then approve the `managed-installer-production` deployment in
+GitHub. Review the published version and the run's checks before approving.
+That environment must require a reviewer and prevent self-review. A newer
+stable release appearing before approval invalidates the pending promotion.
+
+Before retiring a Den Admin pin, copy its exact effective release coordinates
+into the matching `DEN_MANAGED_DEPLOYMENT_*_RELEASE` environment value. Verify
+that Den advertises the same version after cutover; do not let an older
+environment value silently become the default.
 
 Before enabling promotion, deploy the atomic configuration reader below and
 verify the configuration API from a controlled internal organization. A Render
@@ -307,10 +309,9 @@ reviewed version before handing out new approvals.
 AWS promotion requires explicit operator configuration (never infer an account
 or create public access as a workaround):
 
-- `MANAGED_DEPLOYMENT_AWS_PROMOTION_ENABLED=true`.
 - `MANAGED_DEPLOYMENT_AWS_RELEASE_ROLE_ARN`: a narrowly scoped GitHub OIDC role
   in the release account, trusted only for the repository's
-  `managed-installer-production` environment.
+  `managed-installer-publish` environment, restricted to the default branch.
 - `MANAGED_DEPLOYMENT_AWS_RELEASE_ACCOUNT_ID`,
   `MANAGED_DEPLOYMENT_AWS_RELEASE_BUCKET`, and
   `MANAGED_DEPLOYMENT_AWS_RELEASE_REGION`.
@@ -361,9 +362,9 @@ registry tooling.
 
 On ambiguous publication/configuration/deploy failure, inspect the actual
 objects, selected record and deploy receipt before retrying. No automatic
-rollback or uncertain mutation replay is performed. Disable the promotion
-opt-in to pause future operator promotions; the existing `managedDeployments`
-kill switch blocks launches while authenticated enrollment and health reporting
+rollback or uncertain mutation replay is performed. Leave pending GitHub
+promotion requests unapproved to keep the current default; the existing
+`managedDeployments` kill switch blocks launches while authenticated enrollment and health reporting
 continue. An operator may deliberately restore a prior coordinate record after
 review, but that affects new approvals only—it never rolls back a customer's
 database. Pending approval runs retain their frozen coordinates.
@@ -373,6 +374,16 @@ After merging, configure credentials and complete real-cloud qualification
 before claiming that the live managed installer follows the latest release.
 
 ## Google Cloud (GCP)
+
+The installation runs in the customer's project as a **Cloud Build build under
+the deployment's runner service account**, as AWS runs in CodeBuild. A person
+approves it in Cloud Shell; that terminal only bootstraps and starts the build.
+It no longer asks for a Google application-default sign-in, nothing
+impersonates a service account, and the terminal can close. Enrolment renews
+the run's three-hour lifetime for every run kind, so a slow approval does not
+shorten the installation. **This runner, tuning and take-over are not yet proven
+on a live project**: `infra/managed-deployments/gcp/README.md` lists the exact
+checks required before a release that contains them is published.
 
 The managed installer uses the shared Cloud Run module with explicit legacy
 naming and state-backed secrets. Existing and fresh managed installs stay on
@@ -403,11 +414,19 @@ image set with a live upgrade. Use a genuinely newer isolated test installer for
 Den Update; same-version protection stays unchanged.
 
 Use a dedicated billing-enabled project, a supported region, and an already
-public authoritative Cloud DNS zone for the chosen address. The form requires
+public authoritative Cloud DNS zone for the chosen address. The region list is
+`gcpRegionSchema` in `packages/managed-deployments/src/schema.ts`. It includes
+`asia-east2` (Hong Kong) on the strength of Google's public region lists; no
+live install has run there yet. Cloud SQL backups keep Google's default
+location, the nearest multi-region, in every region except `asia-east2`, where
+they are stored in the region because no backup multi-region contains Hong
+Kong. Residency there is still incomplete: secrets replicate globally and the
+load balancer is global. The form requires
 both project ID and number, zone name, domain, first administrator email, and
 cost/permission consent. IAM permissions are project-wide in this initial
 profile; do not use a shared production project. See
-`infra/managed-deployments/gcp/README.md` for permissions and policy limits.
+`infra/managed-deployments/gcp/README.md` for permissions, policy limits and
+the backup-location limits.
 
 1. Build a local reviewed installer for an exact published image version:
    `node infra/managed-deployments/tools/build-release.mjs gcp <version> <dir>`.
@@ -436,23 +455,76 @@ profile; do not use a shared production project. See
 5. Create a deployment and prepare approval. Review the generated command,
    open Google Cloud Shell, and run it there. The command verifies the pinned
    bundle before extraction/execution. The installer checks project number and
-   DNS, asks for the exact project ID as approval, and prompts for Google ADC
-   consent. It never asks for service-account keys.
-6. Terraform runs as the deployment runner identity with customer-owned,
-   private, versioned GCS state. Cloud SQL backups/deletion protection and plan
-   checks protect data-bearing resources. Updates/retries require another
-   explicit approved command; no automatic update or teardown exists.
+   DNS and asks for the exact project ID as approval. With the approving
+   person's own credentials it enables APIs, creates the deployment's
+   identities and state bucket, and lets that person start builds as the runner
+   account. It then submits one build, prints its log link and exits. It never
+   asks for service-account keys or application-default credentials. The
+   approving person also needs permission to create Cloud Build builds.
+6. The build verifies the pinned bundle again, enrols with OpenWork using an
+   identity token the runner account mints for itself, mirrors the pinned
+   images and runs Terraform as the runner with customer-owned, private,
+   versioned GCS state. Cloud SQL backups/deletion protection and plan checks
+   protect data-bearing resources. Updates/retries require another explicit
+   approved command; there is no automatic update. A deployment bootstrapped
+   from Cloud Shell keeps its bucket, state and runner account and moves to
+   builds on its next run.
 7. Open `https://<address>/setup` and retrieve
    `DEN_INITIAL_ADMIN_BOOTSTRAP_CODE` from the deployment's Secret Manager
-   secret. OpenWork never receives it. Cloud Run logs contain installer/service
+   secret. OpenWork never receives it. The build log (Cloud Logging, in the
+   customer's project) and Cloud Run logs contain installer/service
    diagnostics; the read-only health job posts allowlisted checks every five
    minutes with a Google-signed, exact-body-bound ID token. Old reports remain
    visible when reporting stops; unknown checks are not shown as successful.
 
 Expected costs include Cloud Run, Cloud SQL, global HTTPS load balancer,
-Artifact Registry, DNS, Scheduler and storage; review current Google pricing
-rather than reusing AWS estimates. No live project has been installed by these
-local tests. Gateway/automations are disabled in the initial GCP profile.
+Artifact Registry, DNS, Scheduler, Cloud Build minutes and storage; review
+current Google pricing rather than reusing AWS estimates. No live project has
+been installed by these local tests. Gateway/automations are disabled in the
+initial GCP profile.
+
+### Tune
+
+A customer changes size without a new installer and without taking over: write
+`overrides.json` in `deployments/<deployment id>/` in the state bucket, then
+approve an Update or Retry. The keys and units are the ones AWS uses: `api` and
+`web` (`cpu`, `memory`, `min_instances`, `max_instances`), `database` (`tier`,
+`disk_size_gb`, `high_availability`) and `extra_environment` (`OTEL_` names that
+carry no credential). On Cloud Run the maximum may exceed the minimum.
+`log_retention_days` is refused on Google Cloud with a message: logs live in
+the project's Cloud Logging buckets. Sizes cannot go below the `small` profile,
+and anything else in the file, including the database version, deletion
+protection and secrets, stops the run at "Google Cloud project and domain verified" with
+`infrastructure_failed`, before anything changes. A plan that would shrink the
+database disk is refused the same way. Tuning uses the update's maintenance
+sequence, so plan the same short outage. Values, limits and an example:
+`infra/managed-deployments/gcp/README.md#tune`.
+
+### Take over (eject)
+
+After every successful apply the runner writes `deployments/<deployment
+id>/applied/` to the state bucket, with the same files as AWS: the release
+coordinates, the exact Terraform inputs, the backend settings, the Terraform
+version, the public outputs, a list of what exists outside the Terraform state,
+and a README with that deployment's exact commands. It never contains a secret,
+state, the run token or the enrolment challenge, and "Infrastructure installed"
+is reported only after it was written. With that folder and the release bundle,
+the customer runs `terraform init` and `terraform plan` with their own
+credentials and is expected to see no changes: the configuration names no
+identity. While `ejected.json` exists beside `applied/` the installer refuses
+every run, in the approving terminal and in the build, and reports
+`infrastructure_failed`. Health reports continue. OpenWork does not yet show
+such a deployment as self-managed. Steps and required permissions:
+`infra/managed-deployments/gcp/README.md#take-over-eject`.
+
+### Remove
+
+The installer never deletes a deployment. The customer takes it over, exports
+the database, runs `terraform apply -var allow_destroy=true` (turns off
+deletion protection), `terraform destroy -var allow_destroy=true`, and deletes
+what `unmanaged.json` lists: the image repository, the five service accounts,
+the custom role and, last, the state bucket. Not yet run end to end on a live
+project.
 
 ## Limits
 
@@ -467,4 +539,10 @@ local tests. Gateway/automations are disabled in the initial GCP profile.
 - The existing-VPC option still creates its own internet-facing load balancer;
   attaching to a shared load balancer is not offered yet.
 - No alert notifications yet: health is shown in OpenWork, not emailed.
+- No outbound email yet: the managed roots pass no `email_from`, `smtp` or
+  `resend_api_key` to the platform module, and Den has no in-product mail
+  settings. Den reports Email as "Not set up" and saves invitations without
+  sending them. Adding mail means new installer inputs (a sender address, a
+  relay host and a customer-owned secret reference, like the computer provider
+  key), which is not built.
 - Single NAT gateway and single-AZ database at the small size (cost over HA).

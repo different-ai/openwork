@@ -1,27 +1,16 @@
+import { COMPUTER_TOOL_NAMES, type ComputerToolName } from "@openwork/types/den/computers"
 import type { AuditOrigin } from "@openwork-ee/den-db/audit-log"
 import { AUDIT_ROUTE_EVENT_SUFFIXES, type AuditRouteClass } from "./routes/types.js"
-
-// Non-HTTP mutation paths (design §6): MCP tools that mutate organization state
-// without re-entering a den-api route. Each entry is recorded through
-// src/audit/mcp-service-audit.ts → runAuditedServiceAction with the MCP
-// principal (or the platform admin for admin tools). Tool calls that re-enter
-// den-api through invokeMcpOperation are recorded at the destination route and
-// never appear here. scripts/check-audit-route-coverage.ts validates the list
-// without requiring a generated report.
 
 export type AuditServiceActionClass = Extract<AuditRouteClass, "tenant_change" | "tenant_external" | "tenant_job">
 
 export type AuditServiceActionDeclaration = Readonly<{
-  /** Semantic stem; events are `${action}.${suffix}` with the class suffixes of route declarations. */
   action: string
   kind: string
   class: AuditServiceActionClass
-  /** Target resource type; `idFrom` names where the recorded id comes from (null: collection). */
   resource: Readonly<{ type: string; idFrom: string | null }>
   origin: Extract<AuditOrigin, "mcp" | "platform_admin">
-  /** MCP tools (or capability names) that reach this mutation. */
   tools: readonly string[]
-  /** `file:function` of each wrapped call site. */
   callSites: readonly string[]
   external?: string
   jobOutcome?: string
@@ -29,6 +18,15 @@ export type AuditServiceActionDeclaration = Readonly<{
 }>
 
 const MCP_PRINCIPAL = "Tenant is the MCP token's organization claim; actor is the token user and its active member, credential the grant/client id."
+
+function computerToolAuditAction(tool: ComputerToolName): AuditServiceActionDeclaration & { action: `computers.${ComputerToolName}` } {
+  return {
+    action: `computers.${tool}`, kind: "computer.execution", class: "tenant_job", resource: { type: "remote_device", idFrom: "computerId argument" }, origin: "mcp",
+    tools: [`execute_capability computers:${tool}`], callSites: ["src/mcp/computer-capabilities.ts:computerSource.execute → runComputerTool"],
+    jobOutcome: "Runner callbacks POST /v1/computer-commands/:id/{claim,complete} (declared routes).",
+    notes: `Queues work in the sandbox of a computer that allows work from Workbot. Never snapshots command text, shared paths or output. ${MCP_PRINCIPAL}`,
+  }
+}
 
 export const auditServiceActionDeclarations = [
   {
@@ -105,6 +103,13 @@ export const auditServiceActionDeclarations = [
     external: "connected services (Workflow capability tool calls; live mode read-only)",
     notes: `Saved Workflow run and its workflow_run receipt; REST equivalent workflow.run. Route and Automation callers of executeMarketplaceCapability pass no audit hook (recorded by their route or not operation-audited). ${MCP_PRINCIPAL}`,
   },
+  ...COMPUTER_TOOL_NAMES.map(computerToolAuditAction),
+  {
+    action: "cloud_coding.task.start", kind: "cloud_coding.execution", class: "tenant_job", resource: { type: "cloud_coding_task", idFrom: null }, origin: "mcp",
+    tools: ["execute_capability cloud-coding:start"], callSites: ["src/cloud-coding/mcp/capabilities.ts:cloudCodingSource.execute"],
+    jobOutcome: "The member's existing computer can set up the task. The cloud_coding.task.started change records its task, repository, base branch, surface and conversation.",
+    notes: MCP_PRINCIPAL,
+  },
   {
     action: "remote_session.create", kind: "remote_session.execution", class: "tenant_job", resource: { type: "remote_session", idFrom: null }, origin: "mcp",
     tools: ["execute_capability remote-session:create"], callSites: ["src/mcp/capability-registry.ts:remoteSessionSource.execute → executeRemoteSessionCapability"],
@@ -138,13 +143,13 @@ export const auditServiceActionDeclarations = [
   {
     action: "slack_assistant.bot_message.send", kind: "slack_assistant.execution", class: "tenant_external", resource: { type: "slack_message", idFrom: null }, origin: "mcp",
     tools: ["execute_capability slack_send_as_bot", "openwork-bot.slack_send_as_bot (full tool view)"], callSites: ["src/mcp/capability-registry.ts:slackSendAsBotSource.execute → executeSlackSendAsBot"],
-    external: "Slack Web API with the OpenWork Slack app's bot token (conversations.open and chat.postMessage; chat.getPermalink) and, for a channel post, conversations.history with the member's own Slack token to confirm they can read the channel",
+    external: "Slack Web API with the OpenWork Slack app's bot token (conversations.open and chat.postMessage, as text or as blocks OpenWork composed from validated components; chat.getPermalink) and, for a channel post, conversations.history with the member's own Slack token to confirm they can read the channel",
     notes: `A DM to the caller or a channel post credited to them, from the OpenWork Slack app's bot (mcp:write). Refusals (limits, targets, no Slack app, unlinked member) are recorded as failed outcomes. Not callable from Code Mode scripts. ${MCP_PRINCIPAL}`,
   },
   {
     action: "agent.check_request.create", kind: "agent.member", class: "tenant_change", resource: { type: "agent_instance", idFrom: "the token's own member id" }, origin: "mcp",
     tools: ["request_check"], callSites: ["src/mcp/agent-check-request.ts:registerAgentCheckRequestTool → requestAgentCheck"],
-    notes: `workbotAgentBrief: a member's background agent asks for one extra check of its own member's sources. Only the agent's read-scoped check token sees it; it changes only that member's agent schedule, capped per day and inside their hours. Refusals (limit, outside hours, unreadable time) are recorded as failed outcomes. ${MCP_PRINCIPAL}`,
+    notes: `A member's background agent asks for one extra check of its own member's sources. Only the agent's read-scoped check token sees it; it changes only that member's agent schedule, capped per day and inside their hours. Refusals (limit, outside hours, unreadable time) are recorded as failed outcomes. ${MCP_PRINCIPAL}`,
   },
   {
     action: "organization.plan.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
@@ -164,7 +169,6 @@ export function auditServiceActionEventTypesFor(declaration: AuditServiceActionD
   return AUDIT_ROUTE_EVENT_SUFFIXES[declaration.class].map((suffix) => `${declaration.action}.${suffix}`)
 }
 
-/** Tenant-visible event types of every service-layer action. */
 export function auditServiceActionEventTypes(): string[] {
   return [...new Set(auditServiceActionDeclarations.flatMap(auditServiceActionEventTypesFor))].sort()
 }

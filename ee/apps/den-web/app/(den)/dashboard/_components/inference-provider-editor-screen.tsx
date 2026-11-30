@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Globe, LockKeyhole, Plus, User, Users } from "lucide-react";
-import type { GatewayAccessGrantWrite, GatewayCredentialSetWrite, GatewayProviderTestResult } from "@openwork/types/den/gateway";
+import type { GatewayProviderTestResult } from "@openwork/types/den/gateway";
 import { createAuditOperationContext, type AuditOperationContext } from "@openwork/types/den/audit";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
@@ -19,14 +19,14 @@ import { DenSkeleton } from "../../_components/ui/skeleton";
 import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenSwitch } from "../../_components/ui/switch";
-import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute } from "../../_lib/den-org";
-import { gatewayMemberSignInMethod } from "@openwork/types/den/inference";
+import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute, orgFeatureEnabled } from "../../_lib/den-org";
+import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod } from "@openwork/types/den/inference";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ConfirmDialog } from "./item-list";
 import { deleteGatewayResource, deleteInferenceProvider, saveGatewayResource, saveInferenceProvider, testInferenceProvider, useInferenceProvider, useOrgInferenceProviders } from "./inference-provider-data";
 import {
-  accessFromGrants, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
-  isAmazonBedrockNpm, isAwsRegion, isGoogleVertexNpm, isMicrosoftTenantId, isSupportedGatewayNpm, MEMBER_SIGN_IN_DOC_URLS, trimAwsSso, type AwsKeysInput, type AwsSsoInput,
+  accessFromGrants, bedrockGuardrailPatch, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, filterSupportedGatewayCatalogModels, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
+  isAmazonBedrockNpm, isAwsRegion, isGoogleVertexNpm, isMicrosoftTenantId, isSupportedGatewayNpm, MEMBER_SIGN_IN_DOC_URLS, syncInferenceProviderMatrix, trimAwsSso, type AwsKeysInput, type AwsSsoInput, type InferenceProviderFormInput,
 } from "./inference-provider-request";
 import { LITELLM_PROVIDER_ID } from "./litellm-provider-data";
 import { TRUEFOUNDRY_PROVIDER_ID } from "./truefoundry-provider-data";
@@ -64,7 +64,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [providerId, setProviderId] = useState(catalogProviderId ?? "");
   const [name, setName] = useState("");
-  const [modelIds, setModelIds] = useState<string[]>([]);
+  const [pickedModelIds, setModelIds] = useState<string[]>([]);
   const [allowAllModels, setAllowAllModels] = useState(true);
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [credentialMode, setCredentialMode] = useState<"org" | "member">("org");
@@ -122,7 +122,6 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   useEffect(() => {
     setDetail(null);
     setCatalogError(null);
-    // LiteLLM and custom provider models come from the organization's own provider, not the shared catalog.
     if (!orgId || !providerId || providerId === LITELLM_PROVIDER_ID || providerId === TRUEFOUNDRY_PROVIDER_ID || isGatewayCustomProviderId(providerId)) { setCatalogBusy(false); return; }
     let cancelled = false;
     setCatalogBusy(true);
@@ -146,6 +145,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const npm = detail ? getProviderNpmPackage(detail.config) : null;
   const vertex = isGoogleVertexNpm(npm);
   const bedrock = isAmazonBedrockNpm(npm);
+  const guardrailsEnabled = providerId === "amazon-bedrock" && orgFeatureEnabled(orgContext, "bedrockGuardrails");
   const reusableKeyProviders = !inferenceProviderId && bedrock ? getReusableAwsKeyProviders(inferenceProviders) : [];
   const reuseSource = reusableKeyProviders.find((entry) => entry.id === reuseKeysFrom) ?? null;
   const envNames = detail ? getProviderEnvNames(detail.config) : [];
@@ -161,22 +161,22 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   ));
   const keySaved = Boolean(configuredSet?.configured && configuredSet.credentialMode === credentialMode);
   const displayName = detail?.name ?? provider?.name ?? "provider";
-  const formInput = {
-    name, providerId, modelIds: allowAllModels ? [] : modelIds, credentialMode, status: "active" as const,
+  const models = useMemo(() => detail ? sortModelsNewestFirst(filterSupportedGatewayCatalogModels(detail.config, detail.models)) : [], [detail]);
+  const modelIds = useMemo(() => {
+    const supportedIds = new Set(models.map((model) => model.id));
+    return pickedModelIds.filter((id) => supportedIds.has(id));
+  }, [models, pickedModelIds]);
+  const formInput: InferenceProviderFormInput = {
+    name, providerId, modelIds: allowAllModels ? [] : modelIds, credentialMode, status: "active",
     settings, envNames, apiKey, apiKeyValues, serviceAccountJson, oauthClientId, oauthClientSecret, access,
     ...(signInMethod === "microsoft" ? { oauthTenantId } : {}), ...(signInMethod === "aws_sso" ? { awsSso } : {}),
     ...(bedrock ? { awsKeys, reuseCredentialFrom: reuseSource?.id ?? null } : {}),
   };
-  // Newest first, so the latest models are easy to find and the test uses a current one.
-  const models = useMemo(() => sortModelsNewestFirst(detail?.models ?? []), [detail]);
-  // A new provider with a shared key is tested before it can be added.
   const testRequired = !provider && credentialMode === "org";
-  // The first model in the list below that can answer a text prompt; with "Only the ones I pick", the first picked one.
   const testModelId = pickTestModel(models, allowAllModels ? null : modelIds);
   const configFingerprint = JSON.stringify(formInput);
   const testPassed = providerTest?.state === "done" && providerTest.result.ok;
 
-  // Any change to the configuration dismisses the last test result.
   useEffect(() => {
     if (testedConfig.current === configFingerprint) return;
     testedConfig.current = null;
@@ -199,49 +199,26 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     setRotationAcknowledged(false);
   }
 
-  /** Edits go through the matrix routes: first group, first set, and one grant per audience. */
   async function syncAccessAndCredential(auditContext: AuditOperationContext) {
     if (!provider) return;
-    const [group] = provider.modelGroups;
-    const [set] = provider.credentialSets;
-    if (!group || !set) return;
-    const groupModels = allowAllModels ? (detail?.models ?? []).map((model) => model.id) : modelIds;
-    if (groupModels.length) {
-      await saveGatewayResource(provider.id, group.id, { resource: "model-groups", body: { name: group.name, description: group.description, modelIds: groupModels, status: "active" } }, auditContext);
-    }
-    const { credential, apiKeys, oauthClientId: clientId, oauthClientSecret: clientSecret, oauthTenantId: tenantId, awsSso: ssoSettings } = buildInferenceProviderRequestBody(formInput);
-    if (credential || apiKeys || credentialMode === "member" || set.credentialMode !== credentialMode) {
-      const body: GatewayCredentialSetWrite = { name: set.name, credentialMode, status: "active", credential, apiKeys };
-      if (clientId !== undefined) body.oauthClientId = clientId;
-      if (clientSecret !== undefined) body.oauthClientSecret = clientSecret;
-      if (tenantId !== undefined) body.oauthTenantId = tenantId;
-      if (ssoSettings !== undefined) body.awsSso = ssoSettings;
-      await saveGatewayResource(provider.id, set.id, { resource: "credential-sets", body }, auditContext);
-    }
-    const desired: GatewayAccessGrantWrite["audience"][] = [
-      ...(access.allMembers ? [{ type: "organization" as const }] : []),
-      ...[...new Set(access.teamIds)].map((teamId) => ({ type: "team" as const, teamId })),
-      ...[...new Set(access.memberIds)].map((memberId) => ({ type: "member" as const, memberId })),
-    ];
-    const same = (a: GatewayAccessGrantWrite["audience"], b: GatewayAccessGrantWrite["audience"]) => JSON.stringify(a) === JSON.stringify(b);
-    const existing = provider.accessGrants.filter((grant) => grant.modelGroupId === group.id && grant.credentialSetId === set.id);
-    for (const grant of existing) if (!desired.some((audience) => same(audience, grant.audience))) await deleteGatewayResource(provider.id, "access-grants", grant.id, auditContext);
-    for (const audience of desired) {
-      if (!existing.some((grant) => same(grant.audience, audience))) {
-        await saveGatewayResource(provider.id, null, { resource: "access-grants", body: { audience, modelGroupId: group.id, credentialSetId: set.id } }, auditContext);
-      }
-    }
+    await syncInferenceProviderMatrix({
+      provider, allowAllModels, modelIds, credentialMode, access,
+      credentialBody: buildInferenceProviderRequestBody(formInput),
+      saveResource: (id, input) => saveGatewayResource(provider.id, id, input, auditContext),
+      deleteResource: (resource, id) => deleteGatewayResource(provider.id, resource, id, auditContext),
+    });
   }
 
-  /** The checks a new shared-key configuration must pass before it is tested or added. */
   function configurationError(): string | null {
     if (catalogError) return "Retry the provider catalog first.";
     if (!detail || detail.id !== providerId) return "Wait for the provider catalog to load.";
-    if (!detail.models.length) return "No models are available in this provider's catalog. Retry the catalog first.";
+    if (!models.length) return "No models are available for this provider. Retry loading the models.";
     if (!isSupportedGatewayNpm(npm)) return "This provider is not supported by AI Gateway.";
     if (!allowAllModels && !modelIds.length) return "Pick at least one model, or choose all models.";
     for (const key of getRequiredSettingKeys(npm, providerId)) if (!settings[key]?.trim()) return `${getSettingLabel(key, providerId)} is required.`;
     if (bedrock && !isAwsRegion(settings.region?.trim() ?? "")) return "Enter an AWS region code such as us-east-1.";
+    const guardrailError = guardrailsEnabled ? bedrockGuardrailSettingsError(providerId, settings) : null;
+    if (guardrailError) return guardrailError;
     return bedrock && !reuseSource ? getAwsKeysError(awsKeys) : null;
   }
 
@@ -269,7 +246,6 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     } catch (cause) {
       result = { ok: false, model, status: null, code: "test_failed", message: cause instanceof Error ? cause.message : "Could not test the provider." };
     }
-    // A result for settings that have since changed is dropped.
     if (testedConfig.current !== fingerprint) return;
     setProviderTest(result ? { state: "done", result } : null);
   }
@@ -281,7 +257,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     const invalid = configurationError();
     if (invalid) return setSaveError(invalid);
     const granting = access.allMembers || access.teamIds.length > 0 || access.memberIds.length > 0;
-    if (!provider && granting && credentialMode === "org" && !hasSharedKey()) return setSaveError("Paste a key before sharing these models.");
+    if (!configuredSet && granting && credentialMode === "org" && !hasSharedKey()) return setSaveError("Paste a key before sharing these models.");
     if (credentialMode === "member") {
       if (!signInMethod) return setSaveError("People can't sign in to this provider with their own account.");
       if (signInMethod === "aws_sso") {
@@ -301,7 +277,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         if (!provider) {
           await saveInferenceProvider({ inferenceProviderId: null, body: buildInferenceProviderRequestBody({ ...formInput, name: name.trim() || displayName }), auditContext });
         } else {
-          await saveInferenceProvider({ inferenceProviderId: provider.id, body: { name: name.trim() || provider.name, modelIds: allowAllModels ? [] : modelIds, status: "active" }, auditContext });
+          await saveInferenceProvider({ inferenceProviderId: provider.id, body: { name: name.trim() || provider.name, modelIds: allowAllModels ? [] : modelIds, status: "active", settings: bedrockGuardrailPatch(settings, provider.settings, guardrailsEnabled) }, auditContext });
           await syncAccessAndCredential(auditContext);
           await reload();
         }
@@ -309,6 +285,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         router.refresh();
       });
     } catch (cause) {
+      if (provider) await reload().catch(() => {});
       setSaveError(cause instanceof Error ? cause.message : "Could not save the provider.");
     } finally { setSaving(false); }
   }
@@ -355,8 +332,8 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     <div className={embedded ? "pb-28" : "mx-auto max-w-[860px] px-6 py-6 pb-28"}>
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
-        {!provider ? <><span className="mx-1.5 text-gray-300">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link></> : null}
-        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">{displayName}</span>
+        {!provider ? <><span className="mx-1.5 text-[var(--dls-text-secondary)]">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link></> : null}
+        <span className="mx-1.5 text-[var(--dls-text-secondary)]">/</span><span className="text-gray-900">{displayName}</span>
       </nav>
       <div className="mt-3 flex items-center gap-3">
         <DenBrandMark name={displayName} simpleIconSlug={getProviderIconSlug(providerId)} serviceUrl={detail?.doc ?? (provider ? getProviderDocUrl(provider.providerConfig) : null)} className="h-8 w-8 rounded-[8px]" imageClassName="h-4 w-4" />
@@ -380,6 +357,21 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
               onChange={(event) => setSettings((current) => ({ ...current, [key]: key === "resourceName" ? normalizeAzureResourceNameInput(event.target.value) : event.target.value }))} />
           </label>
         ))}
+        {guardrailsEnabled ? <div className="mt-4 border-t border-[var(--dls-border)] pt-3" data-testid="gateway-bedrock-guardrails">
+          <h3 className="text-sm font-medium">Bedrock guardrail</h3>
+          <label className={LABEL}>Guardrail ID or ARN
+            <DenInput className={`mt-1.5 ${MONO_INPUT}`} value={settings.guardrailIdentifier ?? ""} autoComplete="off" placeholder="abc123def456" data-testid="gateway-setting-guardrailIdentifier" onChange={(event) => setSettings((current) => ({ ...current, guardrailIdentifier: event.target.value }))} />
+          </label>
+          <label className={LABEL}>Guardrail version
+            <DenInput className={`mt-1.5 ${MONO_INPUT}`} value={settings.guardrailVersion ?? ""} autoComplete="off" placeholder="1 or DRAFT" data-testid="gateway-setting-guardrailVersion" onChange={(event) => setSettings((current) => ({ ...current, guardrailVersion: event.target.value }))} />
+          </label>
+          <p className="mt-3 text-xs text-[var(--dls-text-secondary)]">Filters prompts and replies. Find the ID in <Link href="https://console.aws.amazon.com/bedrock/home#/guardrails" target="_blank" rel="noopener noreferrer" className="underline">AWS Bedrock → Guardrails</Link>; leave both fields empty for no guardrail.</p>
+          <details className="mt-3 text-xs text-[var(--dls-text-secondary)]">
+            <summary className="cursor-pointer">Guardrail setup</summary>
+            <p className="mt-2">AWS credentials need permission to apply the guardrail.</p>
+            <p className="mt-2">The guardrail applies to supported Bedrock calls. Models that use Mantle are detected automatically; Mantle and other unsupported calls are refused when a guardrail is set.</p>
+          </details>
+        </div> : null}
         {invalidatesCredentials ? <label className="mt-3 flex items-center gap-3"><DenSwitch checked={rotationAcknowledged} onChange={setRotationAcknowledged} aria-label="Confirm credential invalidation" /><span>Revoke this set’s credentials and pending sign-ins on save; members must reconnect.</span></label> : null}
         {credentialMode === "member" && signInMethod === "aws_sso" ? (
           <>

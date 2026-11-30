@@ -204,6 +204,14 @@
       "development": "./src/den/agent-permissions.ts",
       "default": "./src/den/agent-permissions.ts"
     },
+    "./den/private-value-fills": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/private-value-fills.d.ts",
+        "default": "./src/den/private-value-fills.ts"
+      },
+      "development": "./src/den/private-value-fills.ts",
+      "default": "./src/den/private-value-fills.ts"
+    },
     "./den/desktop-policies": {
       "types": {
         "openwork-build": "./dist/types/src/den/desktop-policies.d.ts",
@@ -211,6 +219,30 @@
       },
       "development": "./src/den/desktop-policies.ts",
       "default": "./src/den/desktop-policies.ts"
+    },
+    "./computer-sharing": {
+      "types": {
+        "openwork-build": "./dist/types/src/computer-sharing.d.ts",
+        "default": "./src/computer-sharing.ts"
+      },
+      "development": "./src/computer-sharing.ts",
+      "default": "./src/computer-sharing.ts"
+    },
+    "./den/computers": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/computers.d.ts",
+        "default": "./src/den/computers.ts"
+      },
+      "development": "./src/den/computers.ts",
+      "default": "./src/den/computers.ts"
+    },
+    "./den/computer-inventory": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/computer-inventory.d.ts",
+        "default": "./src/den/computer-inventory.ts"
+      },
+      "development": "./src/den/computer-inventory.ts",
+      "default": "./src/den/computer-inventory.ts"
     },
     "./den/remote-devices": {
       "types": {
@@ -267,6 +299,15 @@
       },
       "development": "./src/den/gateway.ts",
       "default": "./dist/den/gateway.js"
+    },
+    "./den/gateway-litellm-sign-in": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/gateway-litellm-sign-in.d.ts",
+        "default": "./src/den/gateway-litellm-sign-in.ts"
+      },
+      "development": "./src/den/gateway-litellm-sign-in.ts",
+      "bun": "./src/den/gateway-litellm-sign-in.ts",
+      "default": "./dist/den/gateway-litellm-sign-in.js"
     },
     "./den/gateway-usage-limits": {
       "types": {
@@ -345,6 +386,14 @@
       "development": "./src/den/gateway-custom-providers.ts",
       "default": "./src/den/gateway-custom-providers.ts"
     },
+    "./den/personal-skills": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/personal-skills.d.ts",
+        "default": "./src/den/personal-skills.ts"
+      },
+      "development": "./src/den/personal-skills.ts",
+      "default": "./src/den/personal-skills.ts"
+    },
     "./den/feature-intros": {
       "types": {
         "openwork-build": "./dist/types/src/den/feature-intros.d.ts",
@@ -368,6 +417,22 @@
       },
       "development": "./src/den/mcp-registration.ts",
       "default": "./src/den/mcp-registration.ts"
+    },
+    "./den/personal-agents": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/personal-agents.d.ts",
+        "default": "./src/den/personal-agents.ts"
+      },
+      "development": "./src/den/personal-agents.ts",
+      "default": "./src/den/personal-agents.ts"
+    },
+    "./den/tool-permissions": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/tool-permissions.d.ts",
+        "default": "./src/den/tool-permissions.ts"
+      },
+      "development": "./src/den/tool-permissions.ts",
+      "default": "./src/den/tool-permissions.ts"
     },
     "./den/workbot-proactive": {
       "types": {
@@ -565,6 +630,14 @@
       "development": "./src/den/organization-grants.ts",
       "default": "./src/den/organization-grants.ts"
     },
+    "./den/admin-limits": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/admin-limits.d.ts",
+        "default": "./src/den/admin-limits.ts"
+      },
+      "development": "./src/den/admin-limits.ts",
+      "default": "./src/den/admin-limits.ts"
+    },
     "./den/sandbox-organizations": {
       "types": {
         "openwork-build": "./dist/types/src/den/sandbox-organizations.d.ts",
@@ -664,6 +737,14 @@
       },
       "development": "./src/browser-demonstration.ts",
       "default": "./dist/browser-demonstration.js"
+    },
+    "./den/cloud-coding": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/cloud-coding.d.ts",
+        "default": "./src/den/cloud-coding.ts"
+      },
+      "development": "./src/den/cloud-coding.ts",
+      "default": "./src/den/cloud-coding.ts"
     }
   },
   "files": [
@@ -672,6 +753,7 @@
   ],
   "scripts": {
     "build": "tsup && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {

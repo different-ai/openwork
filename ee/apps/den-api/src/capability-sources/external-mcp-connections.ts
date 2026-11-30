@@ -58,13 +58,6 @@ export function externalMcpIdentityBinding(source: ExternalMcpOAuthStateIdentity
   return createExternalMcpIdentityBinding(source, env.betterAuthSecret)
 }
 
-/**
- * CRUD for ExternalMcpConnectionTable and its access grants — the "add any
- * MCP server" concept. This is the only module that touches these tables
- * directly; the connector (external-mcp-client.ts) and routes go through
- * these functions.
- */
-
 export type ExternalMcpConnectionRow = typeof ExternalMcpConnectionTable.$inferSelect
 export type ExternalMcpConnectionAccessGrantRow = typeof ExternalMcpConnectionAccessGrantTable.$inferSelect
 export type ActiveExternalMcpConnectionBinding = {
@@ -134,7 +127,16 @@ function marketplaceMcpServerEntries(spec: Record<string, unknown>, fallbackName
   return entries
 }
 
-function grantFilter(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[] }) {
+function grantFilter(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[]; includeOrgWide?: boolean }) {
+  const includeOrgWide = input.includeOrgWide !== false
+  if (!includeOrgWide) {
+    return input.teamIds.length > 0
+      ? or(
+          eq(ExternalMcpConnectionAccessGrantTable.orgMembershipId, input.orgMembershipId),
+          inArray(ExternalMcpConnectionAccessGrantTable.teamId, input.teamIds),
+        )
+      : eq(ExternalMcpConnectionAccessGrantTable.orgMembershipId, input.orgMembershipId)
+  }
   return input.teamIds.length > 0
     ? or(
         eq(ExternalMcpConnectionAccessGrantTable.orgWide, true),
@@ -151,9 +153,10 @@ async function directlyUsableExternalMcpConnections(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
   teamIds: TeamId[]
+  connectionIds?: ExternalMcpConnectionId[]
+  includeOrgWide?: boolean
 }) {
-  // The native list, the external list and the visible list each start here; read once per request.
-  const key = `usable-external-mcp-connections:${input.organizationId}:${input.orgMembershipId}:${[...input.teamIds].sort().join(",")}`
+  const key = `usable-external-mcp-connections:${input.organizationId}:${input.orgMembershipId}:${input.includeOrgWide === false ? "explicit" : "all"}:${[...input.teamIds].sort().join(",")}:${input.connectionIds ? [...input.connectionIds].sort().join(",") : "*"}`
   return requestRead(key, async () => {
     const rows = await db
       .selectDistinct({ connection: ExternalMcpConnectionTable })
@@ -164,6 +167,7 @@ async function directlyUsableExternalMcpConnections(input: {
       )
       .where(and(
         eq(ExternalMcpConnectionTable.organizationId, input.organizationId),
+        input.connectionIds && inArray(ExternalMcpConnectionTable.id, input.connectionIds),
         isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
         grantFilter(input),
       ))
@@ -171,37 +175,44 @@ async function directlyUsableExternalMcpConnections(input: {
   })
 }
 
-function resourceGrantFilters(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[] }) {
+function resourceGrantFilters(input: { orgMembershipId: OrgMembershipId; teamIds: TeamId[]; includeOrgWide?: boolean }) {
+  const includeOrgWide = input.includeOrgWide !== false
   const configObjectAccess = input.teamIds.length > 0
     ? or(
-        eq(ConfigObjectAccessGrantTable.orgWide, true),
+        ...(includeOrgWide ? [eq(ConfigObjectAccessGrantTable.orgWide, true)] : []),
         eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId),
         inArray(ConfigObjectAccessGrantTable.teamId, input.teamIds),
       )
-    : or(
-        eq(ConfigObjectAccessGrantTable.orgWide, true),
-        eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId),
-      )
+    : includeOrgWide
+      ? or(
+          eq(ConfigObjectAccessGrantTable.orgWide, true),
+          eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId),
+        )
+      : eq(ConfigObjectAccessGrantTable.orgMembershipId, input.orgMembershipId)
   const pluginAccess = input.teamIds.length > 0
     ? or(
-        eq(PluginAccessGrantTable.orgWide, true),
+        ...(includeOrgWide ? [eq(PluginAccessGrantTable.orgWide, true)] : []),
         eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId),
         inArray(PluginAccessGrantTable.teamId, input.teamIds),
       )
-    : or(
-        eq(PluginAccessGrantTable.orgWide, true),
-        eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId),
-      )
+    : includeOrgWide
+      ? or(
+          eq(PluginAccessGrantTable.orgWide, true),
+          eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId),
+        )
+      : eq(PluginAccessGrantTable.orgMembershipId, input.orgMembershipId)
   const marketplaceAccess = input.teamIds.length > 0
     ? or(
-        eq(MarketplaceAccessGrantTable.orgWide, true),
+        ...(includeOrgWide ? [eq(MarketplaceAccessGrantTable.orgWide, true)] : []),
         eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId),
         inArray(MarketplaceAccessGrantTable.teamId, input.teamIds),
       )
-    : or(
-        eq(MarketplaceAccessGrantTable.orgWide, true),
-        eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId),
-      )
+    : includeOrgWide
+      ? or(
+          eq(MarketplaceAccessGrantTable.orgWide, true),
+          eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId),
+        )
+      : eq(MarketplaceAccessGrantTable.orgMembershipId, input.orgMembershipId)
   return { configObjectAccess, pluginAccess, marketplaceAccess }
 }
 
@@ -210,6 +221,7 @@ async function accessiblePluginMcpBindingKeys(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
   teamIds: TeamId[]
+  includeOrgWide?: boolean
 }) {
   const configObjectIds = unique(input.bindings.map((binding) => binding.configObjectId))
   const pluginIds = unique(input.bindings.map((binding) => binding.pluginId))
@@ -286,7 +298,9 @@ async function sourcedUsableExternalMcpConnections(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
   teamIds: TeamId[]
+  connectionIds?: ExternalMcpConnectionId[]
   includeAuthMismatches?: boolean
+  includeOrgWide?: boolean
 }) {
   const rows = await db
     .selectDistinct({
@@ -314,6 +328,7 @@ async function sourcedUsableExternalMcpConnections(input: {
     ))
     .where(and(
       eq(ExternalMcpConnectionTable.organizationId, input.organizationId),
+      input.connectionIds && inArray(ExternalMcpConnectionTable.id, input.connectionIds),
       grantFilter(input),
       eq(PluginMcpRequirementBindingTable.organizationId, input.organizationId),
       eq(PluginTable.organizationId, input.organizationId),
@@ -338,6 +353,7 @@ async function sourcedUsableExternalMcpConnections(input: {
     organizationId: input.organizationId,
     orgMembershipId: input.orgMembershipId,
     teamIds: input.teamIds,
+    includeOrgWide: input.includeOrgWide,
   })
 
   return rows.flatMap((row) => {
@@ -437,14 +453,6 @@ export async function listActiveExternalMcpConnectionBindings(input: {
     ))
 }
 
-/**
- * A connection that a plugin created for its own MCP requirement follows that
- * plugin's lifecycle. Once every plugin bound to it is archived or deleted the
- * connector is retired: the Connections list must not surface it as an
- * orphaned, unmanaged row. The binding and credentials stay, so restoring the
- * plugin brings the connection back. A connection an admin created directly
- * is never retired here, even when an archived plugin also depends on it.
- */
 export async function listRetiredPluginOwnedExternalMcpConnectionIds(input: {
   organizationId: OrganizationId
   connectionIds: ExternalMcpConnectionId[]
@@ -491,12 +499,10 @@ export async function createExternalMcpConnection(input: {
   exposeDirectly?: boolean
   apiKey?: string | null
   apiKeyAuthScheme?: "bearer" | "token"
-  /** Already validated. Stored encrypted; values are never returned. */
   requestHeaders?: ExternalMcpRequestHeader[]
   oauthConfiguration?: ExternalMcpOAuthConfigurationInput | null
   createdByOrgMembershipId: OrgMembershipId
   access: ExternalMcpAccessInput
-  /** Reuse this id for the new row (config-blob imports; the caller checked it is free). */
   id?: ExternalMcpConnectionId
 }): Promise<ExternalMcpConnectionRow> {
   const id = input.id ?? createDenTypeId("externalMcpConnection")
@@ -507,8 +513,6 @@ export async function createExternalMcpConnection(input: {
           authorizationServerIssuer: null,
           requestedScopes: [],
         }),
-        // Every new OAuth connection uses the deployment-wide callback. Rows
-        // created before this contract keep their stored per-connection mode.
         callbackMode: "shared-v1",
       }
     : null
@@ -538,9 +542,6 @@ export async function createExternalMcpConnection(input: {
   })
   await withExternalMcpCreationRetry(() => db.transaction(async (tx) => {
     await tx.insert(ExternalMcpConnectionTable).values(connection)
-    // A fresh connection has no grants to replace. Deleting its absent index
-    // range takes gap locks that can deadlock other concurrent creations.
-    // Save both records together so a failed grant never leaves a connection.
     if (grants.length > 0) await tx.insert(ExternalMcpConnectionAccessGrantTable).values(grants)
   }))
   const created = await getExternalMcpConnection({ organizationId: input.organizationId, connectionId: id }, db.$primary)
@@ -548,14 +549,6 @@ export async function createExternalMcpConnection(input: {
   return created
 }
 
-/**
- * Callback isolation kept admin-registered clients, so an isolated row can
- * still send its client's recorded shared redirect while signing a
- * per-connection callback mode that the shared route rejects. Record the mode
- * the registered redirect already uses. The redirect, client, credentials,
- * grants, and bindings are unchanged; transactions signed with the stale mode
- * keep failing closed.
- */
 export async function adoptRegisteredSharedExternalMcpOAuthCallback(input: {
   organizationId: OrganizationId
   connectionId: ExternalMcpConnectionId
@@ -609,11 +602,6 @@ export type RepairExternalMcpOAuthIssuerResult =
   | { status: "repaired" | "unchanged"; connection: ExternalMcpConnectionRow }
   | { status: "not_found" | "conflict" | "credentials_present" }
 
-/**
- * Replace a stale OAuth issuer only after the caller has independently
- * verified the replacement through fresh protected-resource discovery.
- * Non-admin recovery may not invalidate another member's credentials.
- */
 export async function repairExternalMcpIssuerConfiguration(input: {
   organizationId: OrganizationId
   connectionId: ExternalMcpConnectionId
@@ -817,14 +805,10 @@ export async function listDirectExternalMcpConnectionAccess(input: {
       eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
       eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionId),
       isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+      eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
     ))
 }
 
-/**
- * listDirectExternalMcpConnectionAccess for many connections in one query.
- * Each connection's grants keep the order its single lookup returns them in,
- * the (connection, member, source) index order.
- */
 export async function listDirectExternalMcpConnectionAccessByConnection(input: {
   organizationId: OrganizationId
   connectionIds: ExternalMcpConnectionId[]
@@ -838,6 +822,7 @@ export async function listDirectExternalMcpConnectionAccessByConnection(input: {
       eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
       inArray(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionIds),
       isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+      eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
     ))
     .orderBy(
       asc(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId),
@@ -900,7 +885,6 @@ function accessGrantRows(input: {
   return rows
 }
 
-/** Full-replace semantics (mirrors the LLM-provider access pattern): the caller sends the complete desired access set. */
 export async function replaceExternalMcpConnectionAccess(input: {
   organizationId: OrganizationId
   connectionId: ExternalMcpConnectionId
@@ -917,13 +901,12 @@ export async function replaceExternalMcpConnectionAccess(input: {
     const existing = await tx.select().from(ExternalMcpConnectionAccessGrantTable).where(and(
       eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionId),
       isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+      eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
     ))
     if (sameAccess(existing, input.access)) return
     await writeDirectAccessDiff(tx, existing, input)
     if (usesMemberApiKey(connection)) {
-      // Members who lose access lose their stored key; everyone else keeps theirs.
       await pruneUnreachableMemberApiKeys(tx, { organizationId: input.organizationId, connectionId: input.connectionId })
-      // Invalidates enrollments that were authorized against the old grants.
       await tx.update(ExternalMcpConnectionTable).set({ updatedAt: new Date(Math.max(Date.now(), connection.updatedAt.getTime() + 1)) }).where(eq(ExternalMcpConnectionTable.id, connection.id))
     }
   })
@@ -946,10 +929,6 @@ export async function replaceExternalMcpConnectionAccessForPluginBinding(input: 
   }
 }
 
-/**
- * Makes a connection's direct grants equal `input.access`, writing only the
- * grants that are added or removed: grants that stay keep their row.
- */
 async function writeDirectAccessDiff(tx: ExternalMcpTransaction, existing: ExternalMcpConnectionAccessGrantRow[], input: {
   organizationId: OrganizationId
   connectionId: ExternalMcpConnectionId
@@ -1005,14 +984,9 @@ export type UpdateExternalMcpConnectionInput = {
   url: string
   authType: "oauth" | "apikey" | "none"
   credentialMode: "shared" | "per_member"
-  /** Omit to keep the stored value. */
   exposeDirectly?: boolean
   apiKey?: string
   apiKeyAuthScheme?: "bearer" | "token"
-  /**
-   * The complete, validated header set to store. Omit to keep the stored
-   * headers. Changing them never clears sign-ins; it only resets readiness.
-   */
   requestHeaders?: ExternalMcpRequestHeader[]
   oauthClient?: {
     clientId: string
@@ -1037,21 +1011,10 @@ export type UpdateExternalMcpConnectionResult =
     reconnectionRequired: boolean
   }
 
-/**
- * Atomically updates one tenant-scoped connection. The connection-row lock is
- * shared with enterprise OAuth persistence, so credential writes and identity
- * replacement have a deterministic winner. Direct grants are replaced without
- * touching marketplace-derived grants.
- */
 export type SetSharedApiKeyResult =
   | { status: "saved"; connection: ExternalMcpConnectionRow; previousApiKey: string | null }
   | { status: "not_found" | "not_shared_api_key" | "marketplace_managed" }
 
-/**
- * Writes only the shared API key of an existing API-key connection. The URL,
- * auth type, sharing and every other setting stay as saved, so a key entered
- * for a connection is never sent anywhere its owner did not already choose.
- */
 export async function setExternalMcpSharedApiKey(input: {
   organizationId: OrganizationId
   connectionId: ExternalMcpConnectionId
@@ -1109,8 +1072,6 @@ export async function updateExternalMcpConnection(
     }
     const apiKeyAuthScheme = input.apiKeyAuthScheme ?? existing.apiKeyAuthScheme
     const apiKeyAuthSchemeChanged = existing.apiKeyAuthScheme !== apiKeyAuthScheme
-    // Callback mode is an internal compatibility contract. Ordinary edits
-    // preserve it so existing registrations keep their original redirect URI.
     if (
       input.authType === "oauth"
       && input.oauthConfiguration?.callbackMode === "legacy-v1"
@@ -1159,6 +1120,7 @@ export async function updateExternalMcpConnection(
         eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
         eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connectionId),
         isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+        eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
       ))
       .for("update")
     const accessChanged = !sameAccess(directGrants, input.access)
@@ -1268,8 +1230,6 @@ export async function updateExternalMcpConnection(
           apiKeyAuthScheme,
           ...(input.exposeDirectly !== undefined ? { exposeDirectly: input.exposeDirectly } : {}),
           ...(input.apiKey !== undefined ? { apiKey: input.apiKey, readinessCredentialBinding: randomUUID(), readinessCheck: null } : {}),
-          // New headers can change what the server accepts, so the last check
-          // no longer proves anything. Sign-ins and credential identity stay.
           ...(requestHeadersChanged && input.requestHeaders !== undefined
             ? { requestHeaders: serializeExternalMcpRequestHeaders(input.requestHeaders), readinessCheck: null }
             : {}),
@@ -1298,7 +1258,6 @@ export async function updateExternalMcpConnection(
         createdByOrgMembershipId: input.updatedByOrgMembershipId,
       })
       if (usesMemberApiKey(existing)) {
-        // Members who lose access lose their stored key; everyone else keeps theirs.
         await pruneUnreachableMemberApiKeys(tx, { organizationId: input.organizationId, connectionId: input.connectionId })
       }
     }
@@ -1364,12 +1323,6 @@ export type ConfirmExternalMcpIssuerReviewResult =
     reconnectionRequired: boolean
   }
 
-/**
- * Adopts an issuer only after the route has repeated live discovery and
- * verified that the resource currently advertises it. This is intentionally
- * separate from ordinary editing so marketplace-owned connection identity
- * remains immutable while provider metadata can still be recovered safely.
- */
 export async function confirmExternalMcpIssuerReview(input: {
   organizationId: OrganizationId
   connectionId: ExternalMcpConnectionId
@@ -1456,18 +1409,15 @@ export async function confirmExternalMcpIssuerReview(input: {
   })
 }
 
-/**
- * The one access predicate: a member can USE a connection when a grant is
- * org-wide, names them directly, or names one of their teams. Access is
- * never implicit — zero grants means zero non-admin access.
- */
 export async function listUsableExternalMcpConnections(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
   teamIds: TeamId[]
-  /** Connections this caller can't use although the member can: an admin took them away from Workbot. */
+  connectionIds?: ExternalMcpConnectionId[]
   withheldConnectionIds?: ReadonlySet<string>
+  includeOrgWide?: boolean
 }): Promise<ExternalMcpConnectionRow[]> {
+  if (input.connectionIds?.length === 0) return []
   const directConnections = await directlyUsableExternalMcpConnections(input)
   const sourcedConnections = await sourcedUsableExternalMcpConnections(input)
   const usable = await withoutRetiredPluginOwnedConnections(input.organizationId, directConnections, sourcedConnections)
@@ -1475,14 +1425,6 @@ export async function listUsableExternalMcpConnections(input: {
   return withheld?.size ? usable.filter((connection) => !withheld.has(connection.id)) : usable
 }
 
-/**
- * Merge direct and plugin-sourced rows, then drop connections whose owning
- * plugins are all archived or deleted. Archiving a plugin only removes the
- * grants its binding created; a direct grant (org-wide, member, team) on a
- * plugin-created connection would otherwise keep it usable, and published to
- * desktops as a direct MCP server, after admins stopped seeing it in the
- * Connections list. Restoring the plugin brings it back.
- */
 async function withoutRetiredPluginOwnedConnections(
   organizationId: OrganizationId,
   ...groups: ExternalMcpConnectionRow[][]
@@ -1518,12 +1460,6 @@ export async function externalMcpConnectionReadyForMember(
   return usesMemberApiKey(connection) ? memberApiKeyUsable(account.value) : Boolean(account.value?.accessToken)
 }
 
-/**
- * Native server projection is stricter than capability search: the Connect
- * management and search surfaces retain disconnected rows so they can explain
- * how to reconnect, while Desktop's server index receives only connections
- * that can initialize for this exact member now.
- */
 export async function listReadyExternalMcpConnections(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
@@ -1554,12 +1490,6 @@ export async function listUsableNativeProviderConnections(input: {
   return directConnections.filter((connection) => connection.kind === "native_provider")
 }
 
-/**
- * Member-facing configuration inventory. It preserves an accessible row when
- * only its authentication policy is wrong so the UI can explain that an admin
- * must repair it. Runtime/tool consumers continue to use
- * listUsableExternalMcpConnections, which excludes the mismatch.
- */
 export async function listVisibleExternalMcpConnections(input: {
   organizationId: OrganizationId
   orgMembershipId: OrgMembershipId
@@ -1619,10 +1549,6 @@ export async function deleteExternalMcpConnection(input: {
       .for("update")
     const existing = rows[0]
     if (!existing) return false
-    // The enterprise adapter takes the same connection-row lock before any
-    // credential commit. Deletion and credential persistence therefore have
-    // one deterministic winner; a completed delete cannot be followed by a
-    // late token write or orphaned account/client row.
     await tx.delete(ExternalMcpConnectionAccessGrantTable).where(
       eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, existing.id),
     )
@@ -1686,6 +1612,7 @@ export async function deleteExternalMcpConnectionIfUnreferenced(input: {
         eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
         eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, existing.id),
         isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
+        eq(ExternalMcpConnectionAccessGrantTable.sourceKey, "direct"),
       ))
       .limit(1)
     if (binding || directAccess) return false
@@ -1733,8 +1660,6 @@ function sameExternalMcpIdentity(
     && current.apiKeyAuthScheme === expected.apiKeyAuthScheme
 }
 
-// Identity reads below hand out credentials, PKCE verifiers and refresh tokens
-// written moments earlier (an OAuth callback can return instantly): primary.
 async function readExternalMcpConnectionForIdentity(
   connection: ExternalMcpConnectionRow,
 ): Promise<ExternalMcpConnectionRow | null> {
@@ -1891,26 +1816,23 @@ export async function readConnectedAccountForExternalMcpIdentity(input: {
 
 type ExternalMcpDatabase = typeof db | ExternalMcpTransaction
 
-/**
- * The one reach rule for personal API keys, shared by enrollment, use and
- * pruning: an active, non-agent member with a direct grant (org-wide, the
- * member, or one of their teams). Plugin-binding grants never authorize a
- * personal key.
- */
 export async function memberApiKeyReachesMember(database: ExternalMcpDatabase, input: {
   connection: Pick<ExternalMcpConnectionRow, "id" | "organizationId">
   orgMembershipId: OrgMembershipId
-  /** Lock the member row inside a write transaction (enrollment). */
   lockMember?: boolean
 }): Promise<boolean> {
-  const memberQuery = database.select({ id: MemberTable.id }).from(MemberTable).where(and(
+  const memberQuery = database.select({ id: MemberTable.id, sponsorMemberId: MemberTable.sponsorMemberId }).from(MemberTable).where(and(
     eq(MemberTable.id, input.orgMembershipId),
     eq(MemberTable.organizationId, input.connection.organizationId),
     isNull(MemberTable.removedAt),
     eq(MemberTable.isSetupAgent, false),
   )).limit(1)
   const members = input.lockMember ? await memberQuery.for("update") : await memberQuery
-  if (!members[0]) return false
+  const member = members[0]
+  if (!member) return false
+  if (member.sponsorMemberId && member.sponsorMemberId !== member.id) {
+    if (!await memberApiKeyReachesMember(database, { ...input, orgMembershipId: member.sponsorMemberId })) return false
+  }
   const teams = await database.select({ id: TeamTable.id }).from(TeamMemberTable)
     .innerJoin(TeamTable, eq(TeamTable.id, TeamMemberTable.teamId))
     .where(and(eq(TeamTable.organizationId, input.connection.organizationId), eq(TeamMemberTable.orgMembershipId, input.orgMembershipId)))
@@ -1918,16 +1840,11 @@ export async function memberApiKeyReachesMember(database: ExternalMcpDatabase, i
     eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.connection.organizationId),
     eq(ExternalMcpConnectionAccessGrantTable.externalMcpConnectionId, input.connection.id),
     isNull(ExternalMcpConnectionAccessGrantTable.pluginMcpRequirementBindingId),
-    grantFilter({ orgMembershipId: input.orgMembershipId, teamIds: teams.map((team) => team.id) }),
+    grantFilter({ orgMembershipId: input.orgMembershipId, teamIds: teams.map((team) => team.id), includeOrgWide: !member.sponsorMemberId }),
   )).limit(1)
   return Boolean(grants[0])
 }
 
-/**
- * Deletes personal API keys whose owner the reach rule no longer covers.
- * Called inside the transaction that changed team membership or connection
- * access; keys of members who keep access are never touched.
- */
 export async function pruneUnreachableMemberApiKeys(tx: ExternalMcpTransaction, input: {
   organizationId: OrganizationId
   orgMembershipIds?: OrgMembershipId[]
@@ -1955,7 +1872,6 @@ export async function pruneUnreachableMemberApiKeys(tx: ExternalMcpTransaction, 
   if (unreachable.length > 0) await tx.delete(ConnectedAccountTable).where(inArray(ConnectedAccountTable.id, unreachable))
 }
 
-/** Re-read authorization, identity and the write-only credential once per operation. */
 export async function resolveMemberApiKey(connection: ExternalMcpConnectionRow, orgMembershipId: OrgMembershipId) {
   if (!usesMemberApiKey(connection)) {
     throw new Error("This connection does not accept personal API keys.")
@@ -1970,11 +1886,6 @@ export async function resolveMemberApiKey(connection: ExternalMcpConnectionRow, 
   return { key: account.value.accessToken, accountId: account.value.id, updatedAt: account.value.updatedAt }
 }
 
-/**
- * Per-request check inside one operation: the stored key is still exactly the
- * one the operation resolved, and still usable. Replacement, rejection, lost
- * access (prune), member removal and identity changes all change that row.
- */
 export async function memberApiKeyStillCurrent(
   connection: ExternalMcpConnectionRow,
   orgMembershipId: OrgMembershipId,
@@ -1988,7 +1899,6 @@ export async function memberApiKeyStillCurrent(
     && memberApiKeyUsable(account.value)
 }
 
-/** An old failed request must never invalidate a concurrently replaced key. */
 export async function rejectMemberApiKey(connection: ExternalMcpConnectionRow, orgMembershipId: OrgMembershipId, rejected: Awaited<ReturnType<typeof resolveMemberApiKey>>): Promise<boolean> {
   return db.transaction(async (tx) => {
     if (!await lockExternalMcpIdentity(tx, connection)) return false
@@ -2014,7 +1924,6 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
 }): Promise<boolean> {
   return db.transaction(async (tx) => {
     if (input.connection.authType === "apikey") {
-      // Same order as team/SCIM membership mutations: org -> connection -> member.
       await tx.select({ id: OrganizationTable.id }).from(OrganizationTable)
         .where(eq(OrganizationTable.id, input.connection.organizationId)).for("update")
     }

@@ -18,6 +18,7 @@
     "plain:setup-fields": "node scripts/setup-plain-feedback-fields.mjs",
     "prebuild": "pnpm --dir ../../../packages/ui build && node ../../../scripts/check-connect-installer-parity.mjs && node scripts/copy-bootstrap-cli.mjs",
     "build": "next build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "next start --hostname 0.0.0.0",
     "lint": "next lint"
   },
@@ -29,7 +30,7 @@
     "framer-motion": "^12.35.1",
     "graphql": "^16.13.2",
     "lucide-react": "^0.577.0",
-    "next": "15.5.28",
+    "next": "15.5.29",
     "react": "catalog:react18",
     "react-dom": "catalog:react18"
   },

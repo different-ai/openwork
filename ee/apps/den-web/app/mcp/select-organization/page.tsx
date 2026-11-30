@@ -16,6 +16,7 @@ import {
   SetupStatus,
 } from "../../(den)/_components/setup-frame-parts";
 import { denApiCredentials, denBrowserEndpoint } from "../../(den)/_lib/den-api-origin";
+import { getWorkspaceLimitContact } from "../../(den)/_lib/den-flow";
 import {
   MCP_OAUTH_RESTART_MESSAGE,
   describeMcpOAuthError,
@@ -31,6 +32,7 @@ import { useLocationQuery } from "../use-location-query";
 import { FIRST_PARTY_APP_CLIENT_IDS } from "../client-trust-constants";
 import { useMcpClient } from "../use-mcp-client";
 import { isWorkbotSignIn } from "../workbot-sign-in";
+import { TeamToolsStep } from "./team-tools-step";
 
 type Organization = {
   id: string;
@@ -152,14 +154,14 @@ function parseEmail(payload: unknown) {
 
 export default function McpSelectOrganizationPage() {
   const [orgs, setOrgs] = useState<Organization[]>([]);
-  // Invitations sent to this person's email that they haven't joined yet. A person invited before they ever
-  // signed up lands here with no workspace, and should join their team rather than create a new one.
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [createInstead, setCreateInstead] = useState(false);
+  const [teamToolsFor, setTeamToolsFor] = useState<Organization | null>(null);
   const [selectedOrgId, setSelectedOrgId] = useState("");
   const [flowState, setFlowState] = useState<FlowState>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createErrorContact, setCreateErrorContact] = useState<string | null>(null);
   const [workspaceName, setWorkspaceName] = useState("");
   const [email, setEmail] = useState<string | null>(null);
 
@@ -169,7 +171,6 @@ export default function McpSelectOrganizationPage() {
   const requestedScope = params.get("scope") ?? "openid profile email mcp:read";
   const client = useMcpClient(oauthQuery);
   const workbot = isWorkbotSignIn(oauthQuery);
-  // OpenWork's own apps (Workbot): choosing a workspace is all there is to it.
   const firstParty = client.clientId !== null && FIRST_PARTY_APP_CLIENT_IDS.has(client.clientId);
   const redirect = useMcpRedirect(oauthQuery);
   const appName = client.name ?? "this app";
@@ -269,27 +270,32 @@ export default function McpSelectOrganizationPage() {
     window.location.reload();
   }
 
-  // A brand-new person reaches this page with no workspace. Create it here
-  // and keep going with the same signed query, so their agent's
-  // authorization never has to restart.
   async function createWorkspaceAndContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = workspaceName.trim();
     if (name.length < 2) return;
     setFlowState("submitting");
     setCreateError(null);
+    setCreateErrorContact(null);
     setErrorMessage(null);
 
     const created = await requestJson("/v1/org", { method: "POST", body: JSON.stringify({ name }) });
     const org = created.response.ok ? parseCreatedOrg(created.payload) : null;
     if (!org) {
       setFlowState(invitations.length ? "ready" : "empty");
-      setCreateError("Could not create the workspace. Try again.");
+      const limitContact = getWorkspaceLimitContact(created.payload);
+      setCreateErrorContact(limitContact);
+      setCreateError(limitContact ? getErrorMessage(created.payload, "Could not create the workspace. Try again.") : "Could not create the workspace. Try again.");
       return;
     }
 
     setOrgs([org]);
     setSelectedOrgId(org.id);
+    if (workbot) {
+      setFlowState("ready");
+      setTeamToolsFor(org);
+      return;
+    }
     await continueFlow(org);
   }
 
@@ -358,6 +364,20 @@ export default function McpSelectOrganizationPage() {
     );
   }
 
+  if (teamToolsFor) {
+    const org = teamToolsFor;
+    return frame(
+      <TeamToolsStep
+        organizationId={org.id}
+        request={requestJson}
+        onContinue={() => {
+          setTeamToolsFor(null);
+          void continueFlow(org).catch(() => setFlowState("error"));
+        }}
+      />,
+    );
+  }
+
   const identity = mcpIdentityFacts(client, redirect);
   const facts = [
     identity.app,
@@ -388,7 +408,8 @@ export default function McpSelectOrganizationPage() {
             required
             disabled={isBusy}
           />
-          {createError ? <SetupErrorLine>{createError}</SetupErrorLine> : null}
+          {createError && createErrorContact ? <p role="status" className="m-0 text-[13px] leading-5 text-[var(--dls-text-secondary)]">{createError} <a href={createErrorContact} className="font-medium text-[var(--dls-text-primary)] underline">Contact us</a></p> : null}
+          {createError && !createErrorContact ? <SetupErrorLine>{createError}</SetupErrorLine> : null}
           {invitations.length > 0 ? (
             <SetupQuietButton className="self-start text-[var(--setup-ink-soft)]" onClick={() => setCreateInstead(false)} disabled={isBusy}>
               Join {invitations.length === 1 ? invitations[0]?.organizationName : "an invited workspace"} instead

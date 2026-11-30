@@ -134,6 +134,19 @@
             ]
           },
           {
+            "group": "Agents (private alpha)",
+            "pages": [
+              "agents/overview",
+              "agents/create-an-agent",
+              "agents/permissions",
+              "agents/memory",
+              "agents/tool-permissions",
+              "agents/share-an-agent",
+              "agents/admin-controls",
+              "agents/limits"
+            ]
+          },
+          {
             "group": "Maintenance",
             "pages": [
               "desktop-app/maintenance/back-up-conversation-history"
@@ -154,7 +167,7 @@
           "integrations/mcp",
           "integrations/client-plugins",
           {
-            "group": "OpenCode — ready",
+            "group": "OpenCode plugin",
             "pages": [
               "model-context-protocol/opencode-plugin"
             ]
@@ -341,7 +354,9 @@
             "group": "Observability",
             "pages": [
               "cloud/analytics",
-              "cloud/audit-logs"
+              "cloud/audit-logs",
+              "cloud/export-audit-logs",
+              "cloud/audit-export-api"
             ]
           },
           {
@@ -389,6 +404,7 @@
               "start-here/enterprise-desktop-deployment",
               "self-host/gateway",
               "self-host/gateway-upgrade",
+              "self-host/workbot-kubernetes",
               "self-host/declarative-configuration",
               "self-host/export-import-configuration",
               "start-here/installer-delivery",

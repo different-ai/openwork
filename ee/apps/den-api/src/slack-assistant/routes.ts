@@ -11,6 +11,8 @@ import {
   MemberTable,
 } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { CLOUD_CODING_SLACK_ACTION_PREFIX } from "@openwork/types/den/cloud-coding"
+import { handleCloudCodingSlackAction } from "../cloud-coding/slack/interactions.js"
 import { attributeAuditRequest, auditServiceAttribution, auditSessionUserAttribution } from "../audit/request-capture.js"
 import { appLogger } from "../observability/logger.js"
 import { db } from "../db.js"
@@ -38,6 +40,7 @@ import { listHeadlessModels, slackRunnerAvailable } from "./headless.js"
 import { organizationDefaultModel } from "../workbot/model.js"
 import { publicRequestUrl } from "../request-url.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
+import { slackChoicePress, slackInteractionSchema } from "./choice.js"
 import {
   BOT_SCOPES,
   REQUIRED_BOT_SCOPES,
@@ -143,10 +146,6 @@ const webhookResponses = {
   413: textResponse("Slack payload exceeds the request size limit."),
 }
 
-/**
- * A request signed with this installation's Slack signing secret proves the
- * installation, whose organization is the audit tenant (origin webhook).
- */
 async function attributeSlackInstallation(c: Context, installation: { organizationId: string; connectionId: string }) {
   const audited = await attributeAuditRequest(c, {
     organizationId: installation.organizationId, origin: "webhook",
@@ -213,7 +212,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
     paramValidator(connectionParams),
     jsonValidator(configSchema),
     async (c) => {
-      // connections.manage is not sensitive; Slack assistant setup keeps its recent sign-in check.
       const fresh = ensureFreshPrivilegedSession(c)
       if (!fresh.ok) return c.json(fresh.response, orgAccessFailureStatus(fresh.response))
       const org = c.get("organizationContext")
@@ -225,7 +223,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
           { error: "individual_accounts_required", message: "Choose a Slack connection in Individual accounts mode." },
           400,
         )
-      // While the organization's default model applies, the installation's own model is kept as it was.
       const { model: _keptModel, ...settings } = c.req.valid("json")
       const body = settings
       if (body.enabled && !slackRunnerAvailable())
@@ -276,7 +273,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
     orgPermissionRoute("connections.manage"),
     paramValidator(connectionParams),
     async (c) => {
-      // connections.manage is not sensitive; Slack assistant installation keeps its recent sign-in check.
       const fresh = ensureFreshPrivilegedSession(c)
       if (!fresh.ok) return c.json(fresh.response, orgAccessFailureStatus(fresh.response))
       const org = c.get("organizationContext")
@@ -285,7 +281,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
       const connection = await getExternalMcpConnection({ organizationId: org.organization.id, connectionId })
       if (!connection || !isSlackConnection(connection)) return c.json({ error: "individual_accounts_required" }, 400)
       const client = await getOrgOAuthClient(org.organization.id, connectionId)
-      // primary: the settings (and signing secret) are usually saved just before.
       if (!client?.clientSecret || !(await getInstallation(connectionId, db.$primary)))
         return c.json(
           {
@@ -350,9 +345,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
       if (!installation || !member?.userId || member.removedAt) return c.text("Access denied.", 403)
       const permissions = await resolvePermissionsForMember({ organizationId: installation.organizationId, memberId: member.id })
       if (!permissions.has("connections.manage")) return c.text("Access denied.", 403)
-      // Single-use state consumed and the installing admin re-verified: the
-      // installation's organization is the tenant (state consumption precedes
-      // attribution; nothing else has happened yet).
       const installer = auditSessionUserAttribution(member.userId, member.id)
       if (installer) {
         const audited = await attributeAuditRequest(c, { organizationId: installation.organizationId, ...installer })
@@ -488,7 +480,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
         const id = await enqueueSlackEvent(installation, value.event_id, event)
         appLogger.info("slack_assistant_event_accepted", { event_id: id, ack_ms: Date.now() - startedAt })
       }
-      // Acknowledge only after durable insertion. No provider/runtime calls on ingress.
       return c.json({ ok: true })
     },
   )
@@ -501,7 +492,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
         description:
           action === "commands"
             ? "Verify the signed Slack slash command and return an ephemeral link for the member to connect their own account in OpenWork."
-            : "Verify the signed Slack interaction and record supported feedback only for the member who owns the referenced assistant event.",
+            : "Verify the signed Slack interaction and acknowledge it, including link buttons. Feedback is recorded only for the member who owns the referenced assistant event. A Cloud coding push decision is accepted only from the member who asked. A press on a choice button is queued and acknowledged at once; the worker then starts the next request in that thread only for the member it was addressed to and replaces the buttons.",
         security: [],
         responses: {
           ...webhookResponses,
@@ -528,8 +519,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
           )
         )
           return c.json({ ok: false }, 401)
-        const auditBlocked = await attributeSlackInstallation(c, installation)
-        if (auditBlocked) return auditBlocked
         const form = new URLSearchParams(raw)
         if (
           action === "commands" &&
@@ -543,21 +532,30 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
           } catch {
             return c.json({ ok: false }, 400)
           }
-          const parsed = z
-            .object({
-              team: z.object({ id: z.string() }),
-              user: z.object({ id: z.string() }),
-              api_app_id: z.string(),
-              actions: z.array(z.object({ action_id: z.string(), value: z.string().optional() })).optional(),
-            })
-            .safeParse(payload)
+          const parsed = slackInteractionSchema.safeParse(payload)
           if (
             !parsed.success ||
             parsed.data.team.id !== installation.teamId ||
             parsed.data.api_app_id !== installation.appId
           )
             return c.json({ ok: false }, 403)
-          for (const item of parsed.data.actions ?? [])
+          const { data } = parsed
+          const click = data.type === "block_actions" ? data.actions?.find((item) => item.action_id.startsWith(CLOUD_CODING_SLACK_ACTION_PREFIX)) : null
+          if (click) {
+            const channel = data.channel?.id ?? data.container?.channel_id
+            const messageTs = data.message?.ts ?? data.container?.message_ts
+            if (channel && messageTs && (!data.container?.channel_id || data.container.channel_id === channel) &&
+                (!data.container?.message_ts || data.container.message_ts === messageTs) &&
+                (click.value === "allow_once" || click.value === "deny")) {
+              await handleCloudCodingSlackAction(c, installation, {
+                actionId: click.action_id, decision: click.value, userId: data.user.id, channel, messageTs,
+              }).catch(() => appLogger.warn("cloud_coding_slack_decision_failed", { connection_id: connectionId }))
+            }
+            return c.json({ ok: true })
+          }
+          const auditBlocked = await attributeSlackInstallation(c, installation)
+          if (auditBlocked) return auditBlocked
+          for (const item of data.actions ?? [])
             if (
               item.action_id.startsWith("slack_feedback:") &&
               (item.value === "positive" || item.value === "negative")
@@ -569,8 +567,12 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
                 item.value,
               )
             }
+          const press = slackChoicePress(parsed.data)
+          if (press) await enqueueSlackEvent(installation, press.eventId, press.event)
           return c.json({ ok: true })
         }
+        const auditBlocked = await attributeSlackInstallation(c, installation)
+        if (auditBlocked) return auditBlocked
         return c.json({
           response_type: "ephemeral",
           text: `Connect your own Slack account in OpenWork: <${openworkYourConnectionsUrl(connectionId)}|Connect OpenWork>`,

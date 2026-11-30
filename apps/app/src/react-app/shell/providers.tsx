@@ -7,6 +7,7 @@ import { isWebDeployment } from "@/app/lib/openwork-deployment";
 import { hydrateOpenworkServerSettingsFromEnv } from "@/app/lib/openwork-server";
 import { isDesktopRuntime } from "@/app/utils";
 import { ConnectLinkProvider } from "@/react-app/domains/cloud/connect-link-provider";
+import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { DenAuthProvider } from "@/react-app/domains/cloud/den-auth-provider";
 import { AutoRejectedTurnRecoveryBridge } from "@/react-app/domains/cloud/auto-access-ui";
 import { FreeAutoAnalyticsBridge } from "@/react-app/domains/cloud/free-auto-analytics-bridge";
@@ -55,11 +56,11 @@ type AppProvidersProps = {
   children: ReactNode;
 };
 
-// One provider tree for every activation state. The runtime bridges below
-// (DesktopRuntimeBoot, AutomationRunnerBridge,
-// GlobalQueueDrainerBridge) each render nothing until enterprise activation
-// completes, so AppRoot-level consumers such as DesktopUpdaterProvider always
-// find the same contexts and nothing privileged starts before activation.
+function RunnerBridge() {
+  const computersEnabled = useOrgFeature("computers", { desktopOnly: true });
+  return <AutomationRunnerBridge computersEnabled={computersEnabled} />;
+}
+
 export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
   return (
     <>
@@ -69,7 +70,7 @@ export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
           <BrandThemeProvider>
             <RestrictionNoticeProvider>
               <LocalProvider>
-                <AutomationRunnerBridge />
+                <RunnerBridge />
                 <GlobalQueueDrainerBridge />
                 <AutoRejectedTurnRecoveryBridge />
                 <FreeAutoAnalyticsBridge />
@@ -90,9 +91,6 @@ export function AppProviders({ children }: AppProvidersProps) {
   hydrateOpenworkServerSettingsFromEnv();
 
   useEffect(() => {
-    // Start the dev observability forwarder. Reads the current openwork-server
-    // URL on every flush so reconnects after port changes still work. In prod
-    // builds `startDebugLogger` is a no-op.
     startDebugLogger({
       serverUrl: async () => (await resolveOpenworkConnection()).normalizedBaseUrl,
     });

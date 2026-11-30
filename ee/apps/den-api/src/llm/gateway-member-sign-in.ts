@@ -1,20 +1,6 @@
-/**
- * Member credential sets: each person signs in to the upstream cloud with their
- * own account. One place for what each sign-in method needs from the set and
- * what makes a member's stored credential usable.
- *
- *   google     Google OAuth client (Vertex)                          oauth_google
- *   microsoft  Entra ID tenant + confidential app registration (Foundry, LiteLLM)  oauth_azure
- *   aws_sso    IAM Identity Center instance, account, permission set (Bedrock)  aws_sso
- *
- * Microsoft access tokens are issued for one API scope. Microsoft Foundry
- * accepts Azure Cognitive Services tokens (`scope` null below). A LiteLLM
- * provider in member Microsoft Entra sign-in mode names a scope of the
- * organization's own app registration, which its proxy validates (JWT auth).
- */
 import { isDeepStrictEqual } from "node:util"
 import { GatewayCredentialSetTable, GatewayProviderCredentialTable, GatewayProviderTable } from "@openwork-ee/den-db/schema"
-import { liteLlmEntraScope } from "@openwork-ee/utils/litellm-catalog"
+import { liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
 import { GATEWAY_MEMBER_SIGN_IN_CREDENTIAL_KINDS, gatewayAwsSsoSettingsSchema, gatewayMemberSignInMethod, microsoftTenantIdSchema, type GatewayAwsSsoSettings, type GatewayMemberSignInMethod, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import { googleOAuthClientBinding } from "./inference-provider-google-oauth.js"
 
@@ -24,21 +10,21 @@ type SignInProvider = Pick<typeof GatewayProviderTable.$inferSelect, "provider_i
 
 export type { GatewayMemberSignInMethod }
 
-/**
- * The API scope members' Microsoft access tokens are issued for: a LiteLLM
- * provider's own scope in member Microsoft Entra sign-in mode, or null (Azure
- * Cognitive Services for Microsoft Foundry, and every other provider).
- */
-export function providerMemberSignInScope(provider: SignInProvider): string | null {
-  return liteLlmEntraScope(provider)
+export type MemberSignInScope = { scope: string; issuer: string | null }
+
+export function providerMemberSignInScope(provider: SignInProvider): MemberSignInScope | null {
+  const entra = liteLlmEntraScope(provider)
+  if (entra !== null) return { scope: entra, issuer: null }
+  const oidc = liteLlmOidcSettings(provider)
+  return oidc ? { scope: oidc.scope, issuer: oidc.issuer } : null
 }
 
-/**
- * How members sign in to a saved provider: its catalog provider's method, or
- * Microsoft for a LiteLLM provider in member Microsoft Entra sign-in mode.
- */
+export function sameMemberSignInScope(a: MemberSignInScope | null, b: MemberSignInScope | null) {
+  return (a?.scope ?? null) === (b?.scope ?? null) && (a?.issuer ?? null) === (b?.issuer ?? null)
+}
+
 export function providerMemberSignInMethod(provider: SignInProvider): GatewayMemberSignInMethod | null {
-  return gatewayMemberSignInMethod(provider.provider_id, { liteLlmEntraSignIn: providerMemberSignInScope(provider) !== null })
+  return gatewayMemberSignInMethod(provider.provider_id, { liteLlmEntraSignIn: liteLlmEntraScope(provider) !== null, liteLlmOidcSignIn: liteLlmOidcSettings(provider) !== null })
 }
 
 export function memberSignInCredentialKind(method: GatewayMemberSignInMethod) {
@@ -50,11 +36,7 @@ export function readAwsSsoSettings(value: unknown): GatewayAwsSsoSettings | null
   return parsed.success ? parsed.data : null
 }
 
-/**
- * What an administrator still has to enter before members can sign in, or null when the set is complete.
- * `scope` is the provider's own Microsoft API scope (providerMemberSignInScope).
- */
-export function memberSignInConfigurationError(method: GatewayMemberSignInMethod, set: Omit<CredentialSet, "id">, scope: string | null = null): string | null {
+export function memberSignInConfigurationError(method: GatewayMemberSignInMethod, set: Omit<CredentialSet, "id">, scope: MemberSignInScope | null = null): string | null {
   switch (method) {
     case "google":
       return set.oauth_client_id?.trim() && set.oauth_client_secret?.trim() ? null : "Member credential sets require a non-empty Google OAuth client ID and secret."
@@ -65,10 +47,12 @@ export function memberSignInConfigurationError(method: GatewayMemberSignInMethod
     }
     case "aws_sso":
       return readAwsSsoSettings(set.aws_sso) ? null : "Amazon Bedrock member sets require the AWS access portal URL, IAM Identity Center region, AWS account ID and permission set name."
+    case "oidc":
+      if (!scope?.issuer) return "LiteLLM company sign-in requires the identity provider's issuer URL and API scope."
+      return set.oauth_client_id?.trim() && set.oauth_client_secret?.trim() ? null : "LiteLLM company sign-in requires the OIDC app's client ID and client secret."
   }
 }
 
-/** Fields of a set that do not belong to its sign-in method. */
 export function memberSignInExtraneousFields(method: GatewayMemberSignInMethod | null, set: Omit<CredentialSet, "id">): string | null {
   if (method !== "microsoft" && set.oauth_tenant_id) return "Only Microsoft Foundry member sets take an Entra ID tenant."
   if (method !== "aws_sso" && set.aws_sso) return "Only Amazon Bedrock member sets take IAM Identity Center settings."
@@ -76,37 +60,28 @@ export function memberSignInExtraneousFields(method: GatewayMemberSignInMethod |
   return null
 }
 
-/** True when two versions of a set would hand members the same upstream identity. */
 export function sameMemberSignInConfiguration(a: Omit<CredentialSet, "id">, b: Omit<CredentialSet, "id">) {
   return a.oauth_client_id === b.oauth_client_id && a.oauth_client_secret === b.oauth_client_secret
     && (a.oauth_tenant_id ?? null) === (b.oauth_tenant_id ?? null) && isDeepStrictEqual(a.aws_sso ?? null, b.aws_sso ?? null)
 }
 
-/**
- * Binds a browser entry attempt to the set's sign-in configuration, so a change
- * while someone is signing in invalidates the attempt. Google keeps its original
- * binding; the others are namespaced by method. A provider's own Microsoft API
- * scope (`scope`) is part of the configuration it binds.
- */
-export function memberSignInBinding(method: GatewayMemberSignInMethod, set: CredentialSet, verifier: string, scope: string | null = null): string | null {
+export function memberSignInBinding(method: GatewayMemberSignInMethod, set: CredentialSet, verifier: string, scope: MemberSignInScope | null = null): string | null {
   if (memberSignInConfigurationError(method, set, scope)) return null
   switch (method) {
     case "google":
       return googleOAuthClientBinding(verifier, set.oauth_client_id ?? "", set.oauth_client_secret ?? "")
     case "microsoft": {
       const tenant = set.oauth_tenant_id?.toLowerCase()
-      return googleOAuthClientBinding(verifier, scope === null ? `microsoft:${tenant}:${set.oauth_client_id}` : `microsoft:${JSON.stringify([tenant, set.oauth_client_id, scope])}`, set.oauth_client_secret ?? "")
+      return googleOAuthClientBinding(verifier, scope === null ? `microsoft:${tenant}:${set.oauth_client_id}` : `microsoft:${JSON.stringify([tenant, set.oauth_client_id, scope.scope])}`, set.oauth_client_secret ?? "")
     }
     case "aws_sso":
       return googleOAuthClientBinding(verifier, `aws_sso:${JSON.stringify(readAwsSsoSettings(set.aws_sso))}`, set.id)
+    case "oidc":
+      return googleOAuthClientBinding(verifier, `oidc:${JSON.stringify([scope?.issuer, set.oauth_client_id, scope?.scope])}`, set.oauth_client_secret ?? "")
   }
 }
 
-/**
- * A member's stored credential can serve requests now or after a silent renewal.
- * A Microsoft token counts only for the API scope the provider configures now (`scope`).
- */
-export function memberSignInCredentialUsable(method: GatewayMemberSignInMethod, set: Omit<CredentialSet, "id">, credential: Credential, parsed: InferenceProviderSecret, now = Date.now(), scope: string | null = null): boolean {
+export function memberSignInCredentialUsable(method: GatewayMemberSignInMethod, set: Omit<CredentialSet, "id">, credential: Credential, parsed: InferenceProviderSecret, now = Date.now(), scope: MemberSignInScope | null = null): boolean {
   if (memberSignInConfigurationError(method, set, scope)) return false
   const expiry = credential.expires_at?.getTime()
   if (expiry === undefined || !Number.isFinite(expiry)) return false
@@ -117,14 +92,51 @@ export function memberSignInCredentialUsable(method: GatewayMemberSignInMethod, 
       return parsed.kind === "oauth_azure" && credential.last_error !== "invalid_client" && Boolean(parsed.token.refreshToken)
         && parsed.token.microsoftIdentity?.tenantId.toLowerCase() === set.oauth_tenant_id?.toLowerCase()
         && parsed.token.microsoftIdentity?.clientId === set.oauth_client_id
-        && (parsed.token.microsoftIdentity?.scope ?? null) === scope
+        && (parsed.token.microsoftIdentity?.scope ?? null) === (scope?.scope ?? null)
     case "aws_sso":
       return parsed.kind === "aws_sso" && isDeepStrictEqual(parsed.awsSso.sso, readAwsSsoSettings(set.aws_sso))
         && parsed.awsSso.clientSecretExpiresAt * 1000 > now
+    case "oidc":
+      return parsed.kind === "oauth_oidc" && credential.last_error !== "invalid_client" && Boolean(parsed.token.refreshToken)
+        && parsed.token.oidcIdentity?.issuer === scope?.issuer
+        && parsed.token.oidcIdentity?.clientId === set.oauth_client_id
+        && parsed.token.oidcIdentity?.scope === scope?.scope
   }
 }
 
-/** The person-facing name of what they sign in with. */
 export function memberSignInBrand(method: GatewayMemberSignInMethod) {
-  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : "AWS"
+  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "AWS"
+}
+
+export type OAuthCallbackFailReason =
+  | "browser_session_missing" | "state_missing" | "state_malformed" | "state_not_found" | "account_mismatch" | "state_expired"
+  | "configuration_changed" | "redirect_not_allowed" | "feature_disabled" | "claim_failed" | "idp_error" | "no_code"
+  | "access_changed" | "sign_in_error"
+
+const IDENTITY_PROVIDER_ERRORS = [
+  "access_denied", "invalid_scope", "unauthorized_client", "invalid_request", "invalid_client", "consent_required", "login_required",
+  "interaction_required", "unsupported_response_type", "server_error", "temporarily_unavailable",
+] as const
+type IdentityProviderErrorCode = `idp_${(typeof IDENTITY_PROVIDER_ERRORS)[number] | "other"}`
+
+export function identityProviderErrorCode(error: string): IdentityProviderErrorCode {
+  return `idp_${IDENTITY_PROVIDER_ERRORS.find((known) => known === error) ?? "other"}`
+}
+
+export function identityProviderErrorMessage(method: GatewayMemberSignInMethod, brand: string, code: IdentityProviderErrorCode) {
+  if (method !== "oidc") return code === "idp_access_denied" ? `${brand} access was denied.` : `${brand} sign-in stopped with an error. Start Connect again.`
+  switch (code) {
+    case "idp_access_denied": return "Your company sign-in did not let you in. Ask your administrator to assign you to the OpenWork app in your identity provider, then Connect again."
+    case "idp_invalid_scope": return "Your company sign-in refused the access OpenWork asked for. An administrator must allow the API scope on the authorization server and its access policy, then you can Connect again."
+    case "idp_unauthorized_client":
+    case "idp_invalid_client": return "Your company sign-in does not allow this app to sign you in. An administrator must check the app's client ID and that it allows the authorization code grant."
+    case "idp_invalid_request":
+    case "idp_unsupported_response_type": return "Your company sign-in rejected the request. An administrator must check the app's sign-in settings in your identity provider."
+    case "idp_consent_required":
+    case "idp_login_required":
+    case "idp_interaction_required": return "Your company sign-in needs you to finish signing in. Start Connect again."
+    case "idp_server_error":
+    case "idp_temporarily_unavailable": return "Your company sign-in is having trouble right now. Try Connect again later."
+    default: return "Your company sign-in stopped with an error. Start Connect again, or ask your administrator."
+  }
 }

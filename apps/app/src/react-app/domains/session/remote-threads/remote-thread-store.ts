@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useSyncExternalStore } from "react"
+import { denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import type { DynamicToolUIPart } from "ai"
 import { create } from "zustand"
 import {
@@ -7,40 +8,29 @@ import {
   type RemoteSessionStatusResult,
   type RemoteSessionThreadStatus,
 } from "@openwork/types/automations"
+import type { BoundRemoteSession } from "@openwork/types/den/remote-sessions"
 
 import { createDenClient, DenApiError, readDenSettings } from "@/app/lib/den"
-import { remoteFollowUpMatches, type RemoteThreadFollowUp, type RemoteThreadStart } from "@/lib/remote-session-thread"
+import {
+  mergeRemoteThreadStart,
+  parseRemoteRead,
+  remoteFollowUpMatches,
+  type RemoteThreadFollowUp,
+  type RemoteThreadStart,
+  type RemoteTranscriptPage,
+} from "@/lib/remote-session-thread"
 import { remoteThreadFollowUpsInPart } from "@/lib/remote-thread-starts"
-
-/**
- * Tasks the agent started on other computers, followed for the chat.
- *
- * One loop follows every task shown anywhere in the app, whatever number of
- * rows, panels or chats show it, with one Den call at a time:
- *
- * - The first look at a task asks at once; after that each call sends the
- *   versions it holds and waits on Den (up to 20 s) until one changes, so a
- *   quiet task costs about three small calls a minute and none of its data.
- * - A task stops being followed when it finishes or fails, 15 minutes after
- *   nothing on screen shows it, or 6 hours after it last started work.
- * - Nothing is called while the window is hidden or offline, nor when no
- *   task needs following. Failures back off to a minute.
- *
- * Transcripts are not part of this: the open panel reads one only when the
- * status says something changed.
- */
+import { clearRemoteHelperOrigins } from "./remote-helper-navigation"
+import { clearRemoteDraftMessageIds } from "./remote-draft-message-id"
 
 const WAIT_MS = REMOTE_SESSION_STATUS_WAIT_MAX_MS
-/** However busy a task is, one status call starts at most every two seconds. */
 const MIN_CALL_INTERVAL_MS = 2_000
 const BACKOFF_BASE_MS = 2_000
 const BACKOFF_MAX_MS = 60_000
 const LINGER_MS = 15 * 60_000
 export const REMOTE_THREAD_FOLLOW_MAX_MS = 6 * 60 * 60_000
 const FOLLOW_MAX_MS = REMOTE_THREAD_FOLLOW_MAX_MS
-/** After a follow-up, an idle status is still the previous turn until the task reports work again. */
 const FOLLOW_UP_GRACE_MS = 90_000
-/** Only a follow-up the agent just sent revives a task; reopening an old chat does not. */
 const REVIVE_WINDOW_MS = 2 * 60_000
 
 export type RemoteThreadOwner = { workspaceId: string; sessionId: string }
@@ -50,39 +40,41 @@ export type RemoteThreadEntry = {
   organizationId: string
   version: string | null
   status: RemoteSessionThreadStatus | null
-  /** The last check couldn't confirm the state; the row shows the last known one. */
   stale: boolean
-  /** When Den last confirmed the state. */
   checkedAt: number | null
-  /** When the task was started, or last sent a follow-up; null when the chat doesn't know. */
   activeSince: number | null
-  /** When this window first showed the task. */
   firstSeenAt: number
   followedUpAt: number | null
-  /** The status version a follow-up was sent against: a different one is the new turn, even one that already finished. */
   followUpVersion: string | null
-  /** When the agent sent the latest follow-up it revived this task for, so each revives it once. */
   revivedAt: number | null
   owners: Record<string, RemoteThreadOwner>
   viewers: number
   lastViewedAt: number
+  tailUpdatedAt?: number | null
 }
 
 type RemoteThreadState = {
   threads: Record<string, RemoteThreadEntry>
-  watch: (start: RemoteThreadStart, input: { owner: RemoteThreadOwner; organizationId: string; startedAt: number | null }) => () => void
+  tailsByKey: Record<string, RemoteTranscriptPage>
+  liveHydratedOrgId: string | null
+  watch: (start: RemoteThreadStart, input: { owner?: RemoteThreadOwner | null; organizationId: string; startedAt: number | null }) => () => void
   followedUp: (key: string) => void
-  /** The agent sent the task a follow-up itself; reviving for the same follow-up again changes nothing. */
   revive: (followUp: RemoteThreadFollowUp) => void
   apply: (result: RemoteSessionStatusResult, keys: readonly string[], checkedAt: number) => void
+  applyBoundSessions: (
+    organizationId: string,
+    sessions: readonly BoundRemoteSession[],
+    options?: { replace?: boolean; tails?: Readonly<Record<string, unknown>>; checkedAt?: number },
+  ) => void
+  setTail: (threadKey: string, page: RemoteTranscriptPage, updatedAt?: number) => void
   markStale: (keys: readonly string[]) => void
+  clearAll: () => void
 }
 
 function settled(entry: RemoteThreadEntry) {
   return entry.status?.state === "idle" || entry.status?.state === "error"
 }
 
-/** A follow-up was accepted and the task hasn't reported the new turn yet. */
 export function remoteThreadAwaitingFollowUp(entry: RemoteThreadEntry, now: number): boolean {
   return settled(entry) && entry.followedUpAt !== null && now - entry.followedUpAt < FOLLOW_UP_GRACE_MS
 }
@@ -90,21 +82,144 @@ export function remoteThreadAwaitingFollowUp(entry: RemoteThreadEntry, now: numb
 export function remoteThreadNeedsStatus(entry: RemoteThreadEntry, organizationId: string, now: number): boolean {
   if (entry.organizationId !== organizationId) return false
   if (entry.viewers === 0 && now - entry.lastViewedAt > LINGER_MS) return false
-  if (now - (entry.activeSince ?? entry.firstSeenAt) > FOLLOW_MAX_MS) return false
+  if (entry.viewers === 0 && now - (entry.activeSince ?? entry.firstSeenAt) > FOLLOW_MAX_MS) return false
   if (!entry.status || entry.stale) return true
+  if (entry.viewers > 0 && entry.version === null) return true
   if (!settled(entry)) return true
   return entry.followedUpAt !== null && now - entry.followedUpAt < FOLLOW_UP_GRACE_MS
 }
 
+function activeOrganization() {
+  return readDenSettings().activeOrgId?.trim() || null
+}
+
+function boundToEntry(
+  organizationId: string,
+  session: BoundRemoteSession,
+  existing: RemoteThreadEntry | undefined,
+  checkedAt: number,
+): RemoteThreadEntry {
+  const ref = session.target === "cloud" && session.status.sessionId
+    ? { sessionId: session.status.sessionId }
+    : { commandId: session.commandId }
+  const start: RemoteThreadStart = {
+    key: session.threadKey,
+    ref,
+    toolCallId: existing?.start.toolCallId ?? `den:${session.commandId}`,
+    title: session.title,
+    prompt: session.prompt,
+    target: session.target,
+    sessionId: session.status.sessionId,
+    workspaceId: session.status.workspaceId,
+    computerId: session.status.computerId,
+  }
+  const sameOrg = existing && existing.organizationId === organizationId
+  const owners: Record<string, RemoteThreadOwner> = sameOrg ? { ...existing.owners } : {}
+  if (session.parentSessionId) {
+    const workspaceId = session.parentWorkspaceId ?? ""
+    owners[`${workspaceId}:${session.parentSessionId}`] = { workspaceId, sessionId: session.parentSessionId }
+  }
+  const newTurn = session.status.state !== "idle" && session.status.state !== "error"
+    || (sameOrg && existing.followUpVersion !== null && session.status.version !== existing.followUpVersion)
+  const followedUpAt = sameOrg && existing.followedUpAt !== null && !newTurn ? existing.followedUpAt : null
+  const activeSince = followedUpAt !== null && existing?.activeSince != null
+    ? Math.max(session.activeSince, existing.activeSince)
+    : session.activeSince
+  return {
+    start: sameOrg ? mergeRemoteThreadStart(existing.start, start) : start,
+    organizationId,
+    version: session.status.version,
+    status: session.status,
+    stale: false,
+    checkedAt,
+    activeSince,
+    firstSeenAt: sameOrg ? existing.firstSeenAt : checkedAt,
+    followedUpAt,
+    followUpVersion: sameOrg ? existing.followUpVersion : null,
+    revivedAt: sameOrg ? existing.revivedAt : null,
+    owners,
+    viewers: sameOrg ? existing.viewers : 0,
+    lastViewedAt: sameOrg ? existing.lastViewedAt : checkedAt,
+    tailUpdatedAt: session.tailUpdatedAt,
+  }
+}
+
 export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
   threads: {},
+  tailsByKey: {},
+  liveHydratedOrgId: null,
+  clearAll: () => {
+    set({ threads: {}, tailsByKey: {}, liveHydratedOrgId: null })
+  },
+  setTail: (threadKey, page, updatedAt) => {
+    set((state) => {
+      const existing = state.threads[threadKey]
+      return {
+        tailsByKey: { ...state.tailsByKey, [threadKey]: page },
+        ...(existing && typeof updatedAt === "number"
+          ? {
+              threads: {
+                ...state.threads,
+                [threadKey]: { ...existing, tailUpdatedAt: Math.max(existing.tailUpdatedAt ?? 0, updatedAt) },
+              },
+            }
+          : {}),
+      }
+    })
+  },
+  applyBoundSessions: (organizationId, sessions, options = {}) => {
+    const checkedAt = options.checkedAt ?? Date.now()
+    set((state) => {
+      const threads = options.replace ? {} : { ...state.threads }
+      if (options.replace) {
+        for (const [key, entry] of Object.entries(state.threads)) {
+          if (entry.organizationId === organizationId && entry.viewers > 0) threads[key] = entry
+        }
+      }
+      for (const session of sessions) {
+        threads[session.threadKey] = boundToEntry(organizationId, session, state.threads[session.threadKey], checkedAt)
+      }
+      let tailsByKey = state.tailsByKey
+      if (options.tails) {
+        let copied = false
+        for (const [threadKey, rawTail] of Object.entries(options.tails)) {
+          const parsed = parseRemoteRead(rawTail)
+          if (parsed.kind !== "page") continue
+          if (!copied) {
+            tailsByKey = { ...state.tailsByKey }
+            copied = true
+          }
+          tailsByKey[threadKey] = parsed.page
+        }
+      }
+      return {
+        threads,
+        tailsByKey,
+        liveHydratedOrgId: options.replace ? organizationId : state.liveHydratedOrgId ?? organizationId,
+      }
+    })
+  },
   watch: (start, input) => {
-    const ownerKey = `${input.owner.workspaceId}:${input.owner.sessionId}`
+    const owner = input.owner && input.owner.workspaceId && input.owner.sessionId ? input.owner : null
+    const ownerKey = owner ? `${owner.workspaceId}:${owner.sessionId}` : null
     const now = Date.now()
     set((state) => {
       const current = state.threads[start.key]
-      const entry: RemoteThreadEntry = current
-        ? { ...current, viewers: current.viewers + 1, lastViewedAt: now, owners: { ...current.owners, [ownerKey]: input.owner } }
+      const sameOrg = current && current.organizationId === input.organizationId
+      const owners = sameOrg
+        ? owner && ownerKey ? { ...current.owners, [ownerKey]: owner } : current.owners
+        : owner && ownerKey ? { [ownerKey]: owner } : {}
+      const entry: RemoteThreadEntry = sameOrg
+        ? {
+            ...current,
+            start: mergeRemoteThreadStart(current.start, start),
+            activeSince: input.startedAt !== null && (current.activeSince === null || input.startedAt > current.activeSince)
+              ? input.startedAt
+              : current.activeSince,
+            viewers: current.viewers + 1,
+            lastViewedAt: now,
+            owners,
+          }
         : {
             start,
             organizationId: input.organizationId,
@@ -117,13 +232,13 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
             followedUpAt: null,
             followUpVersion: null,
             revivedAt: null,
-            owners: { [ownerKey]: input.owner },
+            owners,
             viewers: 1,
             lastViewedAt: now,
           }
       return { threads: { ...state.threads, [start.key]: entry } }
     })
-    kick()
+    if (!liveSyncEnabled) kick()
     return () => {
       set((state) => {
         const current = state.threads[start.key]
@@ -139,7 +254,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
       if (!current) return state
       return { threads: { ...state.threads, [key]: { ...current, followedUpAt: now, followUpVersion: current.version, activeSince: now } } }
     })
-    kick(true)
+    if (!liveSyncEnabled) kick(true)
   },
   revive: (followUp) => {
     const sentAt = followUp.sentAt
@@ -165,12 +280,17 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
           threads[key] = { ...current, version: thread.version, stale: thread.stale === true, checkedAt: thread.stale ? current.checkedAt : checkedAt }
           continue
         }
-        // Work reported after a follow-up, or a newer version than the one it was sent against,
-        // ends its grace: the new turn is now visible.
         const newTurn = thread.state !== "idle" && thread.state !== "error"
           || (current.followUpVersion !== null && thread.version !== current.followUpVersion)
         const followedUpAt = current.followedUpAt !== null && newTurn ? null : current.followedUpAt
-        threads[key] = { ...current, version: thread.version, status: thread, stale: false, checkedAt, followedUpAt }
+        const enrichedStart: RemoteThreadStart = {
+          ...current.start,
+          sessionId: thread.sessionId ?? current.start.sessionId,
+          workspaceId: thread.workspaceId ?? current.start.workspaceId,
+          computerId: thread.computerId ?? current.start.computerId,
+          title: thread.title && thread.title !== "Remote session" ? thread.title : current.start.title,
+        }
+        threads[key] = { ...current, start: enrichedStart, version: thread.version, status: thread, stale: false, checkedAt, followedUpAt }
       }
       return { threads }
     })
@@ -187,16 +307,29 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
   },
 }))
 
+let liveSyncEnabled = false
+let streamRunning = false
+let streamController: AbortController | null = null
+let streamWake: (() => void) | null = null
+
 let loopRunning = false
 let inflight: { controller: AbortController; keys: ReadonlySet<string> } | null = null
-/** The tasks of the last call; only a task outside it needs a new call before the next one. */
 let lastKeys: ReadonlySet<string> = new Set()
 let wake: (() => void) | null = null
 let listening = false
 
-/** "command:<id>" → "<id>", the ref Den answers with. */
 function refId(key: string) {
   return key.slice(key.indexOf(":") + 1)
+}
+
+function subscribeDenSettings(notify: () => void) {
+  if (typeof window === "undefined") return () => undefined
+  window.addEventListener(denSettingsChangedEvent, notify)
+  return () => window.removeEventListener(denSettingsChangedEvent, notify)
+}
+
+export function useRemoteThreadOrganization() {
+  return useSyncExternalStore(subscribeDenSettings, activeOrganization, () => null)
 }
 
 function denContext() {
@@ -212,14 +345,23 @@ function canCall() {
   return typeof navigator === "undefined" || navigator.onLine !== false
 }
 
-/** Most relevant first: on screen, then the latest started. */
-function keysToCheck(organizationId: string, now: number): string[] {
-  return Object.values(useRemoteThreadStore.getState().threads)
+export function selectRemoteThreadKeysToCheck(
+  threads: Readonly<Record<string, RemoteThreadEntry>>,
+  organizationId: string,
+  now: number,
+): string[] {
+  return Object.values(threads)
     .filter((entry) => remoteThreadNeedsStatus(entry, organizationId, now))
     .sort((left, right) => Number(right.viewers > 0) - Number(left.viewers > 0)
+      || Number(left.checkedAt !== null) - Number(right.checkedAt !== null)
+      || (left.checkedAt ?? 0) - (right.checkedAt ?? 0)
       || (right.activeSince ?? right.firstSeenAt) - (left.activeSince ?? left.firstSeenAt))
     .slice(0, REMOTE_SESSION_STATUS_THREADS_MAX)
     .map((entry) => entry.start.key)
+}
+
+function keysToCheck(organizationId: string, now: number): string[] {
+  return selectRemoteThreadKeysToCheck(useRemoteThreadStore.getState().threads, organizationId, now)
 }
 
 function pause(ms: number) {
@@ -234,26 +376,153 @@ function pause(ms: number) {
   })
 }
 
+function pauseStream(ms: number) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      if (streamWake === done) streamWake = null
+      resolve()
+    }
+    streamWake = done
+  })
+}
+
+export function clearPersistedRemoteThreads() {
+  useRemoteThreadStore.getState().clearAll()
+  clearRemoteHelperOrigins()
+  clearRemoteDraftMessageIds()
+}
+
+export function setRemoteSessionLiveSync(enabled: boolean) {
+  if (liveSyncEnabled === enabled) return
+  liveSyncEnabled = enabled
+  queueMicrotask(() => {
+    if (liveSyncEnabled) {
+      inflight?.controller.abort()
+      kickStream(true)
+    } else {
+      streamController?.abort()
+      streamWake?.()
+      kick(true)
+    }
+  })
+}
+
+export async function fetchBoundRemoteSessions(parentSessionId?: string): Promise<void> {
+  if (!liveSyncEnabled) return
+  const context = denContext()
+  if (!context) return
+  try {
+    const sessions = await context.client.getBoundRemoteSessions(context.organizationId, {
+      ...(parentSessionId ? { parentSessionId } : {}),
+      limit: 50,
+    })
+    useRemoteThreadStore.getState().applyBoundSessions(context.organizationId, sessions, {
+      replace: !parentSessionId,
+    })
+  } catch {
+  }
+}
+
+export async function fetchRemoteSessionTail(threadKey: string, signal?: AbortSignal): Promise<RemoteTranscriptPage | null> {
+  if (!liveSyncEnabled) return null
+  const context = denContext()
+  if (!context) return null
+  try {
+    const response = await context.client.getRemoteSessionTail(context.organizationId, threadKey, { signal })
+    if (!response.tail) return null
+    const parsed = parseRemoteRead(response.tail)
+    if (parsed.kind !== "page") return null
+    useRemoteThreadStore.getState().setTail(threadKey, parsed.page, response.updatedAt ?? undefined)
+    return parsed.page
+  } catch {
+    return null
+  }
+}
+
+function kickStream(restart = false) {
+  listen()
+  if (!liveSyncEnabled) return
+  if (restart) streamController?.abort()
+  streamWake?.()
+  if (!streamRunning) void followStream()
+}
+
+async function followStream() {
+  streamRunning = true
+  let failures = 0
+  try {
+    while (liveSyncEnabled) {
+      const context = denContext()
+      if (!context || !canCall()) return
+      const controller = new AbortController()
+      streamController = controller
+      try {
+        await context.client.openRemoteSessionStream(context.organizationId, {
+          signal: controller.signal,
+          onSnapshot: (event) => {
+            failures = 0
+            useRemoteThreadStore.getState().applyBoundSessions(context.organizationId, event.sessions, { replace: true })
+          },
+          onUpdate: (event) => {
+            failures = 0
+            useRemoteThreadStore.getState().applyBoundSessions(context.organizationId, event.sessions, { tails: event.tails })
+          },
+        })
+      } catch (error) {
+        if (controller.signal.aborted) continue
+        if (error instanceof DenApiError && (error.status === 401 || error.status === 404)) {
+          return
+        }
+        failures += 1
+        const keys = Object.keys(useRemoteThreadStore.getState().threads)
+        if (keys.length > 0) useRemoteThreadStore.getState().markStale(keys)
+      } finally {
+        if (streamController === controller) streamController = null
+      }
+      if (!liveSyncEnabled || !canCall()) return
+      await pauseStream(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1)))
+    }
+  } finally {
+    streamRunning = false
+  }
+}
+
 function listen() {
   if (listening || typeof window === "undefined") return
   listening = true
   const onChange = () => {
-    // Hidden: drop the waiting call. Visible or back online: look again now.
-    if (!canCall()) inflight?.controller.abort()
-    else kick(true)
+    if (!canCall()) {
+      inflight?.controller.abort()
+      streamController?.abort()
+    } else if (liveSyncEnabled) {
+      kickStream(true)
+    } else {
+      kick(true)
+    }
   }
   document.addEventListener("visibilitychange", onChange)
   window.addEventListener("online", onChange)
   window.addEventListener("offline", onChange)
+  window.addEventListener(denSettingsChangedEvent, () => {
+    if (!readDenSettings().authToken?.trim()) {
+      inflight?.controller.abort()
+      streamController?.abort()
+      clearPersistedRemoteThreads()
+      return
+    }
+    inflight?.controller.abort()
+    if (liveSyncEnabled) kickStream(true)
+    else kick(true)
+  })
 }
 
-/**
- * Follow newly shown tasks now: a waiting call restarts with them. A row that
- * only remounts (scrolling) changes nothing, so it never cuts a backoff or a
- * wait short; `now` does, for a follow-up or the window coming back.
- */
+listen()
+
 function kick(now = false) {
   listen()
+  if (liveSyncEnabled) return
   const context = denContext()
   const keys = context ? keysToCheck(context.organizationId, Date.now()) : []
   const added = keys.some((key) => !lastKeys.has(key))
@@ -267,6 +536,7 @@ async function follow() {
   let failures = 0
   try {
     for (;;) {
+      if (liveSyncEnabled) return
       const context = denContext()
       if (!context) return
       const keys = keysToCheck(context.organizationId, Date.now())
@@ -287,13 +557,12 @@ async function follow() {
           }),
           waitMs,
         }, { signal: controller.signal })
+        if (controller.signal.aborted) continue
         useRemoteThreadStore.getState().apply(result, keys, Date.now())
-        // Den could not check any of them (a waking cloud computer): back off like a failure.
         const unchecked = result.threads.length > 0 && result.threads.every((thread) => !thread.changed && thread.stale)
         failures = unchecked ? failures + 1 : 0
         const changed = result.threads.some((thread) => thread.changed)
         const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1))
-        // A waiting call already spent its time; a quick one honors Den's hint.
         const next = unchecked ? backoff : changed || waitMs > 0 ? 0 : result.retryAfterMs ?? 0
         await pause(Math.max(next, MIN_CALL_INTERVAL_MS - (Date.now() - calledAt)))
       } catch (error) {
@@ -314,26 +583,42 @@ async function follow() {
 }
 
 export function useRemoteThread(key: string | null): RemoteThreadEntry | null {
-  return useRemoteThreadStore((state) => key ? state.threads[key] ?? null : null)
+  const organizationId = useRemoteThreadOrganization()
+  return useRemoteThreadStore((state) => {
+    const entry = key ? state.threads[key] : undefined
+    if (!entry) return null
+    if (organizationId) return entry.organizationId === organizationId ? entry : null
+    return readDenSettings().authToken?.trim() ? null : entry
+  })
 }
 
-/** Follow a task while this component shows it (and for a while after). */
-export function useFollowRemoteThread(start: RemoteThreadStart | null, owner: RemoteThreadOwner, startedAt: number | null) {
-  // A task is identified by its key; a re-rendered part with the same key is the same task.
+export function useRemoteThreadTail(key: string | null): RemoteTranscriptPage | null {
+  return useRemoteThreadStore((state) => (key ? state.tailsByKey[key] ?? null : null))
+}
+
+export function useRemoteThreadLiveHydrated(): boolean {
+  const organizationId = useRemoteThreadOrganization()
+  return useRemoteThreadStore((state) => Boolean(organizationId && state.liveHydratedOrgId === organizationId))
+}
+
+export function useFollowRemoteThread(start: RemoteThreadStart | null, owner: RemoteThreadOwner | null, startedAt: number | null) {
   const latest = useRef({ start, startedAt })
   latest.current = { start, startedAt }
   const key = start?.key ?? null
-  const { workspaceId, sessionId } = owner
+  const workspaceId = owner?.workspaceId ?? ""
+  const sessionId = owner?.sessionId ?? ""
+  const organizationId = useRemoteThreadOrganization()
   useEffect(() => {
     const current = latest.current
-    if (!key || !current.start) return
-    const organizationId = readDenSettings().activeOrgId?.trim()
-    if (!organizationId) return
-    return useRemoteThreadStore.getState().watch(current.start, { owner: { workspaceId, sessionId }, organizationId, startedAt: current.startedAt })
-  }, [key, workspaceId, sessionId])
+    if (!key || !current.start || !organizationId) return
+    return useRemoteThreadStore.getState().watch(current.start, {
+      owner: workspaceId && sessionId ? { workspaceId, sessionId } : null,
+      organizationId,
+      startedAt: current.startedAt,
+    })
+  }, [key, workspaceId, sessionId, organizationId])
 }
 
-/** Revive the tasks these follow-ups went to, if the agent sent them just now. */
 export function reviveRemoteThreads(followUps: readonly RemoteThreadFollowUp[], now = Date.now()) {
   for (const followUp of followUps) {
     if (followUp.sentAt === null || now - followUp.sentAt > REVIVE_WINDOW_MS) continue
@@ -341,10 +626,8 @@ export function reviveRemoteThreads(followUps: readonly RemoteThreadFollowUp[], 
   }
 }
 
-/** The agent's own `remote-session:send`, directly or from a script, to a task the chat shows: follow it again. */
 export function useReviveRemoteThread(part: DynamicToolUIPart | null) {
   const followUps = part ? remoteThreadFollowUpsInPart(part) : []
-  // A re-rendered step with the same follow-ups is the same send.
   const latest = useRef(followUps)
   latest.current = followUps
   const signature = followUps.map((followUp) => `${followUp.toolCallId}@${followUp.sentAt ?? ""}`).join("\n")
@@ -355,16 +638,14 @@ export function useReviveRemoteThread(part: DynamicToolUIPart | null) {
 
 export type RemoteThreadAttention = { kind: "permission" | "question"; title: string }
 
-/**
- * Chats whose task on another computer waits on the person, as a string that
- * only changes when that set does: status updates that change nothing here
- * never re-render the sidebar.
- */
 export function useRemoteThreadAttentionKey(): string {
+  const organizationId = useRemoteThreadOrganization()
   return useRemoteThreadStore((state) => {
+    if (!organizationId) return "[]"
     const rows: string[][] = []
     for (const entry of Object.values(state.threads)) {
-      if (entry.status?.state !== "waiting") continue
+      if (entry.organizationId !== organizationId) continue
+      if (entry.checkedAt === null || entry.status?.state !== "waiting") continue
       for (const owner of Object.values(entry.owners)) {
         rows.push([owner.sessionId, entry.status.waitingFor ?? "question", entry.status.title ?? entry.start.title])
       }

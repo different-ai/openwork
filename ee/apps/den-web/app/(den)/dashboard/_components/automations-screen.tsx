@@ -8,8 +8,10 @@ import { DenButton } from "../../_components/ui/button";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenPageHeader } from "../../_components/ui/page-header";
 import { AUTOMATION_CARD_CLASS, CARD_TITLE_CLASS, DASHBOARD_PAGE_CLASS, SECTION_TITLE_CLASS } from "../../_components/ui/dashboard-styles";
+import { orgFeatureEnabled } from "../../_lib/den-org";
+import { markFeatureUsed } from "../../_lib/feature-usage";
 import { useDenFlow } from "../../_providers/den-flow-provider";
-import { FeatureIntroGate } from "../_features/feature-intros";
+import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { StatusDot } from "../_features/computers/computer-parts";
 import { WorkflowArtifactResult } from "./workflow-artifact-result";
 import {
@@ -19,13 +21,13 @@ import {
   useAutomationRuns,
   useAutomations,
   useCancelAutomationRun,
+  useRestoreAutomation,
 } from "./automation-data";
 
 type AutomationListItem = AutomationList["items"][number];
 
 const ACTIVE_RUN_STATUSES = new Set(["queued", "claimed", "running"]);
 
-/** The Computers status language: a dot and a sentence-case word; color only for what needs attention. */
 function AutomationStatus({ status }: { status: string }) {
   const tone = status === "failed" || status === "needs_attention" ? "danger" : status === "succeeded" || status === "active" ? "success" : "neutral";
   const label = status.replaceAll("_", " ");
@@ -42,7 +44,6 @@ function PlacementIcon({ executionTarget }: { executionTarget: "desktop" | "clou
   return executionTarget === "cloud" ? <Cloud className="h-3 w-3" /> : <Monitor className="h-3 w-3" />;
 }
 
-/** The surface that owns an Automation's lifecycle: Web for Cloud placement, Desktop for Desktop placement. */
 function ManageLink({ item, openworkWebUrl }: { item: { automation: { id: string }; revision: { executionTarget?: "desktop" | "cloud" } }; openworkWebUrl: string }) {
   if (item.revision.executionTarget === "cloud") {
     const href = `${openworkWebUrl.replace(/\/$/, "")}/automations?automation=${encodeURIComponent(item.automation.id)}`;
@@ -51,14 +52,15 @@ function ManageLink({ item, openworkWebUrl }: { item: { automation: { id: string
   return <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--dls-text-secondary)]"><Monitor className="h-3.5 w-3.5" />Manage in OpenWork Desktop</span>;
 }
 
-/** Groups the monitor list by what needs eyes first: running, needs attention, scheduled, paused. */
 function groupItems(items: AutomationListItem[]) {
   const running: AutomationListItem[] = [];
   const attention: AutomationListItem[] = [];
   const scheduled: AutomationListItem[] = [];
   const paused: AutomationListItem[] = [];
+  const archived: AutomationListItem[] = [];
   for (const item of items) {
-    if (item.latestRun && ACTIVE_RUN_STATUSES.has(item.latestRun.status)) running.push(item);
+    if (item.automation.state === "archived") archived.push(item);
+    else if (item.latestRun && ACTIVE_RUN_STATUSES.has(item.latestRun.status)) running.push(item);
     else if (item.automation.state === "needs_attention") attention.push(item);
     else if (item.automation.state === "active") scheduled.push(item);
     else paused.push(item);
@@ -68,6 +70,7 @@ function groupItems(items: AutomationListItem[]) {
     { title: "Needs attention", items: attention },
     { title: "Scheduled", items: scheduled },
     { title: "Paused", items: paused },
+    { title: "Archived", items: archived },
   ].filter((group) => group.items.length > 0);
 }
 
@@ -75,6 +78,9 @@ export function AutomationsScreen() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { runtimeConfig } = useDenFlow();
+  const { orgContext } = useOrgDashboard();
+  const archiveRestoreEnabled = orgFeatureEnabled(orgContext, "automationArchiveRestore");
+  const restore = useRestoreAutomation();
   const automationId = searchParams.get("automation")?.trim() || null;
   const runId = searchParams.get("run")?.trim() || null;
   const listQuery = useAutomations();
@@ -99,41 +105,37 @@ export function AutomationsScreen() {
   if (listQuery.error) return <div className={`${DASHBOARD_PAGE_CLASS} text-[13px] text-[var(--ow-danger)]`}>{listQuery.error.message}</div>;
 
   if (!automationId) {
-    const items = listQuery.data?.items.filter((item) => item.automation.state !== "archived") ?? [];
+    const items = listQuery.data?.items.filter((item) => archiveRestoreEnabled || item.automation.state !== "archived") ?? [];
     const groups = groupItems(items);
-    // With feature intros on, the My Automations intro replaces the list while there are none (DESIGN.md I1, I2);
-    // with the flag off, the page and its empty line render as before.
     return (
-      <FeatureIntroGate introKey="automations" facts={listQuery.data ? { automations: items.length } : null}>
-        <div className={DASHBOARD_PAGE_CLASS} data-automations-monitor>
-          <DenPageHeader size="compact" title="My Automations" state={`${items.length} Automations`} />
-          {items.length === 0 ? (
-            <div className="mt-6 rounded-2xl border border-gray-100 bg-white p-8 text-center text-[13px] text-[var(--dls-text-secondary)]">No Automations yet. Create one in OpenWork Web or in the desktop app; it will show up here once Den is scheduling it.</div>
-          ) : groups.map((group) => (
-            <section key={group.title} className="mt-6">
-              <h2 className={SECTION_TITLE_CLASS}>{group.title}</h2>
-              <div className="mt-3 grid gap-3 md:grid-cols-2">
-                {group.items.map((item) => (
-                  <button key={item.automation.id} type="button" onClick={() => setQuery(item.automation.id)} className={`${AUTOMATION_CARD_CLASS} p-4 text-left transition-colors hover:border-[var(--dls-border)] hover:bg-[var(--dls-hover)]`}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <h3 className={CARD_TITLE_CLASS}>{item.automation.name}</h3>
-                        <p className="mt-1 line-clamp-2 text-[12px] text-[var(--dls-text-secondary)]">{item.revision.action?.kind === "saved_script" ? `Exact Workflow version ${item.revision.action.script.configObjectVersionId.slice(0, 8)}` : item.revision.instructions}</p>
-                      </div>
-                      <AutomationStatus status={item.automation.state} />
+      <div className={DASHBOARD_PAGE_CLASS} data-automations-monitor>
+        <DenPageHeader size="compact" title="My Automations" state={`${items.length} Automations`} />
+        {items.length === 0 ? (
+          <div className="mt-6 rounded-2xl border border-gray-100 bg-white p-8 text-center text-[13px] text-[var(--dls-text-secondary)]">No Automations yet. Create one in OpenWork Web or in the desktop app; it will show up here once Den is scheduling it.</div>
+        ) : groups.map((group) => (
+          <section key={group.title} className="mt-6">
+            <h2 className={SECTION_TITLE_CLASS}>{group.title}</h2>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              {group.items.map((item) => (
+                <button key={item.automation.id} type="button" onClick={() => setQuery(item.automation.id)} className={`${AUTOMATION_CARD_CLASS} p-4 text-left transition-colors hover:border-[var(--dls-border)] hover:bg-[var(--dls-hover)]`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className={CARD_TITLE_CLASS}>{item.automation.name}</h3>
+                      <p className="mt-1 line-clamp-2 text-[12px] text-[var(--dls-text-secondary)]">{item.revision.action?.kind === "saved_script" ? `Exact Workflow version ${item.revision.action.script.configObjectVersionId.slice(0, 8)}` : item.revision.instructions}</p>
                     </div>
-                    <p className="mt-3 text-[11px] text-[var(--dls-text-secondary)]">{formatAutomationSchedule(item.revision.schedule)}</p>
-                    <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--dls-text-secondary)]">
-                      <span>{item.latestRun ? `Last run ${item.latestRun.status}` : item.automation.nextDueAt ? `Next ${new Date(item.automation.nextDueAt).toLocaleString()}` : "Not run yet"}</span>
-                      <span className="flex items-center gap-1"><PlacementIcon executionTarget={item.revision.executionTarget} />{placementLabel(item.revision.executionTarget)}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </section>
-          ))}
-        </div>
-      </FeatureIntroGate>
+                    <AutomationStatus status={item.automation.state} />
+                  </div>
+                  <p className="mt-3 text-[11px] text-[var(--dls-text-secondary)]">{formatAutomationSchedule(item.revision.schedule)}</p>
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--dls-text-secondary)]">
+                    <span>{item.latestRun ? `Last run ${item.latestRun.status}` : item.automation.nextDueAt ? `Next ${new Date(item.automation.nextDueAt).toLocaleString()}` : "Not run yet"}</span>
+                    <span className="flex items-center gap-1"><PlacementIcon executionTarget={item.revision.executionTarget} />{placementLabel(item.revision.executionTarget)}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
     );
   }
 
@@ -154,8 +156,13 @@ export function AutomationsScreen() {
             <p className="mt-1 text-[12px] text-[var(--dls-text-secondary)]">Revision {detail.revision.version} · {placementLabel(detail.revision.executionTarget)} · {formatAutomationSchedule(detail.revision.schedule)}</p>
           </div>
         </div>
-        <ManageLink item={detail} openworkWebUrl={runtimeConfig.openworkWebUrl} />
+        {archiveRestoreEnabled && detail.automation.state === "archived" ? (
+          <DenButton variant="secondary" size="sm" loading={restore.isPending} onClick={() => restore.mutate(detail.automation.id, {
+            onSuccess: () => markFeatureUsed("automationArchiveRestore"),
+          })}>Restore</DenButton>
+        ) : <ManageLink item={detail} openworkWebUrl={runtimeConfig.openworkWebUrl} />}
       </div>
+      {restore.error && restore.variables === detail.automation.id ? <p role="alert" className="mt-3 text-[13px] text-[var(--ow-danger)]">{restore.error.message}</p> : null}
 
       {detail.automation.needsAttentionReason ? <div className="mt-5 rounded-xl border border-[var(--dls-border)] bg-[var(--dls-hover)] px-4 py-3 text-[13px] text-[var(--dls-text-primary)]">{detail.automation.needsAttentionReason.message}</div> : null}
       <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(20rem,0.9fr)]">

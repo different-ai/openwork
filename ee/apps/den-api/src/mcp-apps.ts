@@ -10,6 +10,8 @@ import {
   MCP_APP_INITIAL_RESULTS_META,
   MCP_APP_MAX_STORAGE_BYTES,
   MCP_APP_PAYLOAD_KIND,
+  MCP_APP_STORAGE_READ_TOOL_NAME,
+  MCP_APP_STORAGE_WRITE_TOOL_NAME,
   mcpAppCompiledRevisionSchema,
   mcpAppIdSchema,
   mcpAppPublicNameSchema,
@@ -21,6 +23,7 @@ import {
   type McpAppCompiledRevision,
   type McpAppCsp,
   type McpAppSource,
+  type McpAppStorage,
   type McpAppSummary,
   type McpAppToolBinding,
   type McpAppToolDeclaration,
@@ -58,13 +61,8 @@ type Revision = typeof ConfigObjectVersionTable.$inferSelect
 type DatabaseReader = Pick<typeof db, "select">
 export type McpAppAccessInput = { organizationId: string; member: McpMemberIdentity | null; requestScope?: object }
 export type McpAppResource = { app: McpAppSummary; html: string; csp: McpAppCsp; resourceDigest: string }
-/** An App a member may use, without its compiled HTML. */
 export type McpAppEntry = { appId: string; pluginId: string; revisionId: string; title: string; description: string | null; serverPath: string }
-/** The App's current revision as its own MCP server serves it. */
-/** `loadsWithLaunch`: opening the App also runs its no-click tools that need no input. */
-/** `site`: its author made it work as a web page. */
-export type McpAppServerDefinition = { app: McpAppSummary; tools: McpAppToolBinding[]; loadsWithLaunch?: boolean; site?: boolean }
-/** Resolves declared tools as the author, before anything is published. */
+export type McpAppServerDefinition = { app: McpAppSummary; tools: McpAppToolBinding[]; loadsWithLaunch?: boolean; site?: boolean; storage?: McpAppStorage }
 export type ResolveMcpAppTools = (tools: McpAppToolDeclaration[]) => Promise<McpAppToolBinding[]>
 
 function notFound(): never {
@@ -122,7 +120,6 @@ async function latestRevision(organizationId: DenTypeId<"organization">, id: Den
   return row ?? null
 }
 
-/** Editor access gates every App write; the MCP write scope is checked before a write starts. */
 async function requireEditor(context: PluginArchActorContext, id: DenTypeId<"configObject">) {
   await requirePluginArchResourceRole({ context, resourceId: id, resourceKind: "config_object", role: "editor" })
 }
@@ -156,8 +153,6 @@ async function editablePlugin(context: PluginArchActorContext, id: string) {
   return pluginId
 }
 
-// The builder's own policy and size refusals are fixed text naming what to
-// change, so they are returned as written; compiler errors keep a generic hint.
 const BUILDER_POLICY_MESSAGE = /^Generated [^.]* cannot /u
 const BUILDER_LIMIT_MESSAGE = /^(?:(?:React|CSS) source exceeds \d+ bytes\.|Compiled MCP App exceeds \d+ bytes\.(?: Compiled size: \d+ bytes\.)?|React view build exceeded the server time limit\.)$/u
 
@@ -172,7 +167,6 @@ function compileFailure(result?: GeneratedArtifactViewBuildResult): McpAppError 
   return new McpAppError(422, "mcp_app_compile_failed", `Artifact compilation failed${location}. ${hint} No revision was published.`)
 }
 
-/** The stored source of a revision, verified against the digest it was compiled from. */
 function storedSource(version: Revision, payload: McpAppCompiledRevision): McpAppSource {
   let source: unknown
   try {
@@ -196,11 +190,6 @@ function workflowTools(tools: McpAppToolBinding[]): WorkflowTool[] {
   })
 }
 
-/**
- * The bound Workflows that are not yet in the App's Plugin. Adding one widens
- * who can run it, so the author must manage it, as attachConfigObjectToPlugin
- * requires; this is checked before anything is created.
- */
 async function workflowsToAdd(context: PluginArchActorContext, pluginId: DenTypeId<"plugin"> | null, tools: WorkflowTool[]): Promise<DenTypeId<"configObject">[]> {
   const ids = [...new Set(tools.map((entry) => entry.workflowId))]
   const present = new Set(pluginId && ids.length > 0 ? (await db.select({ id: PluginConfigObjectTable.configObjectId }).from(PluginConfigObjectTable).where(and(
@@ -222,7 +211,6 @@ async function workflowsToAdd(context: PluginArchActorContext, pluginId: DenType
   return missing
 }
 
-/** Workflow tools run through the App's own Plugin, so sharing that Plugin shares them. */
 function throughPlugin(tools: McpAppToolBinding[], pluginId: string): McpAppToolBinding[] {
   return tools.map((tool) => {
     const parsed = tool.kind === "workflow" ? parseMarketplaceCapabilityName(tool.capability) : null
@@ -230,23 +218,29 @@ function throughPlugin(tools: McpAppToolBinding[], pluginId: string): McpAppTool
   })
 }
 
-/**
- * Adds bound Workflows to the App's Plugin just before the App is written. If
- * that write then fails, a Workflow stays where its manager chose to add it;
- * removing it could break another editor's concurrent write that binds it.
- */
 async function addWorkflows(context: PluginArchActorContext, pluginId: DenTypeId<"plugin">, workflowIds: DenTypeId<"configObject">[]) {
   for (const configObjectId of workflowIds) await attachConfigObjectToPlugin({ context, configObjectId, pluginId })
 }
 
-/**
- * An App may be marked public only when it has no
- * tools: a visitor is not signed in, so there is nobody for a tool to run as.
- */
-async function requirePublishable(tools: McpAppToolBinding[]) {
+async function requirePublishable(tools: McpAppToolBinding[], storage: McpAppStorage | undefined) {
   if (tools.length > 0) {
     throw new McpAppError(409, "public_app_has_tools", "A public artifact cannot have tools, because visitors are not signed in. Remove its tools (tools: []) or pass public: false. No revision was published.")
   }
+  if (storage) {
+    throw new McpAppError(409, "public_app_has_storage", "A public artifact cannot save data, because visitors are not signed in. Remove its storage or pass public: false. No revision was published.")
+  }
+}
+
+function requireStorage(input: { declared: McpAppStorage | null | undefined; current: McpAppStorage | undefined; enabled: boolean; tools: McpAppToolDeclaration[] | McpAppToolBinding[] }): McpAppStorage | undefined {
+  const storage = input.declared === undefined ? input.current : input.declared ?? undefined
+  if (input.declared && !input.enabled) {
+    throw new McpAppError(409, "artifact_storage_off", "Artifacts that save data are not turned on for this organization. Leave storage out, or ask an OpenWork admin to turn it on. No revision was published.")
+  }
+  if (storage) {
+    const reserved = input.tools.find((tool) => tool.name === MCP_APP_STORAGE_READ_TOOL_NAME || tool.name === MCP_APP_STORAGE_WRITE_TOOL_NAME)
+    if (reserved) throw new McpAppError(400, "invalid_mcp_app_input", `${reserved.name} is the name of a tool OpenWork gives an artifact that saves data. Rename your tool. No revision was published.`)
+  }
+  return storage
 }
 
 function publicNameTaken(name: string, saved: boolean): McpAppError {
@@ -255,10 +249,6 @@ function publicNameTaken(name: string, saved: boolean): McpAppError {
     : `The public name "${name}" is already used by another artifact. Choose another publicName. No revision was published.`)
 }
 
-/**
- * Checked before anything is written: a name needs a public App, and a name
- * another App holds is refused, never moved, even while that App is private.
- */
 async function requirePublicNameFree(input: { name: string; isPublic: boolean; appId: DenTypeId<"configObject"> | null }) {
   if (!input.isPublic) {
     throw new McpAppError(409, "public_name_needs_public", "publicName names a public artifact's URL. Pass public: true with it, or omit publicName. No revision was published.")
@@ -268,7 +258,6 @@ async function requirePublicNameFree(input: { name: string; isPublic: boolean; a
   if (row && row.appId !== input.appId) throw publicNameTaken(input.name, false)
 }
 
-/** Gives the App this name, replacing its earlier one, whose URL stops answering. */
 async function savePublicName(organizationId: DenTypeId<"organization">, id: DenTypeId<"configObject">, name: string) {
   try {
     const [current] = await db.select({ name: PublicMcpAppNameTable.name }).from(PublicMcpAppNameTable)
@@ -288,12 +277,11 @@ function isDuplicateEntry(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false
   if ("code" in error && error.code === "ER_DUP_ENTRY") return true
   if ("errno" in error && error.errno === 1062) return true
-  // PlanetScale/Vitess surface MySQL errors as message text only, e.g. "... code = AlreadyExists desc = Duplicate entry 'x' for key 'y' (errno 1062) (sqlstate 23000) ...".
   if ("message" in error && typeof error.message === "string" && DUPLICATE_ENTRY_MESSAGE.test(error.message)) return true
   return "cause" in error && error.cause !== error && isDuplicateEntry(error.cause)
 }
 
-async function compile(input: CreateMcpAppInput, pluginId: string, tools: McpAppToolBinding[]) {
+async function compile(input: CreateMcpAppInput, pluginId: string, tools: McpAppToolBinding[], storage?: McpAppStorage) {
   const reactSource = input.reactSource.trim()
   const cssSource = input.cssSource?.trim() ?? ""
   const description = input.description?.trim() || null
@@ -320,11 +308,10 @@ async function compile(input: CreateMcpAppInput, pluginId: string, tools: McpApp
     compilerName: result.compilerName,
     compilerVersion: result.compilerVersion,
     reactVersion: result.reactVersion,
-    // Only an App written to read them gets initial results, so Apps built
-    // before them never pay for reads they would make again themselves.
     ...(reactSource.includes(MCP_APP_INITIAL_RESULTS_META) ? { loadsWithLaunch: true } : {}),
     ...(input.public ? { public: true } : {}),
     ...(input.site ? { site: true } : {}),
+    ...(storage ? { storage } : {}),
   })
   if (!parsed.success) throw new McpAppError(422, "mcp_app_invalid_build", "The compiler did not produce a valid bounded artifact revision. No revision was published.")
   const payload = parsed.data
@@ -341,10 +328,12 @@ async function compile(input: CreateMcpAppInput, pluginId: string, tools: McpApp
   return { payload, rawSourceText }
 }
 
-type McpAppWriteInput<TInput> = TInput & { context: PluginArchActorContext; resolveTools: ResolveMcpAppTools }
+type McpAppWriteInput<TInput> = TInput & {
+  context: PluginArchActorContext
+  resolveTools: ResolveMcpAppTools
+  storageEnabled?: boolean
+}
 
-// Creating or updating an App writes a Plugin, memberships and a revision and
-// reads each back through shared helpers, so every read uses the primary.
 export function createMcpApp(input: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
   return withPrimaryReads(() => createMcpAppOnPrimary(input))
 }
@@ -353,16 +342,17 @@ export function updateMcpApp(input: McpAppWriteInput<UpdateMcpAppInput>): Promis
   return withPrimaryReads(() => updateMcpAppOnPrimary(input))
 }
 
-async function createMcpAppOnPrimary({ context, resolveTools, ...source }: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
+async function createMcpAppOnPrimary({ context, resolveTools, storageEnabled, ...source }: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
   const parsed = createMcpAppInputSchema.safeParse(source)
   if (!parsed.success) throw new McpAppError(400, "invalid_mcp_app_input", "Provide a title, complete React/CSS source, a non-empty text fallback, and uniquely named tools within the artifact limits.")
   const input = parsed.data
   let pluginId = input.pluginId ? await editablePlugin(context, input.pluginId) : null
+  const storage = requireStorage({ declared: input.storage, current: undefined, enabled: storageEnabled === true, tools: input.tools ?? [] })
   const resolved = await resolveTools(input.tools ?? [])
-  if (input.public) await requirePublishable(resolved)
+  if (input.public) await requirePublishable(resolved, storage)
   if (input.publicName) await requirePublicNameFree({ name: input.publicName, isPublic: input.public === true, appId: null })
   const workflows = await workflowsToAdd(context, pluginId, workflowTools(resolved))
-  const compiled = await compile(input, pluginId ?? createDenTypeId("plugin"), resolved)
+  const compiled = await compile(input, pluginId ?? createDenTypeId("plugin"), resolved, storage)
   let createdPluginId: DenTypeId<"plugin"> | null = null
   if (pluginId) {
     await editablePlugin(context, pluginId)
@@ -378,8 +368,6 @@ async function createMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
     }
   }
   const appPluginId = pluginId
-  // Do not leave an empty private Plugin behind; it would also block a retry
-  // with the same title as a duplicate.
   const discardPlugin = async () => {
     if (createdPluginId) await setPluginLifecycle({ action: "archive", context, pluginId: createdPluginId }).catch(() => undefined)
   }
@@ -410,7 +398,7 @@ async function createMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
   return summarizeMcpAppRevision({ appId: saved.id, revisionId: saved.latestVersion.id, payload })
 }
 
-async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAppWriteInput<UpdateMcpAppInput>): Promise<McpAppSummary> {
+async function updateMcpAppOnPrimary({ context, resolveTools, storageEnabled, ...source }: McpAppWriteInput<UpdateMcpAppInput>): Promise<McpAppSummary> {
   const parsed = updateMcpAppInputSchema.safeParse(source)
   if (!parsed.success) throw new McpAppError(400, "invalid_mcp_app_input", "Provide appId, expectedRevisionId, and complete replacement artifact source, title, text fallback, and uniquely named tools.")
   const input = parsed.data
@@ -419,25 +407,21 @@ async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
   const current = await editableApp(context, id)
   if (current.version.id !== expectedId) throw new McpAppError(409, "mcp_app_revision_conflict", "This artifact has changed. Read it again before updating.")
   const pluginId = normalizeDenTypeId("plugin", current.payload.pluginId)
-  // Omitted CSS, description, and tools keep the App's current ones; stored
-  // tools stay as published instead of being resolved again.
   const resolved = input.tools ? await resolveTools(input.tools) : current.payload.tools
-  // An omitted public keeps the App's current choice, like its tools.
   const isPublic = input.public ?? current.payload.public === true
-  if (isPublic) await requirePublishable(resolved)
+  const storage = requireStorage({ declared: input.storage, current: current.payload.storage, enabled: storageEnabled === true, tools: resolved })
+  if (isPublic) await requirePublishable(resolved, storage)
   const isSite = input.site ?? current.payload.site === true
-  // Only a new choice is checked, so an App keeps updating while the feature is off.
   if (input.publicName) await requirePublicNameFree({ name: input.publicName, isPublic, appId: id })
   const workflows = input.tools ? await workflowsToAdd(context, pluginId, workflowTools(resolved)) : []
+  const { storage: _declared, ...authored } = input
   const compiled = await compile({
-    ...input,
+    ...authored,
     public: isPublic,
     site: isSite,
     cssSource: input.cssSource ?? storedSource(current.version, current.payload).cssSource,
     description: input.description ?? current.payload.description ?? undefined,
-  }, pluginId, throughPlugin(resolved, pluginId))
-  // Rechecked after compiling, outside the transaction so a slow check never
-  // holds the row lock and a second pool connection at once.
+  }, pluginId, throughPlugin(resolved, pluginId), storage)
   await requireEditor(context, id)
   await addWorkflows(context, pluginId, workflows)
   const organizationId = context.organizationContext.organization.id
@@ -479,10 +463,96 @@ async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
   return updated
 }
 
-export async function readMcpApp(input: { context: PluginArchActorContext; appId: string }): Promise<ReadMcpAppOutput> {
+type PublicSharingBlocker = "tools" | "storage"
+type PublicSharingState = { appId: string; revisionId: string; public: boolean; canPublish: boolean; blockedBy: PublicSharingBlocker | null }
+
+function publicSharingBlocker(payload: McpAppCompiledRevision): PublicSharingBlocker | null {
+  if (payload.tools.length > 0) return "tools"
+  return payload.storage ? "storage" : null
+}
+
+function publicSharingState(versionId: string, id: string, payload: McpAppCompiledRevision): PublicSharingState {
+  const blockedBy = publicSharingBlocker(payload)
+  const canPublish = blockedBy === null
+  return { appId: id, revisionId: versionId, public: payload.public === true && canPublish, canPublish, blockedBy }
+}
+
+export function changeMcpAppPublicSharing(input: {
+  context: PluginArchActorContext
+  appId: string
+  change?: { public: boolean; expectedRevisionId: string }
+}): Promise<PublicSharingState> {
+  return withPrimaryReads(async () => {
+    if (!env.appMcpServersEnabled) return notFound()
+    const id = appId(input.appId)
+    const organizationId = input.context.organizationContext.organization.id
+    if (!await activeApp(organizationId, id)) return notFound()
+    await requirePluginArchResourceRole({ context: input.context, resourceId: id, resourceKind: "config_object", role: "manager" })
+    const change = input.change
+    if (!change) {
+      const version = await latestRevision(organizationId, id)
+      const payload = version && compiledRevision(version)
+      if (!version || !payload) return notFound()
+      return publicSharingState(version.id, id, payload)
+    }
+    return db.transaction(async (tx) => {
+      const [locked] = await tx.select({ id: ConfigObjectTable.id }).from(ConfigObjectTable).where(and(
+        eq(ConfigObjectTable.organizationId, organizationId),
+        eq(ConfigObjectTable.id, id),
+        eq(ConfigObjectTable.objectType, "app"),
+        eq(ConfigObjectTable.status, "active"),
+        isNull(ConfigObjectTable.deletedAt),
+      )).limit(1).for("update")
+      if (!locked) return notFound()
+      const latest = await latestRevision(organizationId, id, tx)
+      const payload = latest && compiledRevision(latest)
+      if (!latest || !payload) return notFound()
+      if (latest.id !== change.expectedRevisionId) {
+        throw new McpAppError(409, "mcp_app_revision_conflict", "This artifact has changed. Review the latest version before changing its public link.")
+      }
+      if (change.public) {
+        await requirePublishable(payload.tools, payload.storage)
+        if (digest(payload.html) !== payload.resourceDigest || Buffer.byteLength(payload.html) !== payload.htmlBytes) {
+          throw new McpAppError(422, "mcp_app_digest_mismatch", "The artifact revision failed its integrity check.")
+        }
+      }
+      if ((payload.public === true) === change.public) return publicSharingState(latest.id, id, payload)
+      const next: McpAppCompiledRevision = { ...payload }
+      if (change.public) next.public = true
+      else delete next.public
+      const nextId = createDenTypeId("configObjectVersion")
+      const now = new Date(Math.max(Date.now(), latest.createdAt.getTime() + 1))
+      await tx.insert(ConfigObjectVersionTable).values({
+        id: nextId,
+        configObjectId: id,
+        organizationId,
+        createdAt: now,
+        createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+        createdVia: "cloud",
+        isDeletedVersion: false,
+        normalizedPayloadJson: next,
+        rawSourceText: latest.rawSourceText,
+        schemaVersion: MCP_APP_CONFIG_SCHEMA_VERSION,
+        connectorSyncEventId: null,
+        sourceRevisionRef: null,
+      })
+      await tx.update(ConfigObjectTable).set({ updatedAt: now }).where(and(
+        eq(ConfigObjectTable.organizationId, organizationId),
+        eq(ConfigObjectTable.id, id),
+      ))
+      return publicSharingState(nextId, id, next)
+    })
+  })
+}
+
+export async function readMcpApp(input: { context: PluginArchActorContext; appId: string; storageEnabled?: boolean }): Promise<ReadMcpAppOutput> {
   const { version, payload } = await editableApp(input.context, appId(input.appId))
   const source = storedSource(version, payload)
-  return { app: summarizeMcpAppRevision({ appId: version.configObjectId, revisionId: version.id, payload }), ...source }
+  return {
+    app: summarizeMcpAppRevision({ appId: version.configObjectId, revisionId: version.id, payload }),
+    ...source,
+    ...(input.storageEnabled && payload.storage ? { storage: payload.storage } : {}),
+  }
 }
 
 async function accessibleAppPlugins(input: McpAppAccessInput): Promise<Map<string, string>> {
@@ -493,17 +563,11 @@ async function accessibleAppPlugins(input: McpAppAccessInput): Promise<Map<strin
   return apps
 }
 
-/** The Plugin through which the member reaches one App, checked for that App only. */
 async function accessibleAppPlugin(input: McpAppAccessInput & { appId: string }): Promise<string | undefined> {
   const references = await timeMcpApp("den.app-access-check", () => listAccessibleMarketplaceCapabilityReferencesFor({ ...input, configObjectId: input.appId }))
   return references.find((reference) => reference.objectType === "app")?.pluginId
 }
 
-/**
- * Apps the member may use, read without their compiled revisions: every
- * catalog, index, and search lookup would otherwise load each App's HTML.
- */
-/** Each active authored App among these ids, with its latest revision. */
 async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids: DenTypeId<"configObject">[]) {
   if (ids.length === 0) return []
   const rows = await db.select({ id: ConfigObjectTable.id, title: ConfigObjectTable.title, description: ConfigObjectTable.description })
@@ -527,13 +591,11 @@ async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids
   for (const version of versions) if (!latest.has(version.configObjectId)) latest.set(version.configObjectId, version)
   return rows.flatMap((row) => {
     const version = latest.get(row.id)
-    // URL-imported Apps share the object type; only authored revisions have their own server.
     if (!version || version.isDeletedVersion || version.schemaVersion !== MCP_APP_CONFIG_SCHEMA_VERSION) return []
     return [{ ...row, revisionId: version.id }]
   })
 }
 
-/** A one-row indexed lookup: an org without Apps skips the access scan every search would otherwise pay. */
 async function organizationHasApps(organizationId: DenTypeId<"organization">): Promise<boolean> {
   const [row] = await db.select({ id: ConfigObjectTable.id }).from(ConfigObjectTable).where(and(
     eq(ConfigObjectTable.organizationId, organizationId),
@@ -561,14 +623,12 @@ export function listAccessibleMcpApps(input: McpAppAccessInput): Promise<McpAppE
   return timeMcpApp("den.accessible-apps", () => listAccessibleMcpAppsUntimed(input))
 }
 
-/** A cheap check before access-checked App work: is this config object an active App? */
 export async function isActiveMcpApp(input: { organizationId: string; appId: string }): Promise<boolean> {
   const id = mcpAppIdSchema.safeParse(input.appId)
   if (!id.success) return false
   return await activeApp(normalizeDenTypeId("organization", input.organizationId), appId(id.data)) !== null
 }
 
-/** Which revision a row is, without its encrypted payload. */
 type RevisionHead = Pick<Revision, "id" | "schemaVersion" | "isDeletedVersion">
 const revisionHeadColumns = {
   id: ConfigObjectVersionTable.id,
@@ -584,14 +644,6 @@ async function latestRevisionHead(organizationId: DenTypeId<"organization">, id:
   return row ?? null
 }
 
-/**
- * Compiled revisions by their immutable id. A revision row is written once and
- * never updated, so its payload (HTML, CSP, digests and the tools it was
- * published with) is reused instead of read, decrypted and parsed, up to 2 MiB,
- * on every App request. The payload is one encrypted column, so it cannot be
- * read without its HTML. Nothing about who may use an App is kept: Plugin
- * access, the active App and which revision is current are read every request.
- */
 type RevisionContent = { payload: McpAppCompiledRevision; bytes: number; intact?: boolean }
 const REVISION_CONTENT_MAX_BYTES = 16 * 1024 * 1024
 const REVISION_CONTENT_MAX_ENTRIES = 64
@@ -633,8 +685,6 @@ async function revisionContent(organizationId: DenTypeId<"organization">, id: De
 async function accessibleRevisionUncached(input: McpAppAccessInput & { appId: string }) {
   const id = appId(input.appId)
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
-  // Read together: each is a database round trip on every App request. Nothing
-  // from the App or its revision is used unless the member can reach its Plugin.
   const [pluginId, active, head] = await Promise.all([
     accessibleAppPlugin(input),
     activeApp(organizationId, id),
@@ -647,7 +697,6 @@ async function accessibleRevisionUncached(input: McpAppAccessInput & { appId: st
   return { id, pluginId, organizationId, currentRevisionId: head.id, content }
 }
 
-// HTTP callers supply a fresh scope per request. No Plugin access survives that request.
 const requestRevisions = new WeakMap<object, Map<string, ReturnType<typeof accessibleRevisionUncached>>>()
 function accessibleRevision(input: McpAppAccessInput & { appId: string }) {
   if (!input.requestScope) return accessibleRevisionUncached(input)
@@ -659,7 +708,6 @@ function accessibleRevision(input: McpAppAccessInput & { appId: string }) {
   return revision
 }
 
-/** The member's current view of one App's own MCP server. */
 export async function loadMcpAppServerDefinition(input: McpAppAccessInput & { appId: string }): Promise<McpAppServerDefinition> {
   const { id, pluginId, currentRevisionId, content: { payload } } = await accessibleRevision(input)
   return {
@@ -667,7 +715,17 @@ export async function loadMcpAppServerDefinition(input: McpAppAccessInput & { ap
     tools: payload.tools,
     ...(payload.loadsWithLaunch ? { loadsWithLaunch: true } : {}),
     ...(payload.site ? { site: true } : {}),
+    ...(payload.storage ? { storage: payload.storage } : {}),
   }
+}
+
+export async function mcpAppShareLink(input: McpAppAccessInput & { appId: string }): Promise<{ url: string }> {
+  if (!env.appMcpServersEnabled) return notFound()
+  const { id, organizationId } = await accessibleRevision(input)
+  const url = new URL("/artifact", env.webUrl)
+  url.searchParams.set("id", id)
+  url.searchParams.set("org", organizationId)
+  return { url: url.href }
 }
 
 export async function loadMcpAppResource(input: McpAppAccessInput & { appId: string; revisionId: string }): Promise<McpAppResource> {
@@ -675,7 +733,6 @@ export async function loadMcpAppResource(input: McpAppAccessInput & { appId: str
   const { id, pluginId, organizationId, currentRevisionId, content: current } = await accessibleRevision(input)
   let content: RevisionContent | null = current
   if (currentRevisionId !== versionId) {
-    // An earlier revision must still belong to this App before its kept content is used.
     const [head] = await db.select(revisionHeadColumns).from(ConfigObjectVersionTable).where(and(
       eq(ConfigObjectVersionTable.organizationId, organizationId),
       eq(ConfigObjectVersionTable.configObjectId, id),
@@ -685,7 +742,6 @@ export async function loadMcpAppResource(input: McpAppAccessInput & { appId: str
   }
   if (!content) return notFound()
   const { payload } = content
-  // Hashed once per kept revision, not on every read.
   content.intact ??= digest(payload.html) === payload.resourceDigest && Buffer.byteLength(payload.html) === payload.htmlBytes
   if (!content.intact) {
     throw new McpAppError(422, "mcp_app_digest_mismatch", "The artifact revision failed its integrity check.")
@@ -698,7 +754,6 @@ export async function loadMcpAppResource(input: McpAppAccessInput & { appId: str
   }
 }
 
-/** The App a public URL's last segment names: an App id, or a public name some App holds. */
 async function appIdForPublicPath(appIdOrName: string): Promise<DenTypeId<"configObject"> | null> {
   const direct = mcpAppIdSchema.safeParse(appIdOrName)
   if (direct.success) return appId(direct.data)
@@ -710,13 +765,11 @@ async function appIdForPublicPath(appIdOrName: string): Promise<DenTypeId<"confi
   return parsed.success ? appId(parsed.data) : null
 }
 
-/**
- * The current revision of an App marked public, found by its App id or its
- * friendly name, for a visitor who is not signed in. Checked on every request, with no member or Plugin access: the
- * App is active, its newest revision is marked public and has no tools, and
- * its resource integrity checks pass. Unmarking it or adding a tool stops it at once.
- */
-export async function loadPublicMcpApp(input: { appIdOrName: string }): Promise<McpAppResource | null> {
+export function loadPublicMcpApp(input: { appIdOrName: string }): Promise<McpAppResource | null> {
+  return withPrimaryReads(() => loadPublicMcpAppOnPrimary(input))
+}
+
+async function loadPublicMcpAppOnPrimary(input: { appIdOrName: string }): Promise<McpAppResource | null> {
   if (!env.appMcpServersEnabled) return null
   const id = await appIdForPublicPath(input.appIdOrName)
   if (!id) return null
@@ -731,7 +784,7 @@ export async function loadPublicMcpApp(input: { appIdOrName: string }): Promise<
   const content = head ? await revisionContent(app.organizationId, id, head) : null
   if (!head || !content) return null
   const { payload } = content
-  if (payload.public !== true || payload.tools.length > 0) return null
+  if (payload.public !== true || payload.tools.length > 0 || payload.storage) return null
   content.intact ??= digest(payload.html) === payload.resourceDigest && Buffer.byteLength(payload.html) === payload.htmlBytes
   if (!content.intact) return null
   return {
@@ -742,30 +795,6 @@ export async function loadPublicMcpApp(input: { appIdOrName: string }): Promise<
   }
 }
 
-/**
- * Whether a browser at a public URL gets the site page: the App there is
- * public, as loadPublicMcpApp checks, and its newest revision was made a site.
- * Asked with no sign-in, so it is only ever true for an
- * App its editor already shared with everyone.
- */
-export async function isPublicMcpAppSite(input: { appIdOrName: string }): Promise<boolean> {
-  if (!env.appMcpServersEnabled) return false
-  const id = await appIdForPublicPath(input.appIdOrName)
-  if (!id) return false
-  const [app] = await db.select({ organizationId: ConfigObjectTable.organizationId }).from(ConfigObjectTable).where(and(
-    eq(ConfigObjectTable.id, id),
-    eq(ConfigObjectTable.objectType, "app"),
-    eq(ConfigObjectTable.status, "active"),
-    isNull(ConfigObjectTable.deletedAt),
-  )).limit(1)
-  if (!app) return false
-  const head = await latestRevisionHead(app.organizationId, id)
-  const payload = head ? (await revisionContent(app.organizationId, id, head))?.payload : null
-  if (!payload || payload.site !== true || payload.public !== true || payload.tools.length > 0) return false
-  return true
-}
-
-// Opt-in numeric profiling only; never emit request payloads or identities.
 if (process.env.OPENWORK_MCP_APP_TIMINGS === "1") {
   new PerformanceObserver(list => {
     for (const entry of list.getEntries()) if (entry.name.startsWith("openwork.mcp-app.")) {

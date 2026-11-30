@@ -26,6 +26,7 @@ import { freePlanLimitReachedMessage, planLimitReachedMessage } from "../../orga
 import { seatPlanQuoteSchema } from "@openwork/types/den/billing-plans"
 import { DenEmailSendError, sendEmail } from "../../utils/email/send-email.js"
 import { organizationInviteEmailProps } from "../../invitation-email.js"
+import { captureProductEvent, inviteRoleForAnalytics } from "../../product-analytics.js"
 import type { ResourceActionContext, ResourceOrganizationContext } from "./declarative.js"
 import type { OrgRouteVariables } from "./shared.js"
 import {
@@ -69,9 +70,20 @@ const invitationLinkResponseSchema = z.object({
 const invitationEmailFailedSchema = z.object({
   error: z.literal("invitation_email_failed"),
   reason: z.enum(["email_not_configured", "resend_rejected", "resend_network", "nodemailer_rejected"]),
-  message: z.string(),
+  message: z.string().describe("What happened and what to do next. Never contains the email service's own error text."),
   invitationId: denTypeIdSchema("invitation"),
+  memberId: denTypeIdSchema("member").nullable().describe("The invited person's pending membership, as in a successful response."),
 }).meta({ ref: "InvitationEmailFailedError" })
+
+export function invitationEmailFailureMessage(reason: DenEmailSendError["reason"]): string {
+  if (reason === "email_not_configured") {
+    return "The invitation is saved, but no email was sent: this deployment has no email service set up. Share the invite link with them yourself, or ask the deployment administrator to set up email."
+  }
+  if (reason === "resend_rejected") {
+    return "The invitation is saved, but the email service refused the message, so no email was sent. Share the invite link with them yourself, or ask the deployment administrator to check Email in Diagnostics."
+  }
+  return "The invitation is saved, but OpenWork could not confirm the email was sent. Check with them before sending it again, or share the invite link with them yourself."
+}
 
 const inviteEmailDomainNotAllowedSchema = z.object({
   error: z.literal("invite_email_domain_not_allowed"),
@@ -120,13 +132,6 @@ type InvitationRoleValidation =
 
 type PrivilegedInvitationRole = typeof ORGANIZATION_ADMIN_ROLE | typeof ORGANIZATION_SUPER_ADMIN_ROLE
 
-/**
- * Whether the caller may invite someone as an admin or super-admin (role-assignment rules). With the root
- * database it is the quick pre-transaction check, read once per request. With the invitation's
- * write transaction it decides again through it: the caller's permissions are re-resolved and the
- * Admin default set is re-read under share locks, so a concurrent Admin permissions edit
- * serializes with the write (roleAssignmentDenialInTransaction).
- */
 type AdminInvitationCheck = (database: PermissionDatabase, nextRole: PrivilegedInvitationRole) => Promise<RoleAssignmentDenial | null | "organization_not_found">
 
 function adminInvitationCheck(c: PermissionRouteContext): AdminInvitationCheck {
@@ -164,18 +169,6 @@ function adminInvitationCheck(c: PermissionRouteContext): AdminInvitationCheck {
 
 const BUILT_IN_INVITATION_ROLES: ReadonlySet<string> = new Set([ORGANIZATION_MEMBER_ROLE, ORGANIZATION_ADMIN_ROLE, ORGANIZATION_SUPER_ADMIN_ROLE])
 
-/**
- * Which role an invitation may carry. The route marker already requires
- * `invitations.manage`; any role other than `member` also needs
- * `members.update`, and with Permissions on an admin invitation needs every
- * Admin default permission (src/permissions/role-assignment.ts); a super-admin
- * invitation needs the owner or a super-admin. Only Member, Admin and Super
- * admin can be assigned. `database` is the open transaction, if any:
- * inside it `members.update` is re-checked against the caller's permissions
- * resolved through it, and the admin rule is decided through it too
- * (adminInvitationCheck), so a permission change committed after the route
- * check is seen before the invitation is written.
- */
 async function validateInvitationRole(c: PermissionRouteContext, input: {
   role: string
   availableRoles: ReadonlySet<string>
@@ -221,13 +214,6 @@ async function validateInvitationRole(c: PermissionRouteContext, input: {
 
 export type CreateInvitationInput = z.infer<typeof inviteMemberSchema>
 
-/**
- * POST /v1/invitations, callable with an in-process route context
- * (config-blob imports, src/config-blobs/areas/members-people.ts).
- * `sendEmail: false` saves the invitation without sending the invite email
- * (silent invitations for migrations); `memberId` reuses a known-free id for a
- * new placeholder member. Routes pass neither.
- */
 export async function createInvitationAction(
   c: InvitationActionContext,
   payload: ResourceOrganizationContext,
@@ -281,9 +267,6 @@ export async function createInvitationAction(
         .where(eq(OrganizationTable.id, payload.organization.id))
         .for("update")
 
-      // The route checked Invite people before the transaction; re-check it against the inviter's
-      // permissions resolved through the transaction, so a revocation committed since is seen
-      // before anything is written (new and refreshed invitations alike).
       const inviter = await resolvePermissionsForMember({ organizationId: payload.organization.id, memberId: payload.currentMember.id, database: tx })
       if (!inviter.has("invitations.manage")) {
         return { status: "role_error" as const, validation: { ok: false as const, error: "permission" as const, response: permissionDeniedResponse("invitations.manage") } }
@@ -302,8 +285,6 @@ export async function createInvitationAction(
         .for("update")
       const existingInvitation = existingInvitationRows.find((row) => row.status === "pending") ?? null
       const now = new Date()
-      // An expired invitation stops counting as a user; resending it makes it
-      // count again, so it needs a seat like a new invitation.
       const reactivatesExpiredInvitation = Boolean(existingInvitation && existingInvitation.expiresAt <= now)
 
       const existingMembers = await tx
@@ -321,8 +302,6 @@ export async function createInvitationAction(
         if (await invitationHasAdminTeam(tx, existingInvitation)) {
           const permission = await requirePermission(c, "teams.manage_admin")
           if (!permission.ok) return { status: "team_forbidden" as const, response: permission.response }
-          // Re-checked against the inviter resolved through this transaction (above), so a revocation
-          // committed after the request's permissions were read is seen before the refresh is written.
           if (!inviter.has("teams.manage_admin")) return { status: "team_forbidden" as const, response: permissionDeniedResponse("teams.manage_admin") }
         }
         const refreshRole = await validateInvitationRole(c, {
@@ -345,14 +324,9 @@ export async function createInvitationAction(
         }
       }
 
-      // The role was allowed before the transaction; validate it again through the transaction
-      // (members.update and, for admin, the role-assignment rule) so a permission or Admin
-      // permissions change committed since is seen before the invitation is written.
       const writeRole = await validateInvitationRole(c, { role: assignedRole, availableRoles, adminCheck, database: tx })
       if (!writeRole.ok) return { status: "role_error" as const, validation: writeRole }
 
-      // Validate the complete grant before saving or sending the invitation. Omitted
-      // teamId preserves a pending invitation's team when it is resent.
       const teamId = input.teamId === undefined ? existingInvitation?.teamId ?? null : input.teamId
       if (existingInvitation?.teamId && existingInvitation.teamId !== teamId && (await getScimManagedTeamIds(payload.organization.id, tx)).has(existingInvitation.teamId)) return { status: "invalid_team" as const }
       if (teamId || (existingInvitation?.teamId && input.teamId !== undefined)) {
@@ -435,8 +409,6 @@ export async function createInvitationAction(
         invitationOrgMemberId = memberId
       }
 
-      // Preserve the existing pending-member experience, atomically with the
-      // invitation instead of a second browser request after the email is sent.
       if (invitationOrgMemberId) {
         if (existingInvitation?.teamId && existingInvitation.teamId !== teamId) {
           await tx.delete(TeamMemberTable).where(and(eq(TeamMemberTable.teamId, existingInvitation.teamId), eq(TeamMemberTable.orgMembershipId, invitationOrgMemberId)))
@@ -447,7 +419,6 @@ export async function createInvitationAction(
         }
       }
 
-      // Organization row is already locked FOR UPDATE above; append last.
       const inviterId = normalizeDenTypeId("user", user.id)
       const auditEventIds = await appendDomainChanges(tx, capture, [invitationSavedEvent({
         organizationId: payload.organization.id,
@@ -497,6 +468,12 @@ export async function createInvitationAction(
     }
     if (invitationWrite.status === "plan_limit_reached") {
       const { plan } = invitationWrite.seatEligibility
+      captureProductEvent({
+        event: "den_invite_blocked",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { reason: "plan_limit_reached" },
+      })
       return c.json({
         error: "org_limit_reached",
         limitType: "members",
@@ -507,6 +484,12 @@ export async function createInvitationAction(
     }
     if (invitationWrite.status === "payment_required") {
       const { seatEligibility } = invitationWrite
+      captureProductEvent({
+        event: "den_invite_blocked",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { reason: "payment_required" },
+      })
       const quote = await getSeatPlanQuote({
         organizationId: payload.organization.id,
         currentCount: seatEligibility.currentCount,
@@ -534,8 +517,17 @@ export async function createInvitationAction(
       refreshed,
     } = invitationWrite
     options.onSaved?.(invitationId)
+    captureProductEvent({
+      event: "den_invite_sent",
+      organizationId: payload.organization.id,
+      actor: { userId: payload.currentMember.userId },
+      properties: {
+        role: inviteRoleForAnalytics(assignedRole),
+        refreshed,
+        delivery: options.sendEmail === false ? "link" : "email",
+      },
+    })
 
-    // A new pending invitation, or a resent expired one, counts as a user again.
     const billingMemberId = createdOrgMemberId ?? (reactivatesExpiredInvitation ? invitationOrgMemberId : null)
     if (billingMemberId) {
       await runPostOrganizationMemberChangeHooks({ organizationId: payload.organization.id, memberId: billingMemberId, change: "added" })
@@ -575,10 +567,6 @@ export async function createInvitationAction(
       })
     } catch (error) {
       if (error instanceof DenEmailSendError) {
-        // The invitation row is already persisted (step above). Log at error
-        // level so operators can grep, and return a 502 so the caller can
-        // render a real failure instead of a silent success. The invitation
-        // id is included so the UI can correlate and offer a direct retry.
         logger.error("invite email failed", {
           organization_id: payload.organization.id,
           invitation_id: invitationId,
@@ -589,13 +577,9 @@ export async function createInvitationAction(
         return c.json({
           error: "invitation_email_failed" as const,
           reason: error.reason,
-          message:
-            error.reason === "email_not_configured"
-              ? "The invitation email provider is not configured on this deployment."
-              : error.reason === "resend_network"
-                ? "Could not reach the invitation email provider. The invitation is saved; retry to send again."
-                : `The invitation email provider rejected the send${error.detail ? `: ${error.detail}` : "."}`,
+          message: invitationEmailFailureMessage(error.reason),
           invitationId,
+          memberId: invitationOrgMemberId,
         }, 502)
       }
 
@@ -605,7 +589,6 @@ export async function createInvitationAction(
     return c.json({ invitationId, email, role: assignedRole, expiresAt, inviteToken, memberId: invitationOrgMemberId }, refreshed ? 200 : 201)
 }
 
-/** POST /v1/invitations/:invitationId/cancel, callable with an in-process route context (config-blob imports). */
 export async function cancelInvitationAction(c: InvitationActionContext, payload: ResourceOrganizationContext, rawInvitationId: string, capture: AuditChangeCapture | null) {
     let invitationId: InvitationId
     try {
@@ -637,9 +620,6 @@ export async function cancelInvitationAction(c: InvitationActionContext, payload
       if (invitation.status !== "pending") {
         return { status: "not_pending" as const, invitation }
       }
-      // The route checked Invite people (and, below, Manage Admin teams) against the request's
-      // permissions; re-check them against the caller resolved through this transaction before the
-      // invitation is canceled or its placeholder member removed.
       const canceler = await resolvePermissionsForMember({ organizationId: payload.organization.id, memberId: payload.currentMember.id, database: tx })
       if (!canceler.has("invitations.manage")) return { status: "team_forbidden" as const, response: permissionDeniedResponse("invitations.manage") }
       if (await invitationHasAdminTeam(tx, invitation)) {
@@ -692,7 +672,6 @@ export async function cancelInvitationAction(c: InvitationActionContext, payload
         organizationId: payload.organization.id,
         memberId: invitedMember.id,
         removedByOrgMemberId: payload.currentMember.id,
-        // Re-checked in the removal's own transaction too.
         requiredPermission: "invitations.manage",
       })
       if (!removed.ok && removed.error !== "member_not_found") {
@@ -722,7 +701,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
     describeRoute({
       tags: ["Invitations"],
       summary: "Create organization invitation",
-      description: "Creates or refreshes a pending organization invitation for an email address and sends the invite email. Returns 502 when the invitation row is persisted but the configured email provider failed to send; the client should surface the error and give the user a retry affordance. Returns 402 with billingUrl when a Free workspace has used its free users: give the user billingUrl to start seat billing, then invite again. Returns 409 org_limit_reached when a Team or Enterprise plan set by OpenWork is full: OpenWork must add seats.",
+      description: "Creates or refreshes a pending organization invitation for an email address and sends the invite email. Returns 502 when the invitation is saved but no email could be sent, including when the deployment has no email service: the invitation and its link stay valid, so tell the user it is saved and offer the invite link (GET /v1/invitations/:invitationId/link) or sending again. Returns 402 with billingUrl when a Free workspace has used its free users: give the user billingUrl to start seat billing, then invite again. Returns 409 org_limit_reached when a Team or Enterprise plan set by OpenWork is full: OpenWork must add seats.",
       responses: {
         200: jsonResponse("Existing invitation refreshed successfully.", invitationResponseSchema),
         201: jsonResponse("Invitation created successfully.", invitationResponseSchema),
@@ -732,7 +711,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
         403: jsonResponse("The caller needs the Invite people permission and a recent sign-in. Inviting with a role other than member also needs Change member roles, and with Permissions on inviting an admin needs every Admin permission; reusing an invitation with Admin team access needs Manage Admin teams.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
         409: jsonResponse("The email address is outside this workspace's allowed domains, or the plan OpenWork set for this workspace has no room for another user.", z.union([inviteEmailDomainNotAllowedSchema, inviteOrgLimitReachedSchema])),
-        502: jsonResponse("The invitation was saved but the email provider rejected or failed to deliver it. Retry by submitting the same email again.", invitationEmailFailedSchema),
+        502: jsonResponse("The invitation was saved but no email was sent, or sending could not be confirmed. Submitting the same email again reuses the invitation and sends again.", invitationEmailFailedSchema),
       },
     }),
     orgPermissionRoute("invitations.manage"),
@@ -791,9 +770,6 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
 
     const availableRoles = await listAssignableRoles(payload.organization.id)
     const adminCheck = adminInvitationCheck(c)
-    // Read, authorize and disclose under the organization row lock that team mutations take
-    // FOR UPDATE (withOrganizationTeamMutation): a concurrent Admin-team grant to this
-    // invitation either commits first and is seen here, or waits until the link is decided.
     const disclosure = await db.transaction(async (tx) => {
       await tx.select({ id: OrganizationTable.id }).from(OrganizationTable)
         .where(eq(OrganizationTable.id, payload.organization.id)).for("share")
@@ -814,8 +790,6 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
       const invitation = invitationRows[0] ?? null
       if (!invitation) return { status: "not_found" as const }
 
-      // Resending returns the token to the caller, so reading the link needs exactly what a
-      // resend needs, re-checked against the caller's permissions resolved through this lock.
       const caller = await resolvePermissionsForMember({ organizationId: payload.organization.id, memberId: payload.currentMember.id, database: tx })
       if (!caller.has("invitations.manage")) {
         return { status: "permission" as const, invitation, response: permissionDeniedResponse("invitations.manage") }

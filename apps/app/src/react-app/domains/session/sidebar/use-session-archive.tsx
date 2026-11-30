@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { Archive, ArchiveRestore } from "lucide-react";
 
@@ -27,10 +27,8 @@ import { clearQueuedSendContext } from "../sync/queued-send-context";
 import { isOrphanedInteraction, terminalToolCallIds } from "../sync/orphaned-interactions";
 import { applySessionArchived } from "../sync/session-sync";
 
-/** Archive or unarchive the open session: one toggle shared by the thread header, palette and shortcut. */
 export type SessionArchiveToggle = { archived: boolean; toggle: () => void };
 
-/** The agent conversation that asked, when the request came through the agent bridge. */
 export type ArchiveRequester = { sessionId: string; title: string | null };
 
 type ArchiveTarget = {
@@ -41,17 +39,18 @@ type ArchiveTarget = {
 export type ArchiveSessionOutcome =
   | { kind: "done" | "cancelled" }
   | { kind: "verification_failed" | "archive_outcome_unknown"; message: string }
-  /** Agent path: the warning goes back through the agent's conversation, never a dialog. */
   | { kind: "target_working" | "self_archive_while_working"; sessionId: string; title: string };
+
+export type ArchiveSessionRef = { workspaceId: string; sessionId: string };
+
+type BatchEntry = { target: ArchiveTarget; undo?: { workspaceId: string; sessionId: string; fromKey: string; landingKey: string | null } | null };
 
 export type ArchiveSessionOptions = {
   signal?: AbortSignal;
   requester?: { sessionId: string };
-  /** Agent path: a working target (or the requester's own tree) is refused instead of asking the person. */
   refuseWorking?: boolean;
 };
 
-/** Archive through the engine that owns the session; v1 keeps the desktop main-process transport. */
 function archiveClient(endpoint: ResolvedWorkspaceEndpoint, directory: string) {
   return isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)
     ? createClientV2(endpoint.opencodeBaseUrl, directory, { token: endpoint.token })
@@ -61,14 +60,14 @@ function archiveClient(endpoint: ResolvedWorkspaceEndpoint, directory: string) {
 export function useSessionArchive(input: {
   workspaces: RouteWorkspace[];
   sessionsByWorkspaceId: Record<string, RouteSession[]>;
-  /** The engine that owns the workspace's sessions: v2 (`/opencode2`) when its server routes chat there. */
   endpointForSessionWorkspace: (workspace: RouteWorkspace) => ResolvedWorkspaceEndpoint | null;
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
   draftScope: string | null;
   navigateToWorkspaceSession: (workspaceId: string, sessionId: string | null, options?: { replace: boolean }) => void;
   reloadWorkspaceSessions: (workspaceId: string) => Promise<unknown>;
-  onArchivedChange: (workspaceId: string, sessionId: string, archived: boolean) => void;
+  previewArchivedChange?: (workspaceId: string, sessionId: string, archived: boolean) => () => void;
+  onArchivedChange: (workspaceId: string, sessionId: string, archived: boolean, saved: Pick<RouteSession, "time">) => void;
 }) {
   const location = useLocation();
   const current = useRef({ input, location });
@@ -81,11 +80,13 @@ export function useSessionArchive(input: {
   const mounted = useRef(true);
   const pending = useRef<((outcome: ArchiveSessionOutcome) => void) | null>(null);
   const settle = (kind: "done" | "cancelled"): ArchiveSessionOutcome => ({ kind });
+  const batch = useRef<BatchEntry[] | null>(null);
+  const idle = useRef<Promise<void>>(Promise.resolve());
   const undoNavigation = useRef<{
     workspaceId: string; sessionId: string; fromKey: string; landingKey: string | null;
   } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const undo = undoNavigation.current;
     if (!undo || location.key === undo.fromKey || undo.landingKey === location.key) return;
     if (!undo.landingKey && location.pathname === workspaceSessionRoute(undo.workspaceId, null)) undo.landingKey = location.key;
@@ -111,31 +112,53 @@ export function useSessionArchive(input: {
     pending.current = null;
   }
 
+  function refreshSessions(workspaceId: string) {
+    if (!mounted.current) return;
+    void current.current.input.reloadWorkspaceSessions(workspaceId).catch(error => {
+      if (mounted.current) toast.error("Could not refresh sessions", { description: String(error) });
+    });
+  }
+
+  function returnToSession(undo: NonNullable<typeof undoNavigation.current>) {
+    if (!mounted.current || undoNavigation.current !== undo) return;
+    undoNavigation.current = null;
+    const now = current.current;
+    if (now.input.selectedWorkspaceId !== undo.workspaceId) return;
+    if (now.location.key !== undo.fromKey && (now.location.key !== undo.landingKey
+      || now.location.pathname !== workspaceSessionRoute(undo.workspaceId, null))) return;
+    writeLastSessionFor(undo.workspaceId, undo.sessionId);
+    now.input.navigateToWorkspaceSession(undo.workspaceId, undo.sessionId, { replace: true });
+  }
+
   async function restore(target: ArchiveTarget, announce: boolean, undo?: typeof undoNavigation.current) {
+    if (!mounted.current || busy.current || pending.current) return false;
+    busy.current = true;
     const { workspace, endpoint, sessionId } = target;
+    const clearPreview = current.current.input.previewArchivedChange?.(workspace.id, sessionId, false);
     try {
-      await setSessionArchived(archiveClient(endpoint, workspace.path), sessionId, false, workspace.path);
-      await Promise.all([...new Set([workspace.id, endpoint.workspaceId])].map(id => applySessionArchived(id, sessionId, false)));
-      const now = current.current;
-      if (mounted.current) now.input.onArchivedChange(workspace.id, sessionId, false);
-      if (mounted.current && undo && undoNavigation.current === undo
-        && now.input.selectedWorkspaceId === workspace.id && !now.input.selectedSessionId
-        && now.location.pathname === workspaceSessionRoute(workspace.id, null)
-        && (now.location.key === undo.landingKey || now.location.key === undo.fromKey)) {
-        undoNavigation.current = null;
-        writeLastSessionFor(workspace.id, sessionId);
-        now.input.navigateToWorkspaceSession(workspace.id, sessionId, { replace: true });
+      const saved = await setSessionArchived(archiveClient(endpoint, workspace.path), sessionId, false, workspace.path);
+      if (mounted.current) {
+        current.current.input.onArchivedChange(workspace.id, sessionId, false, saved);
+        if (undo) returnToSession(undo);
       }
-      if (mounted.current) await now.input.reloadWorkspaceSessions(workspace.id);
-      if (announce) showUndo(target, false);
-      return true;
     } catch (error) {
-      toast.error(t("session_management.unarchive_failed"), { description: error instanceof Error ? error.message : String(error) });
+      if (mounted.current) toast.error(t("session_management.unarchive_failed"), { description: error instanceof Error ? error.message : String(error) });
+      refreshSessions(workspace.id);
       return false;
+    } finally {
+      if (mounted.current) clearPreview?.();
+      busy.current = false;
     }
+    void Promise.all([...new Set([workspace.id, endpoint.workspaceId])].map(id => applySessionArchived(id, sessionId, false))).catch(error => {
+      if (mounted.current) toast.error("Could not refresh sessions", { description: String(error) });
+    });
+    refreshSessions(workspace.id);
+    if (announce && mounted.current) showUndo(target, false);
+    return true;
   }
 
   function showUndo(target: ArchiveTarget, archived: boolean, undo?: typeof undoNavigation.current) {
+    if (batch.current) { batch.current.push({ target, undo }); return; }
     const message = archived ? t("session_management.session_archived", { title: target.title }) : t("session_management.session_unarchived");
     toast.undo(<span title={message}>{message}</span>, {
       id: `session-archive:${target.sessionId}`,
@@ -154,6 +177,21 @@ export function useSessionArchive(input: {
   async function archive(target: ArchiveTarget, confirmed: boolean, request?: ArchiveSessionOptions) {
     if (busy.current) return;
     busy.current = true;
+    let markIdle = () => {};
+    idle.current = new Promise<void>(resolve => { markIdle = resolve; });
+    let clearPreview: (() => void) | undefined;
+    let undo: typeof undoNavigation.current = null;
+    let previewStarted = false;
+    const startPreview = () => {
+      if (previewStarted || !mounted.current) return;
+      previewStarted = true;
+      const route = current.current;
+      clearPreview = route.input.previewArchivedChange?.(target.workspace.id, target.sessionId, true);
+      if (route.input.selectedWorkspaceId !== target.workspace.id || route.input.selectedSessionId !== target.sessionId) return;
+      undo = { workspaceId: target.workspace.id, sessionId: target.sessionId, fromKey: route.location.key, landingKey: null };
+      undoNavigation.current = undo;
+      route.input.navigateToWorkspaceSession(target.workspace.id, null, { replace: true });
+    };
     const refusal = (kind: "target_working" | "self_archive_while_working"): ArchiveSessionOutcome =>
       ({ kind, sessionId: target.sessionId, title: target.title });
     const askUser = () => {
@@ -163,8 +201,6 @@ export function useSessionArchive(input: {
     };
     const { workspace, endpoint, sessionId, draftScope } = target;
     const baseUrl = endpoint.opencodeBaseUrl;
-    // Finite archive verification must not queue behind retained renderer SSEs.
-    // Keep the same safety checks; only the desktop HTTP transport changes.
     const client = archiveClient(endpoint, workspace.path);
     const releases = new Map<string, () => void>();
     const controller = new AbortController();
@@ -214,12 +250,24 @@ export function useSessionArchive(input: {
       });
     };
     let archived = false;
-    let patchDispatched = false;
+    let patch: ReturnType<typeof setSessionArchived> | undefined;
     try {
       checkDeadline();
+      const records = useSessionActivityStore.getState().recordsByWorkspaceId;
+      const knownWorking = [workspace.id, endpoint.workspaceId].some(workspaceId => {
+        const seen = new Set<string>();
+        const working = (id: string): boolean => {
+          if (seen.has(id)) return false;
+          seen.add(id);
+          const record = records[workspaceId]?.[id];
+          return localWork(id) || sessionNeedsStop(baseUrl, id) || sessionHasPendingSubmission(baseUrl, id)
+            || hasPendingQueuedAdmission(getQueuedDrainState(id))
+            || Boolean(record && (record.status !== "idle" && record.status !== "error" || record.childSessionIds.some(working)));
+        };
+        return working(sessionId);
+      });
+      if (!confirmed && !request?.refuseWorking && !knownWorking) startPreview();
       const readTree = () => readSessionTree(client, sessionId, workspace.path, options);
-      // Native Stop reaches the root immediately, concurrent with discovery.
-      // Archive also accounts for older/background subtasks that would be hidden.
       let rootStop: Promise<void> | undefined;
       if (confirmed) {
         if (mounted.current) { setStopping(true); setError(null); }
@@ -229,8 +277,6 @@ export function useSessionArchive(input: {
         void rootStop.catch(() => {});
       }
       const ids = await bounded(readTree());
-      // The requester is running by construction (it is issuing this call), so
-      // archiving itself or an ancestor would stop its own turn mid-conclusion.
       if (!confirmed && request?.refuseWorking && target.requestedBy && ids.includes(target.requestedBy.sessionId)) {
         closeDialog(refusal("self_archive_while_working"));
         return;
@@ -259,8 +305,6 @@ export function useSessionArchive(input: {
           }
           if (idle) dispatchQueuedDrain(id, { type: "idle_reconciled", observedAt, terminalObserved });
           else dispatchQueuedDrain(id, { type: "busy_observed" });
-          // A request whose tool call already ended was abandoned by the engine
-          // without a rejection; nobody can answer it, so it is not open work.
           const terminal = terminalToolCallIds(messages);
           const unanswered = (request: { sessionID: string; tool?: { messageID: string; callID: string } }) =>
             request.sessionID === id && !isOrphanedInteraction(request.tool, terminal);
@@ -295,32 +339,37 @@ export function useSessionArchive(input: {
       checkDeadline();
       for (const id of ids) cancelLocal(id);
       checkDeadline();
-      patchDispatched = true;
-      await bounded(setSessionArchived(client, sessionId, true, workspace.path, options));
+      if (!request?.refuseWorking) startPreview();
+      patch = setSessionArchived(client, sessionId, true, workspace.path, options);
+      const saved = await bounded(patch);
       archived = true;
-      if (mounted.current) current.current.input.onArchivedChange(workspace.id, sessionId, true);
+      startPreview();
+      if (mounted.current) {
+        current.current.input.onArchivedChange(workspace.id, sessionId, true, saved);
+        clearPreview?.();
+        clearPreview = undefined;
+      }
       for (const id of ids) clearQueuedSendContext(id);
       if (readLastSessionFor(workspace.id) === sessionId) writeLastSessionFor(workspace.id, null);
       useWorkbenchStore.getState().archiveTab({ workspaceId: workspace.id, sessionId });
-      const route = current.current;
-      const navigated = mounted.current && route.input.selectedWorkspaceId === workspace.id && route.input.selectedSessionId === sessionId;
-      const undo = navigated ? { workspaceId: workspace.id, sessionId, fromKey: route.location.key, landingKey: null } : null;
-      if (undo) undoNavigation.current = undo;
-      if (navigated) route.input.navigateToWorkspaceSession(workspace.id, null, { replace: true });
+      refreshSessions(workspace.id);
       await bounded(Promise.all([...new Set([workspace.id, endpoint.workspaceId])].map(id => applySessionArchived(id, sessionId, true))));
       closeDialog(settle("done"));
-      showUndo(target, true, undo);
-      if (mounted.current) await bounded(current.current.input.reloadWorkspaceSessions(workspace.id));
+      if (mounted.current) showUndo(target, true, undo);
     } catch (error) {
       const cause = error instanceof Error ? error.message : String(error);
-      const message = patchDispatched && !archived
+      const message = patch && !archived
         ? `Archive outcome is unknown. The request may have been applied; check the session before retrying. ${cause}`
         : cause;
       const outcome: ArchiveSessionOutcome = archived ? settle("done") : {
-        kind: patchDispatched ? "archive_outcome_unknown" : "verification_failed", message,
+        kind: patch ? "archive_outcome_unknown" : "verification_failed", message,
       };
+      if (patch && !archived) {
+        refreshSessions(workspace.id);
+        void patch.then(() => refreshSessions(workspace.id), () => {});
+      }
       if (mounted.current && confirmed && !archived) {
-        setError(patchDispatched ? message : `The session has not been archived. ${message}`);
+        setError(patch ? message : `The session has not been archived. ${message}`);
         pending.current?.(outcome);
         pending.current = null;
       } else {
@@ -328,12 +377,17 @@ export function useSessionArchive(input: {
         closeDialog(outcome);
       }
     } finally {
+      if (mounted.current && !archived) {
+        clearPreview?.();
+        if (undo) returnToSession(undo);
+      }
       clearTimeout(timer);
       signal.removeEventListener("abort", rejectAborted);
       controller.abort();
       activeController.current = null;
       for (const release of releases.values()) release();
       busy.current = false;
+      markIdle();
       if (mounted.current) setStopping(false);
     }
   }
@@ -347,6 +401,7 @@ export function useSessionArchive(input: {
   }
 
   function resolveTarget(sessionId: string, options?: ArchiveSessionOptions, workspaceId?: string): ArchiveTarget | { error: string } {
+    const input = current.current.input;
     const workspace = input.workspaces.find(workspace => (!workspaceId || workspace.id === workspaceId)
       && input.sessionsByWorkspaceId[workspace.id]?.some(session => session.id === sessionId));
     if (!workspace) return { error: "Session was not found in the current session list" };
@@ -358,7 +413,6 @@ export function useSessionArchive(input: {
     return { workspace, endpoint, sessionId, title, draftScope: input.draftScope, requestedBy };
   }
 
-  // Explicit UI owner; the agent's existing archiveSession contract stays unchanged.
   function archiveSessionInWorkspace(workspaceId: string, sessionId: string, archived: boolean): Promise<ArchiveSessionOutcome> {
     if (!workspaceId) return Promise.resolve({ kind: "verification_failed", message: "The session's workspace is missing." });
     return archiveOwnedSession(sessionId, archived, undefined, workspaceId);
@@ -382,9 +436,43 @@ export function useSessionArchive(input: {
     });
   }
 
+  function showBatchUndo(entries: BatchEntry[], archived: boolean) {
+    const count = entries.length;
+    const message = archived ? t("session_management.sessions_archived", { count }) : t("session_management.sessions_unarchived", { count });
+    toast.undo(<span title={message}>{message}</span>, {
+      id: `session-archive-batch:${entries.map(({ target }) => target.sessionId).join(",")}`,
+      icon: archived ? Archive : ArchiveRestore,
+      undo: { label: t("common.undo"), onClick: () => {
+        if (!mounted.current) return;
+        if (archived) void (async () => { for (const { target, undo } of entries) await restore(target, false, undo); })();
+        else void archiveSessionsInWorkspaces(entries.map(({ target }) => ({ workspaceId: target.workspace.id, sessionId: target.sessionId })), true);
+      } },
+      closeLabel: t("common.close"),
+    });
+  }
+
+  async function archiveSessionsInWorkspaces(refs: readonly ArchiveSessionRef[], archived: boolean): Promise<ArchiveSessionOutcome[]> {
+    if (busy.current || pending.current || batch.current) return [settle("cancelled")];
+    const entries: BatchEntry[] = [];
+    const outcomes: ArchiveSessionOutcome[] = [];
+    batch.current = entries;
+    try {
+      for (const ref of refs) {
+        if (!mounted.current) break;
+        outcomes.push(await archiveSessionInWorkspace(ref.workspaceId, ref.sessionId, archived));
+        await idle.current;
+      }
+    } finally {
+      batch.current = null;
+    }
+    if (entries.length > 0 && mounted.current) showBatchUndo(entries, archived);
+    return outcomes;
+  }
+
   return {
     archiveSession,
     archiveSessionInWorkspace,
+    archiveSessionsInWorkspaces,
     archiveDialog: (
       <AlertDialog open={target !== null} onOpenChange={open => { if (!open && !busy.current) closeDialog(settle("cancelled")); }}>
         <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">

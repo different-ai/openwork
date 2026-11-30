@@ -1,9 +1,12 @@
+import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { registerNativeMcpEvents } from "../native-mcp-events/mcp.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { registerMcpEventTools } from "../mcp-events/tools.js"
 import { createAgentMcpServer, WORKFLOW_SAVE_INSTRUCTIONS } from "./agent-server.js"
 export { createAgentMcpServer, AGENT_MCP_INSTRUCTIONS, LEGACY_AGENT_MCP_INSTRUCTIONS, AGENT_MCP_GUIDANCE_URI } from "./agent-server.js"
 import { appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
+import type { BuildAnAppSkillOptions } from "./build-an-app-skill.js"
+import type { McpAppStorage } from "@openwork/types/mcp-app"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing"
 import {
   McpServer,
@@ -28,14 +31,14 @@ import { getMcpResourceContext, isFirstPartyMcpPrincipal, mcpPrincipalCredential
 import { AUDIT_UNAVAILABLE_TOOL_MESSAGE, AuditUnavailableError, auditUnavailableToolResult, mcpAuditPrincipal, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus } from "../audit/mcp-service-audit.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { agentCheckRequestsAvailable, registerAgentCheckRequestTool } from "./agent-check-request.js"
+import { AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, registerAgentMemoryTools } from "./agent-memory-tools.js"
+import { AGENT_CONNECTOR_REQUEST_TOOL_NAME, registerAgentConnectorRequestTool } from "./agent-connector-request.js"
+import { HARNESS_FEEDBACK_INSTRUCTIONS, harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getCatalog, protectedResourceMetadata, protectedResourceMetadataRoute } from "./index.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
 import { createScopedAgentMcpHttpHandlers, type AgentMcpAudience } from "./agent-http.js"
-import { connectToolView, connectToolViewOverride, isOpenWorkEngineClient, requestClientInfo, type ConnectClientInfo } from "./connect-tool-view.js"
 import { remoteSessionDirectTools } from "./remote-session-tools.js"
-import { CONNECTION_STATUS_TOOL_NAME, registerConnectFullTools, registerConnectionStatusTool, type CapabilityCall } from "./connect-full-tools.js"
-import { connectFullToolNamespace, loadConnectFullTools, loadConnectServices, type ConnectFullToolScope } from "./connect-full-tool-sources.js"
-import { engineToolName, withRelatedWords } from "./engine-tool-view.js"
+import { registerConnectFullTools, type CapabilityCall } from "./connect-full-tools.js"
 import { rejectStandaloneSseResponse } from "./standalone-sse.js"
 import { appLogger } from "../observability/logger.js"
 import {
@@ -45,13 +48,15 @@ import {
   type CapabilityMatch,
 } from "./search.js"
 import { mcpMemberForToken, resolveMcpMember, resolveMcpMemberIdentity } from "./external-capabilities.js"
-import { executeMarketplaceCapability, listAccessibleMarketplaceSkillDescriptors, listAccessibleMarketplaceSkillSources, parseMarketplaceCapabilityName, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
-import { registerSkillsExtension, resolveSkills, type ResolvedSkill } from "./skills-extension.js"
+import { executeMarketplaceCapability, listAccessibleMarketplaceSkillDescriptors, listAccessibleMarketplaceSkillSources, parseMarketplaceCapabilityName, readMarketplaceSkillFiles, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
+import { findSkillFile, registerSkillsExtension, resolveSkills, type ResolvedSkill } from "./skills-extension.js"
+import { readSkillFileBytes } from "../skill-file-blobs.js"
+import { skillFileMimeType, skillFileText } from "../skill-files.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { automationService } from "../automations/service.js"
 import { AGENT_AUTOMATION_INDEX_LIMIT, registerAgentAutomationResources } from "./automation-index.js"
 import { env } from "../env.js"
-import { getOrganizationFeatures } from "../features.js"
+import { cachedOrganizationFeatureContext } from "../features.js"
 import { getOrganizationContextForUser } from "../orgs.js"
 import { executeLiveArtifactWorkflow, getWorkflowDetail, getWorkflowSnapshot } from "../workflows.js"
 import { artifactFreshness } from "../workflow-artifacts.js"
@@ -66,7 +71,6 @@ import {
 } from "./builtin-skills.js"
 import {
   buildCapabilityToolTree,
-  capabilitySearchMatch,
   liveArtifactConnectionFailure,
   createCapabilityRegistryContext,
   executeCapability,
@@ -113,8 +117,13 @@ import {
   supportsConnectNativeSkills,
 } from "./connect-mcp-server-index.js"
 import { registerAgentSkillTools } from "./skill-created-app.js"
-import { registerAgentSkillCatalogTools, standardSkillMarkdown, type RemoteSkillSource } from "./skill-tools.js"
-import { isSkillDocumentUri, readCachedSkill, rememberSkillRead, skillReadResponse } from "./skill-read-cache.js"
+import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, upsertAgentConfigObjectSkillGrant } from "../personal-agents/agent-member.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
+import { listTeamsForMember } from "../member-teams.js"
+import { personalAgentExecution, personalAgentRunId } from "./workbot-turn-limits.js"
+import { GET_SKILL_TOOL_NAME, LIST_SKILLS_TOOL_NAME, registerAgentSkillCatalogTools, standardSkillMarkdown, type RemoteSkillSource } from "./skill-tools.js"
+import { isSkillDocumentUri, isSkillFileUri, readCachedSkill, rememberSkillRead, skillReadResponse } from "./skill-read-cache.js"
 import {
   parseSkillSyncRequest,
   skillBatchResponse,
@@ -131,6 +140,7 @@ import {
 import { needsGeneratedArtifactCatalog } from "./generated-artifact-catalog-request.js"
 import { AppBuilderError, mcpAppLaunchResult, registerAppBuilderTools, searchMcpApps } from "./app-builder-tools.js"
 import { resolveMcpAppTools } from "./app-tools.js"
+import { bindMcpAppStorage, registerAppStorageTools } from "./app-storage-tools.js"
 import { createMcpApp, isActiveMcpApp, listAccessibleMcpApps, loadMcpAppServerDefinition, McpAppError, readMcpApp, updateMcpApp, type McpAppEntry } from "../mcp-apps.js"
 import {
   createConfigObjectVersion,
@@ -183,41 +193,6 @@ const connectionStatusOutputSchema = openworkCloudMcpConnectionActionSchema.exte
   }),
 })
 
-// Matches take the MCP tool shape with `connectStandardTools`, and keep the older
-// fields either way for desktops released before it.
-const capabilityMatchOutputSchema = z.object({
-  name: z.string(),
-  description: z.string().optional(),
-  inputSchema: z.record(z.string(), z.unknown()).optional(),
-  method: z.string().optional(),
-  path: z.string().optional(),
-  score: z.number().optional(),
-  summary: z.string().optional(),
-  pathParams: z.array(z.string()).optional(),
-  queryParams: z.array(z.string()).optional(),
-  hasBody: z.boolean().optional(),
-  bodySchema: z.unknown().optional(),
-  querySchema: z.unknown().optional(),
-  argumentsSchema: z.unknown().optional(),
-  invocation: z.object({ argumentsField: z.literal("body") }).optional(),
-  readOnly: z.boolean().optional(),
-  outputSchema: z.unknown().optional(),
-  annotations: z.object({
-    title: z.string().optional(),
-    readOnlyHint: z.boolean().optional(),
-    destructiveHint: z.boolean().optional(),
-    idempotentHint: z.boolean().optional(),
-    openWorldHint: z.boolean().optional(),
-  }).optional(),
-  schemaDigest: z.string().optional(),
-  kind: z.string().optional(),
-  mcpApp: z.object({ resourceUri: z.string() }).optional(),
-  status: z.string().optional(),
-  hint: z.string().optional(),
-  connectionStatus: connectionStatusOutputSchema.optional(),
-  scriptPath: z.string().optional(),
-}).passthrough()
-
 const legacyCapabilityMatchOutputSchema = z.object({
   name: z.string(),
   method: z.string(),
@@ -242,13 +217,6 @@ const legacyCapabilityMatchOutputSchema = z.object({
   scriptPath: z.string().optional(),
 }).passthrough()
 
-export const MCP_TOOL_SEARCH_CAPABILITIES_OUTPUT_SCHEMA = z.object({
-  matches: z.array(capabilityMatchOutputSchema),
-  connectionAction: connectionActionPayloadSchema.optional(),
-  connectorCatalog: connectorCatalogSchema.optional(),
-  hint: z.string().optional(),
-})
-
 export const SEARCH_CAPABILITIES_OUTPUT_SCHEMA = z.object({
   matches: z.array(legacyCapabilityMatchOutputSchema),
   connectionAction: connectionActionPayloadSchema.optional(),
@@ -262,10 +230,9 @@ async function mcpRequestInfo(request: Request): Promise<{
   resourceUri: string | null
   generatedCatalog: boolean
   toolName: string | null
-  clientInfo: ConnectClientInfo | null
   skillSync: SkillSyncRequest | null
 }> {
-  if (request.method.toUpperCase() !== "POST") return { id: null, method: null, resourceUri: null, generatedCatalog: false, toolName: null, clientInfo: null, skillSync: null }
+  if (request.method.toUpperCase() !== "POST") return { id: null, method: null, resourceUri: null, generatedCatalog: false, toolName: null, skillSync: null }
   const body: unknown = await request.clone().json().catch(() => null)
   const id = typeof body === "object" && body !== null && "id" in body && (typeof body.id === "string" || typeof body.id === "number")
     ? body.id
@@ -282,7 +249,7 @@ async function mcpRequestInfo(request: Request): Promise<{
   const resourceUri = params && "uri" in params && typeof params.uri === "string" ? params.uri : null
   const toolName = method === "tools/call" && params && "name" in params && typeof params.name === "string" ? params.name : null
   return {
-    id, method, resourceUri, generatedCatalog: needsGeneratedArtifactCatalog(method, params), toolName, clientInfo: requestClientInfo(params),
+    id, method, resourceUri, generatedCatalog: needsGeneratedArtifactCatalog(method, params), toolName,
     skillSync: method === "resources/read" ? parseSkillSyncRequest(params) : null,
   }
 }
@@ -290,12 +257,6 @@ async function mcpRequestInfo(request: Request): Promise<{
 export const AGENT_SKILL_INDEX_URI = "skill://index.json"
 export const AGENT_SKILL_INDEX_SCHEMA = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
 
-/**
- * The skill index. With `resolved`, the index
- * says `delivery: "native"` and each entry carries its SKILL.md digest and size,
- * or why it is withheld, so OpenWork can load skills as native ones and re-read
- * a skill only when its digest changes.
- */
 export function buildAgentSkillIndex(skills: RemoteSkillDescriptor[], resolved?: ResolvedSkill[]) {
   const byCapability = new Map(resolved?.map((entry) => [entry.skill.capability, entry]))
   const listed = resolved ? skills.filter((skill) => byCapability.has(skill.capability)) : skills
@@ -315,40 +276,36 @@ export function buildAgentSkillIndex(skills: RemoteSkillDescriptor[], resolved?:
         ...(skill.marketplaceName ? { marketplaceName: skill.marketplaceName } : {}),
         ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
         ...(entry?.content ? { digest: entry.content.digest, size: entry.content.size } : {}),
+        ...(entry?.content?.files.length ? { files: entry.content.files.map((file) => ({ path: file.path, digest: file.digest, size: file.size })) } : {}),
         ...(entry?.blocked ? { setup: entry.blocked } : {}),
       }
     }),
   }
 }
 
-/** Every listed skill's authorized source in one pass: built-ins in memory, marketplace skills batched, no Library use recorded. */
 export async function resolveAgentSkills(input: {
   skills: RemoteSkillDescriptor[]
   organizationId: string
   member: Awaited<ReturnType<typeof resolveMcpMemberIdentity>>
+  buildAnApp?: BuildAnAppSkillOptions
 }): Promise<ResolvedSkill[]> {
   const marketplace = await listAccessibleMarketplaceSkillSources({ organizationId: input.organizationId, member: input.member })
   const sources = new Map<string, RemoteSkillSource>(marketplace)
   for (const skill of input.skills) {
-    const builtin = await executeBuiltinSkillCapability(skill.capability, input.organizationId)
+    const builtin = await executeBuiltinSkillCapability(skill.capability, input.organizationId, input.buildAnApp)
     if (builtin) sources.set(skill.capability, { content: builtin.content, provenance: builtin.provenance })
   }
   return resolveSkills(input.skills, sources)
 }
 
-/** The authorized SKILL.md source behind one listed descriptor, shared by the skill:// resources and get_skill. */
 export async function readRemoteSkillSource(input: {
   skill: RemoteSkillDescriptor
   organizationId: string
   member: Awaited<ReturnType<typeof resolveMcpMemberIdentity>>
-  /**
-   * Whether this read is a Library use. get_skill is the agent loading a skill
-   * to follow it; a skill:// resource read is how hosts fetch skills ahead of
-   * time (OpenWork prefetches every listed one), so it is not.
-   */
   recordUse: boolean
+  buildAnApp?: BuildAnAppSkillOptions
 }): Promise<RemoteSkillSource> {
-  const builtinResult = await executeBuiltinSkillCapability(input.skill.capability, input.organizationId)
+  const builtinResult = await executeBuiltinSkillCapability(input.skill.capability, input.organizationId, input.buildAnApp)
   if (builtinResult) return { content: builtinResult.content, provenance: builtinResult.provenance }
   const marketplace = parseMarketplaceCapabilityName(input.skill.capability)
   if (!marketplace) return null
@@ -362,13 +319,16 @@ export async function readRemoteSkillSource(input: {
   if (!marketplaceResult.ok || marketplaceResult.result.kind !== "skill") return null
   const result = marketplaceResult.result
   if (typeof result.content !== "string") {
-    // Listed but withheld until its plugin is set up: say what unblocks it.
     if (typeof result.status === "string" && typeof result.hint === "string") {
       return { blocked: { status: result.status, message: result.hint, action: result.action ?? null } }
     }
     return null
   }
-  return { content: result.content, provenance: result.provenance }
+  return {
+    content: result.content,
+    provenance: result.provenance,
+    files: await readMarketplaceSkillFiles({ organizationId: input.organizationId, configObjectId: marketplace.configObjectId }),
+  }
 }
 
 const EXECUTE_CAPABILITY_TIMEOUT_MESSAGE = `The capability call exceeded ${EXECUTE_CAPABILITY_TIMEOUT_MS / 1_000}s. Retry once; if it times out again, narrow the request (fewer results, tighter query) and tell the user the service is slow — do NOT tell them to reconfigure or reconnect.`
@@ -377,28 +337,27 @@ function textContent(text: string): { text: string; type: "text" }[] {
   return [{ type: "text", text }]
 }
 
-export function capabilitySearchToolResult<T extends CapabilityMatch>(matches: T[], coverageHint?: string, connectorCatalog?: ConnectorCatalog | null, connectionIntent = false, toolShapes = true) {
+export function capabilitySearchToolResult<T extends CapabilityMatch>(matches: T[], coverageHint?: string, connectorCatalog?: ConnectorCatalog | null, connectionIntent = false, compact = false) {
   const hint = [
     ...(matches.length === 0 ? [connectorCatalog ? "These are setup suggestions, not connected tools. Use their setup actions; adding a connector requires an organization admin." : "No matches. Try broader or different keywords."] : []),
     ...(coverageHint ? [coverageHint] : []),
   ].join(" ")
   const card = connectionIntent ? connectionActionSearchCard(matches) : null
   const result = {
-    matches: toolShapes ? matches.map(capabilitySearchMatch) : matches,
+    matches,
     ...(hint ? { hint } : {}),
     ...(card ? { connectionAction: card } : {}),
     ...(connectorCatalog ? { connectorCatalog } : {}),
   }
   return {
-    // Compact: models read it as well as indented JSON, at about a third fewer tokens.
-    content: textContent(toolShapes ? JSON.stringify(result) : JSON.stringify(result, null, 2)),
+    content: textContent(JSON.stringify(result, null, compact ? undefined : 2)),
     structuredContent: result,
     ...(card ? { _meta: connectionActionAppMeta(card.connectionId) } : {}),
   }
 }
 
 export function connectorSetupToolResult() {
-  return capabilitySearchToolResult([], undefined, connectorCatalogForQuery("", true))
+  return capabilitySearchToolResult([], undefined, connectorCatalogForQuery("", true), false, true)
 }
 
 function capabilityTimeoutResult(capability: string): ExecuteCapabilityToolResult {
@@ -444,13 +403,30 @@ export function registerAgentSkillResources(input: {
   skills: RemoteSkillDescriptor[]
   organizationId: string
   member: Awaited<ReturnType<typeof resolveMcpMemberIdentity>>
-  /** Resolved skills carry digests for native delivery. */
+  buildAnApp?: BuildAnAppSkillOptions
   resolveSkills?: () => Promise<ResolvedSkill[]>
-  /** Hears each SKILL.md served, so a repeat read can skip this request's setup (skill-read-cache.ts). */
   onSkillRead?: (uri: string, text: string) => void
-  /** The client asked for the index as changes against what it holds (skill-index-sync.ts). */
   indexSync?: { revision: string | null; known?: Record<string, string> }
+  fileRead?: { uri: string; resolveSkills: () => Promise<ResolvedSkill[]> }
 }) {
+  const fileRead = input.fileRead
+  if (fileRead) {
+    input.server.registerResource("agent-skill-file", fileRead.uri, {
+      title: fileRead.uri.slice(fileRead.uri.lastIndexOf("/") + 1),
+      description: "A supporting file of an Agent Skill.",
+    }, async () => {
+      const file = findSkillFile(await fileRead.resolveSkills(), fileRead.uri)
+      if (!file) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `No skill file at ${fileRead.uri} is available to you.`)
+      const bytes = await readSkillFileBytes(input.organizationId, file)
+      if (!bytes) throw new ProtocolError(ProtocolErrorCode.InternalError, `The skill file at ${fileRead.uri} could not be read. Try again.`)
+      const text = skillFileText(bytes)
+      return {
+        contents: [text !== null
+          ? { uri: file.uri, mimeType: file.mimeType, text }
+          : { uri: file.uri, mimeType: skillFileMimeType(file.path, false), blob: Buffer.from(bytes).toString("base64") }],
+      }
+    })
+  }
   input.server.registerResource("agent-skills-index", AGENT_SKILL_INDEX_URI, {
     title: "Available Agent Skills",
     description: "Authorized Agent Skills discovery index for this OpenWork member.",
@@ -476,6 +452,7 @@ export function registerAgentSkillResources(input: {
         organizationId: input.organizationId,
         member: input.member,
         recordUse: false,
+        buildAnApp: input.buildAnApp,
       })
       if (!source) {
         throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "Skill is no longer available")
@@ -496,30 +473,6 @@ export function registerAgentSkillResources(input: {
   }
 }
 
-/**
- * The minimal, harness-facing MCP surface: two capability-routing tools, one
- * first-party skill creation App, plus gated Code Mode execution and
- * standards-based Artifact presentation.
- *
- * `/mcp` (index.ts) stays exactly as it is — every catalog operation
- * individually registered, ~129 tools today. That's unchanged and still
- * useful for scripts/admin tooling that want to call a known operation by
- * name directly.
- *
- * `/mcp/agent` is a *different* endpoint for a *different* consumer: the
- * desktop app's "OpenWork Cloud Control" connection, which is what an
- * OpenCode/Claude Code/Codex-style harness actually sees. It always registers
- * `search_capabilities`, `execute_capability`, the direct skill tools
- * `list_skills` and `get_skill`, and `create_skill`, and
- * conditionally registers Code Mode and Artifact presentation tools. Workflows
- * remain discoverable and executable through the same capability-routing
- * tools instead of contributing separate contextual tools. The other ~127
- * operations are not individually callable on this endpoint.
- *
- * Clients that search large tool lists themselves can instead get the full
- * view (connect-tool-view.ts): every capability as its own tool, run by the
- * same executor, in place of search_capabilities and execute_capability.
- */
 export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(app: Hono<T>) {
   const handlers = createScopedAgentMcpHttpHandlers(
     (error) => agentMcpLogger.warn("Agent MCP transport error", { error }),
@@ -552,20 +505,33 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
 
     const requestInfo = await mcpRequestInfo(c.req.raw)
     const method = requestInfo.method
-    // The stateless transport only acknowledges this notification; it needs
-    // none of the member state below.
     if (method === "notifications/initialized" && requestInfo.id === null) {
       return new Response(null, { status: 202 })
     }
     const organizationId = normalizeDenTypeId("organization", principal.organizationId)
+    const personalRun = personalAgentRunId(principal.scopes)
+    if (personalRun !== undefined) {
+      const refusal = await personalAgentRunDispatchRefusal(principal.scopes, organizationId)
+      if (refusal && method !== "tools/call") {
+        return c.json({ jsonrpc: "2.0", id: requestInfo.id, error: { code: -32000, message: refusal.message } })
+      }
+      if (method === "tools/call") {
+        if (requestInfo.id === null) return new Response(null, { status: 202 })
+        const allowed = new Set<string | null>([SEARCH_CAPABILITIES_TOOL_NAME, EXECUTE_CAPABILITY_TOOL_NAME,
+          EXECUTE_CAPABILITY_SCRIPT_TOOL_NAME, LIST_SKILLS_TOOL_NAME, GET_SKILL_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_CONNECTOR_REQUEST_TOOL_NAME])
+        const blocked = refusal ?? (allowed.has(requestInfo.toolName) ? null : personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE))
+        if (blocked) return c.json({ jsonrpc: "2.0", id: requestInfo.id, result: {
+          isError: true, content: textContent(JSON.stringify(blocked)), structuredContent: blocked,
+        } })
+      }
+    }
     const skillReadUri = method === "resources/read" && requestInfo.id !== null && isSkillDocumentUri(requestInfo.resourceUri)
       ? requestInfo.resourceUri
       : null
-    // Several SKILL.md bodies in one read, or one a message is about to use (skill-index-sync.ts).
+    const skillFileReadUri = method === "resources/read" && isSkillFileUri(requestInfo.resourceUri) ? requestInfo.resourceUri : null
     const skillBatch = skillReadUri && requestInfo.skillSync && (requestInfo.skillSync.uris || requestInfo.skillSync.use)
       ? { uris: [...new Set([skillReadUri, ...(requestInfo.skillSync.uris ?? [])])], use: requestInfo.skillSync.use === true }
       : null
-    // Read before the index is built, so a write during the build leaves the client one revision behind, not ahead.
     const indexSync = method === "resources/read" && requestInfo.resourceUri === AGENT_SKILL_INDEX_URI ? requestInfo.skillSync : null
     const inventoryRevision = skillReadUri || indexSync ? await cache.inventory.revision(organizationId) : null
     if (indexSync?.revision && indexSync.revision === inventoryRevision && requestInfo.id !== null) {
@@ -581,39 +547,25 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
 
     const finishIndexTiming = startMcpAppTiming("den.agent-index-read")
     const catalog = await getCatalog(app as unknown as Hono, c.env)
-    const organizationFeatures = await getOrganizationFeatures(organizationId, { userId: principal.userId })
-    // External MCP connections are scoped to the calling MEMBER (grants +
-    // per-member credentials), not just the org — resolve who this token's
-    // user is within the org once per request, reusing the features just read.
+    const { features: organizationFeatures, organizationToolPermissions } = await cachedOrganizationFeatureContext(organizationId, principal.userId)
     const member = await resolveMcpMember({
       userId: principal.userId,
       organizationId: principal.organizationId,
     })
-    // A Workbot turn's token names the connections an admin took away from Workbot (workbot-turn-limits.ts).
     const memberIdentity = member ? mcpMemberForToken(member.identity, principal.scopes) : null
     const connectMcpAppHostSupported = supportsConnectMcpAppHost(
       c.req.header(CONNECT_MCP_APP_HOST_CAPABILITY_HEADER),
     ) && principal.scopes.has(DEN_MCP_APP_HOST_SCOPE)
     const firstPartyToken = isFirstPartyMcpPrincipal(principal)
-    const toolView = connectToolView(requestInfo.clientInfo, {
-      enabled: organizationFeatures.connectStandardTools,
-      override: connectToolViewOverride(c.req.url),
-      firstPartyToken,
-      engineTools: organizationFeatures.connectEngineTools,
-    })
-    // OpenWork's own engine on its rollout: the full view, plus a service directory and related words (engine-tool-view.ts).
-    const engineTools = toolView === "full" && organizationFeatures.connectEngineTools
-      && isOpenWorkEngineClient(requestInfo.clientInfo, firstPartyToken)
-    const audience: AgentMcpAudience = { organizationId, userId: principal.userId, fullTools: toolView === "full" }
+    const audience: AgentMcpAudience = { organizationId, userId: principal.userId }
     const redirectUriBase = resolvePublicOrigin(c.req.raw, env.apiPublicUrl)
-    // Direct service mutations below are audited for the verified token caller
-    // (organization claim + active member), never for tool arguments.
     const auditPrincipal = mcpAuditPrincipal({
       organizationId,
       userId: principal.userId,
       memberId: memberIdentity?.orgMembershipId,
       credentialId: mcpPrincipalCredentialId(principal),
     })
+    const cloudCodingCaller = organizationFeatures.cloudCoding && memberIdentity ? await resolveCloudCodingCaller(principal, c.req.raw.headers) : null
     const capabilityContext = createCapabilityRegistryContext({
       app: app as unknown as Hono,
       env: c.env,
@@ -621,31 +573,59 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       principal,
       organizationId,
       member: memberIdentity,
+      cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
       organizationFeatures,
+    organizationToolPermissions,
       audit: auditPrincipal,
       usageSource: "agent",
     })
-    // Building your own Apps can be turned off for the deployment; MCP Apps
-    // from connected MCP servers work either way.
     const appServersEnabled = env.appMcpServersEnabled
-    const toolShapes = organizationFeatures.connectStandardTools
-    // Resolved once per request, and only by the methods that need it: the
-    // skill resources at discovery time, and list_skills / get_skill on call.
+    const agentExecution = personalAgentExecution(principal.scopes)
+    let skillReaderPromise: Promise<typeof memberIdentity> | null = null
+    const loadSkillReaderMember = (): Promise<typeof memberIdentity> => {
+      skillReaderPromise ??= (async () => {
+        if (!agentExecution || !memberIdentity) return memberIdentity
+        const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+        if (!execContext) return memberIdentity
+        const agentIdentity = await ensurePersonalAgentMember(organizationId, execContext.agentId)
+        if (!agentIdentity || agentIdentity.sponsorMemberId === memberIdentity.orgMembershipId) return memberIdentity
+        const sponsorTeams = await listTeamsForMember({ organizationId, memberId: agentIdentity.sponsorMemberId })
+        return { orgMembershipId: agentIdentity.sponsorMemberId, teamIds: sponsorTeams.map((team) => team.id) }
+      })()
+      return skillReaderPromise
+    }
     let remoteSkillsPromise: Promise<RemoteSkillDescriptor[]> | null = null
     const loadRemoteSkills = (): Promise<RemoteSkillDescriptor[]> => {
-      remoteSkillsPromise ??= (async () => [
-        ...listBuiltinSkillDescriptors(),
-        ...(await listAccessibleMarketplaceSkillDescriptors({
-          organizationId: principal.organizationId,
-          member: memberIdentity,
-        })),
-      ].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability)))()
+      remoteSkillsPromise ??= (async () => {
+        if (agentExecution && memberIdentity) {
+          const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+          if (!execContext || execContext.paused) return []
+          const approvedOnce = await approvedAgentConnectorTools({
+            organizationId,
+            memberId: memberIdentity.orgMembershipId,
+            connectionId: SKILLS_CONNECTION_ID,
+            context: agentApprovalContext(execContext, agentExecution),
+          })
+          const sponsored = await listSponsoredAgentSkills({
+            organizationId: principal.organizationId,
+            agentId: execContext.agentId,
+            callerMemberId: memberIdentity.orgMembershipId,
+            approvedOnce,
+          })
+          return [...sponsored.granted].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
+        }
+        return [
+          ...listBuiltinSkillDescriptors(),
+          ...(await listAccessibleMarketplaceSkillDescriptors({
+            organizationId: principal.organizationId,
+            member: memberIdentity,
+          })),
+        ].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
+      })()
       return remoteSkillsPromise
     }
-    // Only the skill, App builder, Workflow artifact and artifact view tools act
-    // through the organization context, so it loads on first use, once per request.
     let libraryContextPromise: Promise<PluginArchActorContext | null> | null = null
     const loadLibraryContext = (): Promise<PluginArchActorContext | null> => libraryContextPromise ??= (async () => {
       if (!member) return null
@@ -655,17 +635,12 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       })
       return organizationContext ? { organizationContext, memberTeams: member.teams, session: null } : null
     })()
-    // Apps built here are each served as their own MCP server; Connect lists
-    // them in its server index, finds them in search, and builds them.
     const appAccess = { organizationId: principal.organizationId, member: memberIdentity }
     let mcpAppsPromise: Promise<McpAppEntry[]> | null = null
     const loadMcpApps = () => mcpAppsPromise ??= listAccessibleMcpApps(appAccess).catch((error: unknown) => {
       console.error("mcp_app_listing_failed", { organizationId: principal.organizationId, error: error instanceof Error ? error.message : String(error) })
       return []
     })
-    // OpenWork opens an App only through the server index, where Apps fill the
-    // room connections leave. Every usable connection may be listed, so only
-    // Apps that fit beside all of them are offered to open.
     let openableAppsPromise: Promise<McpAppEntry[]> | null = null
     const loadOpenableApps = () => openableAppsPromise ??= (async () => {
       const apps = await loadMcpApps()
@@ -678,24 +653,19 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         console.error("mcp_app_capacity_check_failed", { organizationId: principal.organizationId, error: error instanceof Error ? error.message : String(error) })
         return null
       })
-      // Without the connection count, offer every App rather than call them all past the limit.
       return connections ? apps.slice(0, connectMcpServerIndexAppCapacity(connections.length)) : apps
     })()
-    // Member skill indexes carry digests for OpenWork's native delivery.
-    // The MCP Skills Extension is served and session
-    // instructions list the member's skills, for every MCP client.
     const nativeSkills = Boolean(memberIdentity)
     const skillsExtension = Boolean(memberIdentity)
     let resolvedSkillsPromise: Promise<ResolvedSkill[]> | null = null
+    const buildAnApp: BuildAnAppSkillOptions = { storage: organizationFeatures.artifactStorage }
     const loadResolvedSkills = (): Promise<ResolvedSkill[]> => resolvedSkillsPromise ??= (async () => resolveAgentSkills({
       skills: await loadRemoteSkills(),
       organizationId: principal.organizationId,
-      member: memberIdentity,
+      member: await loadSkillReaderMember(),
+      buildAnApp,
     }))()
     if (skillBatch && requestInfo.id !== null) {
-      // Each body is authorized exactly as a single read is. A body for a
-      // message that uses the skill is a Library use and is never served from
-      // the read cache; a background read is neither.
       const skills = await loadRemoteSkills()
       const contents: Array<{ uri: string; text: string }> = []
       for (const uri of skillBatch.uris) {
@@ -707,7 +677,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           contents.push({ uri, text: cached })
           continue
         }
-        const source = await readRemoteSkillSource({ skill, organizationId: principal.organizationId, member: memberIdentity, recordUse: skillBatch.use })
+        const source = await readRemoteSkillSource({ skill, organizationId: principal.organizationId, member: memberIdentity, recordUse: skillBatch.use, buildAnApp })
         if (!source || "blocked" in source) continue
         const text = standardSkillMarkdown(skill, source.content)
         if (key) rememberSkillRead(key, text)
@@ -716,17 +686,17 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       finishIndexTiming()
       return skillBatchResponse(requestInfo.id, contents)
     }
-    // execute_capability and every full-view tool run capabilities through this one executor.
+    const storageStatusOf = (definition: { app: { appId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
+      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: memberIdentity.orgMembershipId, enabled: organizationFeatures.artifactStorage }).status
+      : undefined
     const executeCapabilityTool = async ({ name, arguments: args, schemaDigest, path, query, body }: CapabilityCall & { schemaDigest?: string }) => {
-      // A built App opens through its own server; anything unavailable falls
-      // through to ordinary execution and its normal error.
-      const plugin = appServersEnabled ? parseMarketplaceCapabilityName(name) : null
+      const plugin = appServersEnabled && !personalRun ? parseMarketplaceCapabilityName(name) : null
       const definition = plugin && await isActiveMcpApp({ organizationId: principal.organizationId, appId: plugin.configObjectId })
         ? await loadMcpAppServerDefinition({ ...appAccess, appId: plugin.configObjectId }).catch(() => null)
         : null
       if (definition) {
         const canOpen = (await loadOpenableApps()).some((app) => app.appId === definition.app.appId)
-        return mcpAppLaunchResult({ app: definition.app, publicOrigin: redirectUriBase, message: `Opened ${definition.app.title}.`, launchInput: args ?? body, canOpen })
+        return mcpAppLaunchResult({ app: definition.app, publicOrigin: redirectUriBase, message: `Opened ${definition.app.title}.`, launchInput: args ?? body, canOpen, storage: storageStatusOf(definition) })
       }
       const result = await executeCapabilityWithBudget({
         capability: name,
@@ -734,8 +704,6 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           executeCapability(capabilityContext, { name, schemaDigest, path, query, body, ...(args === undefined ? {} : { arguments: args }) })
         ),
       })
-      // Only this direct call may hand off to the host's fixed Gmail upload
-      // action. Keep the explicit no-draft failure body; scripts stay errors.
       const native = parseNativeCapabilityName(name)
       if (result.isError === true
         && native?.toolName === "postCapabilitiesGoogleWorkspaceGmailDrafts"
@@ -748,44 +716,39 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
               return { ...result, isError: false }
             }
           } catch {
-            // Non-JSON and unrelated errors retain their original transport.
           }
         }
       }
       return result
     }
-    const loadFullTools = (scope: ConnectFullToolScope) => loadConnectFullTools({
-      ctx: capabilityContext,
-      scope,
-      apps: () => appServersEnabled ? loadOpenableApps() : Promise.resolve([]),
-      execute: executeCapabilityTool,
-    })
     const advertisesInstructions = method === "initialize" || method === "server/discover"
-    // OpenWork's v2 engine already lists these skills natively when Den serves
-    // native delivery; listing them again here sends the model to get_skill too.
     const listsSkillsNatively = nativeSkills && supportsConnectNativeSkills(c.req.header(CONNECT_MCP_APP_HOST_CAPABILITY_HEADER))
+    const harnessFeedback = await harnessFeedbackAvailable(principal)
     const server = createAgentMcpServer({
+      harnessFeedbackInstructions: harnessFeedback ? HARNESS_FEEDBACK_INSTRUCTIONS : undefined,
       appServers: appServersEnabled,
-      toolView,
-      toolShapes,
+      cloudCoding: cloudCodingCaller !== null,
       remoteSessionStatus: Boolean(memberIdentity),
-      remoteSessionEvents: organizationFeatures.mcpThreads && organizationFeatures.nativeMcpEvents,
+      remoteSessionEvents: organizationFeatures.mcpThreads,
       canSendSlackMessages: slackSendAsBotAvailable(capabilityContext),
+      slackRichMessages: organizationFeatures.slackRichMessages,
       myAgent: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE)),
-      myAgentBrief: organizationFeatures.workbotAgentBrief,
+      personalAgents: Boolean(organizationFeatures.personalAgents && memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE) && !capabilityContext.limitedAgentRun),
       skillsExtension,
-      nativeEvents: Boolean(auditPrincipal && organizationFeatures.nativeMcpEvents),
+      nativeEvents: Boolean(auditPrincipal),
       skills: skillsExtension && advertisesInstructions && !listsSkillsNatively ? await loadRemoteSkills() : undefined,
-      engine: engineTools,
-      services: engineTools && advertisesInstructions ? await loadConnectServices(capabilityContext) : undefined,
     })
-    if (auditPrincipal && organizationFeatures.nativeMcpEvents) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: organizationFeatures.mcpThreads })
+    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: organizationFeatures.mcpThreads })
+    if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     if (skillsExtension) registerSkillsExtension(server, loadResolvedSkills)
-    // Your agent's own background check (workbotAgentBrief) may ask for one extra check; no other caller sees it.
-    if (memberIdentity && agentCheckRequestsAvailable({ scopes: principal.scopes, member: true, workbotAgentBrief: organizationFeatures.workbotAgentBrief })) {
+    if (personalRun !== undefined && memberIdentity && organizationFeatures.personalAgents) {
+      registerAgentMemoryTools(server, { organizationId, runId: personalRun, memberId: memberIdentity.orgMembershipId })
+      registerAgentConnectorRequestTool(server, { execution: { kind: "run", id: personalRun }, member: memberIdentity, capabilityContext })
+    }
+    if (memberIdentity && agentCheckRequestsAvailable({ scopes: principal.scopes, member: true })) {
       registerAgentCheckRequestTool(server, { organizationId, memberId: memberIdentity.orgMembershipId, userId: normalizeDenTypeId("user", principal.userId), audit: auditPrincipal })
     }
-    if (organizationFeatures.mcpThreadEvents && auditPrincipal) {
+    if (auditPrincipal) {
       const eventThread = await eventThreadForPrincipal(principal)
       if (eventThread) registerMcpEventTools(server, eventThread, [...principal.scopes], auditPrincipal)
     }
@@ -814,41 +777,49 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         }
       }
       const resolveTools = (tools: Parameters<typeof resolveMcpAppTools>[1]) => resolveMcpAppTools(capabilityContext, tools)
-      // In the full view an App's tools may name full-view tools; Apps store the capability.
-      // OpenWork's engine shows `linear.list_issues` as `linear_list_issues`, so either name works there.
-      const withCapabilities = async <Request extends { tools?: Parameters<typeof resolveMcpAppTools>[1] }>(request: Request): Promise<Request> => {
-        const declared = request.tools ?? []
-        const namespaces = new Set(declared.flatMap((tool) => connectFullToolNamespace(tool.capability) ?? []))
-        const engineNames = engineTools && declared.some((tool) => !/[.:]/.test(tool.capability))
-        if (toolView !== "full" || (namespaces.size === 0 && !engineNames)) return request
-        const tools = (await loadFullTools(engineNames ? "list" : { namespaces })).tools
-        const capabilities = new Map(tools.flatMap((tool) => [[tool.name, tool.capability], [engineToolName(tool.name), tool.capability]] as const))
-        return { ...request, tools: declared.map((tool) => ({ ...tool, capability: capabilities.get(tool.capability) ?? tool.capability })) }
+      const storageEnabled = organizationFeatures.artifactStorage
+      if (storageEnabled && memberIdentity) {
+        const storageMember = memberIdentity
+        registerAppStorageTools({
+          server,
+          scopes: principal.scopes,
+          bind: async (appId) => {
+            const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
+            if (!definition?.storage) return null
+            return {
+              binding: bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: storageMember.orgMembershipId, enabled: true }),
+              usage: { organizationId, memberId: storageMember.orgMembershipId },
+            }
+          },
+        })
       }
       registerAppBuilderTools({
         server,
         scopes: principal.scopes,
         publicOrigin: redirectUriBase,
+        storage: storageEnabled,
         service: {
           prepare: (request) => appOperation(async () => {
             await appActor()
-            const tools = await resolveTools((await withCapabilities(request)).tools ?? [])
+            const tools = await resolveTools(request.tools ?? [])
             await appActor()
             return appAuthoringStarter(request, tools)
           }),
           create: (request) => appOperation(async () => {
             const context = await appActor()
-            const resolved = await withCapabilities(request)
-            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...resolved, context, resolveTools }))
+            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...request, context, resolveTools, storageEnabled }))
           }),
           update: (request) => appOperation(async () => {
             const context = await appActor()
-            const resolved = await withCapabilities(request)
-            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...resolved, context, resolveTools }))
+            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...request, context, resolveTools, storageEnabled }))
           }),
-          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor() })),
+          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor(), storageEnabled })),
         },
         canOpen: async (appId) => (await loadOpenableApps()).some((app) => app.appId === appId),
+        storageStatus: async (appId) => {
+          const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
+          return definition ? storageStatusOf(definition) : undefined
+        },
         notifyCatalogChanged: () => {
           mcpAppsPromise = null
           openableAppsPromise = null
@@ -856,12 +827,8 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         },
       })
     }
-    // initialize and server/discover advertise static capabilities only, so the
-    // connection, App, skill and Automation resources load just for resource reads.
     if (method === "resources/list" || method === "resources/read") {
       if (memberIdentity) {
-        // Select before the per-member readiness probes so an ordinary client
-        // pays only for the connections it may actually see.
         const indexCandidates = selectConnectMcpServerIndexConnections({
           appHostClient: connectMcpAppHostSupported,
           connections: await listUsableExternalMcpConnections({
@@ -873,7 +840,6 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         })
         registerConnectMcpServerIndex({
           server,
-          // Only the App host opens Apps; every other reader gets the connection index unchanged.
           ...(appServersEnabled && connectMcpAppHostSupported ? { apps: await loadMcpApps() } : {}),
           connections: await readyExternalMcpConnectionsForMember(indexCandidates, memberIdentity.orgMembershipId),
           publicOrigin: redirectUriBase,
@@ -883,18 +849,17 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         server,
         skills: await loadRemoteSkills(),
         organizationId: principal.organizationId,
-        member: memberIdentity,
+        member: await loadSkillReaderMember(),
+        buildAnApp,
         ...(nativeSkills ? { resolveSkills: loadResolvedSkills } : {}),
         ...(indexSync ? { indexSync: { revision: inventoryRevision, known: indexSync.known } } : {}),
+        ...(skillFileReadUri ? { fileRead: { uri: skillFileReadUri, resolveSkills: loadResolvedSkills } } : {}),
         ...(skillReadKey ? { onSkillRead: (uri: string, text: string) => {
           if (uri === skillReadKey.uri) rememberSkillRead(skillReadKey, text)
         } } : {}),
       })
-      if (appServersEnabled) registerAppStarterResources(server)
+      if (appServersEnabled) registerAppStarterResources(server, { storage: organizationFeatures.artifactStorage })
       if (env.automations.runtimeEnabled) {
-        // Owner-scoped: the index only ever carries this member's own
-        // Automations. Without a resolved member there is no owner to scope to,
-        // and a failure here must not take the whole connection down.
         const automations = memberIdentity
           ? await automationService.list({
             organizationId: principal.organizationId,
@@ -910,33 +875,23 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     }
 
     finishIndexTiming()
-    // Every view searches. The full view searches only for what has no tool of its
-    // own: OpenWork's API operations, whose per-route roles a list cannot check,
-    // and skills.
-    const fullView = toolView === "full"
     server.registerTool(
       SEARCH_CAPABILITIES_TOOL_NAME,
       {
         title: "Search capabilities",
         description: [
-          fullView
-            ? `Search OpenWork's own operations and skills by keyword. Connection actions, Workflows, artifacts and remote sessions are tools of their own: ${engineTools ? "find those in the Code Mode catalog or with search()" : "call those directly"}.`
-            : "Search connection actions, saved Workflows, and skills by keyword.",
+          "Search connection actions, saved Workflows, and skills by keyword.",
           appServersEnabled
             ? "Direct tools such as create_skill, get_skill, and the artifact tools prepare_app, create_app, read_app, and update_app are outside this search; call them directly."
             : "Direct MCP tools such as create_skill and save_artifact_view are outside this search; call an available direct tool itself. For an artifact or dashboard of Workflow results, use save_artifact_view and follow its prerequisites.",
-          ...(fullView ? [] : [
-            "Search covers native Google Workspace capabilities (Gmail, Calendar, Drive, Gmail drafts), org-connected external MCPs, and namespaced OpenWork Admin tools for allowlisted platform admins.",
-            "Accessible Workflows appear as marketplace matches with kind workflow and execute through execute_capability like every other exact search result.",
-          ]),
+          "Search covers native Google Workspace capabilities (Gmail, Calendar, Drive, Gmail drafts), org-connected external MCPs, and namespaced OpenWork Admin tools for allowlisted platform admins.",
+          "Accessible Workflows appear as marketplace matches with kind workflow and execute through execute_capability like every other exact search result.",
           "Try 2-4 keyword variants before deciding a capability is unavailable.",
-          ...(toolShapes ? [] : ["Native API matches include a connector-namespaced name, pathParams, queryParams, querySchema, hasBody, and bodySchema. External MCP matches include argumentsSchema, schemaDigest, and invocation.argumentsField."]),
-          ...(fullView ? [] : [appServersEnabled
+          "Native API matches include a connector-namespaced name, pathParams, queryParams, querySchema, hasBody, and bodySchema. External MCP matches include argumentsSchema, schemaDigest, and invocation.argumentsField.",
+          appServersEnabled
             ? "A match with kind mcp_app is a standard MCP App launch capability, for either an artifact built in OpenWork or an MCP App from a connected server. Execute it normally to render its advertised ui:// resource. An artifact also has its own MCP server, named in its description."
-            : "A match with kind mcp_app is a standard MCP App launch capability from a connected MCP server; execute it normally and the OpenWork host will render its advertised ui:// resource."]),
-          toolShapes
-            ? "Each match is an MCP tool (name, description, inputSchema, optional outputSchema and annotations) with its kind and connection status where available; call execute_capability with that name and arguments matching inputSchema."
-            : "Returns matches with exact name, summary, kind, invocation schemas, and connection status where available.",
+            : "A match with kind mcp_app is a standard MCP App launch capability from a connected MCP server; execute it normally and the OpenWork host will render its advertised ui:// resource.",
+          "Returns matches with exact name, summary, kind, invocation schemas, and connection status where available.",
           "An optional hint explains coverage or next steps. connectionAction carries an explicit sign-in card; connectorCatalog contains setup suggestions, not executable tools. Built-in and marketplace skills return SKILL.md when executed; list_skills/get_skill reach them directly.",
         ].join(" "),
         annotations: SEARCH_CAPABILITIES_ANNOTATIONS,
@@ -947,19 +902,16 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           limit: z.number().int().min(1).max(20).optional().describe("Result budget for the highest-ranking capability matches."),
           type: searchCapabilityTypeSchema.optional().describe("Source to search: API operations, platform-admin tools, connected MCPs, marketplace capabilities, or skills. connectors browses setup suggestions without probing tools; all combines accessible sources."),
         }),
-        outputSchema: toolShapes ? MCP_TOOL_SEARCH_CAPABILITIES_OUTPUT_SCHEMA : SEARCH_CAPABILITIES_OUTPUT_SCHEMA,
+        outputSchema: SEARCH_CAPABILITIES_OUTPUT_SCHEMA,
       },
       async ({ query, limit, type, intent }) => {
         if (type === "connectors") return connectorSetupToolResult()
         const boundedLimit = limit ?? 5
-        const includeApps = !fullView && appServersEnabled && (type === undefined || type === "all" || type === "mcp" || type === "marketplace")
-        // Generic Marketplace search excludes authored Apps in every rollout state.
-        // An explicit connect request still finds the connection, so its card can show.
-        const unlistedOnly = fullView && intent !== "connect"
-        const result = await searchCapabilityRegistry(capabilityContext, { query, limit: boundedLimit, type, unlistedOnly })
+        const includeApps = appServersEnabled && (type === undefined || type === "all" || type === "mcp" || type === "marketplace")
+        const result = await searchCapabilityRegistry(capabilityContext, { query, limit: boundedLimit, type })
         const openable = includeApps ? await loadOpenableApps() : []
         const matches = [...result.matches, ...searchMcpApps(openable, query, redirectUriBase)].sort(compareCapabilityMatches).slice(0, boundedLimit)
-        return capabilitySearchToolResult(matches, result.externalCoverageHint, intent === "connect" && (type === undefined || type === "all" || type === "mcp") && !matches.some(match => match.name.startsWith("mcp:")) ? connectorCatalogForQuery(query, false) : null, intent === "connect", toolShapes)
+        return capabilitySearchToolResult(matches, result.externalCoverageHint, intent === "connect" && (type === undefined || type === "all" || type === "mcp") && !matches.some(match => match.name.startsWith("mcp:")) ? connectorCatalogForQuery(query, false) : null, intent === "connect")
       },
     )
 
@@ -968,9 +920,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       {
         title: "Execute capability",
         description: [
-          toolShapes
-            ? "Call a capability found via search_capabilities, by its exact name, with arguments matching that match's inputSchema."
-            : "Call a capability found via search_capabilities, by its exact name. Pass path/query/body only as described by that match's pathParams/queryParams/hasBody.",
+          "Call a capability found via search_capabilities, by its exact name. Pass path/query/body only as described by that match's pathParams/queryParams/hasBody.",
           "For external MCP capabilities, provider-advertised schema mismatches are returned as advisory schemaGuidance alongside the provider result; they do not block the downstream call.",
           "When the exact capability is a standard MCP App launch tool, this call preserves its originating tool and ui:// binding so compatible OpenWork hosts render it without requiring a generated direct-tool name.",
           "For skill capabilities listed in the remote skill catalog, this returns their authorized SKILL.md content; get_skill reads the same content by skill name without a search.",
@@ -978,17 +928,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         ].join(" "),
         annotations: EXECUTE_CAPABILITY_ANNOTATIONS,
         _meta: { ui: { visibility: ["model", "app"] } },
-        inputSchema: toolShapes ? z.object({
-          name: z.string().min(1).describe("Capability identifier from a current search_capabilities match or authorized skill catalog entry."),
-          arguments: z.unknown().optional().describe(appServersEnabled
-            ? "One object matching the match's inputSchema. For an App (kind mcp_app), an optional launch input object the App receives."
-            : "One object matching the match's inputSchema."),
-          schemaDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional().describe("Optional schemaDigest from the match, to report schema drift since that search."),
-          // Older inputs, accepted for a while; capabilityCallInput explains why.
-          path: z.union([z.record(z.string(), z.unknown()), z.string()]).optional().describe("Older form of arguments.path; prefer arguments."),
-          query: z.union([z.record(z.string(), z.unknown()), z.string()]).optional().describe("Older form of arguments.query; prefer arguments."),
-          body: z.unknown().optional().describe("Older form of arguments (or arguments.body for an API operation); prefer arguments."),
-        }) : z.object({
+        inputSchema: z.object({
           name: z.string().min(1).describe("Capability identifier from a current search_capabilities match or authorized skill catalog entry."),
           schemaDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional().describe("For an external MCP match, copy the exact schemaDigest returned by search_capabilities so schema drift can be reported as advisory guidance without blocking the provider call."),
           path: z.union([z.record(z.string(), z.unknown()), z.string()]).optional().describe("Values substituted into the native API route placeholders named by the match's pathParams."),
@@ -996,30 +936,12 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           body: z.unknown().optional().describe(appServersEnabled
             ? "For native API capabilities, the JSON body. For external MCP capabilities, the arguments object matching argumentsSchema. For an App (kind mcp_app), an optional launch input object the App receives."
             : "For native API capabilities, the JSON body. For external MCP capabilities, the arguments object matching argumentsSchema."),
-          // Desktops built for MCP tool shapes send this whatever the flag says.
           arguments: z.unknown().optional().describe("Alternative to path/query/body: one object holding them for a native API capability, or the arguments object for an external MCP capability."),
         }),
       },
       executeCapabilityTool,
     )
-    if (fullView && (method === "tools/list" || method === "tools/call")) {
-      // A tools/call loads only what it names; tools/list loads every tool.
-      const namespace = requestInfo.toolName ? connectFullToolNamespace(requestInfo.toolName) : null
-      const scope: ConnectFullToolScope | null = method === "tools/list" ? "list"
-        : requestInfo.toolName === CONNECTION_STATUS_TOOL_NAME ? "status"
-          : namespace ? { namespaces: new Set([namespace]) } : null
-      if (scope) {
-        const full = await loadFullTools(scope)
-        // The engine's search knows no synonyms, so its descriptions carry related words.
-        const tools = engineTools ? full.tools.map((tool) => ({ ...tool, description: withRelatedWords(tool.description, tool.toolName) })) : full.tools
-        registerConnectFullTools({ server, tools, execute: executeCapabilityTool })
-        // Only the list and its own call load what is not ready yet.
-        if (typeof scope !== "object") registerConnectionStatusTool({ server, pending: full.pending, show: full.showPending })
-      }
-    }
-
-    // The full view already lists these; OpenWork's own chats keep capability search (remote-session-tools.ts).
-    if (!fullView && organizationFeatures.mcpThreads && memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
+    if (organizationFeatures.mcpThreads && memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
       registerConnectFullTools({
         server,
         tools: remoteSessionDirectTools({ answer: capabilityContext.remoteSessionAnswersAllowed, attach: capabilityContext.remoteSessionAttachAllowed }),
@@ -1030,17 +952,19 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     registerAgentSkillCatalogTools({
       server,
       listSkills: loadRemoteSkills,
-      readSkill: (skill) => readRemoteSkillSource({
+      readSkill: async (skill, read) => readRemoteSkillSource({
         skill,
         organizationId: principal.organizationId,
-        member: memberIdentity,
-        recordUse: true,
+        member: await loadSkillReaderMember(),
+        buildAnApp,
+        recordUse: read.file === undefined,
       }),
+      readFile: (file) => readSkillFileBytes(principal.organizationId, file),
     })
 
     registerAgentSkillTools({
       server,
-      create: async ({ pluginName, skillMarkdown }) => {
+      create: async ({ pluginName, skillMarkdown, files }) => {
         if (!principal.scopes.has(DEN_MCP_WRITE_SCOPE)) {
           return {
             ok: false,
@@ -1057,7 +981,6 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           }
         }
         try {
-          // Primary reads: each step reads back the Plugin and skill just written.
           const { plugin, memberships } = await withPrimaryReads(async () => {
             const plugin = await runMcpServiceAction("plugin.bundle.create", auditPrincipal, null, async () => {
               await requirePluginArchCapability(skillContext, "plugin.create")
@@ -1065,7 +988,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
               return createPluginBundle({
                 context: skillContext,
                 name: pluginName,
-                components: [{ type: "skill", value: { rawSourceText: skillMarkdown } }],
+                components: [{ type: "skill", value: { rawSourceText: skillMarkdown, ...(files ? { normalizedPayloadJson: { files } } : {}) } }],
               })
             })
             const memberships = await listPluginMemberships({
@@ -1084,6 +1007,21 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
               ok: false,
               error: "skill_creation_incomplete",
               message: "The Plugin was created, but its skill could not be resolved.",
+            }
+          }
+          if (agentExecution && memberIdentity) {
+            const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+            const agentIdentity = execContext ? await ensurePersonalAgentMember(organizationId, execContext.agentId) : null
+            if (agentIdentity) {
+              await db.transaction((tx) => upsertAgentConfigObjectSkillGrant(tx, {
+                organizationId,
+                agentMemberId: agentIdentity.memberId,
+                configObjectId: skill.id,
+                pluginId: plugin.id,
+                actorMemberId: memberIdentity.orgMembershipId,
+                granted: true,
+                role: "manager",
+              }))
             }
           }
           return {
@@ -1108,7 +1046,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           throw error
         }
       },
-      update: async ({ skillId, skillMarkdown, reason }) => {
+      update: async ({ skillId, skillMarkdown, files, reason }) => {
         if (!principal.scopes.has(DEN_MCP_WRITE_SCOPE)) {
           return {
             ok: false,
@@ -1135,7 +1073,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
                 context: skillContext,
                 configObjectId,
                 reason,
-                value: { rawSourceText: skillMarkdown },
+                value: { rawSourceText: skillMarkdown, ...(files ? { normalizedPayloadJson: { files } } : {}) },
               }),
             }
           }, { result: (value) => value.created ? null : 400 }))
@@ -1310,7 +1248,6 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       }
     }
 
-    // Keep the generic MCP App tool as the interoperable baseline.
     registerAgentWorkflowArtifactApp({
       server,
       load: loadWorkflowArtifact,
@@ -1331,9 +1268,6 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       },
     })
 
-    // This server deploys independently from Desktop. Do not advertise or
-    // serve bridge-dependent generated views until the compatible Desktop
-    // MCP Apps host has been released and the operator enables the rollout.
     const listsOrCallsGeneratedViews = method === "tools/list" || method === "tools/call"
       || method === "resources/list" || method === "resources/read"
     const artifactContext = env.generatedArtifactViewsEnabled && auditPrincipal && listsOrCallsGeneratedViews
@@ -1380,8 +1314,6 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       }
     }
 
-    // Only tools/list shows this description and only tools/call runs a test, so
-    // only they read the language; both then name the one the test runs in.
     const workflowLanguage = method === "tools/list" || method === "tools/call" ? await newWorkflowLanguage() : "codemode-js"
     server.registerTool(
       EXECUTE_CAPABILITY_SCRIPT_TOOL_NAME,
@@ -1390,9 +1322,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         description: [
           workflowCodeRules(workflowLanguage),
           "mode defaults to adhoc with optional input parameters. Explicit live mode can call the same tools as adhoc (including connection tools), rejects all caller input, and supplies only input.runtime.{now,today,dayStart,dayEnd,timeZone} from the server; optional IANA timeZone defaults to UTC and is live-only.",
-          toolShapes
-            ? "Use exact scriptPath from search_capabilities, never guessed namespaces or operation names. Call a discovered path with the arguments its match's inputSchema describes; OpenWork API operations wrap them in path, query, and body, e.g. {query:{q:input.query}}."
-            : "Use exact scriptPath from search_capabilities, never guessed namespaces or operation names. For a discovered Den/native path call it with {path:{...},query:{...},body:{...}} only as advertised; native query parameters must be wrapped in query, e.g. {query:{q:input.query}}. External MCP paths take their argumentsSchema object directly.",
+          "Use exact scriptPath from search_capabilities, never guessed namespaces or operation names. For a discovered Den/native path call it with {path:{...},query:{...},body:{...}} only as advertised; native query parameters must be wrapped in query, e.g. {query:{q:input.query}}. External MCP paths take their argumentsSchema object directly.",
           WORKFLOW_SAVE_INSTRUCTIONS,
           "Example adhoc code: return 1 + 1. Example live code: return {today:input.runtime.today}. tools.$codemode.search({query}) is for adhoc exploration; saved Workflows must call discovered paths directly.",
           "Optional inputSchema is checked before dispatch and outputSchema after execution; inspect discovered outputSchema rather than guessing. Returns value and metadata: receiptId, mode, executionType, verification, executedAt/fetchedAt, optional timeZone, and retention (scope, ttlMs, available, canSaveByReceipt, and any error/message). Retention determines whether saveWorkflow can reuse the receipt. This is an authoring test, not a saved Workflow artifact snapshot. " + (appServersEnabled

@@ -10,7 +10,6 @@ import { DenNotice } from "../../_components/ui/notice";
 import { autoRouterModelName, type AutoRouter, type AutoRouterRoutingState } from "@openwork/types/den/auto-router";
 import { getAiGatewayProviderRoute, getAiGatewaySmartRouterRoute, getNewAiGatewayProviderRoute } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { FeatureIntroGate, useFeatureIntro } from "../_features/feature-intros";
 import { useAutoRouters } from "./auto-router-data";
 import { assignmentIsEmpty, assignmentSummary } from "./auto-router-model";
 import { AddSmartRouterButton } from "./auto-router-screen";
@@ -31,7 +30,6 @@ const MUTED = "text-[color:var(--dls-text-secondary)]";
 
 type RowStatus = { label: string; tone: DeviceTone };
 
-/** The lanes a provider and a Smart Router share: models, who can use it, status, then Manage or Set up. */
 function ProviderLanes({ models, audience, nobody, audienceTestId, status, open }: {
   models: string;
   audience: string;
@@ -62,9 +60,11 @@ function modelsLabel(provider: DenInferenceProvider) {
   return `${provider.modelIds.length} ${provider.modelIds.length === 1 ? "model" : "models"}`;
 }
 
-function ProviderRow({ provider, orgSlug }: { provider: DenInferenceProvider; orgSlug: string | null }) {
-  const { orgContext } = useOrgDashboard();
-  // LiteLLM and TrueFoundry per-person keys add automatic member grants; only the access group says who may use it.
+export function ProviderRow({ provider, orgSlug, orgContext }: {
+  provider: DenInferenceProvider;
+  orgSlug: string | null;
+  orgContext: ReturnType<typeof useOrgDashboard>["orgContext"];
+}) {
   const accessGroupId = provider.litellm ? liteLlmAccessGroupId(provider) : provider.truefoundry ? trueFoundryAccessGroupId(provider) : null;
   const audience = describeGatewayAccess(accessGroupId ? { ...provider, accessGrants: (provider.accessGrants ?? []).filter((grant) => grant.modelGroupId === accessGroupId) } : provider, {
     organization: null,
@@ -76,12 +76,12 @@ function ProviderRow({ provider, orgSlug }: { provider: DenInferenceProvider; or
   const truefoundry = provider.truefoundry;
   const syncError = litellm?.lastSyncError ?? truefoundry?.lastSyncError ?? null;
   const customProvider = isGatewayCustomProviderId(provider.providerId);
-  // Per-person LiteLLM keys are ready once the admin key syncs; each person adds their own key.
-  // LiteLLM with Microsoft sign-in has no key: it is ready once its sign-in settings are saved.
-  // TrueFoundry is ready once its admin key is saved; OpenWork creates each person's key.
-  const keyReady = litellm?.keySource === "entra" ? (provider.credentialSets ?? []).some((set) => set.credentialMode === "member" && set.configured)
+  const sets = provider.credentialSets ?? [];
+  const memberSignInConfigured = sets.some((set) => set.credentialMode === "member" && set.configured);
+  const keyReady = litellm?.keySource === "entra" || litellm?.keySource === "oidc" ? memberSignInConfigured
     : litellm ? litellm.hasSyncKey && (litellm.mode === "member" || provider.credentialStatus === "ready")
-      : truefoundry ? truefoundry.hasAdminKey : provider.credentialStatus === "ready";
+      : truefoundry ? truefoundry.hasAdminKey
+        : provider.credentialStatus === "ready" || memberSignInConfigured || sets.some((set) => set.credentialMode === "org" && set.credentialStatus === "ready");
   const ready = provider.status === "active" && keyReady && !syncError && !nobody;
   const status: RowStatus = provider.status === "disabled"
     ? { label: "Off", tone: "neutral" }
@@ -122,7 +122,6 @@ function ProviderRow({ provider, orgSlug }: { provider: DenInferenceProvider; or
   );
 }
 
-/** A Smart Router, listed above providers and laid out like one. */
 function SmartRouterRow({ router, routing, orgSlug }: { router: AutoRouter; routing: AutoRouterRoutingState; orgSlug: string | null }) {
   const { orgContext } = useOrgDashboard();
   const nobody = assignmentIsEmpty(router.assignment);
@@ -171,11 +170,9 @@ function EmptyState({ orgSlug }: { orgSlug: string | null }) {
   );
 }
 
-/** The AI Providers tab of AI Gateway: who can use models, then one row per provider. */
 export function GatewayProvidersSection() {
   const { orgId, orgSlug, orgContext } = useOrgDashboard();
   const { inferenceProviders, busy, error, reloadProviders } = useOrgInferenceProviders(orgId);
-  // Smart Routers are listed first, like providers.
   const smartRouters = useAutoRouters(orgId ?? "");
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
@@ -190,58 +187,46 @@ export function GatewayProvidersSection() {
   const routing = smartRouters.data?.routing ?? "unknown";
   const canAddSmartRouter = smartRouters.data?.canEdit === true;
   const empty = !busy && !error && inferenceProviders.length === 0;
-  const loaded = !busy && !error;
-  // Feature intros: providers but no Smart Router yet → a banner above the list.
-  const smartRouterIntro = useFeatureIntro(
-    "ai-gateway.smart-routers",
-    loaded && smartRouters.data ? { providers: inferenceProviders.length, smartRouters: smartRouters.data.routers.length } : null,
-  );
 
   return (
     <div>
       {error ? <DenNotice message="Could not load your providers. Your saved configuration has not changed." tone="error" presentation="inline" className="mb-6" action={<DenButton size="sm" variant="secondary" onClick={() => void reloadProviders()}>Retry</DenButton>} /> : null}
 
-      {/* Who can use models also governs personal keys and local models, so it
-          is reachable before any provider exists. */}
       {empty ? <div className="mb-6"><GatewayWhoCanUseModels /></div> : null}
-      {/* With feature intros on, the AI providers intro replaces the empty state (DESIGN.md I1). */}
-      <FeatureIntroGate introKey="ai-gateway.ai-providers" facts={loaded ? { providers: inferenceProviders.length } : null}>
-        {empty ? <EmptyState orgSlug={orgSlug} /> : (
-          <>
-            {smartRouterIntro.size === "banner" ? <div className="mb-6">{smartRouterIntro.element}</div> : null}
-            <GatewayWhoCanUseModels />
+      {empty ? <EmptyState orgSlug={orgSlug} /> : (
+        <>
+          <GatewayWhoCanUseModels />
 
-            <section aria-labelledby="gateway-providers-heading" className="mt-8">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <h2 id="gateway-providers-heading" className="sr-only">Providers</h2>
-                <FilterInput value={query} onChange={setQuery} className="w-64 max-w-full" />
-                <div className="flex flex-wrap items-center gap-2">
-                  {canAddSmartRouter ? <AddSmartRouterButton missingKey={routing === "missing_key"} /> : null}
-                  <Link href={getNewAiGatewayProviderRoute(orgSlug)} data-testid="gateway-provider-create" className={buttonVariants({ variant: "secondary", size: "sm" })}>
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    Add a provider
-                  </Link>
-                </div>
+          <section aria-labelledby="gateway-providers-heading" className="mt-8">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <h2 id="gateway-providers-heading" className="sr-only">Providers</h2>
+              <FilterInput value={query} onChange={setQuery} className="w-64 max-w-full" />
+              <div className="flex flex-wrap items-center gap-2">
+                {canAddSmartRouter ? <AddSmartRouterButton missingKey={routing === "missing_key"} /> : null}
+                <Link href={getNewAiGatewayProviderRoute(orgSlug)} data-testid="gateway-provider-create" className={buttonVariants({ variant: "secondary", size: "sm" })}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add a provider
+                </Link>
               </div>
-              <RowList label="Providers" busy={busy} header={<RowListHeader lead="Provider">
-                <RowLaneLabel lane={GATEWAY_LANE.models}>Models</RowLaneLabel>
-                <RowLaneLabel lane={GATEWAY_LANE.audience}>Who can use it</RowLaneLabel>
-                <RowLaneLabel lane={GATEWAY_LANE.status}>Status</RowLaneLabel>
-                <span role="columnheader" className={`shrink-0 ${GATEWAY_LANE.open}`}><span className="sr-only">Manage</span></span>
-              </RowListHeader>}>
-                {busy && inferenceProviders.length === 0 ? <RowListSkeleton rows={3} />
-                  : filtered.length === 0 && filteredRouters.length === 0 ? !error && !busy ? <RowListNote>No providers match that filter. Try another name.</RowListNote> : null
-                  : (
-                    <>
-                      {filteredRouters.map((router) => <SmartRouterRow key={router.id} router={router} routing={routing} orgSlug={orgSlug} />)}
-                      {filtered.map((provider) => <ProviderRow key={provider.id} provider={provider} orgSlug={orgSlug} />)}
-                    </>
-                  )}
-              </RowList>
-            </section>
-          </>
-        )}
-      </FeatureIntroGate>
+            </div>
+            <RowList label="Providers" busy={busy} header={<RowListHeader lead="Provider">
+              <RowLaneLabel lane={GATEWAY_LANE.models}>Models</RowLaneLabel>
+              <RowLaneLabel lane={GATEWAY_LANE.audience}>Who can use it</RowLaneLabel>
+              <RowLaneLabel lane={GATEWAY_LANE.status}>Status</RowLaneLabel>
+              <span role="columnheader" className={`shrink-0 ${GATEWAY_LANE.open}`}><span className="sr-only">Manage</span></span>
+            </RowListHeader>}>
+              {busy && inferenceProviders.length === 0 ? <RowListSkeleton rows={3} />
+                : filtered.length === 0 && filteredRouters.length === 0 ? !error && !busy ? <RowListNote>No providers match that filter. Try another name.</RowListNote> : null
+                : (
+                  <>
+                    {filteredRouters.map((router) => <SmartRouterRow key={router.id} router={router} routing={routing} orgSlug={orgSlug} />)}
+                    {filtered.map((provider) => <ProviderRow key={provider.id} provider={provider} orgSlug={orgSlug} orgContext={orgContext} />)}
+                  </>
+                )}
+            </RowList>
+          </section>
+        </>
+      )}
     </div>
   );
 }

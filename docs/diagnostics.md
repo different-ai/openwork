@@ -99,7 +99,7 @@ no redirects, operator allowlist). Live results are cached per organization for
 | AI Gateway | Fixed health and readiness endpoints, including its database check |
 | Headless runner | Versioned, service-authenticated health response. Resumable answers are shown as a detail: callback settings match, not set up, or incomplete (incomplete marks the runner misconfigured) |
 | Workbot | Service-authenticated response; compares its Den origin with this deployment's |
-| Email | SMTP: connect, TLS and sign in, then disconnect. Resend: the key is accepted and the `EMAIL_FROM` domain is verified (a send-only key proves the key but can't list domains). No message is sent |
+| Email | SMTP: connect, TLS and sign in, then disconnect. Resend: the key is accepted and the `EMAIL_FROM` domain is verified (a send-only key proves the key but can't list domains). No message is sent. Email is "Not set up" until `SMTP_HOST`, `RESEND_API_KEY`, `EMAIL_FROM` or SMTP credentials are set: `SMTP_PORT` and `SMTP_SECURE` alone, which the Terraform modules always pass, select no mail service |
 
 Every service shows how long its check took. Technical details name settings,
 never their values. Checks use only operator-configured origins and fixed paths;

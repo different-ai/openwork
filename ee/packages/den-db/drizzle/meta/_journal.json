@@ -1436,6 +1436,167 @@
       "when": 1795029329721,
       "tag": "0205_automation_share",
       "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "5",
+      "when": 1795139540657,
+      "tag": "0206_skill_file_blob",
+      "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "5",
+      "when": 1795463890124,
+      "tag": "0207_free_usage_spend_lookup",
+      "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "5",
+      "when": 1795464211561,
+      "tag": "0208_free_auto_safety_pause",
+      "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "5",
+      "when": 1795465730458,
+      "tag": "0209_free_auto_founder_budgets",
+      "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "5",
+      "when": 1795467811847,
+      "tag": "0210_free_auto_safety_cases",
+      "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "5",
+      "when": 1795469022012,
+      "tag": "0211_funded_model_account_suspensions",
+      "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "5",
+      "when": 1795546127152,
+      "tag": "0212_handoff_grant_without_token",
+      "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "5",
+      "when": 1795549583385,
+      "tag": "0213_left_swarm",
+      "breakpoints": true
+    },
+    {
+      "idx": 214,
+      "version": "5",
+      "when": 1795550847114,
+      "tag": "0214_famous_the_fury",
+      "breakpoints": true
+    },
+    {
+      "idx": 215,
+      "version": "5",
+      "when": 1795553281977,
+      "tag": "0215_workspace_create_limit",
+      "breakpoints": true
+    },
+    {
+      "idx": 216,
+      "version": "5",
+      "when": 1795641040914,
+      "tag": "0216_support_triage",
+      "breakpoints": true
+    },
+    {
+      "idx": 217,
+      "version": "5",
+      "when": 1795647589154,
+      "tag": "0217_support_triage_leads_webhook",
+      "breakpoints": true
+    },
+    {
+      "idx": 218,
+      "version": "5",
+      "when": 1795657571148,
+      "tag": "0218_remote_session_live_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "5",
+      "when": 1795674920497,
+      "tag": "0219_agents_and_tool_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "5",
+      "when": 1795728289466,
+      "tag": "0220_agent_connector_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 221,
+      "version": "5",
+      "when": 1795730817749,
+      "tag": "0221_personal_agent_standing_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 222,
+      "version": "5",
+      "when": 1795755876088,
+      "tag": "0222_mcp_app_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 223,
+      "version": "5",
+      "when": 1795824448622,
+      "tag": "0223_computers",
+      "breakpoints": true
+    },
+    {
+      "idx": 224,
+      "version": "5",
+      "when": 1795825561264,
+      "tag": "0224_computer_inventory",
+      "breakpoints": true
+    },
+    {
+      "idx": 225,
+      "version": "5",
+      "when": 1795834043200,
+      "tag": "0225_computer_any_to_any",
+      "breakpoints": true
+    },
+    {
+      "idx": 226,
+      "version": "5",
+      "when": 1795935163411,
+      "tag": "0226_cloud_coding",
+      "breakpoints": true
+    },
+    {
+      "idx": 227,
+      "version": "5",
+      "when": 1795972986528,
+      "tag": "0227_gateway_oidc_sign_in",
+      "breakpoints": true
+    },
+    {
+      "idx": 228,
+      "version": "5",
+      "when": 1796013147640,
+      "tag": "0228_agent_member_identity",
+      "breakpoints": true
     }
   ]
 }

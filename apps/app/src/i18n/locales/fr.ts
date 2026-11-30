@@ -1,9 +1,12 @@
-/**
- * French translations (Français)
- * Professional terms (Skills, Plugins, Commands, Sessions, OpenCode, OpenPackage, OpenWork) are NOT translated
- */
-
 export default {
+  "artifact.office_empty": "Aucun texte lisible dans ce fichier. Ouvrez-le dans une autre application pour voir l’original.",
+  "artifact.office_empty_slide": "Aucun texte lisible sur cette diapositive.",
+  "artifact.office_loading": "Chargement du plan textuel",
+  "artifact.office_slide": "Diapositive {number}",
+  "artifact.office_text_only": "Plan textuel uniquement, sans mise en page, images ni couleurs.",
+  "artifact.office_too_large": "Ce fichier est trop volumineux pour l’aperçu. Ouvrez-le dans une autre application pour le voir en entier.",
+  "artifact.office_truncated": "Une partie du texte est masquée, car l’aperçu a atteint sa limite.",
+  "artifact.office_unreadable": "Ce fichier n’a pas pu être lu. Essayez de l’ouvrir dans une autre application.",
   "app.error_audit_load": "Échec du chargement du journal d'audit.",
   "app.error_connect_first": "Connectez-vous d'abord à ce worker avant d'appliquer des changements d'exécution.",
   "app.error_request_failed": "Échec de la requête",
@@ -2579,10 +2582,4 @@ export default {
   "claude_import.cowork_title": "Tâches Cowork",
   "claude_import.cowork_state": "Non incluses dans l'export de Claude. Enregistrez les fichiers dont vous avez besoin depuis chaque tâche.",
   "claude_import.learn_more": "En savoir plus",
-  "context_panel.host_execution": "Exécuter les outils sur cet ordinateur",
-  "context_panel.host_execution_desc": "Désactivez pour n'exécuter les commandes et fichiers de l'agent que dans un sandbox local. S'applique à tous les espaces de travail de cet appareil.",
-  "context_panel.host_execution_sandbox_only": "Sandbox uniquement. Applications, navigateur et serveurs MCP bloqués.",
-  "context_panel.host_execution_managed": "Désactivé par votre organisation. Un administrateur peut le modifier dans les permissions de l'agent.",
-  "context_panel.host_execution_sandbox_unavailable": "Le sandbox n'est pas disponible pour ce compte : les agents ne peuvent donc pas exécuter d'outils tant que ceci est désactivé.",
-  "context_panel.host_execution_saved": "Enregistré. S'applique à partir de votre prochain message.",
 } as const;

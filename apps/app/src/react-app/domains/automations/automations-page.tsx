@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useMemo, useState } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { featureAnalytics } from "@/app/lib/analytics"
 import { useQuery } from "@tanstack/react-query"
@@ -22,16 +22,16 @@ import {
 } from "lucide-react"
 import { useNavigate, useSearchParams } from "react-router"
 import { globalSettingsRoute, workspaceSettingsRoute } from "@/react-app/shell/workspace-routes"
+import { AgentFace } from "@/react-app/design-system/agent-face"
 import type {
   AutomationDetail,
   AutomationRun,
-  AutomationRunEvent,
   AutomationState,
   CreateAutomation,
 } from "@openwork/types/automations"
 import { AUTOMATION_FREE_MODEL, automationScheduleSchema } from "@openwork/types/automations"
 
-import { readDenSettings } from "@/app/lib/den"
+import { markFeatureUsed, readDenSettings } from "@/app/lib/den"
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -64,6 +64,7 @@ import {
   AUTOMATIONS_FAST_POLL_MS,
   describeAutomationError,
   useAutomationActions,
+  useAutomationArchiveRestoreEnabled,
   useAutomationDetailQuery,
   useAutomationListQuery,
   useAutomationRunsQuery,
@@ -74,6 +75,11 @@ import { automationExecutionThreadRoute, automationExecutionIdentity, automation
 import { automationRunConnectionFix, automationRunNotice, formatAutomationSchedule, formatAutomationTime, runStatusLabel } from "./automation-format"
 import type { AutomationModelOption, AutomationProviderCatalog } from "./automation-model-options"
 import { describeAutomationModel } from "./automation-model-options"
+
+import { AutomationRunDetails } from "./automation-run-details"
+import { automationRunMessages, showsAutomationExecutionTranscript } from "@/react-app/kernel/automation-run-messages"
+import { AutomationRunTranscript } from "@/react-app/design-system/automation-run-transcript"
+import { runResultData, runUsageLabel } from "./automation-run-summary"
 
 const AUTOMATIONS_PAGE_FAST_POLL_MS = AUTOMATIONS_FAST_POLL_MS
 
@@ -103,7 +109,6 @@ function ExecutionIcon({ run }: { run: AutomationRun }) {
 
 const describeError = describeAutomationError
 
-/** Editor defaults for a pinned-Workflow Automation, which has no instructions or model of its own. */
 function inputDefaults(models: readonly AutomationModelOption[]): CreateAutomation {
   const first = models[0] ?? AUTOMATION_FREE_MODEL
   return {
@@ -114,7 +119,6 @@ function inputDefaults(models: readonly AutomationModelOption[]): CreateAutomati
   }
 }
 
-/** Name, instructions and schedule handed over from the Calendar (`?create=1&name&instructions&schedule`). */
 function calendarPrefill(params: URLSearchParams): Pick<CreateAutomation, "name" | "instructions" | "schedule"> | null {
   const schedule = automationScheduleSchema.safeParse(safeJson(params.get("schedule")))
   const name = params.get("name")?.trim() ?? ""
@@ -145,21 +149,19 @@ function inputFromDetail(detail: AutomationDetail): CreateAutomation {
   }
 }
 
-function eventSummary(event: AutomationRunEvent) {
-  const payload = event.payload
-  const preferred = ["message", "text", "summary", "name", "warning", "error"]
-    .flatMap((key) => typeof payload[key] === "string" ? [payload[key]] : [])
-    .at(0)
-  if (preferred) return preferred
-  const serialized = JSON.stringify(payload)
-  return serialized === "{}" ? "No additional details." : serialized
+type AutomationApprovals = {
+  pending: readonly { automationId: string; runId: string | null; toolName: string; connectionName: string }[]
+  renderForRun: (input: {
+    automationId: string
+    selectedRunId: string | null
+    placement: { runId: string; executionTarget: AutomationRun["executionTarget"] } | { knownRunIds: readonly string[] }
+    onOpenRun: (runId: string) => void
+  }) => ReactNode
+  renderStatus: (completedAt: number) => ReactNode
 }
 
-function usageLabel(run: AutomationRun) {
-  const input = run.usage.inputTokens === null ? "—" : run.usage.inputTokens.toLocaleString()
-  const output = run.usage.outputTokens === null ? "—" : run.usage.outputTokens.toLocaleString()
-  const cost = run.usage.costMicros === null ? "—" : `$${(run.usage.costMicros / 1_000_000).toFixed(4)}`
-  return `${input} input · ${output} output · ${cost}`
+function NeedsYesBadge() {
+  return <Badge variant="outline" data-run-needs-yes>Needs your yes</Badge>
 }
 
 function LoadingState() {
@@ -174,10 +176,11 @@ function LoadingState() {
 
 export function AutomationsPage(props: {
   providerCatalog?: AutomationProviderCatalog
+  executionTranscriptEnabled?: boolean
+  agentNames?: ReadonlyMap<string, string>
+  approvals?: AutomationApprovals
   workspaceId?: string | null
-  /** Titlebar slot for New Automation, matching Library and Dashboard. */
   headerActionsTarget?: HTMLElement | null
-  /** Opens OpenWork Cloud sign-in, the same action Library offers when signed out. */
   onSignIn?: () => void
 } = {}) {
   const denAuth = useDenAuth()
@@ -192,16 +195,17 @@ export function AutomationsPage(props: {
 
   const denContext = useAutomationsDenContext()
   const sharingEnabled = useAutomationSharingEnabled(denContext)
+  const archiveRestoreEnabled = useAutomationArchiveRestoreEnabled(denContext)
+  const [archivedFilter, setArchivedFilter] = useState(false)
+  const showArchived = archiveRestoreEnabled && archivedFilter
   const { client, organizationId, ready, queryRoot } = denContext
   const { busyAction, setBusyAction, refresh, act } = useAutomationActions(denContext)
   const selectedId = searchParams.get("automation")?.trim() || null
   const selectedRunId = searchParams.get("run")?.trim() || null
   const selectedThreadId = searchParams.get("thread")?.trim() || null
   const creating = searchParams.get("create") === "1"
-  // A Den "Automate this Workflow" link lands here with the exact version to pin.
   const workflowId = searchParams.get("workflow")?.trim() || null
   const workflowVersionId = searchParams.get("version")?.trim() || null
-  // The Calendar's "More options" lands here with what the person already typed and picked.
   const prefill = calendarPrefill(searchParams)
   const placement = automationCreationPlacement()
 
@@ -211,14 +215,9 @@ export function AutomationsPage(props: {
     queryKey: [...queryRoot, "runner-presence"],
     queryFn: () => client!.getAutomationDesktopRunnerPresence(organizationId!),
     enabled: ready,
-    // A failed probe waits for the next interval instead of retrying, and a
-    // Den without the route answers null once — there is nothing to poll.
     retry: false,
     refetchInterval: (queryState) => (queryState.state.data === null ? false : 60_000),
   })
-  // Only a Den that positively reports no desktop earns the warning. A Den too
-  // old to answer, or one that has not answered yet, leaves presence unknown,
-  // and claiming there is no desktop on that basis would be worse than silence.
   const noDesktopConnected = runnerPresenceQuery.data?.connected === false
   const detailQuery = useAutomationDetailQuery(denContext, selectedId)
   const runsQuery = useAutomationRunsQuery(denContext, selectedId)
@@ -237,15 +236,21 @@ export function AutomationsPage(props: {
     },
   })
 
+  const approvalsStatus = props.approvals?.renderStatus(Math.max(0,
+    ...(listQuery.data?.items.map((item) => item.latestRun?.finishedAt ?? 0) ?? []),
+    ...(runsQuery.data?.items.map((run) => run.finishedAt ?? 0) ?? []),
+    receiptQuery.data?.run.finishedAt ?? 0,
+    detailQuery.data?.latestRun?.finishedAt ?? 0,
+  ))
   const filteredItems = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    const items = listQuery.data?.items.filter((item) => item.automation.state !== "archived") ?? []
+    const items = listQuery.data?.items.filter((item) => (item.automation.state === "archived") === showArchived) ?? []
     if (!normalized) return items
     return items.filter((item) => (
       item.automation.name.toLowerCase().includes(normalized)
       || item.revision.instructions.toLowerCase().includes(normalized)
     ))
-  }, [listQuery.data, query])
+  }, [listQuery.data, query, showArchived])
 
   const openAutomation = (automationId: string | null) => {
     const next = new URLSearchParams()
@@ -257,8 +262,6 @@ export function AutomationsPage(props: {
 
   if (denAuth.status === "checking") return <LoadingState />
   if (!denAuth.isSignedIn) {
-    // Automations live in OpenWork Cloud: signed out, nothing here calls Den,
-    // and the page is one empty state whose action is signing in.
     return (
       <div className="h-full w-full" data-automations-signed-out>
         <CloudSignInEmptyState
@@ -296,14 +299,11 @@ export function AutomationsPage(props: {
   }
 
   if (creating) {
-    // Manual run access includes viewers; scheduling retains the existing
-    // editor/manager gate enforced by Den.
     const workflow = placement === "cloud" && workflowId && workflowQuery.data?.canSchedule ? workflowQuery.data : undefined
     const workflowVersion = workflow
       ? workflow.versions.find((version) => version.id === workflowVersionId) ?? workflow.currentVersion
       : undefined
     if (placement === "cloud" && workflowId && workflowQuery.isLoading) return <LoadingState />
-    // A Workflow runs only in the cloud, so its form keeps the fixed placement.
     const createChoices = workflowId ? [] : placementChoices
     const createPlacement = resolveAutomationPlacement(placement, createChoices)
     return (
@@ -348,9 +348,6 @@ export function AutomationsPage(props: {
           onSave={async (input, chosenPlacement) => {
             setBusyAction("create")
             try {
-              // Pin the local workspace the person is creating from; targeting
-              // must not follow whichever workspace is active at run time. A
-              // browser has no local workspace, so its desktop runs stay unpinned.
               const workspaceId = isDesktopRuntime() ? props.workspaceId?.trim() || null : null
               const detail = chosenPlacement === "cloud"
                 ? await client.createCloudAutomation(organizationId, {
@@ -399,21 +396,29 @@ export function AutomationsPage(props: {
     const modelNeedsAttention = task.needsAttentionReason?.code === "model_access_lost"
       || task.needsAttentionReason?.code === "provider_unavailable"
     const runs = runsQuery.data?.items ?? []
+    const selectRun = (runId: string) => setSearchParams(new URLSearchParams({ automation: task.id, run: runId }))
+    const pendingForAutomation = props.approvals?.pending.filter((approval) => approval.automationId === task.id)
+    const pendingForRun = pendingForAutomation?.filter((approval) => approval.runId === selectedRunId)
     const selectedReceipt = receiptQuery.data?.run.id === selectedRunId ? receiptQuery.data : undefined
     const runNotice = selectedReceipt ? automationRunNotice(selectedReceipt.run) : null
     const connectionFix = selectedReceipt ? automationRunConnectionFix(selectedReceipt.run, selectedReceipt.events, readDenSettings().baseUrl) : null
     const receiptIsLoading = receiptQuery.isLoading || (receiptQuery.isFetching && !selectedReceipt)
     const threadMatches = !selectedThreadId || selectedReceipt?.run.executionThread?.id === selectedThreadId
+    const transcriptMessages = selectedReceipt && threadMatches && showsAutomationExecutionTranscript(props.executionTranscriptEnabled === true, {
+      actionKind: selectedReceipt.revision.action?.kind,
+      hasExecutionThread: Boolean(selectedReceipt.run.executionThread),
+      agentId: selectedReceipt.automation.agentId,
+    }) ? automationRunMessages(selectedReceipt) : []
+    const knownRunIds = runs.map((run) => run.id)
+    if (selectedReceipt && threadMatches) knownRunIds.push(selectedReceipt.run.id)
     const localSessionRoute = selectedReceipt?.run.executionThread
       ? automationLocalSessionRoute(selectedReceipt.run.executionThread)
       : null
 
-    const editable = detail.revision.action?.kind !== "saved_script"
+    const editable = task.state !== "archived" && detail.revision.action?.kind !== "saved_script"
     const detailPlacement = detail.revision.executionTarget ?? "desktop"
 
     if (editing && editable) {
-      // Where it runs now is always a choice, so an Automation whose target
-      // went away can still be moved to the one that exists.
       const editChoices = automationEditChoices(detailPlacement, placementChoices)
       return (
         <div className="mx-auto max-w-3xl space-y-5 p-6">
@@ -447,7 +452,6 @@ export function AutomationsPage(props: {
                 await client.updateAutomation(organizationId, task.id, chosenPlacement === detailPlacement ? input : {
                   ...input,
                   executionTarget: chosenPlacement,
-                  // Moving to the desktops from here pins it to this workspace, as creating here does.
                   ...(chosenPlacement === "desktop" && localWorkspaceId ? { workspaceId: localWorkspaceId } : {}),
                 })
                 await refresh()
@@ -508,12 +512,23 @@ export function AutomationsPage(props: {
               >
                 <Play />Activate
               </Button>
+            ) : task.state === "archived" && archiveRestoreEnabled ? (
+              <Button
+                variant="outline"
+                disabled={busyAction !== null}
+                onClick={() => void act("restore", async () => {
+                  await client.deactivateAutomation(organizationId, task.id)
+                  markFeatureUsed("automationArchiveRestore")
+                }, t("automations.restored"))}
+              >
+                {t("automations.restore")}
+              </Button>
             ) : null}
-            {detailPlacement === "desktop" && cloudRunAvailable ? (
+            {task.state !== "archived" && detailPlacement === "desktop" && cloudRunAvailable ? (
               <Button
                 variant="outline"
                 data-automation-run-in-cloud
-                disabled={busyAction !== null || task.state === "archived" || task.state === "needs_attention"}
+                disabled={busyAction !== null || task.state === "needs_attention"}
                 onClick={() => void act("run-cloud", async () => {
                   const run = await client.runAutomationNow(organizationId, task.id, { executionTarget: "cloud" })
                   setSearchParams(new URLSearchParams({ automation: task.id, run: run.id }))
@@ -522,19 +537,23 @@ export function AutomationsPage(props: {
                 <Cloud />Run in cloud
               </Button>
             ) : null}
-            <Button
-              disabled={busyAction !== null || task.state === "archived" || task.state === "needs_attention"}
-              onClick={() => void act("run", async () => {
-                const run = await client.runAutomationNow(organizationId, task.id)
-                const next = new URLSearchParams({ automation: task.id, run: run.id })
-                setSearchParams(next)
-              }, "Automation queued")}
-            >
-              <Play />Run now
-            </Button>
-            <Button variant="ghost" size="icon" aria-label="Archive Automation" onClick={() => setArchiveOpen(true)}>
-              <Archive />
-            </Button>
+            {task.state !== "archived" ? (
+              <>
+                <Button
+                  disabled={busyAction !== null || task.state === "needs_attention"}
+                  onClick={() => void act("run", async () => {
+                    const run = await client.runAutomationNow(organizationId, task.id)
+                    const next = new URLSearchParams({ automation: task.id, run: run.id })
+                    setSearchParams(next)
+                  }, "Automation queued")}
+                >
+                  <Play />Run now
+                </Button>
+                <Button variant="ghost" size="icon" aria-label="Archive Automation" onClick={() => setArchiveOpen(true)}>
+                  <Archive />
+                </Button>
+              </>
+            ) : null}
           </div>
         </div>
 
@@ -607,73 +626,81 @@ export function AutomationsPage(props: {
             <Card variant="outline">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2"><History className="size-4" />Run history</CardTitle>
-                <CardDescription>Durable receipts for manual and scheduled runs.</CardDescription>
+                <CardDescription>Manual and scheduled runs, newest first.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
+                {props.approvals?.renderForRun({ automationId: task.id, selectedRunId, placement: { knownRunIds }, onOpenRun: selectRun })}
                 {runsQuery.isLoading ? <Skeleton className="h-24 rounded-xl" /> : null}
                 {!runsQuery.isLoading && runs.length === 0 ? <p className="text-sm text-muted-foreground">No runs yet.</p> : null}
-                {runs.map((run) => (
-                  <div
-                    key={run.id}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-border p-3 text-left"
-                  >
-                    <span className="min-w-0">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <Badge variant={runVariant(run.status)}>{runStatusLabel(run)}</Badge>
-                        <span className="text-xs text-muted-foreground">{run.trigger}</span>
-                        {run.executionThread ? (
-                          <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                            <ExecutionIcon run={run} />{automationExecutionIdentity(run.executionThread).label}
-                          </span>
-                        ) : null}
+                {runs.map((run) => {
+                  const needsYes = pendingForAutomation?.some((approval) => approval.runId === run.id)
+                  const usage = ACTIVE_RUN_STATUSES.has(run.status) ? null : runUsageLabel(run.usage, true)
+                  return (
+                    <div
+                      key={run.id}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-border p-3 text-left"
+                    >
+                      <span className="min-w-0">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <Badge variant={runVariant(run.status)}>{runStatusLabel(run)}</Badge>
+                          {needsYes && <NeedsYesBadge />}
+                          <span className="text-xs text-muted-foreground">{run.trigger}</span>
+                          {run.executionThread ? (
+                            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                              <ExecutionIcon run={run} />{automationExecutionIdentity(run.executionThread).label}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-1 block truncate text-xs text-muted-foreground">{formatAutomationTime(run.startedAt ?? run.createdAt)}</span>
                       </span>
-                      <span className="mt-1 block truncate text-xs text-muted-foreground">{formatAutomationTime(run.startedAt ?? run.createdAt)}</span>
-                    </span>
-                    <span className="flex items-center gap-2">
-                      {!ACTIVE_RUN_STATUSES.has(run.status) ? <span className="text-xs text-muted-foreground">{usageLabel(run)}</span> : null}
-                      {ACTIVE_RUN_STATUSES.has(run.status) ? (
+                      <span className="flex items-center gap-2">
+                        {usage && <span className="text-xs text-muted-foreground">{usage}</span>}
+                        {ACTIVE_RUN_STATUSES.has(run.status) ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busyAction !== null}
+                            onClick={() => void act(`cancel:${run.id}`, async () => {
+                              await client.cancelAutomationRun(organizationId, run.id)
+                            }, "Run cancellation requested")}
+                          >Cancel</Button>
+                        ) : null}
                         <Button
                           type="button"
                           size="sm"
-                          variant="outline"
-                          disabled={busyAction !== null}
-                          onClick={() => void act(`cancel:${run.id}`, async () => {
-                            await client.cancelAutomationRun(organizationId, run.id)
-                          }, "Run cancellation requested")}
-                        >Cancel</Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          if (run.executionThread) navigate(automationExecutionThreadRoute(run.executionThread))
-                          else setSearchParams(new URLSearchParams({ automation: task.id, run: run.id }))
-                        }}
-                      >Open</Button>
-                    </span>
-                  </div>
-                ))}
+                          variant="ghost"
+                          onClick={() => {
+                            if (run.executionThread) navigate(automationExecutionThreadRoute(run.executionThread))
+                            else selectRun(run.id)
+                          }}
+                        >Open</Button>
+                      </span>
+                    </div>
+                  )
+                })}
               </CardContent>
             </Card>
           </div>
 
           <Card variant="outline" className="h-fit">
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Monitor className="size-4" />Execution thread</CardTitle>
-              <CardDescription>{selectedRunId ? "Run receipt and event timeline" : "Select a run to inspect its execution thread."}</CardDescription>
+              <CardTitle className="flex items-center gap-2"><Monitor className="size-4" />Run</CardTitle>
+              <CardDescription>{selectedRunId ? "What this run did." : "Select a run to see what it did."}</CardDescription>
             </CardHeader>
             <CardContent>
-              {!selectedRunId ? (
-                <div className="py-10 text-center text-sm text-muted-foreground">No run selected.</div>
-              ) : receiptIsLoading ? (
+              {!selectedRunId ? null : receiptIsLoading ? (
                 <Skeleton className="h-48 rounded-xl" />
-              ) : receiptQuery.error || !selectedReceipt ? (
+              ) : !selectedReceipt ? (
                 <Alert variant="warning"><AlertCircle /><AlertDescription>{describeError(receiptQuery.error)}</AlertDescription></Alert>
               ) : !threadMatches ? (
                 <Alert variant="warning"><AlertCircle /><AlertDescription>This Cloud thread no longer matches the selected run.</AlertDescription></Alert>
               ) : (
                 <div className="space-y-4">
+                  {receiptQuery.isRefetchError && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <p role="status">Couldn’t refresh this run. Showing the last loaded details.</p>
+                    <Button size="xs" variant="ghost" disabled={receiptQuery.isFetching} onClick={() => void receiptQuery.refetch()}>Try again</Button>
+                  </div>}
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={runVariant(selectedReceipt.run.status)}>{runStatusLabel(selectedReceipt.run)}</Badge>
                     {selectedReceipt.run.executionThread ? (
@@ -714,27 +741,27 @@ export function AutomationsPage(props: {
                       </AlertDescription>
                     </Alert>
                   ) : null}
-                  {selectedReceipt.run.resultSummary ? (
-                    <div><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Result</p><p className="mt-1 whitespace-pre-wrap text-sm">{selectedReceipt.run.resultSummary}</p></div>
-                  ) : null}
-                  <div className="text-xs text-muted-foreground">{usageLabel(selectedReceipt.run)}</div>
-                  <ol className="space-y-3 border-s border-border ps-4">
-                    {selectedReceipt.events.map((event) => (
-                      <li key={event.id} className="relative">
-                        <span className="absolute -start-[1.2rem] top-1.5 size-2 rounded-full bg-muted-foreground" />
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium">{event.type.replaceAll("_", " ")}</span>
-                          <time className="text-xs text-muted-foreground">{formatAutomationTime(event.createdAt)}</time>
-                        </div>
-                        <p className="mt-1 break-words text-xs text-muted-foreground">{eventSummary(event)}</p>
-                      </li>
-                    ))}
-                  </ol>
+                  <AutomationRunDetails
+                    key={selectedRunId}
+                    events={selectedReceipt.events}
+                    pending={pendingForRun}
+                    result={transcriptMessages.length > 0 && selectedReceipt.run.status === "succeeded" && runResultData(selectedReceipt.run.resultSummary) === null
+                      ? null : selectedReceipt.run.resultSummary}
+                    transcript={transcriptMessages.length > 0 ? <AutomationRunTranscript
+                      scope={JSON.stringify([readDenSettings().baseUrl, organizationId, denAuth.verifiedIdentity?.principalId, selectedReceipt.run.executionThread?.id ?? selectedRunId])}
+                      messages={transcriptMessages}
+                      running={ACTIVE_RUN_STATUSES.has(selectedReceipt.run.status)}
+                      waiting={Boolean(pendingForRun?.length)}
+                    /> : undefined}
+                  >
+                    {props.approvals?.renderForRun({ automationId: task.id, selectedRunId, placement: { runId: selectedRunId, executionTarget: selectedReceipt.run.executionTarget }, onOpenRun: selectRun })}
+                  </AutomationRunDetails>
                 </div>
               )}
             </CardContent>
           </Card>
         </div>
+        {approvalsStatus}
 
         <ConfirmModal
           open={archiveOpen}
@@ -756,39 +783,48 @@ export function AutomationsPage(props: {
     )
   }
 
-  // The page title lives in the titlebar; New Automation sits beside it there,
-  // as Library and Dashboard place their add controls.
   const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button>
   return (
     <div className="mx-auto w-full max-w-5xl space-y-5 px-6 py-8 sm:px-8">
       {props.headerActionsTarget
         ? createPortal(newAutomation, props.headerActionsTarget)
         : props.headerActionsTarget === undefined ? <div className="flex justify-end">{newAutomation}</div> : null}
-      <div className="relative max-w-md">
-        <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
-        <Input className="pl-9" value={query} placeholder="Search Automations" onChange={(event) => setQuery(event.currentTarget.value)} />
+      <div className="flex max-w-md items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+          <Input className="pl-9" value={query} placeholder="Search Automations" onChange={(event) => setQuery(event.currentTarget.value)} />
+        </div>
+        {archiveRestoreEnabled ? (
+          <Button variant={showArchived ? "secondary" : "outline"} aria-pressed={showArchived} onClick={() => setArchivedFilter(!showArchived)}>
+            <Archive />{t("automations.archived")}
+          </Button>
+        ) : null}
       </div>
       {filteredItems.length === 0 ? (
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><CalendarClock /></EmptyMedia>
-            <EmptyTitle>{query ? "No matching Automations" : "No Automations yet"}</EmptyTitle>
-            <EmptyDescription>
-              {query
-                ? "Try a different search."
-                : placementChoices.length > 1
-                  ? "Create a task that runs on your desktops or in the cloud."
-                  : placement === "cloud"
-                    ? "Create a task that runs on your cloud computer, even when your desktop is offline."
-                    : "Create a task for this desktop computer. For tasks that run while it’s offline, create a cloud automation in OpenWork Web."}
-            </EmptyDescription>
+            <EmptyTitle>{query ? "No matching Automations" : showArchived ? t("automations.no_archived") : "No Automations yet"}</EmptyTitle>
+            {query || !showArchived ? (
+              <EmptyDescription>
+                {query
+                  ? "Try a different search."
+                  : placementChoices.length > 1
+                    ? "Create a task that runs on your desktops or in the cloud."
+                    : placement === "cloud"
+                      ? "Create a task that runs on your cloud computer, even when your desktop is offline."
+                      : "Create a task for this desktop computer. For tasks that run while it’s offline, create a cloud automation in OpenWork Web."}
+              </EmptyDescription>
+            ) : null}
           </EmptyHeader>
-          {!query ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button></EmptyContent> : null}
+          {!query && !showArchived ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button></EmptyContent> : null}
         </Empty>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
-          {filteredItems.map((item) => (
-            <button
+          {filteredItems.map((item) => {
+            const agentName = item.automation.agentId ? props.agentNames?.get(item.automation.agentId) : undefined;
+            const pending = props.approvals?.pending.filter((approval) => approval.automationId === item.automation.id)
+            return <button
               key={item.automation.id}
               type="button"
               data-automation-id={item.automation.id}
@@ -808,21 +844,26 @@ export function AutomationsPage(props: {
                 </div>
                 <Badge variant={stateVariant(item.automation.state)}>{stateLabel(item.automation.state)}</Badge>
               </div>
+              {agentName && <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground"><AgentFace name={agentName} /><span className="truncate">{agentName}</span></p>}
               <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground" data-automation-computer={item.revision.executionTarget ?? "desktop"}>
                 {item.revision.executionTarget === "cloud" ? <Cloud className="size-3.5" aria-hidden="true" /> : <Monitor className="size-3.5" aria-hidden="true" />}
                 <span>{item.revision.executionTarget === "cloud" ? "Cloud computer" : "Desktop computer"}</span>
               </div>
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>{formatAutomationSchedule(item.revision.schedule)}</span>
-                <span>{item.latestRun ? `Last run: ${runStatusLabel(item.latestRun)}` : `Next: ${formatAutomationTime(item.automation.nextDueAt)}`}</span>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>{item.latestRun ? `Last run: ${runStatusLabel(item.latestRun)}` : `Next: ${formatAutomationTime(item.automation.nextDueAt)}`}</span>
+                  {pending && pending.length > 0 && <NeedsYesBadge />}
+                </span>
               </div>
             </button>
-          ))}
+          })}
         </div>
       )}
-      {sharingEnabled ? (
+      {sharingEnabled && !showArchived ? (
         <SharedAutomationsSection key={organizationId} context={denContext} search={query} refresh={refresh} openAutomation={openAutomation} />
       ) : null}
+      {approvalsStatus}
     </div>
   )
 }

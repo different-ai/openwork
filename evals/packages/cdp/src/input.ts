@@ -2,7 +2,7 @@ import { callFunctionOnSurface, evaluateOnSurface } from "./surface.ts";
 import type { Surface } from "./surface.ts";
 import type { CdpClient } from "./cdp.ts";
 
-export type TargetRole = "button" | "link" | "textbox" | "checkbox" | "switch" | "menuitem" | "tab" | "option" | "separator" | "combobox" | "listbox" | "alert" | "heading" | "progressbar" | "radio" | "dialog";
+export type TargetRole = "button" | "link" | "textbox" | "checkbox" | "switch" | "menuitem" | "tab" | "option" | "separator" | "combobox" | "listbox" | "alert" | "heading" | "progressbar" | "radio" | "dialog" | "status";
 export type TargetMatcher = string | RegExp;
 
 export type Target = string | {
@@ -12,7 +12,7 @@ export type Target = string | {
   placeholder?: string;
   testId?: string;
   nth?: number;
-  mcpApp?: { resourceUri: string; index?: number };
+  mcpApp?: { resourceUri: string; index?: number } | { frameTitle: string; index?: number };
 };
 
 export interface Point {
@@ -157,6 +157,8 @@ const KEY_CODES: Readonly<Record<string, { code: string; virtualKeyCode: number 
   Space: { code: "Space", virtualKeyCode: 32 },
 };
 
+export type ClickModifier = "Alt" | "Control" | "Meta" | "Shift";
+
 const MODIFIERS: Readonly<Record<string, number>> = {
   Alt: 1,
   Control: 2,
@@ -256,16 +258,18 @@ async function nodeRect(client: CdpClient, nodeId: unknown): Promise<Located["re
 type FrameBoundary = { client: CdpClient; node: Record<string, unknown> };
 
 async function locateMcpApp(surface: Surface, target: Exclude<Target, string>): Promise<Located> {
-  if (!target.mcpApp || !["button", "heading"].includes(target.role ?? "")) {
-    throw new Error("MCP App targets require an explicit button or heading role.");
+  const app = target.mcpApp;
+  if (!app || !["button", "heading", "textbox", "status"].includes(target.role ?? "")) {
+    throw new Error("MCP App targets require an explicit button, heading, textbox or status role.");
   }
   await surface.client.send("DOM.enable");
   const document = await surface.client.send("DOM.getDocument", { depth: -1, pierce: true });
   if (!isRecord(document) || !isRecord(document.root) || document.root.nodeName !== "#document") throw new Error("MCP App DOM document was not readable.");
-  const roots = domNodes(document.root)
-    .filter(node => domAttribute(node, "data-mcp-app-resource") === target.mcpApp?.resourceUri);
-  const root = roots.at(target.mcpApp.index ?? 0);
-  if (!root) throw new TargetNotFoundError(`MCP App ${target.mcpApp.resourceUri} is not mounted.`);
+  const roots = domNodes(document.root).filter(node => "resourceUri" in app
+    ? domAttribute(node, "data-mcp-app-resource") === app.resourceUri
+    : node.nodeName === "IFRAME" && domAttribute(node, "title") === app.frameTitle);
+  const root = roots.at(app.index ?? 0);
+  if (!root) throw new TargetNotFoundError(`MCP App ${"resourceUri" in app ? app.resourceUri : app.frameTitle} is not mounted.`);
   const text = (node: Record<string, unknown>) => domNodes(node)
     .filter(child => child.nodeName === "#text").map(child => child.nodeValue).join("").trim();
   const matches = (matcher: TargetMatcher | undefined, value: string) => matcher === undefined
@@ -275,8 +279,11 @@ async function locateMcpApp(surface: Surface, target: Exclude<Target, string>): 
   const candidates: { node: Record<string, unknown>; client: CdpClient; boundaries: FrameBoundary[]; ancestors: FrameBoundary[] }[] = [];
   const visit = async (value: unknown, client: CdpClient, boundaries: FrameBoundary[], insideFrame: boolean, ancestors: FrameBoundary[] = []): Promise<void> => {
     if (!isRecord(value)) return;
-    const role = domAttribute(value, "role") ?? (value.nodeName === "BUTTON" ? "button" : /^H[1-6]$/.test(String(value.nodeName)) ? "heading" : "");
-    if (insideFrame && role === target.role && matches(target.label, domAttribute(value, "aria-label") ?? text(value)) && matches(target.text, text(value))) {
+    const textbox = value.nodeName === "TEXTAREA" || (value.nodeName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(domAttribute(value, "type") ?? "text"));
+    const role = domAttribute(value, "role") ?? (value.nodeName === "BUTTON" ? "button" : /^H[1-6]$/.test(String(value.nodeName)) ? "heading" : textbox ? "textbox" : "");
+    const labelled = textbox ? ancestors.findLast(ancestor => ancestor.node.nodeName === "LABEL") : undefined;
+    const name = domAttribute(value, "aria-label") ?? (labelled ? text(labelled.node) : text(value));
+    if (insideFrame && role === target.role && matches(target.label, name) && matches(target.text, text(value))) {
       candidates.push({ node: value, client, boundaries, ancestors });
     }
     const parents = String(value.nodeName).startsWith("#") ? ancestors : [...ancestors, { client, node: value }];
@@ -415,7 +422,7 @@ export async function locate(surface: Surface, target: Target): Promise<Located>
         ? 'h1, h2, h3, h4, h5, h6, [role="heading"]'
         : target.text && !target.role && !target.label && !target.placeholder && !target.testId
           ? 'body *'
-          : 'button, a[href], input, textarea, select, [role="combobox"], [role="listbox"], [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="tab"], [role="option"], [role="separator"], [role="alert"], [role="progressbar"], [role="radio"], [role="dialog"], dialog, [data-testid]';
+          : 'button, a[href], input, textarea, select, [role="combobox"], [role="listbox"], [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="tab"], [role="option"], [role="separator"], [role="alert"], [role="status"], [role="progressbar"], [role="radio"], [role="dialog"], dialog, [data-testid]';
     const candidates = [...document.querySelectorAll<HTMLElement>(selector)].filter((element: Element) => {
       if (target.role && implicitRole(element) !== target.role) return false;
       if (target.placeholder !== undefined && (element.getAttribute("placeholder") ?? element.getAttribute("aria-placeholder")) !== target.placeholder) return false;
@@ -565,10 +572,12 @@ export async function locate(surface: Surface, target: Target): Promise<Located>
 export async function clickAt(
   surface: Surface,
   point: Point,
-  options: { button?: "left" | "right" | "middle"; clickCount?: number } = {},
+  options: { button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: readonly ClickModifier[] } = {},
 ): Promise<void> {
   const button = options.button ?? "left";
   const clickCount = options.clickCount ?? 1;
+  // Held keys ride on the mouse events themselves, as Shift-click or Cmd-click does for a person.
+  const modifiers = (options.modifiers ?? []).reduce((mask, key) => mask | (MODIFIERS[key] ?? 0), 0);
   // A person activates the window they click. Electron can leave an admin or
   // OAuth window foregrounded; synthetic input alone does not activate this
   // target, and subsequent insertText can otherwise be silently discarded.
@@ -577,8 +586,8 @@ export async function clickAt(
     if (!String(cause).includes("only be executed on top-level targets")) throw cause;
   });
   await surface.client.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
-  await surface.client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount });
-  await surface.client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount });
+  await surface.client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount, modifiers });
+  await surface.client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount, modifiers });
 }
 
 export async function typeText(surface: Surface, text: string): Promise<void> {
@@ -698,7 +707,7 @@ function assertInteractive(found: Located): void {
 export async function clickTarget(
   surface: Surface,
   target: Target,
-  options: { timeoutMs?: number; mustHitTest?: boolean; button?: "left" | "right" | "middle"; clickCount?: number } = {},
+  options: { timeoutMs?: number; mustHitTest?: boolean; button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: readonly ClickModifier[] } = {},
 ): Promise<Located> {
   const mustHitTest = options.mustHitTest ?? true;
   const found = await waitForLocated(surface, target, { timeoutMs: options.timeoutMs, mustHitTest });
@@ -709,7 +718,7 @@ export async function clickTarget(
     const covering = fresh.covering ? ` Covered by ${fresh.covering.tag}${fresh.covering.text ? ` text=${JSON.stringify(fresh.covering.text)}` : ""}.` : "";
     throw new Error(`Target ${JSON.stringify(fresh.name)} moved before the click could be dispatched: ${describeRect(found.rect)} → ${describeRect(fresh.rect)} (visible=${fresh.visible}, hitTestOk=${fresh.hitTestOk}).${covering}`);
   }
-  await clickAt(surface, fresh.center, { button: options.button, clickCount: options.clickCount });
+  await clickAt(surface, fresh.center, { button: options.button, clickCount: options.clickCount, modifiers: options.modifiers });
   return fresh;
 }
 

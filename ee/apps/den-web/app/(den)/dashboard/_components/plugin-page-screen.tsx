@@ -13,10 +13,11 @@ import {
   getOrgAccessFlags,
   getPluginDetailsRoute,
   getPluginsRoute,
+  orgFeatureEnabled,
 } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { useFeatureIntro, useFeatureIntroRuntime } from "../_features/feature-intros";
 import { type AccessDraft, accessAddedToast, ownedAccessStatus } from "./access-summary";
+import { ArtifactStorageRow } from "./artifact-storage-row";
 import { useDenToast } from "./den-toast";
 import { formatAddedDate } from "./item-dates";
 import { ItemHeader, ItemPage, SectionTitle } from "./item-header";
@@ -29,7 +30,6 @@ import { receivedStatus } from "./library-view";
 import { usePluginAccess } from "./plugin-access-data";
 import { type DenPlugin, pluginQueryKeys, usePlugin } from "./plugin-data";
 import { PluginPageSkeleton } from "./plugin-skeletons";
-import { pluginSharedBeyondOwnerWithCollections, usePluginCollectionGrants } from "./plugins-intro-facts";
 import { WhoCanUseIt } from "./who-can-use-it";
 import { SkillPreview, skillTitle } from "./skill-preview";
 export { skillTitle } from "./skill-preview";
@@ -42,13 +42,16 @@ export function pluginChatDeepLink(plugin: Pick<DenPlugin, "name">): string {
 export function WhatsInside({
   plugin,
   appMcpServersEnabled = false,
+  artifactStorageScope,
 }: {
   plugin: DenPlugin;
   appMcpServersEnabled?: boolean;
+  artifactStorageScope?: string;
 }) {
   const rows = [
     ...plugin.authoredApps.map((app) => ({
       key: `app:${app.id}`,
+      appId: app.id,
       logo: <LetterTile name={app.name} />,
       title: app.name,
       description: "",
@@ -83,6 +86,9 @@ export function WhatsInside({
       <ItemPanel>
         {rows.length === 0 ? <p className="py-3 text-[13px] text-[var(--dls-text-secondary)]">Nothing inside yet.</p> : null}
         {rows.map((row) => {
+          if (artifactStorageScope && "appId" in row && typeof row.appId === "string") {
+            return <ArtifactStorageRow key={row.key} scope={artifactStorageScope} appId={row.appId} title={row.title} logo={row.logo} href={"href" in row && typeof row.href === "string" ? row.href : undefined} />;
+          }
           const skill = plugin.skills.find((entry) => row.key === `skill:${entry.id}`);
           return skill ? <SkillPreview key={row.key} skill={skill} /> : (
             <ItemRow compact key={row.key} logo={row.logo} title={row.title} description={row.description || undefined} href={"href" in row && typeof row.href === "string" ? row.href : undefined} action={<span className="text-[12px] text-gray-500">{row.kind}</span>} />
@@ -93,12 +99,9 @@ export function WhatsInside({
   );
 }
 
-/** Each App is its own MCP server; its URL works in any MCP client with OpenWork sign-in. */
 export function AppMcpServers({ plugin }: { plugin: DenPlugin }) {
   const { runtimeConfig, runtimeConfigLoaded } = useDenFlow();
   const { orgContext } = useOrgDashboard();
-  // Den reports App servers only while its deployment switch and the
-  // organization's member-facing MCP connections setting are both on.
   if (plugin.authoredApps.length === 0 || orgContext?.capabilities.appMcpServers !== true) return null;
   return (
     <section className="flex flex-col gap-2.5" data-testid="app-mcp-servers">
@@ -128,9 +131,7 @@ function useArchivePlugin() {
   };
 }
 
-/** B2 (a member's plugin) and D3 (Manage, with Who can use it inline). */
 export function PluginPageScreen({ pluginId, mode }: { pluginId: string; mode: "member" | "admin" }) {
-  // Item managers may not hold Manage all shared items. Resolve their item role on both routes.
   const library = useLibrary();
   return <PluginPage pluginId={pluginId} mode={mode} libraryItems={library.data} />;
 }
@@ -146,22 +147,6 @@ function PluginPage({ pluginId, mode, libraryItems }: { pluginId: string; mode: 
   const [savingAccess, setSavingAccess] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
   const back = mode === "admin" ? { href: getPluginsRoute(orgSlug), label: "Plugins" } : { href: getLibraryRoute(orgSlug), label: "My Library" };
-  // Feature intros: on Manage, a banner while nobody besides its owner can use this plugin,
-  // directly or through a collection it's in.
-  const introsEnabled = useFeatureIntroRuntime().enabled;
-  const collectionGrants = usePluginCollectionGrants(
-    (plugin.data?.marketplaces ?? []).map((collection) => collection.id),
-    introsEnabled && mode === "admin" && Boolean(plugin.data),
-  );
-  const accessIntro = useFeatureIntro("plugins.access", mode === "admin" && plugin.data && access.data && collectionGrants && orgContext ? {
-    // This plugin exists, so the section is set up.
-    plugins: 1,
-    sharedBeyondOwner: pluginSharedBeyondOwnerWithCollections(draftFromPluginGrants(access.data), plugin.data.createdByOrgMembershipId, collectionGrants),
-    canEditAccess: plugin.data.createdByOrgMembershipId === orgContext.currentMember.id
-      || libraryItems?.some(item => item.type === "plugin" && item.id === pluginId && item.role === "manager") === true
-      || getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canManageAllShared,
-  } : null);
-
   if (plugin.isLoading) {
     return <PluginPageSkeleton back={back} mode={mode} compact />;
   }
@@ -186,7 +171,6 @@ function PluginPage({ pluginId, mode, libraryItems }: { pluginId: string; mode: 
     : null;
   const draft = access.data ? draftFromPluginGrants(access.data) : null;
   const item = libraryItems?.find((entry) => entry.type === "plugin" && entry.id === pluginId);
-  // Creator, a manager on this plugin, or `sharing.manage_all` (manager on everything shared).
   const canManage = mine || (item?.type === "plugin" && item.role === "manager") || memberAccess?.canManageAllShared === true;
   const creator = orgContext?.members.find((member) => member.id === data.createdByOrgMembershipId);
   const who = mine && orgContext && draft
@@ -255,10 +239,9 @@ function PluginPage({ pluginId, mode, libraryItems }: { pluginId: string; mode: 
         )}
       />
 
-      {accessIntro.size === "banner" ? accessIntro.element : null}
 
       {mode === "admin" && orgContext && draft ? (
-        <section id="who-can-use-it" className="flex scroll-mt-6 flex-col gap-2.5">
+        <section className="flex flex-col gap-2.5">
           <SectionTitle title="Who can use it" />
           <WhoCanUseIt
             value={draft}
@@ -279,6 +262,8 @@ function PluginPage({ pluginId, mode, libraryItems }: { pluginId: string; mode: 
       <WhatsInside
         plugin={data}
         appMcpServersEnabled={orgContext?.capabilities.appMcpServers === true}
+        artifactStorageScope={orgContext && memberAccess?.isAdmin && orgFeatureEnabled(orgContext, "artifactStorage")
+          ? `${orgContext.organization.id}:${orgContext.currentMember.id}` : undefined}
       />
       <AppMcpServers plugin={data} />
 

@@ -133,6 +133,11 @@ export function buildInputPatterns(target, options = {}) {
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
     ".github/workflows/celld-runner-deploy.yml",
   ];
+  // The Worker Den keeps artifact data in. It is deployed to its own celld fleet and is in no image or installer.
+  const artifactStorage = () => [
+    ...closure("@openwork-ee/artifact-storage-cell"),
+    ".github/workflows/celld-artifact-storage-deploy.yml",
+  ];
   const contract = () => [
     ...api(), ...closure("@openwork/sdk"), ...CONTRACT_SCRIPTS,
     ".github/workflows/api-contract.yml", ".github/workflows/ci-sdk.yml",
@@ -151,6 +156,7 @@ export function buildInputPatterns(target, options = {}) {
     case "client-web": patterns = [...client(), ...render, EE_WORKFLOW, EE_SELECTION]; break;
     case "headless-runner": patterns = [...runner(), ...copies("packaging/docker/Dockerfile.headless-runner"), EE_WORKFLOW, EE_SELECTION]; break;
     case "workbot": patterns = [...workbot(), ...copies("packaging/docker/Dockerfile.workbot"), EE_WORKFLOW, EE_SELECTION]; break;
+    case "artifact-storage-cell": patterns = artifactStorage(); break;
     case "desktop": patterns = desktop(); break;
     // Everything the packaged desktop contains.
     case "desktop-smoke": patterns = [...desktop(), ...PACKAGED_SMOKE_CI, ...APP_SMOKE_HARNESS]; break;
@@ -166,9 +172,10 @@ export function buildInputPatterns(target, options = {}) {
     // The MySQL-backed Den API tests (ee/apps/den-api/test/api) and the files
     // they read outside the den-api workspace closure.
     case "den-api-tests": patterns = [
-      ...api(), ...closure("@openwork-ee/headless-runner"), "evals/packages/labs/**", "evals/packages/open-workplace/**",
+      ...api(), ...closure("@openwork-ee/headless-runner"), ...closure("@openwork-ee/gateway"), "evals/packages/labs/**", "evals/packages/open-workplace/**",
       "packaging/helm/openwork-ee/values.schema.json",
       "packaging/docker/docker-compose.web-local.yml", "packaging/docker/docker-compose.ci-mysql.yml",
+      ...closure("openwork-server"),
       CI_WORKFLOW, ".github/scripts/classify-ci-changes.mjs", ".github/actions/setup-tests/**",
     ]; break;
     case "api-docs": patterns = [...api(), ...render, ...CONTRACT_SCRIPTS, ".github/scripts/runtime-scope.mjs", ".github/workflows/refresh-api-docs.yml"]; break;

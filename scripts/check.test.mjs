@@ -23,10 +23,21 @@ test("the checks CI requires are the commands pnpm check runs", () => {
     "pnpm features:check",
     "node .github/scripts/typecheck-shipped.mjs --all",
     "node scripts/check-app-structure.mjs",
+    "node scripts/check-package-names.mjs",
     "node scripts/check-code-habits.mjs",
+    "node scripts/check-prose-habits.mjs",
   ]) {
     assert.ok(workflow.includes(command), `quick-check.yml no longer runs: ${command}`);
     assert.ok(CHECKS.some((check) => check.command.join(" ") === command), `pnpm check does not run: ${command}`);
+  }
+});
+
+test("browser secret regressions run both locally and in the required CI check", () => {
+  const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
+  const check = CHECKS.find((item) => item.name === "browser-secrets");
+  assert.ok(check);
+  for (const path of check.command.filter((part) => part.endsWith(".test.mjs"))) {
+    assert.ok(workflow.includes(path), `quick-check.yml no longer runs ${path}`);
   }
 });
 
@@ -39,4 +50,17 @@ test("a check whose tool is absent is skipped, not failed", () => {
 test("an unknown check name is an error that lists the known ones", () => {
   assert.throws(() => selectChecks(["typo"]), /Unknown check: typo\. Known: typecheck/);
   assert.deepEqual(selectChecks(["i18n"]).map((check) => check.name), ["i18n"]);
+});
+
+test("the API contract check skips without local MySQL and lints like the API Contract workflow", async () => {
+  const { contractDatabaseUnavailable } = await import("./den-contract-database.mjs");
+  const refused = async () => { throw new Error("connect ECONNREFUSED"); };
+  const accepted = async () => ({ end: async () => {} });
+  assert.match(await contractDatabaseUnavailable({ connect: refused }), /local MySQL is not reachable/);
+  assert.equal(await contractDatabaseUnavailable({ connect: accepted }), null);
+  assert.match(await contractDatabaseUnavailable({ url: "mysql://root:password@db.example.com:3306" }), /remote databases are never used/);
+  assert.ok(CHECKS.some((check) => check.name === "api-contract" && check.unavailable));
+  const workflow = readFileSync(resolve(root, ".github/workflows/api-contract.yml"), "utf8");
+  assert.ok(workflow.includes("pnpm api:lint"), "api-contract.yml no longer runs the Spectral lint");
+  assert.ok(readFileSync(resolve(root, "scripts/check-api-contract.mjs"), "utf8").includes("scripts/api-lint.mjs"));
 });

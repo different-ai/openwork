@@ -16,6 +16,10 @@ Before, an organization had one SSO connection with one email domain. Now:
 - **Several domains per connection.** A connection lists one or more email
   domains (`example.com, example.org`). One DNS TXT value verifies them all;
   it is published at each domain's record name, and every domain must have it.
+  The record name is `_openwork-sso-v1-<24 hex>`, a digest of the connection's
+  provider id (41 characters, so it fits DNS providers that cap the Host field
+  at 60). A value handed out under the earlier `_better-auth-token-<provider id>`
+  name still verifies there until it expires.
 - **Several identity providers per domain.** Two connections may cover the same
   domain (for example Okta for employees and Microsoft Entra ID after an
   acquisition). A connection whose domains another connection of the

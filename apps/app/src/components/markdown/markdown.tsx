@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   Dialog,
@@ -18,6 +18,7 @@ import { openTargetForHref, openTargetFromLocalPath, planFileOpen, resolveCollec
 
 import { applyTextHighlights } from "./text-highlights";
 import {
+  CODE_RUN_BUTTON_HTML,
   createStreamingMarkdownRenderer,
   hasFencedCodeBlock,
   renderHighlightedMarkdownHtml,
@@ -37,26 +38,35 @@ import { enhanceNearViewport } from "./near-viewport";
 export { renderHighlightedMarkdownHtml, renderMarkdownHtml } from "./markdown-primitive";
 
 const CODE_COPY_RESET_DELAY_MS = 2000;
+const CODE_RUN_RESET_DELAY_MS = 2000;
+
+function syncCodeRunButtons(root: HTMLElement, runnable: boolean) {
+  for (const block of root.querySelectorAll("[data-openwork-code-run]")) {
+    const existing = block.querySelector(":scope > [data-openwork-code-run-button]");
+    if (!runnable) existing?.remove();
+    else if (!existing) block.insertAdjacentHTML("afterbegin", CODE_RUN_BUTTON_HTML);
+  }
+}
+
+const MarkdownTableExpandContext = createContext(false);
+
+export function MarkdownTableExpand({ children }: { children: ReactNode }) {
+  return <MarkdownTableExpandContext.Provider value={true}>{children}</MarkdownTableExpandContext.Provider>;
+}
 
 type MarkdownBlockInnerProps = {
   className?: string;
   text: string;
   streaming?: boolean;
-  /** Opt in only for conversation prose, never tool output or artifact previews. */
   sessionReferences?: boolean;
   highlightQuery?: string;
-  /** Text-first rail: GitHub pull request and issue links show their mark. */
   githubReferences?: boolean;
+  onRunCommand?: (command: string) => void;
 } & Omit<
   React.ComponentProps<"div">,
   "ref" | "className" | "children" | "dangerouslySetInnerHTML"
 >;
 
-/**
- * A streaming answer renders one payload per top-level block so a new token
- * only re-parses and repaints the block it lands in; a settled answer renders
- * the whole document at once, exactly as history does.
- */
 type RenderedMarkdown =
   | { kind: "document"; html: string }
   | { kind: "blocks"; blocks: MarkdownBlockHtml[] };
@@ -68,6 +78,7 @@ function MarkdownBlockInner({
   sessionReferences = false,
   highlightQuery,
   githubReferences = false,
+  onRunCommand,
   ...props
 }: MarkdownBlockInnerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -80,7 +91,6 @@ function MarkdownBlockInner({
     const literal = openTargetFromLocalPath(value, { decode });
     const root = rootRef.current;
     const contextual = literal && root ? contextualizeFileTarget(literal, precedingDirectory(root, node)) : literal;
-    // Context belongs to this occurrence, not another same-named link or artifact.
     if (contextual?.pathHints?.length || !decode) return contextual;
     return openTargetForHref(value, openTargets, workspaceRoot);
   }, [openTargets, workspaceRoot]);
@@ -93,9 +103,12 @@ function MarkdownBlockInner({
   const [linkMenu, setLinkMenu] = useState<{ target: OpenTarget; anchor: HTMLElement } | null>(null);
   useEffect(() => setLinkMenu(null), [client, workspaceId, workspaceRoot]);
   const [imagePreview, setImagePreview] = useState<{ src: string; alt: string } | null>(null);
+  const tableExpand = useContext(MarkdownTableExpandContext);
+  const [expandedTableMarkdown, setExpandedTableMarkdown] = useState<string | null>(null);
   const references = useSessionReferencesMaybe();
   const untrusted = useUntrustedMarkdown();
   const presentation = untrusted ? "remote" : "chat";
+  const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
   const resolveReference = sessionReferences && !untrusted ? references?.resolve : undefined;
   const streamingRenderer = useMemo(() => createStreamingMarkdownRenderer(presentation, resolveReference), [presentation, resolveReference]);
   const streamedBlocks = useMemo(
@@ -165,9 +178,6 @@ function MarkdownBlockInner({
     return { kind: "document", html: syncHtml };
   }, [highlightedHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
   const rendered = useSelectionStableValue(rootRef, candidate);
-  // Keep the innerHTML prop referentially stable too: a fresh wrapper object
-  // can make an unrelated React render replace selected text nodes even when
-  // the HTML string itself is unchanged.
   const stableInnerHtml = useMemo(
     () => ({ __html: rendered.kind === "document" ? rendered.html : "" }),
     [rendered],
@@ -181,8 +191,6 @@ function MarkdownBlockInner({
       setHighlightedHtml(null);
       return;
     }
-    // Selection stability commits the settled document on a later render. Wait
-    // for that keyed root, not the streaming root that is about to be removed.
     const root = rootRef.current;
     if (!root || isEmpty || rendered.kind !== "document") return;
     let cancelled = false;
@@ -215,14 +223,16 @@ function MarkdownBlockInner({
 
       applyTextHighlights(root, highlightQuery ?? "");
       syncCodeWrapStates();
+      syncCodeRunButtons(root, runCommand !== null);
     });
-  }, [highlightQuery, rendered]);
+  }, [highlightQuery, rendered, runCommand]);
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !githubReferences) return;
     decorateGitHubReferences(root);
   }, [githubReferences, rendered]);
+
 
   useEffect(() => {
     const root = rootRef.current;
@@ -239,8 +249,6 @@ function MarkdownBlockInner({
       let cancelled = false;
       let objectUrl: string | null = null;
       const href = video.dataset.openworkVideoPath ?? "";
-      // A video that cannot load reads as its plain inline reference instead
-      // of an empty player in the middle of the sentence.
       const showError = () => {
         const box = video.closest("[data-openwork-video]");
         const fallback = box?.querySelector(":scope > [data-openwork-video-fallback]");
@@ -254,8 +262,6 @@ function MarkdownBlockInner({
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       });
       if (/^https?:/i.test(href)) continue;
-      // Streaming and clicking use the same candidate resolution. Streaming
-      // never probes the desktop or downloads outside the owning workspace.
       const target = targetAt(href, video, video.dataset.openworkPathDecode === "true");
       if (!client || !workspaceId || !target) {
         showError();
@@ -281,8 +287,6 @@ function MarkdownBlockInner({
     }
   }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, rendered]);
 
-  // A local image in a reply: one this chat's computer use saved on this Mac, or a
-  // workspace file. Until it loads (or when it cannot) the reply shows its file reference.
   const loadLocalImage = useCallback(async (href: string, node: Element, decode: boolean) => {
     const literal = openTargetFromLocalPath(href, { decode })?.value;
     if (literal && sessionId && isElectronRuntime()) {
@@ -317,7 +321,6 @@ function MarkdownBlockInner({
       }
       const cache = localImageUrls.current;
       void pending.then((url) => {
-        // A file that is not there yet (still saving) is tried again on the next render.
         if (!url) { if (cache.get(key) === pending) cache.delete(key); return; }
         if (!image.isConnected) return;
         image.addEventListener("load", () => {
@@ -342,9 +345,6 @@ function MarkdownBlockInner({
       if (event.target instanceof HTMLImageElement) sync();
     };
 
-    // A chat image that cannot load (a page URL, a dead link) reads as its
-    // plain link. Only the picture itself counts: the fallback link's favicon
-    // failing must not replace an image that loaded.
     const handleImageError = (event: Event) => {
       const image = event.target;
       if (!(image instanceof HTMLImageElement) || !image.parentElement?.hasAttribute("data-openwork-image-preview")) return;
@@ -358,8 +358,6 @@ function MarkdownBlockInner({
       if (!sessionReferences || !(event.target instanceof Element)) return false;
       const link = event.target.closest("a[data-openwork-session-reference]");
       if (!(link instanceof HTMLAnchorElement) || !root.contains(link)) return false;
-      // Even a stale/selected reference must never reach a browser or a file
-      // target. Resolve and authorize again at activation, using its stable pair.
       event.preventDefault();
       event.stopPropagation();
       if (event.type !== "mousedown" && (event.button === 0 || event.button === 1)) {
@@ -374,6 +372,15 @@ function MarkdownBlockInner({
     const handleClick = (event: MouseEvent) => {
       if (!(event.target instanceof Element) || handleSessionReference(event)) return;
 
+      const tableExpandButton = event.target.closest("[data-openwork-table-expand]");
+      if (tableExpandButton instanceof HTMLButtonElement) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!tableExpand) return;
+        setExpandedTableMarkdown(tableExpandButton.dataset.openworkTableExpand || null);
+        return;
+      }
+
       const copyButton = event.target.closest("[data-openwork-code-copy]");
       if (copyButton instanceof HTMLButtonElement) {
         event.preventDefault();
@@ -382,6 +389,23 @@ function MarkdownBlockInner({
         const codeBlock = copyButton.closest("[data-openwork-code-block]");
         const code = codeBlock?.querySelector("code");
         void handleCopy(copyButton, code?.textContent ?? "");
+        return;
+      }
+
+      const runButton = event.target.closest("[data-openwork-code-run-button]");
+      if (runButton instanceof HTMLButtonElement) {
+        event.preventDefault();
+        event.stopPropagation();
+        const command = runButton.closest("[data-openwork-code-block]")?.getAttribute("data-openwork-code-run");
+        if (!command || !runCommand || runButton.disabled) return;
+        runCommand(command);
+        runButton.disabled = true;
+        const label = runButton.querySelector("[data-openwork-code-run-label]");
+        if (label) label.textContent = "Sent";
+        window.setTimeout(() => {
+          runButton.disabled = false;
+          if (label) label.textContent = "Run";
+        }, CODE_RUN_RESET_DELAY_MS);
         return;
       }
 
@@ -508,19 +532,21 @@ function MarkdownBlockInner({
       root.removeEventListener("contextmenu", handleContextMenu);
       root.removeEventListener("keydown", handleKeyDown);
     };
-  }, [handleCopy, onOpenTarget, targetAt, rendered, references, resolveReference, sessionReferences]);
+  }, [handleCopy, onOpenTarget, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand]);
 
   if (isEmpty) {
     return null;
   }
 
-  const rootClassName = cn("markdown-content max-w-none select-text text-foreground", className);
+  const rootClassName = cn(
+    "markdown-content max-w-none select-text text-foreground",
+    !tableExpand && "[&_[data-openwork-table-expand]]:hidden",
+    className,
+  );
 
   return (
     <>
       {rendered.kind === "blocks" ? (
-        // Keyed by kind so the switch to the settled document remounts the root
-        // instead of mixing children with dangerouslySetInnerHTML.
         <div key="blocks" ref={rootRef} className={rootClassName} {...props}>
           {rendered.blocks.map((block, index) => (
             block.__html ? <div key={index} dangerouslySetInnerHTML={block} /> : null
@@ -546,6 +572,24 @@ function MarkdownBlockInner({
       ) : null}
       <MermaidZoomPortals diagrams={mermaidDiagrams} />
       <Dialog
+        open={expandedTableMarkdown !== null}
+        onOpenChange={(open) => {
+          if (!open) setExpandedTableMarkdown(null);
+        }}
+      >
+        <DialogContent className="block max-h-[90vh] overflow-auto pt-14 lg:w-[min(96vw,1400px)] lg:max-w-[min(96vw,1400px)] lg:rounded-3xl">
+          <DialogTitle className="sr-only">Table</DialogTitle>
+          {expandedTableMarkdown ? (
+            <MarkdownBlock
+              text={expandedTableMarkdown}
+              sessionReferences={sessionReferences}
+              githubReferences={githubReferences}
+              className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:my-0 [&_[data-openwork-table-scroll]]:overflow-visible"
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+      <Dialog
         open={imagePreview !== null}
         onOpenChange={(open) => {
           if (!open) setImagePreview(null);
@@ -566,11 +610,5 @@ function MarkdownBlockInner({
   );
 }
 
-/**
- * Memoize so a message block that has already been rendered — the usual
- * case for every assistant bubble above the currently-streaming one —
- * doesn't re-parse its markdown on every token. Only re-renders when its
- * own text / streaming / highlightQuery props change.
- */
 export const MarkdownBlock = memo(MarkdownBlockInner);
 MarkdownBlock.displayName = "MarkdownBlock";

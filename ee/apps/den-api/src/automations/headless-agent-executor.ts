@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { connectionBlockerFromToolCalls } from "@openwork/headless-threads"
-import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
-import { MemberTable } from "@openwork-ee/den-db/schema"
+import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
+import { ExternalMcpConnectionTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { isAutomationCloudDefaultModel, type AutomationUsage } from "@openwork/types/automations"
 import { db } from "../db.js"
@@ -15,36 +15,23 @@ import {
   type RunnerTurn,
 } from "../headless-runner/client.js"
 import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js"
+import { parseExternalCapabilityName } from "../mcp/external-capabilities.js"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
+import { parseNativeCapabilityName } from "../mcp/native-capabilities.js"
 import { connectionBlockedExecution, type CloudAgentEvent, type CloudAgentExecution, type CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime } from "./headless-runtime.js"
 import { organizationCloudModel } from "../workbot/model.js"
+import { headlessRunCostMicros, headlessRunPricing } from "./headless-run-pricing.js"
 import { cloudAgentGatewayCatalog } from "../workbot/gateway-model.js"
-
-/**
- * Runs one cloud agent Automation on the shared headless runner.
- *
- * Cheap: no OpenWork Web computer is woken, provisioned or kept awake; a run
- * is one agent turn in its own runner session. Reliable: the receipt
- * (session + message id) is saved before the turn is sent, so a Den restart
- * resumes the same turn instead of starting a second one, and a runner restart
- * resumes it by re-sending the same message id. Safe: every send carries a
- * fresh MCP token scoped to the owner and to this run's lifetime.
- */
+import { collectRunStepFacts, runStepConnector, runStepOutcome, type RunStepCandidate } from "./run-step-facts.js"
 
 const POLL_INTERVAL_MS = 2_000
-/** A send that never got an answer (a dropped connection, a timeout): the same shape as an answer the runner refused. */
 const RUNNER_UNREACHABLE = { ok: false as const, status: 503, error: "headless_send_unavailable" }
 const ABORT_SETTLE_TIMEOUT_MS = 15_000
 const MAX_CONSECUTIVE_READ_FAILURES = 30
 const RESULT_SUMMARY_LIMIT = 20_000
-/** The token outlives the run's own deadline a little, so the last steps never lose MCP mid-call. */
 const TOKEN_GRACE_MS = 5 * 60_000
 
-/**
- * Nobody is waiting on an Automation, but its run has a deadline: waiting on an unchanged answer gets a third of
- * it (5 of the default 15 minutes), so the agent still has time to report before the run is cut off.
- */
 export function automationRepeatLimits(maximumRuntimeMs: number): RunnerRepeatLimits {
   return { maxWaitingMs: Math.min(Math.max(Math.floor(maximumRuntimeMs / 3), 10_000), 24 * 3_600_000), maxIdenticalFailures: 3 }
 }
@@ -61,11 +48,9 @@ type OwnerScope = { organizationId: string; ownerMemberId: string }
 export type HeadlessAgentExecutorDeps = {
   client: HeadlessRunnerClient | null
   ownerUserId: (scope: OwnerScope) => Promise<string | null>
-  /** Live check that the organization still runs Automations headless. */
   stillHeadless: (organizationId: string) => Promise<boolean>
   cloudModel: typeof organizationCloudModel
   gatewayCatalog: typeof cloudAgentGatewayCatalog
-  /** Test injection for protocol compatibility; production always uses saved steps. */
   stepTurns: (organizationId: string) => Promise<boolean>
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
   pollIntervalMs: number
@@ -81,7 +66,6 @@ export function parseHeadlessReceipt(value: unknown): HeadlessReceipt | null {
   return { runtime: "headless", sessionId: value.sessionId, messageId: value.messageId }
 }
 
-/** Stable per run, so every Den replica and every resume names the same turn. */
 export function headlessMessageIdForRun(runId: string) {
   return `auto_${createHash("sha256").update(`automation:${runId}`).digest("hex").slice(0, 32)}`
 }
@@ -102,7 +86,7 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 async function ownerUserId(scope: OwnerScope) {
-  const members = await db.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+  const members = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
     eq(MemberTable.id, normalizeDenTypeId("member", scope.ownerMemberId)),
     eq(MemberTable.organizationId, normalizeDenTypeId("organization", scope.organizationId)),
     isNull(MemberTable.removedAt),
@@ -111,7 +95,6 @@ async function ownerUserId(scope: OwnerScope) {
 }
 
 function defaultDeps(): HeadlessAgentExecutorDeps {
-  // Each run's turn also carries an index capability.
   const runner = defaultHeadlessRunnerDeps(process.env, { indexKind: "automation" })
   return {
     client: runner ? createHeadlessRunnerClient(runner) : null,
@@ -125,31 +108,51 @@ function defaultDeps(): HeadlessAgentExecutorDeps {
   }
 }
 
-function usageFromTurn(turn: RunnerTurn | undefined): AutomationUsage {
+function usageFromTurn(turn: RunnerTurn, rates: unknown): AutomationUsage {
   return {
     inputTokens: turn?.usage?.inputTokens ?? null,
     outputTokens: turn?.usage?.outputTokens ?? null,
-    // The Gateway meters and bills the tokens; the runner does not price them.
-    costMicros: null,
+    costMicros: headlessRunCostMicros(rates, turn.usage),
   }
 }
 
-function transcriptEvents(messages: RunnerMessage[], usage: AutomationUsage): CloudAgentEvent[] {
+async function enrichConnectorEvents(
+  organizationId: string,
+  events: CloudAgentEvent[],
+  steps: Map<number, RunStepCandidate>,
+) {
+  const facts = await collectRunStepFacts(steps, async (connectionIds) => (
+    db.$primary.select({ id: ExternalMcpConnectionTable.id, name: ExternalMcpConnectionTable.name })
+      .from(ExternalMcpConnectionTable).where(and(
+        eq(ExternalMcpConnectionTable.organizationId, normalizeDenTypeId("organization", organizationId)),
+        inArray(ExternalMcpConnectionTable.id, connectionIds),
+      ))
+  ))
+  for (const [index, stepFacts] of facts) Object.assign(events[index].payload, stepFacts)
+}
+
+async function transcriptEvents(organizationId: string, messages: RunnerMessage[], usage: AutomationUsage): Promise<CloudAgentEvent[]> {
   const events: CloudAgentEvent[] = []
+  const steps = new Map<number, RunStepCandidate>()
   for (const message of messages.slice(-100)) {
     const messageId = message.messageId ?? null
     if (message.role === "user") events.push({ type: "user", payload: { messageId, text: message.text.slice(0, 20_000) } })
     if (message.role === "assistant") {
       events.push({ type: "assistant", payload: { messageId, text: message.text.slice(0, 20_000) } })
       for (const call of message.toolCalls) {
+        const connector = runStepConnector(call, (name) => parseExternalCapabilityName(name) ?? parseNativeCapabilityName(name))
+        if (connector) steps.set(events.length, connector)
         events.push({ type: "capability_execution", payload: { messageId, partId: call.id, callId: call.id, name: call.name, status: null } })
       }
     }
     if (message.role === "tool") {
       const index = events.findIndex((event) => event.type === "capability_execution" && event.payload.callId === message.callId)
       if (index >= 0) events[index] = { ...events[index], payload: { ...events[index].payload, status: message.isError ? "error" : "completed" } }
+      const step = steps.get(index)
+      if (step) step.outcome = runStepOutcome(message)
     }
   }
+  if (steps.size) await enrichConnectorEvents(organizationId, events, steps)
   events.push({ type: "usage", payload: usage })
   return events
 }
@@ -175,14 +178,8 @@ function failure(input: {
   }
 }
 
-/**
- * Runner failures mapped to the Automation contract. A transient failure is
- * retried: the retry re-sends the same message id, which resumes the turn
- * where it stopped, and the runner never re-runs a tool call it already made.
- */
-function turnFailure(turn: RunnerTurn, messages: RunnerMessage[]): CloudAgentExecution {
-  const usage = usageFromTurn(turn)
-  const events = [...transcriptEvents(messages, usage), { type: "terminal" as const, payload: { status: "failed", code: turn.error } }]
+function turnFailure(turn: RunnerTurn, transcript: CloudAgentEvent[], usage: AutomationUsage): CloudAgentExecution {
+  const events = [...transcript, { type: "terminal" as const, payload: { status: "failed", code: turn.error } }]
   const code = turn.error ?? "headless_run_failed"
   if (code === "turn_timeout") {
     return failure({ code: "execution_timed_out", message: "The Automation run exceeded its maximum runtime.", events, usage })
@@ -216,15 +213,14 @@ export async function executeHeadlessAgent(
   let sessionId: string | null = previous?.sessionId ?? null
   const messageId = previous?.messageId ?? headlessMessageIdForRun(input.automationRunId)
   try {
+    const runsFor = input.forAgent ? "the person this run uses" : "the Automation owner"
     const userId = await deps.ownerUserId(input)
     if (!userId) {
-      return failure({ code: "owner_membership_lost", message: "The Automation owner is no longer an active organization member.", needsAttention: true })
+      return failure({ code: "owner_membership_lost", message: input.forAgent ? "The person this run uses is no longer a member of this organization." : "The Automation owner is no longer an active organization member.", needsAttention: true })
     }
     const actor = { userId, organizationId: input.organizationId }
 
     if (input.previousReceipt && !previous) {
-      // A receipt from the OpenWork Web computer cannot be continued here, and
-      // starting over could repeat side effects the earlier attempt had.
       return failure({ code: "execution_runtime_unavailable", message: "This run started on another runtime and cannot be resumed safely.", needsAttention: true })
     }
     if (!previous && !await deps.stillHeadless(input.organizationId)) {
@@ -237,10 +233,8 @@ export async function executeHeadlessAgent(
         instructions: HEADLESS_AUTOMATION_INSTRUCTIONS,
         repeats: automationRepeatLimits(input.maximumRuntimeMs),
       })
-      // Nothing has run yet, so a runner outage here is safe to retry.
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
       sessionId = created.value.id
-      // Saved before any work is sent: recovery observes or resumes this exact turn.
       await input.onAdmitted({ runtime: "headless", sessionId, messageId })
     }
 
@@ -252,7 +246,6 @@ export async function executeHeadlessAgent(
       storedTurn = read.value.turns.find((turn) => turn.messageId === messageId)
     }
     if (storedTurn?.model) {
-      // Recovery is the same turn, never a fresh selection from changed organization settings.
       model = storedTurn.model
     } else {
       if (storedTurn) return failure({ code: "provider_unavailable", message: "The saved run has no model and cannot be resumed safely.", needsAttention: true })
@@ -264,17 +257,20 @@ export async function executeHeadlessAgent(
         if (!selected || !catalog.models.some((entry) => entry.id === selected)) throw new Error("cloud_agent_gateway_model_unavailable")
         model = selected
       } catch {
-        return failure({ code: "provider_unavailable", message: "The selected cloud model is not available to the Automation owner. Check their model access and try again.", needsAttention: true })
+        return failure({ code: "provider_unavailable", message: `The selected cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
       }
     }
+    const priced = async (modelId: string) => {
+      if (!input.forAgent) return null
+      const found = await headlessRunPricing(input.organizationId, modelId).catch(() => null)
+      if (found) await input.onModelResolved?.(found.model)
+      return found
+    }
+    let pricing = await priced(model)
     let modelAccessRequired = storedTurn?.modelAccessRequired === true
     const ttlMs = Math.min(input.maximumRuntimeMs + TOKEN_GRACE_MS, DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS)
     const runSessionId = sessionId
-    // Read once per attempt; a resend keeps the mode the runner stored for the turn. A failed read runs it as before.
     const execution: "steps" | undefined = (await deps.stepTurns(input.organizationId).catch(() => false)) ? "steps" : undefined
-    // Sending mints the owner's token first, so it throws either a refusal of their model access (null: the run ends)
-    // or a network error. The second is the runner being unreachable, not a reason to send the owner to their model
-    // settings, and is handled like any other answer the runner could not give.
     const sendTurn = () => client.sendTurn(actor, {
       sessionId: runSessionId,
       messageId,
@@ -283,8 +279,9 @@ export async function executeHeadlessAgent(
       ttlMs,
       ...(modelAccessRequired ? { modelAccessRequired: true } : {}),
       ...(execution ? { execution } : {}),
+      ...(input.mcpScopes?.length ? { mcpScopes: input.mcpScopes } : {}),
     }).catch((error: unknown) => (isModelAccessRefusal(error) ? null : RUNNER_UNREACHABLE))
-    const accessFailure = () => failure({ code: "provider_unavailable", message: "The cloud model is not available to the Automation owner. Check their model access and try again.", needsAttention: true })
+    const accessFailure = () => failure({ code: "provider_unavailable", message: `The cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
 
     const sent = await sendTurn()
     if (!sent) return accessFailure()
@@ -293,7 +290,6 @@ export async function executeHeadlessAgent(
       if (sent.status === 404) {
         return failure({ code: "execution_runtime_unavailable", message: "The headless runner lost this run's session.", needsAttention: Boolean(previous) })
       }
-      // A first send that was refused never started; a resumed one may have run, so only the first is retried.
       return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: !previous })
     }
 
@@ -315,9 +311,10 @@ export async function executeHeadlessAgent(
       const turn = read.value.turns.find((entry) => entry.messageId === messageId)
       if (!turn || ACTIVE_TURN_STATUSES.has(turn.status)) continue
       if (turn.status === "interrupted") {
-        // The runner restarted mid-turn. The same message id resumes it; tool
-        // calls whose outcome is unknown are never re-run by the runner.
-        model = turn.model ?? model
+        if (turn.model && turn.model !== model) {
+          model = turn.model
+          pricing = await priced(model)
+        }
         modelAccessRequired ||= turn.modelAccessRequired === true
         const resumed = await sendTurn()
         if (!resumed) return accessFailure()
@@ -327,19 +324,18 @@ export async function executeHeadlessAgent(
         }
         continue
       }
+      const usage = usageFromTurn(turn, pricing?.rates)
       if (turn.status === "aborted") {
-        return failure({ code: "cancelled", status: "cancelled", message: "The Automation run was cancelled.", events: [{ type: "terminal", payload: { status: "cancelled" } }] })
+        return failure({ code: "cancelled", status: "cancelled", message: "The Automation run was cancelled.", ...(input.forAgent ? { usage } : {}), events: [{ type: "terminal", payload: { status: "cancelled" } }] })
       }
-      if (turn.status === "failed") return turnFailure(turn, read.value.messages)
-
-      const usage = usageFromTurn(turn)
-      // The answer is the last reply without tool calls; narration between steps is not the result.
+      const events = await transcriptEvents(input.organizationId, read.value.messages, usage)
+      if (turn.status === "failed") return turnFailure(turn, events, usage)
       const answer = read.value.messages.filter((message) => message.role === "assistant" && message.toolCalls.length === 0).at(-1)
       const resultSummary = (answer?.role === "assistant" ? answer.text : read.value.finalAssistantText).trim()
         || "The Automation run finished without a written result."
       const blocker = connectionBlockerFromToolCalls(read.value.messages.flatMap((message) => message.role === "tool" ? [{ name: message.name, output: message.output }] : []))
       if (blocker) {
-        return connectionBlockedExecution({ blocker, answer: answer?.role === "assistant" ? answer.text : read.value.finalAssistantText, usage, events: transcriptEvents(read.value.messages, usage) })
+        return connectionBlockedExecution({ blocker, answer: answer?.role === "assistant" ? answer.text : read.value.finalAssistantText, usage, events })
       }
       return {
         ok: true,
@@ -348,7 +344,7 @@ export async function executeHeadlessAgent(
         resultSummary: resultSummary.slice(0, RESULT_SUMMARY_LIMIT),
         usage,
         events: [
-          ...transcriptEvents(read.value.messages, usage),
+          ...events,
           { type: "terminal", payload: { status: "succeeded", model: turn.model ?? null } },
         ],
       }
@@ -356,7 +352,6 @@ export async function executeHeadlessAgent(
   } catch (error) {
     const cancelled = input.signal.aborted
     const timedOut = deadline.signal.aborted
-    // Once a turn may have been sent, never end the run while it could still be working.
     if (sessionId && !await stopTurn(client, sessionId, messageId)) {
       return failure({
         code: "execution_failed",
@@ -379,10 +374,6 @@ export async function executeHeadlessAgent(
   }
 }
 
-/**
- * Stops the run's turn and waits until the runner reports it idle. Returns
- * true when nothing can still be running.
- */
 async function stopTurn(client: HeadlessRunnerClient, sessionId: string, messageId: string) {
   const settle = AbortSignal.timeout(ABORT_SETTLE_TIMEOUT_MS)
   await client.abort(sessionId, messageId).catch(() => null)

@@ -7,7 +7,6 @@ export const TYPE_ID_SUFFIX_LENGTH = 26
 
 const BASE32_REGEX = /^[0-9a-hjkmnp-tv-z]+$/
 
-// TypeID prefixes are persisted in DB rows; append new entries instead of changing existing values.
 export const idTypesMapNameToPrefix = {
   request: "req",
   user: "usr",
@@ -151,9 +150,33 @@ export const idTypesMapNameToPrefix = {
   denInstance: "dni",
   workbotTeamSetting: "wts",
   workbotUsageDay: "wud",
+  harnessFeedbackGroup: "hfg",
+  harnessFeedbackReport: "hfr",
+  supportTriageThread: "stt",
   remoteDevice: "rdv",
   remoteDeviceEvent: "rde",
+  computerAccess: "cpa",
+  computerGrant: "cpg",
+  computerCommand: "cpc",
   automationShare: "ats",
+  personalAgent: "pga",
+  personalAgentRevision: "pgv",
+  personalAgentShare: "pgs",
+  personalAgentRequest: "pgq",
+  personalAgentChat: "pgc",
+  personalAgentChatTurn: "pgct",
+  personalAgentEvent: "pge",
+  personalAgentAudience: "pgu",
+  personalAgentSharedLogin: "pgl",
+  toolPermissionRule: "tpr",
+  toolApproval: "tpa",
+  cloudCodingInstallation: "cdi",
+  cloudCodingRepository: "cdr",
+  cloudCodingAccessGrant: "cdg",
+  cloudCodingGithubLink: "cdl",
+  cloudCodingTask: "cdt",
+  cloudCodingPushApproval: "cda",
+  cloudCodingPullRequest: "cdp",
 } as const
 
 export const denTypeIdPrefixes = idTypesMapNameToPrefix

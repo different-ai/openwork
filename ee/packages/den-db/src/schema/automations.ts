@@ -42,12 +42,14 @@ export const AutomationTable = mysqlTable(
     needs_attention_reason: compatJsonColumn<AutomationNeedsAttentionReason | null>("needs_attention_reason"),
     latest_successful_run_id: denTypeIdColumn("automationRun", "latest_successful_run_id"),
     latest_successful_result: encryptedJsonColumn<unknown>("latest_successful_result"),
+    agent_id: denTypeIdColumn("personalAgent", "agent_id"),
     archived_at: timestamp("archived_at", { fsp: 3 }),
     ...timestamps,
   },
   (table) => [
     index("automation_org_owner_state").on(table.organization_id, table.owner_member_id, table.state),
     index("automation_due").on(table.state, table.next_due_at),
+    index("automation_agent").on(table.agent_id),
   ],
 )
 
@@ -87,8 +89,8 @@ export const AutomationRevisionTable = mysqlTable(
     model_variant: varchar("model_variant", { length: 60 }),
     action: encryptedJsonColumn<AutomationAction>("action"),
     execution_target: mysqlEnum("execution_target", ["desktop", "cloud"]).notNull().default("desktop"),
-    /** Pinned target workspace; null keeps the legacy run-time active-workspace fallback. */
     workspace_id: varchar("workspace_id", { length: 240 }),
+    agent_revision_id: denTypeIdColumn("personalAgentRevision", "agent_revision_id"),
     maximum_runtime_ms: int("maximum_runtime_ms").notNull(),
     digest: varchar("digest", { length: 128 }).notNull(),
     created_at: timestamp("created_at", { fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
@@ -111,17 +113,12 @@ export const AutomationRunnerTable = mysqlTable(
     platform: mysqlEnum("platform", ["darwin", "win32", "linux"]).notNull(),
     concurrency: int("concurrency").notNull(),
     last_seen_at: timestamp("last_seen_at", { fsp: 3 }).notNull(),
-    /** Latest computer, workspace and model report; null until the desktop sends one. */
     inventory: compatJsonColumn<DesktopRunnerInventory>("inventory"),
     inventory_updated_at: timestamp("inventory_updated_at", { fsp: 3 }),
-    /** Which sessions the owner lets other devices reach, as last reported; null until the computer reports. */
     session_access: varchar("session_access", { length: 16 }).$type<RemoteSessionAccessMode>(),
-    /** The computer's latest session list, reported only while its access is `all`. */
     sessions: compatJsonColumn<RunnerReportedSession[]>("sessions"),
     sessions_updated_at: timestamp("sessions_updated_at", { fsp: 3 }),
-    /** The install's own id, as its runner credential carries it; null on rows registered before it was kept. */
     install_id: varchar("install_id", { length: 160 }),
-    /** The sign-in session the desktop last registered or reported with, so disconnecting the computer can end it. */
     auth_session_id: denTypeIdColumn("session", "auth_session_id"),
     ...timestamps,
   },
@@ -160,12 +157,12 @@ export const AutomationRunTable = mysqlTable(
     result_summary: text("result_summary"),
     codemode_receipt_id: denTypeIdColumn("workflowRun", "codemode_receipt_id"),
     validated_result: encryptedJsonColumn<unknown>("validated_result"),
-    /** The meeting a calendar-triggered run is about; null for clock and manual runs. */
     trigger_context: encryptedJsonColumn<AutomationRunTriggerContext>("trigger_context"),
     usage: compatJsonColumn<AutomationUsage>("usage").notNull(),
     cancel_requested_at: timestamp("cancel_requested_at", { fsp: 3 }),
     mcp_token_hash: varchar("mcp_token_hash", { length: 128 }),
     mcp_token_expires_at: timestamp("mcp_token_expires_at", { fsp: 3 }),
+    acting_member_id: denTypeIdColumn("member", "acting_member_id"),
     ...timestamps,
   },
   (table) => [

@@ -1,12 +1,13 @@
 "use client";
 
+import { SandboxTrialNotice } from "./sandbox-trial-notice";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
 import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
 
 import { Popover } from "@base-ui/react/popover";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -55,7 +56,6 @@ import {
   getPermissionsRoute,
   getLibraryMyAgentRoute,
 } from "../../_lib/den-org";
-import { myAgentAvailable } from "./my-agent-availability";
 import { useOrgListWindow } from "../../_lib/use-org-list-window";
 import { countLabel, organizationPlanLabel } from "../../_lib/plan-display";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -65,7 +65,6 @@ import {
   buildDashboardNavSections,
   type DashboardNavChild,
 } from "../_lib/dashboard-navigation";
-import { denShellAppearance, readRememberedDenShell, rememberDenShell, subscribeToRememberedDenShell } from "../_lib/den-shell-appearance";
 import { DenCommandPalette } from "./command-palette/den-command-palette";
 import {
   DenSearchBar,
@@ -78,16 +77,13 @@ import { UserProfileDialog } from "./user-profile-dialog";
 import { DownloadOpenWorkButton } from "./download-openwork-button";
 import { useWorkbotEntry } from "./workbot-entry-dialog";
 import { BUILT_IN_ROLES } from "../../_lib/role-catalog";
-import { FeatureIntroHelpButton, FeatureIntroNavDot } from "../_features/feature-intros/feature-intro-help-button";
 
 const OPENWORK_DOCS_URL = "https://openworklabs.com/docs";
 
-/** The sidebar only tells people whether they can manage the organization. */
 function sidebarRoleLabel(role: string): string {
   return getOrgAccessFlags(role, false).isAdmin ? BUILT_IN_ROLES.admin.label : BUILT_IN_ROLES.member.label;
 }
 
-/** The top bar and the sidebar's logo row share one height, so their bottom borders line up. */
 const SHELL_BAR_HEIGHT = "h-[52px]";
 
 function OrgMark({ name }: { name: string }) {
@@ -197,7 +193,6 @@ export function WorkspaceFavicon({
 
   useEffect(() => {
     if (orgContextLoading) {
-      // Keep the server-rendered favicon until the org context is known.
       return;
     }
 
@@ -340,8 +335,6 @@ function getDashboardPageTitle(pathname: string, orgSlug: string | null) {
   return "Home";
 }
 
-// Desktop and mobile mount their own copy of the sidebar. Keep open state in
-// each mounted switcher so opening one never portals the hidden copy as well.
 function WorkspaceSwitcher({ children }: { children: (close: () => void) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
@@ -366,6 +359,11 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     mutationBusy,
     switchOrganization,
   } = useOrgDashboard();
+  const showSandboxNotice = activeOrg?.isSandbox
+    && orgContext?.organization.id === activeOrg.id
+    && orgContext.features.endedSandboxNotice
+    && !orgBusy
+    && mutationBusy !== "switch-organization";
   const prefetch = useDashboardPrefetch();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -414,13 +412,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     commandPaletteWasOpenRef.current = commandPaletteOpen;
   }, [commandPaletteOpen]);
 
-  // Keep sidebar hooks unconditional across picker and onboarding transitions,
-  // but don't fetch sidebar data while the full-page shell is showing.
-  // Shell colours follow the organization's denGreySidebar feature. Until the organization has loaded, the value
-  // this browser last saw stands in; the server render has none, so hydration matches and then catches up.
-  const rememberedShell = useSyncExternalStore(subscribeToRememberedDenShell, readRememberedDenShell, () => null);
-  const shellAppearance = denShellAppearance(orgContext, rememberedShell);
-  useEffect(() => { rememberDenShell(orgContext); }, [orgContext]);
 
   const sidebarQueriesEnabled = !orgSelectionOpen && !isOnboarding && Boolean(activeOrg);
   const libraryModels = useLibraryModels(sidebarQueriesEnabled);
@@ -439,7 +430,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     enabled: sidebarQueriesEnabled,
   });
 
-  // The picker replaces the whole shell until a workspace is chosen.
   if (orgSelectionOpen) {
     return (
       <OrgSelectionScreen
@@ -452,7 +442,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // Setup owns the full page until the user leaves for their dashboard.
   if (isOnboarding) {
     return (
       <>
@@ -463,7 +452,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   const basePageTitle = getDashboardPageTitle(pathname, activeOrg?.slug ?? null);
-  // the permission pages are role pages.
   const pageTitle = basePageTitle === "Permissions" ? "Roles" : basePageTitle;
   const shouldShowProfilePrompt = Boolean(
     user &&
@@ -492,12 +480,13 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     runtimeConfigLoaded,
 
     managedDeployments: orgFeatureEnabled(orgContext, "managedDeployments"),
+    personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
+    cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
     workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
     workbotEntry: workbot.entry,
-    myBot: myAgentAvailable(orgContext),
   });
 
   const orgSwitcher = isSingleOrgMode ? (
@@ -672,7 +661,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
 
   const sidebarContent = (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Same height as the top bar so the two bottom borders form one line (SHELL_BAR_HEIGHT). */}
       <div className={`flex ${SHELL_BAR_HEIGHT} shrink-0 items-center border-b border-[var(--den-shell-line)] px-4`}>
         <div className="flex w-full items-center justify-between gap-3">
           {activeOrg ? (
@@ -717,8 +705,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                 {section.items.map((item) => {
                   const isDashboardRoot =
                     activeOrg && item.href === getOrgDashboardRoute(activeOrg.slug);
-                  const isLibraryItem =
-                    Boolean(activeOrg && item.href === getLibraryRoute(activeOrg.slug));
                   const childActive = (child: DashboardNavChild) =>
                     pathname === child.href || pathname.startsWith(`${child.href}/`);
                   const groupActive = (item.href !== "#" && (
@@ -728,26 +714,20 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                     item.href !== "#" &&
                     (item.children
                       ? groupActive
-                      : isDashboardRoot
+                      : isDashboardRoot || item.exact
                         ? pathname === item.href
-                        : isLibraryItem
-                          ? pathname === item.href
-                            || pathname.startsWith(`${item.href}/`)
-                            || (activeOrg != null && (
-                              pathname === getYourConnectionsRoute(activeOrg.slug)
-                              || pathname.startsWith(`${getYourConnectionsRoute(activeOrg.slug)}/`)
-                            ))
-                          : pathname === item.href
-                            || pathname.startsWith(`${item.href}/`)
-                            || (item.matchHrefs ?? []).some(
-                              (href) => pathname === href || pathname.startsWith(`${href}/`),
-                            ));
+                        : pathname === item.href
+                          || pathname.startsWith(`${item.href}/`)
+                          || (item.matchHrefs ?? []).some(
+                            (href) => pathname === href || pathname.startsWith(`${href}/`),
+                          ));
 
                   return (
                     <div key={item.label}>
                       <Link
                         href={item.href}
                         data-testid={item.testId}
+                        aria-current={selected ? "page" : undefined}
                         onClick={(event) => {
                           setSidebarOpen(false);
                           if (workbot.interceptNavigation(item.href)) event.preventDefault();
@@ -770,7 +750,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                               <LockKeyhole className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                             </span>
                           ) : null}
-                          {item.attention ? null : <FeatureIntroNavDot href={item.href} />}
                           {item.attention ? (
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" role="img" aria-label={item.attention} title={item.attention} data-testid="nav-attention" />
                           ) : null}
@@ -801,7 +780,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                             >
                               <span className="min-w-0 truncate">{child.label}</span>
                               <span className="flex shrink-0 items-center gap-1.5">
-                                <FeatureIntroNavDot href={child.href} />
                                 {child.badge ? (
                                   <span className="shrink-0 rounded-full border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium leading-3 text-gray-600" data-testid="nav-badge">
                                     {child.badge}
@@ -835,14 +813,12 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div data-den-shell={shellAppearance} className="flex min-h-screen flex-col bg-[var(--den-shell-canvas)] md:h-screen md:flex-row">
+    <div data-den-shell="" className="flex min-h-screen flex-col bg-[var(--den-shell-canvas)] md:h-screen md:flex-row">
       <WorkspaceFavicon metadata={orgContext?.organization.metadata} />
-      {/* Desktop sidebar — always visible at md+ */}
       <aside className="hidden min-h-0 shrink-0 overflow-hidden border-r border-[var(--den-shell-line)] bg-[var(--den-shell-sidebar)] md:flex md:h-screen md:w-[260px] md:flex-col">
         {sidebarContent}
       </aside>
 
-      {/* Mobile sidebar — off-canvas drawer */}
       {sidebarOpen ? (
         <div className="fixed inset-0 z-50 md:hidden">
           <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
@@ -863,7 +839,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
             >
               <Menu className="h-5 w-5" />
             </button>
-            {/* Phones only: there the sidebar is closed. On a desktop the sidebar and the page's own heading already say where you are. */}
             <span className="truncate text-[14px] tracking-[-0.1px] text-gray-900 md:hidden">{pageTitle}</span>
           </div>
 
@@ -897,7 +872,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                   <span className="hidden sm:inline">Docs</span>
                 </a>
                 <Suspense fallback={null}>
-                  <FeatureIntroHelpButton />
                 </Suspense>
                 <DownloadOpenWorkButton
                   key={`${activeOrg?.id}:${pathname}`}
@@ -908,6 +882,9 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="flex-1 overflow-y-auto bg-[var(--den-shell-canvas)] scroll-pb-28">
+          {showSandboxNotice ? (
+            <SandboxTrialNotice key={activeOrg.id} orgId={activeOrg.id} memberId={orgContext.currentMember.id} />
+          ) : null}
           {setupPending && setupOrganizationId === activeOrg?.id ? (
             <div className="border-b border-[var(--den-shell-line)] px-4 py-3 text-sm md:px-6">
               <Link href={onboardingRoute} className="font-medium text-gray-900 underline underline-offset-4">Back to setup</Link>
