@@ -38,28 +38,39 @@ function RefreshPending({ scope, completedAt }: { scope: CloudCodingApprovalScop
 
 const PUSH_TIMEOUT = 5 * 60_000;
 const PUSH_INTERVAL = 3_000;
+const PUSH_REQUEST_TIMEOUT = 10_000;
 
 function waitForPush(get: () => Promise<CloudCodingPushApproval>, signal: AbortSignal, remaining: number) {
   return new Promise<CloudCodingPushApproval | null>((resolve) => {
     let next: ReturnType<typeof timeoutManager.setTimeout> | undefined;
+    let requestDeadline: ReturnType<typeof timeoutManager.setTimeout> | undefined;
     let settled = false;
     const finish = (approval: CloudCodingPushApproval | null) => {
       settled = true;
       timeoutManager.clearTimeout(deadline);
       if (next !== undefined) timeoutManager.clearTimeout(next);
+      if (requestDeadline !== undefined) timeoutManager.clearTimeout(requestDeadline);
       signal.removeEventListener("abort", abort);
       resolve(approval);
     };
     const abort = () => finish(null);
     const deadline = timeoutManager.setTimeout(abort, Math.max(0, remaining));
-    const poll = async () => {
-      const approval = await get().catch(() => null);
-      if (settled) return;
-      if (approval && (approval.pullRequest || ["expired", "superseded", "denied"].includes(approval.status))) {
-        finish(approval);
-        return;
-      }
-      next = timeoutManager.setTimeout(poll, PUSH_INTERVAL);
+    const poll = () => {
+      let completed = false;
+      const timer = requestDeadline = timeoutManager.setTimeout(() => {
+        completed = true;
+        if (!settled) next = timeoutManager.setTimeout(poll, PUSH_INTERVAL);
+      }, PUSH_REQUEST_TIMEOUT);
+      void get().catch(() => null).then(approval => {
+        timeoutManager.clearTimeout(timer);
+        if (settled || completed) return;
+        completed = true;
+        if (approval && (approval.pullRequest || ["expired", "superseded", "denied"].includes(approval.status))) {
+          finish(approval);
+          return;
+        }
+        next = timeoutManager.setTimeout(poll, PUSH_INTERVAL);
+      });
     };
     if (signal.aborted || remaining <= 0) abort();
     else {
@@ -119,6 +130,7 @@ export function useCloudCodingApprovals(scope: CloudCodingApprovalScope, active:
     enabled: active && Boolean(pushing),
     staleTime: Infinity,
     retry: false,
+    networkMode: "always",
   });
   const approval = decision.isPending ? decision.variables?.approval : missing ?? waiting[0];
   const replacedDenial = result?.approval.status === "denied" && !result.elsewhere && waiting.length > 0;

@@ -11,7 +11,7 @@ if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
-const { QueryClient, QueryClientProvider, notifyManager, timeoutManager } = await import("@tanstack/react-query");
+const { QueryClient, QueryClientProvider, notifyManager, timeoutManager, onlineManager } = await import("@tanstack/react-query");
 const { CloudCodingApprovalDock, useCloudCodingApprovals } = await import("../src/react-app/domains/cloud-coding/cloud-coding-approval-dock");
 const { CloudCodingConnectionCard } = await import("../src/react-app/domains/cloud-coding/cloud-coding-connection-card");
 const { ConnectionCard, ConnectionCardResolverProvider } = await import("../src/components/chat/connection-card");
@@ -280,7 +280,57 @@ test("status polling times out even if a status request never settles", async ()
   expect(host.textContent).toContain("Allowed. Pushing improve-checkout…");
   await tick(100);
   expect(host.textContent).toContain("The push didn't finish. Ask OpenWork to try again.");
+  expect(f.scope.client.getCloudCodingApproval.mock.calls.length).toBeGreaterThan(1);
+});
+
+test("a stalled status check does not hide a completed pull request", async () => {
+  const f = denFixture();
+  f.scope.client.getCloudCodingApproval.mockImplementationOnce(() => new Promise(() => {}));
+  f.setStatus(opened);
+  await render(<f.Harness />);
+  await click("Allow once");
+  await tick(16_000);
+  expect(host.textContent).toContain("Pull request opened · acme/storefront #42");
+  expect(f.scope.client.getCloudCodingApproval).toHaveBeenCalledTimes(2);
+});
+
+test("a late timed-out response cannot overwrite a newer completed result", async () => {
+  const f = denFixture();
+  let resolveStalled: ((value: CloudCodingPushApproval) => void) | undefined;
+  f.scope.client.getCloudCodingApproval.mockImplementationOnce(() => new Promise(resolve => { resolveStalled = resolve; }));
+  f.setStatus(opened);
+  await render(<f.Harness />);
+  await click("Allow once");
+  await tick(16_000);
+  await act(async () => resolveStalled?.({ ...first, status: "expired" }));
+  expect(host.textContent).toContain("Pull request opened · acme/storefront #42");
+});
+
+test("leaving a pushing dock cancels timers and does not schedule more reads", async () => {
+  const f = denFixture();
+  f.scope.client.getCloudCodingApproval.mockImplementation(() => new Promise(() => {}));
+  await render(<f.Harness />);
+  await click("Allow once");
+  await tick(3_000);
+  await render(null);
+  await tick(300_000);
   expect(f.scope.client.getCloudCodingApproval).toHaveBeenCalledTimes(1);
+});
+
+test("losing connectivity after Allow cannot leave an unbounded pushing banner", async () => {
+  const f = denFixture();
+  f.scope.client.decideCloudCodingApproval.mockImplementation(async () => {
+    onlineManager.setOnline(false);
+    return { ...first, status: "approved" };
+  });
+  try {
+    await render(<f.Harness />);
+    await click("Allow once");
+    await tick(300_000);
+    expect(host.textContent).toContain("The push didn't finish. Ask OpenWork to try again.");
+  } finally {
+    await act(async () => onlineManager.setOnline(true));
+  }
 });
 
 const overview: CloudCodingOverview = { configured: true, canManage: false, connection: null, enabled: true,
