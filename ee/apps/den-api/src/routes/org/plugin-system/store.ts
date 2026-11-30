@@ -7594,12 +7594,8 @@ async function upsertGithubConnectorAccountFromInstallation(input: { context: Pl
       status: "active" as const,
       updatedAt: now,
     }
-    // A concurrent request may insert the same (organization, type, remote id) between the
-    // lookup above and this insert. Make the insert a no-op on the unique key and fall
-    // through to the update path with whichever row won.
-    await db.insert(ConnectorAccountTable).values(row).onDuplicateKeyUpdate({
-      set: { id: sql`${ConnectorAccountTable.id}` },
-    })
+    const keepRowWonByConcurrentRequest = { id: sql`${ConnectorAccountTable.id}` }
+    await db.insert(ConnectorAccountTable).values(row).onDuplicateKeyUpdate({ set: keepRowWonByConcurrentRequest })
     existingRow = await findExistingRow()
     if (!existingRow) {
       throw new Error(`GitHub connector account for installation ${remoteId} was not found after upsert.`)
