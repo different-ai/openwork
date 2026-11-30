@@ -55,7 +55,9 @@ published release and approved customer-project install pass. Design and contrac
 4. **First sign-in**: open `https://<address>/setup` and enter the one-time code
    from the deployment's Secrets Manager secret (`ow-…-den-…`), field
    `DEN_INITIAL_ADMIN_BOOTSTRAP_CODE`. OpenWork never receives this code.
-   Configure SMTP and SSO after setup.
+   Configure SSO after setup. The installer has no outbound email input yet
+   (see Known limits): invitations are saved and shared with **Copy invite
+   link**.
 
 ## Gateway-backed AWS runtime
 
@@ -537,4 +539,10 @@ project.
 - The existing-VPC option still creates its own internet-facing load balancer;
   attaching to a shared load balancer is not offered yet.
 - No alert notifications yet: health is shown in OpenWork, not emailed.
+- No outbound email yet: the managed roots pass no `email_from`, `smtp` or
+  `resend_api_key` to the platform module, and Den has no in-product mail
+  settings. Den reports Email as "Not set up" and saves invitations without
+  sending them. Adding mail means new installer inputs (a sender address, a
+  relay host and a customer-owned secret reference, like the computer provider
+  key), which is not built.
 - Single NAT gateway and single-AZ database at the small size (cost over HA).
