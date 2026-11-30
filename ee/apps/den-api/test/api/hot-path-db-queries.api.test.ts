@@ -17,7 +17,8 @@ import {
   OrgDefaultModelTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { LITELLM_ADMIN_CREDENTIAL_SUBJECT, LITELLM_PROVIDER_ID, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_PROVIDER_ID } from "@openwork-ee/gateway-catalog"
+import { ProtocolErrorCode } from "@modelcontextprotocol/server"
+import { LITELLM_ADMIN_CREDENTIAL_SUBJECT, LITELLM_OIDC_KEY_SOURCE, LITELLM_PROVIDER_ID, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_PROVIDER_ID } from "@openwork-ee/gateway-catalog"
 import { DEFAULT_MODEL_EVERYONE_SCOPE } from "@openwork/types/den/default-model"
 import { bootDen, field, summary, text } from "./harness.js"
 
@@ -294,28 +295,85 @@ test("POST /mcp/agent resources/read serves only the requested family and market
     `resources/read for connect MCP index (${serverIndex.queries}) should execute fewer DB queries than resources/list (${listed.queries})`,
   )
 
+  for (let i = 4; i < 8; i += 1) {
+    const connId = createDenTypeId("externalMcpConnection")
+    await db.insert(ExternalMcpConnectionTable).values({
+      id: connId,
+      organizationId,
+      name: `Direct MCP ${i}`,
+      url: `https://direct-${i}.example.test/mcp`,
+      authType: "oauth",
+      credentialMode: "per_member",
+      exposeDirectly: true,
+      createdByOrgMembershipId: memberId,
+    })
+    await db.insert(ExternalMcpConnectionAccessGrantTable).values({
+      id: createDenTypeId("externalMcpConnectionAccessGrant"),
+      organizationId,
+      externalMcpConnectionId: connId,
+      orgWide: true,
+      createdByOrgMembershipId: memberId,
+    })
+    await db.insert(ConnectedAccountTable).values({
+      id: createDenTypeId("connectedAccount"),
+      organizationId,
+      orgMembershipId: memberId,
+      providerId: connId,
+      tokenType: "Bearer",
+      accessToken: `tok-${i}`,
+    })
+  }
+
+  const serverIndexEight = await measureHttpQueries(() => mcpJsonRpc(token, { method: "resources/read", params: { uri: CONNECT_MCP_SERVER_INDEX_URI } }))
+  assert.equal(serverIndexEight.value.status, 200)
+  const serverContentsEight = field(serverIndexEight.value.body, "result", "contents")
+  assert.ok(Array.isArray(serverContentsEight) && serverContentsEight.length === 1)
+  const parsedServersEight = JSON.parse(String((serverContentsEight[0] as { text?: string }).text ?? "{}")) as { servers?: unknown[] }
+  assert.equal(parsedServersEight.servers?.length, 8)
+  assert.equal(
+    serverIndexEight.queries,
+    serverIndex.queries,
+    `expected O(1) DB queries for connect MCP index across 4 vs 8 per-member connections (4=${serverIndex.queries}, 8=${serverIndexEight.queries})`,
+  )
+
   const missing = await measureHttpQueries(() => mcpJsonRpc(token, { method: "resources/read", params: { uri: "openwork://unknown/missing.json" } }))
   assert.equal(missing.value.status, 200)
-  assert.ok(field(missing.value.body, "error"), "unknown resource URI must return standard JSON-RPC error")
+  assert.equal(
+    field(missing.value.body, "error", "code"),
+    ProtocolErrorCode.InvalidParams,
+    `unknown resource URI must return JSON-RPC InvalidParams (${ProtocolErrorCode.InvalidParams}), got ${JSON.stringify(missing.value.body)}`,
+  )
   assert.ok(
-    missing.queries < listed.queries,
-    `resources/read for unknown URI (${missing.queries}) should execute fewer DB queries than resources/list (${listed.queries})`,
+    missing.queries <= 6 && missing.queries < listed.queries,
+    `resources/read for unknown URI (${missing.queries}) should execute <=6 DB queries and fewer than resources/list (${listed.queries})`,
   )
 
   const memberIdentity = { orgMembershipId: memberId, teamIds: [] }
   const firstOnly = await measureQueries(() => listAccessibleMarketplaceSkillDescriptors({ organizationId: orgId, member: memberIdentity }))
-  const repeated = await measureQueries(async () => {
+  const repeatedDescriptorsAndRefs = await measureQueries(async () => {
+    const descriptors = await listAccessibleMarketplaceSkillDescriptors({ organizationId: orgId, member: memberIdentity })
+    const descriptorsAgain = await listAccessibleMarketplaceSkillDescriptors({ organizationId: orgId, member: memberIdentity })
+    const refs = await listAccessibleMarketplaceCapabilityReferences({ organizationId: orgId, member: memberIdentity })
+    return { descriptors, descriptorsAgain, refs }
+  })
+  assert.equal(
+    repeatedDescriptorsAndRefs.queries,
+    firstOnly.queries,
+    `expected 0 extra DB queries when repeating descriptors and capability references within one request (single=${firstOnly.queries}, repeated=${repeatedDescriptorsAndRefs.queries})`,
+  )
+
+  const withSources = await measureQueries(async () => {
     const descriptors = await listAccessibleMarketplaceSkillDescriptors({ organizationId: orgId, member: memberIdentity })
     const sources = await listAccessibleMarketplaceSkillSources({ organizationId: orgId, member: memberIdentity })
     const refs = await listAccessibleMarketplaceCapabilityReferences({ organizationId: orgId, member: memberIdentity })
     return { descriptors, sources, refs }
   })
-  assert.ok(repeated.value.descriptors.length >= 1)
-  assert.ok(repeated.value.sources.size >= 1)
-  assert.ok(repeated.value.refs.length >= 1)
+  assert.ok(withSources.value.descriptors.length >= 1)
+  assert.ok(withSources.value.sources.size >= 1)
+  assert.ok(withSources.value.refs.length >= 1)
   assert.ok(
-    repeated.queries <= firstOnly.queries + 4,
-    `expected repeated marketplace reads to reuse MemberTable and grant rows (single=${firstOnly.queries}, combined=${repeated.queries})`,
+    withSources.queries <= firstOnly.queries + 4,
+    `expected repeated marketplace reads to reuse MemberTable and grant rows (single=${firstOnly.queries}, combined=${withSources.queries})`,
   )
 })
 
@@ -459,8 +517,8 @@ test("GET /v1/me/desktop-config narrows gateway default model resolution and mat
   const [provider] = await db.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.id, providerId))
   assert.ok(provider)
 
-  const fullSummary = await gatewaySummary(provider, memberId, "", false)
-  const expectedAlias = fullSummary.models.find((model) => model.upstreamModelId === "gpt-5")
+  const fullSummaryMeasured = await measureQueries(() => gatewaySummary(provider, memberId, "", false))
+  const expectedAlias = fullSummaryMeasured.value.models.find((model) => model.upstreamModelId === "gpt-5")
   assert.ok(expectedAlias)
 
   const narrow = await measureQueries(() => resolveGatewayMemberDefaultModel({
@@ -469,10 +527,12 @@ test("GET /v1/me/desktop-config narrows gateway default model resolution and mat
     teamIds: [teamId],
     modelId: "gpt-5",
     verifiedActiveMember: true,
-    ssoModelSignInEnabled: false,
   }))
   assert.deepEqual(narrow.value, { providerID: providerId, modelID: expectedAlias.id })
-  assert.ok(narrow.queries <= 4, `expected <=4 narrow queries for resolveGatewayMemberDefaultModel, got ${narrow.queries}`)
+  assert.ok(
+    narrow.queries <= 4 && narrow.queries < fullSummaryMeasured.queries,
+    `expected <=4 narrow queries and strictly fewer than gatewaySummary (narrow=${narrow.queries}, full=${fullSummaryMeasured.queries})`,
+  )
 
   const noGrant = await resolveGatewayMemberDefaultModel({
     provider,
@@ -480,7 +540,6 @@ test("GET /v1/me/desktop-config narrows gateway default model resolution and mat
     teamIds: [],
     modelId: "gpt-5",
     verifiedActiveMember: true,
-    ssoModelSignInEnabled: false,
   })
   assert.equal(noGrant, null, "member without team grant must not resolve default model")
 
@@ -490,17 +549,179 @@ test("GET /v1/me/desktop-config narrows gateway default model resolution and mat
     teamIds: [teamId],
     modelId: "gpt-other",
     verifiedActiveMember: true,
-    ssoModelSignInEnabled: false,
   })
   assert.equal(excludedModel, null)
 
-  const response = await den.as(member, orgId)("GET", "/v1/me/desktop-config")
-  assert.equal(response.status, 200, summary(response))
-  assert.deepEqual(field(response.body, "defaultModel"), {
+  const desktopConfig = await measureHttpQueries(() => den.as(member, orgId)("GET", "/v1/me/desktop-config"))
+  assert.equal(desktopConfig.value.status, 200, summary(desktopConfig.value))
+  assert.deepEqual(field(desktopConfig.value.body, "defaultModel"), {
     providerID: providerId,
     modelID: expectedAlias.id,
     source: "organization",
   })
+  assert.ok(
+    desktopConfig.queries <= 18,
+    `expected GET /v1/me/desktop-config with gateway default model to run <=18 DB queries, got ${desktopConfig.queries}`,
+  )
+})
+
+test("GET /v1/me/desktop-config enforces org-level ssoModelSignIn for OIDC LiteLLM default models regardless of per-member override", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("OIDC Default Owner"), "OIDC Default Org")
+  const member = await den.newMember(owner, orgId, "OIDC Default Member")
+  const organizationId = normalizeDenTypeId("organization", orgId)
+  const ownerMemberId = normalizeDenTypeId("member", owner.memberId)
+  const memberId = normalizeDenTypeId("member", member.memberId)
+
+  const issuer = "https://idp.example.test"
+  const scope = "openid offline_access api://gateway/chat"
+  const clientId = "oidc-client-id"
+  const providerId = createDenTypeId("inferenceProvider")
+  const setId = createDenTypeId("gatewayCredentialSet")
+
+  await db.insert(GatewayProviderTable).values({
+    id: providerId,
+    organization_id: organizationId,
+    provider_id: LITELLM_PROVIDER_ID,
+    name: "Company SSO LiteLLM",
+    provider_config: { id: LITELLM_PROVIDER_ID, name: "LiteLLM", npm: "@ai-sdk/openai-compatible", env: ["LITELLM_API_KEY"] },
+    settings: {
+      upstreamBaseUrl: "https://litellm-oidc.example.test",
+      litellm: {
+        version: 1,
+        mode: "member",
+        keySource: LITELLM_OIDC_KEY_SOURCE,
+        oidcIssuer: issuer,
+        oidcScope: scope,
+        credentialSetId: setId,
+        catalog: [{ id: "oidc-model", name: "OIDC Model", config: {} }],
+        teams: [],
+        groups: {},
+        members: {},
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+        lastSyncError: null,
+        teamSets: {},
+        signInCheck: null,
+      },
+    },
+    model_ids: ["oidc-model"],
+    status: "active",
+    created_by_org_membership_id: ownerMemberId,
+  })
+
+  const modelRowId = createDenTypeId("inferenceProviderModel")
+  await db.insert(GatewayProviderModelTable).values({
+    id: modelRowId,
+    gateway_provider_id: providerId,
+    model_id: "oidc-model",
+    name: "OIDC Model",
+    model_config: { id: "oidc-model", name: "OIDC Model" },
+  })
+
+  const groupId = createDenTypeId("gatewayModelGroup")
+  await db.insert(GatewayModelGroupTable).values({
+    id: groupId,
+    gateway_provider_id: providerId,
+    name: "OIDC Group",
+    status: "active",
+  })
+  await db.insert(GatewayModelGroupModelTable).values({
+    id: createDenTypeId("gatewayModelGroupModel"),
+    model_group_id: groupId,
+    gateway_provider_model_id: modelRowId,
+  })
+
+  await db.insert(GatewayCredentialSetTable).values({
+    id: setId,
+    gateway_provider_id: providerId,
+    name: "OIDC Member Set",
+    credential_mode: "member",
+    oauth_client_id: clientId,
+    oauth_client_secret: "oidc-client-secret",
+    status: "active",
+    created_by_org_membership_id: ownerMemberId,
+  })
+  await db.insert(GatewayProviderCredentialTable).values({
+    id: createDenTypeId("inferenceProviderCredential"),
+    gateway_provider_id: providerId,
+    credential_set_id: setId,
+    organization_id: organizationId,
+    subject: memberId,
+    org_membership_id: memberId,
+    kind: "oauth_oidc",
+    secret: JSON.stringify({
+      accessToken: "oidc-access-token",
+      refreshToken: "oidc-refresh-token",
+      tokenType: "Bearer",
+      oidcIdentity: {
+        issuer,
+        subject: "oidc-user-subject",
+        userName: "oidc-user@example.test",
+        clientId,
+        scope,
+        authorizationRevision: "fixture-authorization-revision-0123456789ab",
+      },
+    }),
+    status: "active",
+    expires_at: new Date(Date.now() + 60 * 60 * 1000),
+  })
+  await db.insert(GatewayProviderAccessTable).values({
+    id: createDenTypeId("inferenceProviderAccess"),
+    gateway_provider_id: providerId,
+    model_group_id: groupId,
+    credential_set_id: setId,
+    audience_key: "organization",
+  })
+  await db.insert(OrgDefaultModelTable).values({
+    id: createDenTypeId("orgDefaultModel"),
+    organizationId,
+    teamId: null,
+    scopeKey: DEFAULT_MODEL_EVERYONE_SCOPE,
+    providerId,
+    modelId: "oidc-model",
+    updatedByOrgMemberId: ownerMemberId,
+  })
+
+  const [provider] = await db.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.id, providerId))
+  assert.ok(provider)
+
+  const memberCapabilitiesPath = `/v1/admin/organizations/${orgId}/members/${member.memberId}/capabilities`
+
+  assert.equal((await den.setFeature(orgId, "ssoModelSignIn", false)).status, 200)
+  const enableForMemberOnly = await den.asPlatformAdmin("PUT", memberCapabilitiesPath, {
+    capabilities: { ssoModelSignIn: true },
+  })
+  assert.equal(enableForMemberOnly.status, 200, summary(enableForMemberOnly))
+
+  const summaryOrgOff = await gatewaySummary(provider, memberId, "", false)
+  assert.equal(summaryOrgOff.models.length, 0)
+  const configOrgOff = await den.as(member, orgId)("GET", "/v1/me/desktop-config")
+  assert.equal(configOrgOff.status, 200, summary(configOrgOff))
+  assert.equal(
+    field(configOrgOff.body, "defaultModel"),
+    undefined,
+    "per-member ssoModelSignIn=true must not enable an OIDC LiteLLM default model when org-level ssoModelSignIn is off",
+  )
+
+  assert.equal((await den.setFeature(orgId, "ssoModelSignIn", true)).status, 200)
+  const disableForMemberOnly = await den.asPlatformAdmin("PUT", memberCapabilitiesPath, {
+    capabilities: { ssoModelSignIn: false },
+  })
+  assert.equal(disableForMemberOnly.status, 200, summary(disableForMemberOnly))
+
+  const summaryOrgOn = await gatewaySummary(provider, memberId, "", false)
+  const expectedAlias = summaryOrgOn.models.find((model) => model.upstreamModelId === "oidc-model")
+  assert.ok(expectedAlias)
+  const configOrgOn = await den.as(member, orgId)("GET", "/v1/me/desktop-config")
+  assert.equal(configOrgOn.status, 200, summary(configOrgOn))
+  assert.deepEqual(
+    field(configOrgOn.body, "defaultModel"),
+    {
+      providerID: providerId,
+      modelID: expectedAlias.id,
+      source: "organization",
+    },
+    "per-member ssoModelSignIn=false must not hide an OIDC LiteLLM default model when org-level ssoModelSignIn is on",
+  )
 })
 
 test("readGatewaySummaries + gatewaySummary batches LiteLLM and TrueFoundry status queries across providers (O(1))", async () => {

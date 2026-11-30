@@ -226,7 +226,7 @@ export async function readAgentPermissionRulesForMember(input: {
     organizationId: input.organizationId,
     memberId: input.orgMemberId,
   })
-  const teams = [...memberTeams].sort((left, right) => left.name.localeCompare(right.name))
+  const teams = [...memberTeams].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
   const teamIds = teams.map((team) => team.id)
   const policies = await db
     .select({ id: AgentPermissionPolicyTable.id, teamId: AgentPermissionPolicyTable.teamId, scopeKey: AgentPermissionPolicyTable.scopeKey })

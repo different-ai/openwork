@@ -559,7 +559,6 @@ export async function resolveGatewayMemberDefaultModel(input: {
   teamIds: string[]
   modelId: string
   verifiedActiveMember?: boolean
-  ssoModelSignInEnabled?: boolean
 }): Promise<{ providerID: GatewayProvider["id"]; modelID: string } | null> {
   const { provider, memberId, teamIds, modelId } = input
   if (!input.verifiedActiveMember) {
@@ -575,10 +574,7 @@ export async function resolveGatewayMemberDefaultModel(input: {
     if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
   }
   if (provider.status !== "active") return null
-  if (usesCompanySignIn(provider)) {
-    const enabled = input.ssoModelSignInEnabled ?? await organizationFeatureEnabled(provider.organization_id, "ssoModelSignIn")
-    if (!enabled) return null
-  }
+  if (usesCompanySignIn(provider) && !await organizationFeatureEnabled(provider.organization_id, "ssoModelSignIn")) return null
   if (provider.model_ids.length > 0 && !provider.model_ids.includes(modelId)) return null
 
   const candidateModels = (await db

@@ -574,7 +574,6 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
           memberId: currentMember.id,
           teams: memberTeams,
           verifiedActiveMember: true,
-          ssoModelSignInEnabled: features.ssoModelSignIn,
         }),
       ])
       const supportsBrowserUploads = c.req.header("X-OpenWork-Browser-Upload-Permissions") === "1"

@@ -268,7 +268,6 @@ async function memberModelReference(
     memberId: MemberId
     teamIds: TeamId[]
     verifiedActiveMember?: boolean
-    ssoModelSignInEnabled?: boolean
   },
   choice: DefaultModelChoice,
 ): Promise<{ providerID: string; modelID: string } | null> {
@@ -286,7 +285,6 @@ async function memberModelReference(
       teamIds: input.teamIds,
       modelId: choice.modelId,
       verifiedActiveMember: input.verifiedActiveMember,
-      ssoModelSignInEnabled: input.ssoModelSignInEnabled,
     })
   }
 
@@ -317,7 +315,6 @@ export async function readDefaultModelForMember(input: {
   memberId: MemberId
   teams?: readonly { id: TeamId; name: string }[]
   verifiedActiveMember?: boolean
-  ssoModelSignInEnabled?: boolean
 }): Promise<DesktopDefaultModel | null> {
   const rows = await db.select().from(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, input.organizationId))
   if (rows.length === 0) return null
@@ -339,7 +336,6 @@ export async function readDefaultModelForMember(input: {
     memberId: input.memberId,
     teamIds: teams.map((team) => team.id),
     verifiedActiveMember: input.verifiedActiveMember,
-    ssoModelSignInEnabled: input.ssoModelSignInEnabled,
   }, resolved.model)
   if (!reference) return null
   return resolved.from.kind === "team"
