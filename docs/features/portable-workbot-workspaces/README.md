@@ -37,4 +37,4 @@ After the Workbot routes, runner and UI are integrated, Cloud operators can enab
 5. Interrupt recovery and restart the runner. Retry an ambiguous request with the same operation identity. Verify that no second writable computer appears. Disable the flag and verify that new operations are blocked while an open computer and an in-flight operation remain manageable.
 6. Record OpenWork and Differently revisions, placement and recovery outcomes, IDs, hashes, Files results and cleanup. Remove pilot computers and workspace artifacts according to the configured retention policy.
 
-Live acceptance and provider contract tests for workspace operations are pending.
+Differently's `TestWorkspaceWithS3` passed at `017216b413c3c84dba4699a6db3cf4eb3c6c32ad` with local SeaweedFS 4.56 and fixture pools named Azure and GCP. It exercised seeding, a round trip with edits and deletion, same-key replay, failed-restore recovery, checkpoint recovery and staging cleanup. The same test failed upload verification against the Moto emulator. The successful provider test used local fixture pools. OpenWork workspace contract tests and placement on real Azure and GCP remain pending.
