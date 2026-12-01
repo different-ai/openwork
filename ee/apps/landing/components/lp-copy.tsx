@@ -35,10 +35,12 @@ type LpCopyButtonProps = {
   label?: string;
   copiedLabel?: string;
   variant?: "primary" | "secondary";
+  size?: "sm" | "md";
   className?: string;
 };
 
 export function LpCopyButton({
+  size = "sm",
   value,
   label = "Copy URL",
   copiedLabel = "Copied",
@@ -53,7 +55,7 @@ export function LpCopyButton({
         void copy();
       }}
       aria-label={copied ? copiedLabel : `${label}: ${value}`}
-      className={`${variant === "primary" ? "lp-pill-primary" : "lp-pill-secondary"} lp-pill-sm shrink-0 ${className ?? ""}`}
+      className={`${variant === "primary" ? "lp-pill-primary" : "lp-pill-secondary"} ${size === "sm" ? "lp-pill-sm" : ""} shrink-0 ${className ?? ""}`}
     >
       {copied ? <Check size={15} aria-hidden="true" /> : null}
       {copied ? copiedLabel : label}

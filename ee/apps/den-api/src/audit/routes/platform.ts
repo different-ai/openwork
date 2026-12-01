@@ -128,6 +128,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   highVolume("/v1/me/orgs", "user.organization.list", "platform.user", "organization"),
   userScoped("POST", "/v1/me/active-organization", "session.active_organization.update", "platform.user", "auth_session", "audit/domain/sessions.ts", "The handler appends session.organization_entered in the destination organization only (membership verified); the previous organization is never recorded and an unchanged organization records nothing. Automatic active-organization repair (GET /v1/me/orgs, resolveUserOrganizationsMiddleware) is not a user switch and records nothing."),
   platform("POST", "/v1/me/send-download-link", "user.download_link.send", "platform.user", "user", null, "Sends a download link email to the caller (Resend)."),
+  platform("POST", "/v1/download-link", "download_link.send", "platform.discovery", "download_link", null, "Public, rate limited per address, per email and deployment-wide; emails the fixed desktop download link to an address typed on the website. The address is never recorded."),
   platform("POST", "/v1/org", "organization.create", "platform.user", "organization", null, "Creates a new org; no tenant exists before the handler and the new org has no audit rollout."),
   platform("POST", "/v1/bootstrap/workspace", "workspace.bootstrap.create", "workspace.bootstrap", "workspace_bootstrap", null, "Public, rate limited; creates a provisional org and returns a preclaim assertion."),
 
