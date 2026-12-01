@@ -603,7 +603,7 @@ The existing Secret must contain the keys listed under `secret.keys`, especially
 
 Set `DATABASE_REDIS_URL` to enable Den API Redis-backed session, membership, feature, and inventory caching. Redis is required before raising `denApi.replicaCount` above `1` (without Redis, cross-pod workflow authoring receipts fail and cache lookups fall back to MySQL). Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
 
-Because `den-api` mounts the Secret with `envFrom`, keep the Secret key named literally `DATABASE_REDIS_URL` (do not remap it through `secret.keys.databaseRedisUrl`). When `secret.create: false` (`secret.existingSecret`), editing an external Secret does not trigger a rollout automatically, so run `kubectl rollout restart deployment/<release>-openwork-ee-den-api` afterward.
+Because `den-api` mounts the Secret with `envFrom`, keep the Secret key named literally `DATABASE_REDIS_URL` (do not remap it through `secret.keys.databaseRedisUrl`). When `secret.create: false` (`secret.existingSecret`), editing an external Secret does not trigger a rollout automatically, so run `kubectl -n <namespace> rollout restart deployment -l "app.kubernetes.io/instance=<release>,app.kubernetes.io/component=den-api"` afterward.
 
 Configure Redis with `AUTH`, `maxmemory-policy volatile-lru`, and enough memory to keep `evicted_keys` at `0` (persistence is optional). Auth, membership, and feature caches fail open to MySQL if Redis is unreachable, while workflow authoring receipts fail closed. See [Add Redis and scale Den API on Kubernetes](../../../packages/docs/self-host/scale-kubernetes.mdx) for the staged rollout and verification steps.
 

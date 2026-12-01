@@ -64,11 +64,11 @@ Adding Redis enables Den API's shared session, membership, feature-flag, and inv
    If `secret.create: false`, Helm does not detect edits inside an existing external Secret. Restart Den API so the pods pick up `DATABASE_REDIS_URL`:
 
    ```bash
-   kubectl --namespace "$NAMESPACE" rollout restart deployment/"$RELEASE"-openwork-ee-den-api
-   kubectl --namespace "$NAMESPACE" rollout status deployment/"$RELEASE"-openwork-ee-den-api
+   kubectl --namespace "$NAMESPACE" rollout restart deployment \
+     -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=den-api"
+   kubectl --namespace "$NAMESPACE" rollout status deployment \
+     -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=den-api"
    ```
-
-   Use your release's actual Den API Deployment name if `fullnameOverride` is set.
 
 ### Verify Step 1
 
