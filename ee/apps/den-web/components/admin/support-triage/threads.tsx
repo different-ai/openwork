@@ -12,7 +12,7 @@ const statusLabels: Record<z.infer<typeof statuses>, string> = {
 };
 const threadSchema = z.object({
   id: z.string(), workspaceId: z.string(), plainThreadId: z.string(), title: z.string(), preview: z.string().nullable(),
-  category: categories.nullable(), status: statuses, createdAt: z.string(), attempts: z.number(),
+  category: categories.nullable(), status: statuses, createdAt: z.string(), attempts: z.number(), linearIssueUrl: z.url({ protocol: /^https?:$/ }).nullish(),
 });
 const response = z.object({ threads: z.array(threadSchema), total: z.number() });
 type Thread = z.infer<typeof threadSchema>;
@@ -26,6 +26,8 @@ export function TriageThreads({ threads, example = false }: { threads: Thread[];
       return <div className="min-w-32 max-w-xl space-y-1">
         {example ? <span className="font-medium">{title}</span> : <a className="break-words font-medium underline-offset-2 hover:underline" target="_blank" rel="noreferrer"
           href={`https://app.plain.com/workspace/${encodeURIComponent(row.workspaceId)}/thread/${encodeURIComponent(row.plainThreadId)}/`}>{title}</a>}
+        {!example && row.category === "bug" && row.linearIssueUrl ? <div><a className="underline underline-offset-2"
+          href={row.linearIssueUrl} target="_blank" rel="noreferrer">Open in Linear</a></div> : null}
         {row.preview ? <p className="line-clamp-2 break-words text-muted-foreground">{row.preview}</p> : null}
       </div>;
     } },

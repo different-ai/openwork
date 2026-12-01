@@ -8,13 +8,14 @@ import { DenInput } from "../../../app/(den)/_components/ui/input";
 import { DenNotice } from "../../../app/(den)/_components/ui/notice";
 import { DenSelect } from "../../../app/(den)/_components/ui/select";
 import { DenSwitch } from "../../../app/(den)/_components/ui/switch";
+import { LinearTeamSetting, linearSettingsSchema } from "../linear-team-setting";
 import { sendAdmin } from "../admin-request";
 import { useAdminReport } from "../use-admin-report";
 import { categoryLabels, parseThreads, TriageThreadExample, TriageThreads } from "./threads";
 
 const root = "/v1/admin/support-triage";
 const limit = 25;
-const settingsSchema = z.object({ enabledAt: z.string().nullable(), plainConfigured: z.boolean(), slackConfigured: z.boolean(), leadsSlackConfigured: z.boolean(), jevConfigured: z.boolean() });
+const settingsSchema = linearSettingsSchema.extend({ enabledAt: z.string().nullable(), plainConfigured: z.boolean(), slackConfigured: z.boolean(), leadsSlackConfigured: z.boolean(), jevConfigured: z.boolean() });
 const parseSettings = (payload: unknown) => settingsSchema.safeParse(payload).data ?? null;
 const plainPermissions = ["thread:read", "thread:setPriority", "thread:setStatus", "customer:read", "timeline:read", "workspace:read",
   "labelType:read", "labelType:create", "label:create", "label:read"];
@@ -130,6 +131,10 @@ export function SupportTriagePage() {
         <CredentialSetting kind="plain" configured={data.plainConfigured} disabled={disabled} run={run} />
         <CredentialSetting kind="slack" configured={data.slackConfigured} disabled={disabled} run={run} />
         <CredentialSetting kind="leads" configured={data.leadsSlackConfigured} disabled={disabled} run={run} />
+        <div className="border-b border-border py-2">
+          <LinearTeamSetting root={root} settings={data} disabled={disabled}
+            save={(teamId) => run("PUT", "/settings/linear", { teamId }, teamId ? "Linear team saved." : "Linear team cleared.")} />
+        </div>
         <div id="triage-readiness" className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-border py-1 text-sm">
           <span>Jev classification</span>
           {data.jevConfigured ? <span className="text-muted-foreground">Configured</span> : <span className="inline-flex items-center gap-1.5 text-muted-foreground"><LockKeyhole className="size-4" aria-hidden />Deployment operator must configure Jev</span>}
