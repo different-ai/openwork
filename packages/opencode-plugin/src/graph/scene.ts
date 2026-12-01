@@ -83,7 +83,7 @@ function drawGraph(surface: Surface, view: GraphView): void {
   const palette = view.palette
   const background = palette.background
   const focus = view.focus
-  const near = focus ? view.links.get(focus) : undefined
+  const near = focus ? new Set([...(view.links.get(focus) ?? []), ...(view.also.get(focus) ?? [])]) : undefined
   const points = new Map<string, Point>()
   for (const body of view.sim.bodies) {
     const node = view.nodes.get(body.id)
@@ -105,10 +105,16 @@ function drawGraph(surface: Surface, view: GraphView): void {
 
   drawDust(surface, view)
 
+  const gated = new Set(view.guards.flatMap((guard) => [`${guard.actor}|${guard.connector}`, `${guard.connector}|${guard.actor}`]))
+  const guardMarks: { col: number; row: number; glyph: string; color: Rgb }[] = []
+  const callouts: { col: number; row: number; text: string; color: Rgb }[] = []
+  const lanes: (readonly [number, number, number, number])[] = []
+
   for (const link of view.sim.links) {
     const a = points.get(link.a.id)
     const b = points.get(link.b.id)
     if (!a || !b) continue
+    if (gated.has(`${link.a.id}|${link.b.id}`)) continue
     const dx = b.x - a.x
     const dy = b.y - a.y
     const length = Math.hypot(dx, dy)
@@ -134,6 +140,103 @@ function drawGraph(surface: Surface, view: GraphView): void {
       if (travelled < 0) continue
       const t = outward ? travelled : 1 - travelled
       surface.dot(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, mix(outward ? b.color : a.color, palette.bright, 0.75 - tail * 0.15), (9 - tail * 2) * heat)
+    }
+  }
+
+  for (const meter of view.meters) {
+    const a = points.get(meter.spender)
+    const b = points.get(meter.model)
+    if (!a || !b) continue
+    const show = clamp(Math.max(a.heat, b.heat) * Math.min(a.bloom, b.bloom))
+    if (show <= 0.02) continue
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const length = Math.hypot(dx, dy)
+    const gapA = a.r + 2.4
+    const gapB = b.r + 2.4
+    if (length <= gapA + gapB) continue
+    const ux = dx / length
+    const uy = dy / length
+    const x0 = a.x + ux * gapA
+    const y0 = a.y + uy * gapA
+    const x1 = b.x - ux * gapB
+    const y1 = b.y - uy * gapB
+    const tone = meter.stopped ? palette.kinds.model : palette.kinds.limit
+    const track = mix(background, tone, 0.5 * show)
+    surface.line(x0, y0, x1, y1, track, track, 1)
+    const fill = clamp(meter.fill)
+    if (fill > 0.01) {
+      const ink = mix(background, tone, show)
+      const fx = x0 + (x1 - x0) * fill
+      const fy = y0 + (y1 - y0) * fill
+      for (const side of [-1, 0, 1]) surface.line(x0 - uy * side, y0 + ux * side, fx - uy * side, fy + ux * side, ink, ink, 6)
+      lanes.push([x0, y0, fx, fy])
+    }
+    if (a.heat > 0.3 && meter.label) {
+      callouts.push({
+        col: Math.round(((x0 + x1) / 2) / 2 - textWidth(meter.label) / 2),
+        row: Math.floor(((y0 + y1) / 2) / 4) - 1,
+        text: meter.label,
+        color: tone,
+      })
+    }
+    if (a.heat <= 0.05 || meter.stopped || fill >= 0.999) continue
+    const phase = (view.clock / PULSE_MS + unit(seedOf(`${meter.spender}|${meter.model}`), 3)) % 1
+    for (let tail = 0; tail < 4; tail++) {
+      const travelled = phase - tail * 0.035
+      if (travelled < 0) continue
+      surface.dot(x0 + (x1 - x0) * travelled, y0 + (y1 - y0) * travelled, mix(tone, palette.bright, 0.6 - tail * 0.12), (9 - tail * 2) * a.heat)
+    }
+  }
+
+  for (const guard of view.guards) {
+    const a = points.get(guard.actor)
+    const b = points.get(guard.connector)
+    if (!a || !b) continue
+    const grown = clamp(Math.min(a.bloom, b.bloom))
+    const heat = Math.max(a.heat, b.heat)
+    const linked = view.links.get(guard.actor)?.has(guard.connector) === true
+    const show = linked ? clamp((0.5 + 0.5 * heat) * Math.min(a.emphasis, b.emphasis) * grown) : clamp(heat * grown)
+    if (show <= 0.02) continue
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const length = Math.hypot(dx, dy)
+    const gapA = a.r + 2.2
+    const gapB = b.r + 2.2
+    if (length <= gapA + gapB + 6) continue
+    const ux = dx / length
+    const uy = dy / length
+    const x0 = a.x + ux * gapA
+    const y0 = a.y + uy * gapA
+    const x1 = b.x - ux * gapB
+    const y1 = b.y - uy * gapB
+    const mx = (x0 + x1) / 2
+    const my = (y0 + y1) / 2
+    const ink = mix(background, b.color, show)
+    const wide = heat > 0.3
+    const sides = wide ? [-1, 0, 1] : [0]
+    const weight = wide ? 6 : 1.5
+    const shut = guard.state === "closed"
+    for (const side of shut ? [0] : sides) surface.line(mx - uy * side, my + ux * side, x1 - uy * side, y1 + ux * side, ink, ink, shut ? 1.5 : weight)
+    if (wide && !shut) lanes.push([x0 + (x1 - x0) * 0.12, y0 + (y1 - y0) * 0.12, x0 + (x1 - x0) * 0.88, y0 + (y1 - y0) * 0.88])
+    if (guard.state === "all") {
+      for (const side of sides) surface.line(x0 - uy * side, y0 + ux * side, mx - uy * side, my + ux * side, ink, ink, weight)
+    } else if (guard.state === "some") {
+      surface.line(x0, y0, mx, my, ink, ink, weight)
+    } else {
+      const faint = mix(background, palette.muted, show)
+      for (let step = 3; step < length / 2 - gapA; step += 3) surface.dot(mx - ux * step, my - uy * step, faint, 2)
+    }
+    const gCol = Math.floor(mx / 2)
+    const gRow = Math.floor(my / 4)
+    guardMarks.push({
+      col: gCol,
+      row: gRow,
+      glyph: guard.state === "all" ? "◇" : guard.state === "some" ? "⬖" : "⬥",
+      color: shut ? mix(background, palette.muted, clamp(show * 1.2)) : mix(background, mix(b.color, palette.bright, 0.3), clamp(show * 1.3)),
+    })
+    if (wide && !shut && guard.label) {
+      callouts.push({ col: gCol + 2, row: gRow, text: guard.label, color: b.color })
     }
   }
 
@@ -177,9 +280,29 @@ function drawGraph(surface: Surface, view: GraphView): void {
     const down = Math.floor((point.y + point.r) / 4)
     mark(left, up, right - left + 1, down - up + 1)
   }
+  for (const [ax, ay, bx, by] of lanes) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)))
+    for (let step = 0; step <= steps; step++) {
+      const col = Math.floor((ax + ((bx - ax) * step) / steps) / 2)
+      const row = Math.floor((ay + ((by - ay) * step) / steps) / 4)
+      if (col >= 0 && col < cols && row >= 0 && row < view.rows) occupied[row * cols + col] = 1
+    }
+  }
+  for (const guard of guardMarks) {
+    if (guard.row < top || guard.row >= bottom) continue
+    surface.text(guard.col, guard.row, guard.glyph, guard.color, { bold: true })
+    mark(guard.col - 1, guard.row, 3, 1)
+  }
   const focused = focus ? points.get(focus) : undefined
   const card = focused ? cardFor(view, focused, top, bottom) : null
   if (card) mark(card.col - 1, card.row, card.width + 2, card.lines.length + 2)
+  for (const callout of callouts) {
+    const clipped = clipText(callout.text, 24)
+    const width = textWidth(clipped)
+    if (!free(callout.col, callout.row, width)) continue
+    surface.text(callout.col, callout.row, clipped, callout.color, { bold: true })
+    mark(callout.col, callout.row, width, 1)
+  }
 
   const ranked = [...points.values()].sort((a, b) => rank(b, focus, near) - rank(a, focus, near))
   for (const [order, point] of ranked.entries()) {
@@ -245,17 +368,37 @@ function cardFor(view: GraphView, point: Point, top: number, bottom: number): Ca
     ...node.facts.map(([, value]) => keyWidth + textWidth(value)),
     ...linked.slice(0, CARD_NEIGHBOURS).map((entry) => textWidth(entry.label) + 2),
   )
-  const inner = Math.max(22, Math.min(34, longest))
+  const inner = Math.max(22, Math.min(38, longest))
   const lines: Segment[][] = [
     [{ text: KIND_LABELS[node.kind].one.toUpperCase(), color: mix(point.color, palette.text, 0.15) }],
     [{ text: clipText(node.label, inner), color: palette.bright, bold: true }],
   ]
   if (node.facts.length > 0) lines.push([])
   for (const [key, value] of node.facts) {
-    lines.push([
-      { text: clipText(key, keyWidth - 1).padEnd(keyWidth), color: palette.muted },
-      { text: clipText(value, inner - keyWidth), color: palette.text },
-    ])
+    const bar = /^(█*)(░*) (.*)$/.exec(value)
+    const stopped = /stopped|reached/i.test(value)
+    const warm = bar && bar[2] === "" ? palette.kinds.model : palette.kinds.limit
+    const guard = /^([◇⬖⬥]) (.*)$/u.exec(value)
+    if (guard) {
+      const shut = guard[1] === "⬥"
+      lines.push([
+        { text: clipText(key, keyWidth - 1).padEnd(keyWidth), color: palette.muted },
+        { text: `${guard[1]} `, color: shut ? palette.muted : palette.kinds.connector, bold: true },
+        { text: clipText(guard[2] ?? "", inner - keyWidth - 2), color: shut ? palette.muted : palette.text, bold: guard[1] === "⬖" },
+      ])
+    } else if (bar) {
+      lines.push([
+        { text: clipText(key, keyWidth - 1).padEnd(keyWidth), color: palette.muted },
+        { text: bar[1] ?? "", color: warm },
+        { text: bar[2] ?? "", color: palette.faint },
+        { text: ` ${clipText(bar[3] ?? "", inner - keyWidth - 9)}`, color: stopped ? palette.kinds.model : palette.text, bold: stopped },
+      ])
+    } else {
+      lines.push([
+        { text: clipText(key, keyWidth - 1).padEnd(keyWidth), color: palette.muted },
+        { text: clipText(value, inner - keyWidth), color: stopped ? palette.kinds.model : palette.text, bold: stopped },
+      ])
+    }
   }
   if (linked.length > 0) {
     lines.push([], [{ text: `Linked to ${linked.length}`, color: palette.muted }])

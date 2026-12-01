@@ -44,7 +44,7 @@ test("an admin sees the whole organization, read with their own session", async 
     { id: "ip_bedrock", name: "Amazon Bedrock", audience: { everyone: false, teamIds: ["t_eng"], memberIds: [] }, facts: [["Models", "All supported"], ["State", "Turned off"]] },
   ])
   assert.deepEqual(snapshot.limits, [
-    { id: "p_all", name: "Everyone", audience: { everyone: true, teamIds: [], memberIds: [] }, facts: [["Each person may spend", "$50.00 a week"]] },
+    { id: "p_all", name: "Everyone", audience: { everyone: true, teamIds: [], memberIds: [] }, amountMicroUsd: 50_000_000, timeframe: "week", facts: [["Each person may spend", "$50.00 a week"]] },
   ])
   assert.deepEqual(snapshot.connectors, [
     { id: "c_linear", name: "Linear", audience: { everyone: false, teamIds: ["t_eng"], memberIds: [] } },
@@ -66,6 +66,56 @@ test("what an agent was told to do never leaves the server", async () => {
   const den = fakeOrg()
   const loaded = await loadOrgGraph(den.fetch, SESSION)
   assert.equal(JSON.stringify(loaded).includes("PRIVATE BRIEF TEXT"), false)
+})
+
+test("loads connector sign-in state, tool policy summary, agent budgets, max agents, and member spend", async () => {
+  const den = fakeOrg({ ...orgBody(), features: { orgGraph: true, toolPermissions: true } })
+  den.responses = {
+    "/v1/org/tool-permissions": {
+      rules: [
+        { id: "r1", subject: { kind: "member", id: "m_dana", name: "Dana" }, connectionId: "c_linear", toolName: "delete_issue", rule: "block", updatedAt: "2026-12-01T00:00:00.000Z" },
+      ],
+      writtenRules: "",
+    },
+    "/v1/mcp-connections?scope=manageable": {
+      connections: [
+        {
+          id: "c_linear",
+          name: "Linear",
+          credentialMode: "per_member",
+          connected: true,
+          connectedMemberIds: ["m_dana"],
+          toolPolicySummary: { allDisabled: false, disabledToolCount: 4 },
+          access: { orgWide: false, teamIds: ["t_eng"], memberIds: [] },
+        },
+      ],
+    },
+    "/v1/org/personal-agents": {
+      policy: { maxAgentsPerMember: 5 },
+      items: [
+        {
+          agent: { id: "a_bugs", name: "Bug triage", ownerMemberId: "m_dana", state: "active" },
+          toolPolicy: { connections: { c_linear: "allow" }, tools: { c_linear: { delete_issue: "block" } } },
+          spend: { monthMicros: 12_000_000, budgetMicros: 80_000_000, overBudget: false },
+          audience: { organization: false, teams: [] },
+          sharedWith: [],
+        },
+      ],
+    },
+    "/v1/gateway/usage-limits/members/m_dana": {
+      memberId: "m_dana",
+      state: "within_limit",
+      buckets: [{ policyId: "p_all", timeframe: "week", allowanceMicroUsd: 50_000_000, usedMicroUsd: 18_000_000, resetAt: "2026-12-07T00:00:00.000Z", hardLimit: true }],
+    },
+  }
+  const loaded = await loadOrgGraph(den.fetch, SESSION)
+  assert.equal(loaded.snapshot?.maxAgentsPerMember, 5)
+  assert.deepEqual(loaded.snapshot?.connectors[0]?.connectedMemberIds, ["m_dana"])
+  assert.deepEqual(loaded.snapshot?.connectors[0]?.toolPolicy, { allDisabled: false, disabledToolCount: 4 })
+  assert.deepEqual(loaded.snapshot?.connectors[0]?.memberToolOverrides?.m_dana, { allDisabled: false, disabledToolCount: 1 })
+  assert.deepEqual(loaded.snapshot?.agents[0]?.spend, { monthMicros: 12_000_000, budgetMicros: 80_000_000, overBudget: false })
+  assert.equal(loaded.snapshot?.memberSpend?.length, 1)
+  assert.equal(loaded.snapshot?.memberSpend?.[0]?.buckets[0]?.usedMicroUsd, 18_000_000)
 })
 
 test("a member without admin permissions is never asked for what they cannot see", async () => {

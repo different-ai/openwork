@@ -1,5 +1,6 @@
 export interface Body {
   readonly id: string
+  readonly kind?: string
   x: number
   y: number
   vx: number
@@ -12,6 +13,7 @@ export interface Body {
 export interface Link {
   readonly a: Body
   readonly b: Body
+  readonly stretch: number
 }
 
 const ALPHA_MIN = 0.004
@@ -21,8 +23,22 @@ const LINK_LENGTH = 26
 const REPEL = 520
 const REPEL_REACH = 160
 const GRAVITY = 0.012
+const BAND_Y = 74
+const BAND_PULL = 0.085
 const STEP_MS = 16
 const MAX_STEPS = 4
+
+function targetBandY(kind: string | undefined): number {
+  if (kind === "model") return -BAND_Y
+  if (kind === "connector") return BAND_Y
+  return 0
+}
+
+function linkStretch(aKind: string | undefined, bKind: string | undefined): number {
+  if (aKind === "model" || bKind === "model") return 1.55
+  if (aKind === "connector" || bKind === "connector") return 1.55
+  return 1
+}
 
 export function seedOf(text: string): number {
   let hash = 2166136261
@@ -57,7 +73,7 @@ export class Simulation {
     return this.byId.get(id)
   }
 
-  setGraph(nodes: readonly { id: string }[], edges: readonly { from: string; to: string }[]): string[] {
+  setGraph(nodes: readonly { id: string; kind?: string }[], edges: readonly { from: string; to: string }[]): string[] {
     const previous = this.byId
     const next = new Map<string, Body>()
     const added: string[] = []
@@ -77,10 +93,12 @@ export class Simulation {
       const anchor = (anchors.get(node.id) ?? []).map((id) => previous.get(id)).find((body) => body !== undefined)
       const angle = unit(seed, 1) * Math.PI * 2
       const reach = anchor ? 6 + unit(seed, 2) * 6 : 10 + unit(seed, 2) * 30
+      const band = targetBandY(node.kind)
       next.set(node.id, {
         id: node.id,
+        kind: node.kind,
         x: (anchor?.x ?? 0) + Math.cos(angle) * reach,
-        y: (anchor?.y ?? 0) + Math.sin(angle) * reach,
+        y: band !== 0 ? band * 0.75 + (unit(seed, 3) - 0.5) * 18 : (anchor?.y ?? 0) + Math.sin(angle) * reach,
         vx: 0,
         vy: 0,
         radius: 1.5,
@@ -100,7 +118,7 @@ export class Simulation {
       if (!a || !b) continue
       a.degree++
       b.degree++
-      this.links.push({ a, b })
+      this.links.push({ a, b, stretch: linkStretch(a.kind, b.kind) })
     }
     for (const body of this.bodies) body.radius = Math.min(5.6, 1.7 + Math.sqrt(body.degree) * 0.72)
     if (added.length > 0 || removed) this.reheat(previous.size === 0 ? 1 : 0.35)
@@ -108,8 +126,8 @@ export class Simulation {
   }
 
   shape(aspect: number): void {
-    const squash = Math.max(1, Math.min(2.4, aspect)) ** 2
-    if (Math.abs(squash - this.squash) < 0.3) return
+    const squash = Math.max(0.75, Math.min(2.4, aspect)) ** 2
+    if (Math.abs(squash - this.squash) < 0.2) return
     this.squash = squash
     if (this.bodies.length > 0) this.reheat(0.4)
   }
@@ -173,7 +191,7 @@ export class Simulation {
       const dx = link.b.x - link.a.x
       const dy = link.b.y - link.a.y
       const length = Math.sqrt(dx * dx + dy * dy) || 0.01
-      const rest = LINK_LENGTH + (link.a.radius + link.b.radius) * 2
+      const rest = (LINK_LENGTH + (link.a.radius + link.b.radius) * 2) * link.stretch
       const strength = (0.9 / Math.min(link.a.degree, link.b.degree)) * alpha
       const pull = ((length - rest) / length) * strength
       const share = link.a.degree / (link.a.degree + link.b.degree)
@@ -182,14 +200,17 @@ export class Simulation {
       link.b.vx -= dx * pull * share
       link.b.vy -= dy * pull * share
     }
+    const hasBands = bodies.some((body) => targetBandY(body.kind) !== 0)
     for (const body of bodies) {
       if (body.pinned) {
         body.vx = 0
         body.vy = 0
         continue
       }
+      const band = hasBands ? targetBandY(body.kind) : 0
+      const verticalPull = band !== 0 ? (band - body.y) * BAND_PULL * alpha : -body.y * GRAVITY * this.squash * alpha
       body.vx = (body.vx - body.x * GRAVITY * alpha) * DAMPING
-      body.vy = (body.vy - body.y * GRAVITY * this.squash * alpha) * DAMPING
+      body.vy = (body.vy + verticalPull) * DAMPING
       body.x += body.vx
       body.y += body.vy
     }

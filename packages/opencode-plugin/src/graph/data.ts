@@ -1,5 +1,5 @@
 import { DenAuthError, DenRequestError, denRequest, isRecord, type DenSession, type Fetch } from "../den.ts"
-import type { Audience, OrgSnapshot } from "./model.ts"
+import type { AgentSpendSummary, AgentToolAccessSummary, Audience, ConnectorToolSummary, MemberSpendSummary, OrgSnapshot } from "./model.ts"
 
 type Item<Key extends keyof OrgSnapshot> = OrgSnapshot[Key] extends readonly (infer Entry)[] ? Entry : never
 
@@ -281,7 +281,12 @@ function readLimits(body: unknown): Item<"limits">[] {
     const id = text(policy, "id")
     if (!id || text(policy, "archivedAt")) continue
     const assignments = items(policy, "assignments")
-    const amounts = items(policy, "limits").map((limit) => `${dollars(isRecord(limit) ? limit.costLimitMicroUsd : 0)} a ${text(limit, "timeframe") || "month"}`)
+    const ruleItems = items(policy, "limits")
+    const firstRule = ruleItems[0]
+    const amountMicroUsd = isRecord(firstRule) && typeof firstRule.costLimitMicroUsd === "number" ? firstRule.costLimitMicroUsd : null
+    const timeframe = isRecord(firstRule) ? text(firstRule, "timeframe") || "month" : null
+    const providerId = text(policy, "providerId") || null
+    const amounts = ruleItems.map((limit) => `${dollars(isRecord(limit) ? limit.costLimitMicroUsd : 0)} a ${text(limit, "timeframe") || "month"}`)
     limits.push({
       id,
       name: text(policy, "name"),
@@ -290,10 +295,24 @@ function readLimits(body: unknown): Item<"limits">[] {
         teamIds: unique(assignments.map((assignment) => text(assignment, "teamId"))),
         memberIds: unique(assignments.map((assignment) => text(assignment, "memberId"))),
       },
+      ...(providerId ? { providerId } : {}),
+      ...(amountMicroUsd !== null ? { amountMicroUsd } : {}),
+      ...(timeframe ? { timeframe } : {}),
       facts: amounts.length > 0 ? [["Each person may spend", amounts.join(", ")]] : [],
     })
   }
   return limits
+}
+
+function readConnectorToolSummary(connection: unknown): ConnectorToolSummary | undefined {
+  const summary = record(connection, "toolPolicySummary")
+  if (typeof summary.allDisabled !== "boolean" && typeof summary.disabledToolCount !== "number") return undefined
+  const totalToolCount = typeof summary.totalToolCount === "number" ? summary.totalToolCount : null
+  return {
+    allDisabled: summary.allDisabled === true,
+    disabledToolCount: typeof summary.disabledToolCount === "number" && Number.isFinite(summary.disabledToolCount) ? summary.disabledToolCount : 0,
+    ...(totalToolCount !== null ? { totalToolCount } : {}),
+  }
 }
 
 function readConnectors(body: unknown, viewerMemberId: string | null): Item<"connectors">[] {
@@ -305,9 +324,58 @@ function readConnectors(body: unknown, viewerMemberId: string | null): Item<"con
     const audience: Audience = access
       ? { everyone: access.orgWide === true, teamIds: unique(strings(access, "teamIds")), memberIds: unique(strings(access, "memberIds")) }
       : { everyone: false, teamIds: [], memberIds: viewerMemberId ? [viewerMemberId] : [] }
-    connectors.push({ id, name: text(connection, "name"), audience })
+    const rawMode = text(connection, "credentialMode")
+    const credentialMode = rawMode === "per_member" || rawMode === "shared" ? rawMode : undefined
+    const connected = isRecord(connection) && typeof connection.connected === "boolean" ? connection.connected : undefined
+    const connectedMemberIds = isRecord(connection) && Array.isArray(connection.connectedMemberIds)
+      ? unique(strings(connection, "connectedMemberIds"))
+      : undefined
+    const toolPolicy = readConnectorToolSummary(connection)
+    connectors.push({
+      id,
+      name: text(connection, "name"),
+      audience,
+      ...(credentialMode ? { credentialMode } : {}),
+      ...(connected !== undefined ? { connected } : {}),
+      ...(connectedMemberIds ? { connectedMemberIds } : {}),
+      ...(toolPolicy ? { toolPolicy } : {}),
+    })
   }
   return connectors
+}
+
+function readAgentToolPolicy(entry: unknown): AgentToolAccessSummary | undefined {
+  const raw = isRecord(entry) && isRecord(entry.toolPolicy)
+    ? entry.toolPolicy
+    : record(record(entry, "revision"), "toolPolicy")
+  const rawConnections = record(raw, "connections")
+  const rawTools = record(raw, "tools")
+  const connections: Record<string, "allow" | "ask" | "block"> = {}
+  for (const [id, access] of Object.entries(rawConnections)) {
+    if (access === "allow" || access === "ask" || access === "block") connections[id] = access
+  }
+  const tools: Record<string, Record<string, "allow" | "ask" | "block">> = {}
+  for (const [connectionId, entryTools] of Object.entries(rawTools)) {
+    if (!isRecord(entryTools)) continue
+    const parsed: Record<string, "allow" | "ask" | "block"> = {}
+    for (const [toolName, access] of Object.entries(entryTools)) {
+      if (access === "allow" || access === "ask" || access === "block") parsed[toolName] = access
+    }
+    if (Object.keys(parsed).length > 0) tools[connectionId] = parsed
+  }
+  if (Object.keys(connections).length === 0 && Object.keys(tools).length === 0) return undefined
+  return { connections, tools }
+}
+
+function readAgentSpend(entry: unknown): AgentSpendSummary | undefined {
+  const spend = record(entry, "spend")
+  if (typeof spend.monthMicros !== "number") return undefined
+  const budgetMicros = typeof spend.budgetMicros === "number" && Number.isFinite(spend.budgetMicros) ? spend.budgetMicros : null
+  return {
+    monthMicros: Number.isFinite(spend.monthMicros) ? spend.monthMicros : 0,
+    budgetMicros,
+    overBudget: spend.overBudget === true,
+  }
 }
 
 function readAgent(entry: unknown): Item<"agents"> | null {
@@ -316,22 +384,60 @@ function readAgent(entry: unknown): Item<"agents"> | null {
   if (!id || text(agent, "archivedAt")) return null
   const state = text(agent, "state")
   if (state && state !== "active") return null
-  const connections = record(record(record(entry, "revision"), "toolPolicy"), "connections")
+  const toolPolicy = readAgentToolPolicy(entry)
+  const connections = toolPolicy?.connections ?? {}
   const audience = record(entry, "audience")
   const routines = isRecord(entry) && typeof entry.routineCount === "number" ? entry.routineCount : null
+  const spend = readAgentSpend(entry)
   return {
     id,
     name: text(agent, "name"),
     ownerMemberId: text(agent, "ownerMemberId") || null,
     paused: text(agent, "pausedAt").length > 0,
-    connectorIds: Object.entries(connections).flatMap(([connectionId, access]) => (access === "block" ? [] : [connectionId])),
+    connectorIds: unique([
+      ...Object.entries(connections).flatMap(([connectionId, access]) => (access === "block" ? [] : [connectionId])),
+      ...Object.keys(toolPolicy?.tools ?? {}).filter((connectionId) => connections[connectionId] !== "block"),
+    ]),
     audience: {
       everyone: audience.organization === true,
       teamIds: unique(items(audience, "teams").map((team) => text(team, "teamId"))),
       memberIds: unique(items(entry, "sharedWith").map((share) => text(share, "memberId"))),
     },
+    ...(toolPolicy ? { toolPolicy } : {}),
+    ...(spend ? { spend } : {}),
     facts: routines === null ? [] : [["Routines", String(routines)]],
   }
+}
+
+function readMemberSpend(body: unknown, fallbackMemberId: string): MemberSpendSummary | null {
+  if (!isRecord(body)) return null
+  const rawState = text(body, "state")
+  const state = rawState === "unlimited" || rawState === "within_limit" || rawState === "over_limit" || rawState === "blocked" ? rawState : null
+  if (!state) return null
+  const memberId = text(body, "memberId") || fallbackMemberId
+  const collect = (list: unknown[], providerId?: string | null) =>
+    list.flatMap((entry) => {
+      if (!isRecord(entry)) return []
+      const allowanceMicroUsd = count(entry, "allowanceMicroUsd")
+      const usedMicroUsd = count(entry, "usedMicroUsd")
+      const policyId = text(entry, "policyId")
+      if (!policyId) return []
+      const entryProvider = text(entry, "providerId") || providerId || null
+      return [{
+        policyId,
+        timeframe: text(entry, "timeframe") || "month",
+        allowanceMicroUsd,
+        usedMicroUsd,
+        resetAt: text(entry, "resetAt"),
+        hardLimit: entry.hardLimit === true,
+        ...(entryProvider ? { providerId: entryProvider } : {}),
+      }]
+    })
+  const buckets = [
+    ...collect(items(body, "buckets")),
+    ...items(body, "providers").flatMap((provider) => collect(items(provider, "buckets"), text(provider, "providerId") || null)),
+  ]
+  return { memberId, state, buckets }
 }
 
 export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?: AbortSignal): Promise<OrgGraphLoad> {
@@ -390,6 +496,7 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
     }))
   })
 
+  let maxAgentsPerMember: number | null = null
   const withRoutines = new Set<string>()
   const noteRoutines = (entry: unknown, agent: Item<"agents">) => {
     if (count(entry, "routineCount") > 0) withRoutines.add(agent.id)
@@ -413,10 +520,19 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
         if (error instanceof DenRequestError && (error.status === 403 || error.status === 404)) return null
         throw error
       })
+      const policy = record(everyone, "policy")
+      if (typeof policy.maxAgentsPerMember === "number" && Number.isFinite(policy.maxAgentsPerMember)) {
+        maxAgentsPerMember = policy.maxAgentsPerMember
+      }
       for (const entry of items(everyone, "items")) {
         const agent = readAgent(entry)
-        if (!agent || found.has(agent.id)) continue
-        found.set(agent.id, agent)
+        if (!agent) continue
+        const existing = found.get(agent.id)
+        if (!existing) {
+          found.set(agent.id, agent)
+        } else if (!existing.spend && agent.spend) {
+          found.set(agent.id, { ...existing, spend: agent.spend })
+        }
         noteRoutines(entry, agent)
       }
     }
@@ -448,20 +564,85 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
     : attempt("permission sets", [], async () => readPermissionSets(await get("/v1/permissions/sets"), people.members))
 
   const [computerList, modelList, limitList, connectorList, agentList, routineList, permissionSetList] = await Promise.all([computers, models, limits, connectors, agents, routines, permissionSets])
+
+  const toolRules = admin && record(org, "features").toolPermissions === true && connectorList.length > 0
+    ? await get("/v1/org/tool-permissions").catch(() => null)
+    : null
+  const enrichedConnectors = !toolRules ? connectorList : (() => {
+    const memberOverridesByConn = new Map<string, Map<string, { allDisabled: boolean; blocked: Set<string> }>>()
+    const apply = (connId: string, memberId: string, toolName: string, rule: string) => {
+      if (rule !== "block" && rule !== "ask") return
+      let byMember = memberOverridesByConn.get(connId)
+      if (!byMember) memberOverridesByConn.set(connId, byMember = new Map())
+      let entry = byMember.get(memberId)
+      if (!entry) byMember.set(memberId, entry = { allDisabled: false, blocked: new Set() })
+      if (toolName === "*" && rule === "block") entry.allDisabled = true
+      else entry.blocked.add(toolName)
+    }
+    for (const rule of items(toolRules, "rules")) {
+      const connId = text(rule, "connectionId")
+      const toolName = text(rule, "toolName")
+      const access = text(rule, "rule")
+      const subject = record(rule, "subject")
+      const kind = text(subject, "kind")
+      const subjectId = text(subject, "id")
+      if (!connId || !toolName) continue
+      if (kind === "member" && subjectId) apply(connId, subjectId, toolName, access)
+      else if (kind === "team" && subjectId) {
+        for (const member of people.members) {
+          if (member.teamIds.includes(subjectId)) apply(connId, member.id, toolName, access)
+        }
+      }
+    }
+    return connectorList.map((connector) => {
+      const byMember = memberOverridesByConn.get(connector.id)
+      if (!byMember || byMember.size === 0) return connector
+      const memberToolOverrides: Record<string, ConnectorToolSummary> = {}
+      for (const [memberId, entry] of byMember) {
+        memberToolOverrides[memberId] = { allDisabled: entry.allDisabled, disabledToolCount: entry.blocked.size }
+      }
+      return { ...connector, memberToolOverrides }
+    })
+  })()
+
+  const memberSpend: MemberSpendSummary[] = []
+  if (limitList.length > 0 && permissions.has("gateway_limits.view")) {
+    const targets = people.members.slice(0, 30)
+    for (let index = 0; index < targets.length; index += 6) {
+      const batch = targets.slice(index, index + 6)
+      const bodies = await Promise.all(batch.map((member) => get(`/v1/gateway/usage-limits/members/${encodeURIComponent(member.id)}`).catch((error: unknown) => {
+        if (error instanceof DenRequestError && (error.status === 403 || error.status === 404)) return null
+        return null
+      })))
+      for (const [offset, body] of bodies.entries()) {
+        const target = batch[offset]
+        if (!target || !body) continue
+        const parsed = readMemberSpend(body, target.id)
+        if (parsed) memberSpend.push(parsed)
+      }
+    }
+  } else if (limitList.length > 0 && viewerMemberId) {
+    const body = await get("/v1/gateway/usage-limits/me").catch(() => null)
+    const parsed = body ? readMemberSpend(body, viewerMemberId) : null
+    if (parsed) memberSpend.push(parsed)
+  }
+
   return {
     enabled: true,
     partial,
     snapshot: {
       org: { id: text(organization, "id"), name: text(organization, "name") },
       viewerMemberId,
+      ...(maxAgentsPerMember !== null ? { maxAgentsPerMember } : {}),
       members: people.members,
       teams: people.teams,
       invitations: people.invitations,
       agents: agentList,
-      connectors: connectorList,
+      connectors: enrichedConnectors,
       models: modelList,
       computers: computerList,
       limits: limitList,
+      ...(memberSpend.length > 0 ? { memberSpend } : {}),
       routines: routineList,
       permissionSets: permissionSetList,
     },

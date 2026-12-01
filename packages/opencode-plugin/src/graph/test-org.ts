@@ -121,6 +121,7 @@ export interface FakeOrg {
   readonly bodies: string[]
   org: unknown
   overrides: Record<string, number>
+  responses: Record<string, unknown>
 }
 
 export function fakeOrg(org: unknown = orgBody()): FakeOrg {
@@ -130,6 +131,7 @@ export function fakeOrg(org: unknown = orgBody()): FakeOrg {
     bodies: [],
     org,
     overrides: {},
+    responses: {},
     fetch: async (input, init) => {
       const path = input.slice(API.length)
       fake.calls.push(`${init?.method ?? "GET"} ${path}`)
@@ -141,7 +143,7 @@ export function fakeOrg(org: unknown = orgBody()): FakeOrg {
       if (typeof init?.body === "string") fake.bodies.push(init.body)
       const forced = fake.overrides[path]
       if (forced) return new Response(JSON.stringify({ error: "forced" }), { status: forced, headers: { "content-type": "application/json" } })
-      const body = path === "/v1/org" ? fake.org : ROUTES[path]
+      const body = path === "/v1/org" ? fake.org : (path in fake.responses ? fake.responses[path] : ROUTES[path])
       if (body === undefined) return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } })
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     },

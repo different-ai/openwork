@@ -8,9 +8,11 @@ const links = neighbours(graph)
 const linked = (from: string, to: string) => links.get(from)?.has(to) === true
 const node = (id: string) => graph.nodes.find((entry) => entry.id === id)
 
-test("every part of the organization becomes one node", () => {
-  assert.deepEqual(countByKind(graph), { org: 1, team: 2, member: 4, invite: 1, agent: 2, connector: 2, model: 1, computer: 2, limit: 1, routine: 2, permission: 2 })
+test("every part of the organization becomes one node, with limits folded onto model links", () => {
+  assert.deepEqual(countByKind(graph), { org: 1, team: 2, member: 4, invite: 1, agent: 2, connector: 2, model: 1, computer: 2, limit: 0, routine: 2, permission: 2 })
   assert.equal(new Set(graph.nodes.map((entry) => entry.id)).size, graph.nodes.length)
+  const noModels = buildOrgGraph({ ...ACME, models: [] })
+  assert.equal(countByKind(noModels).limit, 1)
 })
 
 test("people hang off their teams, or the organization when they have none", () => {
@@ -34,7 +36,69 @@ test("connectors, models and limits link to exactly who can use them", () => {
   assert.ok(linked(nodeId("model", "ip_anthropic"), nodeId("org", "org_acme")))
   assert.deepEqual(node(linear)?.facts[0], ["Who can use it", "1 team, 1 person"])
   assert.deepEqual(node(nodeId("model", "ip_anthropic"))?.facts[0], ["Who can use it", "Nobody yet"])
-  assert.deepEqual(node(nodeId("limit", "p_all"))?.facts[0], ["Applies to", "Everyone"])
+  assert.ok(node(nodeId("model", "ip_anthropic"))?.facts.some(([key]) => key === "Limit"))
+})
+
+test("connector guards, model spend meters, and agent limits appear on links and cards", () => {
+  const rich = buildOrgGraph({
+    ...ACME,
+    maxAgentsPerMember: 5,
+    models: [{ id: "ip_anthropic", name: "Claude Opus", audience: { everyone: true, teamIds: [], memberIds: [] } }],
+    limits: [{ id: "p_all", name: "Weekly", audience: { everyone: true, teamIds: [], memberIds: [] }, amountMicroUsd: 50_000_000, timeframe: "week" }],
+    memberSpend: [
+      {
+        memberId: "m_dana",
+        state: "within_limit",
+        buckets: [{ policyId: "p_all", timeframe: "week", allowanceMicroUsd: 50_000_000, usedMicroUsd: 18_000_000, resetAt: "2026-12-07T00:00:00.000Z", hardLimit: true }],
+      },
+      {
+        memberId: "m_sam",
+        state: "blocked",
+        buckets: [{ policyId: "p_all", timeframe: "week", allowanceMicroUsd: 50_000_000, usedMicroUsd: 50_000_000, resetAt: "2026-12-07T00:00:00.000Z", hardLimit: true }],
+      },
+    ],
+    connectors: [
+      {
+        id: "c_linear",
+        name: "Linear",
+        audience: { everyone: false, teamIds: ["t_eng"], memberIds: ["m_priya"] },
+        credentialMode: "per_member",
+        connectedMemberIds: ["m_dana"],
+        toolPolicy: { allDisabled: false, disabledToolCount: 9, totalToolCount: 23 },
+      },
+    ],
+    agents: [
+      {
+        id: "a_bugs",
+        name: "Bug triage",
+        ownerMemberId: "m_dana",
+        paused: false,
+        connectorIds: ["c_linear"],
+        audience: { everyone: false, teamIds: [], memberIds: [] },
+        spend: { monthMicros: 20_000_000, budgetMicros: 80_000_000, overBudget: false },
+      },
+    ],
+  })
+  const danaGuard = rich.guards?.find((g) => g.actor === nodeId("member", "m_dana") && g.connector === nodeId("connector", "c_linear"))
+  const samGuard = rich.guards?.find((g) => g.actor === nodeId("member", "m_sam") && g.connector === nodeId("connector", "c_linear"))
+  const agentGuard = rich.guards?.find((g) => g.actor === nodeId("agent", "a_bugs") && g.connector === nodeId("connector", "c_linear"))
+  assert.deepEqual([danaGuard?.state, danaGuard?.label], ["some", "14 of 23 tools"])
+  assert.deepEqual([samGuard?.state, samGuard?.label], ["closed", "not signed in"])
+  assert.deepEqual([agentGuard?.state, agentGuard?.label], ["some", "14 of 23 tools"])
+
+  const danaMeter = rich.meters?.find((m) => m.spender === nodeId("member", "m_dana"))
+  const samMeter = rich.meters?.find((m) => m.spender === nodeId("member", "m_sam"))
+  const agentMeter = rich.meters?.find((m) => m.spender === nodeId("agent", "a_bugs"))
+  assert.equal(danaMeter?.stopped, false)
+  assert.equal(danaMeter?.label, "$18 of $50")
+  assert.equal(samMeter?.stopped, true)
+  assert.equal(samMeter?.label, "$50 of $50 · stopped")
+  assert.equal(agentMeter?.label, "$20 of $80 a month")
+
+  const danaNode = rich.nodes.find((entry) => entry.id === nodeId("member", "m_dana"))
+  assert.ok(danaNode?.facts.some(([k, v]) => k === "Agents" && v === "1 of 5"))
+  assert.ok(danaNode?.facts.some(([k, v]) => k === "Linear" && v === "⬖ 14 of 23 tools"))
+  assert.ok(danaNode?.facts.some(([k, v]) => k === "Claude Opus" && v.includes("$18 of $50")))
 })
 
 test("agents link to their owner, audience and connectors, and skip what is not on the map", () => {
