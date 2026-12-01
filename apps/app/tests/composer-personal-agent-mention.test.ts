@@ -38,6 +38,8 @@ describe("personal agent composer tokens", () => {
     expect(synthetic.synthetic).toBe(true);
     expect(synthetic.text).toContain("pga_01testagent");
     expect(synthetic.text).toContain("getPersonalAgentMemory");
+    expect(synthetic.text).toContain("sendPersonalAgentStandingChatMessage");
+    expect(synthetic.text).toContain("getPersonalAgentStandingChat");
 
     expect(splitComposerPillText(`check ${token} status`)).toEqual([
       "check ",

@@ -31,5 +31,5 @@ export function personalAgentMentionText(value: Pick<PersonalAgentTokenValue, "n
 
 export function personalAgentMentionPrompt(value: PersonalAgentTokenValue) {
   const name = sanitizePersonalAgentName(value.name);
-  return `The user mentioned their OpenWork agent "${name}" (agentId: ${value.agentId}), shown in their message as @${name}. When it helps with the request, inspect it with OpenWork Connect capabilities (getPersonalAgent, getPersonalAgentMemory, listPersonalAgentRoutines, listPersonalAgentRequests, listPersonalAgentTools — passing path: { id: "${value.agentId}" }). Do not change, pause, archive, or run the agent unless the user asks.`;
+  return `The user mentioned their OpenWork agent "${name}" (agentId: ${value.agentId}), shown in their message as @${name}. When it helps with the request, inspect it with OpenWork Connect capabilities (getPersonalAgent, getPersonalAgentMemory, listPersonalAgentRoutines, listPersonalAgentRequests, listPersonalAgentTools, getPersonalAgentStandingChat — passing path: { id: "${value.agentId}" }). When the user asks to message or prompt this agent, send it with sendPersonalAgentStandingChatMessage (path: { id: "${value.agentId}" }, body: { clientMessageId, message }) and check getPersonalAgentStandingChat for its reply. Do not message, change, pause, archive, or run the agent unless the user asks.`;
 }

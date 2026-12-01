@@ -6,6 +6,7 @@ const AGENTS_PATH = "/v1/personal-agents"
 const AGENT_PATH = "/v1/personal-agents/{id}"
 const AGENT_SHARES_PATH = "/v1/personal-agents/{id}/shares"
 const AGENT_DUPLICATE_PATH = "/v1/personal-agents/{id}/duplicate"
+const AGENT_STANDING_CHAT_PATH = "/v1/personal-agents/{id}/standing-chat"
 const OWNER_ONLY_FIELDS = ["toolPolicy", "monthlyBudgetMicros"]
 
 function underPath(path: string, prefixes: readonly string[]): boolean {
@@ -26,6 +27,7 @@ export function operationTool(operation: OpenWorkOperation) {
 }
 
 export function personalAgentOperationAlwaysRefused(operation: OpenWorkOperation): string | null {
+  if (underPath(operation.path, [AGENT_STANDING_CHAT_PATH])) return "An agent cannot read or send messages in a private agent chat."
   const method = operation.method.toUpperCase()
   if (method === "GET" || method === "HEAD") return null
   if (underPath(operation.path, ORGANIZATION_AGENT_PATHS)) return "An agent cannot change what your organization allows agents to do."
