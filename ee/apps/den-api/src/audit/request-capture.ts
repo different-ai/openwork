@@ -553,6 +553,7 @@ async function recordPlatform(c: Context, state: AuditRequestState, resolved: Re
   const declaration = resolved.declaration
   const method = c.req.method.toUpperCase()
   const mapped = auditRequestOutcome(auditClass, status)
+  if (declaration.attemptsOnly && mapped.outcome === "succeeded") return
   const user: AuthContextVariables["user"] | undefined = c.get("user")
   const apiKey: DenApiKeySession | null | undefined = c.get("apiKey")
   let userId: string | null = null
