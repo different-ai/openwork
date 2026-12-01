@@ -210,6 +210,11 @@ export function slackClient(token: string, request: typeof fetch = fetch, baseUr
 export const BOT_SCOPES = [
   "app_mentions:read",
   "chat:write",
+  "chat:write.customize",
+  "channels:read",
+  "groups:read",
+  "channels:history",
+  "groups:history",
   "im:history",
   "im:read",
   "im:write",
@@ -217,7 +222,15 @@ export const BOT_SCOPES = [
   "commands",
   "reactions:write",
 ]
-export const REQUIRED_BOT_SCOPES = BOT_SCOPES.filter((scope) => scope !== "reactions:write")
+const OPTIONAL_BOT_SCOPES = new Set([
+  "reactions:write",
+  "chat:write.customize",
+  "channels:read",
+  "groups:read",
+  "channels:history",
+  "groups:history",
+])
+export const REQUIRED_BOT_SCOPES = BOT_SCOPES.filter((scope) => !OPTIONAL_BOT_SCOPES.has(scope))
 export function slackManifest(publicApiUrl: string, connectionId: string) {
   const base = `${publicApiUrl.replace(/\/$/, "")}/v1/integrations/slack`
   return {

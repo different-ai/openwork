@@ -800,9 +800,10 @@ function agentSlack(options: { channels?: string[]; conflict?: string } = {}): R
     if (call.path === "/v1/personal-agents/agent_1/slack-channels" && call.method === "GET") return { body: listed() }
     if (call.path === "/v1/personal-agents/agent_1/slack-channels" && call.method === "POST") {
       if (options.conflict) return { status: 409, body: { error: options.conflict, message: "This Slack channel already has an agent." } }
-      const { channelId } = call.body as { channelId: string }
-      inside.push(channelId)
-      return { body: { channelId, addedByMemberId: "member_1", addedAt: "2026-11-30T09:00:00.000Z" } }
+      const body = call.body as { channelId?: string; channel?: string; displayName?: string }
+      const channelId = String(body.channelId ?? (body.channel === "#accounting-help" ? "C0999ACCT" : body.channel ?? ""))
+      if (!inside.includes(channelId)) inside.push(channelId)
+      return { body: { channelId, channelName: body.channel === "#accounting-help" ? "accounting-help" : null, displayName: body.displayName ?? null, addedByMemberId: "member_1", addedAt: "2026-11-30T09:00:00.000Z" } }
     }
     if (call.path.startsWith("/v1/personal-agents/agent_1/slack-channels/") && call.method === "DELETE") {
       const channelId = call.path.split("/").at(-1) ?? ""
@@ -817,7 +818,7 @@ function agentSlack(options: { channels?: string[]; conflict?: string } = {}): R
 test("agents slack list shows the channels an agent is in, and says to invite the bot when there are none", async () => {
   const cli = setUp(agentSlack({ channels: ["C0123ABCD"] }), { interactive: true })
   assert.equal(await cli.run("agents", "slack", "list", "Accounting Bot"), 0)
-  assert.match(cli.out.at(-1) ?? "", /^CHANNEL\s+ADDED\nC0123ABCD\s+2026-11-30$/)
+  assert.match(cli.out.at(-1) ?? "", /^CHANNEL\s+NAME\s+POSTS AS\s+ADDED\nC0123ABCD\s+—\s+Accounting Bot\s+2026-11-30$/)
   assert.equal(await cli.run("agents", "slack", "list", "agent_1", "--json"), 0)
   assert.deepEqual(cli.lastJson(), { agent: { id: "agent_1", name: "Accounting Bot" }, channels: [{ channelId: "C0123ABCD", addedByMemberId: "member_1", addedAt: "2026-11-30T09:00:00.000Z" }] })
   const empty = setUp(agentSlack(), { interactive: true })
@@ -825,20 +826,25 @@ test("agents slack list shows the channels an agent is in, and says to invite th
   assert.match(empty.out.at(-1) ?? "", /is in no Slack channel.*\/invite @openwork/)
 })
 
-test("agents slack add binds by channel id only, and prints the request with --dry-run", async () => {
+test("agents slack add and agents channel bind by id or #channel-name with optional --as display name", async () => {
   const cli = setUp(agentSlack(), { interactive: true })
   assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", "C0123ABCD", "--dry-run"), 0)
   assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels").length, 0)
   assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", "C0123ABCD"), 0)
   assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels")[0]?.body, { channelId: "C0123ABCD" })
-  assert.match(cli.out.at(-1) ?? "", /C0123ABCD now go to Accounting Bot.*do not answer in channels yet.*\/invite @openwork/)
-  for (const channel of ["#general", "general", "c0123abcd", "D0123ABCD"]) {
+  assert.match(cli.out.at(-1) ?? "", /C0123ABCD now go to Accounting Bot and reply as "Accounting Bot".*\/invite @openwork/)
+
+  assert.equal(await cli.run("agents", "channel", "Accounting Bot", "#accounting-help", "--as", "Close Bot"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels")[1]?.body, { channel: "#accounting-help", displayName: "Close Bot" })
+  assert.match(cli.out.at(-1) ?? "", /#accounting-help \(C0999ACCT\) now go to Accounting Bot and reply as "Close Bot"/)
+
+  for (const channel of ["D0123ABCD", "bad channel!", ""]) {
     assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", channel, "--json"), 1)
     assert.equal(cli.lastError().error, "usage")
   }
   assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--json"), 1)
   assert.equal(cli.lastError().error, "usage")
-  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels").length, 1)
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels").length, 2)
 })
 
 test("agents slack add reports a channel that already has an agent", async () => {
@@ -866,7 +872,7 @@ test("agents slack refuses an unknown subcommand and options it does not take, a
   assert.equal(await cli.run("agents", "slack", "list", "Accounting Bot", "--channel", "C0123ABCD"), 1)
   assert.equal(cli.lastError().error, "usage")
   assert.equal(await cli.run("help", "agents"), 0)
-  assert.match(cli.out.at(-1) ?? "", /agents slack add <id-or-name> --channel <channel-id>\n\s+Put an agent in a Slack channel \(invite the bot there first: \/invite @openwork\)/)
+  assert.match(cli.out.at(-1) ?? "", /agents slack add <id-or-name> --channel <#channel-or-id> \[--as <name>\]\n\s+Put an agent in a Slack channel \(invite the bot there first: \/invite @openwork\)/)
 })
 
 test("agents connectors tools lists tools and sets chosen tools only, per-tool blocks, or all tools", async () => {

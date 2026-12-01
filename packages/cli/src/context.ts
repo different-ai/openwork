@@ -55,6 +55,7 @@ export type Flags = {
   size?: string
   agent?: string
   channel?: string
+  as?: string
   allow?: string
   block?: string
   ask?: string

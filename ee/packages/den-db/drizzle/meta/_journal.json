@@ -1646,6 +1646,13 @@
       "when": 1796107266480,
       "tag": "0235_managed_opencode_config",
       "breakpoints": true
+    },
+    {
+      "idx": 236,
+      "version": "5",
+      "when": 1796136749005,
+      "tag": "0236_personal_agent_slack_channel_names",
+      "breakpoints": true
     }
   ]
 }

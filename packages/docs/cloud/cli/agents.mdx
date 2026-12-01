@@ -67,25 +67,28 @@ Shows each connector and whether the agent can use it.
 
 ## slack
 
-Put an agent in a Slack channel, so a mention of the OpenWork bot there goes to that agent instead of the speaker's own assistant.
+Put an agent in a Slack channel, so a mention of the OpenWork bot there goes to that agent instead of the speaker's own assistant. The agent replies in-thread under its own name, or any custom name you pass with `--as`.
 
 ```sh
-openwork agents slack add "Accounting Bot" --channel C0123ABCD
+openwork agents channel "Accounting Bot" "#accounting-help"
+openwork agents channel "Accounting Bot" "#accounting-help" --as "Close Bot"
+openwork agents slack add "Accounting Bot" --channel "#accounting-help" --as "Close Bot"
 openwork agents slack list "Accounting Bot"
-openwork agents slack remove "Accounting Bot" --channel C0123ABCD
+openwork agents slack remove "Accounting Bot" --channel "#accounting-help"
 ```
-
-<Note>
-Agents do not answer in channels yet. The preview decides which agent owns a channel and who may talk to it. Someone who is let through is told privately that the agent can't answer yet, and nothing runs for their message.
-</Note>
 
 The organization needs [Slack connected](/slack/connect-slack). Invite the bot to the channel first with `/invite @openwork`.
 
-### add
+<Note>
+Looking up channels by `#name` needs `channels:read` and `groups:read`, and replying under a custom display name needs `chat:write.customize` on your Slack app. Existing Slack installs can reconnect once to grant those scopes; without `chat:write.customize`, replies still post as `@openwork` prefixed with the agent's name, and channel IDs (such as `C0123ABCD`) always work without channel lookup scopes.
+</Note>
+
+### add / channel
 
 | Flag | Description |
 | --- | --- |
-| `--channel <channel-id>` | The channel's id, such as `C0123ABCD`. Find it at the bottom of the channel's details in Slack. Channel names are not accepted. |
+| `--channel <#name-or-id>` | The channel's `#name` (such as `#accounting-help`) or id (such as `C0123ABCD`). |
+| `--as <name>` | Optional Slack display name to post replies under. Defaults to the agent's own name. |
 
 A channel has one agent. An agent can be in several channels.
 
@@ -93,7 +96,7 @@ A channel has one agent. An agent can be in several channels.
 
 | Flag | Description |
 | --- | --- |
-| `--channel <channel-id>` | The channel to take the agent out of. |
+| `--channel <#name-or-id>` | The channel to take the agent out of (by id or stored name). |
 | `--force` | Skip the confirmation. |
 
 After this, mentions in the channel go to each speaker's own assistant again. Archiving the agent or disconnecting Slack does the same.
