@@ -352,3 +352,70 @@ test("computers disconnect and remove ask first and only act on what the API all
   assert.equal(cli.lastError().error, "unknown_computer")
   assert.deepEqual(cli.calls.filter((call) => call.method !== "GET").map((call) => `${call.method} ${call.path}`), ["POST /v1/org/computers/device_1/disconnect", "DELETE /v1/org/computers/device_2"])
 })
+
+const SAMS_CLOUD = { ...CLOUD, id: "worker_2", owner: { memberId: "member_2", name: "Sam", email: "sam@acme.test" } }
+const PRIYAS_CLOUD = { ...CLOUD, id: "worker_3", status: "stopped", owner: { memberId: "member_3", name: "Priya", email: "priya@acme.test" } }
+
+function cloudFleet(stop: (id: string) => { status?: number; body: unknown }): Route {
+  return (call) => {
+    if (call.path === "/v1/org/computers" && call.method === "GET") {
+      const secondPage = call.query.includes("instancePage=2")
+      return { body: { devices: [DESKTOP], total: 1, instances: secondPage ? [PRIYAS_CLOUD] : [CLOUD, SAMS_CLOUD], instancesTotal: 3 } }
+    }
+    const stopped = /^\/v1\/org\/computers\/instances\/([^/]+)\/stop$/.exec(call.path)
+    if (stopped?.[1] && call.method === "POST") return stop(stopped[1])
+    return undefined
+  }
+}
+
+const stopsIt = (id: string) => ({ body: { result: id === "worker_3" ? "already_stopped" : "stopped", computer: { id, name: "Cloud", status: "stopped", ownerMemberId: "member_2" } } })
+
+test("computers stop finds a cloud computer by id or by its owner, asks first, and stops it", async () => {
+  const cli = setUp(cloudFleet(stopsIt))
+  assert.equal(await cli.run("computers", "stop", "sam@acme.test"), 1)
+  assert.equal(cli.lastError().error, "confirmation_required")
+  assert.equal(await cli.run("computers", "stop", "worker_2", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: { method: "POST", path: "/v1/org/computers/instances/worker_2/stop" } })
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+
+  assert.equal(await cli.run("computers", "stop", "Sam@Acme.test", "--force"), 0)
+  assert.deepEqual(cli.lastJson(), { id: "worker_2", name: "Cloud", owner: "sam@acme.test", stopped: true, changed: true })
+  assert.deepEqual(cli.calls.filter((call) => call.method !== "GET").map((call) => `${call.method} ${call.path}`), ["POST /v1/org/computers/instances/worker_2/stop"])
+  assert.ok(cli.sent("GET", "/v1/org/computers").every((call) => call.query.includes("instanceDestination=cloud")))
+})
+
+test("computers stop reads plainly in a terminal, and a computer that is already stopped needs no confirmation", async () => {
+  const cli = setUp(cloudFleet(stopsIt), { interactive: true })
+  assert.equal(await cli.run("computers", "stop", "worker_1"), 1)
+  assert.equal(cli.err.at(-1), "Error: Aborted.")
+  assert.equal(await cli.run("computers", "stop", "worker_1", "--force"), 0)
+  assert.equal(cli.out.at(-1), "Stopped Cloud (owner@acme.test). It starts again the next time it is needed.")
+  assert.equal(await cli.run("computers", "stop", "priya@acme.test"), 0)
+  assert.equal(cli.out.at(-1), "Cloud (priya@acme.test) was already stopped. Nothing changed.")
+})
+
+test("computers stop refuses a name several computers share, a desktop and a computer nobody has", async () => {
+  const cli = setUp(cloudFleet(stopsIt))
+  assert.equal(await cli.run("computers", "stop", "Cloud", "--force"), 1)
+  assert.equal(cli.lastError().error, "ambiguous_computer")
+  assert.match(cli.lastError().message, /^3 cloud computers match "Cloud"/)
+  assert.equal(await cli.run("computers", "stop", "device_1", "--force"), 1)
+  assert.equal(cli.lastError().error, "unknown_computer")
+  assert.equal(await cli.run("computers", "stop", "kim@acme.test", "--force"), 1)
+  assert.equal(cli.lastError().error, "unknown_computer")
+  assert.equal(await cli.run("computers", "stop"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+})
+
+test("computers stop passes on why the API refused", async () => {
+  const off = { error: "feature_disabled", feature: "adminComputerStop", message: "Stopping cloud computers is not turned on for this organization." }
+  const disabled = setUp(cloudFleet(() => ({ status: 404, body: off })))
+  assert.equal(await disabled.run("computers", "stop", "worker_2", "--force"), 1)
+  assert.deepEqual([disabled.lastError().error, disabled.lastError().message], ["feature_disabled", off.message])
+
+  const busy = { error: "computer_busy", message: "This computer is in the middle of work. Try again when it has finished." }
+  const working = setUp(cloudFleet(() => ({ status: 409, body: busy })))
+  assert.equal(await working.run("computers", "stop", "worker_2", "--force"), 1)
+  assert.deepEqual([working.lastError().error, working.lastError().message], ["computer_busy", busy.message])
+})

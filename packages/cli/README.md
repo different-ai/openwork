@@ -106,6 +106,7 @@ openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
 openwork computers list
 openwork computers create --everyone
+openwork computers stop sam@example.com
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
@@ -144,6 +145,12 @@ stops, so a change never reaches more people than you asked for.
   were invited and have not joined yet: run it again once they have. Every computer is the
   same size. It needs admin computer setup turned on for the organization and
   the **Set up cloud computers** permission.
+- **`computers stop`** stops a running cloud computer, named by its id, its
+  name or its owner's email. Its files are saved first and it starts again by
+  itself the next time it is needed. A computer in the middle of work is not
+  stopped. The command asks first unless you pass `--force`. It needs admin
+  computer stop turned on for the organization and the **Disconnect team
+  computers** permission.
 
 ## Agents
 
