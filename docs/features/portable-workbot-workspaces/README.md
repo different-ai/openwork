@@ -8,10 +8,11 @@ The `portableWorkbotWorkspaces` flag defaults to off on Cloud and self-hosted. O
 | --- | --- |
 | OpenWork `6433a80edfebd43c592dde2face8b9df6ede5828` | Headless computers are recovered by a conversation-derived provider lookup key. The runner constructs a single provider instance. Conversation Files have their own store, with import and export manifests in the guest. |
 | Differently `v0.1.0-rc.1` (`ee8cdffa6c3ba1d4394f7e095f3996f6c577d2e7`) | Sandbox creation, lifecycle, and snapshots. |
-| Differently remote `pre-release` at `485344c93a68ae509a5b51fa5854c10af3a82a55` | OpenAPI has no workspace seed, checkpoint, restore or move-operation route. |
-| Differently checkout `7cd70bab7afcbb72ef561219d0abb3eaaccd1fed` | Sandbox and gateway port operations. The OpenAPI schema and TypeScript SDK lack workspace seed, checkpoint, restore and move-operation resources. |
+| Differently remote `pre-release` and local committed HEAD at `cb9ef0081ede58610d250626ff7afbec0d1764e0` | OpenAPI and the TypeScript SDK expose sandbox placement preview and gateway port operations. They have no public workspace launch or recovery operation. The local workspace types and transfer implementation were uncommitted when inspected. |
 
-Before implementing the provider calls, verify that the published API can create or open a workspace with an immutable seed reference, checkpoint its files under a stable workspace ID, restore that checkpoint to an eligible destination, and return an operation that can be discovered after an ambiguous response. Identify the pool capabilities and the ready or failed response fields from that revision. Pool-local snapshots and resume stay on the existing computer path.
+The standard **Open computer** request should send the selected template, the immutable seed reference for a new workspace or the existing workspace ID, and the required capabilities. For a visible Workbot desktop these include `exec`, `files`, and `ports.expose`. Add portable recovery when required by the pilot and leave memory-preserving sleep as a preference. A destination override belongs in operator diagnostics. On the currently documented sandbox create path, the adapter sends capabilities and leaves admission to Differently. Template inventory is useful during onboarding. It cannot decide whether a particular launch will be admitted.
+
+The missing public contract must provide a durable operation lookup for retries and restarts, a provider decision that distinguishes reuse, wake and restore, and a structured refusal with any available recovery action. Use the provider's outcome to describe what happened. If the original computer woke with apps open, show that. If files were recovered into a fresh computer, show the checkpoint's commit time and explain that apps need reopening. Keep the sandbox create path available for older endpoints and display an upgrade message for the portable pilot. A sandbox placement preview answers admission questions and cannot establish recovery support.
 
 ## Files and recovery
 
@@ -28,11 +29,11 @@ After the Workbot routes, runner and UI are integrated, Cloud operators can enab
 
 ## Presenter runbook
 
-1. Start one Workbot computer on Azure. Before the first turn, verify the onboarding README and scaffold. Capture the seed version, conversation ID, workspace ID, sandbox ID and actual placement.
-2. Edit one seeded file, delete another, and save a draft under the project directory. Save a separate output to Files and record its ID and SHA-256. Confirm that **Move computer** explains that workspace files carry over and apps and running tasks end.
-3. Move to GCP, open the destination link, and verify the edits, deletion, and draft. Download the saved output under the pilot egress policy and compare its SHA-256. Check that Files still lists the original file once.
-4. Change the draft on GCP and record its SHA-256. Move back to Azure, reopen, and verify that SHA-256. The conversation and workspace IDs should stay stable and each destination should have a fresh sandbox ID.
-5. Repeat with an interrupted move and runner restart. Observe the same operation ID, exercise an ambiguous retry and failed restore, and verify recovery. Disable the flag and check that existing computers and in-flight work remain manageable.
-6. Record OpenWork and Differently revisions, placements, hashes, Files results and cleanup. Remove pilot computers and workspace artifacts according to the configured retention policy.
+1. Choose **Open computer** in one Workbot conversation. Confirm Azure placement in details and verify the immutable seed before the first turn. Record the seed version, conversation ID, workspace ID and sandbox ID. Edit a seeded file and save a separate output to conversation Files. Record both SHA-256 digests.
+2. Let the computer sleep. Choose **Open computer** again. Compare the user-facing outcome with Differently's response, check the sandbox ID, verify whether the apps stayed open, and open the browser link.
+3. Use diagnostic placement controls to require recovery onto GCP. Choose **Open computer** and verify the checkpoint time, the message about reopening apps, a fresh sandbox ID, browser access, and the saved file and draft digests. Download the same saved output from conversation Files.
+4. Edit the draft and capture its new SHA-256. Change eligible placement back to Azure and choose **Open computer**. Verify that hash, actual placement, browser access and recovery message. Check that the conversation and workspace IDs remain stable and only the current sandbox can write.
+5. Interrupt recovery and restart the runner. Retry an ambiguous request with the same operation identity. Verify that no second writable computer appears. Disable the flag and verify that new operations are blocked while an open computer and an in-flight operation remain manageable.
+6. Record OpenWork and Differently revisions, placement and recovery outcomes, IDs, hashes, Files results and cleanup. Remove pilot computers and workspace artifacts according to the configured retention policy.
 
 Live acceptance and provider contract tests for workspace operations are pending.

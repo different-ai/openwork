@@ -66,7 +66,7 @@ async function readPools(options: Pick<DifferentlyProviderOptions, "url" | "apiK
   return ((await response.json()) as { items?: PoolView[] }).items ?? []
 }
 
-/** Check the published template and pool inventory before admitting a new launch. */
+/** Check the published template and pool inventory during connection setup. */
 export async function verifyDifferentlyTemplate(
   options: Pick<DifferentlyProviderOptions, "url" | "apiKey" | "placement"> & { template: string; requiredCapabilities: readonly string[] },
   deps: DifferentlyProviderDeps = {},
@@ -242,9 +242,6 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
       if (spec.storage.length) unsupported("storage attachments")
       if (spec.lifecycle?.autoPauseMinutes !== undefined || spec.lifecycle?.autoArchiveMinutes !== undefined) unsupported("provider-side auto-pause or auto-archive")
       const image = spec.image ?? (options.template ? { id: options.template, version: options.template } : null)
-      if (options.requiredCapabilities?.length && image && !image.id.startsWith("snp_")) {
-        await verifyDifferentlyTemplate({ ...options, template: image.id, requiredCapabilities: options.requiredCapabilities }, { fetch: send })
-      }
       const minutes = ttlMinutes(spec)
       const resources = spec.resources ?? options.resources
       const discovering = discoverLifecycle()

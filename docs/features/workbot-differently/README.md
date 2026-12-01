@@ -9,7 +9,7 @@ OpenWork baseline: `different-ai/openwork:dev` at `a497a2237b`.
 | Published prerelease `v0.1.0-rc.1` at `ee8cdffa6c3ba1d4394f7e095f3996f6c577d2e7` | Adapter fixtures cover template and pool inventory, project-scoped create replay using the same idempotency key, and the port response with a URL and no expiration. | Verify live project scope and permission refusals. Check that the chosen template boots the OpenWork guest on the requested pool and that its native browser endpoint is usable. |
 | Checkout `7cd70bab7afcbb72ef561219d0abb3eaaccd1fed` | Adapter fixtures cover the optional gateway port request and expiring response. The newer contract also exposes placement preview and grant revocation. | Verify an authenticated Workbot WebSocket reaches the guest through the gateway, and reopening obtains a usable grant after expiration. |
 
-The pool inventory confirms the selected template has a candidate that advertises the needed capabilities. Differently evaluates placement, quota and authorization on create. The adapter sends the required capabilities on create so a policy change between checks cannot route the request to a pool that lacks them.
+During onboarding, the pool inventory confirms the selected template has a candidate that advertises the needed capabilities. Differently evaluates placement, quota and authorization on create. The adapter sends the required capabilities on create so a policy change between checks cannot route the request to a pool that lacks them.
 
 ## Pilot runbook
 

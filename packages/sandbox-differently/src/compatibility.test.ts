@@ -76,3 +76,41 @@ test("an ambiguous create retries identically and adopts the published 200 repla
   assert.deepEqual(requests[0], requests[1])
   assert.equal(new Headers(requests[0]?.headers).get("Idempotency-Key"), "workbot-1")
 })
+
+test("create sends workload intent and leaves placement and sleep policy to Differently", async () => {
+  const provider = createDifferentlyProvider({
+    ...connection,
+    template: "workbot",
+    requiredCapabilities: ["exec", "files", "ports.expose"],
+  }, {
+    fetch: async (url, init) => {
+      assert.equal(url, "https://differently.example/v1/sandboxes")
+      assert.equal(init?.method, "POST")
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        template: "workbot",
+        capabilities: ["exec", "files", "ports.expose"],
+        env: {},
+        labels: { "openwork.sandbox.key": "workbot-1" },
+      })
+      return Response.json({ id: "sbx_workbot", status: "running" }, { status: 201 })
+    },
+  })
+  const created = await provider.create({
+    idempotencyKey: "workbot-1", image: null, labels: {}, env: {}, storage: [], exposePorts: [],
+  }, { timeoutMs: 1000 })
+  assert.deepEqual(created.ref, handle.ref)
+})
+
+test("create preserves Differently's placement refusal for the caller", async () => {
+  let attempts = 0
+  const provider = createDifferentlyProvider(connection, {
+    fetch: async () => {
+      attempts++
+      return Response.json({ error: { code: "no_eligible_pool", message: "No allowed pool supports ports.expose" } }, { status: 422 })
+    },
+  })
+  await assert.rejects(provider.create({
+    idempotencyKey: "workbot-1", image: null, labels: {}, env: {}, storage: [], exposePorts: [],
+  }, { timeoutMs: 1000 }), { code: "capacity", message: "No allowed pool supports ports.expose" })
+  assert.equal(attempts, 1)
+})
