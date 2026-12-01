@@ -143,9 +143,22 @@ function readCentralDirectory(reader: ByteReader): ZipEntry[] {
   return entries
 }
 
-function readEntryBytes(reader: ByteReader, entry: ZipEntry): Uint8Array {
+function checkEntryBounds(entry: ZipEntry, maxBytes: number): void {
+  if (entry.size > maxBytes) {
+    throw new CliError("invalid_config_file", `${entry.name} in this config archive exceeds the size limit.`)
+  }
+  const maxCompressed = entry.method === 0
+    ? entry.size
+    : entry.size + 65_536 + Math.ceil(entry.size * 0.05)
+  if (entry.compressedSize > maxCompressed || entry.compressedSize > maxBytes + 65_536) {
+    throw new CliError("invalid_config_file", `${entry.name} in this config archive has an invalid compressed size.`)
+  }
+}
+
+function readEntryBytes(reader: ByteReader, entry: ZipEntry, maxBytes: number): Uint8Array {
   if (entry.flags & 1) throw new CliError("invalid_config_file", "Encrypted ZIP archives are not supported.")
   if (isSymlink(entry)) throw new CliError("invalid_config_file", `${entry.name} is a symbolic link; config archives hold files only.`)
+  checkEntryBounds(entry, maxBytes)
   if (entry.localOffset + 30 > reader.size) throw new CliError("invalid_config_file", "This config archive is damaged.")
   const header = reader.read(entry.localOffset, 30)
   if (header.readUInt32LE(0) !== 0x04034b50) throw new CliError("invalid_config_file", "This config archive is damaged.")
@@ -218,7 +231,7 @@ export function readConfigArchiveBlob(bytes: Uint8Array): { blob: unknown; asset
   const blobEntry = entries.find((entry) => entry.name === BLOB_ENTRY)
   if (!blobEntry) throw new CliError("invalid_config_file", "This config archive is missing blob.json.")
   if (blobEntry.size > MAX_BLOB_BYTES) throw new CliError("invalid_config_file", "blob.json in this config archive is larger than 5 MB.")
-  const blob = parseBlobJson(readEntryBytes(reader, blobEntry), BLOB_ENTRY)
+  const blob = parseBlobJson(readEntryBytes(reader, blobEntry, MAX_BLOB_BYTES), BLOB_ENTRY)
   const refs = collectSkillFileRefs(blob)
   return { blob, assetCount: refs.length }
 }
@@ -260,7 +273,7 @@ export function readConfigInput(path: string): ConfigInput {
     if (blobEntry.size > MAX_BLOB_BYTES) {
       throw new CliError("invalid_config_file", `${BLOB_ENTRY} in ${path} is larger than 5 MB.`)
     }
-    const blob = parseBlobJson(readEntryBytes(reader, blobEntry), `${path} (${BLOB_ENTRY})`)
+    const blob = parseBlobJson(readEntryBytes(reader, blobEntry, MAX_BLOB_BYTES), `${path} (${BLOB_ENTRY})`)
     const refs = collectSkillFileRefs(blob)
 
     const entriesByHash = new Map<string, ZipEntry>()
@@ -285,7 +298,7 @@ export function readConfigInput(path: string): ConfigInput {
       if (entry.size !== ref.size) {
         throw new CliError("invalid_config_file", `Skill supporting file ${ref.sha256.slice(0, 12)} has an unexpected size in ${path}.`)
       }
-      const bytes = readEntryBytes(reader, entry)
+      const bytes = readEntryBytes(reader, entry, MAX_SKILL_FILE_BYTES)
       if (sha256Hex(bytes) !== ref.sha256) {
         throw new CliError("invalid_config_file", `Skill supporting file ${ref.sha256.slice(0, 12)} in ${path} failed SHA-256 verification.`)
       }
@@ -307,7 +320,7 @@ export function readConfigArchiveAsset(archivePath: string, entry: ZipEntry, exp
     throw new CliError("file_not_found", `Could not read ${archivePath}.`)
   }
   try {
-    const bytes = readEntryBytes(fileReader(fd, size), entry)
+    const bytes = readEntryBytes(fileReader(fd, size), entry, MAX_SKILL_FILE_BYTES)
     if (bytes.byteLength !== expectedSize || sha256Hex(bytes) !== expectedSha256) {
       throw new CliError("invalid_config_file", `Skill supporting file ${expectedSha256.slice(0, 12)} in ${archivePath} failed SHA-256 verification.`)
     }

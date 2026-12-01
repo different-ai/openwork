@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "@openwork-ee/den-db/drizzle"
-import { SkillFileBlobTable } from "@openwork-ee/den-db/schema"
+import { ConfigObjectTable, ConfigObjectVersionTable, SkillFileBlobTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "./db.js"
 import { sha256Hex, skillFileText, skillFilesFromPayload, type SkillFileBody, type SkillFileEntry } from "./skill-files.js"
@@ -122,6 +122,30 @@ export async function storeInlineSkillFiles(organizationId: string, entries: rea
   if (inline.length === 0) return entries.map(({ path, sha256, size }) => ({ path, sha256, size }))
   const stored = new Map((await storeSkillFileBodies(organizationId, inline)).map((entry) => [entry.path, entry]))
   return entries.map((entry) => stored.get(entry.path) ?? { path: entry.path, sha256: entry.sha256, size: entry.size })
+}
+
+export async function readLegacyInlineSkillFiles(
+  organizationId: string,
+  wantedHashes: readonly string[],
+): Promise<Map<string, Uint8Array>> {
+  const result = new Map<string, Uint8Array>()
+  if (wantedHashes.length === 0) return result
+  const remaining = new Set(wantedHashes)
+  const orgId = normalizeDenTypeId("organization", organizationId)
+  const rows = await db.$primary
+    .select({ payload: ConfigObjectVersionTable.normalizedPayloadJson })
+    .from(ConfigObjectVersionTable)
+    .innerJoin(ConfigObjectTable, eq(ConfigObjectVersionTable.configObjectId, ConfigObjectTable.id))
+    .where(and(eq(ConfigObjectTable.organizationId, orgId), eq(ConfigObjectTable.objectType, "skill")))
+  for (const row of rows) {
+    if (remaining.size === 0) break
+    for (const entry of skillFilesFromPayload(row.payload)) {
+      if (!entry.inline || !remaining.has(entry.sha256)) continue
+      result.set(entry.sha256, entry.inline)
+      remaining.delete(entry.sha256)
+    }
+  }
+  return result
 }
 
 export async function readSkillFileBytes(organizationId: string, entry: SkillFileEntry): Promise<Uint8Array | null> {

@@ -155,9 +155,22 @@ async function inflateRawBounded(compressed: Uint8Array, expectedSize: number, e
   return out;
 }
 
-async function readEntryBytes(file: Blob, entry: ConfigArchiveEntry): Promise<Uint8Array> {
+function checkEntryBounds(entry: ConfigArchiveEntry, maxBytes: number): void {
+  if (entry.size > maxBytes) {
+    throw new Error(`${entry.name} in this config archive exceeds the size limit.`);
+  }
+  const maxCompressed = entry.method === 0
+    ? entry.size
+    : entry.size + 65_536 + Math.ceil(entry.size * 0.05);
+  if (entry.compressedSize > maxCompressed || entry.compressedSize > maxBytes + 65_536) {
+    throw new Error(`${entry.name} in this config archive has an invalid compressed size.`);
+  }
+}
+
+async function readEntryBytes(file: Blob, entry: ConfigArchiveEntry, maxBytes: number): Promise<Uint8Array> {
   if (entry.flags & 1) throw new Error("Encrypted ZIP archives are not supported.");
   if (isSymlink(entry)) throw new Error(`${entry.name} is a symbolic link; config archives hold files only.`);
+  checkEntryBounds(entry, maxBytes);
   if (entry.localOffset + 30 > file.size) throw new Error("This ZIP archive is damaged.");
   const header = await readSlice(file, entry.localOffset, entry.localOffset + 30);
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
@@ -204,7 +217,7 @@ export async function inspectConfigArchive(file: Blob): Promise<ConfigArchiveIns
 
   let blobText: string;
   try {
-    const blobBytes = await readEntryBytes(file, blobEntry);
+    const blobBytes = await readEntryBytes(file, blobEntry, CONFIG_BLOB_MAX_BYTES);
     blobText = new TextDecoder("utf-8", { fatal: true }).decode(blobBytes);
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : "Couldn't read blob.json from this config archive." };
@@ -241,6 +254,11 @@ export async function inspectConfigArchive(file: Blob): Promise<ConfigArchiveIns
     if (entry.size !== ref.size) {
       return { ok: false, message: `Skill supporting file ${ref.sha256.slice(0, 12)} has an unexpected size in this archive. Export it again.` };
     }
+    try {
+      checkEntryBounds(entry, CONFIG_SKILL_FILE_MAX_BYTES);
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "This config archive is damaged." };
+    }
     uniqueBytes += ref.size;
   }
 
@@ -264,7 +282,7 @@ export async function readConfigArchiveAsset(archive: ConfigArchiveHandle, ref: 
   if (!entry) {
     throw new Error(`This config archive is missing skill supporting file ${ref.sha256.slice(0, 12)}.`);
   }
-  const bytes = await readEntryBytes(archive.file, entry);
+  const bytes = await readEntryBytes(archive.file, entry, CONFIG_SKILL_FILE_MAX_BYTES);
   if (bytes.byteLength !== ref.size) {
     throw new Error(`Skill supporting file ${ref.sha256.slice(0, 12)} has an unexpected size.`);
   }

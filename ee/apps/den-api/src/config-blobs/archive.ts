@@ -11,7 +11,7 @@ import {
   type ConfigBlobArea,
   type ConfigSkillFileRef,
 } from "@openwork/types/den/config-blobs"
-import { checkSkillFileBlobs, readSkillFileBytesBySha256 } from "../skill-file-blobs.js"
+import { checkSkillFileBlobs, readLegacyInlineSkillFiles, readSkillFileBytesBySha256 } from "../skill-file-blobs.js"
 import { skillFileText, skillFilesFromPayload } from "../skill-files.js"
 
 const deflateRawAsync = promisify(deflateRaw)
@@ -50,6 +50,10 @@ export class ConfigArchiveError extends Error {
   }
 }
 
+function hasUtf8Bom(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+}
+
 function inlineBlobFiles(blob: ConfigBlob, bytesByHash: ReadonlyMap<string, Uint8Array>): ConfigBlob {
   const flat = flattenConfigAreas(blob.areas)
   const skills = flat.areas["plugins.skills"]
@@ -65,7 +69,7 @@ function inlineBlobFiles(blob: ConfigBlob, bytesByHash: ReadonlyMap<string, Uint
       if (!bytes) {
         throw new ConfigArchiveError(502, "skill_file_unavailable", `Skill supporting file "${entry.path}" could not be read for export.`)
       }
-      const text = skillFileText(bytes)
+      const text = hasUtf8Bom(bytes) ? null : skillFileText(bytes)
       files.push(text !== null ? { path: entry.path, text } : { path: entry.path, base64: Buffer.from(bytes).toString("base64") })
     }
     return {
@@ -149,7 +153,12 @@ function buildEndOfCentralDirectory(entryCount: number, directorySize: number, d
   return end
 }
 
-function streamConfigArchive(organizationId: string, blobJson: Uint8Array, refs: readonly ConfigSkillFileRef[]): ReadableStream<Uint8Array> {
+function streamConfigArchive(
+  organizationId: string,
+  blobJson: Uint8Array,
+  refs: readonly ConfigSkillFileRef[],
+  legacyInlineByHash: ReadonlyMap<string, Uint8Array>,
+): ReadableStream<Uint8Array> {
   const entryCount = 1 + refs.length
   const centrals: Uint8Array[] = []
   let offset = 0
@@ -170,7 +179,9 @@ function streamConfigArchive(organizationId: string, blobJson: Uint8Array, refs:
         if (ref !== undefined) {
           index += 1
           const bytes = await readSkillFileBytesBySha256(organizationId, ref.sha256, ref.size)
-          if (!bytes) {
+            ?? legacyInlineByHash.get(ref.sha256)
+            ?? null
+          if (!bytes || bytes.byteLength !== ref.size) {
             throw new ConfigArchiveError(502, "skill_file_unavailable", `Skill supporting file ${ref.sha256.slice(0, 12)} could not be read for export.`)
           }
           const packed = await packZipEntry(`${CONFIG_ARCHIVE_ASSETS_PREFIX}${ref.sha256}`, bytes, offset)
@@ -207,21 +218,30 @@ export async function serializeConfigBlobForDownload(input: {
     throw new ConfigArchiveError(502, "skill_file_unavailable", collected.conflict)
   }
 
-  const compactJson = JSON.stringify(input.blob, null, 2)
-  const compactBytes = Buffer.byteLength(compactJson, "utf8")
+  const prettyJson = JSON.stringify(input.blob, null, 2)
+  const prettyBytes = Buffer.byteLength(prettyJson, "utf8")
 
   if (input.format !== "zip") {
     if (collected.refs.length === 0) {
-      return { kind: "json", json: compactJson }
+      return { kind: "json", json: prettyJson }
     }
-    if (compactBytes + collected.totalBytes <= CONFIG_BLOB_MAX_BYTES) {
+    if (prettyBytes + collected.totalBytes <= CONFIG_BLOB_MAX_BYTES) {
       const bytesByHash = new Map<string, Uint8Array>()
+      const missingHashes: string[] = []
       for (const ref of collected.refs) {
         const bytes = await readSkillFileBytesBySha256(input.organizationId, ref.sha256, ref.size)
-        if (!bytes) {
+        if (bytes) bytesByHash.set(ref.sha256, bytes)
+        else missingHashes.push(ref.sha256)
+      }
+      if (missingHashes.length > 0) {
+        const legacy = await readLegacyInlineSkillFiles(input.organizationId, missingHashes)
+        for (const [hash, bytes] of legacy) bytesByHash.set(hash, bytes)
+      }
+      for (const ref of collected.refs) {
+        const bytes = bytesByHash.get(ref.sha256)
+        if (!bytes || bytes.byteLength !== ref.size) {
           throw new ConfigArchiveError(502, "skill_file_unavailable", `Skill supporting file ${ref.sha256.slice(0, 12)} could not be read for export.`)
         }
-        bytesByHash.set(ref.sha256, bytes)
       }
       const inlined = inlineBlobFiles(input.blob, bytesByHash)
       const inlinedJson = JSON.stringify(inlined, null, 2)
@@ -231,18 +251,35 @@ export async function serializeConfigBlobForDownload(input: {
     }
   }
 
+  const compactJson = JSON.stringify(input.blob)
+  const blobBytes = new Uint8Array(Buffer.from(compactJson, "utf8"))
+  if (blobBytes.byteLength > CONFIG_BLOB_MAX_BYTES) {
+    throw new ConfigArchiveError(
+      413,
+      "export_too_large",
+      `This export's configuration metadata (${CONFIG_ARCHIVE_BLOB_ENTRY}) exceeds ${CONFIG_BLOB_MAX_BYTES / (1024 * 1024)} MiB. Export fewer areas at a time.`,
+    )
+  }
+
   if (1 + collected.refs.length > ZIP32_MAX_ENTRIES) {
     throw new ConfigArchiveError(413, "export_too_large", "This export has too many skill supporting files for one archive. Export fewer areas at a time.")
   }
   const presence = await checkSkillFileBlobs(input.organizationId, collected.refs)
-  if (presence.missing.length > 0) {
+  const legacyInlineByHash = presence.missing.length > 0
+    ? await readLegacyInlineSkillFiles(input.organizationId, presence.missing)
+    : new Map<string, Uint8Array>()
+  const stillMissing = presence.missing.filter((hash) => {
+    const found = legacyInlineByHash.get(hash)
+    const expected = collected.refs.find((ref) => ref.sha256 === hash)?.size
+    return !found || found.byteLength !== expected
+  })
+  if (stillMissing.length > 0) {
     throw new ConfigArchiveError(
       502,
       "skill_file_unavailable",
-      `Could not export: ${presence.missing.length} skill supporting file${presence.missing.length === 1 ? " is" : "s are"} unavailable.`,
+      `Could not export: ${stillMissing.length} skill supporting file${stillMissing.length === 1 ? " is" : "s are"} unavailable.`,
     )
   }
 
-  const blobBytes = new Uint8Array(Buffer.from(compactJson, "utf8"))
-  return { kind: "zip", stream: streamConfigArchive(input.organizationId, blobBytes, collected.refs) }
+  return { kind: "zip", stream: streamConfigArchive(input.organizationId, blobBytes, collected.refs, legacyInlineByHash) }
 }

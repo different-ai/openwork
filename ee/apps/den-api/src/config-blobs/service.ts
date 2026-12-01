@@ -62,6 +62,7 @@ import { updateOrganizationMetadata } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
 import { ConfigApplyError } from "./areas/route-support.js"
+import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
 import { ConfigArchiveError, serializeConfigBlobForDownload, type ConfigDownloadPayload } from "./archive.js"
 import { checkSkillFileBlobs, storeSkillFileBlob, verifyStoredSkillFiles, type MissingSkillFile } from "../skill-file-blobs.js"
 import { SKILL_FILE_MAX_BYTES, checkSkillFileEntries, sha256Hex } from "../skill-files.js"
@@ -918,6 +919,14 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   if (grouped) await addLinkedTargetItems({ ctx, areas, targetItems, aliases: grouped.aliases })
   const access = await planningAccessFor(row.organizationId, actor, row.apiKeyId)
   const directory = await loadDirectory(row.organizationId)
+  const legacyTargetRevs = sameOrganization && areas[SKILLS_AREA_KEY]
+    ? await computeLegacySkillTargetRevs({
+      organizationId: row.organizationId,
+      blobItems: areas[SKILLS_AREA_KEY].items,
+      targetItems: targetItems.get(SKILLS_AREA_KEY) ?? [],
+      isRevert: row.sourceKind === "revert",
+    })
+    : undefined
   const planInput: Parameters<typeof buildPlan>[0] = {
     areas: CONFIG_AREAS,
     blobAreas: areas,
@@ -936,6 +945,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     ...(sourceInstanceId ? { sourceInstanceId } : {}),
     sameOrganization,
     baseSpecs: sameOrganization ? await baseSpecsFor(row.organizationId, row.baseHash) : undefined,
+    ...(legacyTargetRevs && legacyTargetRevs.size > 0 ? { legacyTargetRevs } : {}),
     ctx,
   }
   const restoredId = row.sourceKind === "revert" ? restoredChangeRequestId(row.revertsChangeRequestId ?? null) : null

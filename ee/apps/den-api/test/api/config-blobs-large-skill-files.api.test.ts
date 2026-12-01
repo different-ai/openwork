@@ -15,7 +15,7 @@ import { createHash } from "node:crypto"
 import { after, test } from "node:test"
 import { inflateRawSync } from "node:zlib"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { ConfigBlobExportTable, ConfigChangeRequestTable, SkillFileBlobTable } from "@openwork-ee/den-db/schema"
+import { ConfigApplyRunTable, ConfigBlobExportTable, ConfigChangeRequestTable, SkillFileBlobTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   CONFIG_ARCHIVE_ASSETS_PREFIX,
@@ -35,6 +35,7 @@ after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { runConfigBlobWorkerOnce } = await import("../../src/config-blobs/worker.js")
 const { storeSkillFileBlob } = await import("../../src/skill-file-blobs.js")
+const { itemRev } = await import("../../src/config-blobs/engine/canonical.js")
 
 function expectStatus(call: Call, code: number) {
   assert.equal(call.status, code, summary(call))
@@ -608,4 +609,172 @@ test("rejects corrupted/oversized uploads, missing refs before review, over-limi
   const failedAnalysis = await settle(adminApi, queuedId)
   assert.equal(field(failedAnalysis, "changeRequest", "status"), "invalid", JSON.stringify(failedAnalysis))
   assert.match(stringList(field(failedAnalysis, "changeRequest", "errors")).join("\n"), /incomplete|missing/i)
+})
+
+test("pre-PR inline exports and before-snapshots re-import and restore without false drift, and UTF-8 BOM files stay exact", async () => {
+  const { owner, orgId } = await den.createOrg(await den.signUp("Compat Admin"), "Legacy compat org")
+  const api = den.as(owner, orgId)
+  const name = `legacy-compat-${den.stamp}`
+  const guide = "# Guide\nOriginal supporting file.\n"
+  const icon = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x77])
+  const originalMd = `---\nname: ${name}\ndescription: Compatibility check.\n---\n\nOriginal body.`
+  const editedMd = `---\nname: ${name}\ndescription: Compatibility check.\n---\n\nEdited body.`
+
+  // 1. UTF-8 BOM-prefixed files are exported as base64 in inline JSON and round-trip byte-for-byte.
+  const bomName = `bom-compat-${den.stamp}`
+  const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from("BOM text content\n", "utf8")])
+  expectStatus(await api("POST", "/v1/plugins", {
+    name: bomName,
+    components: [{
+      type: "skill",
+      input: {
+        rawSourceText: `---\nname: ${bomName}\ndescription: BOM check.\n---\n\nSee references/bom.txt.`,
+        normalizedPayloadJson: {
+          files: [{ path: "references/bom.txt", base64: Buffer.from(bomBytes).toString("base64") }],
+        },
+      },
+    }],
+  }), 201)
+  const bomExport = await rawRequest({ session: owner }, orgId, "GET", "/v1/config-blobs/export?areas=members.people,plugins.plugins,plugins.skills")
+  assert.equal(bomExport.status, 200)
+  assert.match(bomExport.contentType, /application\/json/)
+  const exportedBomSkill = list(field(bomExport.json, "areas", "plugins", "skills", "items")).find((item) => item.name === bomName)
+  assert.ok(exportedBomSkill)
+  assert.deepEqual(list(field(exportedBomSkill, "spec", "content", "payload", "files")), [
+    { path: "references/bom.txt", base64: Buffer.from(bomBytes).toString("base64") },
+  ])
+  const bomTarget = await den.createOrg(await den.signUp("BOM Target"), "BOM target org")
+  const bomSub = expectStatus(await den.as(bomTarget.owner, bomTarget.orgId)("POST", "/v1/config-blobs/change-requests", { blob: bomExport.json, mode: "merge" }), 202)
+  const bomReqId = text(field(bomSub, "changeRequest", "id"), "bom req id")
+  await settle(den.as(bomTarget.owner, bomTarget.orgId), bomReqId)
+  const bomPlan = expectStatus(await den.as(bomTarget.owner, bomTarget.orgId)("GET", `/v1/config-blobs/change-requests/${bomReqId}/plan`), 200)
+  expectStatus(await den.as(bomTarget.owner, bomTarget.orgId)("POST", `/v1/config-blobs/change-requests/${bomReqId}/apply`, { planHash: text(field(bomPlan, "plan", "planHash"), "bom planHash") }), 200)
+  await settle(den.as(bomTarget.owner, bomTarget.orgId), bomReqId)
+  const [bomRow] = await db.select({ bytes: SkillFileBlobTable.bytes, size: SkillFileBlobTable.size }).from(SkillFileBlobTable)
+    .where(and(eq(SkillFileBlobTable.organizationId, normalizeDenTypeId("organization", bomTarget.orgId)), eq(SkillFileBlobTable.sha256, sha256(bomBytes))))
+    .limit(1)
+  assert.ok(bomRow, "BOM file stored under its exact original SHA-256")
+  assert.equal(bomRow.size, bomBytes.byteLength)
+  assert.deepEqual(new Uint8Array(bomRow.bytes), bomBytes)
+
+  // 2. Pre-PR inline export & before-snapshot compatibility (text + binary supporting files).
+  expectStatus(await api("POST", "/v1/plugins", {
+    name,
+    components: [{
+      type: "skill",
+      input: {
+        rawSourceText: originalMd,
+        normalizedPayloadJson: {
+          files: [
+            { path: "references/guide.md", text: guide },
+            { path: "assets/icon.png", base64: Buffer.from(icon).toString("base64") },
+          ],
+        },
+      },
+    }],
+  }), 201)
+
+  const exported = await rawRequest({ session: owner }, orgId, "GET", "/v1/config-blobs/export?areas=plugins.skills")
+  assert.equal(exported.status, 200)
+  assert.match(exported.contentType, /application\/json/)
+  const exportedItems = list(field(exported.json, "areas", "plugins", "skills", "items"))
+  const exportedSkill = exportedItems.find((item) => item.name === name)
+  assert.ok(exportedSkill)
+  const skillId = text(exportedSkill.id, "skill id")
+
+  // Simulate a pre-PR export whose item `rev` was hashed over inline files without comparableSpec.
+  const legacyLayout = {
+    derivedFields: ["creatorOnly"],
+    informationalFields: ["description", "sourcePath", "origin", "managedBy", "source", "remoteApp"],
+    informationalName: true,
+    assignedKeys: true,
+  }
+  const prePrSpec = structuredClone(field(exportedSkill, "spec"))
+  assert.ok(typeof prePrSpec === "object" && prePrSpec !== null && !Array.isArray(prePrSpec))
+  const prePrRev = itemRev(legacyLayout, {
+    name,
+    key: typeof exportedSkill.key === "string" ? exportedSkill.key : null,
+    spec: prePrSpec,
+  })
+  assert.notEqual(prePrRev, exportedSkill.rev, "pre-PR inline rev differs from post-PR reference rev")
+
+  const makePrePrBlob = (spec: unknown, rev: string) => {
+    const clone = structuredClone(exported.json)
+    const items = list(field(clone, "areas", "plugins", "skills", "items")).filter((item) => item.name === name)
+    assert.equal(items.length, 1)
+    Object.assign(items[0]!, { rev, spec })
+    const skillsArea = field(clone, "areas", "plugins", "skills")
+    assert.ok(typeof skillsArea === "object" && skillsArea !== null && !Array.isArray(skillsArea))
+    Object.assign(skillsArea, { items })
+    return clone
+  }
+
+  // Case 1: Unedited pre-PR inline export re-imported into the same org plans as unchanged (no drift).
+  const unchangedDry = expectStatus(await api("POST", "/v1/config-blobs/change-requests?dryRun=true", {
+    blob: makePrePrBlob(prePrSpec, prePrRev),
+    mode: "merge",
+  }), 200)
+  assert.equal(field(unchangedDry, "plan", "summary", "blocking"), 0, JSON.stringify(unchangedDry))
+  assert.equal(field(unchangedDry, "plan", "summary", "unchanged"), 1, JSON.stringify(unchangedDry))
+
+  // Case 2: Edited pre-PR inline export (target unchanged) plans as update with zero drift.
+  const editedPrePrSpec = structuredClone(prePrSpec)
+  const editedContent = field(editedPrePrSpec, "content")
+  assert.ok(typeof editedContent === "object" && editedContent !== null && !Array.isArray(editedContent))
+  Object.assign(editedContent, { rawSourceText: editedMd })
+  const updateDry = expectStatus(await api("POST", "/v1/config-blobs/change-requests?dryRun=true", {
+    blob: makePrePrBlob(editedPrePrSpec, prePrRev),
+    mode: "merge",
+  }), 200)
+  assert.equal(field(updateDry, "plan", "summary", "blocking"), 0, JSON.stringify(updateDry))
+  assert.equal(field(updateDry, "plan", "summary", "update"), 1, JSON.stringify(updateDry))
+
+  // Apply the edit so we have a real change request with a before-snapshot.
+  const appliedSub = expectStatus(await api("POST", "/v1/config-blobs/change-requests", {
+    blob: makePrePrBlob(editedPrePrSpec, prePrRev),
+    mode: "merge",
+    title: "Edit skill",
+  }), 202)
+  const appliedId = text(field(appliedSub, "changeRequest", "id"), "applied id")
+  await settle(api, appliedId)
+  const appliedPlan = expectStatus(await api("GET", `/v1/config-blobs/change-requests/${appliedId}/plan`), 200)
+  assert.equal(field(appliedPlan, "plan", "summary", "blocking"), 0, JSON.stringify(appliedPlan))
+  expectStatus(await api("POST", `/v1/config-blobs/change-requests/${appliedId}/apply`, { planHash: text(field(appliedPlan, "plan", "planHash"), "applied planHash") }), 200)
+  const appliedDone = await settle(api, appliedId)
+  assert.equal(field(appliedDone, "changeRequest", "status"), "applied", JSON.stringify(appliedDone))
+
+  // Case 3: Unedited pre-PR export after the target changed on the server plans as untouched (not drift).
+  const untouchedDry = expectStatus(await api("POST", "/v1/config-blobs/change-requests?dryRun=true", {
+    blob: makePrePrBlob(prePrSpec, prePrRev),
+    mode: "merge",
+  }), 200)
+  assert.equal(field(untouchedDry, "plan", "summary", "blocking"), 0, JSON.stringify(untouchedDry))
+  const untouchedItem = list(field(list(field(untouchedDry, "plan", "areas"))[0], "items")).find((item) => field(item, "blob", "name") === name)
+  assert.ok(untouchedItem, JSON.stringify(untouchedDry))
+  assert.equal(untouchedItem.op, "untouched")
+  assert.deepEqual(untouchedItem.flags, [])
+
+  // Case 4: Pre-PR before-snapshot (with inline files and pre-PR afterRev) restores without false drift.
+  const prePrAfterRev = itemRev(legacyLayout, {
+    name,
+    key: typeof exportedSkill.key === "string" ? exportedSkill.key : null,
+    spec: editedPrePrSpec,
+  })
+  const crId = normalizeDenTypeId("configChangeRequest", appliedId)
+  await db.update(ConfigChangeRequestTable)
+    .set({ beforeSnapshot: makePrePrBlob(prePrSpec, prePrRev) })
+    .where(eq(ConfigChangeRequestTable.id, crId))
+  const [runRow] = await db.select().from(ConfigApplyRunTable).where(eq(ConfigApplyRunTable.changeRequestId, crId)).limit(1)
+  assert.ok(runRow)
+  await db.update(ConfigApplyRunTable)
+    .set({ report: { ...runRow.report, afterRevs: { [`plugins.skills/${skillId}`]: prePrAfterRev } } })
+    .where(eq(ConfigApplyRunTable.id, runRow.id))
+
+  const reverted = expectStatus(await api("POST", `/v1/config-blobs/change-requests/${appliedId}/revert`), 201)
+  const revertId = text(field(reverted, "changeRequest", "id"), "revert id")
+  const revertAnalyzed = await settle(api, revertId)
+  assert.equal(field(revertAnalyzed, "changeRequest", "status"), "needs_review", JSON.stringify(revertAnalyzed))
+  const revertPlan = expectStatus(await api("GET", `/v1/config-blobs/change-requests/${revertId}/plan`), 200)
+  assert.equal(field(revertPlan, "plan", "summary", "blocking"), 0, JSON.stringify(revertPlan))
+  assert.equal(field(revertPlan, "plan", "summary", "update"), 1, JSON.stringify(revertPlan))
 })
