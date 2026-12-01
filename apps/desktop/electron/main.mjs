@@ -205,6 +205,11 @@ const APP_NAME = BLANK_SLATE_LAUNCH.appName;
 let currentDisplayAppName = APP_NAME;
 installStdioErrorHandlers();
 installSocketTypeOfServiceGuard();
+// Decline silent platform client-certificate selection on background
+// net.fetch / net.request calls (Electron 44+ emits with webContents === null)
+// before Sentry init or any network request can start; leave BrowserWindow /
+// WebContentsView behavior unchanged.
+installClientCertificateHandler(app);
 await initOpenworkSentry({
   app,
   distribution: DESKTOP_DISTRIBUTION,
@@ -3447,11 +3452,6 @@ or use: pnpm dev:worktree`);
     app.quit();
   }
 } else {
-  // Decline silent platform client-certificate selection on background
-  // net.fetch / net.request calls (Electron 44+ emits with webContents === null)
-  // before any network request can start; leave BrowserWindow / WebContentsView
-  // behavior unchanged.
-  installClientCertificateHandler(app);
   app.on("before-quit", (event) => quitSequencer.handleBeforeQuit(event));
   app.on("will-quit", () => quitSequencer.handleWillQuit());
 

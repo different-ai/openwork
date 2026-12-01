@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 
 import {
   handleSelectClientCertificate,
@@ -67,5 +68,17 @@ describe("select-client-certificate handler", () => {
     );
     assert.equal(wcPrevented, 0);
     assert.deepEqual(wcReplies, []);
+  });
+
+  it("is installed in main.mjs before Sentry initialization and app.whenReady", () => {
+    const mainSource = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+    const installIndex = mainSource.indexOf("installClientCertificateHandler(app)");
+    const sentryIndex = mainSource.indexOf("initOpenworkSentry(");
+    const whenReadyIndex = mainSource.indexOf("app.whenReady()");
+    assert.ok(installIndex >= 0, "main.mjs must call installClientCertificateHandler(app)");
+    assert.ok(sentryIndex >= 0, "main.mjs must call initOpenworkSentry");
+    assert.ok(whenReadyIndex >= 0, "main.mjs must call app.whenReady");
+    assert.ok(installIndex < sentryIndex, "client-certificate handler must register before Sentry init");
+    assert.ok(installIndex < whenReadyIndex, "client-certificate handler must register before app.whenReady");
   });
 });
