@@ -565,6 +565,46 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
 
   const [computerList, modelList, limitList, connectorList, agentList, routineList, permissionSetList] = await Promise.all([computers, models, limits, connectors, agents, routines, permissionSets])
 
+  const toolRules = admin && record(org, "features").toolPermissions === true && connectorList.length > 0
+    ? await get("/v1/org/tool-permissions").catch(() => null)
+    : null
+  const enrichedConnectors = !toolRules ? connectorList : (() => {
+    const memberOverridesByConn = new Map<string, Map<string, { allDisabled: boolean; blocked: Set<string> }>>()
+    const apply = (connId: string, memberId: string, toolName: string, rule: string) => {
+      if (rule !== "block" && rule !== "ask") return
+      let byMember = memberOverridesByConn.get(connId)
+      if (!byMember) memberOverridesByConn.set(connId, byMember = new Map())
+      let entry = byMember.get(memberId)
+      if (!entry) byMember.set(memberId, entry = { allDisabled: false, blocked: new Set() })
+      if (toolName === "*" && rule === "block") entry.allDisabled = true
+      else entry.blocked.add(toolName)
+    }
+    for (const rule of items(toolRules, "rules")) {
+      const connId = text(rule, "connectionId")
+      const toolName = text(rule, "toolName")
+      const access = text(rule, "rule")
+      const subject = record(rule, "subject")
+      const kind = text(subject, "kind")
+      const subjectId = text(subject, "id")
+      if (!connId || !toolName) continue
+      if (kind === "member" && subjectId) apply(connId, subjectId, toolName, access)
+      else if (kind === "team" && subjectId) {
+        for (const member of people.members) {
+          if (member.teamIds.includes(subjectId)) apply(connId, member.id, toolName, access)
+        }
+      }
+    }
+    return connectorList.map((connector) => {
+      const byMember = memberOverridesByConn.get(connector.id)
+      if (!byMember || byMember.size === 0) return connector
+      const memberToolOverrides: Record<string, ConnectorToolSummary> = {}
+      for (const [memberId, entry] of byMember) {
+        memberToolOverrides[memberId] = { allDisabled: entry.allDisabled, disabledToolCount: entry.blocked.size }
+      }
+      return { ...connector, memberToolOverrides }
+    })
+  })()
+
   const memberSpend: MemberSpendSummary[] = []
   if (limitList.length > 0 && permissions.has("gateway_limits.view")) {
     const targets = people.members.slice(0, 30)
@@ -598,7 +638,7 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
       teams: people.teams,
       invitations: people.invitations,
       agents: agentList,
-      connectors: connectorList,
+      connectors: enrichedConnectors,
       models: modelList,
       computers: computerList,
       limits: limitList,

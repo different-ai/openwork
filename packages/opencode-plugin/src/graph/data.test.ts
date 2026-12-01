@@ -69,8 +69,14 @@ test("what an agent was told to do never leaves the server", async () => {
 })
 
 test("loads connector sign-in state, tool policy summary, agent budgets, max agents, and member spend", async () => {
-  const den = fakeOrg()
+  const den = fakeOrg({ ...orgBody(), features: { orgGraph: true, toolPermissions: true } })
   den.responses = {
+    "/v1/org/tool-permissions": {
+      rules: [
+        { id: "r1", subject: { kind: "member", id: "m_dana", name: "Dana" }, connectionId: "c_linear", toolName: "delete_issue", rule: "block", updatedAt: "2026-12-01T00:00:00.000Z" },
+      ],
+      writtenRules: "",
+    },
     "/v1/mcp-connections?scope=manageable": {
       connections: [
         {
@@ -106,6 +112,7 @@ test("loads connector sign-in state, tool policy summary, agent budgets, max age
   assert.equal(loaded.snapshot?.maxAgentsPerMember, 5)
   assert.deepEqual(loaded.snapshot?.connectors[0]?.connectedMemberIds, ["m_dana"])
   assert.deepEqual(loaded.snapshot?.connectors[0]?.toolPolicy, { allDisabled: false, disabledToolCount: 4 })
+  assert.deepEqual(loaded.snapshot?.connectors[0]?.memberToolOverrides?.m_dana, { allDisabled: false, disabledToolCount: 1 })
   assert.deepEqual(loaded.snapshot?.agents[0]?.spend, { monthMicros: 12_000_000, budgetMicros: 80_000_000, overBudget: false })
   assert.equal(loaded.snapshot?.memberSpend?.length, 1)
   assert.equal(loaded.snapshot?.memberSpend?.[0]?.buckets[0]?.usedMicroUsd, 18_000_000)
