@@ -47,6 +47,7 @@ import { db } from "./db.js"
 import { env } from "./env.js"
 import { parseOrganizationPlan, type PlanTier } from "./entitlements.js"
 import { getOrganizationFeatures, readOrganizationForAuthorization, type FeatureMap } from "./features.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 import {
   getRoleValueAfterOwnershipTransfer,
   roleIncludesAdmin,
@@ -1571,16 +1572,41 @@ export async function getOrganizationContextForUser(input: {
   }
   const { organization } = organizationRead
 
-  const [currentMemberRows, features] = await Promise.all([
-    db
-      .select()
+  const loadCurrentMember = async () => {
+    if (!shouldReadFromPrimary()) {
+      const cached = await cache.org.membership({ organizationId: organization.id, userId: input.userId })
+      if (!cached) return null
+      if (cached.createdAt !== undefined && cached.joinedAt !== undefined && cached.openworkWeb !== undefined) {
+        return {
+          id: cached.id,
+          userId: input.userId,
+          role: cached.role,
+          createdAt: cached.createdAt,
+          joinedAt: cached.joinedAt,
+          openworkWeb: cached.openworkWeb,
+        }
+      }
+    }
+    const rows = await db
+      .select({
+        id: MemberTable.id,
+        userId: MemberTable.userId,
+        role: MemberTable.role,
+        createdAt: MemberTable.createdAt,
+        joinedAt: MemberTable.joinedAt,
+        openworkWeb: MemberTable.openworkWeb,
+      })
       .from(MemberTable)
       .where(and(eq(MemberTable.organizationId, organization.id), eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt)))
-      .limit(1),
+      .limit(1)
+    return rows[0] ?? null
+  }
+
+  const [currentMember, features] = await Promise.all([
+    loadCurrentMember(),
     getOrganizationFeatures(organization.id, { userId: input.userId }),
   ])
 
-  const currentMember = currentMemberRows[0]
   if (!currentMember) {
     return null
   }
@@ -1595,7 +1621,11 @@ export async function getOrganizationContextForUser(input: {
     revision: organization.teamMembershipRevision,
   })
 
-  const currentAdminTeams = await listMemberAdminTeams({ organizationId: organization.id, memberId: currentMember.id })
+  const currentAdminTeams = await listMemberAdminTeams({
+    organizationId: organization.id,
+    memberId: currentMember.id,
+    teamMembershipRevision: organization.teamMembershipRevision,
+  })
 
   return {
     organization: {

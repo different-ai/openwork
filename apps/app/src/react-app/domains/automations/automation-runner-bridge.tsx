@@ -124,9 +124,9 @@ function ActivatedAutomationRunnerBridge({ computersEnabled }: { computersEnable
             return "disconnected"
           }
           if (isDenSessionRevokedError(error)) {
-            clearCredential()
+            await disconnect()
             void refresh()
-            return
+            return "unauthorized"
           }
           console.warn("[automation-runner] registration failed", error instanceof DenApiError
             ? { name: error.name, status: error.status, code: error.code }
