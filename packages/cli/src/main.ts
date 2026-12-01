@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util"
 import * as apiKeys from "./commands/api-keys.ts"
+import * as artifacts from "./commands/artifacts.ts"
 import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
 import * as auth from "./commands/auth.ts"
@@ -120,6 +121,14 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     status: { usage: "opencode-config status [<name>]", summary: "Show whose desktop app has applied a managed config", run: opencodeConfig.status },
     remove: { usage: "opencode-config remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove },
   },
+  artifacts: {
+    list: { usage: "artifacts list", summary: "List the artifacts you can open and who each is shared with", run: artifacts.list },
+    show: { usage: "artifacts show <id-or-name>", summary: "Show an artifact, who it is shared with and the Workflows in its Plugin", run: artifacts.show },
+    deploy: { usage: "artifacts deploy <file> --name <name> [--storage <kind>] [--force]", summary: "Publish a React source file as an artifact, or replace the artifact with that name", run: artifacts.deploy },
+    call: { usage: "artifacts call <id-or-name> [--workflow <id-or-name>] [--input <json-file>]", summary: "Run a Workflow from the artifact's Plugin, as you", run: artifacts.call },
+    grant: { usage: `artifacts grant <id-or-name> ${AUDIENCE_USAGE}`, summary: "Let everyone, teams or people open an artifact, by sharing its Plugin", run: artifacts.grant },
+    revoke: { usage: `artifacts revoke <id-or-name> ${AUDIENCE_USAGE} [--force]`, summary: "Take back what `artifacts grant` gave", run: artifacts.revoke },
+  },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
     pull: { usage: "config pull [--areas <a,b>] [--out <file>]", summary: "Download the organization's configuration as a file", run: config.pull },
@@ -183,7 +192,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask",
+  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -308,6 +317,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       block: textOption(values, "block"),
       ask: textOption(values, "ask"),
       reset: values.reset === true,
+      storage: textOption(values, "storage"),
+      input: textOption(values, "input"),
+      workflow: textOption(values, "workflow"),
     }
     await command.run({ io, flags, json, args })
     return 0

@@ -117,6 +117,10 @@ openwork computers revoke build-box sam@example.com
 openwork opencode-config publish secops ./opencode.json
 openwork opencode-config assign secops --teams "SecOps Pilot"
 openwork opencode-config status secops
+openwork artifacts list
+openwork artifacts deploy ./tracker.tsx --name "Request tracker"
+openwork artifacts grant "Request tracker" --teams Support
+openwork artifacts call "Request tracker" --input ./input.json
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
@@ -124,6 +128,7 @@ Commands that give something to people say who it is for: `--everyone`,
 stops, so a change never reaches more people than you asked for.
 
 - **`opencode-config`** publishes an OpenCode config file for the organization and assigns it to everyone, teams or people. For the people it reaches it replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions; the other Agent permissions still apply. `opencode-config status` shows, for each person, whether their desktop app has applied it. A file can add plugins and MCP servers, which run code on those people's computers. Preview: off until it is turned on for the organization.
+- **`artifacts`** lists the artifacts you can open, shares one by sharing its Plugin (`grant`, `revoke`), and runs a Workflow from its Plugin as you (`call`). `artifacts deploy` publishes a React source file as an artifact, or replaces the one with that name; it is a preview and off until it is turned on for the organization. An artifact is a view in a sandboxed frame: no listening server, no timers, no fetch, and no SQLite (`--storage` answers `not_supported`). A deployed artifact has no tools and no saved data; build it in chat for those.
 - **`members add`** invites many people at once: addresses on the command line,
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only

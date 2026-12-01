@@ -60,6 +60,9 @@ export type Flags = {
   block?: string
   ask?: string
   reset: boolean
+  storage?: string
+  input?: string
+  workflow?: string
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }
