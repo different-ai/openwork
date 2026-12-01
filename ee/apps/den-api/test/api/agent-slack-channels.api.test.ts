@@ -330,3 +330,11 @@ test("archiving the agent or disconnecting Slack removes its channels", async ()
   assert.deepEqual(await inAcme(), [])
   assert.equal((await db.select().from(Binding)).length, 1, "the other organization keeps its own channel")
 })
+
+test("deleting an organization removes its agents from their Slack channels", async () => {
+  const before = await db.select({ organization: Binding.organization_id, channel: Binding.slack_channel_id }).from(Binding)
+  assert.deepEqual(before, [{ organization: normalizeDenTypeId("organization", northstar.orgId), channel: general }])
+  const deleted = await asNoor("DELETE", "/v1/org", { confirmation: "Northstar" })
+  assert.ok(deleted.status < 300, summary(deleted))
+  assert.deepEqual(await db.select().from(Binding), [])
+})

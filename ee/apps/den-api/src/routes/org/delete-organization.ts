@@ -86,6 +86,7 @@ import {
   PermissionSetTable,
   PermissionSetMemberTable,
   PermissionSetTeamTable,
+  PersonalAgentSlackChannelTable,
   PluginAccessGrantTable,
   PluginConfigObjectTable,
   PluginMcpRequirementBindingTable,
@@ -534,6 +535,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(CloudComputerGrantTable).where(inArray(CloudComputerGrantTable.worker_id, workerIds))
           await tx.delete(WorkerBundleTable).where(inArray(WorkerBundleTable.worker_id, workerIds))
         }
+        await tx.delete(PersonalAgentSlackChannelTable).where(eq(PersonalAgentSlackChannelTable.organization_id, organizationId))
 
         const teamIds = (await tx
           .select({ id: TeamTable.id })
