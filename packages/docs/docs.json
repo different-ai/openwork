@@ -379,7 +379,7 @@
             ]
           },
           {
-            "group": "Preview commands",
+            "group": "Alpha commands",
             "pages": [
               "cloud/cli/computers",
               "cloud/cli/agents",

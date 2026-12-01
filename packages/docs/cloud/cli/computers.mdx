@@ -6,7 +6,7 @@ keywords: ["CLI", "openwork computers", "cloud computers", "computer sizes", "sh
 ---
 
 <Warning>
-These commands are in preview and are available to customers on request. Each one is off until OpenWork turns it on for your organization, and how it works may change. To try one, ask your OpenWork contact.
+**Alpha.** These commands are in alpha and are available to customers on request. Each one is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice. To try one, ask your OpenWork contact.
 </Warning>
 
 The `openwork computers` commands manage the cloud computers OpenWork runs for your organization. Run the CLI and sign in as described in the [CLI overview](/cloud/cli).
@@ -15,7 +15,7 @@ The `openwork computers` commands manage the cloud computers OpenWork runs for y
 openwork computers list
 ```
 
-`computers list` and `computers create --everyone` work once admin computer setup is on for the organization. The commands below each need a preview feature of their own.
+`computers list` and `computers create --everyone` work once admin computer setup is on for the organization. The commands below each need an alpha feature of their own.
 
 | Command | What it does | Ask for |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ openwork computers create --name build-box
 The name is lowercase letters, digits and hyphens, and is unique in the organization. Asking for a name that exists changes nothing. This form does not take `--everyone`, `--teams` or `--members`.
 
 <Note>
-Nobody can open a shared computer yet. The preview stores the computer and its grants so you can decide who it is for. No machine is started.
+Nobody can open a shared computer yet. The alpha stores the computer and its grants so you can decide who it is for. No machine is started.
 </Note>
 
 ---
