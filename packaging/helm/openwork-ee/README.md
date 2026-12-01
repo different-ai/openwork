@@ -601,9 +601,13 @@ The existing Secret must contain the keys listed under `secret.keys`, especially
 - `BETTER_AUTH_SECRET`
 - `DEN_DB_ENCRYPTION_KEY`
 
-Set optional `DATABASE_REDIS_URL` to enable Den API Redis-backed session and query caching. Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
+Set `DATABASE_REDIS_URL` to enable Den API Redis-backed session, membership, feature, and inventory caching. Redis is required before raising `denApi.replicaCount` above `1` (without Redis, cross-pod workflow authoring receipts fail and cache lookups fall back to MySQL). Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
 
-Redis cache examples:
+Because `den-api` mounts the Secret with `envFrom`, keep the Secret key named literally `DATABASE_REDIS_URL` (do not remap it through `secret.keys.databaseRedisUrl`). When `secret.create: false` (`secret.existingSecret`), editing an external Secret does not trigger a rollout automatically, so run `kubectl rollout restart deployment/<release>-openwork-ee-den-api` afterward.
+
+Configure Redis with `AUTH`, `maxmemory-policy volatile-lru`, and enough memory to keep `evicted_keys` at `0` (persistence is optional). Auth, membership, and feature caches fail open to MySQL if Redis is unreachable, while workflow authoring receipts fail closed. See [Add Redis and scale Den API on Kubernetes](../../../packages/docs/self-host/scale-kubernetes.mdx) for the staged rollout and verification steps.
+
+Redis cache examples (`secret.create: true`):
 
 ```yaml
 secret:
@@ -1201,6 +1205,8 @@ config:
   denApiNodeOptions: "--max-old-space-size=4096"
 ```
 
+Leave `config.denApiNodeOptions` empty by default so Node.js sizes its heap automatically from the container memory limit. If you set `--max-old-space-size` explicitly, keep it roughly 25% below `denApi.resources.limits.memory` (for example `1536` for a `2Gi` limit, or at least a `6Gi` limit for `4096`) to leave headroom for non-heap memory and avoid OOMKills.
+
 `--use-openssl-ca` only changes how Node reads operating-system trust. It does
 not create or mount a private CA bundle into the container; use `customCa` for
 that.
@@ -1663,4 +1669,6 @@ Readiness probes use dependency-aware endpoints:
 
 ## Worker Provisioning Recovery
 
-`den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` unless your worker provider operations are idempotent or you add external leader election.
+When cloud worker provisioning is enabled (`config.provisioner.mode` is not `stub`), `den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` when cloud worker provisioning is active unless your worker provider operations are idempotent or you add external leader election.
+
+For standard self-hosted Den, AI Gateway, and Workbot deployments without cloud worker provisioning (`config.provisioner.mode: stub`), `denApi.replicaCount` can be greater than `1` once `DATABASE_REDIS_URL` is configured and MySQL `max_connections` has headroom for all replicas plus rolling surge and migration jobs.
