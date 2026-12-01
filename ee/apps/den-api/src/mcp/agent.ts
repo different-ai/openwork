@@ -778,7 +778,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       nativeEvents: Boolean(auditPrincipal),
       skills: skillsExtension && advertisesInstructions && !listsSkillsNatively ? await loadRemoteSkills() : undefined,
     })
-    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: true })
+    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: true, ...(organizationFeatures.mcpEventsForwarding ? { forward: { scopes: [...principal.scopes] } } : {}) })
     if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     if (skillsExtension) registerSkillsExtension(server, loadResolvedSkills)
     if (personalRun !== undefined && memberIdentity && organizationFeatures.personalAgents) {

@@ -1674,6 +1674,13 @@
       "when": 1796160875609,
       "tag": "0239_listeners",
       "breakpoints": true
+    },
+    {
+      "idx": 240,
+      "version": "5",
+      "when": 1796163788251,
+      "tag": "0240_mcp_events_forwarding",
+      "breakpoints": true
     }
   ]
 }

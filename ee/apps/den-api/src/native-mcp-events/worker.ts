@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto"
-import { and, asc, eq, lt, lte } from "@openwork-ee/den-db/drizzle"
+import { and, asc, eq, isNull, lt, lte } from "@openwork-ee/den-db/drizzle"
 import { McpNativeSubscriptionTable as Subscription, McpNativeDeliveryTable as Delivery } from "@openwork-ee/den-db/schema"
 import { db } from "../db.js"
 import { acceptControl, acceptEvent, findSubscription, RECEIPT_RETENTION_MS } from "../mcp-events/repository.js"
@@ -7,22 +7,13 @@ import { deliverySchema } from "../mcp-events/protocol.js"
 import { appLogger } from "../observability/logger.js"
 import { fingerprint, NativeEventError } from "./protocol.js"
 import { readNativeSource } from "./sources.js"
-import { stopNativeSubscription, type NativeSubscription } from "./service.js"
+import { stopNativeSubscription, terminateNativeSubscription as terminate } from "./service.js"
+import { forwardedDeliveryAccess, maintainForwardedEvent } from "./forwarding.js"
 import { postWebhook } from "./webhook.js"
-
-async function terminate(row: NativeSubscription, error = new NativeEventError(-32024, "Event source no longer available")) {
-  await db.transaction(async tx => {
-    const [live] = await tx.select().from(Subscription).where(eq(Subscription.id, row.id)).for("update").limit(1)
-    if (live?.status !== "active") return
-    await tx.update(Subscription).set({ status: "terminated" }).where(eq(Subscription.id, row.id))
-    await tx.update(Delivery).set({ status: "skipped", payload: null }).where(and(eq(Delivery.subscriptionId, row.id), eq(Delivery.status, "pending")))
-    await tx.insert(Delivery).values({ id: randomBytes(24).toString("hex"), subscriptionId: row.id, organizationId: row.organizationId, payload: JSON.stringify({ type: "terminated", error: { code: error.code, message: error.message, data: error.data } }) })
-  })
-}
 
 export async function observeNativeEvent() {
   const row = await db.transaction(async tx => {
-    const [watch] = await tx.select().from(Subscription).where(and(eq(Subscription.status, "active"), lte(Subscription.availableAt, new Date()))).orderBy(asc(Subscription.availableAt)).limit(1).for("update", { skipLocked: true })
+    const [watch] = await tx.select().from(Subscription).where(and(eq(Subscription.status, "active"), isNull(Subscription.connectionId), lte(Subscription.availableAt, new Date()))).orderBy(asc(Subscription.availableAt)).limit(1).for("update", { skipLocked: true })
     if (watch) await tx.update(Subscription).set({ availableAt: new Date(Date.now() + 120_000) }).where(eq(Subscription.id, watch.id))
     return watch
   })
@@ -70,7 +61,8 @@ export async function deliverNativeEvent() {
     const payload = deliverySchema.parse(JSON.parse(receipt.payload))
     const notice = "type" in payload
     const watch = row.threadWatchId ? await findSubscription(row.threadWatchId) : null
-    if (!notice) await readNativeSource(row, row.name, JSON.parse(row.arguments), watch?.sessionId)
+    if (!notice && row.connectionId) await forwardedDeliveryAccess(row)
+    else if (!notice) await readNativeSource(row, row.name, JSON.parse(row.arguments), watch?.sessionId)
     await db.transaction(async tx => {
       const [live] = await tx.select().from(Subscription).where(eq(Subscription.id, row.id)).for("update").limit(1)
       const [pending] = await tx.select().from(Delivery).where(eq(Delivery.id, receipt.id)).for("update").limit(1)
@@ -123,7 +115,8 @@ export function startNativeEventWorker() {
       for (let count = 0; count < 10 && !stopped; count++) {
         const observed = await observeNativeEvent()
         const delivered = await deliverNativeEvent()
-        if (!observed && !delivered) break
+        const maintained = await maintainForwardedEvent()
+        if (!observed && !delivered && !maintained) break
       }
     })().catch(() => appLogger.warn("Native MCP event queue unavailable", { component: "native_mcp_events" })).finally(() => { running = null })
   }, 1000)

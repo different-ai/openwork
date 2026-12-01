@@ -7,6 +7,7 @@ import { attributeAuditRequest, auditServiceAttribution } from "../audit/request
 import { eventAccess, EventAccessError } from "./context.js"
 import { acceptControl, acceptEvent, findSubscription } from "./repository.js"
 import { receiveMcpEvent } from "./receiver.js"
+import { acceptForwardedControl, acceptForwardedEvent, forwardedReceiverEnabled, forwardedReceiverSubscription } from "../native-mcp-events/forwarding.js"
 
 export function registerMcpEventRoutes<T extends Env>(app: Hono<T>) {
   app.post("/v1/mcp-events/webhooks/:subscriptionId", describeRoute({
@@ -36,6 +37,32 @@ export function registerMcpEventRoutes<T extends Env>(app: Hono<T>) {
       const audited = await attributeAuditRequest(c, { organizationId: subscription.organizationId, ...auditServiceAttribution("mcp_event", subscription.connectionId) })
       if (!audited.ok) throw new Error("Audit unavailable")
       await acceptEvent(subscription, event)
+    },
+  }))
+
+  app.post("/v1/mcp-events/forwarded/:upstreamId", describeRoute({
+    tags: ["Webhooks"], summary: "Receive a signed MCP event to forward to a member's MCP client", security: [],
+    description: "Den's own subscription with a connected MCP server. Same Standard Webhooks checks, timestamp window and 256 KiB cap as hosted chat events. Accepted events are re-signed and delivered to the member's callback. This endpoint is not an MCP tool.",
+    responses: {
+      200: jsonResponse("Signed verification challenge.", z.object({ challenge: z.string() })),
+      202: { description: "Durably accepted, including a duplicate event." },
+      400: { description: "Invalid event or subscription identity." }, 401: { description: "Invalid signature or timestamp." },
+      404: { description: "Unknown subscription." }, 410: { description: "Subscription expired, stopped or unavailable." },
+      413: { description: "Body exceeds 256 KiB." }, 503: { description: "Not durably accepted; retry later." },
+    },
+  }), signedWebhookRoute, (c) => receiveMcpEvent(c.req.raw, c.req.param("upstreamId"), {
+    find: forwardedReceiverSubscription,
+    enabled: (subscription) => forwardedReceiverEnabled(subscription.row),
+    fits: () => true,
+    acceptControl: async (subscription, control, deliveryId) => {
+      const audited = await attributeAuditRequest(c, { organizationId: subscription.row.organizationId, ...auditServiceAttribution("mcp_event", subscription.connectionId) })
+      if (!audited.ok) throw new Error("Audit unavailable")
+      await acceptForwardedControl(subscription.row, control, deliveryId)
+    },
+    accept: async (subscription, event) => {
+      const audited = await attributeAuditRequest(c, { organizationId: subscription.row.organizationId, ...auditServiceAttribution("mcp_event", subscription.connectionId) })
+      if (!audited.ok) throw new Error("Audit unavailable")
+      await acceptForwardedEvent(subscription.row, event)
     },
   }))
 }
