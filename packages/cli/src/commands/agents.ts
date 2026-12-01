@@ -560,17 +560,55 @@ export async function schedule(context: Context): Promise<void> {
   emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, waitingForOwner: false, routine }, `${agent.name} runs "${routine.name}" ${routine.schedule}${routine.nextDueAt ? `. Next run: ${routine.nextDueAt}` : ""}.`)
 }
 
-const SLACK_CHANNEL = /^[CG][A-Z0-9]{1,63}$/
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{1,63}$/
+const SLACK_CHANNEL_NAME = /^#?[a-z0-9._-]{1,80}$/i
 const INVITE_FIRST = "Invite the bot to the channel in Slack first: /invite @openwork"
 
-function slackChannelFromFlags(context: Context): string {
-  const channel = context.flags.channel?.trim() ?? ""
-  if (!SLACK_CHANNEL.test(channel)) throw new CliError("usage", "Give the Slack channel by its id: --channel C0123ABCD. Open the channel in Slack, then View channel details; the id is at the bottom.")
+function validateSlackChannel(raw: string): string {
+  const channel = raw.trim()
+  if (!SLACK_CHANNEL_ID.test(channel) && !SLACK_CHANNEL_NAME.test(channel)) {
+    throw new CliError("usage", "Give the Slack channel by #name (such as #accounting-help) or by id (such as C0123ABCD).")
+  }
+  if (/^D[A-Z0-9]{1,63}$/.test(channel)) {
+    throw new CliError("usage", "Give a public or private Slack channel (#name or C.../G... id), not a direct message.")
+  }
   return channel
+}
+
+function slackChannelFromFlags(context: Context): string {
+  return validateSlackChannel(context.flags.channel ?? "")
 }
 
 function slackChannelIds(listed: unknown): string[] {
   return items(listed, "channels").map((channel) => text(channel, "channelId"))
+}
+
+function slackChannelLabel(channel: unknown): string {
+  const id = text(channel, "channelId")
+  const name = optionalText(channel, "channelName")
+  return name ? `#${name} (${id})` : id
+}
+
+async function addAgentToSlackChannel(context: Context, wanted: string, channelRef: string): Promise<void> {
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const path = minePath(agent, "/slack-channels")
+  const displayName = context.flags.as?.trim()
+  const body = {
+    ...(SLACK_CHANNEL_ID.test(channelRef) ? { channelId: channelRef } : { channel: channelRef }),
+    ...(displayName ? { displayName } : {}),
+  }
+  if (dryRun(context, "POST", path, body)) return
+  const added = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path, body))
+  const label = slackChannelLabel(added)
+  const postsAs = optionalText(added, "displayName") ?? agent.name
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channel: added },
+    `Mentions of the bot in ${label} now go to ${agent.name} and reply as "${postsAs}". Only people who can use the agent are let through. ${INVITE_FIRST}`)
+}
+
+export async function channel(context: Context): Promise<void> {
+  const [wanted, target] = twoArgs(context, "an agent id or name", "a Slack channel (#name or id)")
+  await addAgentToSlackChannel(context, wanted, validateSlackChannel(target))
 }
 
 export async function slackList(context: Context): Promise<void> {
@@ -580,31 +618,29 @@ export async function slackList(context: Context): Promise<void> {
   const listed = await api(context.io, session, "GET", minePath(agent, "/slack-channels"))
   const channels = items(listed, "channels")
   emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channels }, channels.length
-    ? table(["CHANNEL", "ADDED"], channels.map((channel) => [text(channel, "channelId"), text(channel, "addedAt").slice(0, 10)]))
-    : `${agent.name} is in no Slack channel. Add one with \`openwork agents slack add ${JSON.stringify(agent.name)} --channel C0123ABCD\`. ${INVITE_FIRST}`)
+    ? table(["CHANNEL", "NAME", "POSTS AS", "ADDED"], channels.map((entry) => [
+      text(entry, "channelId"),
+      optionalText(entry, "channelName") ? `#${optionalText(entry, "channelName")}` : "—",
+      optionalText(entry, "displayName") ?? agent.name,
+      text(entry, "addedAt").slice(0, 10),
+    ]))
+    : `${agent.name} is in no Slack channel. Add one with \`openwork agents channel ${JSON.stringify(agent.name)} "#accounting-help"\`. ${INVITE_FIRST}`)
 }
 
 export async function slackAdd(context: Context): Promise<void> {
   const wanted = oneArg(context, "agent id or name")
-  const channelId = slackChannelFromFlags(context)
-  const session = await openSession(context)
-  const agent = await myAgent(context, session, wanted)
-  const path = minePath(agent, "/slack-channels")
-  if (dryRun(context, "POST", path, { channelId })) return
-  const added = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path, { channelId }))
-  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channel: added },
-    `Mentions of the bot in ${channelId} now go to ${agent.name}. Only people who can use the agent are let through, and agents do not answer in channels yet. ${INVITE_FIRST}`)
+  await addAgentToSlackChannel(context, wanted, slackChannelFromFlags(context))
 }
 
 export async function slackRemove(context: Context): Promise<void> {
   const wanted = oneArg(context, "agent id or name")
-  const channelId = slackChannelFromFlags(context)
+  const channelRef = slackChannelFromFlags(context)
   const session = await openSession(context)
   const agent = await myAgent(context, session, wanted)
-  const path = minePath(agent, `/slack-channels/${encodeURIComponent(channelId)}`)
+  const path = minePath(agent, `/slack-channels/${encodeURIComponent(channelRef.replace(/^#/, ""))}`)
   if (dryRun(context, "DELETE", path)) return
-  await confirmDestructive(context, `Take ${agent.name} out of the Slack channel ${channelId}? Mentions there stop going to this agent.`)
+  await confirmDestructive(context, `Take ${agent.name} out of the Slack channel ${channelRef}? Mentions there stop going to this agent.`)
   const left = await withRecentSignIn(context, session, (current) => api(context.io, current, "DELETE", path))
   emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channels: items(left, "channels") },
-    `Took ${agent.name} out of ${channelId}. It is in ${slackChannelIds(left).length} Slack channels now.`)
+    `Took ${agent.name} out of ${channelRef}. It is in ${slackChannelIds(left).length} Slack channels now.`)
 }

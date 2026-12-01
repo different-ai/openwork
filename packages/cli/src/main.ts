@@ -86,9 +86,10 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },
     resume: { usage: "agents resume <id-or-name>", summary: "Let a paused agent run again", run: agents.resume },
     archive: { usage: "agents archive <id-or-name> [--force]", summary: "Archive an agent and its routines", run: agents.archive },
+    channel: { usage: "agents channel <id-or-name> <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel by #name or id, optionally posting under a custom name", run: agents.channel },
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
-    "slack add": { usage: "agents slack add <id-or-name> --channel <channel-id>", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
-    "slack remove": { usage: "agents slack remove <id-or-name> --channel <channel-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
+    "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
+    "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
@@ -182,7 +183,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "allow", "block", "ask",
+  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -302,6 +303,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       size: textOption(values, "size"),
       agent: textOption(values, "agent"),
       channel: textOption(values, "channel"),
+      as: textOption(values, "as"),
       allow: textOption(values, "allow"),
       block: textOption(values, "block"),
       ask: textOption(values, "ask"),

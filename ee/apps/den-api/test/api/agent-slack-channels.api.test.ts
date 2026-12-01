@@ -20,9 +20,9 @@ const { db } = await import("../../src/db.js")
 const { createExternalMcpConnection } = await import("../../src/capability-sources/external-mcp-connections.js")
 const { upsertConnectedAccount } = await import("../../src/capability-sources/oauth-credentials.js")
 const { bindSlackOAuthMember, claimSlackEvent, revokeSlackInstallation } = await import("../../src/slack-assistant/repository.js")
-const { scopeKey } = await import("../../src/slack-assistant/protocol.js")
+const { scopeKey, SlackApiError } = await import("../../src/slack-assistant/protocol.js")
 const { processSlackEvent } = await import("../../src/slack-assistant/worker.js")
-const { AGENT_SLACK_NO_ACCESS, AGENT_SLACK_NOT_ANSWERING, AGENT_SLACK_NOT_BUILT } = await import("../../src/personal-agents/slack-channels.js")
+const { AGENT_SLACK_NO_ACCESS, AGENT_SLACK_NOT_ANSWERING, AGENT_SLACK_NOT_BUILT, setSlackChannelLookupClientForTests } = await import("../../src/personal-agents/slack-channels.js")
 
 const acme = await den.createOrg(await den.signUp("Dana Reyes", "dana.reyes@acme.test"), "Acme Corp")
 const dana = acme.owner
@@ -84,27 +84,76 @@ async function deliver(input: { user: string; channel: string; eventId?: string;
   return ts
 }
 
-async function work() {
-  const event = await claimSlackEvent()
-  if (!event) return null
+async function work(options: { rejectUsernameScope?: boolean; reply?: string } = {}) {
+  const first = await claimSlackEvent()
+  if (!first) return null
   const slack = fakeSlack()
-  const runner = fakeRunner()
+  const replyText = options.reply ?? "Forecast updated for Northstar."
+  const runner = fakeRunner([{ status: "idle", finalAssistantText: replyText, lastAssistantText: replyText, steps: [], assistantTexts: [replyText], assistantWorked: [false], tasks: [] }])
   const assistantFor: string[] = []
   let modelCalls = 0
-  await processSlackEvent(event, {
+  const calls: Array<{ method: string; body: Record<string, unknown> }> = []
+  const runSlack = (token: string) => async (method: string, body: Record<string, unknown>) => {
+    if (method === "auth.test" && token.startsWith("token-")) return { ok: true, user_id: token.slice(6), team_id: "TACME" }
+    if (method === "chat.postMessage" && options.rejectUsernameScope && typeof body.username === "string") {
+      calls.push({ method, body })
+      throw new SlackApiError("missing_scope")
+    }
+    calls.push({ method, body })
+    return slack.slack(method, body)
+  }
+  const deps = {
     model: async () => { modelCalls += 1; return "test-model" },
-    slack: (token) => async (method, body) => method === "auth.test" && token.startsWith("token-") ? { ok: true, user_id: token.slice(6), team_id: "TACME" } : slack.slack(method, body),
-    runner: (actor) => { assistantFor.push(actor.memberId); return runner.runner },
+    slack: runSlack,
+    runner: (actor: { memberId: string }) => { if (!assistantFor.includes(actor.memberId)) assistantFor.push(actor.memberId); return runner.runner },
     live: fakeLive().source,
-  })
-  const [row] = await db.select({ status: Event.status }).from(Event).where(eq(Event.id, event.id))
-  await db.update(Event).set({ status: "done" }).where(eq(Event.id, event.id))
-  return { status: row?.status, calls: slack.calls, assistantFor, spend: { model: modelCalls, sessions: runner.created.length, prompts: runner.sent.length, reads: runner.readCount() } }
+  }
+  let current = first
+  for (let tick = 0; tick < 8; tick++) {
+    await processSlackEvent(current, deps)
+    const [row] = await db.select().from(Event).where(eq(Event.id, first.id))
+    if (!row || row.status === "done") {
+      return {
+        status: row?.status,
+        calls,
+        assistantFor,
+        createdSettings: runner.created.map((entry) => entry.settings),
+        sent: runner.sent,
+        spend: { model: modelCalls, sessions: runner.created.length, prompts: runner.sent.length, reads: runner.readCount() },
+      }
+    }
+    if (row.status === "running") {
+      await db.update(Event).set({ availableAt: new Date(0) }).where(eq(Event.id, first.id))
+      const reclaimed = await claimSlackEvent()
+      if (reclaimed && reclaimed.id === first.id) {
+        current = reclaimed
+        continue
+      }
+    }
+    await db.update(Event).set({ status: "done" }).where(eq(Event.id, first.id))
+    return {
+      status: row.status,
+      calls,
+      assistantFor,
+      createdSettings: runner.created.map((entry) => entry.settings),
+      sent: runner.sent,
+      spend: { model: modelCalls, sessions: runner.created.length, prompts: runner.sent.length, reads: runner.readCount() },
+    }
+  }
+  await db.update(Event).set({ status: "done" }).where(eq(Event.id, first.id))
+  return {
+    status: "running",
+    calls,
+    assistantFor,
+    createdSettings: runner.created.map((entry) => entry.settings),
+    sent: runner.sent,
+    spend: { model: modelCalls, sessions: runner.created.length, prompts: runner.sent.length, reads: runner.readCount() },
+  }
 }
 
-async function mention(user: string, channel = general) {
+async function mention(user: string, channel = general, options: { rejectUsernameScope?: boolean; reply?: string } = {}) {
   const ts = await deliver({ user, channel })
-  const worked = await work()
+  const worked = await work(options)
   assert.ok(worked, "the mention was queued")
   return { ...worked, ts }
 }
@@ -119,12 +168,19 @@ function toldPrivately(seen: Awaited<ReturnType<typeof mention>>, user: string, 
 
 const mentionsLogged = () => db.select().from(AgentEvent).where(and(eq(AgentEvent.agent_id, normalizeDenTypeId("personalAgent", agentId)), eq(AgentEvent.action, "slack_channel.mention")))
 const logged = (action: string) => db.select().from(AgentEvent).where(and(eq(AgentEvent.agent_id, normalizeDenTypeId("personalAgent", agentId)), eq(AgentEvent.action, action)))
-async function allowed(member: Member, channel = general) {
+async function allowed(member: Member, channel = general, expectedDisplayName = "Forecast desk") {
   const before = new Set((await mentionsLogged()).map((row) => row.id))
   const slackUserId = slackIds.get(member.memberId) ?? ""
-  toldPrivately(await mention(slackUserId, channel), slackUserId, AGENT_SLACK_NOT_BUILT, channel)
+  const seen = await mention(slackUserId, channel)
+  assert.equal(seen.status, "done")
+  assert.equal(seen.spend.sessions >= 1, true, "the agent turn ran")
+  const settings = seen.createdSettings[0]
+  assert.ok(settings && settings.instructions.includes("Answer questions about the weekly forecast."))
+  assert.ok(settings.mcpScopes?.some((scope) => scope.startsWith("openwork:personal-agent-chat-turn:")))
+  const posted = seen.calls.filter((call) => call.method === "chat.postMessage")
+  assert.ok(posted.some((call) => call.body.channel === channel && call.body.username === expectedDisplayName && String(call.body.text).includes("Forecast updated for Northstar.")))
   const added = (await mentionsLogged()).filter((row) => !before.has(row.id))
-  assert.deepEqual(added.map((row) => [row.actor_member_id, row.detail]), [[member.memberId, { channel, answered: false }]], "the mention is logged under the speaker, without the message")
+  assert.deepEqual(added.map((row) => [row.actor_member_id, row.detail]), [[member.memberId, { channel, answered: true }]], "the mention is logged under the speaker, without the message")
 }
 async function refused(slackUserId: string, channel = general) {
   const before = (await mentionsLogged()).length
@@ -283,12 +339,41 @@ test("a retried Slack delivery is handled once, and the bot's own messages are i
   await deliver({ user: "UDANA", channel: general, eventId: "EvRetried" })
   const first = await work()
   assert.ok(first)
-  toldPrivately({ ...first, ts }, "UDANA", AGENT_SLACK_NOT_BUILT)
+  assert.equal(first.status, "done")
+  assert.ok(first.calls.some((call) => call.method === "chat.postMessage" && call.body.thread_ts === ts && call.body.username === "Forecast desk"))
   assert.equal(await work(), null)
   await deliver({ user: botUser, channel: general })
   await deliver({ user: "UDANA", channel: general, event: { bot_id: "BOPENWORK" } })
   await deliver({ user: "UDANA", channel: general, event: { app_id: appId } })
   assert.equal(await work(), null)
+})
+
+test("can bind by #channel-name with any custom display name, and falls back when chat:write.customize is missing", async () => {
+  setSlackChannelLookupClientForTests(() => async (method) => {
+    assert.equal(method, "conversations.list")
+    return { ok: true, channels: [{ id: "C0999ACCT", name: "accounting-help" }] }
+  })
+  try {
+    const added = await asDana("POST", channels, { channel: "#accounting-help", displayName: "Close Bot" })
+    assert.equal(added.status, 200, summary(added))
+    assert.deepEqual(
+      [field(added.body, "channelId"), field(added.body, "channelName"), field(added.body, "displayName")],
+      ["C0999ACCT", "accounting-help", "Close Bot"],
+    )
+    await allowed(dana, "C0999ACCT", "Close Bot")
+
+    const fallback = await mention("UDANA", "C0999ACCT", { rejectUsernameScope: true, reply: "All entries reconciled." })
+    assert.equal(fallback.status, "done")
+    const posts = fallback.calls.filter((call) => call.method === "chat.postMessage")
+    assert.ok(posts.some((call) => call.body.username === "Close Bot"))
+    assert.ok(posts.some((call) => call.body.username === undefined && String(call.body.text).startsWith("*Close Bot*\n")))
+
+    const removed = await asDana("DELETE", `${channels}/accounting-help`)
+    assert.equal(removed.status, 200, summary(removed))
+    assert.equal(list(field(removed.body, "channels")).some((entry) => entry.channelId === "C0999ACCT"), false)
+  } finally {
+    setSlackChannelLookupClientForTests(null)
+  }
 })
 
 test("a channel with no agent still goes to the speaker's own assistant", async () => {
@@ -302,10 +387,11 @@ test("taking the agent out of a channel stops its mentions going to the agent", 
   const notAllowed = await asSam("DELETE", `${channels}/${general}`)
   assert.equal(notAllowed.status, 403, summary(notAllowed))
   assert.equal((await share(sam, null)).status, 200)
+  const beforeRemoved = (await logged("slack_channel.removed")).length
   const removed = await asDana("DELETE", `${channels}/${general}`)
   assert.equal(removed.status, 200, summary(removed))
   assert.deepEqual(list(field(removed.body, "channels")).map((channel) => channel.channelId), [finance])
-  assert.equal((await logged("slack_channel.removed")).length, 1)
+  assert.equal((await logged("slack_channel.removed")).length, beforeRemoved + 1)
   const missing = await asDana("DELETE", `${channels}/${general}`)
   assert.deepEqual([missing.status, field(missing.body, "error")], [404, "slack_channel_not_found"], summary(missing))
   const before = (await mentionsLogged()).length

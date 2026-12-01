@@ -132,6 +132,8 @@ export const PersonalAgentSlackChannelTable = mysqlTable(
     agent_id: denTypeIdColumn("personalAgent", "agent_id").notNull(),
     slack_team_id: varchar("slack_team_id", { length: 64 }).notNull(),
     slack_channel_id: varchar("slack_channel_id", { length: 64 }).notNull(),
+    channel_name: varchar("channel_name", { length: 80 }),
+    display_name: varchar("display_name", { length: 80 }),
     created_by_member_id: denTypeIdColumn("member", "created_by_member_id").notNull(),
     ...timestamps,
   },
