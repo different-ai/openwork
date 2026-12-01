@@ -29,6 +29,8 @@ import {
 import { ALL_EXTERNAL_MCP_PRESETS } from "../capability-sources/external-mcp-presets.js"
 import { getConnectedAccount, getConnectedAccountsForListing, getOrgOAuthClient, getOrgOAuthClients } from "../capability-sources/oauth-credentials.js"
 import { db } from "../db.js"
+import { cache } from "../cache.js"
+import { createBoundedTtlCache } from "../feature-cache.js"
 import { latestConfigObjectVersions } from "../config-object-versions.js"
 import { requestRead, requestReadMany } from "../request-reads.js"
 import { shouldReadFromPrimary } from "../read-routing.js"
@@ -514,13 +516,35 @@ async function listGrantOnlyRows(organizationId: OrganizationId, configObjectId?
   return rows.map((row) => ({ ...row, marketplace: null }))
 }
 
+const ACTIVE_CAPABILITY_ROWS_CACHE_TTL_MS = 30_000
+const ACTIVE_CAPABILITY_ROWS_CACHE_MAX_ENTRIES = 256
+
+const activeCapabilityRowsCache = createBoundedTtlCache<string, MarketplaceCapabilityRow[]>({
+  maxEntries: ACTIVE_CAPABILITY_ROWS_CACHE_MAX_ENTRIES,
+  ttlMs: ACTIVE_CAPABILITY_ROWS_CACHE_TTL_MS,
+})
+
+async function loadActiveCapabilityRows(organizationId: OrganizationId): Promise<MarketplaceCapabilityRow[]> {
+  const [marketplaceRows, grantOnlyRows] = await Promise.all([
+    listActiveMarketplaceRows(organizationId),
+    listGrantOnlyRows(organizationId),
+  ])
+  return [...marketplaceRows, ...grantOnlyRows]
+}
+
 async function listActiveCapabilityRows(organizationId: OrganizationId): Promise<MarketplaceCapabilityRow[]> {
-  const rows = await requestRead(`active-capability-rows:${organizationId}`, async () => {
-    const [marketplaceRows, grantOnlyRows] = await Promise.all([
-      listActiveMarketplaceRows(organizationId),
-      listGrantOnlyRows(organizationId),
-    ])
-    return [...marketplaceRows, ...grantOnlyRows]
+  const primary = shouldReadFromPrimary()
+  const rows = await requestRead(`active-capability-rows:${primary ? "primary" : "cached"}:${organizationId}`, async () => {
+    if (!primary) {
+      const generation = await cache.inventory.generation(organizationId)
+      if (generation !== null) {
+        return activeCapabilityRowsCache.getOrLoad(
+          `${organizationId}:${generation}`,
+          () => loadActiveCapabilityRows(organizationId),
+        )
+      }
+    }
+    return loadActiveCapabilityRows(organizationId)
   })
   return [...rows]
 }

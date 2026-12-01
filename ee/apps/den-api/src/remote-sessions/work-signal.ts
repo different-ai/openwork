@@ -3,7 +3,7 @@ import Redis from "ioredis"
 import { appLogger } from "../observability/logger.js"
 
 type Listener = () => void
-type ChannelName = "work" | "request_done" | "command_updated" | "user_update" | "computer_command_updated" | "computer_command_available"
+type ChannelName = "work" | "request_done" | "command_updated" | "user_update" | "computer_command_updated" | "computer_command_available" | "automation_notification"
 
 const REDIS_CHANNEL = "openwork:remote-session-signal:v1"
 const INSTANCE_ID = randomUUID()
@@ -43,6 +43,7 @@ const hubs: Record<ChannelName, ReturnType<typeof createSignalHub>> = {
   user_update: createSignalHub("user_update"),
   computer_command_updated: createSignalHub("computer_command_updated"),
   computer_command_available: createSignalHub("computer_command_available"),
+  automation_notification: createSignalHub("automation_notification"),
 }
 
 type PubSubState = {
@@ -67,7 +68,7 @@ function parseSignalPayload(raw: string): { channel: ChannelName; key: string; o
     const key = parsed.key
     const origin = parsed.origin
     if (
-      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available")
+      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available" || channel === "automation_notification")
       && typeof key === "string"
       && typeof origin === "string"
     ) {
@@ -190,6 +191,14 @@ export function onComputerCommandAvailable(deviceId: string, listener: Listener)
 
 export function signalComputerCommandAvailable(deviceId: string): void {
   emit("computer_command_available", deviceId)
+}
+
+export function onAutomationRunnerNotification(organizationId: string, ownerMemberId: string, listener: Listener): () => void {
+  return hubs.automation_notification.on(pairKey(organizationId, ownerMemberId), listener)
+}
+
+export function signalAutomationRunnerNotification(organizationId: string, ownerMemberId: string): void {
+  emit("automation_notification", pairKey(organizationId, ownerMemberId))
 }
 
 export function createSignalWaiter(subscribe: (wake: () => void) => () => void) {

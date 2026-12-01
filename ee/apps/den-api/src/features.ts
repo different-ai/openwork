@@ -18,6 +18,8 @@ import { env } from "./env.js"
 import { createFeatureCache } from "./feature-cache.js"
 import { appLogger } from "./observability/logger.js"
 import { markFeaturesUsed } from "./feature-usage.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
+import { requestRead } from "./request-reads.js"
 import type { OrganizationContextVariables } from "./middleware/organization-context.js"
 
 export type { FeatureKey, FeatureMap }
@@ -29,9 +31,18 @@ type ReadOptions = {
 }
 
 export async function readOrganizationForAuthorization(organizationId: string) {
-  const [organization] = await db.select().from(OrganizationTable)
-    .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", organizationId)))
-    .limit(1)
+  const id = normalizeDenTypeId("organization", organizationId)
+  const load = async () => {
+    const [organization] = await db.select().from(OrganizationTable)
+      .where(eq(OrganizationTable.id, id))
+      .limit(1)
+    return organization ?? null
+  }
+  const primary = shouldReadFromPrimary()
+  const organization = await requestRead(
+    `organization-auth:${primary ? "primary" : "cached"}:${id}`,
+    () => primary ? load() : cache.org.record(id, load),
+  )
   return organization ? { organization } : null
 }
 
