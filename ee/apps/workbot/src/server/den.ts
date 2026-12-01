@@ -55,6 +55,7 @@ export const denSessionSchema = z.object({
   browser: z.boolean().default(false),
   browserDemonstrations: z.boolean().default(false),
   browserRecovery: z.boolean().default(false),
+  workbotDifferently: z.boolean().default(false),
   calendar: z.boolean().optional(),
   documents: z.boolean().default(false),
   workspaceAssistant: z.boolean().default(false),

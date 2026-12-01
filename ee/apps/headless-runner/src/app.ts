@@ -19,6 +19,7 @@ import { agentChatProfileSchema, HEADLESS_MAX_PROMPT_CHARS, type HeadlessModelAc
 import { modelProbeResponse, type ModelProbe } from "./model-probe.js"
 import { CONVERSATION_TABLES, sqlRow, type SessionInput, type StoredMessage, type Store, type Turn } from "./store.js"
 import { LargeBodyUnavailableError, SegmentError, SessionStorage } from "./storage/index.js"
+import { DifferentlyComputerError } from "./workbot-computers.js"
 import { CellsStore } from "./cells-store.js"
 import { ACTIVE, DESKTOP_VIEWS, desktopViewSchema, executionSchema, repeatLimitsSchema, turnCredentialsSchema, turnStatusSchema, type DesktopView, type SessionComputer } from "./types.js"
 
@@ -30,6 +31,7 @@ const createSessionBody = z
     repeats: repeatLimitsSchema.optional(),
     files: z.boolean().optional(),
     computer: z.boolean().optional(),
+    differentlyOrganizationId: z.string().regex(/^org_[a-z0-9]+$/).max(64).optional(),
     desktop: z.boolean().optional(),
     desktopViews: z.array(desktopViewSchema).min(1).max(DESKTOP_VIEWS.length).optional(),
     reactions: z.boolean().optional(),
@@ -46,7 +48,7 @@ const createSessionBody = z
     memoryScope: z.enum(["owner"]).optional(),
   })
   .strict()
-  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.files, body.desktop, body.desktopViews, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
+  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.files, body.differentlyOrganizationId, body.desktop, body.desktopViews, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
 const messageIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
 const sessionIdSchema = z.string().regex(/^hs_[A-Za-z0-9_-]{8,96}$/)
 const listQuery = z.object({ owner: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(200).default(50) })
@@ -214,6 +216,12 @@ export function createApp(input: {
       }
       return c.json({ error: "desktop_not_configured" }, 409)
     } catch (error) {
+      if (error instanceof DifferentlyComputerError) return c.json({ error: error.code }, 409)
+      if (store.workbotComputerBinding(session.id)?.startsWith("differently:") && typeof error === "object" && error !== null) {
+        if ("code" in error && error.code === "capacity") return c.json({ error: "differently_capacity" }, 409)
+        if ("code" in error && error.code === "auth") return c.json({ error: "differently_connection" }, 409)
+        if ("desktopCode" in error && error.desktopCode === "desktop_outdated") return c.json({ error: "differently_connection" }, 409)
+      }
       const code = typeof error === "object" && error !== null && "desktopCode" in error && (error.desktopCode === "desktop_outdated" || error.desktopCode === "desktop_unresponsive" || error.desktopCode === "desktop_updating" || error.desktopCode === "desktop_replacing") ? error.desktopCode : "desktop_unavailable"
       console.error("[headless-runner] desktop failed", { sessionId: session.id, operation: c.req.param("operation"), code, error: error instanceof Error ? error.message : "unknown" })
       return c.json({ error: code }, 409)
@@ -417,9 +425,14 @@ export function createApp(input: {
   app.delete("/v1/sessions/:id", async (c) => {
     const id = c.req.param("id")
     if (store.activeTurn(id)) return c.json({ error: "session_busy" }, 409)
-    await input.computer?.delete(id).catch((error: unknown) => {
+    const differently = store.workbotComputerBinding(id)?.startsWith("differently:")
+    if (differently && !input.computer) return c.json({ error: "differently_connection" }, 409)
+    try {
+      await input.computer?.delete(id)
+    } catch (error) {
+      if (differently) return c.json({ error: "differently_connection" }, 409)
       console.error("[headless-runner] computer delete failed", { sessionId: id, error: error instanceof Error ? error.message : "unknown" })
-    })
+    }
     const savedKeys = store.savedFileKeys(id)
     if (!(await storage.deleteSession(id))) return c.json({ error: "unknown_session" }, 404)
     await input.files?.deleteSession(id, savedKeys)

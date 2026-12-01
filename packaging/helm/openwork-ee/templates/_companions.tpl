@@ -14,6 +14,14 @@ secret:
   apiTokenKey: HEADLESS_API_TOKEN
   callbackTokenKey: HEADLESS_DEN_CALLBACK_TOKEN
   grantKey: HEADLESS_GRANT_KEY
+differently:
+  url: ""
+  organizationId: ""
+  projectId: ""
+  template: ""
+  portMode: native
+  apiKeySecret: ""
+  apiKeyKey: HEADLESS_DIFFERENTLY_API_KEY
 persistence:
   enabled: false
   existingClaim: ""

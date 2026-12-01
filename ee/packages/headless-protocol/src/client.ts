@@ -333,7 +333,7 @@ export type RunnerDesktopView = (typeof RUNNER_DESKTOP_VIEWS)[number]
  * names it after its first answer; `memoryOf` shares memory/ with another of their conversations (legacy chats);
  * `memoryScope: "owner"` keeps memory/ with the owner, shared by all their chats (per-chat session cells).
  */
-export type RunnerSessionSettings = { owner?: string; ref?: string; timeZone?: string; autoTitle?: boolean; memoryOf?: string; memoryScope?: "owner" }
+export type RunnerSessionSettings = { differentlyOrganizationId?: string; owner?: string; ref?: string; timeZone?: string; autoTitle?: boolean; memoryOf?: string; memoryScope?: "owner" }
 
 const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => ({
   ...(input.files !== undefined ? { files: input.files } : {}),
@@ -346,6 +346,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
   ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
   ...(input.owner ? { owner: input.owner } : {}),
+  ...(input.differentlyOrganizationId ? { differentlyOrganizationId: input.differentlyOrganizationId } : {}),
   ...(input.ref ? { ref: input.ref } : {}),
   ...(input.timeZone ? { timeZone: input.timeZone } : {}),
   ...(input.autoTitle !== undefined ? { autoTitle: input.autoTitle } : {}),
@@ -423,6 +424,11 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       }
       let { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras })
       let compatible: Record<string, unknown> = extras
+      if (unknownSetting(status, payload) && input.differentlyOrganizationId !== undefined) {
+        const { differentlyOrganizationId: _organization, ...rest } = compatible
+        compatible = rest
+        ;({ status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...compatible }))
+      }
       if (unknownSetting(status, payload) && input.teachingNavigation !== undefined) {
         const { teachingNavigation: _teaching, ...rest } = compatible
         compatible = rest

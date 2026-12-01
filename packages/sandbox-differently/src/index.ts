@@ -61,7 +61,7 @@ function trimTrailingSlashes(value: string): string {
 type PoolView = { pool?: string; enabled?: boolean; health?: string; capabilities?: string[] }
 
 async function readPools(options: Pick<DifferentlyProviderOptions, "url" | "apiKey">, deps: { fetch?: typeof fetch; timeoutMs?: number }): Promise<PoolView[]> {
-  const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/capabilities`, { headers: { Authorization: `Bearer ${options.apiKey}` }, signal: AbortSignal.timeout(deps.timeoutMs ?? 3000) })
+  const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/capabilities`, { headers: { Authorization: `Bearer ${options.apiKey}` }, redirect: "error", signal: AbortSignal.timeout(deps.timeoutMs ?? 3000) })
   if (!response.ok) throw new Error(`capabilities answered HTTP ${response.status}`)
   return ((await response.json()) as { items?: PoolView[] }).items ?? []
 }
@@ -73,7 +73,7 @@ export async function verifyDifferentlyTemplate(
 ): Promise<void> {
   const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/templates`, {
     headers: { Authorization: `Bearer ${options.apiKey}` },
-    signal: AbortSignal.timeout(3000),
+    redirect: "error", signal: AbortSignal.timeout(3000),
   })
   if (!response.ok) throw differentlyError(response.status, await response.json().catch(() => null))
   const body: unknown = await response.json()
@@ -158,7 +158,7 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
     else if (init.body !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(init.body) }
     let response: Response
     try {
-      response = await send(base + path, { method, headers, body, ...(init.timeoutMs ? { signal: AbortSignal.timeout(init.timeoutMs) } : {}) })
+      response = await send(base + path, { method, headers, body, redirect: "error", ...(init.timeoutMs ? { signal: AbortSignal.timeout(init.timeoutMs) } : {}) })
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
       throw new SandboxError({ providerId: id, code: timedOut ? "timeout" : "transient", ...(timedOut ? { retryable: false } : {}), message: timedOut ? "Operation exceeded its deadline; outcome may be unknown" : `Differently is unreachable: ${error instanceof Error ? error.message : String(error)}`, cause: error })

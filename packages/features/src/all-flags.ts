@@ -50,6 +50,7 @@ export { default as ssoModelSignIn } from "@openwork/features/flags/sso-model-si
 export { default as teamsMeetingTranscripts } from "@openwork/features/flags/teams-meeting-transcripts"
 export { default as toolPermissions } from "@openwork/features/flags/tool-permissions"
 export { default as workbotConfiguredEntry } from "@openwork/features/flags/workbot-configured-entry"
+export { default as workbotDifferently } from "@openwork/features/flags/workbot-differently"
 export { default as workbotLitellmMemberModel } from "@openwork/features/flags/workbot-litellm-member-model"
 export { default as workspaceCreateLimit } from "@openwork/features/flags/workspace-create-limit"
 export { default as workspaceSyncRetiredErrorFence } from "@openwork/features/flags/workspace-sync-retired-error-fence"

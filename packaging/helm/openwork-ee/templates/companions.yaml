@@ -118,6 +118,21 @@ spec:
               value: /var/data/files
             - name: HEADLESS_COMPUTER
               value: "off"
+            {{- with $r.differently }}
+            {{- if .url }}
+            - name: HEADLESS_DIFFERENTLY_URL
+              value: {{ .url | quote }}
+            - name: HEADLESS_DIFFERENTLY_ORGANIZATION_ID
+              value: {{ required "headlessRunner.differently.organizationId is required" .organizationId | quote }}
+            - name: HEADLESS_DIFFERENTLY_PROJECT_ID
+              value: {{ required "headlessRunner.differently.projectId is required" .projectId | quote }}
+            - name: HEADLESS_DIFFERENTLY_TEMPLATE
+              value: {{ required "headlessRunner.differently.template is required" .template | quote }}
+            - name: HEADLESS_DIFFERENTLY_PORT_MODE
+              value: {{ .portMode | quote }}
+            {{- include "openwork-ee.companions.secretEnv" (dict "env" "HEADLESS_DIFFERENTLY_API_KEY" "secret" (required "headlessRunner.differently.apiKeySecret is required" .apiKeySecret) "key" .apiKeyKey) | nindent 12 }}
+            {{- end }}
+            {{- end }}
             {{- range $env, $key := dict "HEADLESS_API_TOKEN" $r.secret.apiTokenKey "HEADLESS_DEN_CALLBACK_TOKEN" $r.secret.callbackTokenKey "HEADLESS_GRANT_KEY" $r.secret.grantKey }}
             {{- include "openwork-ee.companions.secretEnv" (dict "env" $env "secret" $r.secret.existingSecret "key" $key) | nindent 12 }}
             {{- end }}
