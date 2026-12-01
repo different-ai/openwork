@@ -25,10 +25,18 @@ export function agentPermissionRulesForActions(rules: readonly AgentPermissionRu
 const services = new WeakMap<ServerConfig, ManagedDesktopPolicy>();
 const MANAGED_PROVIDER = /^(?:lpr_|ipr_)|^openwork(?:-auto)?$/i;
 function sessionKey(session: CloudProviderDenSession) { return `${session.baseUrl}\n${session.orgId}\n${session.token}`; }
-const DEN_READ_DEADLINE_MS = 6_000;
-const DEN_READ_ATTEMPT_TIMEOUT_MS = 3_500;
+const DEN_READ_DEADLINE_MS = 22_000;
+export const DEN_READ_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEN_READ_MAX_ATTEMPTS = 2;
-const DEN_READ_RETRY_DELAY_MS = 200;
+export const DEN_READ_RETRY_DELAY_MS = 1_000;
+export const DEN_READ_RETRY_MAX_DELAY_MS = 8_000;
+
+export function denReadRetryDelayMs(attempt: number, random: () => number = Math.random): number {
+  const retryIndex = Math.max(0, attempt - 2);
+  const capMs = Math.min(DEN_READ_RETRY_MAX_DELAY_MS, DEN_READ_RETRY_DELAY_MS * 2 ** retryIndex);
+  const sample = Math.max(0, Math.min(1, random()));
+  return Math.floor(sample * capMs);
+}
 const RETRYABLE_DEN_STATUSES = new Set([502, 503, 504]);
 const RETRYABLE_TRANSPORT_CODES = new Set([
   "ABORT_ERR",
@@ -66,7 +74,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
   return null;
 }
 
-const SANDBOX_FRESHNESS_MS = 2_000;
+export const SANDBOX_FRESHNESS_MS = 60_000;
 type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
@@ -160,8 +168,9 @@ class ManagedDesktopPolicy {
     for (let attempt = 1; attempt <= DEN_READ_MAX_ATTEMPTS; attempt += 1) {
       this.identityChanged(generation);
       if (attempt > 1) {
-        if (deadline - performance.now() <= DEN_READ_RETRY_DELAY_MS) throw new Error("Den read deadline exceeded");
-        await delay(DEN_READ_RETRY_DELAY_MS);
+        const retryDelayMs = denReadRetryDelayMs(attempt);
+        if (deadline - performance.now() <= retryDelayMs) throw new Error("Den read deadline exceeded");
+        if (retryDelayMs > 0) await delay(retryDelayMs);
         this.identityChanged(generation);
       }
       const remainingMs = Math.floor(deadline - performance.now());
@@ -531,6 +540,15 @@ class ManagedDesktopPolicy {
   }
   private desktopFresh(): boolean {
     return performance.now() - this.sandboxDesktopSentAt < this.sandboxFreshnessMs;
+  }
+
+  async cachedHostExecutionState(): Promise<"allowed" | "sandbox_only" | "unverified"> {
+    if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition) {
+      return "sandbox_only";
+    }
+    const { hostDenied, hostPolicyVerified } = this.sandboxAuthority();
+    if (hostDenied) return "sandbox_only";
+    return hostPolicyVerified ? "allowed" : "unverified";
   }
 
   async verifySandboxHostAuthority(): Promise<void> {

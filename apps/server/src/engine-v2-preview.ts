@@ -147,7 +147,7 @@ export interface EngineV2Preview {
   projectIsolationStatus(): Promise<{ pending: boolean; effectiveAllowHostExecution: boolean }>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
-  syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[] }): Promise<void>;
+  syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
   settleWorkspaceSkills(directory: string): Promise<void>;
@@ -607,7 +607,74 @@ interface McpLocation {
   applied: Map<string, string>;
   attempts: Map<string, { fingerprint: string; at: number }>;
   tail?: Promise<McpFailures>;
-  queued?: { promise: Promise<McpFailures>; reconnect: Set<string> };
+  queued?: { promise: Promise<McpFailures>; reconnect: Set<string>; background: boolean };
+}
+
+export type WorkspaceMcpHostPolicy = "allowed" | "sandbox_only" | "unavailable";
+
+export interface WorkspaceMcpDesiredEntry {
+  config: Record<string, unknown>;
+  fingerprint: string;
+}
+
+export interface WorkspaceMcpReconcilePlan {
+  remove: string[];
+  update: Array<{ name: string; entry: WorkspaceMcpDesiredEntry }>;
+  register: Array<{ name: string; entry: WorkspaceMcpDesiredEntry }>;
+  restart: Array<{ name: string; fingerprint: string }>;
+  clearAttempts: string[];
+}
+
+export async function resolveWorkspaceMcpHostPolicy(input: {
+  policy: Pick<ReturnType<typeof managedDesktopPolicy>, "assertHostExecution" | "cachedHostExecutionState">;
+  background: boolean;
+  needsMutation: boolean;
+}): Promise<WorkspaceMcpHostPolicy> {
+  if (input.background && !input.needsMutation) {
+    const cached = await input.policy.cachedHostExecutionState();
+    if (cached === "sandbox_only") return "sandbox_only";
+    if (cached === "allowed") return "allowed";
+    return "unavailable";
+  }
+  return input.policy.assertHostExecution().then(
+    () => "allowed",
+    (error: unknown) => (error instanceof ApiError && error.code === "sandbox_only" ? "sandbox_only" : "unavailable"),
+  );
+}
+
+export function planWorkspaceMcpReconcile(input: {
+  configured: ReadonlyMap<string, WorkspaceMcpDesiredEntry>;
+  applied: ReadonlyMap<string, string>;
+  live: ReadonlyMap<string, string> | undefined;
+  reconnect: ReadonlySet<string>;
+  backedOff: (name: string, fingerprint: string) => boolean;
+  hostPolicy: WorkspaceMcpHostPolicy;
+}): WorkspaceMcpReconcilePlan {
+  const desired = input.hostPolicy === "sandbox_only" ? new Map<string, WorkspaceMcpDesiredEntry>() : input.configured;
+  const plan: WorkspaceMcpReconcilePlan = { remove: [], update: [], register: [], restart: [], clearAttempts: [] };
+  for (const [name, appliedFingerprint] of input.applied) {
+    const wanted = desired.get(name);
+    if (!wanted) plan.remove.push(name);
+    else if (wanted.fingerprint !== appliedFingerprint) {
+      if (input.hostPolicy === "unavailable") plan.remove.push(name);
+      else if (input.hostPolicy === "allowed" && !input.backedOff(name, wanted.fingerprint)) {
+        plan.update.push({ name, entry: wanted });
+      }
+    }
+  }
+  if (input.hostPolicy !== "allowed") return plan;
+  for (const [name, entry] of desired) {
+    const status = input.live?.get(name);
+    if (input.applied.has(name) && input.applied.get(name) !== entry.fingerprint) continue;
+    if (!input.applied.has(name) || (input.live && status === undefined)) {
+      if (!input.backedOff(name, entry.fingerprint)) plan.register.push({ name, entry });
+      continue;
+    }
+    const unhealthy = status === "failed" || status === "disabled" || (status === "needs_auth" && input.reconnect.has(name));
+    if (status === "connected") plan.clearAttempts.push(name);
+    else if (unhealthy && !input.backedOff(name, entry.fingerprint)) plan.restart.push({ name, fingerprint: entry.fingerprint });
+  }
+  return plan;
 }
 
 type McpFailures = ReadonlyMap<string, string>;
@@ -728,7 +795,7 @@ export function createEngineV2Preview(options: {
     });
   }
 
-  function syncWorkspaceMcp(workspaceId: string, directory: string, options: { reconnect?: string[]; servers?: string[] } = {}): Promise<void> {
+  function syncWorkspaceMcp(workspaceId: string, directory: string, options: { reconnect?: string[]; servers?: string[]; background?: boolean } = {}): Promise<void> {
     const named = options.servers ?? options.reconnect;
     let location = mcpLocations.get(directory);
     if (!location) {
@@ -738,20 +805,27 @@ export function createEngineV2Preview(options: {
     location.workspaceId = workspaceId;
     if (location.queued) {
       for (const name of options.reconnect ?? []) location.queued.reconnect.add(name);
+      if (!options.background) location.queued.background = false;
       return rejectMcpFailures(location.queued.promise, named);
     }
     const owner = location;
     const reconnect = new Set(options.reconnect);
+    const queuedState = { reconnect, background: options.background === true };
     const promise = (owner.tail ?? Promise.resolve()).catch(() => undefined).then(() => {
       if (owner.queued?.promise === promise) owner.queued = undefined;
-      return reconcileWorkspaceMcp(directory, owner, reconnect);
+      return reconcileWorkspaceMcp(directory, owner, queuedState.reconnect, queuedState.background);
     });
-    owner.queued = { promise, reconnect };
+    owner.queued = {
+      promise,
+      reconnect,
+      get background() { return queuedState.background; },
+      set background(value: boolean) { queuedState.background = value; },
+    };
     owner.tail = promise;
     return rejectMcpFailures(promise, named);
   }
 
-  async function reconcileWorkspaceMcp(directory: string, location: McpLocation, reconnect: ReadonlySet<string>): Promise<McpFailures> {
+  async function reconcileWorkspaceMcp(directory: string, location: McpLocation, reconnect: ReadonlySet<string>, background: boolean): Promise<McpFailures> {
     const active = sidecar;
     if (!active) throw new Error("OpenCode v2 is not running");
     await assertProjectConfigReady();
@@ -761,9 +835,8 @@ export function createEngineV2Preview(options: {
     const mcpRules = agentPermissionRules.some((rule) => rule.action === "mcp");
     if (mcpRules) await active.refreshConfig();
     const organizationMcp = mcpRules ? await registeredOrganizationMcpServers(config, [location.workspaceId]) : {};
-    const hostAllowed = await managedDesktopPolicy(config).assertHostExecution().then(() => true, () => false);
-    const desired = new Map(Object.entries(runtime).flatMap(([name, value]) => {
-      if (!hostAllowed || agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
+    const configured = new Map(Object.entries(runtime).flatMap(([name, value]) => {
+      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
       const mapped = mapRuntimeMcpToV2(value, name);
       return mapped ? [[name, { config: mapped, fingerprint: JSON.stringify(mapped) }] as const] : [];
     }));
@@ -773,6 +846,16 @@ export function createEngineV2Preview(options: {
       const attempt = attempts.get(name);
       return !reconnect.has(name) && attempt?.fingerprint === fingerprint && Date.now() - attempt.at < waits.mcpRetryMs;
     };
+    const optimistic = planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy: "allowed" });
+    const needsMutation = optimistic.update.length > 0 || optimistic.register.length > 0 || optimistic.restart.length > 0;
+    const hostPolicy = await resolveWorkspaceMcpHostPolicy({
+      policy: managedDesktopPolicy(config),
+      background,
+      needsMutation,
+    });
+    const plan = hostPolicy === "allowed"
+      ? optimistic
+      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy });
     const remove = async (name: string) => {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, { method: "DELETE", directory, timeoutMs: 15_000 });
       if (result.status !== 204 && result.status !== 404) throw new Error(`OpenCode v2 MCP removal failed (${result.status})`);
@@ -798,25 +881,12 @@ export function createEngineV2Preview(options: {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { method: "POST", directory, timeoutMs: 30_000 });
       if (result.status !== 204) warn(`MCP ${name}: reconnect failed (${result.status})`);
     };
+    for (const name of plan.clearAttempts) attempts.delete(name);
     const tasks: Array<[string, Promise<void>]> = [];
-    for (const name of applied.keys()) {
-      const wanted = desired.get(name);
-      if (!wanted) tasks.push([name, remove(name)]);
-      else if (wanted.fingerprint !== applied.get(name) && !backedOff(name, wanted.fingerprint)) {
-        tasks.push([name, remove(name).then(() => register(name, wanted.config, wanted.fingerprint))]);
-      }
-    }
-    for (const [name, { config: mcpConfig, fingerprint }] of desired) {
-      const status = live?.get(name);
-      if (applied.has(name) && applied.get(name) !== fingerprint) continue;
-      if (!applied.has(name) || (live && status === undefined)) {
-        if (!backedOff(name, fingerprint)) tasks.push([name, register(name, mcpConfig, fingerprint)]);
-        continue;
-      }
-      const unhealthy = status === "failed" || status === "disabled" || (status === "needs_auth" && reconnect.has(name));
-      if (status === "connected") attempts.delete(name);
-      else if (unhealthy && !backedOff(name, fingerprint)) tasks.push([name, restart(name, fingerprint)]);
-    }
+    for (const name of plan.remove) tasks.push([name, remove(name)]);
+    for (const { name, entry } of plan.update) tasks.push([name, remove(name).then(() => register(name, entry.config, entry.fingerprint))]);
+    for (const { name, entry } of plan.register) tasks.push([name, register(name, entry.config, entry.fingerprint)]);
+    for (const { name, fingerprint } of plan.restart) tasks.push([name, restart(name, fingerprint)]);
     const failures = new Map<string, string>();
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     results.forEach((result, index) => {
@@ -943,7 +1013,7 @@ export function createEngineV2Preview(options: {
 
   function checkMcpHealth(): void {
     for (const [directory, location] of mcpLocations) {
-      void syncWorkspaceMcp(location.workspaceId, directory).catch((error) => warn(`MCP: ${errorMessage(error)}`));
+      void syncWorkspaceMcp(location.workspaceId, directory, { background: true }).catch((error) => warn(`MCP: ${errorMessage(error)}`));
     }
   }
 
