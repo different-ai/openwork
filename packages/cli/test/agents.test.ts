@@ -270,6 +270,73 @@ test("computers list shows desktops and the cloud computers OpenWork runs", asyn
   assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+KIND\s+OWNER\s+STATUS\s+LAST SEEN\ndevice_1\s+Sam's MacBook\s+desktop\s+sam@acme\.test\s+online\s+2026-11-30T10:00:00\.000Z\ndevice_2\s+Old iMac\s+desktop\s+sam@acme\.test\s+disconnected\s+2026-11-30T10:00:00\.000Z\nworker_1\s+Cloud\s+cloud\s+owner@acme\.test\s+healthy\s+-$/)
 })
 
+const TEAM_OF_TEN = Array.from({ length: 10 }, (_, index) => ({ id: `member_${index + 1}`, role: "member", user: { email: `person${index + 1}@acme.test`, name: `Person ${index + 1}` } }))
+
+function computerSetup(have: Set<string>): Route {
+  return (call) => {
+    if (call.path === "/v1/org" && call.method === "GET") {
+      return { body: { organization: { id: "org_1", name: "Acme", slug: "acme" }, currentMember: { role: "owner", permissions: [] }, members: TEAM_OF_TEN, invitations: [], teams: [{ id: "team_1", name: "Design", memberIds: ["member_2", "member_3"] }] } }
+    }
+    if (call.path === "/v1/org/computers" && call.method === "POST") {
+      const memberIds = (call.body as { memberIds: string[] }).memberIds
+      if (memberIds.length > 8) return { status: 400, body: { error: "invalid_request" } }
+      return { body: { results: memberIds.map((memberId) => {
+        const person = { memberId, name: memberId, email: TEAM_OF_TEN.find((member) => member.id === memberId)?.user.email }
+        if (memberId === "member_10") return { ...person, result: "skipped", reason: "no_openwork_web" }
+        if (have.has(memberId)) return { ...person, result: "exists", computerId: `worker_${memberId}`, status: "healthy" }
+        have.add(memberId)
+        return { ...person, result: "created", computerId: `worker_${memberId}`, status: "provisioning" }
+      }) } }
+    }
+    return undefined
+  }
+}
+
+test("computers create gives everyone a cloud computer in batches, and a second run changes nothing", async () => {
+  const cli = setUp(computerSetup(new Set(["member_1"])))
+  assert.equal(await cli.run("computers", "create"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("computers", "create", "--everyone", "--dry-run"), 0)
+  assert.deepEqual((cli.lastJson() as { requests: { body: { memberIds: string[] } }[] }).requests.map((request) => request.body.memberIds.length), [8, 2])
+  assert.equal(cli.calls.filter((call) => call.method === "POST").length, 0)
+
+  assert.equal(await cli.run("computers", "create", "--everyone"), 0)
+  const first = cli.lastJson() as { created: number; existing: number; skipped: number; results: { email: string; result: string; reason: string | null }[] }
+  assert.deepEqual([first.created, first.existing, first.skipped], [8, 1, 1])
+  assert.deepEqual(first.results.at(-1), { memberId: "member_10", email: "person10@acme.test", result: "skipped", reason: "no_openwork_web", computerId: null, status: null })
+  assert.deepEqual(cli.calls.filter((call) => call.method === "POST").map((call) => (call.body as { memberIds: string[] }).memberIds.length), [8, 2])
+
+  assert.equal(await cli.run("computers", "create", "--everyone"), 0)
+  const second = cli.lastJson() as { created: number; existing: number; skipped: number }
+  assert.deepEqual([second.created, second.existing, second.skipped], [0, 9, 1])
+})
+
+test("computers create reaches only the teams and people named, and reads plainly in a terminal", async () => {
+  const cli = setUp(computerSetup(new Set(["member_2"])), { interactive: true })
+  assert.equal(await cli.run("computers", "create", "--teams", "Design", "--members", "person3@acme.test,person10@acme.test"), 0)
+  assert.deepEqual(cli.calls.filter((call) => call.method === "POST").map((call) => call.body), [{ memberIds: ["member_2", "member_3", "member_10"] }])
+  assert.match(cli.out.at(-1) ?? "", /^MEMBER\s+COMPUTER\s+RESULT\nperson2@acme\.test\s+worker_member_2\s+already has one\nperson3@acme\.test\s+worker_member_3\s+being set up\nperson10@acme\.test\s+-?\s*skipped: no OpenWork Web\n1 set up, 1 already had one, 1 skipped\.$/)
+  const piped = setUp(computerSetup(new Set()))
+  assert.equal(await piped.run("computers", "create", "--members", "stranger@acme.test"), 1)
+  assert.equal(piped.lastError().error, "unknown_member")
+  assert.equal(piped.calls.filter((call) => call.method === "POST").length, 0)
+})
+
+test("computers create says who has not joined yet", async () => {
+  const cli = setUp((call) => call.path === "/v1/org/computers" && call.method === "POST"
+    ? { body: { results: [{ memberId: "member_4", result: "not_joined" }] } }
+    : computerSetup(new Set())(call), { interactive: true })
+  assert.equal(await cli.run("computers", "create", "--members", "person4@acme.test"), 0)
+  assert.match(cli.out.at(-1) ?? "", /person4@acme\.test\s+-?\s*skipped: has not joined yet\n0 set up, 0 already had one, 1 skipped\.$/)
+})
+
+test("computers create says when admin computer setup is off", async () => {
+  const off = { error: "feature_disabled", feature: "adminComputerSetup", message: "This feature is not turned on for this organization." }
+  const cli = setUp((call) => call.method === "POST" ? { status: 404, body: off } : computerSetup(new Set())(call))
+  assert.equal(await cli.run("computers", "create", "--members", "person1@acme.test"), 1)
+  assert.equal(cli.lastError().error, "feature_disabled")
+})
+
 test("computers disconnect and remove ask first and only act on what the API allows", async () => {
   const cli = setUp(computers)
   assert.equal(await cli.run("computers", "disconnect", "device_1"), 1)

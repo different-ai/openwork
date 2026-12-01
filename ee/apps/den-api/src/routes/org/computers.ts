@@ -11,10 +11,12 @@ import type { Hono } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { requireFeature } from "../../features.js"
-import { orgMemberRoute, paramValidator, queryValidator, requireOrgPermission } from "../../middleware/index.js"
+import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, requireOrgPermission } from "../../middleware/index.js"
 import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { signInSessionOf } from "../../computer-disconnect.js"
+import { MAX_COMPUTER_SETUP_MEMBERS, setUpMemberCloudComputers } from "../../organization-computer-setup.js"
+import { openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import { disconnectOrganizationComputer, listOrganizationComputerRecords, readOrganizationComputerRecord, removeOrganizationComputer } from "../../remote-devices.js"
 import { readOrganizationComputerInstance } from "../../organization-computer-instances.js"
 import { remoteDeviceFailure } from "./remote-devices.js"
@@ -48,7 +50,45 @@ const changeErrors = {
   403: jsonResponse("Disconnect team computers permission and a recent sign-in required.", forbiddenSchema),
 }
 
+const setupBodySchema = z.object({
+  memberIds: z.array(denTypeIdSchema("member")).min(1).max(MAX_COMPUTER_SETUP_MEMBERS),
+}).meta({ ref: "OrganizationComputerSetupRequest" })
+const setupPersonSchema = { memberId: z.string(), name: z.string(), email: z.string() }
+const setupResponseSchema = z.object({
+  results: z.array(z.discriminatedUnion("result", [
+    z.object({ ...setupPersonSchema, result: z.enum(["created", "exists"]), computerId: z.string(), status: z.string() }),
+    z.object({ ...setupPersonSchema, result: z.literal("skipped"), reason: z.literal("no_openwork_web") }),
+    z.object({ memberId: z.string(), result: z.enum(["not_joined", "not_found"]) }),
+  ])),
+}).meta({ ref: "OrganizationComputerSetupResponse" })
+
 export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
+  app.post(base, describeRoute({
+    tags: ["Devices"], operationId: "setUpOrganizationComputers",
+    summary: "Set up cloud computers for members",
+    description: `Creates the cloud computer of each listed member who has none, so it is ready before they first use it. Takes up to ${MAX_COMPUTER_SETUP_MEMBERS} members of the current organization and answers one result per member: created, exists, skipped (the member has no OpenWork Web; this never turns it on), not_joined (invited, and has not accepted yet) or not_found. A member keeps exactly one cloud computer, so repeating the call is safe.`,
+    responses: {
+      200: jsonResponse("One result per member.", setupResponseSchema),
+      400: jsonResponse("Invalid member ids, or too many of them.", invalidRequestSchema),
+      401: jsonResponse("Sign in required.", unauthorizedSchema),
+      403: jsonResponse("Set up cloud computers permission and a recent sign-in required, or the organization has no OpenWork Web.", errorSchema),
+      404: jsonResponse("Admin computer setup is off, or this deployment has no cloud computers.", notFoundSchema),
+    },
+  }), orgMemberRoute(), requireFeature("adminComputerSetup"), requireOrgPermission("computers.create"), jsonValidator(setupBodySchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    const outcome = await setUpMemberCloudComputers({ organizationId: context.organization.id, memberIds: c.req.valid("json").memberIds })
+    if (!outcome.ok) {
+      return outcome.reason === "cloud_unavailable"
+        ? c.json({ error: "cloud_not_found", message: "This deployment has no cloud computers." }, 404)
+        : c.json(openWorkWebAccessRequiredPayload(), 403)
+    }
+    for (const entry of outcome.results) {
+      if (entry.result === "created") addAuditRequestResource(c, { type: "member", id: entry.memberId })
+    }
+    return c.json({ results: outcome.results })
+  })
   app.get(base, describeComputerRead({
     tags: ["Devices"], operationId: "listOrganizationComputers", "x-mcp": true,
     summary: "List team computers",

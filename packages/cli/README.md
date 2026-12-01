@@ -105,6 +105,7 @@ openwork models allow opus --everyone
 openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
 openwork computers list
+openwork computers create --everyone
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
@@ -136,6 +137,13 @@ stops, so a change never reaches more people than you asked for.
 - **`computers list`** shows members' desktops and the cloud computers OpenWork
   runs for them. `computers disconnect` signs a desktop out; `computers remove`
   takes a disconnected one off the list.
+- **`computers create`** sets up a cloud computer for the people you name who
+  have none, so it is ready before they first use it. Each person keeps exactly
+  one, so running it again only reaches the people it missed. People without
+  OpenWork Web are skipped; the command never turns it on. So are people who
+  were invited and have not joined yet: run it again once they have. Every computer is the
+  same size. It needs admin computer setup turned on for the organization and
+  the **Set up cloud computers** permission.
 
 ## Agents
 

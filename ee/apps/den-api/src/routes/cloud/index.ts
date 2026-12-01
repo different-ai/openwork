@@ -476,6 +476,14 @@ export function ensureMemberCloudWorker(input: { orgId: OrgId; createdByUserId: 
   })
 }
 
+export function findMemberCloudWorker(input: { orgId: OrgId; userId: UserId }) {
+  return getCloudWorker(input.orgId, input.userId, databaseCloudWorkerStore, { primary: true })
+}
+
+export function memberCloudComputersAvailable() {
+  return cloudHostingAvailable({ orgMode: env.orgMode, openworkWebEnabled: env.openworkWebEnabled }) && cloudRuntimeAvailable()
+}
+
 type CurrentImageVersion = () => string | null
 
 function workerNeedsUserRequestedUpdate(worker: CloudWorker, imageVersion: string | null) {

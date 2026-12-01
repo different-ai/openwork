@@ -1,8 +1,10 @@
 import { api } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
-import { parseComputers, type Computer, type Computers } from "../den.ts"
+import { parseComputers, parseOrgDetails, type Computer, type Computers } from "../den.ts"
+import { audienceFromFlags, describeAudience, type Audience } from "../directory.ts"
 import { CliError } from "../io.ts"
+import { items, optionalText, text } from "../json.ts"
 import { emit, table } from "../output.ts"
 
 const COMPUTERS = "/v1/org/computers"
@@ -26,6 +28,68 @@ export async function list(context: Context): Promise<void> {
         ...(found.total > found.devices.length ? [`Showing ${found.devices.length} of ${found.total} computers.`] : []),
       ].join("\n")
     : "No computers yet. One appears when a member signs in on the desktop app or starts a cloud computer.")
+}
+
+const SETUP_BATCH = 8
+
+type SetupResult = { memberId: string; email: string | null; result: string; reason: string | null; computerId: string | null; status: string | null }
+
+function memberIdsOf(audience: Audience, everyone: string[]): string[] {
+  if (audience.everyone) return everyone
+  return [...new Set([...audience.teams.flatMap((team) => team.memberIds), ...audience.members.map((member) => member.id)])]
+}
+
+function describeSetup(entry: SetupResult): string {
+  if (entry.result === "created") return "being set up"
+  if (entry.result === "exists") return "already has one"
+  if (entry.result === "skipped") return "skipped: no OpenWork Web"
+  if (entry.result === "not_joined") return "skipped: has not joined yet"
+  return "skipped: not a member"
+}
+
+/**
+ * Creates the cloud computer of each person who has none, so it is ready before
+ * they first use it. Each person keeps exactly one, so running it again only
+ * reaches the people it missed. It never turns OpenWork Web on for anyone.
+ */
+export async function create(context: Context): Promise<void> {
+  noArgs(context)
+  const session = await openSession(context)
+  const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
+  const audience = audienceFromFlags(context, details)
+  const memberIds = memberIdsOf(audience, details.members.map((member) => member.id))
+  const batches = Array.from({ length: Math.ceil(memberIds.length / SETUP_BATCH) }, (_, index) => memberIds.slice(index * SETUP_BATCH, (index + 1) * SETUP_BATCH))
+  if (context.flags.dryRun) {
+    emit(context.io, context.json, { dryRun: true, requests: batches.map((batch) => ({ method: "POST", path: COMPUTERS, body: { memberIds: batch } })) },
+      `Would set up a cloud computer for ${describeAudience(audience)} (${memberIds.length} ${memberIds.length === 1 ? "person" : "people"}) where they have none.`)
+    return
+  }
+  let current = session
+  const results: SetupResult[] = []
+  for (const batch of batches) {
+    const answer = await withRecentSignIn(context, current, (fresh) => {
+      current = fresh
+      return api(context.io, fresh, "POST", COMPUTERS, { memberIds: batch })
+    })
+    for (const entry of items(answer, "results")) {
+      const memberId = text(entry, "memberId")
+      results.push({
+        memberId,
+        email: optionalText(entry, "email") ?? details.members.find((member) => member.id === memberId)?.email ?? null,
+        result: text(entry, "result"),
+        reason: optionalText(entry, "reason"),
+        computerId: optionalText(entry, "computerId"),
+        status: optionalText(entry, "status"),
+      })
+    }
+  }
+  const created = results.filter((entry) => entry.result === "created").length
+  const existing = results.filter((entry) => entry.result === "exists").length
+  const skipped = results.length - created - existing
+  emit(context.io, context.json, { created, existing, skipped, results }, [
+    table(["MEMBER", "COMPUTER", "RESULT"], results.map((entry) => [entry.email ?? entry.memberId, entry.computerId, describeSetup(entry)])),
+    `${created} set up, ${existing} already had one${skipped ? `, ${skipped} skipped` : ""}.`,
+  ].join("\n"))
 }
 
 function computerById(found: Computers, wanted: string): Computer {
