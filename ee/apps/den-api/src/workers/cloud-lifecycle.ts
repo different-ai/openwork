@@ -13,7 +13,7 @@ import {
   type ProvisionedInstance,
   type StopInstanceResult,
 } from "@openwork-ee/cloud-runtime/orchestrator"
-import { cloudRuntimeConfigured, cloudRuntimeStore, getCloudRuntime, type CloudRuntimeAvailabilityOptions } from "./cloud-runtime.js"
+import { cloudComputerSizeMachine, cloudRuntimeConfigured, cloudRuntimeStore, getCloudRuntime, type CloudRuntimeAvailabilityOptions } from "./cloud-runtime.js"
 import {
   hasActiveCloudAutomationRun,
   resolveCloudWorkerInterruptibility,
@@ -32,7 +32,7 @@ import {
 
 type WorkerId = typeof WorkerTable.$inferSelect.id
 type WorkerStatus = typeof WorkerTable.$inferSelect.status
-type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id">>
+type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id" | "size">>
 type WorkerToken = typeof WorkerTokenTable.$inferSelect
 type WakeWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
 type ProvisionWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
@@ -251,12 +251,14 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
       return
     }
 
+    const machine = cloudComputerSizeMachine(worker.size)
     const wakeInput = {
       workerId,
       name: worker.name,
       hostToken,
       clientToken,
       activityToken,
+      ...(machine ? { machine } : {}),
     }
     await withProvisioningHeartbeat({
       workerId,

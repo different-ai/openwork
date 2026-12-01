@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { db } from "../db.js"
 import { appLogger } from "../observability/logger.js"
 import type { RuntimeInstanceInspection, RuntimeInstanceRecord } from "@openwork-ee/cloud-runtime/orchestrator"
@@ -22,7 +23,9 @@ export type CloudRuntimeWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "n
   "cloud_failure_code" | "cloud_failure_stage" | "cloud_failure_reference" | "cloud_failure_at"
 >> & {
   image_version?: typeof WorkerTable.$inferSelect.image_version
+  size?: typeof WorkerTable.$inferSelect.size
 }
+export type CurrentCloudImageVersion = (size?: ComputerSize | null) => string | null
 export type CloudRuntimeToken = Pick<typeof WorkerTokenTable.$inferSelect, "scope" | "token">
 export type CloudRuntimeSandboxRecord = Pick<RuntimeInstanceRecord, "endpointUrl" | "endpointExpiresAt">
   & Partial<Pick<RuntimeInstanceRecord, "sandbox">>
@@ -78,7 +81,7 @@ export type ResolveCloudRuntimeStateOptions = {
   startRecovery: StartWake
   store: CloudRuntimeStore
   now: () => number
-  currentImageVersion?: () => string | null
+  currentImageVersion?: CurrentCloudImageVersion
   forceFailedRecovery?: boolean
   probeActivity?: ProbeCloudWorkerActivity
   unreachableGraceMs?: number
@@ -338,6 +341,10 @@ function isStoppedSandboxState(inspection: CloudRuntimeSandboxInspection) {
   return inspection?.state === "stopped"
 }
 
+function defaultCurrentImageVersion(size?: ComputerSize | null) {
+  return currentCloudImageVersion({ size })
+}
+
 function workerNeedsSnapshotRecycle(worker: CloudRuntimeWorker, imageVersion: string | null) {
   return Boolean(imageVersion && "image_version" in worker && worker.image_version !== imageVersion)
 }
@@ -348,9 +355,9 @@ async function startStaleStoppedRecycle(input: {
   inspectSandbox: InspectSandbox
   startRecovery: StartWake
   store: CloudRuntimeStore
-  currentImageVersion: () => string | null
+  currentImageVersion: CurrentCloudImageVersion
 }) {
-  if (!input.sandboxExists || !workerNeedsSnapshotRecycle(input.worker, input.currentImageVersion())) return false
+  if (!input.sandboxExists || !workerNeedsSnapshotRecycle(input.worker, input.currentImageVersion(input.worker.size))) return false
   let inspection: CloudRuntimeSandboxInspection = null
   try {
     inspection = await input.inspectSandbox(input.worker.id)
@@ -457,7 +464,7 @@ export async function resolveCloudRuntimeState(input: {
       inspectSandbox: options.inspectSandbox,
       startRecovery: options.startRecovery,
       store: options.store,
-      currentImageVersion: options.currentImageVersion ?? currentCloudImageVersion,
+      currentImageVersion: options.currentImageVersion ?? defaultCurrentImageVersion,
     })) return { status: "waking", url: null, reason: "stopped" }
     options.startWake(input.worker.id)
     return { status: "waking", url: null, reason: "stopped" }
@@ -486,7 +493,7 @@ export async function resolveCloudRuntimeState(input: {
     inspectSandbox: options.inspectSandbox,
     startRecovery: options.startRecovery,
     store: options.store,
-    currentImageVersion: options.currentImageVersion ?? currentCloudImageVersion,
+    currentImageVersion: options.currentImageVersion ?? defaultCurrentImageVersion,
   })) return { status: "waking", url: null, reason: "stopped" }
 
   if (sandbox.endpointExpiresAt.getTime() > options.now()) {
