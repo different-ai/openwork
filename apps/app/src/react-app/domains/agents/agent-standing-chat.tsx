@@ -8,6 +8,7 @@ import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
+import { JumpToLatestOverlay } from "@/react-app/design-system/jump-to-latest-overlay";
 import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcript-view";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
@@ -18,6 +19,7 @@ import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-stor
 import { agentFeatureSnapshotKey } from "./agents-extension";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
 import { agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
+import { useAgentThreadScroll } from "./agent-thread-scroll";
 import { AgentChangeRequest } from "./agent-change-request";
 import { agentConnectorIdentities } from "./agent-connection-logo";
 import { AgentToolReceipt, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
@@ -171,23 +173,14 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const timeline = useMemo(() => agentThreadTimeline(thread.data?.turns ?? [], recentRuns,
     pending ? { ...pending.input, createdAt: pending.createdAt } : null, answeredRequests), [thread.data?.turns, recentRuns, pending, answeredRequests]);
   const lastChat = timeline.findLast((item) => item.kind === "chat");
-  const pinned = useRef(true);
-  const keepAtBottom = useCallback((inner: HTMLDivElement | null) => {
-    const el = inner?.parentElement;
-    if (!inner || !el) return;
-    const stick = () => { if (pinned.current) el.scrollTop = el.scrollHeight; };
-    stick();
-    const observer = new ResizeObserver(stick);
-    observer.observe(inner);
-    return () => observer.disconnect();
-  }, []);
+  const scroll = useAgentThreadScroll();
   const draft = confirmed && send.isError && text.trim() === submitted?.message ? "" : text;
   const disabled = thread.isPending || thread.isError || paused;
   const busy = running || send.isPending;
   function submit() {
     const message = draft.trim();
     if (disabled || !message) return;
-    pinned.current = true;
+    scroll.jumpToLatest("auto");
     const attached = conversationMentionsEnabled && references.length > 0 ? references : [];
     if (busy || queued) {
       const queuedUserMessage = queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) ? queued : null;
@@ -223,7 +216,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   }
   function continueAfterApproval(requestId: string) {
     if (disabled) return;
-    pinned.current = true;
+    scroll.jumpToLatest("auto");
     const clientMessageId = `${APPROVAL_CONTINUE_PREFIX}${requestId.replace(/[^A-Za-z0-9_-]/g, "_").toLowerCase()}`;
     const message = "Approved — continue with the previous request.";
     if (busy || queued || sendInProgress.current) {
@@ -237,12 +230,19 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   }
 
   return <div data-agent-thread className="flex h-full min-h-0 flex-col">
-    <div role="log" aria-label={t("agents.chat_transcript")} className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
-      onScroll={(event) => {
-        const el = event.currentTarget;
-        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-      }}>
-      <div ref={keepAtBottom} className="flex w-full flex-col gap-5 py-4">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        ref={scroll.containerRef}
+        role="log"
+        aria-label={t("agents.chat_transcript")}
+        className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
+        onScroll={scroll.onScroll}
+        onWheel={scroll.onWheel}
+        onTouchMove={scroll.onTouchMove}
+        onPointerDown={scroll.onPointerDown}
+        onKeyDown={scroll.onKeyDown}
+      >
+        <div ref={scroll.contentRef} className="flex w-full flex-col gap-5 py-4">
         {thread.isPending ? <div role="status" aria-label={t("agents.chat_loading")} className={`${AGENT_ROW_INSET} flex flex-col gap-4`}>
           <Skeleton className="h-9 w-40 self-end rounded-2xl" />
           <Skeleton className="h-4 w-56 max-w-full" />
@@ -262,7 +262,9 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
           : agent && <AgentRunEntry key={item.key} runtime={runtime} agentId={agentId} role={agent.role} run={item.run}
             routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />)}
         {requests.isError && <p className={`${AGENT_ROW_INSET} text-xs text-dls-secondary`}>{t("agents.requests_unavailable")}</p>}
+        </div>
       </div>
+      <JumpToLatestOverlay visible={scroll.showJumpToLatest} onJumpToLatest={scroll.jumpToLatest} />
     </div>
     <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText}
       onSend={submit} disabled={disabled} sending={false}

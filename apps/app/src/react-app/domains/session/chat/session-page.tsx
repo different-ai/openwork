@@ -2229,7 +2229,12 @@ export function SessionPage(props: SessionPageProps) {
               </>
             ) : null}
           </ResizablePanelGroup>
-          <extensions.Panel compact={isMobile} sessionId={props.primaryTitle || props.mainContentTitle ? null : props.selectedSessionId} />
+          <extensions.Panel
+            compact={isMobile}
+            framed={props.primarySurface !== "flat"}
+            titlebar={flatPanes}
+            sessionId={props.primaryTitle || props.mainContentTitle ? null : props.selectedSessionId}
+          />
           {!compactChrome || props.developerMode ? <aside className={cn("w-10 shrink-0 flex-col items-center gap-1 px-1 py-2 text-muted-foreground mac:titlebar-no-drag", props.developerMode ? "flex" : "hidden", props.primarySurface !== "flat" && "lg:flex")}>
             {!compactChrome ? <>
             {isElectronRuntime() && browserPresentation.enabled ? <BrowserRailButton controller={browserPresentation} /> : isElectronRuntime() ? (

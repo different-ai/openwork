@@ -1,13 +1,14 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PERSONAL_AGENT_MEMORY_MAX_LENGTH, type PersonalAgentMemory, type SetPersonalAgentMemory } from "@openwork/types/den/personal-agents";
-import { ArrowLeft, Lock } from "lucide-react";
+import { ArrowLeft, Lock, X } from "lucide-react";
 
 import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { currentLocale, t } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 import type { AgentsRuntime } from "./agents-runtime";
 import { agentMemoryKey } from "./use-agents";
@@ -36,24 +37,26 @@ export function isAgentMemoryConflict(error: unknown): boolean {
 
 export function AgentRoutineHistory({ routines }: Pick<PersonalAgentMemory, "routines">) {
   if (!routines.length) return null;
-  return <section className="space-y-3 border-t border-dls-border pt-3">
-    <div className="space-y-1">
-      <h3 className="text-sm font-semibold">{t("agents.memory_routine_history")}</h3>
-      <p className="text-xs text-dls-secondary">{t("agents.memory_routine_private")}</p>
+  return <section className="space-y-3 border-t border-border/60 pt-3">
+    <div className="space-y-0.5">
+      <h3 className="text-[13px] font-medium text-foreground">{t("agents.memory_routine_history")}</h3>
+      <p className="text-xs text-muted-foreground">{t("agents.memory_routine_private")}</p>
     </div>
     {routines.map((routine) => <div key={routine.routineId} data-agent-routine-state={routine.name} className="space-y-1">
-      <p className="text-sm font-medium">{routine.name}</p>
-      <p className="whitespace-pre-wrap wrap-anywhere text-sm text-dls-secondary">{routine.state}</p>
+      <p className="text-[13px] font-medium text-foreground">{routine.name}</p>
+      <p className="whitespace-pre-wrap wrap-anywhere text-[13px] text-muted-foreground">{routine.state}</p>
     </div>)}
   </section>;
 }
 
-export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack }: {
+export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack, onClose, titlebar }: {
   runtime: AgentsRuntime;
   agentId: string;
   isOwner: boolean;
   query: ReturnType<typeof useAgentMemory>;
   onBack: () => void;
+  onClose?: () => void;
+  titlebar?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<SetPersonalAgentMemory | null>(null);
@@ -80,17 +83,60 @@ export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack }: {
     }
   };
 
-  return (
-    <section data-agent-memory className="flex flex-col gap-4">
-      <div className="flex min-h-10 items-center gap-2">
-        <Button type="button" variant="ghost" size="icon-sm" aria-label={t("agents.memory_back")} onClick={onBack}><ArrowLeft aria-hidden="true" /></Button>
-        <h2 className="flex-1 text-sm font-semibold">{t("agents.memory_title")}</h2>
-        {memory?.canEdit && !draft && <Button type="button" size="sm" variant="ghost" data-agent-memory-edit onClick={() => setDraft({ notes: memory.notes, expectedVersion: memory.version })}>{t("agents.memory_edit")}</Button>}
-      </div>
-      <p className="text-xs text-dls-secondary">{t("agents.memory_shared")}</p>
-      {query.isPending && <Skeleton className="h-20 w-full" />}
+  const header = (
+    <header
+      data-panel-titlebar={titlebar ? "" : undefined}
+      className={cn(
+        "flex shrink-0 items-center gap-1.5",
+        titlebar
+          ? "window-titlebar px-1 electron:titlebar-drag"
+          : "h-11 border-b border-border/60 px-2.5",
+      )}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={t("agents.memory_back")}
+        className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
+        onClick={onBack}
+      >
+        <ArrowLeft aria-hidden="true" className="size-4" />
+      </Button>
+      <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{t("agents.memory_title")}</h2>
+      {memory?.canEdit && !draft && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          data-agent-memory-edit
+          className="h-7 px-2 text-xs titlebar-no-drag"
+          onClick={() => setDraft({ notes: memory.notes, expectedVersion: memory.version })}
+        >
+          {t("agents.memory_edit")}
+        </Button>
+      )}
+      {onClose && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t("agents.panel_close")}
+          className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
+          onClick={onClose}
+        >
+          <X aria-hidden="true" className="size-4" />
+        </Button>
+      )}
+    </header>
+  );
+
+  const body = (
+    <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3.5 pb-4 pt-3 [scrollbar-width:thin]">
+      <p className="text-xs text-muted-foreground">{t("agents.memory_shared")}</p>
+      {query.isPending && <Skeleton className="h-20 w-full rounded-lg" />}
       {query.isError && <div className="flex items-center gap-2">
-        <p role="status" className="text-xs text-dls-secondary">{t("agents.memory_load_failed")}</p>
+        <p role="status" className="text-xs text-muted-foreground">{t("agents.memory_load_failed")}</p>
         {!conflict && <Button type="button" size="sm" variant="ghost" onClick={() => void reload()}>{t("agents.memory_reload")}</Button>}
       </div>}
       {memory && <>
@@ -98,9 +144,9 @@ export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack }: {
           event.preventDefault();
           if (!conflict && !save.isPending && draft.notes.length <= PERSONAL_AGENT_MEMORY_MAX_LENGTH) save.mutate(draft);
         }}>
-          <label className="text-sm font-medium" htmlFor={notesId}>{t("agents.memory_notes")}</label>
-          <Textarea id={notesId} aria-describedby={countId} data-agent-memory-input className="min-h-32" value={draft.notes} maxLength={PERSONAL_AGENT_MEMORY_MAX_LENGTH} readOnly={save.isPending} onChange={(event) => setDraft({ ...draft, notes: event.currentTarget.value })} />
-          <p id={countId} className="text-xs text-dls-secondary">{t("agents.memory_count", { count: draft.notes.length, max: PERSONAL_AGENT_MEMORY_MAX_LENGTH })}</p>
+          <label className="text-[13px] font-medium text-foreground" htmlFor={notesId}>{t("agents.memory_notes")}</label>
+          <Textarea id={notesId} aria-describedby={countId} data-agent-memory-input className="min-h-32 text-[13px]" value={draft.notes} maxLength={PERSONAL_AGENT_MEMORY_MAX_LENGTH} readOnly={save.isPending} onChange={(event) => setDraft({ ...draft, notes: event.currentTarget.value })} />
+          <p id={countId} className="text-xs tabular-nums text-muted-foreground">{t("agents.memory_count", { count: draft.notes.length, max: PERSONAL_AGENT_MEMORY_MAX_LENGTH })}</p>
           {conflict ? <div className="space-y-1">
             <p role="alert" className="text-xs text-destructive">{t("agents.memory_conflict")}</p>
             <Button type="button" size="sm" variant="outline" disabled={query.isFetching} onClick={() => void reload()}>{t("agents.memory_reload")}</Button>
@@ -109,11 +155,22 @@ export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack }: {
             <Button type="submit" size="sm" data-agent-memory-save disabled={conflict || save.isPending}>{t("agents.memory_save")}</Button>
             <Button type="button" size="sm" variant="ghost" disabled={save.isPending} onClick={() => { save.reset(); setDraft(null); }}>{t("agents.memory_cancel")}</Button>
           </div>
-        </form> : <p data-agent-memory-notes className="whitespace-pre-wrap wrap-anywhere text-sm">{memory.notes || t("agents.memory_empty")}</p>}
-        {updated && <p className="text-xs text-dls-secondary">{updated}</p>}
-        {!memory.canEdit && <p className="flex items-start gap-2 text-xs text-dls-secondary"><Lock aria-hidden="true" className="size-4 shrink-0" />{t("agents.memory_readonly")}</p>}
+        </form> : <p data-agent-memory-notes className="whitespace-pre-wrap wrap-anywhere text-[13px] text-foreground">{memory.notes || t("agents.memory_empty")}</p>}
+        {updated && <p className="text-xs text-muted-foreground">{updated}</p>}
+        {!memory.canEdit && <p className="flex items-start gap-2 text-xs text-muted-foreground"><Lock aria-hidden="true" className="size-4 shrink-0" />{t("agents.memory_readonly")}</p>}
         {isOwner && <AgentRoutineHistory routines={memory.routines} />}
       </>}
+    </div>
+  );
+
+  return (
+    <section data-agent-memory className="flex h-full min-h-0 flex-col text-foreground">
+      {header}
+      {titlebar ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-border bg-dls-surface shadow-[0_8px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)] mac:bg-dls-surface/85 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+          {body}
+        </div>
+      ) : body}
     </section>
   );
 }

@@ -2,6 +2,7 @@ import type { PersonalAgentConnectionTools, PersonalAgentSkill } from "@openwork
 import { ChevronRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { currentLocale, t } from "@/i18n";
 
 import { AgentConnectionLogo } from "./agent-connection-logo";
@@ -53,46 +54,54 @@ export function AgentCanUse({ runtime, agentId, onOpen }: {
         size="xs"
         data-agent-can-use="panel"
         aria-label={hasItems && summary ? `${t("agents.can_use_label")} ${summary}` : title}
-        className="h-8 w-full min-w-0 justify-between gap-1 px-1.5 text-dls-secondary hover:bg-dls-hover"
+        className="h-8 w-full min-w-0 justify-between gap-1 rounded-lg px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground"
         onClick={onOpen}
       >
-        <span className="text-xs font-normal">{title}</span>
+        <span className="text-xs font-medium">{title}</span>
         <span className="flex items-center gap-0.5 text-xs font-normal">{t("agents.can_use_manage")}<ChevronRight aria-hidden="true" className="size-3.5" /></span>
         {!hasItems && summary !== null && <span className="sr-only">{summary}</span>}
       </Button>
-      {summary === null ? <span aria-hidden="true" className="mx-1.5 my-2 h-7 rounded-lg bg-dls-hover" />
-        : !hasItems ? <p className="px-1.5 py-1.5 text-xs leading-5 text-dls-secondary">{summary}</p>
-          : <ul>
-            {usable.map((connection) => (
-              <li key={connection.connectionId} data-agent-can-use-row={connection.name} className="flex min-h-11 items-center gap-2.5 px-1.5 py-1.5">
-                <AgentConnectionLogo connectionId={connection.connectionId} name={connection.name} />
-                <span className="min-w-0">
-                  <span className="block truncate text-[13px] font-medium text-dls-text">{connection.name}</span>
-                  <span className="block truncate text-xs text-dls-secondary">{connection.connectionId !== "computer" && connection.onlyChosenTools && connection.blocked
-                    ? t("agents.can_use_only", { count: connection.tools.filter((tool) => tool.chosen !== null && tool.chosen !== "block").length })
-                    : toolAccessSummary(connection)}</span>
-                </span>
-              </li>
-            ))}
-            {grantedSkills.map((skill) => (
-              <li key={skill.id} data-agent-can-use-skill={skill.name} className="flex min-h-11 items-center gap-2.5 px-1.5 py-1.5">
-                <AgentConnectionLogo connectionId="skills" name={skill.title} />
-                <span className="min-w-0">
-                  <span className="block truncate text-[13px] font-medium text-dls-text">{skill.title}</span>
-                  <span className="block truncate text-xs text-dls-secondary">{t("agents.permissions_skill_tag")}</span>
-                </span>
-              </li>
-            ))}
-          </ul>}
-      {offComputer && <Button type="button" variant="ghost" data-agent-computer-access className="h-auto min-h-11 w-full justify-start gap-2.5 px-1.5 py-1.5 text-start" onClick={onOpen}>
-        <AgentConnectionLogo connectionId={offComputer.connectionId} name={offComputer.name} muted />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium">{offComputer.name}</span>
-          <span className="block text-xs font-normal text-dls-secondary">{toolAccessSummary(offComputer)}</span>
-        </span>
-        <ChevronRight aria-hidden="true" className="size-3.5 text-dls-secondary" />
-      </Button>}
-      {hasItems && off > 0 && <p className="px-1.5 pt-1 text-xs text-dls-secondary">{t("agents.can_use_off", { count: off })}</p>}
+      {summary === null ? (
+        <div className="space-y-1.5 px-1.5 py-1.5" aria-hidden="true">
+          <Skeleton className="h-7 w-full rounded-lg" />
+        </div>
+      ) : !hasItems ? (
+        <p className="px-1.5 py-1.5 text-xs leading-5 text-muted-foreground">{summary}</p>
+      ) : (
+        <ul className="divide-y divide-border/40">
+          {usable.map((connection) => (
+            <li key={connection.connectionId} data-agent-can-use-row={connection.name} className="flex min-h-11 items-center gap-2.5 px-1.5 py-1.5">
+              <AgentConnectionLogo connectionId={connection.connectionId} name={connection.name} />
+              <span className="min-w-0">
+                <span className="block truncate text-[13px] font-medium text-foreground">{connection.name}</span>
+                <span className="block truncate text-xs text-muted-foreground">{connection.connectionId !== "computer" && connection.onlyChosenTools && connection.blocked
+                  ? t("agents.can_use_only", { count: connection.tools.filter((tool) => tool.chosen !== null && tool.chosen !== "block").length })
+                  : toolAccessSummary(connection)}</span>
+              </span>
+            </li>
+          ))}
+          {grantedSkills.map((skill) => (
+            <li key={skill.id} data-agent-can-use-skill={skill.name} className="flex min-h-11 items-center gap-2.5 px-1.5 py-1.5">
+              <AgentConnectionLogo connectionId="skills" name={skill.title} />
+              <span className="min-w-0">
+                <span className="block truncate text-[13px] font-medium text-foreground">{skill.title}</span>
+                <span className="block truncate text-xs text-muted-foreground">{t("agents.permissions_skill_tag")}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {offComputer && (
+        <Button type="button" variant="ghost" data-agent-computer-access className="h-auto min-h-11 w-full justify-start gap-2.5 rounded-lg px-1.5 py-1.5 text-start hover:bg-muted/50" onClick={onOpen}>
+          <AgentConnectionLogo connectionId={offComputer.connectionId} name={offComputer.name} muted />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium text-foreground">{offComputer.name}</span>
+            <span className="block text-xs font-normal text-muted-foreground">{toolAccessSummary(offComputer)}</span>
+          </span>
+          <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
+        </Button>
+      )}
+      {hasItems && off > 0 && <p className="px-1.5 pt-1 text-xs text-muted-foreground">{t("agents.can_use_off", { count: off })}</p>}
     </section>
   );
 }
