@@ -77,14 +77,9 @@ function findTemplateItem(template, id) {
 }
 
 function writeClipboardText(clipboard, text, label) {
-  try {
-    return Promise.resolve(clipboard.writeText(text)).catch((error) => {
-      console.warn(`[context-menu] Could not copy ${label}`, error);
-    });
-  } catch (error) {
+  return Promise.resolve(clipboard.writeText(text)).catch((error) => {
     console.warn(`[context-menu] Could not copy ${label}`, error);
-    return Promise.resolve();
-  }
+  });
 }
 
 export function contentMenuTemplate(contents, params, clipboard) {

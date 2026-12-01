@@ -1,13 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { installMediaPermissionHandlers, shouldAllowMainWindowPermission } from "./media-permissions.mjs";
+import {
+  installBrowserPartitionPermissionHandlers,
+  installMediaPermissionHandlers,
+  shouldAllowMainWindowPermission,
+} from "./media-permissions.mjs";
 
 const mainWindow = { webContents: { id: 1 } };
-const browserTabContents = { id: 2 };
+const otherContents = { id: 2 };
 
-describe("shouldAllowMainWindowPermission", () => {
-  it("denies display-capture for the main window and for browser tabs", () => {
+describe("shouldAllowMainWindowPermission (default session)", () => {
+  it("denies display-capture for the main window and rejects non-main webContents", () => {
     assert.equal(
       shouldAllowMainWindowPermission({
         webContents: mainWindow.webContents,
@@ -30,7 +34,7 @@ describe("shouldAllowMainWindowPermission", () => {
     );
     assert.equal(
       shouldAllowMainWindowPermission({
-        webContents: browserTabContents,
+        webContents: otherContents,
         permission: "display-capture",
         origin: "https://example.com",
         details: {},
@@ -83,7 +87,7 @@ describe("shouldAllowMainWindowPermission", () => {
     );
   });
 
-  it("enforces display-capture denial through both request and check handlers", () => {
+  it("enforces display-capture denial through both request and check handlers on defaultSession", () => {
     let requestHandler = null;
     let checkHandler = null;
     installMediaPermissionHandlers({
@@ -102,5 +106,28 @@ describe("shouldAllowMainWindowPermission", () => {
       checkHandler(mainWindow.webContents, "display-capture", "http://127.0.0.1:5173", {}),
       false,
     );
+  });
+});
+
+describe("installBrowserPartitionPermissionHandlers (persist:openwork-browser)", () => {
+  it("denies display-capture through both request and check handlers while leaving other permissions unchanged", () => {
+    let requestHandler = null;
+    let checkHandler = null;
+    const browserPartitionSession = {
+      setPermissionRequestHandler: (fn) => { requestHandler = fn; },
+      setPermissionCheckHandler: (fn) => { checkHandler = fn; },
+    };
+
+    installBrowserPartitionPermissionHandlers(browserPartitionSession);
+
+    let displayCaptureAllowed = null;
+    requestHandler(otherContents, "display-capture", (allowed) => { displayCaptureAllowed = allowed; });
+    assert.equal(displayCaptureAllowed, false);
+    assert.equal(checkHandler(otherContents, "display-capture"), false);
+
+    let clipboardAllowed = null;
+    requestHandler(otherContents, "clipboard-sanitized-write", (allowed) => { clipboardAllowed = allowed; });
+    assert.equal(clipboardAllowed, true);
+    assert.equal(checkHandler(otherContents, "clipboard-sanitized-write"), true);
   });
 });

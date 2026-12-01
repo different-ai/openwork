@@ -82,11 +82,11 @@ describe("pop-out window navigation lockdown", () => {
     ["attachFloatingViewWindow", attachFloatingViewWindow],
     ["attachComputerPopoutWindow", attachComputerPopoutWindow],
   ]) {
-    it(`${name} denies child popups, navigations, and redirects`, () => {
+    it(`${name} denies child popups, navigations, subframe navigations, and redirects`, () => {
       const child = fakeChildWindow();
       attach(child);
       assert.deepEqual(child.getWindowOpenHandler()(), { action: "deny" });
-      for (const eventName of ["will-navigate", "will-redirect"]) {
+      for (const eventName of ["will-navigate", "will-frame-navigate", "will-redirect"]) {
         const handler = child.listeners.get(eventName);
         assert.equal(typeof handler, "function", `${name} must register ${eventName}`);
         let prevented = false;

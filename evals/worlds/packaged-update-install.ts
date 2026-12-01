@@ -4,6 +4,7 @@ import { readFile, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
 import { join, normalize, sep } from "node:path";
 import { promisify } from "node:util";
 import { quitDesktop } from "@openwork/behaviors";
@@ -144,6 +145,34 @@ export async function bundleVersion(bundle: string): Promise<string> {
   return stdout.trim();
 }
 
+async function readDirectContentsWriteDefault(): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("/usr/bin/defaults", [
+      "read",
+      "com.differentai.openwork",
+      "SquirrelMacEnableDirectContentsWrite",
+    ]);
+    return stdout.trim();
+  } catch {
+    return null;
+  }
+}
+
+async function readShipItLogs(profileDir: string): Promise<string> {
+  const dirs = [
+    join(homedir(), "Library/Caches/com.differentai.openwork.ShipIt"),
+    join(profileDir, "home/Library/Caches/com.differentai.openwork.ShipIt"),
+  ];
+  const chunks: string[] = [];
+  for (const dir of dirs) {
+    for (const file of ["ShipIt_stderr.log", "ShipIt_stdout.log"]) {
+      const content = await readFile(join(dir, file), "utf8").catch(() => "");
+      if (content) chunks.push(content);
+    }
+  }
+  return chunks.join("\n");
+}
+
 export async function packagedUpdateInstallWorld(seed: Seed) {
   if (process.platform !== "darwin") throw new SkipError("run on darwin");
   const binary = process.env.OPENWORK_EVAL_ELECTRON_BINARY?.trim();
@@ -249,6 +278,8 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
     feedRequests: () => [...feedRequests],
     denRequests: () => [...denRequests],
     bundleVersion: () => bundleVersion(installedBundle),
+    directContentsWriteDefault: () => readDirectContentsWriteDefault(),
+    shipItLogs: () => readShipItLogs(profileDir),
     /** First launch writes the activated bootstrap; later launches boot what the product persisted. */
     launch,
     /** Squirrel's ShipIt applies the staged bundle after the app exits; wait for it to finish. */

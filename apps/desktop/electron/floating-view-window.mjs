@@ -75,6 +75,7 @@ export function computerPopoutWindowOptions({ url, frameName }) {
 function lockDownLocalPopoutWebContents(webContents) {
   webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   webContents.on("will-navigate", (event) => event.preventDefault());
+  webContents.on("will-frame-navigate", (event) => event.preventDefault());
   webContents.on("will-redirect", (event) => event.preventDefault());
 }
 

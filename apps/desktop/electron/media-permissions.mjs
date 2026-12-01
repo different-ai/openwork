@@ -46,3 +46,12 @@ export function installMediaPermissionHandlers(session, getMainWindow) {
     })
   ));
 }
+
+export function installBrowserPartitionPermissionHandlers(browserSession) {
+  browserSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission !== "display-capture");
+  });
+  browserSession.setPermissionCheckHandler((_webContents, permission) => (
+    permission !== "display-capture"
+  ));
+}
