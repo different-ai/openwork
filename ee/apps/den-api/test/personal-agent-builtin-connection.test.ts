@@ -22,6 +22,8 @@ test("personalAgentOperationAlwaysRefused identifies every unconditionally block
     op("duplicatePersonalAgent", "post", "/v1/personal-agents/{id}/duplicate", "Duplicate an agent"),
     op("sharePersonalAgent", "put", "/v1/personal-agents/{id}/shares/{memberId}", "Share an agent"),
     op("unsharePersonalAgent", "delete", "/v1/personal-agents/{id}/shares/{memberId}", "Unshare an agent"),
+    op("getPersonalAgentStandingChat", "get", "/v1/personal-agents/{id}/standing-chat", "Read your private chat with an agent"),
+    op("sendPersonalAgentStandingChatMessage", "post", "/v1/personal-agents/{id}/standing-chat", "Send a message in your private chat with an agent"),
     op("putOrgPersonalAgentPolicy", "put", "/v1/org/personal-agent-policy", "Update organization agent policy"),
     op("pauseOrgPersonalAgent", "post", "/v1/org/personal-agents/{id}/pause", "Pause an agent"),
   ]

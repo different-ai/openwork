@@ -2272,6 +2272,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (pill?.kind === "session") {
         return [{ type: "session", workspaceId: pill.workspaceId, sessionId: pill.sessionId, title: pill.title } satisfies ComposerDraft["parts"][number]];
       }
+      if (pill?.kind === "personal-agent") {
+        return [{ type: "personal-agent", agentId: pill.agentId, name: pill.name } satisfies ComposerDraft["parts"][number]];
+      }
       const attachmentMatch = segment.match(/^\[attachment (.+)\]$/);
       if (attachmentMatch) {
         return [] as ComposerDraft["parts"];
