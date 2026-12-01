@@ -53,6 +53,7 @@ export type Flags = {
   auth?: string
   routine?: string
   size?: string
+  agent?: string
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

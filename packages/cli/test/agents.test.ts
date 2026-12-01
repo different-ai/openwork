@@ -522,3 +522,189 @@ test("computers stop passes on why the API refused", async () => {
   assert.equal(await working.run("computers", "stop", "worker_2", "--force"), 1)
   assert.deepEqual([working.lastError().error, working.lastError().message], ["computer_busy", busy.message])
 })
+
+const ACME = [
+  { id: "member_1", role: "owner", user: { email: "dana@acme.test", name: "Dana Reyes" } },
+  { id: "member_2", role: "member", user: { email: "sam@acme.test", name: "Sam Okafor" } },
+  { id: "member_3", role: "member", user: { email: "priya@acme.test", name: "Priya Nair" } },
+]
+const GRANTS_OFF = { error: "feature_disabled", feature: "computerGrants", message: "Shared computer grants are not turned on for this organization." }
+
+type FakeGrant = { memberId: string; kind: string; name: string | null; email: string | null; agentId: string | null; grantedAt: string; grantedByMemberId: string }
+
+// A stand-in for the shared computer routes: computers by name, and who each one is granted to.
+function sharedFleet(state: { computers: Map<string, string | null>; grants: Map<string, FakeGrant[]> }, sizesOn = false): Route {
+  const idOf = (name: string) => `worker_${name}`
+  const view = (name: string) => ({
+    id: idOf(name), name, status: "stopped", grants: state.grants.get(name)?.length ?? 0, createdAt: "2026-11-30T10:00:00.000Z",
+    ...(sizesOn ? { size: state.computers.get(name) ?? null } : {}),
+  })
+  return (call) => {
+    if (call.path === "/v1/org" && call.method === "GET") {
+      return { body: { organization: { id: "org_1", name: "Acme Corp", slug: "acme" }, currentMember: { role: "owner", permissions: [] }, members: ACME, invitations: [], teams: [] } }
+    }
+    if (call.path === "/v1/org/computers/shared" && call.method === "GET") return { body: { computers: [...state.computers.keys()].map(view) } }
+    if (call.path === "/v1/org/computers/shared" && call.method === "POST") {
+      const body = call.body as { name: string; size?: string }
+      if (state.computers.has(body.name)) return { body: { result: "exists", computer: view(body.name) } }
+      state.computers.set(body.name, body.size ?? null)
+      return { body: { result: "created", computer: view(body.name) } }
+    }
+    const [, id, memberId] = call.path.match(/^\/v1\/org\/computers\/shared\/([^/]+)\/grants(?:\/([^/]+))?$/) ?? []
+    const name = [...state.computers.keys()].find((entry) => idOf(entry) === id)
+    if (!id) return agents()(call)
+    if (!name) return { status: 404, body: { error: "computer_not_found", message: "Shared computer not found." } }
+    const granted = state.grants.get(name) ?? []
+    if (call.method === "GET") return { body: { computer: view(name), grants: granted } }
+    if (call.method === "DELETE") {
+      state.grants.set(name, granted.filter((entry) => entry.memberId !== memberId))
+      return { body: { result: granted.some((entry) => entry.memberId === memberId) ? "revoked" : "not_granted", computer: view(name), memberId } }
+    }
+    const body = call.body as { memberId?: string; agentId?: string }
+    const person = ACME.find((member) => member.id === body.memberId)
+    const wanted: FakeGrant = body.agentId
+      ? { memberId: `member_of_${body.agentId}`, kind: "agent", name: body.agentId === "agent_1" ? "Accounting Bot" : "Research Bot", email: null, agentId: body.agentId, grantedAt: "2026-11-30T11:00:00.000Z", grantedByMemberId: "member_1" }
+      : { memberId: body.memberId ?? "", kind: "member", name: person?.user.name ?? null, email: person?.user.email ?? null, agentId: null, grantedAt: "2026-11-30T11:00:00.000Z", grantedByMemberId: "member_1" }
+    const existing = granted.find((entry) => entry.memberId === wanted.memberId)
+    if (!existing) state.grants.set(name, [...granted, wanted])
+    return { body: { result: existing ? "exists" : "granted", computer: view(name), grant: existing ?? wanted } }
+  }
+}
+
+function emptyFleet() {
+  return { computers: new Map<string, string | null>(), grants: new Map<string, FakeGrant[]>() }
+}
+
+test("computers create --name creates a shared computer once, and says nobody can open it yet", async () => {
+  const cli = setUp(sharedFleet(emptyFleet()), { interactive: true })
+  assert.equal(await cli.run("computers", "create", "--name", "build-box", "--dry-run"), 0)
+  assert.equal(cli.out.at(-1), 'Would send POST /v1/org/computers/shared {"name":"build-box"}')
+  assert.equal(cli.sent("POST", "/v1/org/computers/shared").length, 0)
+
+  assert.equal(await cli.run("computers", "create", "--name", "build-box"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/computers/shared")[0]?.body, { name: "build-box" })
+  assert.equal(cli.out.at(-1), "Created the shared computer build-box. It is not started, and nobody can open a shared computer yet.\nGrant it with `openwork computers grant build-box <email>`.")
+  assert.equal(await cli.run("computers", "create", "--name", "build-box"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^A shared computer named build-box already exists\. Nothing changed\./)
+  assert.equal(cli.sent("POST", "/v1/org/computers").length, 0, "no member's own computer is set up")
+})
+
+test("computers create --name sends a size, and says when an existing shared computer kept its own", async () => {
+  const cli = setUp(sharedFleet(emptyFleet(), true), { interactive: true })
+  assert.equal(await cli.run("computers", "create", "--name", "render-box", "--size", "Large", "--json"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/computers/shared")[0]?.body, { name: "render-box", size: "large" })
+  assert.deepEqual(cli.lastJson(), { created: true, computer: { id: "worker_render-box", name: "render-box", status: "stopped", grants: 0, size: "large" } })
+  assert.equal(await cli.run("computers", "create", "--name", "render-box", "--size", "small"), 0)
+  assert.match(cli.out.at(-1) ?? "", /already exists\. Nothing changed\.\nIt has another size, which was not changed\./)
+})
+
+test("computers create --name refuses a bad name and an audience before anything is sent", async () => {
+  const cli = setUp(sharedFleet(emptyFleet()))
+  for (const name of ["Build Box", "-build", "build_box", "", "b".repeat(49)]) {
+    assert.equal(await cli.run("computers", "create", "--name", name), 1, name)
+    assert.equal(cli.lastError().error, "usage", name)
+  }
+  assert.equal(await cli.run("computers", "create", "--name", "build-box", "--everyone"), 1)
+  assert.match(cli.lastError().message, /belongs to the organization, not to a person/)
+  assert.equal(await cli.run("computers", "create", "--name", "build-box", "--members", "sam@acme.test"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+})
+
+test("computers grant gives a shared computer to one member or one agent, found by name", async () => {
+  const state = emptyFleet()
+  state.computers.set("build-box", null)
+  const cli = setUp(sharedFleet(state), { interactive: true })
+  assert.equal(await cli.run("computers", "grant", "build-box", "Priya@Acme.test", "--dry-run"), 0)
+  assert.equal(cli.out.at(-1), 'Would send POST /v1/org/computers/shared/worker_build-box/grants {"memberId":"member_3"}')
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+
+  assert.equal(await cli.run("computers", "grant", "build-box", "priya@acme.test"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/computers/shared/worker_build-box/grants")[0]?.body, { memberId: "member_3" })
+  assert.equal(cli.out.at(-1), "Granted build-box to priya@acme.test. Nobody can open a shared computer yet; the grant is recorded for when they can.")
+  assert.equal(await cli.run("computers", "grant", "worker_build-box", "priya@acme.test"), 0)
+  assert.equal(cli.out.at(-1), "build-box was already granted to priya@acme.test. Nothing changed.")
+
+  assert.equal(await cli.run("computers", "grant", "build-box", "--agent", "accounting bot"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/computers/shared/worker_build-box/grants")[2]?.body, { agentId: "agent_1" })
+  assert.match(cli.out.at(-1) ?? "", /^Granted build-box to the agent Accounting Bot\./)
+  assert.equal(await cli.run("computers", "grant", "build-box", "--agent", "agent_3", "--json"), 0)
+  assert.deepEqual([cli.lastJson().grant.agentId, cli.lastJson().changed, cli.lastJson().computer.grants], ["agent_3", true, 3])
+})
+
+test("computers grant refuses a member's own computer, a stranger, an unknown agent and a missing or doubled target", async () => {
+  const state = emptyFleet()
+  state.computers.set("build-box", null)
+  const cli = setUp(sharedFleet(state))
+  assert.equal(await cli.run("computers", "grant", "worker_2", "priya@acme.test"), 1)
+  assert.equal(cli.lastError().error, "unknown_computer")
+  assert.match(cli.lastError().message, /A member's own computer can never be granted/)
+  assert.equal(await cli.run("computers", "grant", "build-box", "noor@northstar.test"), 1)
+  assert.equal(cli.lastError().error, "unknown_member")
+  assert.equal(await cli.run("computers", "grant", "build-box", "--agent", "Nobody Bot"), 1)
+  assert.equal(cli.lastError().error, "unknown_agent")
+  for (const args of [["build-box"], ["build-box", "priya@acme.test", "--agent", "agent_1"], ["build-box", "priya@acme.test", "sam@acme.test"], []]) {
+    assert.equal(await cli.run("computers", "grant", ...args), 1, args.join(" "))
+    assert.equal(cli.lastError().error, "usage", args.join(" "))
+  }
+  assert.equal(await cli.run("computers", "grant", "build-box", "--teams", "Design"), 1)
+  assert.match(cli.lastError().message, /--teams is not an option of this command/)
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+})
+
+test("computers revoke asks first, ends one grant and leaves the others", async () => {
+  const state = emptyFleet()
+  state.computers.set("build-box", null)
+  const cli = setUp(sharedFleet(state))
+  assert.equal(await cli.run("computers", "grant", "build-box", "priya@acme.test"), 0)
+  assert.equal(await cli.run("computers", "grant", "build-box", "--agent", "Accounting Bot"), 0)
+
+  assert.equal(await cli.run("computers", "revoke", "build-box", "priya@acme.test"), 1)
+  assert.equal(cli.lastError().error, "confirmation_required")
+  assert.equal(await cli.run("computers", "revoke", "build-box", "priya@acme.test", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: { method: "DELETE", path: "/v1/org/computers/shared/worker_build-box/grants/member_3" } })
+  assert.equal(cli.calls.filter((call) => call.method === "DELETE").length, 0)
+
+  assert.equal(await cli.run("computers", "revoke", "build-box", "Priya@Acme.test", "--force"), 0)
+  assert.deepEqual(cli.lastJson(), { id: "worker_build-box", name: "build-box", memberId: "member_3", revoked: true, changed: true })
+  assert.equal(await cli.run("computers", "revoke", "build-box", "priya@acme.test", "--force"), 0)
+  assert.deepEqual(cli.lastJson(), { id: "worker_build-box", name: "build-box", revoked: true, changed: false })
+  assert.equal(cli.calls.filter((call) => call.method === "DELETE").length, 1, "a grant that is not there sends nothing")
+
+  assert.equal(await cli.run("computers", "grants", "build-box"), 0)
+  assert.deepEqual(cli.lastJson().grants.map((entry: { kind: string; name: string }) => [entry.kind, entry.name]), [["agent", "Accounting Bot"]])
+  assert.equal(await cli.run("computers", "revoke", "build-box", "--agent", "accounting bot", "--force"), 0)
+  assert.deepEqual(cli.calls.filter((call) => call.method === "DELETE").map((call) => call.path), [
+    "/v1/org/computers/shared/worker_build-box/grants/member_3",
+    "/v1/org/computers/shared/worker_build-box/grants/member_of_agent_1",
+  ])
+  assert.equal(await cli.run("computers", "grants", "build-box"), 0)
+  assert.deepEqual(cli.lastJson().grants, [])
+})
+
+test("computers grants lists the shared computers, and who one is granted to", async () => {
+  const state = emptyFleet()
+  const cli = setUp(sharedFleet(state), { interactive: true })
+  assert.equal(await cli.run("computers", "grants"), 0)
+  assert.equal(cli.out.at(-1), "No shared computers. Create one with `openwork computers create --name <name>`.")
+  state.computers.set("build-box", null)
+  assert.equal(await cli.run("computers", "grants", "build-box"), 0)
+  assert.equal(cli.out.at(-1), "build-box is granted to nobody. Grant it with `openwork computers grant build-box <email>`.")
+
+  assert.equal(await cli.run("computers", "grant", "build-box", "sam@acme.test"), 0)
+  assert.equal(await cli.run("computers", "grant", "build-box", "--agent", "agent_1"), 0)
+  assert.equal(await cli.run("computers", "grants"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+STATUS\s+GRANTED TO\nworker_build-box\s+build-box\s+stopped\s+2$/)
+  assert.equal(await cli.run("computers", "grants", "build-box"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^GRANTED TO\s+KIND\s+ID\s+SINCE\nsam@acme\.test\s+member\s+member_2\s+2026-11-30T11:00:00\.000Z\nAccounting Bot\s+agent\s+agent_1\s+2026-11-30T11:00:00\.000Z$/)
+  assert.equal(await cli.run("computers", "grants", "render-box"), 1)
+  assert.equal(cli.err.at(-1)?.startsWith('Error: No shared computer with the id or name "render-box".'), true)
+})
+
+test("the shared computer commands pass on that the feature is off", async () => {
+  const cli = setUp((call) => call.path.startsWith("/v1/org/computers/shared") ? { status: 404, body: GRANTS_OFF } : sharedFleet(emptyFleet())(call))
+  for (const args of [["create", "--name", "build-box"], ["grant", "build-box", "sam@acme.test"], ["revoke", "build-box", "sam@acme.test", "--force"], ["grants"]]) {
+    assert.equal(await cli.run("computers", ...args), 1, args.join(" "))
+    assert.deepEqual([cli.lastError().error, cli.lastError().message], ["feature_disabled", GRANTS_OFF.message], args.join(" "))
+  }
+})
