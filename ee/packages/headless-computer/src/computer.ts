@@ -341,7 +341,6 @@ export class Computers {
   private async resolve(sessionId: string): Promise<SandboxHandle> {
     const { beforeCreate } = this.options
     const opts = { timeoutMs: START_TIMEOUT_MS }
-    // Differently's start also waits for a queued sandbox admitted before a runner restart.
     if (this.options.providerManagedLifecycle) {
       const existing = await this.find(sessionId)
       if (existing?.state === "running") return existing

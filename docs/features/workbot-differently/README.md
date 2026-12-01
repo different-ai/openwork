@@ -29,7 +29,7 @@ config:
 headlessRunner:
   differently:
     url: https://differently.example
-    organizationId: org_replace_with_openwork_organization
+    organizationId: org_01j00000000000000000000000
     projectId: prj_replace_with_differently_project
     template: workbot-desktop
     portMode: gateway
@@ -50,6 +50,6 @@ On a self-hosted installation with multiple organizations, the runner's configur
 
 - Published Differently prerelease `v0.1.0-rc.1` at `ee8cdffa6c3ba1d4394f7e095f3996f6c577d2e7` defines project identity, template discovery, sandbox lifecycle, idempotent create, and native browser port URLs. Adapter fixtures cover that contract.
 - Differently `pre-release` at `cb9ef0081ede58610d250626ff7afbec0d1764e0` adds placement preview and gateway browser grants. Adapter fixtures cover expiring grant responses. Placement-preview server tests ran against that exact commit.
-- The local Differently workspace candidate has seed and operation code under development. Its observed attach and recovery API requires an explicit destination and workspace creation has no exposed idempotency key. The `portableWorkbotWorkspaces` flag remains off until the release provides a verified workspace-open decision and recovery identity. The [portable workspace demo](../portable-workbot-workspaces/README.md) tracks seed, checkpoint and cross-cloud acceptance.
+- Differently workspace candidate `017216b413c3c84dba4699a6db3cf4eb3c6c32ad` adds seed publication, checkpoints and idempotent operations for an existing workspace. Its attach and recovery API requires an explicit destination and workspace creation has no exposed idempotency key. The `portableWorkbotWorkspaces` flag remains off until the release provides a verified workspace-open decision and recovery identity. The [portable workspace demo](../portable-workbot-workspaces/README.md) tracks seed, checkpoint and cross-cloud acceptance.
 
 Live Azure and GCP browser links, deployed Files egress, and the full workspace round trip remain to be verified. Record deployment revisions and placements with the result. Keep credentials and browser grants out of evidence.

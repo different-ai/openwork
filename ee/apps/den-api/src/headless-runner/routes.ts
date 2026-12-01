@@ -4,6 +4,7 @@ import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
 import { attributeAuditRequest, auditServiceAttribution } from "../audit/request-capture.js"
+import { db } from "../db.js"
 import { env } from "../env.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { tokenRoute } from "../middleware/index.js"
@@ -98,7 +99,7 @@ export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
       })
       if (!audited.ok) return audited.response
       c.header("Cache-Control", "no-store")
-      return c.json({ enabled: await organizationFeatureEnabled(organization.data, "workbotDifferently") })
+      return c.json({ enabled: await organizationFeatureEnabled(organization.data, "workbotDifferently", { database: db.$primary }) })
     },
   )
   app.post(
