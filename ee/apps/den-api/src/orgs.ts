@@ -11,6 +11,7 @@ import {
   ConfigObjectAccessGrantTable,
   ConnectedAccountTable,
   ConnectorInstanceAccessGrantTable,
+  CloudComputerGrantTable,
   DesktopPolicyMemberTable,
   ExternalMcpConnectionAccessGrantTable,
   AutomationShareTable,
@@ -2157,6 +2158,13 @@ export async function removeOrganizationMember(input: {
       .where(and(
         eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
         eq(ExternalMcpConnectionAccessGrantTable.orgMembershipId, member.id),
+      ))
+
+    await tx
+      .delete(CloudComputerGrantTable)
+      .where(and(
+        eq(CloudComputerGrantTable.organization_id, input.organizationId),
+        eq(CloudComputerGrantTable.member_id, member.id),
       ))
 
     await tx

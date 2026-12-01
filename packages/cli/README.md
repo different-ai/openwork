@@ -109,6 +109,11 @@ openwork computers create --everyone
 openwork computers create --members sam@example.com --size large
 openwork computers sizes
 openwork computers stop sam@example.com
+openwork computers create --name build-box
+openwork computers grant build-box sam@example.com
+openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grants build-box
+openwork computers revoke build-box sam@example.com
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
@@ -160,6 +165,20 @@ stops, so a change never reaches more people than you asked for.
   stopped. The command asks first unless you pass `--force`. It needs admin
   computer stop turned on for the organization and the **Disconnect team
   computers** permission.
+- **`computers create --name`** records a shared computer that belongs to the
+  organization instead of to a person. The name is lowercase letters, digits
+  and hyphens and is unique in the organization; asking for a name that exists
+  changes nothing. It does not take `--everyone`, `--teams` or `--members`.
+  No machine is started, and nobody can open a shared computer yet: the
+  command stores the computer so that it can be granted.
+- **`computers grant`** grants one shared computer to one member, named by
+  email, or to one agent with `--agent`. **`computers revoke`** ends that
+  grant and asks first unless you pass `--force`. **`computers grants`** lists
+  the shared computers, or with a name who that computer is granted to. A
+  member's own computer can never be granted, and teams cannot be granted.
+  These need shared computer grants turned on for the organization; creating,
+  granting and revoking need the **Set up cloud computers** permission, and
+  listing needs **View team computers**.
 
 ## Agents
 

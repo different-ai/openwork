@@ -56,7 +56,7 @@ async function anyAgent(context: Context, session: Session, wanted: string): Pro
   return agent
 }
 
-async function mineOrAnyAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
+export async function mineOrAnyAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
   const mine = only(matching(await myAgents(context, session), wanted), wanted)
   if (mine) return mine
   try {

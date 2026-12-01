@@ -157,6 +157,7 @@ export const idTypesMapNameToPrefix = {
   remoteDeviceEvent: "rde",
   computerAccess: "cpa",
   computerGrant: "cpg",
+  cloudComputerGrant: "ccg",
   computerCommand: "cpc",
   automationShare: "ats",
   personalAgent: "pga",
