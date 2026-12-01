@@ -74,10 +74,20 @@ export function usePersonalAgentSessionExtensions(runtime: AgentsRuntime | null,
       return { ...COMPONENTS, renderStandingChat, proposalCards: false, ownedSessionIds: NO_SESSION_IDS, hiddenSidebarSessionIds: NO_SESSION_IDS, composerPlaceholders: NO_PLACEHOLDERS };
     }
     const owned = agentChatsInScope(chats, runtime);
-    const listed = agents ? new Set(agents.filter((item) => item.agent.state === "active").map((item) => item.agent.id)) : null;
+    const activeAgents = (agents ?? []).filter((item) => item.agent.state === "active");
+    const listed = agents ? new Set(activeAgents.map((item) => item.agent.id)) : null;
+    const mentionableAgents = activeAgents
+      .filter((item) => item.listed !== false)
+      .map((item) => ({
+        id: item.agent.id,
+        name: item.agent.name,
+        routineCount: item.routineCount,
+        paused: item.agent.pausedAt !== null,
+      }));
     return {
       ...COMPONENTS,
       renderStandingChat,
+      mentionableAgents,
       proposalCards: true,
       ownedSessionIds: new Set(owned.map((chat) => chat.sessionId)),
       hiddenSidebarSessionIds: new Set(owned

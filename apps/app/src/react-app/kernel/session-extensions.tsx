@@ -22,6 +22,13 @@ export type SessionHeaderTitleProps = {
   children: ReactNode;
 };
 
+export type SessionMentionableAgent = {
+  id: string;
+  name: string;
+  routineCount?: number;
+  paused?: boolean;
+};
+
 export type SessionExtensions = {
   SidebarSection: ComponentType;
   HeaderTitle: ComponentType<SessionHeaderTitleProps>;
@@ -31,6 +38,7 @@ export type SessionExtensions = {
   renderStandingChat?: (sessionId: string) => ReactNode;
   renderChatApprovalDock?: (completedAt: number, active: boolean, onContinue?: () => void | Promise<void>) => ReactNode;
   connectionAuthentication?: ReadonlyMap<string, ConnectionAuthentication>;
+  mentionableAgents?: readonly SessionMentionableAgent[];
   Panel: ComponentType<{ sessionId: string | null; compact?: boolean; framed?: boolean; titlebar?: boolean }>;
   proposalCards: boolean;
   ownedSessionIds: ReadonlySet<string>;
