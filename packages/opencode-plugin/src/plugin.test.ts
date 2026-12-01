@@ -258,6 +258,23 @@ test("signed in: injects the gateway providers with the gateway key and the Open
   await cleanup?.()
 })
 
+for (const [failure, register] of [
+  ["throws", () => { throw new Error("rpc unavailable") }],
+  ["never answers", () => new Promise<never>(() => {})],
+] as const) {
+  test(`a host whose rpc registration ${failure} still gets its providers and MCP servers, and still shuts down`, async () => {
+    const den = createFakeDen()
+    const host = createHost({ apiBaseUrl: API })
+    Reflect.set(host.ctx, "rpc", { register })
+    host.credentials.set("cred_1", signedIn())
+    const cleanup = await createPlugin({ fetch: den.fetch }).setup(host.ctx)
+    await settle()
+    assert.ok(host.providers().get(PROVIDER_ID), "gateway provider injected")
+    assert.equal(host.mcp().size, 2)
+    await cleanup?.()
+  })
+}
+
 test("an old desktop key OpenCode imported under the same provider id never replaces the gateway key", async () => {
   const den = createFakeDen()
   const host = createHost({ apiBaseUrl: API })

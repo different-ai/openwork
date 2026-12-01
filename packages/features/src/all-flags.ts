@@ -41,6 +41,7 @@ export { default as microsoft365CollaborationTools } from "@openwork/features/fl
 export { default as microsoft365ReadResources } from "@openwork/features/flags/microsoft365-read-resources"
 export { default as officeOutlinePreview } from "@openwork/features/flags/office-outline-preview"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"
+export { default as orgGraph } from "@openwork/features/flags/org-graph"
 export { default as personalAgents } from "@openwork/features/flags/personal-agents"
 export { default as privateValues } from "@openwork/features/flags/private-values"
 export { default as providerFilterSyncFix } from "@openwork/features/flags/provider-filter-sync-fix"
