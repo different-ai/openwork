@@ -1597,6 +1597,27 @@
       "when": 1796013147640,
       "tag": "0228_agent_member_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 229,
+      "version": "5",
+      "when": 1796076020619,
+      "tag": "0229_cloud_coding_nullable_approval_head_sha",
+      "breakpoints": true
+    },
+    {
+      "idx": 230,
+      "version": "5",
+      "when": 1796084127483,
+      "tag": "0230_personal_agent_limit_per_member",
+      "breakpoints": true
+    },
+    {
+      "idx": 231,
+      "version": "5",
+      "when": 1796091332034,
+      "tag": "0231_worker_size",
+      "breakpoints": true
     }
   ]
 }

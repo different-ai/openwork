@@ -48,7 +48,7 @@ export function CloudCodingApprovalView({ approval, unavailable, loadError, deci
               { label: "Repository", value: <span className="inline-flex items-center gap-1.5"><GithubMark inline />{visible.repositoryFullName}</span> },
               { label: "New branch", value: <code className="break-all">{visible.branch}</code> },
               { label: "From", value: <code>{visible.baseBranch}</code> },
-              { label: "Commit", value: <code>{visible.headSha.slice(0, 7)}</code> },
+              ...(visible.headSha ? [{ label: "Commit", value: <code>{visible.headSha.slice(0, 7)}</code> }] : []),
               { label: "Tests", value: <span className="block whitespace-normal">
                 <span className={visible.tests.status === "failed" ? "text-[var(--ow-danger)]" : undefined}>{testLabels[visible.tests.status]}</span>
                 {visible.tests.command ? <>{" "}<code className="whitespace-pre-wrap break-words">{visible.tests.command}</code></> : null}

@@ -96,18 +96,23 @@ calling `cloud-coding:start` with the `taskId`; another conversation cannot.
 in Den. OpenWork Web, Workbot web, the Slack thread and the approval page in
 Den all show that row; deciding in one place settles it in all of them.
 
-**Den builds the commit.** The computer sends the changed files (not a
-git pack). Den works out the exact commit SHA from those files before asking
-the person, and the approval is bound to that SHA. At push time the same files
-are sent again; Den recomputes the SHA, requires it to equal the approved one,
-creates the objects on GitHub, requires GitHub's commit SHA to equal it too,
-and only then creates the branch. A changed file, message, base or branch is a
-different SHA and needs a new approval. Den never stores file contents.
+**Den checks the tree and lets GitHub sign the commit.** The computer sends the
+changed files (not a git pack). Den works out the exact git tree SHA from those
+files before asking the person, and the approval is bound to the branch, base
+commit, tree SHA and commit message. At push time the same files are sent
+again; Den recomputes the tree SHA, requires it to equal the approved one,
+creates the new branch and creates the commit through GitHub's GraphQL
+`createCommitOnBranch` API with the person's own token so GitHub signs it as
+Verified under their identity, verifies the resulting commit's tree and parent,
+and records its SHA. Changes that add a new executable (`100755`) file or
+change a file's mode fall back to GitHub's Git Data REST API. A changed file,
+message, base or branch needs a new approval. Den never stores file contents.
 
 **The branch is created, never updated.** Den creates `refs/heads/<branch>`
-with GitHub's create-ref call, which fails when the branch exists. There is no
-code path that updates or deletes a ref, so a force push or a push to the
-default branch cannot be expressed.
+with GitHub's create-ref call, which fails when the branch exists, and appends
+the approved commit with `expectedHeadOid` set to `baseSha`. There is no code
+path that moves an existing branch or deletes a ref, so a force push or a push
+to the default branch cannot be expressed.
 
 **Fixed rules.** Ask before every push, new branches only, pull request opens
 as the person who asked. None of them is a setting.
@@ -121,7 +126,7 @@ as the person who asked. None of them is a setting.
 | Chosen people and teams | `cloud_coding_access_grant` | Used when "everyone" is off. |
 | A person's GitHub account | `cloud_coding_github_link` | User access and refresh tokens, encrypted at rest (`encryptedTextColumn`). One GitHub account per person per organization. |
 | One request to change code | `cloud_coding_task` | Records where it was asked (`surface`: `workbot`, `slack` or `web`), the conversation and the turn. Only hashes of its setup code and credential are stored. |
-| One push waiting for the person | `cloud_coding_push_approval` | Bound to `head_sha`, single use, expires after 24 hours. |
+| One push waiting for the person | `cloud_coding_push_approval` | Bound to `branch`, `base_sha`, `tree_sha` and `commit_message`; records `head_sha` once pushed; single use, expires after 24 hours. |
 | Pull requests opened | `cloud_coding_pull_request` | State follows GitHub's `pull_request` webhook. |
 | The Slack message for an approval | `cloud_coding_slack_notice` | Where the message was posted, who asked, and which state it last showed. |
 
@@ -245,20 +250,24 @@ computer releases the credential itself when the turn ends
 | `turned_off` / `not_allowed` / `account_not_linked` / `github_not_connected` / `github_suspended` / `feature_disabled` | The person or organization can no longer use Cloud coding. |
 | `task_closed` | The credential is unknown, older than 60 minutes, released, its turn ended, or its task ended (pull request opened, or the push was denied). |
 
-### How Den computes the commit
+### How Den verifies and signs the commit
 
 1. Decode each changed file and compute its git blob SHA.
 2. Read the base commit and only the trees on the changed paths from GitHub
    (installation token, read only).
 3. Apply the changes and compute each new tree SHA bottom-up (git tree
    encoding; a directory left empty is removed).
-4. Compute the commit SHA from tree, parent (`baseSha`), author and committer
-   (the person's name and GitHub noreply email), the commit time stored on the
-   approval, and the message.
 
-At push time Den repeats 1–4 from the files sent again, compares with the
-approved `head_sha`, then creates blobs, the tree and the commit on GitHub with
-the person's token and compares GitHub's commit SHA before creating the branch.
+At push time Den repeats 1 to 3 from the files sent again, requires the tree SHA,
+base SHA, branch and message to match the approval, creates the new branch at
+`baseSha` with the person's token, and calls GitHub's GraphQL
+`createCommitOnBranch` mutation (`expectedHeadOid: baseSha`) so GitHub builds
+and signs the commit under the person's identity. Den then checks that the
+commit GitHub returned has the approved tree and parent before recording
+`head_sha`. When a change adds a new executable (`100755`) file or changes an
+existing file's mode, which `createCommitOnBranch` cannot represent, Den
+creates the blobs, trees, commit and ref through GitHub's Git Data REST API
+instead.
 
 ## The helper on the chat's computer
 

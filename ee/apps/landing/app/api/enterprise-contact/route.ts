@@ -1,4 +1,5 @@
 import { ENTERPRISE_BOOKING_URL, SALES_EMAIL, buildResponseHeaders, formRequiresBrowserBody, jsonResponse, rateLimitFormRequest, validateAntiSpamFields, validateTrustedOrigin, verifyFormBotProtection } from "../_lib/security";
+import { sanitizeAttribution, type LandingAttribution } from "../../../lib/attribution";
 
 type ContactPayload = {
   fullName?: string;
@@ -6,6 +7,7 @@ type ContactPayload = {
   message?: string;
   website?: string;
   startedAt?: number | string;
+  attribution?: LandingAttribution;
 };
 
 const LOOPS_CONTACTS_API_URL = "https://app.loops.so/api/v1/contacts/update";
@@ -144,6 +146,7 @@ export async function POST(request: Request) {
   const { firstName, lastName } = splitName(validated.fullName);
   const company = deriveCompanyFromEmail(validated.companyEmail);
   const submittedAt = new Date().toISOString();
+  const attribution = sanitizeAttribution(payload.attribution);
 
   const contactResponse = await fetch(LOOPS_CONTACTS_API_URL, {
     method: "PUT",
@@ -195,7 +198,14 @@ export async function POST(request: Request) {
         fullName: validated.fullName,
         submittedAt,
         page: "enterprise",
-        note: validated.message
+        note: validated.message,
+        ...(attribution.utm_source ? { utmSource: attribution.utm_source } : {}),
+        ...(attribution.utm_medium ? { utmMedium: attribution.utm_medium } : {}),
+        ...(attribution.utm_campaign ? { utmCampaign: attribution.utm_campaign } : {}),
+        ...(attribution.utm_content ? { utmContent: attribution.utm_content } : {}),
+        ...(attribution.utm_term ? { utmTerm: attribution.utm_term } : {}),
+        ...(attribution.initial_landing_page ? { landingPage: attribution.initial_landing_page } : {}),
+        ...(attribution.initial_referrer_host ? { referrerHost: attribution.initial_referrer_host } : {})
       }
     }),
     cache: "no-store"

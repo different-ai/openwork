@@ -276,6 +276,33 @@ test("the gateway runtime and Daytona computers are added only from the publishe
   assert.equal(field(await view(behind.id), "run", "id"), behind.baseRunId)
 })
 
+test("outbound email is prepared as a credential reference, recorded once applied, audited, and waits for the published installer", async () => {
+  const smtpCredentialsSecretArn = `arn:aws:secretsmanager:us-east-1:${ACCOUNT}:secret:managed/smtp-Ij56Kl`
+  const mail = { from: "openwork@example.com", smtpHost: "smtp.example.com", smtpPort: 587, smtpSecure: false, smtpCredentialsSecretArn }
+  const { id } = await installed()
+  const untouched = handoff(await change(id, email("mail.admin@example.com")))
+  assert.deepEqual([...untouched.parameters.keys()].filter((key) => /^Email|Smtp|Daytona/.test(key)), [], "a deployment without outbound email or Daytona sends neither")
+  assert.equal(field(await change(id, unchanged), "body", "outcome"), "withdrawn")
+
+  const prepared = handoff(await change(id, target({ email: mail })))
+  assert.deepEqual(["EmailFrom", "SmtpHost", "SmtpPort", "SmtpSecure", "SmtpCredentialsSecretArn"].map((key) => prepared.parameters.get(key)), ["openwork@example.com", "smtp.example.com", "587", "false", smtpCredentialsSecretArn])
+  assert.doesNotMatch(prepared.command, /SmtpUser|SmtpPass|password/i, "only the secret's ARN travels")
+  assert.equal(field(await view(id), "target", "email"), undefined, "nothing is recorded until AWS applies it")
+  const token = await enrolled(prepared.runId)
+  for (let sequence = 1; sequence <= 6; sequence += 1) assert.equal((await report(id, prepared.runId, token, sequence)).status, 200)
+  assert.deepEqual(field(await view(id), "target", "email"), mail)
+
+  refused(await change(id, target({ email: { ...mail, smtpCredentialsSecretArn: smtpCredentialsSecretArn.replace(ACCOUNT, "999999999999") } })), 400, "invalid_configuration")
+  const cleared = handoff(await change(id, (current) => { const { email: _off, ...rest } = current.target; return { ...current, target: rest } }))
+  assert.deepEqual([...cleared.parameters.keys()].filter((key) => /^Email|Smtp/.test(key)), [], "turning email off sends none of its parameters, so the template's empty defaults apply")
+  assert.equal(field(await change(id, unchanged), "body", "outcome"), "withdrawn")
+
+  const behind = await installed({ release: older })
+  refused(await change(behind.id, target({ email: mail })), 409, "email_needs_current_installer")
+  assert.equal(field(await view(behind.id), "run", "id"), behind.baseRunId)
+  assert.equal(handoff(await change(behind.id, email("still.editable@example.com"))).templateUrl, older.templateUrl, "everything else stays editable on an older installer")
+})
+
 test("a request made against an older view of the deployment is refused", async () => {
   const { id, baseRunId } = await installed()
   const stale = text(field(await view(id), "configuration", "revision"), "revision")

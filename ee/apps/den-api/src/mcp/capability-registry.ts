@@ -14,9 +14,10 @@ import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
 import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterMicrosoftGraphResources, filterPersonalAgents, filterTeamsMeetingTranscripts } from "./catalog-availability.js"
-import { OPENWORK_CONNECTION_ID } from "../personal-agents/builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { isLimitedAgentRun, LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "./workbot-turn-limits.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
 import {
@@ -155,6 +156,7 @@ export type CapabilityRegistryContext = {
   artifactStorageEnabled?: boolean
   toolPermissionsEnabled?: boolean
   slackRichMessagesEnabled?: boolean
+  conversationMentionsEnabled?: boolean
   limitedAgentRun: boolean
   agentExecution: boolean
   agentToolFilter: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
@@ -177,7 +179,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "microsoft365CollaborationTools" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "microsoft365CollaborationTools" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages" | "conversationMentions">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -232,6 +234,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     artifactStorageEnabled: input.organizationFeatures.artifactStorage === true,
     toolPermissionsEnabled: input.organizationToolPermissions,
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
+    conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,
@@ -799,6 +802,20 @@ const remoteSessionSource: CapabilitySource = {
   },
   search: async (ctx, query, limit) => {
     if (!ctx.sourceFilter.api || !ctx.member) return []
+    if (ctx.agentExecution) {
+      if (!ctx.conversationMentionsEnabled) return []
+      const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+      if (!visible) return []
+      const execution = personalAgentExecution(ctx.principal.scopes)
+      const attachAllowed = ctx.remoteSessionAttachAllowed && execution?.kind === "chat"
+      return searchRemoteSessionCapabilities(query, limit, { answer: false, attach: attachAllowed })
+        .filter((match) => {
+          const action = parseRemoteSessionCapabilityName(match.name)
+          return action !== null
+            && personalAgentRemoteSessionToolForExecution({ action, execution, conversationMentionsEnabled: ctx.conversationMentionsEnabled === true }) !== null
+            && visible(match.name)
+        })
+    }
     return searchRemoteSessionCapabilities(query, limit, { answer: ctx.remoteSessionAnswersAllowed, attach: ctx.remoteSessionAttachAllowed })
   },
   enumerate: () => Promise.resolve([]),
@@ -806,12 +823,33 @@ const remoteSessionSource: CapabilitySource = {
     if (!parsedForKind(parsed, "remoteSession")) return unknownCapabilityResult(input.name)
     if (parsed.action === "answer" && !ctx.remoteSessionAnswersAllowed) return unknownCapabilityResult(input.name)
     if (parsed.action === "attach" && !ctx.remoteSessionAttachAllowed) return unknownCapabilityResult(input.name)
-    if (ctx.limitedAgentRun) return capabilityErrorResult({ error: "policy_blocked", message: LIMITED_AGENT_RUN_MESSAGE })
     if (!ctx.member) {
       return capabilityErrorResult({
         error: "membership_required",
         message: "Remote sessions require an active organization membership.",
       })
+    }
+    if (ctx.agentExecution) {
+      const execution = personalAgentExecution(ctx.principal.scopes)
+      const tool = personalAgentRemoteSessionToolForExecution({
+        action: parsed.action,
+        execution,
+        conversationMentionsEnabled: ctx.conversationMentionsEnabled === true,
+      })
+      if (!tool) {
+        return capabilityErrorResult({ error: "policy_blocked", message: LIMITED_AGENT_RUN_MESSAGE })
+      }
+      const refusal = await toolPermissionRefusal({
+        scopes: ctx.principal.scopes,
+        connection: { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, organizationId: ctx.organizationId },
+        tool,
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
+      })
+      if (refusal) return capabilityErrorResult(refusal)
+    } else if (ctx.limitedAgentRun) {
+      return capabilityErrorResult({ error: "policy_blocked", message: LIMITED_AGENT_RUN_MESSAGE })
     }
     const run = async () => {
       const hostedThread = (parsed.action === "create" || parsed.action === "attach" || parsed.action === "send" || parsed.action === "answer")
@@ -1013,7 +1051,7 @@ function capabilityHasNoApprovalPath(parsed: ParsedCapability): boolean {
   if (parsed.kind === "admin" || parsed.kind === "slackSendAsBot") return true
   if (parsed.kind === "computers") return parsed.name !== "computers:list"
   if (parsed.kind === "cloudCoding") return parsed.action === "start"
-  return parsed.kind === "remoteSession" && !["read", "list", "targets", "status"].includes(parsed.action)
+  return parsed.kind === "remoteSession" && !["read", "list", "targets", "status", "attach"].includes(parsed.action)
 }
 
 const HTTP_ARGUMENT_KINDS: ReadonlySet<CapabilitySourceKind> = new Set(["catalog", "native"])

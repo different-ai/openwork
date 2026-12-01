@@ -75,6 +75,9 @@ export async function listTeamIdsForOrgMember(input: {
 export async function calculateDesktopPolicyForOrgMember(input: {
   organizationId: OrgId
   orgMemberId: OrgMemberId
+  memberRole?: string | null
+  teamIds?: readonly TeamId[]
+  adminViaTeam?: boolean
 }): Promise<EffectiveDesktopPolicyConfig> {
   return readDesktopPolicyForOrgMember(db, input)
 }

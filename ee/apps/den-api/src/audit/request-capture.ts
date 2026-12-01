@@ -57,7 +57,7 @@ const states = new WeakMap<object, AuditRequestState>()
 const resourceIdPattern = /^[A-Za-z0-9_.:@-]{1,128}$/
 const resourceTypePattern = /^[a-z][a-z0-9_.-]{0,63}$/
 const credentialIdPattern = /^[A-Za-z0-9_.:@/-]{1,200}$/
-const MAX_EXTRA_RESOURCES = 8
+export const MAX_EXTRA_RESOURCES = 8
 const tenantClasses: readonly AuditRouteClass[] = ["tenant_read", "tenant_access", "tenant_change", "tenant_external", "tenant_job", "tenant_signal"]
 const successSuffix: Readonly<Record<TenantAuditClass | "platform", string>> = {
   tenant_read: "served", tenant_access: "served", tenant_change: "succeeded", tenant_external: "confirmed", tenant_job: "accepted", tenant_signal: "observed", platform: "succeeded",

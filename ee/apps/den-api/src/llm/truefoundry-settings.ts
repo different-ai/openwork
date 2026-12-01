@@ -51,23 +51,60 @@ function attentionReason(status: string): GatewayTrueFoundryAttentionReason | nu
   return TRUEFOUNDRY_ATTENTION_STATUSES.find((reason) => reason === status) ?? null
 }
 
-export async function trueFoundryStatus(provider: { id: typeof GatewayTrueFoundryUserTable.$inferSelect.gateway_provider_id; provider_id: string; settings: Record<string, unknown> }, primary = false): Promise<GatewayTrueFoundryStatus | undefined> {
+export type TrueFoundryStatusMember = {
+  id: typeof MemberTable.$inferSelect.id
+  name: string | null
+  email: string | null
+}
+
+export type TrueFoundryStatusUserRow = {
+  memberId: typeof GatewayTrueFoundryUserTable.$inferSelect.org_membership_id
+  status: string
+  message: string | null
+  created: Date | null
+}
+
+export type TrueFoundryStatusPreloaded = {
+  hasAdminKey: boolean
+  userRows: readonly TrueFoundryStatusUserRow[]
+  people?: readonly TrueFoundryStatusMember[]
+}
+
+export function trueFoundryAttentionMemberIds(
+  rows: readonly Pick<TrueFoundryStatusUserRow, "memberId" | "status">[],
+): Array<typeof MemberTable.$inferSelect.id> {
+  return rows.filter((row) => attentionReason(row.status) !== null).slice(0, 50).map((row) => row.memberId)
+}
+
+export async function trueFoundryStatus(
+  provider: { id: typeof GatewayTrueFoundryUserTable.$inferSelect.gateway_provider_id; provider_id: string; settings: Record<string, unknown> },
+  primary = false,
+  preloaded?: TrueFoundryStatusPreloaded,
+): Promise<GatewayTrueFoundryStatus | undefined> {
   const settings = isTrueFoundryProviderId(provider.provider_id) ? readTrueFoundrySettings(provider.settings) : null
   if (!settings) return undefined
   const reader = primary ? db.$primary : db
-  const [admin] = await reader.select({ status: GatewayProviderCredentialTable.status }).from(GatewayProviderCredentialTable)
-    .where(and(eq(GatewayProviderCredentialTable.gateway_provider_id, provider.id), eq(GatewayProviderCredentialTable.subject, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT), isNull(GatewayProviderCredentialTable.org_membership_id)))
-  const rows = await reader.select({ memberId: GatewayTrueFoundryUserTable.org_membership_id, status: GatewayTrueFoundryUserTable.status, message: GatewayTrueFoundryUserTable.message, created: GatewayTrueFoundryUserTable.truefoundry_user_created })
-    .from(GatewayTrueFoundryUserTable).where(eq(GatewayTrueFoundryUserTable.gateway_provider_id, provider.id))
+  const hasAdminKey = preloaded
+    ? preloaded.hasAdminKey
+    : (await reader.select({ status: GatewayProviderCredentialTable.status }).from(GatewayProviderCredentialTable)
+        .where(and(eq(GatewayProviderCredentialTable.gateway_provider_id, provider.id), eq(GatewayProviderCredentialTable.subject, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT), isNull(GatewayProviderCredentialTable.org_membership_id))))[0]?.status === "active"
+  const rows = preloaded
+    ? preloaded.userRows
+    : await reader.select({ memberId: GatewayTrueFoundryUserTable.org_membership_id, status: GatewayTrueFoundryUserTable.status, message: GatewayTrueFoundryUserTable.message, created: GatewayTrueFoundryUserTable.truefoundry_user_created })
+        .from(GatewayTrueFoundryUserTable).where(eq(GatewayTrueFoundryUserTable.gateway_provider_id, provider.id))
   const attentionRows = rows.filter((row) => attentionReason(row.status) !== null)
-  const people = attentionRows.length ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
-    .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, attentionRows.slice(0, 50).map((row) => row.memberId))) : []
+  const people = preloaded?.people !== undefined
+    ? preloaded.people
+    : attentionRows.length
+      ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
+          .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, attentionRows.slice(0, 50).map((row) => row.memberId)))
+      : []
   return {
     controlPlaneUrl: settings.controlPlaneUrl,
     gatewayBaseUrl: typeof provider.settings.upstreamBaseUrl === "string" ? provider.settings.upstreamBaseUrl : null,
     createMissingUsers: settings.createMissingUsers,
     trackUsageCosts: settings.trackUsageCosts,
-    hasAdminKey: admin?.status === "active",
+    hasAdminKey,
     lastSyncedAt: settings.lastSyncedAt,
     lastSyncError: settings.lastSyncError,
     modelCount: settings.catalog.length,

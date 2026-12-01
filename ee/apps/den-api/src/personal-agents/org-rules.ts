@@ -16,7 +16,7 @@ export async function personalAgentOrganizationRules(organizationId: string, opt
     readOrganizationWrittenToolRules(id, options),
   ])
   return { toolPolicy, rules, sharedLogins: row?.shared_logins ?? false, shareMode: row?.share_mode ?? "everyone",
-    monthlyBudgetMicros: row?.monthly_budget_micros ?? null }
+    monthlyBudgetMicros: row?.monthly_budget_micros ?? null, maxAgentsPerMember: row?.max_agents_per_member ?? null }
 }
 
 export function personalAgentToolRule(policy: PersonalAgentToolPolicy, connectionId: string, toolName: string): ToolRule | null {

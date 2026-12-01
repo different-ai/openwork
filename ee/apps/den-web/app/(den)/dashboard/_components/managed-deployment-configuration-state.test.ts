@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { deploymentConfigurationLockSchema, gatewayAssistants, managedDeploymentSchema, type DeploymentConfigurationChange } from "@openwork/types/den/managed-deployments";
 import {
   CHANGE_STOPPED_REPORTING, changeFailureMessage, changeGroups, changeNeverApproved, changeStateLine, configurationDraft, configurationEntry, consentSentence, currentHandoff, fixedConfigurationRows,
-  gatewayLockReason, hasConfiguration, planConfigurationDraft, planLockReason, recordedDocument, runtimeBlock, valueLabel, type EditableDeployment,
+  EMPTY_EMAIL, emailLockReason, fieldLabel, gatewayLockReason, hasConfiguration, withEmail, planConfigurationDraft, planLockReason, recordedDocument, runtimeBlock, valueLabel, type EditableDeployment,
 } from "./managed-deployment-configuration-state";
 import { assistantSettingsState } from "./managed-deployments-state";
 
@@ -299,4 +299,46 @@ test("a failed change says to review the change, the action the page offers, and
   assert.equal(changeFailureMessage("something_new"), null);
   assert.match(CHANGE_STOPPED_REPORTING, /then review the change and try again\.$/);
   assert.doesNotMatch(CHANGE_STOPPED_REPORTING, /retry/i);
+});
+
+test("outbound email is drafted as one optional block: empty is off, half-filled says what is missing", () => {
+  const core = editable();
+  const draft = configurationDraft(core);
+  assert.equal(Object.hasOwn(draft.target, "email"), false);
+  assert.deepEqual(withEmail(draft, EMPTY_EMAIL), draft, "an untouched form adds nothing");
+  assert.deepEqual(withEmail(draft, { ...EMPTY_EMAIL, smtpPort: 465, smtpSecure: true }), draft, "a port or TLS choice alone is not a configuration");
+
+  const half = withEmail(draft, { ...EMPTY_EMAIL, from: "openwork@example.com" });
+  const missing = planConfigurationDraft(core, half);
+  assert.deepEqual([missing.ok, !missing.ok && missing.incomplete, !missing.ok && missing.message], [false, true, "Outbound email needs both a sender address and an SMTP host."]);
+
+  const mail = { from: "openwork@example.com", smtpHost: "smtp.example.com", smtpPort: 587, smtpSecure: false, smtpCredentialsSecretArn: SECRET_ARN };
+  const full = accepted(core, withEmail(draft, mail));
+  assert.deepEqual(full.plan.changes.map((change) => `${fieldLabel(change.field)}: ${valueLabel(change.field, change.before)} → ${valueLabel(change.field, change.after)}`), [
+    "Email sender address: Not set → openwork@example.com", "SMTP host: Not set → smtp.example.com", "SMTP port: Not set → 587", "Connect with TLS: Not set → Off",
+    `SMTP credentials secret ARN: Not set → ${SECRET_ARN}`,
+  ]);
+  assert.equal(changeGroups(core, full.plan.changes).length, 1);
+  assert.equal(changeGroups(core, full.plan.changes)[0]?.sentence, "The OpenWork API and web app restart.");
+  assert.match(consentSentence(core, full.plan.changes), /The OpenWork API and web app restart\. OpenWork receives progress/);
+  assert.equal(planLockReason(core, full.plan, false), null, "a core-only deployment's outbound email needs no gateway feature");
+
+  const foreign = planConfigurationDraft(core, withEmail(draft, { ...mail, smtpCredentialsSecretArn: SECRET_ARN.replace("123456789012", "999999999999") }));
+  assert.deepEqual([foreign.ok, !foreign.ok && foreign.field], [false, "target.email.smtpCredentialsSecretArn"]);
+
+  const withMail = editable({ target: { email: mail } });
+  const cleared = withEmail(configurationDraft(withMail), EMPTY_EMAIL);
+  assert.equal(Object.hasOwn(cleared.target, "email"), false);
+  assert.equal(accepted(withMail, cleared).plan.changes.length, 5, "emptying every field turns outbound email off");
+  const relay = withEmail(configurationDraft(withMail), { ...mail, smtpCredentialsSecretArn: "" });
+  assert.equal(Object.hasOwn(relay.target.email ?? {}, "smtpCredentialsSecretArn"), false, "an emptied credential is removed, not sent as an empty ARN");
+});
+
+test("outbound email waits for the published installer, and says which Update brings it", () => {
+  assert.equal(emailLockReason(editable()), null);
+  const older = editable({ configuration: { gatewayAvailable: false }, view: { availableVersion: "1.2.3", updateAvailable: true } });
+  assert.equal(emailLockReason(older), "Outbound email can be set after Update to 1.2.3.");
+  assert.equal(emailLockReason(editable({ configuration: { gatewayAvailable: false } })), "This deployment's installer isn't the published one. Ask your OpenWork operator.");
+  const plan = accepted(older, withEmail(configurationDraft(older), { ...EMPTY_EMAIL, from: "openwork@example.com", smtpHost: "smtp.example.com" })).plan;
+  assert.equal(planLockReason(older, plan, true), "Outbound email can be set after Update to 1.2.3.");
 });

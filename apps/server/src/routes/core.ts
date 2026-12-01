@@ -295,8 +295,9 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     });
   });
 
-  addRoute(routes, "GET", "/experimental/connect/skills", "client", async (_ctx) => {
-    const { skills, delivery } = await readOpenWorkConnectSkillIndex(config);
+  addRoute(routes, "GET", "/experimental/connect/skills", "client", async (ctx) => {
+    const force = ctx.url.searchParams.get("force") === "1";
+    const { skills, delivery } = await readOpenWorkConnectSkillIndex(config, undefined, { force });
     return jsonResponse({
       ok: true,
       schemaVersion: 1,

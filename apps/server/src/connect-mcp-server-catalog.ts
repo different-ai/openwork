@@ -339,12 +339,60 @@ export async function readOpenWorkConnectMcpServerIndexWithDiagnostics(
   return { index: { ...parsed.data, servers }, diagnostic: servers.length === 0 ? "empty" : "ready" };
 }
 
+export const CONNECT_MCP_CATALOG_CACHE_TTL_MS = 3 * 60 * 1_000;
+const CONNECT_MCP_CATALOG_CACHE_MAX_ENTRIES = 64;
+
 type CatalogRead = {
   identity: string;
   fetcher: McpFetch;
   result: Promise<ConnectMcpCatalogReadResult>;
 };
+type CachedCatalogRead = {
+  identity: string;
+  fetcher: McpFetch;
+  result: ConnectMcpCatalogReadResult;
+  expiresAt: number;
+};
 const pendingCatalogReads = new WeakMap<ServerConfig, Map<string, CatalogRead>>();
+const cachedCatalogReads = new WeakMap<ServerConfig, Map<string, CachedCatalogRead>>();
+
+export function clearOpenWorkConnectMcpCatalogCache(config: ServerConfig): void {
+  cachedCatalogReads.delete(config);
+}
+
+function readCachedWorkspaceCatalog(
+  config: ServerConfig,
+  workspaceId: string,
+  identity: string,
+  fetcher: McpFetch,
+): ConnectMcpCatalogReadResult | null {
+  const cache = cachedCatalogReads.get(config);
+  const entry = cache?.get(workspaceId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    cache?.delete(workspaceId);
+    return null;
+  }
+  if (entry.identity !== identity || entry.fetcher !== fetcher) return null;
+  return entry.result;
+}
+
+function writeCachedWorkspaceCatalog(
+  config: ServerConfig,
+  workspaceId: string,
+  entry: CachedCatalogRead,
+): void {
+  if (!entry.result.index) return;
+  const cache = cachedCatalogReads.get(config) ?? new Map<string, CachedCatalogRead>();
+  cache.delete(workspaceId);
+  cache.set(workspaceId, entry);
+  while (cache.size > CONNECT_MCP_CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cachedCatalogReads.set(config, cache);
+}
 
 async function readWorkspaceCatalog(
   config: ServerConfig,
@@ -352,18 +400,34 @@ async function readWorkspaceCatalog(
   cloudMcp: Record<string, unknown>,
   authorization: string | null,
   fetcher: McpFetch = externalFetch,
+  options?: { force?: boolean },
 ): Promise<ConnectMcpCatalogReadResult> {
   if (!await trustedAppHostCloudEndpoint(cloudMcp)) return { index: null, diagnostic: "untrusted_origin" };
   const revision = await readOpenWorkConnectMcpAppHostAuthorizationRevision(config, workspaceId);
   const identity = createHash("sha256").update(JSON.stringify([cloudMcp.url, cloudMcp.enabled, authorization, revision])).digest("hex");
+  if (options?.force) {
+    cachedCatalogReads.get(config)?.delete(workspaceId);
+  } else {
+    const cached = readCachedWorkspaceCatalog(config, workspaceId, identity, fetcher);
+    if (cached) return cached;
+  }
   const pending = pendingCatalogReads.get(config) ?? new Map<string, CatalogRead>();
   const existing = pending.get(workspaceId);
-  if (existing?.identity === identity && existing.fetcher === fetcher) return existing.result;
+  if (!options?.force && existing?.identity === identity && existing.fetcher === fetcher) return existing.result;
   const read = { identity, fetcher, result: readOpenWorkConnectMcpServerIndexWithDiagnostics(cloudMcp, authorization, fetcher) };
   pending.set(workspaceId, read);
   pendingCatalogReads.set(config, pending);
   try {
-    return await read.result;
+    const result = await read.result;
+    if (result.index) {
+      writeCachedWorkspaceCatalog(config, workspaceId, {
+        identity,
+        fetcher,
+        result,
+        expiresAt: Date.now() + CONNECT_MCP_CATALOG_CACHE_TTL_MS,
+      });
+    }
+    return result;
   } finally {
     if (pending.get(workspaceId) === read) pending.delete(workspaceId);
     if (pending.size === 0) pendingCatalogReads.delete(config);
@@ -374,6 +438,7 @@ export async function refreshOpenWorkConnectMcpAppHostCatalog(
   config: ServerConfig,
   workspaceId: string,
   fetcher?: McpFetch,
+  options?: { force?: boolean },
 ): Promise<{ status: "synced" | "unavailable"; appHostNames: string[]; diagnostic: ConnectMcpCatalogDiagnostic }> {
   const cloudMcp = await readGlobalRuntimeMcpConfig(config, "openwork-cloud")
     ?? await readRuntimeMcpConfig(config, workspaceId, "openwork-cloud");
@@ -385,7 +450,7 @@ export async function refreshOpenWorkConnectMcpAppHostCatalog(
     workspaceId,
     String(cloudMcp.url),
   );
-  const { index, diagnostic } = await readWorkspaceCatalog(config, workspaceId, cloudMcp, appHostAuthorization, fetcher);
+  const { index, diagnostic } = await readWorkspaceCatalog(config, workspaceId, cloudMcp, appHostAuthorization, fetcher, options);
   if (!index) return { status: "unavailable", appHostNames: [], diagnostic };
 
   await writeOpenWorkConnectMcpAppHostCatalog(config, workspaceId, index);
@@ -402,6 +467,7 @@ export async function reconcileOpenWorkConnectMcpServers(input: {
   cloudMcp: Record<string, unknown>;
   appHostAuthorization?: string;
   fetcher?: McpFetch;
+  force?: boolean;
 }): Promise<{ status: "synced" | "unavailable"; appHostNames: string[]; directNames: string[]; removedNames: string[]; diagnostic: ConnectMcpCatalogDiagnostic }> {
   const trustedCloudEndpoint = await trustedAppHostCloudEndpoint(input.cloudMcp);
   if (trustedCloudEndpoint && input.appHostAuthorization !== undefined) {
@@ -419,7 +485,14 @@ export async function reconcileOpenWorkConnectMcpServers(input: {
       String(input.cloudMcp.url),
     )
     : null;
-  const { index, diagnostic } = await readWorkspaceCatalog(input.config, input.workspace.id, input.cloudMcp, appHostAuthorization, input.fetcher);
+  const { index, diagnostic } = await readWorkspaceCatalog(
+    input.config,
+    input.workspace.id,
+    input.cloudMcp,
+    appHostAuthorization,
+    input.fetcher,
+    { force: input.force },
+  );
   const privateCatalog = index ?? emptyIndex();
   await writeOpenWorkConnectMcpAppHostCatalog(input.config, input.workspace.id, privateCatalog);
 

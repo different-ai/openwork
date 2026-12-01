@@ -362,6 +362,7 @@
           {
             "group": "Organization settings",
             "pages": [
+              "cloud/cli",
               "cloud/billing",
               "cloud/api-keys"
             ]
@@ -405,6 +406,7 @@
               "self-host/gateway",
               "self-host/gateway-upgrade",
               "self-host/workbot-kubernetes",
+              "self-host/scale-kubernetes",
               "self-host/declarative-configuration",
               "self-host/export-import-configuration",
               "start-here/installer-delivery",

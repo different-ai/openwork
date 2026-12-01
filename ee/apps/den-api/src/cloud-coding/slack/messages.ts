@@ -30,7 +30,12 @@ export function cloudCodingSlackMessage(approval: CloudCodingApprovalRow, reques
     const more = fileCount - listed.length
     const heading = `Push to ${repository}?`
     const changed = [`${fileCount} ${fileCount === 1 ? "file" : "files"} changed`, ...listed, ...(more > 0 ? [`and ${more} more`] : [])].join("\n")
-    const fields = [`New branch: ${code(approval.branch)}`, changed, `Commit: ${code(approval.headSha.slice(0, 7))}`, tests[approval.summary.tests.status]].map(markdown)
+    const fields = [
+      `New branch: ${code(approval.branch)}`,
+      changed,
+      ...(approval.headSha ? [`Commit: ${code(approval.headSha.slice(0, 7))}`] : []),
+      tests[approval.summary.tests.status],
+    ].map(markdown)
     const button = (value: "allow_once" | "deny", label: string) => ({
       type: "button", text: { type: "plain_text", text: label }, action_id: `${CLOUD_CODING_SLACK_ACTION_PREFIX}${approval.id}:${value}`, value,
       ...(value === "allow_once" ? { style: "primary" } : {}),

@@ -1,13 +1,19 @@
 import { parseArgs } from "node:util"
 import * as apiKeys from "./commands/api-keys.ts"
+import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
 import * as auth from "./commands/auth.ts"
+import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
+import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
+import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
+import * as models from "./commands/models.ts"
 import * as org from "./commands/org.ts"
 import * as teams from "./commands/teams.ts"
 import type { Context, Flags } from "./context.ts"
+import { AUDIENCE_USAGE } from "./directory.ts"
 import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
@@ -29,6 +35,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   members: {
     list: { usage: "members list", summary: "List the organization's members", run: members.list },
+    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
     "set-role": { usage: "members set-role <id-or-email> --role <role>", summary: "Change a member's role", run: members.setRole },
     remove: { usage: "members remove <id-or-email> [--force]", summary: "Remove a member from the organization", run: members.remove },
   },
@@ -43,6 +50,48 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     create: { usage: "teams create <name> [--members <emails>]", summary: "Create a team", run: teams.create },
     update: { usage: "teams update <id-or-name> [--name <new-name>] [--add <emails>] [--remove <emails>]", summary: "Rename a team or change its members", run: teams.update },
     delete: { usage: "teams delete <id-or-name> [--force]", summary: "Delete a team", run: teams.remove },
+  },
+  connectors: {
+    list: { usage: "connectors list", summary: "List the connectors you manage and who can use them", run: connectors.list },
+    presets: { usage: "connectors presets", summary: "List the services OpenWork can add by name", run: connectors.presets },
+    add: { usage: `connectors add <name> [--url <url>] [--auth oauth|apikey|none] [--name <label>] [--credentials personal|shared] ${AUDIENCE_USAGE}`, summary: "Add a connector for everyone, teams or people", run: connectors.add },
+    access: { usage: `connectors access <id-or-name> ${AUDIENCE_USAGE}`, summary: "Replace who can use a connector", run: connectors.access },
+    tools: { usage: "connectors tools <id-or-name>", summary: "List a connector's tools and which can change something", run: connectors.tools },
+    "read-only": { usage: "connectors read-only <id-or-name>", summary: "Turn off every tool that can change something", run: connectors.readOnly },
+    "read-write": { usage: "connectors read-write <id-or-name>", summary: "Allow every tool again", run: connectors.readWrite },
+  },
+  models: {
+    list: { usage: "models list", summary: "List who is allowed which models", run: models.list },
+    allow: { usage: `models allow <model> [--provider <id-or-name>] [--credential-set <id-or-name>] ${AUDIENCE_USAGE}`, summary: "Allow a model for everyone, teams or people", run: models.allow },
+    revoke: { usage: "models revoke <grant-id> [--force]", summary: "Take back one grant from `models list`", run: models.revoke },
+  },
+  limits: {
+    list: { usage: "limits list", summary: "List spending limits and who they apply to", run: limits.list },
+    set: { usage: `limits set <amount> --per day|week|month [--name <label>] ${AUDIENCE_USAGE}`, summary: "Cap what each person may spend on models", run: limits.set },
+    remove: { usage: "limits remove <id-or-name> [--force]", summary: "Remove a spending limit", run: limits.remove },
+    usage: { usage: "limits usage [<id-or-email>]", summary: "Show what you or a member spent against each limit", run: limits.usage },
+  },
+  agents: {
+    list: { usage: "agents list [--all]", summary: "List your agents, or the whole organization's with --all", run: agents.list },
+    create: { usage: "agents create <name> --brief <text> | --brief-file <file> [--connectors <a,b>] [--budget <usd-per-month>]", summary: "Create an agent you own", run: agents.create },
+    get: { usage: "agents get <id-or-name>", summary: "Show an agent, its routines and what it spent", run: agents.get },
+    computer: { usage: "agents computer <id-or-name> on|off", summary: "Give an agent a computer of its own, or take it away", run: agents.computer },
+    schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> --at <HH:MM> [--on <days>] [--timezone <zone>]", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
+    routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
+    run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
+    budget: { usage: "agents budget <id-or-name> <usd-per-month|none>", summary: "Cap what an agent may spend each month", run: agents.setBudget },
+    limit: { usage: "agents limit [<agents-per-member>|none]", summary: "Show or set how many agents each member may have", run: agents.limit },
+    pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },
+    resume: { usage: "agents resume <id-or-name>", summary: "Let a paused agent run again", run: agents.resume },
+    archive: { usage: "agents archive <id-or-name> [--force]", summary: "Archive an agent and its routines", run: agents.archive },
+  },
+  computers: {
+    list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
+    create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>]`, summary: "Set up a cloud computer for everyone, teams or people who have none", run: computers.create },
+    sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
+    stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
+    disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
+    remove: { usage: "computers remove <id> [--force]", summary: "Take a disconnected computer off the list", run: computers.remove },
   },
   "api-keys": {
     list: { usage: "api-keys list", summary: "List the organization's API keys", run: apiKeys.list },
@@ -115,6 +164,8 @@ export function helpText(resource?: string): string {
 const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
+  "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
+  "credential-set", "credentials", "url", "auth", "routine", "size",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -135,6 +186,8 @@ function parse(argv: string[]) {
         "dry-run": { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
+        everyone: { type: "boolean" },
+        all: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -207,6 +260,26 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       limit: textOption(values, "limit"),
       cursor: textOption(values, "cursor"),
       format: textOption(values, "format"),
+      everyone: values.everyone === true,
+      all: values.all === true,
+      teams: textOption(values, "teams"),
+      file: textOption(values, "file"),
+      brief: textOption(values, "brief"),
+      briefFile: textOption(values, "brief-file"),
+      connectors: textOption(values, "connectors"),
+      budget: textOption(values, "budget"),
+      per: textOption(values, "per"),
+      instructions: textOption(values, "instructions"),
+      at: textOption(values, "at"),
+      on: textOption(values, "on"),
+      timezone: textOption(values, "timezone"),
+      provider: textOption(values, "provider"),
+      credentialSet: textOption(values, "credential-set"),
+      credentials: textOption(values, "credentials"),
+      url: textOption(values, "url"),
+      auth: textOption(values, "auth"),
+      routine: textOption(values, "routine"),
+      size: textOption(values, "size"),
     }
     await command.run({ io, flags, json, args })
     return 0

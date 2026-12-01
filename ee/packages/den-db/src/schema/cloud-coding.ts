@@ -152,9 +152,10 @@ export type CloudCodingTestReport = { status: "passed" | "failed" | "not_run"; c
 export type CloudCodingPushSummary = { files: CloudCodingFileChange[]; fileCount: number; tests: CloudCodingTestReport }
 
 /**
- * One push waiting for the person who asked. It is bound to the exact commit
- * (`head_sha`, computed by Den from the files the cloud computer sent), can be
- * used once, and never holds file contents.
+ * One push waiting for the person who asked. It is bound to the exact branch,
+ * base commit, tree (`tree_sha`) and commit message Den computed from the files
+ * the cloud computer sent, can be used once, and never holds file contents.
+ * `head_sha` is recorded once GitHub creates the signed commit.
  */
 export const CloudCodingPushApprovalTable = mysqlTable(
   "cloud_coding_push_approval",
@@ -169,7 +170,7 @@ export const CloudCodingPushApprovalTable = mysqlTable(
     baseBranch: varchar("base_branch", { length: 255 }).notNull(),
     baseSha: varchar("base_sha", { length: 40 }).notNull(),
     treeSha: varchar("tree_sha", { length: 40 }).notNull(),
-    headSha: varchar("head_sha", { length: 40 }).notNull(),
+    headSha: varchar("head_sha", { length: 40 }),
     commitTime: int("commit_time", { unsigned: true }).notNull(),
     authorName: varchar("author_name", { length: 255 }).notNull(),
     authorEmail: varchar("author_email", { length: 320 }).notNull(),

@@ -28,6 +28,16 @@
       "development": "./src/workbot-context.ts",
       "default": "./src/workbot-context.ts"
     },
+    "./conversation-references": {
+      "types": {
+        "openwork-build": "./dist/types/src/conversation-references.d.ts",
+        "default": "./src/conversation-references.ts"
+      },
+      "development": "./src/conversation-references.ts",
+      "bun": "./src/conversation-references.ts",
+      "browser": "./src/conversation-references.ts",
+      "default": "./dist/conversation-references.js"
+    },
     "./google-drive-upload": {
       "types": {
         "openwork-build": "./dist/types/src/google-drive-upload.d.ts",
@@ -235,6 +245,14 @@
       },
       "development": "./src/den/computers.ts",
       "default": "./src/den/computers.ts"
+    },
+    "./den/computer-sizes": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/computer-sizes.d.ts",
+        "default": "./src/den/computer-sizes.ts"
+      },
+      "development": "./src/den/computer-sizes.ts",
+      "default": "./src/den/computer-sizes.ts"
     },
     "./den/computer-inventory": {
       "types": {

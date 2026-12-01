@@ -26,6 +26,7 @@ export type CloudMcpUnhealthyRemintAttempt = CloudMcpScope & {
 };
 export type CloudMcpSyncMarker = CloudMcpScope & {
   expiresAt: string;
+  lastRealProbeAt?: number;
 };
 export type CloudMcpSyncMarkerScope = CloudMcpScope;
 
@@ -257,7 +258,10 @@ function parseCloudMcpSyncMarker(value: unknown): CloudMcpSyncMarker | null {
   const expiresAt = typeof value.expiresAt === "string" ? value.expiresAt : "";
   const scope = normalizeCloudMcpScope({ denBaseUrl, serverBaseUrl, orgId, workspaceId });
   if (!scope || !expiresAt) return null;
-  return { ...scope, expiresAt };
+  const lastRealProbeAt = typeof value.lastRealProbeAt === "number" && Number.isFinite(value.lastRealProbeAt)
+    ? value.lastRealProbeAt
+    : undefined;
+  return { ...scope, expiresAt, ...(lastRealProbeAt !== undefined ? { lastRealProbeAt } : {}) };
 }
 
 function readCloudMcpSyncMarkers(): CloudMcpSyncMarker[] {
@@ -289,8 +293,17 @@ export function writeCloudMcpSyncMarker(marker: CloudMcpSyncMarker) {
   try {
     const normalized = normalizeCloudMcpScope(marker);
     if (!normalized) return;
-    const normalizedMarker = { ...normalized, expiresAt: marker.expiresAt };
-    const markers = readCloudMcpSyncMarkers().filter(
+    const allMarkers = readCloudMcpSyncMarkers();
+    const existing = allMarkers.find((entry) => cloudMcpScopeEquals(entry, normalized));
+    const lastRealProbeAt = marker.lastRealProbeAt !== undefined && Number.isFinite(marker.lastRealProbeAt)
+      ? marker.lastRealProbeAt
+      : existing?.lastRealProbeAt;
+    const normalizedMarker: CloudMcpSyncMarker = {
+      ...normalized,
+      expiresAt: marker.expiresAt,
+      ...(lastRealProbeAt !== undefined ? { lastRealProbeAt } : {}),
+    };
+    const markers = allMarkers.filter(
       (entry) => !cloudMcpScopeEquals(entry, normalized),
     );
     getStorage()?.setItem(

@@ -70,9 +70,20 @@ const invitationLinkResponseSchema = z.object({
 const invitationEmailFailedSchema = z.object({
   error: z.literal("invitation_email_failed"),
   reason: z.enum(["email_not_configured", "resend_rejected", "resend_network", "nodemailer_rejected"]),
-  message: z.string(),
+  message: z.string().describe("What happened and what to do next. Never contains the email service's own error text."),
   invitationId: denTypeIdSchema("invitation"),
+  memberId: denTypeIdSchema("member").nullable().describe("The invited person's pending membership, as in a successful response."),
 }).meta({ ref: "InvitationEmailFailedError" })
+
+export function invitationEmailFailureMessage(reason: DenEmailSendError["reason"]): string {
+  if (reason === "email_not_configured") {
+    return "The invitation is saved, but no email was sent: this deployment has no email service set up. Share the invite link with them yourself, or ask the deployment administrator to set up email."
+  }
+  if (reason === "resend_rejected") {
+    return "The invitation is saved, but the email service refused the message, so no email was sent. Share the invite link with them yourself, or ask the deployment administrator to check Email in Diagnostics."
+  }
+  return "The invitation is saved, but OpenWork could not confirm the email was sent. Check with them before sending it again, or share the invite link with them yourself."
+}
 
 const inviteEmailDomainNotAllowedSchema = z.object({
   error: z.literal("invite_email_domain_not_allowed"),
@@ -209,7 +220,7 @@ export async function createInvitationAction(
   user: InvitationActor,
   input: CreateInvitationInput,
   capture: AuditChangeCapture | null,
-  options: { onSaved?: (invitationId: InvitationId) => void; sendEmail?: boolean; memberId?: typeof MemberTable.$inferSelect.id } = {},
+  options: { onSaved?: (invitationId: InvitationId) => void; sendEmail?: boolean; memberId?: typeof MemberTable.$inferSelect.id; lifetimeDays?: number } = {},
 ) {
 
     const email = input.email.trim().toLowerCase()
@@ -330,7 +341,7 @@ export async function createInvitationAction(
         }
       }
 
-      const expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 7)
+      const expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24 * (options.lifetimeDays ?? 7))
       const invitationId = existingInvitation?.id ?? createInvitationId()
       const inviteToken = existingInvitation?.inviteToken && existingInvitation.expiresAt > now
         ? existingInvitation.inviteToken
@@ -566,13 +577,9 @@ export async function createInvitationAction(
         return c.json({
           error: "invitation_email_failed" as const,
           reason: error.reason,
-          message:
-            error.reason === "email_not_configured"
-              ? "The invitation email provider is not configured on this deployment."
-              : error.reason === "resend_network"
-                ? "Could not reach the invitation email provider. The invitation is saved; retry to send again."
-                : `The invitation email provider rejected the send${error.detail ? `: ${error.detail}` : "."}`,
+          message: invitationEmailFailureMessage(error.reason),
           invitationId,
+          memberId: invitationOrgMemberId,
         }, 502)
       }
 
@@ -694,7 +701,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
     describeRoute({
       tags: ["Invitations"],
       summary: "Create organization invitation",
-      description: "Creates or refreshes a pending organization invitation for an email address and sends the invite email. Returns 502 when the invitation row is persisted but the configured email provider failed to send; the client should surface the error and give the user a retry affordance. Returns 402 with billingUrl when a Free workspace has used its free users: give the user billingUrl to start seat billing, then invite again. Returns 409 org_limit_reached when a Team or Enterprise plan set by OpenWork is full: OpenWork must add seats.",
+      description: "Creates or refreshes a pending organization invitation for an email address and sends the invite email. Returns 502 when the invitation is saved but no email could be sent, including when the deployment has no email service: the invitation and its link stay valid, so tell the user it is saved and offer the invite link (GET /v1/invitations/:invitationId/link) or sending again. Returns 402 with billingUrl when a Free workspace has used its free users: give the user billingUrl to start seat billing, then invite again. Returns 409 org_limit_reached when a Team or Enterprise plan set by OpenWork is full: OpenWork must add seats.",
       responses: {
         200: jsonResponse("Existing invitation refreshed successfully.", invitationResponseSchema),
         201: jsonResponse("Invitation created successfully.", invitationResponseSchema),
@@ -704,7 +711,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
         403: jsonResponse("The caller needs the Invite people permission and a recent sign-in. Inviting with a role other than member also needs Change member roles, and with Permissions on inviting an admin needs every Admin permission; reusing an invitation with Admin team access needs Manage Admin teams.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
         409: jsonResponse("The email address is outside this workspace's allowed domains, or the plan OpenWork set for this workspace has no room for another user.", z.union([inviteEmailDomainNotAllowedSchema, inviteOrgLimitReachedSchema])),
-        502: jsonResponse("The invitation was saved but the email provider rejected or failed to deliver it. Retry by submitting the same email again.", invitationEmailFailedSchema),
+        502: jsonResponse("The invitation was saved but no email was sent, or sending could not be confirmed. Submitting the same email again reuses the invitation and sends again.", invitationEmailFailedSchema),
       },
     }),
     orgPermissionRoute("invitations.manage"),

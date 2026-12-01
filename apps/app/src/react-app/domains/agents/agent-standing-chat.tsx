@@ -1,17 +1,21 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole } from "lucide-react";
+import { CONVERSATION_REFERENCES_MAX, type ConversationReference } from "@openwork/types/conversation-references";
 import type { PersonalAgentStandingChat, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
 
+import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcript-view";
 import { useLocal } from "@/react-app/kernel/local-provider";
+import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
 import { AgentChatDock } from "./agent-chat-dock";
 import { AgentStarterChoices } from "./agent-greeting";
 import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
+import { agentFeatureSnapshotKey } from "./agents-extension";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
 import { agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
 import { AgentChangeRequest } from "./agent-change-request";
@@ -47,9 +51,49 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const paused = Boolean(agent?.agent.pausedAt);
   const sendInProgress = useRef(false);
   const [text, setText] = useState("");
+  const [references, setReferences] = useState<ConversationReference[]>([]);
+  const [mentionOpen, setMentionOpen] = useState(false);
   const [queued, setQueued] = useState<ThreadSend | null>(null);
   const held = useRef<ThreadSend | null>(null);
   const hadRunning = useRef(false);
+  const features = useQuery({
+    queryKey: agentFeatureSnapshotKey(runtime),
+    queryFn: () => runtime.client.getOrgFeatures(runtime.organizationId),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const conversationMentionsEnabled = features.data?.conversationMentions === true;
+  const sessionsQuery = useQuery({
+    queryKey: [...agentsQueryRoot(runtime), "member-sessions"],
+    queryFn: ({ signal }) => runtime.client.listMemberSessions(runtime.organizationId, signal),
+    enabled: conversationMentionsEnabled && mentionOpen,
+    staleTime: 15_000,
+    retry: 1,
+  });
+  const addReference = useCallback((reference: ConversationReference) => {
+    setReferences((current) => {
+      if (current.some((item) => item.key === reference.key) || current.length >= CONVERSATION_REFERENCES_MAX) return current;
+      return [...current, reference];
+    });
+  }, []);
+  const removeReference = useCallback((key: string) => {
+    setReferences((current) => current.filter((item) => item.key !== key));
+  }, []);
+  const conversationMentions = useMemo<TextComposerConversationMentions | undefined>(
+    () => (conversationMentionsEnabled ? {
+      enabled: true,
+      sessions: sessionsQuery.data?.sessions ?? [],
+      data: sessionsQuery.data,
+      loading: sessionsQuery.isPending,
+      error: sessionsQuery.isError,
+      onOpenChange: setMentionOpen,
+      onRetry: () => void sessionsQuery.refetch(),
+      references,
+      onAddReference: addReference,
+      onRemoveReference: removeReference,
+    } : undefined),
+    [conversationMentionsEnabled, sessionsQuery.data, sessionsQuery.isPending, sessionsQuery.isError, sessionsQuery.refetch, references, addReference, removeReference],
+  );
   const hold = (message: ThreadSend | null) => {
     held.current = message;
     setQueued(message);
@@ -59,9 +103,24 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     mutationFn: ({ input }: ThreadSend) => runtime.client.sendPersonalAgentThreadMessage(runtime.organizationId, agentId, input),
     retry: false,
     onMutate: () => queryClient.cancelQueries({ queryKey }),
-    onError: (_error, { input }) => setText((current) => current.trim() ? current : input.message),
+    onError: (error, { input }) => {
+      const isApprovalContinue = input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX);
+      if (isApprovalContinue && error instanceof DenApiError && error.status === 409 && error.code === "personal_agent_chat_busy") {
+        if (!held.current || held.current.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+          hold({ input, createdAt: Date.now() });
+        }
+        return;
+      }
+      if (!isApprovalContinue) {
+        setText((current) => current.trim() ? current : input.message);
+        const previousReferences = input.references;
+        if (previousReferences?.length) setReferences((current) => current.length ? current : [...previousReferences]);
+      }
+    },
     onSuccess: ({ turn }) => {
-      setText((current) => current.trim() === turn.message ? "" : current);
+      if (!turn.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+        setText((current) => current.trim() === turn.message ? "" : current);
+      }
       queryClient.setQueryData<PersonalAgentStandingChat>(queryKey, (data) => {
         if (data?.turns.some((entry) => entry.clientMessageId === turn.clientMessageId)) return data;
         return { turns: [...(data?.turns ?? []), turn] };
@@ -90,13 +149,19 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       return data;
     },
     retry: false,
-    refetchInterval: (query) => query.state.data?.turns.some((turn) => turn.status === "running") ? 1_500 : 15_000,
+    refetchInterval: (query) => (
+      query.state.data?.turns.some((turn) => turn.status === "running") || held.current !== null ? 1_500 : 15_000
+    ),
   });
   const running = thread.data?.turns.some((turn) => turn.status === "running") ?? false;
   const submitted = send.variables?.input;
   const confirmed = submitted && thread.data?.turns.some((turn) => turn.clientMessageId === submitted.clientMessageId);
   const pending = send.isPending && !confirmed ? send.variables : queued ?? undefined;
-  const uncertain = send.isError && !confirmed;
+  const retryingApprovalBusy = Boolean(
+    submitted?.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)
+    && queued?.input.clientMessageId === submitted.clientMessageId,
+  );
+  const uncertain = send.isError && !confirmed && !retryingApprovalBusy;
   const runsActive = agent?.routines.some((routine) => isActiveRun(routine.latestRun)) ?? false;
   const runs = useAgentRunsQuery(runtime, agent ? agentId : null, runsActive);
   const recentRuns = useMemo(() => [...runs.data ?? []].sort((a, b) => a.createdAt - b.createdAt).slice(-5), [runs.data]);
@@ -123,31 +188,50 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     const message = draft.trim();
     if (disabled || !message) return;
     pinned.current = true;
+    const attached = conversationMentionsEnabled && references.length > 0 ? references : [];
     if (busy || queued) {
-      const joined = queued ? `${queued.input.message}\n\n${message}` : message;
+      const queuedUserMessage = queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) ? queued : null;
+      const joined = queuedUserMessage ? `${queuedUserMessage.input.message}\n\n${message}` : message;
       if (joined.length > 16_000) return;
-      hold({ input: { message: joined, clientMessageId: queued?.input.clientMessageId ?? crypto.randomUUID() }, createdAt: queued?.createdAt ?? Date.now() });
+      const mergedReferences = [...(queuedUserMessage?.input.references ?? []), ...attached]
+        .filter((item, index, list) => list.findIndex((other) => other.key === item.key) === index)
+        .slice(0, CONVERSATION_REFERENCES_MAX);
+      hold({
+        input: {
+          message: joined,
+          clientMessageId: queuedUserMessage?.input.clientMessageId ?? crypto.randomUUID(),
+          ...(mergedReferences.length > 0 ? { references: mergedReferences } : {}),
+        },
+        createdAt: queuedUserMessage?.createdAt ?? Date.now(),
+      });
       setText("");
+      setReferences([]);
       return;
     }
     if (sendInProgress.current || message.length > 16_000) return;
     sendInProgress.current = true;
     send.mutate({
-      input: { message, clientMessageId: uncertain && submitted?.message === message ? submitted.clientMessageId : crypto.randomUUID() },
+      input: {
+        message,
+        clientMessageId: uncertain && submitted?.message === message ? submitted.clientMessageId : crypto.randomUUID(),
+        ...(attached.length > 0 ? { references: attached } : {}),
+      },
       createdAt: Date.now(),
     });
     setText("");
+    setReferences([]);
   }
   function continueAfterApproval(requestId: string) {
     if (disabled) return;
     pinned.current = true;
     const clientMessageId = `${APPROVAL_CONTINUE_PREFIX}${requestId.replace(/[^A-Za-z0-9_-]/g, "_").toLowerCase()}`;
     const message = "Approved — continue with the previous request.";
-    if (busy || queued) {
-      if (!queued) hold({ input: { message, clientMessageId }, createdAt: Date.now() });
+    if (busy || queued || sendInProgress.current) {
+      if (!queued || queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+        hold({ input: { message, clientMessageId }, createdAt: Date.now() });
+      }
       return;
     }
-    if (sendInProgress.current) return;
     sendInProgress.current = true;
     send.mutate({ input: { message, clientMessageId }, createdAt: Date.now() });
   }
@@ -183,13 +267,14 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText}
       onSend={submit} disabled={disabled} sending={false}
       onApprovalAllowed={continueAfterApproval}
+      conversationMentions={conversationMentions}
       notice={<>
         {thread.isError && <div role="alert" className="mb-2 flex items-center justify-between gap-3 px-2 text-sm text-dls-secondary">
           {t("agents.chat_load_failed")}
           <Button variant="ghost" size="sm" type="button" onClick={() => void thread.refetch()}>{t("common.retry")}</Button>
         </div>}
         {uncertain && <p role="alert" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_send_failed")}</p>}
-        {queued && <p role="status" data-agent-queued className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_queued", { name: displayName })}</p>}
+        {queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) && <p role="status" data-agent-queued className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_queued", { name: displayName })}</p>}
         {paused && <p role="status" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.panel_admin_paused")}</p>}
       </>}
     />

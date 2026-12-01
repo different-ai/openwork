@@ -89,7 +89,7 @@ import {
   isCloudProviderOutOfSync,
   isGatewayModelReady,
   isLiveGatewaySetConnected,
-  type GatewayConnectProvider,
+  type GatewayConnectTarget,
   resolveCloudProviderCredentials,
 } from "./cloud-provider-config";
 import { dispatchNewProviders, dispatchProviderCatalogChanged } from "../../../../app/lib/provider-events";
@@ -2654,7 +2654,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
   }
 
-  function isGatewayModelAvailable(provider: GatewayConnectProvider, model: { providerID: string; modelID: string }) {
+  function isGatewayModelAvailable(provider: GatewayConnectTarget, model: { providerID: string; modelID: string }) {
     const ready = state.liveGatewayProviders === null
       ? isGatewayModelReady(provider, model, state)
       : Boolean(provider.credentialSetId) && model.providerID === provider.cloudProviderId

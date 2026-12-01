@@ -1,4 +1,5 @@
 import { cloudComputerCall, cloudComputerFor, cloudComputerJson, startCloudComputerBridge } from "./cloud-computer.js";
+import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-catalog.js";
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
@@ -3425,6 +3426,7 @@ function createRoutes(
 
   addRoute(routes, "POST", "/cloud-provider-sync/gateway/refresh", "host-token", async () => {
     ensureWritable(config);
+    invalidateOpenWorkConnectSkillCatalogCache();
     engineV2Preview.refreshGatewayInventory();
     return jsonResponse({ ok: true });
   });

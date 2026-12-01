@@ -4,6 +4,33 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+for (const disabled of [false, true]) {
+  test(`desktop loads packaged Free model settings when Free is ${disabled ? "disabled" : "enabled"}`, async (t) => {
+    const originalEnv = process.env;
+    process.env = { ...originalEnv, OPENWORK_DEV_MODE: "0" };
+    t.after(() => { process.env = originalEnv; });
+    const root = mkdtempSync(join(tmpdir(), "OpenWork #release-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "generated"));
+    const loader = join(root, "desktop-free-release.mjs");
+    copyFileSync(new URL("../electron/desktop-free-release.mjs", import.meta.url), loader);
+    const fixture = Buffer.from("release fixture");
+    writeFileSync(join(root, "generated", "desktop-free-release.mjs"), [
+      'export const version = "1.0.0";',
+      `export const disabled = ${disabled};`,
+      `export const tagKey = "${disabled ? "" : fixture.toString("base64")}";`,
+    ].join("\n"));
+
+    const { applyDesktopFreeBuildSettings, loadDesktopFreeReleaseKey } = await import(pathToFileURL(loader).href);
+    const environment = {};
+    assert.equal(await applyDesktopFreeBuildSettings({ appVersion: "1.0.0", environment }), disabled);
+    assert.deepEqual(environment, disabled ? { OPENWORK_DISABLE_FREE_INFERENCE: "1" } : {});
+    assert.deepEqual(await loadDesktopFreeReleaseKey("1.0.0"), disabled ? null : fixture);
+    assert.equal(await loadDesktopFreeReleaseKey("2.0.0"), null);
+  });
+}
 
 for (const prebuilt of [false, true]) {
   test(`desktop stages compiled runtime modules with a ${prebuilt ? "prebuilt" : "clean"} server`, (t) => {

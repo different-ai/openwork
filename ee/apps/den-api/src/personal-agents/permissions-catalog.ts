@@ -18,7 +18,7 @@ import { externalToolsSearchCacheKey } from "../mcp/external-capabilities.js"
 import { getExternalToolsSearchCache, setExternalToolsSearchCache } from "../mcp/external-tools-search-cache.js"
 import { nativeOperations } from "../mcp/native-capabilities.js"
 import { env } from "../env.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, operationTool } from "./builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, operationTool } from "./builtin-connection.js"
 import { listSponsoredAgentSkills } from "./agent-member.js"
 import { canManagePersonalAgent, type PersonalAgentAccess, type PersonalAgentCaller } from "./access.js"
 import { organizationToolRule, personalAgentOrganizationRules, personalAgentToolRule } from "./org-rules.js"
@@ -63,12 +63,13 @@ function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
 export async function personalAgentToolCatalog(caller: PersonalAgentCaller, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const memberId = normalizeDenTypeId("member", caller.memberId)
-  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead] = await Promise.all([
+  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions] = await Promise.all([
     listTeamsForMember({ organizationId, memberId }),
     personalAgentOrganizationRules(organizationId, { fresh: true }),
     organizationFeatureEnabled(organizationId, "toolPermissions"),
     organizationFeatureEnabled(organizationId, "managedDeployments"),
     organizationFeatureEnabled(organizationId, "gmailThreadRead"),
+    organizationFeatureEnabled(organizationId, "conversationMentions"),
   ])
   const computerOffered = true
   const teamIds = teams.map(({ id }) => id)
@@ -107,8 +108,12 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
     sharedLogin: null, canShareLogin: false, connectionId, name: name.slice(0, 160), available: true,
     ...connectionTools(connectionId, tools, () => false),
   })
+  const openWorkTools: ListedTool[] = [
+    ...operationTools(openWork),
+    ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+  ]
   const catalog: PersonalAgentToolCatalog["connections"] = [
-    builtIn(OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, operationTools(openWork)),
+    builtIn(OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkTools),
     ...(computerOffered ? [builtIn(COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS.map(({ name, title }) => ({ name, title, write: false })))] : []),
     ...native.filter((entry) => entry.connectedForMe).map((entry) => builtIn(entry.id, entry.name, operationTools(nativeOperations(available, entry.nativeProviderKey)))),
   ]

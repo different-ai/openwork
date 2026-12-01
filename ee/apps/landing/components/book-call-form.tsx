@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
+import { readLandingAttribution } from "../lib/attribution";
+import { capturePosthogEvent } from "../lib/posthog-client";
 
 type FormState = "idle" | "loading" | "success" | "error";
 
@@ -61,7 +63,8 @@ export function BookCallForm() {
         body: JSON.stringify({
           ...fields,
           website,
-          startedAt
+          startedAt,
+          attribution: readLandingAttribution()
         })
       });
 
@@ -72,6 +75,9 @@ export function BookCallForm() {
         return;
       }
 
+      capturePosthogEvent("enterprise_contact_submitted", {
+        source_path: window.location.pathname
+      });
       setState("success");
       setFields(initialFields);
     } catch {

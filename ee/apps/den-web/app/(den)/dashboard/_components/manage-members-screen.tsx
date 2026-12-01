@@ -57,6 +57,8 @@ import { RolePicker } from "./role-picker";
 import { useGiveRole } from "./use-give-role";
 import { useDenToast } from "./den-toast";
 import { InviteModelAccessPreview } from "./invite-model-access-preview";
+import { InvitationSaved } from "./invitation-saved";
+import { INVITE_EMAIL_NOTICES, INVITE_SUBMIT_LABELS, InvitationEmailNotSentError, inviteEmailAvailability } from "../../_lib/invitation-email";
 
 export type MembersSection = "members" | "teams" | "roles";
 
@@ -109,6 +111,8 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
     orgError,
     mutationBusy,
     inviteMember,
+    invitationSavedWithoutEmail,
+    dismissInvitationSavedWithoutEmail,
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,
@@ -133,6 +137,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   const [pageError, setPageError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [showInviteForm, setShowInviteForm] = useState(false);
+  const [savedInvitationLink, setSavedInvitationLink] = useState<{ copied: boolean; error: string | null }>({ copied: false, error: null });
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("member");
   const [teamRoleDraft, setTeamRoleDraft] = useState("member");
@@ -229,6 +234,8 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
 
   function resetInviteForm() {
     setFormError(null);
+    dismissInvitationSavedWithoutEmail();
+    setSavedInvitationLink({ copied: false, error: null });
     setInviteEmail("");
     setInviteRole("member");
     setInviteTeamId("");
@@ -338,8 +345,27 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
     );
   }
 
+  const emailDelivery = inviteEmailAvailability(orgContext.deploymentCapabilities);
+  const savedInvitation = invitationSavedWithoutEmail?.organizationId === orgContext.organization.id ? invitationSavedWithoutEmail : null;
   const inviteForm = (
-    <MembersFormDialog open={showInviteForm && access.canInviteMembers} title="Add member" onClose={resetInviteForm} testId="invite-dialog">
+    <MembersFormDialog open={(showInviteForm || Boolean(savedInvitation)) && access.canInviteMembers} title={savedInvitation ? "Invitation saved" : "Add member"} onClose={resetInviteForm} testId="invite-dialog">
+      {savedInvitation ? (
+        <InvitationSaved
+          email={savedInvitation.email}
+          message={savedInvitation.message}
+          copied={savedInvitationLink.copied}
+          copyError={savedInvitationLink.error}
+          onDone={resetInviteForm}
+          onCopyLink={async () => {
+            try {
+              await copyTextWhenReady(getInvitationLink(savedInvitation.invitationId));
+              setSavedInvitationLink({ copied: true, error: null });
+            } catch (error) {
+              setSavedInvitationLink({ copied: false, error: error instanceof Error ? error.message : "Could not copy the invite link." });
+            }
+          }}
+        />
+      ) : (
         <form
           className="grid gap-4"
           onSubmit={async (event) => {
@@ -348,11 +374,16 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
             try {
               const chosen = roles.find((role) => role.value === (canChooseInviteRole ? inviteRole : "member"));
               const state = chosen ? memberRoleStateAfter(chosen) : { role: "member", setId: null };
-              const memberId = await inviteMember({ email: inviteEmail, role: state.role, teamId: inviteTeamPicker ? inviteTeamId || null : undefined });
+              const invited = await inviteMember({ email: inviteEmail, role: state.role, teamId: inviteTeamPicker ? inviteTeamId || null : undefined })
+                .then((memberId) => ({ memberId, emailNotSent: null }), (error: unknown) => {
+                  if (error instanceof InvitationEmailNotSentError) return { memberId: error.memberId, emailNotSent: error };
+                  throw error;
+                });
               if (chosen && state.setId) {
-                if (!memberId) throw new Error(`${inviteEmail} was invited as a Member. Give them ${chosen.label} from their row once they show in the list.`);
-                await setMemberRole.mutateAsync({ memberId, permissionSetId: state.setId });
+                if (!invited.memberId) throw new Error(`${inviteEmail} was invited as a Member. Give them ${chosen.label} from their row once they show in the list.`);
+                await setMemberRole.mutateAsync({ memberId: invited.memberId, permissionSetId: state.setId });
               }
+              if (invited.emailNotSent) return;
               resetInviteForm();
             } catch (error) {
               const paymentRequiredError = getOrgPaymentRequiredError(error);
@@ -424,14 +455,16 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
               gatewayAvailable={orgContext.deploymentCapabilities.version === 1 && orgContext.deploymentCapabilities.aiGateway === true}
             />
           ) : null}
+          {emailDelivery === "available" ? null : <DenNotice tone="info" message={INVITE_EMAIL_NOTICES[emailDelivery]} />}
           {formError ? <DenNotice tone="error" message={formError} /> : null}
           <div className="flex justify-end gap-2 pt-1">
             <ActionButton size="md" onClick={resetInviteForm}>Cancel</ActionButton>
             <DenButton type="submit" data-testid="invite-send" loading={mutationBusy === "invite-member" || setMemberRole.isPending}>
-              Send invite
+              {INVITE_SUBMIT_LABELS[emailDelivery]}
             </DenButton>
           </div>
         </form>
+      )}
     </MembersFormDialog>
   );
 

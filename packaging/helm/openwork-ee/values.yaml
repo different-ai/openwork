@@ -19,6 +19,17 @@ workbot: {}
 
 config:
   databaseMode: mysql
+  database:
+    pool:
+      # Optional MySQL connection pool settings for den-api and gateway pods.
+      # Leave blank to use runtime defaults (connectionLimit: 10, maxIdle:
+      # connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2))),
+      # idleTimeoutMs: 60000, gateway auxConnectionLimit: min(5, connectionLimit)).
+      # Verify total connections across all replicas fit inside MySQL max_connections.
+      connectionLimit: ""
+      maxIdle: ""
+      idleTimeoutMs: ""
+      auxConnectionLimit: ""
   openworkDevMode: "0"
   # Passed to the den-api Node.js process as NODE_OPTIONS at container startup.
   denApiNodeOptions: ""

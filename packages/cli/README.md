@@ -3,6 +3,9 @@
 The `openwork` command signs you in to OpenWork Cloud and administers an
 organization from a terminal, a script, or an agent.
 
+To run the CLI from source and list your organization's members, follow the
+[OpenWork CLI guide](../docs/cloud/cli.mdx).
+
 ```bash
 openwork auth login                      # sign in from the browser with a one-time code
 openwork auth whoami
@@ -90,6 +93,108 @@ openwork audit export --format csv --out audit.csv
 
 A command refuses an option it does not take, and shows its usage, instead of
 ignoring it.
+
+## Setting up a team
+
+```bash
+openwork members add kim@example.com sam@example.com --team Design
+openwork members add --file people.csv
+openwork connectors add slack --everyone
+openwork connectors add erp --url https://erp.example.com/mcp --auth apikey --teams Finance
+openwork models allow opus --everyone
+openwork limits set 50 --per week --everyone
+openwork limits usage sam@example.com
+openwork computers list
+openwork computers create --everyone
+openwork computers create --members sam@example.com --size large
+openwork computers sizes
+openwork computers stop sam@example.com
+```
+
+Commands that give something to people say who it is for: `--everyone`,
+`--teams <ids-or-names>` or `--members <emails>`. With none of them the command
+stops, so a change never reaches more people than you asked for.
+
+- **`members add`** invites many people at once: addresses on the command line,
+  or `--file` with a CSV that has an `email` column (or one address per line).
+  Members and people already invited are skipped, so running it again only
+  reaches the people it missed. Nobody is invited when one address is not an
+  email.
+- **Connectors.** A name from `connectors presets` needs nothing else; any other
+  server needs `--url` and `--auth`. A sign-in connector is added so each person
+  signs in with their own account, unless you pass `--credentials shared`. A key
+  is never passed on a command line: enter it in OpenWork. `connectors access`
+  replaces who can use a connector.
+- **`connectors read-only`** turns off every tool the server does not mark as
+  read-only, and `connectors read-write` allows them all again. When the server
+  marks nothing, the command changes nothing. A tool the service adds later is
+  allowed until you run it again.
+- **`models allow`** takes a model's id or enough of its name to be the only
+  match. It adds access and never takes any away; `models list` shows each grant
+  and `models revoke` takes one back. The provider and its key are set up in
+  OpenWork first.
+- **`limits set`** caps what each person may spend on models in a day, week or
+  month. It is each person's own allowance, not a shared pot. `limits usage`
+  shows what you, or a member you name, have spent. Limits need the
+  organization's model gateway.
+- **`computers list`** shows members' desktops and the cloud computers OpenWork
+  runs for them. `computers disconnect` signs a desktop out; `computers remove`
+  takes a disconnected one off the list.
+- **`computers create`** sets up a cloud computer for the people you name who
+  have none, so it is ready before they first use it. Each person keeps exactly
+  one, so running it again only reaches the people it missed. People without
+  OpenWork Web are skipped; the command never turns it on. So are people who
+  were invited and have not joined yet: run it again once they have. It needs
+  admin computer setup turned on for the organization and the **Set up cloud
+  computers** permission. Every computer is the deployment's default size
+  unless you pass `--size small`, `--size medium` or `--size large`, which
+  needs computer sizes turned on for the organization. A computer that already
+  exists keeps the size it has; the command says so and does not change it.
+- **`computers sizes`** lists the three sizes and which ones this deployment
+  has set up. A size that is not set up is refused by `computers create` and
+  nothing is created. It needs computer sizes turned on and the **View team
+  computers** permission.
+- **`computers stop`** stops a running cloud computer, named by its id, its
+  name or its owner's email. Its files are saved first and it starts again by
+  itself the next time it is needed. A computer in the middle of work is not
+  stopped. The command asks first unless you pass `--force`. It needs admin
+  computer stop turned on for the organization and the **Disconnect team
+  computers** permission.
+
+## Agents
+
+```bash
+openwork agents create "Accounting Bot" --brief "Close the books each month." --connectors erp --budget 80
+openwork agents computer "Accounting Bot" on
+openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri
+openwork agents run "Accounting Bot"
+openwork agents list --all
+openwork agents pause "Accounting Bot"
+openwork agents limit 5
+```
+
+Agents need to be on for the organization.
+
+- **`agents create`** makes an agent you own. It gets a connector only when you
+  can use that connector yourself and it is connected, and the command says how
+  many of the ones you named it was given.
+- **`agents computer`** gives an agent a computer of its own to run commands
+  and read files on, or takes it away with `off`. It is the agent's own
+  computer, never a member's, and it needs computers for agents turned on for
+  the organization. The change applies from the agent's next run; on an agent
+  shared with you it waits for its owner's approval.
+- **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
+  `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
+  is in `--timezone`, or this computer's zone. On an agent shared with you, the
+  routine waits for its owner's approval.
+- **`agents budget`** caps what an agent may spend each month, in dollars. On
+  your own agent it is your limit; on someone else's it is the admin's, and the
+  lower one applies. An agent at its budget starts no new runs until next month.
+- **`agents limit`** shows how many agents each member may have, and
+  `agents limit 5` or `agents limit none` sets it. It counts active agents:
+  someone at the limit archives one before making another, and the agents
+  people already have are kept when the limit is lowered.
+- **`agents list --all`**, **`limit`**, **`pause`** and **`resume`** are for admins.
 
 ## Configuration as a file
 

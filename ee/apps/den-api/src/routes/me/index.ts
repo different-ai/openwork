@@ -26,9 +26,10 @@ import type { AuthContextVariables } from "../../session.js"
 import { calculateDesktopPolicyForOrgMember } from "../../desktop-policies.js"
 import { readAgentPermissionRulesForMember } from "../../agent-permissions.js"
 import { desktopConfigDefaultModel } from "../../default-model.js"
+import { listTeamsForMember } from "../../member-teams.js"
 import { readPromptsForMember } from "../../prompts.js"
 import { memberPromptsSchema } from "@openwork/types/den/prompts"
-import { getOrganizationFeatures, requireFeature } from "../../features.js"
+import { requireFeature } from "../../features.js"
 import { DenEmailSendError, sendEmail } from "../../utils/email/send-email.js"
 import { findSsoAccessBlock, listMemberSsoSignIns, ssoRequiredErrorBody, ssoSignInUrl } from "../../organization-sso-access.js"
 import { registerMeActivationRoutes } from "./activation.js"
@@ -552,15 +553,29 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
     }),
     orgMemberRoute(),
     async (c) => {
-      const organization = c.get("organizationContext").organization
-      const currentMember = c.get("organizationContext").currentMember
+      const { organization, currentMember, features } = c.get("organizationContext")
       const metadata = normalizeOrganizationMetadata(organization.metadata).metadata
-      const desktopPolicy = await calculateDesktopPolicyForOrgMember({
-        organizationId: organization.id,
-        orgMemberId: currentMember.id,
-      })
-      const features = await getOrganizationFeatures(organization.id, { userId: currentMember.userId })
-      const rules = await readAgentPermissionRulesForMember({ organizationId: organization.id, orgMemberId: currentMember.id })
+      const memberTeams = await listTeamsForMember({ organizationId: organization.id, memberId: currentMember.id })
+      const [desktopPolicy, rules, defaultModel] = await Promise.all([
+        calculateDesktopPolicyForOrgMember({
+          organizationId: organization.id,
+          orgMemberId: currentMember.id,
+          memberRole: currentMember.directRole,
+          teamIds: memberTeams.map((team) => team.id),
+          adminViaTeam: currentMember.adminTeams.length > 0,
+        }),
+        readAgentPermissionRulesForMember({
+          organizationId: organization.id,
+          orgMemberId: currentMember.id,
+          teams: memberTeams,
+        }),
+        desktopConfigDefaultModel({
+          organizationId: organization.id,
+          memberId: currentMember.id,
+          teams: memberTeams,
+          verifiedActiveMember: true,
+        }),
+      ])
       const supportsBrowserUploads = c.req.header("X-OpenWork-Browser-Upload-Permissions") === "1"
       const supportsFileSends = c.req.header("X-OpenWork-File-Send-Permissions") === "1"
       const supportsSandboxOnly = c.req.header(AGENT_SANDBOX_ONLY_CAPABILITY_HEADER) === "1"
@@ -570,7 +585,6 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       const agentPermissions = {
         rules: agentPermissionRulesForClient(rules, { browserUploads: supportsBrowserUploads, fileSends: supportsFileSends, sandboxOnly: supportsSandboxOnly, sandboxModes: supportsSandboxModes, privateValues: supportsPrivateValues, mcpSkills: supportsMcpSkills }),
       }
-      const defaultModel = await desktopConfigDefaultModel({ organizationId: organization.id, memberId: currentMember.id })
       const automations = automationAvailabilityFor({
         metadata: organization.metadata,
         headlessRunnerConfigured: headlessAutomationsConfigured(),

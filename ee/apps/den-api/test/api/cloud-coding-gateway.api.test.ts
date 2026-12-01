@@ -25,7 +25,7 @@ const root = "/v1/cloud-coding"
 const gateway = `${root}/gateway`
 const approvals = `${root}/approvals`
 const fullName = "acme/storefront"
-const initial = { "README.md": "Original\n", "src/keep.ts": "keep\n", "src/remove.ts": "remove\n", "LICENSE": "license\n" }
+const initial = { "README.md": "Original\n", "src/keep.ts": "keep\n", "src/remove.ts": "remove\n", "LICENSE": "license\n", "scripts/run.sh": { contents: "#!/bin/sh\necho run\n", mode: "100755" as const } }
 const baseSha = await github.seedRepository(fullName, initial)
 await github.seedRepository("acme/billing-api", initial)
 const repoRecord = { id: 11, full_name: fullName, default_branch: "main", private: true, archived: false }
@@ -127,6 +127,20 @@ const restoreOut = intercept(process.stdout)
 const restoreErr = intercept(process.stderr)
 after(() => { restoreOut(); restoreErr() })
 
+test("disconnecting an approval poll leaves the approval pending", async () => {
+  const task = await newTask()
+  const approval = await requested(task, change("disconnect-during-poll"))
+  const path = `/push-approvals/${approval.id}`
+  const response = await den.app.request(`${gateway}${path}?waitMs=25000`, {
+    headers: { authorization: `Bearer ${task.token}` },
+    signal: AbortSignal.timeout(150),
+  })
+
+  assert.equal(response.status, 499)
+  assert.equal(await response.text(), "")
+  assert.equal(envelope.parse(status(await task.call("GET", path), 200)).approval.status, "pending")
+})
+
 test("setup, read-only clone, signed-in decision, exact Git commit and one pull request", async () => {
   const task = await newTask()
   const repeated = save(await den.request(null, "POST", `${gateway}/setup`, { body: { code: task.setupCode } }))
@@ -152,6 +166,7 @@ test("setup, read-only clone, signed-in decision, exact Git commit and one pull 
   const changeSet = change("openwork/update-storefront")
   const approval = await requested(task, changeSet)
   assert.equal(approval.status, "pending")
+  assert.equal(approval.headSha, null)
   assert.equal(approval.branch, changeSet.branch)
   assert.equal(approval.baseBranch, "main")
   assert.equal(approval.fileCount, 3)
@@ -164,26 +179,29 @@ test("setup, read-only clone, signed-in decision, exact Git commit and one pull 
   assert.equal(envelope.parse(status(await waiting, 200)).approval.status, "approved")
   assert.deepEqual(github.writes, [])
   const pushed = cloudCodingPushResultSchema.parse(status(await push(task, approval.id, changeSet), 200))
-  assert.equal(pushed.headSha, approval.headSha)
+  assert.equal(pushed.approval.headSha, pushed.headSha)
   const commit = await github.readBranch(fullName, changeSet.branch)
   assert.ok(commit)
-  assert.equal(commit.sha, approval.headSha)
+  assert.equal(commit.sha, pushed.headSha)
   assert.equal(commit.parent, baseSha)
+  assert.equal(commit.signed, true)
   assert.match(commit.author ?? "", /^Maya Chen <1\+maya-chen@users\.noreply\.github\.com> \d+ \+0000$/)
-  assert.equal(commit.committer, commit.author)
+  assert.match(commit.committer ?? "", /^GitHub <noreply@github\.com> \d+ \+0000$/)
   assert.equal(commit.message, "Update storefront\n\nAdd the new page.\n")
-  assert.deepEqual(Object.fromEntries(commit.files.map(row => [row.path, row.contents.toString()])), { "LICENSE": "license\n", "README.md": "Updated\n", "src/keep.ts": "keep\n", "src/new.ts": "new\n" })
+  assert.deepEqual(Object.fromEntries(commit.files.map(row => [row.path, row.contents.toString()])), { "LICENSE": "license\n", "README.md": "Updated\n", "scripts/run.sh": "#!/bin/sh\necho run\n", "src/keep.ts": "keep\n", "src/new.ts": "new\n" })
   const pr = cloudCodingOpenedPullRequestSchema.parse(status(await open(task, approval.id), 200))
   assert.deepEqual(cloudCodingOpenedPullRequestSchema.parse(status(await open(task, approval.id), 200)), pr)
   status(await task.call("GET", "/task"), 200)
   refuses(await task.call("POST", "/read-token"), 401, "task_closed")
   assert.deepEqual(github.writes.filter(row => row.path.endsWith("/pulls")), [{ kind: "user", path: `/repos/${fullName}/pulls` }])
+  assert.ok(github.writes.some(row => row.kind === "user" && row.path === "/graphql"))
   assert.equal(github.pulls.get(fullName)?.[0]?.user.login, "maya-chen")
   const overview = cloudCodingOverviewSchema.parse(status(save(await own("GET", root)), 200))
   const item = overview.pullRequests.find(item => item.number === pr.number)
   assert.deepEqual(item?.openedBy, { name: "Maya Chen", memberId: org.owner.memberId })
   assert.equal(item?.url, pr.url)
   const detail = cloudCodingPushApprovalSchema.parse(status(save(await own("GET", `${approvals}/${approval.id}`)), 200))
+  assert.equal(detail.headSha, pushed.headSha)
   assert.deepEqual(detail.pullRequest, { number: pr.number, url: pr.url, state: "open" })
 })
 
@@ -310,19 +328,49 @@ for (const restriction of ["repository removed", "repository archived", "feature
   })
 }
 
-test("github without write access or with unexpected blob SHA cannot create a ref", async () => {
+test("github without write access or with unexpected blob or tree SHA refuses safely", async () => {
   const { current, approval, changeSet } = await approved("openwork/no-write")
   const before = refWrites()
   github.addUser({ ...mayaGithub, writableRepositoryIds: [] })
   try {
     refuses(await push(current, approval.id, changeSet), 502, "github_refused")
     assert.equal(envelope.parse(status(await current.call("GET", `/push-approvals/${approval.id}`), 200)).approval.status, "approved")
-    assert.equal(refWrites(), before)
+    assert.equal(refWrites(), before + 1)
+    assert.equal(await github.readBranch(fullName, changeSet.branch), null)
   } finally { github.addUser(mayaGithub) }
-  github.faults.wrongNextBlobSha = true
+  github.faults.wrongNextCommitTreeSha = true
   refuses(await push(current, approval.id, changeSet), 422, "commit_mismatch")
-  assert.equal(envelope.parse(status(await current.call("GET", `/push-approvals/${approval.id}`), 200)).approval.status, "approved")
-  assert.equal(refWrites(), before)
+
+  const execChange = { ...change("openwork/exec-bad-blob"), files: [{ path: "scripts/new.sh", mode: "100755" as const, contentBase64: Buffer.from("#!/bin/sh\necho hi\n").toString("base64") }] }
+  const execTask = await newTask()
+  const execApproval = await requested(execTask, execChange)
+  status(await decision(execApproval.id), 200)
+  const beforeExec = refWrites()
+  github.faults.wrongNextBlobSha = true
+  refuses(await push(execTask, execApproval.id, execChange), 422, "commit_mismatch")
+  assert.equal(envelope.parse(status(await execTask.call("GET", `/push-approvals/${execApproval.id}`), 200)).approval.status, "approved")
+  assert.equal(refWrites(), beforeExec)
+})
+
+test("editing an existing executable signs via GraphQL; adding a new executable preserves mode 100755", async () => {
+  const editTask = await newTask()
+  const editChange = { ...change("openwork/edit-exec"), files: [{ path: "scripts/run.sh", mode: "100755" as const, contentBase64: Buffer.from("#!/bin/sh\necho updated\n").toString("base64") }] }
+  const editApproval = await requested(editTask, editChange)
+  status(await decision(editApproval.id), 200)
+  const editPushed = cloudCodingPushResultSchema.parse(status(await push(editTask, editApproval.id, editChange), 200))
+  const editBranch = await github.readBranch(fullName, editChange.branch)
+  assert.equal(editBranch?.sha, editPushed.headSha)
+  assert.equal(editBranch?.signed, true)
+  assert.equal(editBranch?.files.find(entry => entry.path === "scripts/run.sh")?.mode, "100755")
+
+  const addTask = await newTask()
+  const addChange = { ...change("openwork/add-exec"), files: [{ path: "scripts/deploy.sh", mode: "100755" as const, contentBase64: Buffer.from("#!/bin/sh\necho deploy\n").toString("base64") }] }
+  const addApproval = await requested(addTask, addChange)
+  status(await decision(addApproval.id), 200)
+  const addPushed = cloudCodingPushResultSchema.parse(status(await push(addTask, addApproval.id, addChange), 200))
+  const addBranch = await github.readBranch(fullName, addChange.branch)
+  assert.equal(addBranch?.sha, addPushed.headSha)
+  assert.equal(addBranch?.files.find(entry => entry.path === "scripts/deploy.sh")?.mode, "100755")
 })
 
 test("approval isolation, only a session can decide, retries deduplicate and newer requests supersede", async () => {
@@ -374,21 +422,40 @@ test("two concurrent pushes create exactly one ref", async () => {
   const { current, approval, changeSet } = await approved("openwork/concurrent")
   const before = refWrites()
   const answers = await Promise.all([push(current, approval.id, changeSet), push(current, approval.id, changeSet)])
-  assert.ok(answers.some(result => result.status === 200), answers.map(summary).join("; "))
+  const succeeded = answers.filter(result => result.status === 200)
+  assert.equal(succeeded.length, 1, answers.map(summary).join("; "))
+  const branch = await github.readBranch(fullName, changeSet.branch)
+  assert.ok(branch)
+  assert.equal(branch.signed, true)
   for (const result of answers) {
-    if (result.status === 200) assert.equal(cloudCodingPushResultSchema.parse(result.body).headSha, approval.headSha)
+    if (result.status === 200) assert.equal(cloudCodingPushResultSchema.parse(result.body).headSha, branch.sha)
     else refuses(result, 409, "approval_used")
   }
   assert.equal(refWrites(), before + 1)
 })
 
-test("a lost ref response is resolved by checking the existing branch", async () => {
-  const { current, approval, changeSet } = await approved("openwork/lost-response")
-  const before = refWrites()
+test("a lost ref or commit response is resolved cleanly on retry", async () => {
+  const { current, approval, changeSet } = await approved("openwork/lost-ref-response")
+  const beforeRef = refWrites()
   github.faults.loseNextRefResponse = true
   refuses(await push(current, approval.id, changeSet), 502, "github_refused")
-  assert.equal(cloudCodingPushResultSchema.parse(status(await push(current, approval.id, changeSet), 200)).headSha, approval.headSha)
-  assert.equal(refWrites(), before + 1)
+  const refRecovered = cloudCodingPushResultSchema.parse(status(await push(current, approval.id, changeSet), 200))
+  const refBranch = await github.readBranch(fullName, changeSet.branch)
+  assert.equal(refRecovered.headSha, refBranch?.sha)
+  assert.equal(refBranch?.signed, true)
+  assert.equal(refWrites(), beforeRef + 1)
+
+  const second = await approved("openwork/lost-commit-response")
+  const beforeCommitRefs = refWrites()
+  const beforeGraphql = github.writes.filter(row => row.path === "/graphql").length
+  github.faults.loseNextCommitResponse = true
+  refuses(await push(second.current, second.approval.id, second.changeSet), 502, "github_refused")
+  const commitRecovered = cloudCodingPushResultSchema.parse(status(await push(second.current, second.approval.id, second.changeSet), 200))
+  const commitBranch = await github.readBranch(fullName, second.changeSet.branch)
+  assert.equal(commitRecovered.headSha, commitBranch?.sha)
+  assert.equal(commitBranch?.signed, true)
+  assert.equal(refWrites(), beforeCommitRefs + 1)
+  assert.equal(github.writes.filter(row => row.path === "/graphql").length, beforeGraphql + 1)
 })
 
 test("audit rows, logs, and non-token response fields contain no credentials", async () => {

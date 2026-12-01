@@ -57,7 +57,7 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
     error: "needs_approval",
     message: context.kind === "automation"
       ? `${title} needs a yes from a person first. I asked in OpenWork, on this Automation. Do not try it again in this run: finish what you can and say what is waiting.`
-      : `${title} needs your yes first. I asked in OpenWork: approve it there, then ask me to try again.`,
+      : `${title} needs your yes first. I asked in OpenWork. Do not try it again yet: say in one short sentence what you asked to use; OpenWork continues automatically once approved.`,
     retryable: false, sameArgumentsRetryable: false,
   }
 }

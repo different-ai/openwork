@@ -35,7 +35,7 @@ const agents = "/v1/org/personal-agents"
 const policyPath = "/v1/org/personal-agent-policy"
 const eventsPath = "/v1/org/personal-agent-events"
 const brief = "Private instructions to collect the morning bug reports."
-const emptyPolicy = { toolPolicy: { connections: {}, tools: {} }, monthlyBudgetMicros: null, shareMode: "everyone", sharedLogins: false, rules: "" }
+const emptyPolicy = { toolPolicy: { connections: {}, tools: {} }, monthlyBudgetMicros: null, shareMode: "everyone", sharedLogins: false, rules: "", maxAgentsPerMember: null }
 
 function agentRoutes(id: string) {
   return [
@@ -228,7 +228,7 @@ test("admins can manage agents across owners without getting their briefs", asyn
   const rules = "Summarize decisions without quoting internal messages."
   const policy = {
     toolPolicy: { connections: {}, tools: { [connectionId]: { create_issue: "block", update_issue: "ask", list_issues: "allow" } } },
-    monthlyBudgetMicros: 200_000, shareMode: "admins", sharedLogins: true, rules,
+    monthlyBudgetMicros: 200_000, shareMode: "admins", sharedLogins: true, rules, maxAgentsPerMember: null,
   }
   const stored = await asLee("PUT", policyPath, { ...policy, rules: `  ${rules}  ` })
   assert.equal(stored.status, 200, summary(stored))

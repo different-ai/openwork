@@ -111,7 +111,7 @@ async function seed(options: { private?: boolean; status?: typeof Approval.$infe
   const branch = `openwork/acme-${sequence}`
   await db.transaction(async (tx) => {
     await tx.insert(Task).values({ id: taskId, organizationId, orgMembershipId: memberId, repositoryId, githubRepositoryId: 11, repositoryFullName: fullName, baseBranch: "main", title: "Update storefront", status: "awaiting_approval", surface: "slack", runTokenId: token.tokenId })
-    await tx.insert(Approval).values({ id, taskId, organizationId, orgMembershipId: memberId, githubRepositoryId: 11, repositoryFullName: fullName, branch, baseBranch: "main", baseSha: sha, treeSha: sha, headSha: sha, commitTime: 1900000000, authorName: "Maya Chen", authorEmail: "maya@acme.dev", commitMessage: "Update storefront", title: "Update storefront", expiresAt: new Date(Date.now() + 3_600_000), status: options.status ?? "pending", summary: { files: Array.from({ length: 6 }, (_, i) => ({ path: `src/file${i}.ts`, change: "modified" })), fileCount: 6, tests: { status: "passed", command: null, summary: null } } })
+    await tx.insert(Approval).values({ id, taskId, organizationId, orgMembershipId: memberId, githubRepositoryId: 11, repositoryFullName: fullName, branch, baseBranch: "main", baseSha: sha, treeSha: sha, headSha: null, commitTime: 1900000000, authorName: "Maya Chen", authorEmail: "maya@acme.dev", commitMessage: "Update storefront", title: "Update storefront", expiresAt: new Date(Date.now() + 3_600_000), status: options.status ?? "pending", summary: { files: Array.from({ length: 6 }, (_, i) => ({ path: `src/file${i}.ts`, change: "modified" })), fileCount: 6, tests: { status: "passed", command: null, summary: null } } })
     const [task] = await tx.select().from(Task).where(eq(Task.id, taskId))
     const [approval] = await tx.select().from(Approval).where(eq(Approval.id, id))
     assert.ok(task && approval)
@@ -160,8 +160,8 @@ test("posts one private-thread request with the exact decision and summary block
   assert.equal(msg.body.channel, f.reply.channel)
   assert.equal(msg.body.thread_ts, f.reply.threadTs)
   const body = visible(msg.body)
-  for (const text of [f.branch, "6 files changed", "src/file4.ts", "and 1 more", sha.slice(0, 7), "Tests passed", "Nothing has been sent to GitHub yet. Only <@UMAYA> can approve.", `/dashboard/cloud-coding/approvals/${f.id}|Open in OpenWork`, `cloud_coding_approval:${f.id}:allow_once`, `cloud_coding_approval:${f.id}:deny`]) assert.ok(body.includes(text), body)
-  assert.doesNotMatch(body, /src\/file5.ts/)
+  for (const text of [f.branch, "6 files changed", "src/file4.ts", "and 1 more", "Tests passed", "Nothing has been sent to GitHub yet. Only <@UMAYA> can approve.", `/dashboard/cloud-coding/approvals/${f.id}|Open in OpenWork`, `cloud_coding_approval:${f.id}:allow_once`, `cloud_coding_approval:${f.id}:deny`]) assert.ok(body.includes(text), body)
+  assert.doesNotMatch(body, /Commit:|src\/file5\.ts/)
   assert.equal((await click(f, { decision: "deny" })).status, 200)
   await until(async () => (await notices(f.id))?.shownStatus === "denied")
 })

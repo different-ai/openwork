@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ToolApproval, ToolApprovalDecision } from "@openwork/types/den/tool-permissions";
 import { toast } from "sonner";
@@ -57,8 +58,23 @@ export function useApprovalDecision(scope: ToolApprovalsScope, approval: ToolApp
   });
 }
 
-function PendingChatApproval({ scope, approval }: { scope: ToolApprovalsScope; approval: ToolApproval }) {
-  const decision = useApprovalDecision(scope, approval, (choice) => {
+function PendingChatApproval({
+  scope,
+  approval,
+  hasMorePending,
+  onAfterDecide,
+}: {
+  scope: ToolApprovalsScope;
+  approval: ToolApproval;
+  hasMorePending: boolean;
+  onAfterDecide?: (choice: ToolApprovalDecision, hasMorePending: boolean) => boolean | Promise<boolean>;
+}) {
+  const decision = useApprovalDecision(scope, approval, async (choice) => {
+    const continued = (await onAfterDecide?.(choice, hasMorePending)) === true;
+    if (continued) {
+      toast.success(t("tool_approvals.chat_allowed_continuing"));
+      return;
+    }
     toast.success(t(choice === "allow_once" ? "tool_approvals.chat_allowed" : "tool_approvals.chat_denied"));
   });
 
@@ -68,14 +84,40 @@ function PendingChatApproval({ scope, approval }: { scope: ToolApprovalsScope; a
     }} />;
 }
 
-export function ChatApprovalDock({ scope, completedAt }: { scope: ToolApprovalsScope; completedAt: number }) {
+export function ChatApprovalDock({
+  scope,
+  completedAt,
+  onAllowed,
+}: {
+  scope: ToolApprovalsScope;
+  completedAt: number;
+  onAllowed?: () => void | Promise<void>;
+}) {
   const query = useToolApprovals(scope);
   const approvals = approvalsForSurface(query.data?.items ?? [], "chat");
+  const allowedInBatch = useRef(false);
+  const handleAfterDecide = async (choice: ToolApprovalDecision, hasMorePending: boolean) => {
+    if (choice === "allow_once") allowedInBatch.current = true;
+    if (!hasMorePending && allowedInBatch.current && onAllowed) {
+      allowedInBatch.current = false;
+      await onAllowed();
+      return true;
+    }
+    return false;
+  };
   return <>
     {completedAt > 0 && <ApprovalRefresh key={completedAt} scope={scope} completedAt={completedAt} />}
     {(approvals.length > 0 || query.isError) && <div data-tool-approvals data-composer-interaction="tool-approval">
       {query.isError && <div className="border-b border-dls-border px-4 py-3"><ApprovalLoadError onRetry={() => void query.refetch()} /></div>}
-      {approvals.map((approval) => <PendingChatApproval key={approval.id} scope={scope} approval={approval} />)}
+      {approvals.map((approval) => (
+        <PendingChatApproval
+          key={approval.id}
+          scope={scope}
+          approval={approval}
+          hasMorePending={approvals.length > 1}
+          onAfterDecide={onAllowed ? handleAfterDecide : undefined}
+        />
+      ))}
     </div>}
   </>;
 }

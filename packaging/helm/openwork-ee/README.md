@@ -601,9 +601,13 @@ The existing Secret must contain the keys listed under `secret.keys`, especially
 - `BETTER_AUTH_SECRET`
 - `DEN_DB_ENCRYPTION_KEY`
 
-Set optional `DATABASE_REDIS_URL` to enable Den API Redis-backed session and query caching. Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
+Set `DATABASE_REDIS_URL` to enable Den API Redis-backed session, membership, feature, and inventory caching. Redis is required before raising `denApi.replicaCount` above `1` (without Redis, cross-pod workflow authoring receipts fail and cache lookups fall back to MySQL). Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
 
-Redis cache examples:
+Because `den-api` mounts the Secret with `envFrom`, keep the Secret key named literally `DATABASE_REDIS_URL` (do not remap it through `secret.keys.databaseRedisUrl`). When `secret.create: false` (`secret.existingSecret`), editing an external Secret does not trigger a rollout automatically, so run `kubectl -n <namespace> rollout restart deployment -l "app.kubernetes.io/instance=<release>,app.kubernetes.io/component=den-api"` afterward.
+
+Configure Redis with `AUTH`, `maxmemory-policy volatile-lru`, and enough memory to keep `evicted_keys` at `0` (persistence is optional). Auth, membership, and feature caches fail open to MySQL if Redis is unreachable, while workflow authoring receipts fail closed. See [Add Redis and scale Den API on Kubernetes](../../../packages/docs/self-host/scale-kubernetes.mdx) for the staged rollout and verification steps.
+
+Redis cache examples (`secret.create: true`):
 
 ```yaml
 secret:
@@ -1201,9 +1205,63 @@ config:
   denApiNodeOptions: "--max-old-space-size=4096"
 ```
 
+Leave `config.denApiNodeOptions` empty by default so Node.js sizes its heap automatically from the container memory limit. If you set `--max-old-space-size` explicitly, keep it roughly 25% below `denApi.resources.limits.memory` (for example `1536` for a `2Gi` limit, or at least a `6Gi` limit for `4096`) to leave headroom for non-heap memory and avoid OOMKills.
+
 `--use-openssl-ca` only changes how Node reads operating-system trust. It does
 not create or mount a private CA bundle into the container; use `customCa` for
 that.
+
+## MySQL Connection Pool
+
+When `config.databaseMode` is `mysql`, Den API and Gateway pods read optional
+pool settings from `config.database.pool` via the shared ConfigMap. Leave keys
+blank to keep the runtime defaults:
+
+| Value | Environment variable | Default | Valid range |
+| --- | --- | --- | --- |
+| `config.database.pool.connectionLimit` | `DATABASE_POOL_CONNECTION_LIMIT` | `10` | `1` to `1000` |
+| `config.database.pool.maxIdle` | `DATABASE_POOL_MAX_IDLE` | `connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2)))` | `0` to `1000` (clamped to `connectionLimit`) |
+| `config.database.pool.idleTimeoutMs` | `DATABASE_POOL_IDLE_TIMEOUT_MS` | `60000` | `1000` to `86400000` |
+| `config.database.pool.auxConnectionLimit` | `DATABASE_POOL_AUX_CONNECTION_LIMIT` | `min(5, connectionLimit)` | `1` to `1000` |
+
+```yaml
+config:
+  database:
+    pool:
+      connectionLimit: 15
+      maxIdle: 8
+      idleTimeoutMs: 60000
+      auxConnectionLimit: 5
+```
+
+Keep `maxIdle` strictly lower than `connectionLimit` if you rely on
+`idleTimeoutMs`. In `mysql2`, the idle-connection sweeper only runs when
+`maxIdle < connectionLimit`, so setting `maxIdle === connectionLimit` disables
+idle connection expiry.
+
+Set `denApi.env` or `gateway.env` if one workload needs different pool limits
+from the shared ConfigMap values. PlanetScale mode (`config.databaseMode: planetscale`)
+uses HTTP queries and ignores these pool settings.
+
+### Sizing against MySQL `max_connections`
+
+Before raising pool limits or replica counts, check your MySQL server budget
+with `SHOW VARIABLES LIKE 'max_connections';` (standard MySQL defaults to `151`).
+Compute worst-case steady-state connections across all replicas:
+
+- Each `den-api` pod opens up to `connectionLimit` connections (multiply by `2`
+  if a read replica user shares the same MySQL server).
+- Each `gateway` pod opens up to `connectionLimit` connections for its primary
+  pool plus up to `2 * auxConnectionLimit` connections for its lazy usage-write
+  and free-auto pools (multiply by `2` if a read replica user shares the same
+  MySQL server).
+- Keep headroom for migration jobs, administrative connections, and rolling
+  updates where old and new pods overlap briefly.
+
+For example, with default settings (`connectionLimit: 10`, `auxConnectionLimit: 5`),
+`2` Den API pods and `2` Gateway pods use at most `2 * 10 + 2 * (10 + 2 * 5) = 60`
+steady-state connections (up to `120` during a simultaneous full surge), leaving
+room inside the default `151` limit.
 
 ## Service Exposure
 
@@ -1663,4 +1721,6 @@ Readiness probes use dependency-aware endpoints:
 
 ## Worker Provisioning Recovery
 
-`den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` unless your worker provider operations are idempotent or you add external leader election.
+When cloud worker provisioning is enabled (`config.provisioner.mode` is not `stub`), `den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` when cloud worker provisioning is active unless your worker provider operations are idempotent or you add external leader election.
+
+For standard self-hosted Den, AI Gateway, and Workbot deployments without cloud worker provisioning (`config.provisioner.mode: stub`), `denApi.replicaCount` can be greater than `1` once `DATABASE_REDIS_URL` is configured and MySQL `max_connections` has headroom for all replicas plus rolling surge and migration jobs.

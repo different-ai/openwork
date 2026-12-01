@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
-import { and, asc, eq, inArray, isNotNull, lt } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable, MemberTable, PersonalAgentChatTable, PersonalAgentRevisionTable, PersonalAgentShareTable, PersonalAgentTable } from "@openwork-ee/den-db/schema"
-import { createDenTypeId, isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { and, asc, count, eq, inArray, isNotNull, lt } from "@openwork-ee/den-db/drizzle"
+import { AuthUserTable, MemberTable, PersonalAgentChatTable, PersonalAgentOrgPolicyTable, PersonalAgentRevisionTable, PersonalAgentShareTable, PersonalAgentTable } from "@openwork-ee/den-db/schema"
+import { createDenTypeId, isDenTypeId, normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { EMPTY_PERSONAL_AGENT_TOOL_POLICY } from "@openwork/types/den/personal-agents"
 import type {
   CreatePersonalAgent,
@@ -32,6 +32,26 @@ type AgentRow = typeof PersonalAgentTable.$inferSelect
 type RevisionRow = typeof PersonalAgentRevisionTable.$inferSelect
 type Scope = { organizationId: string; ownerMemberId: string; isOrgAdmin?: boolean }
 type Definition = Pick<PersonalAgentRevision, "brief" | "defaultExecutionTarget" | "monthlyBudgetMicros">
+
+export class PersonalAgentLimitReachedError extends Error {
+  constructor(readonly limit: number) {
+    super("personal_agent_limit_reached")
+  }
+}
+
+async function refuseAgentPastOrganizationLimit(tx: PersonalAgentTransaction, organizationId: DenTypeId<"organization">, ownerMemberId: DenTypeId<"member">) {
+  const [policy] = await tx.select({ limit: PersonalAgentOrgPolicyTable.max_agents_per_member }).from(PersonalAgentOrgPolicyTable)
+    .where(eq(PersonalAgentOrgPolicyTable.organization_id, organizationId)).limit(1).for("share")
+  if (policy?.limit === null || policy?.limit === undefined) return
+  await tx.select({ id: MemberTable.id }).from(MemberTable)
+    .where(and(eq(MemberTable.id, ownerMemberId), eq(MemberTable.organizationId, organizationId))).limit(1).for("update")
+  const [owned] = await tx.select({ agents: count() }).from(PersonalAgentTable).where(and(
+    eq(PersonalAgentTable.organization_id, organizationId),
+    eq(PersonalAgentTable.owner_member_id, ownerMemberId),
+    eq(PersonalAgentTable.state, "active"),
+  ))
+  if ((owned?.agents ?? 0) >= policy.limit) throw new PersonalAgentLimitReachedError(policy.limit)
+}
 
 function mapAgent(row: AgentRow): PersonalAgent {
   return {
@@ -201,6 +221,7 @@ export const personalAgentRepository = {
       await db.transaction(async (tx) => {
         const organizationId = normalizeDenTypeId("organization", input.organizationId)
         const ownerMemberId = normalizeDenTypeId("member", input.ownerMemberId)
+        await refuseAgentPastOrganizationLimit(tx, organizationId, ownerMemberId)
         const agentMemberId = await insertAgentMemberRow(tx, { organizationId, sponsorMemberId: ownerMemberId })
         await tx.insert(PersonalAgentRevisionTable).values({
           id: revisionId,
