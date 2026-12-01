@@ -3,6 +3,9 @@
 The `openwork` command signs you in to OpenWork Cloud and administers an
 organization from a terminal, a script, or an agent.
 
+To run the CLI from source and list your organization's members, follow the
+[OpenWork CLI guide](../docs/cloud/cli.mdx).
+
 ```bash
 openwork auth login                      # sign in from the browser with a one-time code
 openwork auth whoami
