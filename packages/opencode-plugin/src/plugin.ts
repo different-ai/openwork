@@ -463,7 +463,11 @@ export function createPlugin(deps: { fetch?: Fetch; now?: () => number; retryMs?
           console.warn(`[OpenWork] ${message}`)
         })
       }
-      const graph = await registerOrgGraph(ctx, { fetch: fetcher, apiBaseUrl: () => options.apiBaseUrl, now })
+      let closeGraph: (() => Promise<void>) | null = null
+      void registerOrgGraph(ctx, { fetch: fetcher, apiBaseUrl: () => options.apiBaseUrl, now }).then((close) => {
+        if (disposed) return close()
+        closeGraph = close
+      }).catch(() => {})
       void refresh()
       const events = new AbortController()
       void (async () => {
@@ -495,7 +499,7 @@ export function createPlugin(deps: { fetch?: Fetch; now?: () => number; retryMs?
         stopStream()
         clearInterval(timer)
         events.abort()
-        await graph()
+        await closeGraph?.()
         await remoteLoading
         await remote.current?.close()
       }
