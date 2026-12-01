@@ -57,9 +57,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     presets: { usage: "connectors presets", summary: "List the services OpenWork can add by name", run: connectors.presets },
     add: { usage: `connectors add <name> [--url <url>] [--auth oauth|apikey|none] [--name <label>] [--credentials personal|shared] ${AUDIENCE_USAGE}`, summary: "Add a connector for everyone, teams or people", run: connectors.add },
     access: { usage: `connectors access <id-or-name> ${AUDIENCE_USAGE}`, summary: "Replace who can use a connector", run: connectors.access },
-    tools: { usage: "connectors tools <id-or-name>", summary: "List a connector's tools and which can change something", run: connectors.tools },
-    "read-only": { usage: "connectors read-only <id-or-name>", summary: "Turn off every tool that can change something", run: connectors.readOnly },
-    "read-write": { usage: "connectors read-write <id-or-name>", summary: "Allow every tool again", run: connectors.readWrite },
+    tools: { usage: "connectors tools <id-or-name> [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set per-team or per-person tool subsets", run: connectors.tools },
+    "read-only": { usage: "connectors read-only <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Turn off every tool that can change something, for everyone or chosen teams/people", run: connectors.readOnly },
+    "read-write": { usage: "connectors read-write <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Allow every tool again, or clear per-team/per-person restrictions", run: connectors.readWrite },
   },
   models: {
     list: { usage: "models list", summary: "List who is allowed which models", run: models.list },
@@ -77,7 +77,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     create: { usage: "agents create <name> --brief <text> | --brief-file <file> [--connectors <a,b>] [--budget <usd-per-month>]", summary: "Create an agent you own", run: agents.create },
     get: { usage: "agents get <id-or-name>", summary: "Show an agent, its routines and what it spent", run: agents.get },
     computer: { usage: "agents computer <id-or-name> on|off", summary: "Give an agent a computer of its own, or take it away", run: agents.computer },
-    connectors: { usage: "agents connectors add|remove|list <id-or-name> [<connector-id-or-name>]", summary: "Add or remove one connector on an agent, or list what it can use", run: agents.connectors },
+    connectors: { usage: "agents connectors add|remove|list|tools <id-or-name> [<connector-id-or-name>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--all]", summary: "Add, remove, list or choose specific tools on a connector for an agent", run: agents.connectors },
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> --at <HH:MM> [--on <days>] [--timezone <zone>]", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
@@ -182,7 +182,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel",
+  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "allow", "block", "ask",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -205,6 +205,7 @@ function parse(argv: string[]) {
         version: { type: "boolean", short: "v" },
         everyone: { type: "boolean" },
         all: { type: "boolean" },
+        reset: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -301,6 +302,10 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       size: textOption(values, "size"),
       agent: textOption(values, "agent"),
       channel: textOption(values, "channel"),
+      allow: textOption(values, "allow"),
+      block: textOption(values, "block"),
+      ask: textOption(values, "ask"),
+      reset: values.reset === true,
     }
     await command.run({ io, flags, json, args })
     return 0

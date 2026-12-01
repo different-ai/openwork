@@ -55,6 +55,10 @@ export type Flags = {
   size?: string
   agent?: string
   channel?: string
+  allow?: string
+  block?: string
+  ask?: string
+  reset: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

@@ -1,9 +1,10 @@
 import { api } from "../api.ts"
 import type { Session } from "../config.ts"
-import { dryRun, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
+import { dryRun, noArgs, oneArg, openSession, splitList, withRecentSignIn, type Context } from "../context.ts"
 import { parseConnectorPresets, parseConnectorTools, parseConnectors, parseCreatedConnector, parseOrgDetails, type Connector, type ConnectorPreset } from "../den.ts"
-import { audienceFromFlags, describeAccess, describeAudience, type Audience } from "../directory.ts"
+import { audienceFromFlags, describeAccess, describeAudience, membersByIdOrEmail, teamByIdOrName, type Audience } from "../directory.ts"
 import { CliError } from "../io.ts"
+import { field, isRecord, items, text } from "../json.ts"
 import { emit, table } from "../output.ts"
 
 const AUTH_TYPES = ["oauth", "apikey", "none"]
@@ -118,33 +119,157 @@ export async function access(context: Context): Promise<void> {
   emit(context.io, context.json, { id: connector.id, name: connector.name, access: body.access }, `${connector.name} can now be used by ${describeAudience(audience)}.`)
 }
 
-export async function tools(context: Context): Promise<void> {
-  const wanted = oneArg(context, "connector id or name")
-  const session = await openSession(context)
-  const connector = connectorByIdOrName(await manageableConnectors(context, session), wanted)
-  const listed = parseConnectorTools(await api(context.io, session, "GET", connectionPath(connector, "/tools")))
-  const off = new Set(listed.policy.disabledTools)
-  const rows = listed.tools.map((tool) => ({ name: tool.name, readOnly: tool.readOnly, enabled: !listed.policy.allDisabled && !off.has(tool.name) }))
-  emit(context.io, context.json, { id: connector.id, name: connector.name, tools: rows }, rows.length
-    ? table(["TOOL", "CAN CHANGE THINGS", "ALLOWED"], rows.map((tool) => [tool.name, tool.readOnly ? "no" : "yes", tool.enabled ? "yes" : "no"]))
-    : `${connector.name} lists no tools yet. Connect it first.`)
+type ToolRuleSubject = { kind: "team"; id: string; label: string } | { kind: "member"; id: string; label: string }
+
+type StoredToolRule = { subjectKind: string; subjectId: string | null; subjectName: string; toolName: string; rule: string }
+
+function parseToolPermissionRules(body: unknown): StoredToolRule[] {
+  return items(body, "rules").map((entry) => {
+    const subject = field(entry, "subject")
+    const subjectId = isRecord(subject) && typeof subject.id === "string" ? subject.id : null
+    return {
+      subjectKind: isRecord(subject) ? text(subject, "kind") : "",
+      subjectId,
+      subjectName: isRecord(subject) ? text(subject, "name") : "",
+      toolName: text(entry, "toolName"),
+      rule: text(entry, "rule"),
+    }
+  })
 }
 
-/**
- * Turn off every tool that can change something, leaving the ones the server
- * marks read-only. When the server lists no tools or marks none read-only,
- * nothing is changed: there would be no way to tell which tools are safe.
- */
+async function resolveToolRuleSubjects(context: Context, session: Session): Promise<ToolRuleSubject[]> {
+  const teamNames = splitList(context.flags.teams)
+  const memberNames = splitList(context.flags.members)
+  if (!teamNames.length && !memberNames.length) return []
+  const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
+  const teams = teamNames.map((wanted) => teamByIdOrName(details, wanted)).map((team): ToolRuleSubject => ({ kind: "team", id: team.id, label: `team ${team.name}` }))
+  const members = membersByIdOrEmail(details, memberNames).map((member): ToolRuleSubject => ({ kind: "member", id: member.id, label: member.email }))
+  return [...teams, ...members]
+}
+
+async function putToolRules(
+  context: Context,
+  session: Session,
+  connector: Connector,
+  subjects: ToolRuleSubject[],
+  updates: readonly { toolName: string; rule: "allow" | "ask" | "block" | null }[],
+): Promise<boolean> {
+  const payloads = subjects.flatMap((subject) =>
+    updates.map((update) => ({
+      subject: { kind: subject.kind, id: subject.id },
+      connectionId: connector.id,
+      toolName: update.toolName,
+      rule: update.rule,
+    })),
+  )
+  if (dryRun(context, "PUT", "/v1/org/tool-permissions/rule", payloads.length === 1 ? payloads[0] : payloads)) return false
+  for (const body of payloads) {
+    await withRecentSignIn(context, session, (current) => api(context.io, current, "PUT", "/v1/org/tool-permissions/rule", body))
+  }
+  return true
+}
+
+export async function tools(context: Context): Promise<void> {
+  const wanted = oneArg(context, "connector id or name")
+  const allow = splitList(context.flags.allow)
+  const block = splitList(context.flags.block)
+  const ask = splitList(context.flags.ask)
+  const reset = context.flags.reset
+  const hasMutation = allow.length > 0 || block.length > 0 || ask.length > 0 || reset
+  if (reset && (allow.length > 0 || block.length > 0 || ask.length > 0)) {
+    throw new CliError("usage", "Pass --reset by itself, or choose tools with --allow, --block or --ask.")
+  }
+  const session = await openSession(context)
+  const connector = connectorByIdOrName(await manageableConnectors(context, session), wanted)
+  const subjects = await resolveToolRuleSubjects(context, session)
+  if (hasMutation && subjects.length === 0) {
+    throw new CliError("usage", "Say who these tool rules are for: --teams <ids-or-names> or --members <emails>.")
+  }
+  const listed = parseConnectorTools(await api(context.io, session, "GET", connectionPath(connector, "/tools")))
+  const off = new Set(listed.policy.disabledTools)
+
+  if (subjects.length === 0) {
+    const rows = listed.tools.map((tool) => ({ name: tool.name, readOnly: tool.readOnly, enabled: !listed.policy.allDisabled && !off.has(tool.name) }))
+    emit(context.io, context.json, { id: connector.id, name: connector.name, tools: rows }, rows.length
+      ? table(["TOOL", "CAN CHANGE THINGS", "ALLOWED"], rows.map((tool) => [tool.name, tool.readOnly ? "no" : "yes", tool.enabled ? "yes" : "no"]))
+      : `${connector.name} lists no tools yet. Connect it first.`)
+    return
+  }
+
+  const existing = parseToolPermissionRules(await api(context.io, session, "GET", `/v1/org/tool-permissions?connectionId=${encodeURIComponent(connector.id)}`))
+  const subjectIds = new Set(subjects.map((subject) => `${subject.kind}:${subject.id}`))
+  const scoped = existing.filter((rule) => subjectIds.has(`${rule.subjectKind}:${rule.subjectId}`))
+
+  if (!hasMutation) {
+    emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, rules: scoped }, scoped.length
+      ? table(["WHO", "TOOL", "RULE"], scoped.map((rule) => [rule.subjectName || rule.subjectId, rule.toolName, rule.rule]))
+      : `No per-team or per-person tool rules on ${connector.name} for ${subjects.map((subject) => subject.label).join(", ")}.`)
+    return
+  }
+
+  const known = new Set(listed.tools.map((tool) => tool.name))
+  if (known.size > 0) {
+    const unknown = [...allow, ...block, ...ask].filter((name) => !known.has(name))
+    if (unknown.length > 0) {
+      throw new CliError("unknown_tool", `${connector.name} has no tool named: ${unknown.join(", ")}. Run \`openwork connectors tools ${wanted}\`.`)
+    }
+  }
+
+  if (reset) {
+    const toClear = [...new Set(scoped.map((rule) => rule.toolName))]
+    if (!toClear.length) {
+      emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, cleared: 0 }, `No tool rules to clear on ${connector.name} for ${subjects.map((subject) => subject.label).join(", ")}.`)
+      return
+    }
+    const sent = await putToolRules(context, session, connector, subjects, toClear.map((toolName) => ({ toolName, rule: null })))
+    if (!sent) return
+    emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, cleared: toClear.length }, `Cleared ${toClear.length} tool ${toClear.length === 1 ? "rule" : "rules"} on ${connector.name} for ${subjects.map((subject) => subject.label).join(", ")}.`)
+    return
+  }
+
+  const updates: { toolName: string; rule: "allow" | "ask" | "block" | null }[] = []
+  if (allow.length > 0 && block.length === 0 && ask.length === 0) {
+    if (!listed.tools.length) {
+      throw new CliError("no_tools_listed", `${connector.name} lists no tools yet, so OpenWork cannot restrict it to a subset. Connect it, then run this again.`)
+    }
+    const allowedSet = new Set(allow)
+    for (const tool of listed.tools) {
+      if (allowedSet.has(tool.name)) updates.push({ toolName: tool.name, rule: "allow" })
+      else if (!off.has(tool.name) && !listed.policy.allDisabled) updates.push({ toolName: tool.name, rule: "block" })
+    }
+  } else {
+    for (const toolName of allow) updates.push({ toolName, rule: "allow" })
+    for (const toolName of ask) updates.push({ toolName, rule: "ask" })
+    for (const toolName of block) updates.push({ toolName, rule: "block" })
+  }
+  const sent = await putToolRules(context, session, connector, subjects, updates)
+  if (!sent) return
+  const who = subjects.map((subject) => subject.label).join(", ")
+  emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, updates },
+    allow.length > 0 && block.length === 0 && ask.length === 0
+      ? `Restricted ${connector.name} for ${who} to ${allow.length} ${allow.length === 1 ? "tool" : "tools"}: ${allow.join(", ")}.`
+      : `Updated ${updates.length} tool ${updates.length === 1 ? "rule" : "rules"} on ${connector.name} for ${who}.`)
+}
+
 export async function readOnly(context: Context): Promise<void> {
   const wanted = oneArg(context, "connector id or name")
   const session = await openSession(context)
   const connector = connectorByIdOrName(await manageableConnectors(context, session), wanted)
+  const subjects = await resolveToolRuleSubjects(context, session)
   const listed = parseConnectorTools(await api(context.io, session, "GET", connectionPath(connector, "/tools")))
   if (!listed.tools.length) throw new CliError("no_tools_listed", `${connector.name} lists no tools yet, so there is nothing to turn off. Connect it, then run this again.`)
   const readers = listed.tools.filter((tool) => tool.readOnly)
   const writers = listed.tools.filter((tool) => !tool.readOnly).map((tool) => tool.name)
   if (!readers.length) throw new CliError("read_only_unknown", `${connector.name} does not mark any of its ${listed.tools.length} tools as read-only, so OpenWork cannot tell which are safe. Nothing was changed. See them with \`openwork connectors tools ${wanted}\`.`)
   if (writers.length > MOST_TOOLS_IN_A_POLICY) throw new CliError("too_many_tools", `${connector.name} has ${writers.length} tools that can change something; a connector's rules hold at most ${MOST_TOOLS_IN_A_POLICY}. Nothing was changed.`)
+  if (subjects.length > 0) {
+    const sent = await putToolRules(context, session, connector, subjects, writers.map((toolName) => ({ toolName, rule: "block" })))
+    if (!sent) return
+    const who = subjects.map((subject) => subject.label).join(", ")
+    emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, readOnly: true, allowed: readers.map((tool) => tool.name), turnedOff: writers },
+      `${connector.name} is read-only for ${who}: ${readers.length} tools allowed, ${writers.length} that can change something turned off.`)
+    return
+  }
   const body = { allDisabled: false, disabledTools: writers }
   if (dryRun(context, "PUT", connectionPath(connector, "/tool-policy"), body)) return
   await withRecentSignIn(context, session, (current) => api(context.io, current, "PUT", connectionPath(connector, "/tool-policy"), body))
@@ -156,6 +281,21 @@ export async function readWrite(context: Context): Promise<void> {
   const wanted = oneArg(context, "connector id or name")
   const session = await openSession(context)
   const connector = connectorByIdOrName(await manageableConnectors(context, session), wanted)
+  const subjects = await resolveToolRuleSubjects(context, session)
+  if (subjects.length > 0) {
+    const existing = parseToolPermissionRules(await api(context.io, session, "GET", `/v1/org/tool-permissions?connectionId=${encodeURIComponent(connector.id)}`))
+    const subjectIds = new Set(subjects.map((subject) => `${subject.kind}:${subject.id}`))
+    const toClear = [...new Set(existing.filter((rule) => subjectIds.has(`${rule.subjectKind}:${rule.subjectId}`)).map((rule) => rule.toolName))]
+    if (!toClear.length) {
+      emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, readOnly: false, cleared: 0 }, `${connector.name} already has no per-team or per-person tool restrictions for ${subjects.map((subject) => subject.label).join(", ")}.`)
+      return
+    }
+    const sent = await putToolRules(context, session, connector, subjects, toClear.map((toolName) => ({ toolName, rule: null })))
+    if (!sent) return
+    emit(context.io, context.json, { id: connector.id, name: connector.name, subjects, readOnly: false, cleared: toClear.length },
+      `Cleared ${toClear.length} tool ${toClear.length === 1 ? "restriction" : "restrictions"} on ${connector.name} for ${subjects.map((subject) => subject.label).join(", ")}.`)
+    return
+  }
   const body = { allDisabled: false, disabledTools: [] }
   if (dryRun(context, "PUT", connectionPath(connector, "/tool-policy"), body)) return
   await withRecentSignIn(context, session, (current) => api(context.io, current, "PUT", connectionPath(connector, "/tool-policy"), body))
