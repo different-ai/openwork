@@ -158,6 +158,7 @@ async function details(rows: Awaited<ReturnType<typeof personalAgentAccessRows>>
       agentId: agent.id,
       ownerBudgetMicros: revisionById.get(agent.current_revision_id)?.monthly_budget_micros ?? null,
       adminBudgetMicros: agent.admin_monthly_budget_micros,
+      adminWeeklyBudgetMicros: agent.admin_weekly_budget_micros,
     }))),
   ])
   return provisioned.map(({ agent, role, directlyListed, teamIds }) => {

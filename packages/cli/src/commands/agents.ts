@@ -71,10 +71,14 @@ function budget(agent: Agent): string {
   return agent.budgetMicros === null ? "no limit" : `${microsToUsd(agent.budgetMicros)} a month`
 }
 
+function weeklyBudget(agent: Agent): string {
+  return agent.weeklyBudgetMicros === null || agent.weeklyBudgetMicros === undefined ? "no limit" : `${microsToUsd(agent.weeklyBudgetMicros)} a week`
+}
+
 function status(agent: Agent): string {
   if (agent.state !== "active") return agent.state
   if (agent.paused) return "paused"
-  return agent.overBudget ? "over budget" : "active"
+  return agent.overBudget || agent.overWeeklyBudget ? "over budget" : "active"
 }
 
 function routinesLine(agent: Agent): string {
@@ -101,7 +105,7 @@ function briefFromFlags(context: Context): string {
   }
 }
 
-function monthlyBudget(value: string): number | null {
+function budgetAmount(value: string): number | null {
   return value.toLowerCase() === "none" ? null : usdToMicros(value)
 }
 
@@ -122,7 +126,7 @@ export async function create(context: Context): Promise<void> {
     name,
     brief: briefFromFlags(context),
     ...(connectors.length ? { connectorNames: connectors } : {}),
-    ...(context.flags.budget === undefined ? {} : { monthlyBudgetMicros: monthlyBudget(context.flags.budget) }),
+    ...(context.flags.budget === undefined ? {} : { monthlyBudgetMicros: budgetAmount(context.flags.budget) }),
   }
   const session = await openSession(context)
   if (dryRun(context, "POST", MINE, body)) return
@@ -148,6 +152,7 @@ export async function get(context: Context): Promise<void> {
     `Owner: ${found.owner ?? "you"}`,
     `Status: ${status(found)}`,
     `Spent this month: ${microsToUsd(found.spentMicros)} of ${budget(found)}`,
+    ...(found.spentThisWeekMicros === undefined ? [] : [`Spent this week: ${microsToUsd(found.spentThisWeekMicros)} of ${weeklyBudget(found)}`]),
     `Routines: ${routinesLine(found)}`,
     ...(brief ? ["", brief] : []),
   ].join("\n"))
@@ -174,21 +179,72 @@ export async function resume(context: Context): Promise<void> {
   await pauseOrResume(context, "resume")
 }
 
+type EveryAgentsBudgets = { monthlyBudgetMicros: number | null; weeklyBudgetMicros?: number | null }
+
+function budgetsFromPolicy(policy: unknown): EveryAgentsBudgets {
+  const monthly = isRecord(policy) ? policy.monthlyBudgetMicros : undefined
+  const weekly = isRecord(policy) ? policy.weeklyBudgetMicros : undefined
+  if (monthly !== null && typeof monthly !== "number") throw new CliError("unsupported", "This OpenWork server does not have spending limits for agents yet.")
+  return { monthlyBudgetMicros: monthly, ...(weekly === null || typeof weekly === "number" ? { weeklyBudgetMicros: weekly } : {}) }
+}
+
+function everyAgentsBudgetsInWords(budgets: EveryAgentsBudgets): string {
+  const amount = (micros: number | null) => micros === null ? "no limit" : microsToUsd(micros)
+  return [
+    `Each agent, each month: ${amount(budgets.monthlyBudgetMicros)}`,
+    ...(budgets.weeklyBudgetMicros === undefined ? [] : [`Each agent, each week: ${amount(budgets.weeklyBudgetMicros)}`]),
+    "Only routine runs count. Chat with an agent is not counted.",
+  ].join("\n")
+}
+
+async function everyAgentsBudget(context: Context, per: "week" | "month"): Promise<void> {
+  const [amount, ...rest] = context.args
+  if (rest.length) throw new CliError("usage", `Unexpected argument "${rest[0]}".`)
+  if (amount === undefined) {
+    const session = await openSession(context)
+    const current = budgetsFromPolicy(await api(context.io, session, "GET", POLICY))
+    emit(context.io, context.json, current, everyAgentsBudgetsInWords(current))
+    return
+  }
+  const micros = budgetAmount(amount)
+  const body = per === "week" ? { weeklyBudgetMicros: micros } : { monthlyBudgetMicros: micros }
+  const session = await openSession(context)
+  if (dryRun(context, "PUT", POLICY, body)) return
+  const changed = budgetsFromPolicy(await withRecentSignIn(context, session, (current) => api(context.io, current, "PUT", POLICY, body)))
+  emit(context.io, context.json, changed, micros === null
+    ? `Removed the ${per}ly limit for every agent.`
+    : `Every agent may spend ${microsToUsd(micros)} a ${per}. One that reaches it starts no new runs until next ${per}. Chat with an agent is not counted.`)
+}
+
 /**
  * Cap what an agent may spend each month. On your own agent this is your own
  * limit; on someone else's it is the admin's. The lower of the two applies,
  * and an agent over it starts no new runs until the month ends.
  */
 export async function setBudget(context: Context): Promise<void> {
+  const per = context.flags.per ?? "month"
+  if (per !== "week" && per !== "month") throw new CliError("usage", "Say which limit: --per week or --per month.")
+  if (context.flags.all) return everyAgentsBudget(context, per)
   const [wanted, amount] = twoArgs(context, "an agent id or name", "a dollar amount or `none`")
-  const body = { monthlyBudgetMicros: monthlyBudget(amount) }
+  const micros = budgetAmount(amount)
+  const weekly = per === "week"
+  const body = weekly ? { weeklyBudgetMicros: micros } : { monthlyBudgetMicros: micros }
   const session = await openSession(context)
   const agent = await mineOrAnyAgent(context, session, wanted)
-  const own = agent.role === "owner"
+  const own = !weekly && agent.role === "owner"
   const [method, path] = own ? ["PATCH", minePath(agent)] as const : ["PUT", everyonesPath(agent, "/budget")] as const
   if (dryRun(context, method, path, body)) return
-  const changed = parseAgent(await withRecentSignIn(context, session, (current) => api(context.io, current, method, path, body)))
-  emit(context.io, context.json, changed, body.monthlyBudgetMicros === null
+  const changed = parseAgent(await withRecentSignIn(context, session, (current) => api(context.io, current, method, path, body)).catch((error: unknown) => {
+    if (weekly && error instanceof ApiError && error.status === 403) throw new CliError("forbidden", "Only an organization admin can set a weekly limit on an agent.")
+    throw error
+  }))
+  if (weekly) {
+    emit(context.io, context.json, changed, micros === null
+      ? `Removed the admin's weekly limit on ${changed.name}. It may now spend: ${weeklyBudget(changed)}.`
+      : `${changed.name} may spend ${weeklyBudget(changed)}. Once it reaches that, it starts no new runs until next week. Chat with the agent is not counted.`)
+    return
+  }
+  emit(context.io, context.json, changed, micros === null
     ? `Removed ${own ? "your" : "the admin's"} limit on ${changed.name}. It may now spend: ${budget(changed)}.`
     : `${changed.name} may spend ${budget(changed)}. Once it reaches that, it starts no new runs until next month.`)
 }

@@ -305,6 +305,9 @@ export type Agent = {
   spentMicros: number
   budgetMicros: number | null
   overBudget: boolean
+  spentThisWeekMicros?: number
+  weeklyBudgetMicros?: number | null
+  overWeeklyBudget?: boolean
 }
 export type AgentRun = { runId: string; status: string; routine: string }
 
@@ -358,6 +361,8 @@ export function parseAgent(item: unknown): Agent {
   const agent = field(item, "agent")
   const spend = field(item, "spend")
   const budget = field(spend, "budgetMicros")
+  const week = field(spend, "weekMicros")
+  const weeklyBudget = field(spend, "weeklyBudgetMicros")
   return {
     id: requiredText(agent, "id"),
     name: text(agent, "name"),
@@ -369,6 +374,11 @@ export function parseAgent(item: unknown): Agent {
     spentMicros: count(spend, "monthMicros"),
     budgetMicros: typeof budget === "number" ? budget : null,
     overBudget: field(spend, "overBudget") === true,
+    ...(typeof week === "number" ? {
+      spentThisWeekMicros: week,
+      weeklyBudgetMicros: typeof weeklyBudget === "number" ? weeklyBudget : null,
+      overWeeklyBudget: field(spend, "overWeeklyBudget") === true,
+    } : {}),
   }
 }
 

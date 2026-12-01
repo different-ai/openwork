@@ -1625,6 +1625,13 @@
       "when": 1796092778113,
       "tag": "0232_cloud_computer_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 233,
+      "version": "5",
+      "when": 1796094304536,
+      "tag": "0233_personal_agent_weekly_budgets",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,7 @@ export { default as adminComputerSetup } from "@openwork/features/flags/admin-co
 export { default as adminComputerStop } from "@openwork/features/flags/admin-computer-stop"
 export { default as administratorRecovery } from "@openwork/features/flags/administrator-recovery"
 export { default as agentConnectorChanges } from "@openwork/features/flags/agent-connector-changes"
+export { default as agentWeeklyBudgets } from "@openwork/features/flags/agent-weekly-budgets"
 export { default as artifactFastOpen } from "@openwork/features/flags/artifact-fast-open"
 export { default as artifactShareLinks } from "@openwork/features/flags/artifact-share-links"
 export { default as artifactStorage } from "@openwork/features/flags/artifact-storage"

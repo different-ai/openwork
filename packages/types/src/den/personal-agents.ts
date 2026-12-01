@@ -77,6 +77,8 @@ export const personalAgentBriefSchema = z.string().trim().min(1).max(PERSONAL_AG
 /** Stored for the per-agent spending limit; nothing enforces it yet. */
 export const personalAgentMonthlyBudgetSchema = z.number().int().nonnegative().max(1_000_000_000_000)
   .describe("Monthly spending limit in millionths of a US dollar. Recorded now; not enforced yet.")
+export const personalAgentWeeklyBudgetSchema = z.number().int().nonnegative().max(1_000_000_000_000)
+  .describe("Weekly spending limit in millionths of a US dollar. A week runs from Monday 05:00 UTC to the next Monday 05:00 UTC, the same week spending limits for people use. Only routine runs count; chat with the agent does not.")
 
 export const personalAgentStateSchema = z.enum(["active", "archived"]).meta({ ref: "PersonalAgentState" })
 export type PersonalAgentState = z.infer<typeof personalAgentStateSchema>
@@ -189,6 +191,12 @@ export const personalAgentSpendSchema = z.object({
   ownerBudgetMicros: personalAgentMonthlyBudgetSchema.nullable(),
   adminBudgetMicros: personalAgentMonthlyBudgetSchema.nullable(),
   overBudget: z.boolean(),
+  weekMicros: z.number().int().nonnegative().optional()
+    .describe("What the agent's routine runs have cost this week. Present only when weekly budgets are on for the organization."),
+  weeklyBudgetMicros: personalAgentWeeklyBudgetSchema.nullable().optional()
+    .describe("The weekly limit that applies: the lower of the admin's for this agent and the organization's."),
+  adminWeeklyBudgetMicros: personalAgentWeeklyBudgetSchema.nullable().optional(),
+  overWeeklyBudget: z.boolean().optional(),
 }).meta({ ref: "PersonalAgentSpend" })
 export type PersonalAgentSpend = z.infer<typeof personalAgentSpendSchema>
 
@@ -543,6 +551,8 @@ export const personalAgentOrgPolicySchema = z.object({
   toolPolicy: personalAgentToolPolicySchema,
   monthlyBudgetMicros: personalAgentMonthlyBudgetSchema.nullable()
     .describe("The most one agent may spend in a month, whatever its owner chose."),
+  weeklyBudgetMicros: personalAgentWeeklyBudgetSchema.nullable().optional()
+    .describe("The most one agent may spend in a week. Present only when weekly budgets are on for the organization."),
   shareMode: personalAgentShareModeSchema.default("everyone")
     .describe("Who may share agents: everyone, or organization admins only. Agents already shared stay shared."),
   sharedLogins: z.boolean().default(false)
@@ -557,6 +567,7 @@ export type PersonalAgentOrgPolicy = z.infer<typeof personalAgentOrgPolicySchema
 export const setPersonalAgentOrgPolicySchema = z.object({
   toolPolicy: personalAgentToolPolicySchema.optional(),
   monthlyBudgetMicros: personalAgentMonthlyBudgetSchema.nullable().optional(),
+  weeklyBudgetMicros: personalAgentWeeklyBudgetSchema.nullable().optional(),
   shareMode: personalAgentShareModeSchema.optional(),
   sharedLogins: z.boolean().optional(),
   rules: z.string().max(PERSONAL_AGENT_ORG_RULES_MAX_LENGTH).optional(),
@@ -589,8 +600,10 @@ export const personalAgentAdminListSchema = z.object({
 export type PersonalAgentAdminList = z.infer<typeof personalAgentAdminListSchema>
 
 export const setPersonalAgentAdminBudgetSchema = z.object({
-  monthlyBudgetMicros: personalAgentMonthlyBudgetSchema.nullable(),
-}).strict().meta({ ref: "SetPersonalAgentAdminBudget" })
+  monthlyBudgetMicros: personalAgentMonthlyBudgetSchema.nullable().optional(),
+  weeklyBudgetMicros: personalAgentWeeklyBudgetSchema.nullable().optional(),
+}).strict().refine((input) => input.monthlyBudgetMicros !== undefined || input.weeklyBudgetMicros !== undefined, "Send a monthly or a weekly limit")
+  .meta({ ref: "SetPersonalAgentAdminBudget" })
 export type SetPersonalAgentAdminBudget = z.infer<typeof setPersonalAgentAdminBudgetSchema>
 
 export const transferPersonalAgentSchema = z.object({

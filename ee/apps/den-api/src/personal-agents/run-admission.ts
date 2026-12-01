@@ -11,6 +11,8 @@ import { readOrganizationWrittenToolRules, readSubjectToolPolicy } from "../tool
 import { personalAgentRepository } from "./repository.js"
 import { personalAgentSpend } from "./spend.js"
 
+export const PERSONAL_AGENT_WEEKLY_BUDGET_REACHED = "This agent reached its budget for the week, so it did not run."
+
 export type PersonalAgentRunAdmission =
   | { ok: true; agentName: string; brief: string; organizationRules: string; mcpScopes: string[] }
   | { ok: false; code: "execution_failed" | "execution_runtime_unavailable"; message: string }
@@ -36,7 +38,7 @@ export async function admitPersonalAgentRun(input: {
     .where(and(eq(AutomationRunTable.id, normalizeDenTypeId("automationRun", input.runId)), eq(AutomationTable.agent_id, agentId),
       eq(AutomationTable.organization_id, organizationId))).limit(1)
   if (!routine || routine.state === "archived") return { ok: false, code: "execution_failed", message: "This routine was archived, so it did not run." }
-  const [current] = await db.$primary.select({ paused: PersonalAgentTable.paused_at, adminBudget: PersonalAgentTable.admin_monthly_budget_micros, ownerBudget: PersonalAgentRevisionTable.monthly_budget_micros })
+  const [current] = await db.$primary.select({ paused: PersonalAgentTable.paused_at, adminBudget: PersonalAgentTable.admin_monthly_budget_micros, adminWeeklyBudget: PersonalAgentTable.admin_weekly_budget_micros, ownerBudget: PersonalAgentRevisionTable.monthly_budget_micros })
     .from(PersonalAgentTable).innerJoin(PersonalAgentRevisionTable, eq(PersonalAgentRevisionTable.id, PersonalAgentTable.current_revision_id))
     .where(and(eq(PersonalAgentTable.id, agentId), eq(PersonalAgentTable.organization_id, organizationId))).limit(1)
   if (!current) return { ok: false, code: "execution_failed", message: "This routine's agent no longer exists, so it did not run." }
@@ -51,12 +53,13 @@ export async function admitPersonalAgentRun(input: {
     return { ok: false, code: "execution_runtime_unavailable", message: "This agent limits which tools it may use, and only OpenWork Cloud's headless runtime can apply that. The run was not started." }
   }
   const [spend, orgTools, agentTools, rules] = await Promise.all([
-    personalAgentSpend(organizationId, [{ agentId, ownerBudgetMicros: current.ownerBudget, adminBudgetMicros: current.adminBudget }]),
+    personalAgentSpend(organizationId, [{ agentId, ownerBudgetMicros: current.ownerBudget, adminBudgetMicros: current.adminBudget, adminWeeklyBudgetMicros: current.adminWeeklyBudget }]),
     readSubjectToolPolicy({ organizationId, kind: "organization", id: organizationId }),
     readSubjectToolPolicy({ organizationId, kind: "agent", id: agentId }),
     readOrganizationWrittenToolRules(organizationId, { fresh: true }),
   ])
   if (spend.get(agentId)?.overBudget) return { ok: false, code: "execution_failed", message: "This agent reached its budget for the month, so it did not run." }
+  if (spend.get(agentId)?.overWeeklyBudget) return { ok: false, code: "execution_failed", message: PERSONAL_AGENT_WEEKLY_BUDGET_REACHED }
   const blocks = [personalAgentToolPolicyBlocks(orgTools), personalAgentToolPolicyBlocks({ ...agentTools, connections: Object.fromEntries(Object.entries(agentTools.connections)
     .filter(([id]) => personalAgentConnectorState(access, agentTools, id) === "blocked")) })]
   const connections = new Set(blocks.flatMap((block) => block.connections))

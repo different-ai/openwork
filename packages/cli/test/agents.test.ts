@@ -322,6 +322,123 @@ test("agents limit is for admins, and says so when the server has no such limit"
   assert.equal(older.lastError().error, "unsupported")
 })
 
+const WEEKLY_OFF = { error: "feature_disabled", feature: "agentWeeklyBudgets", message: "Weekly spending limits for agents are not turned on for this organization." }
+
+function budgets(options: { admin?: boolean; weekly?: boolean; policy?: Record<string, unknown> } = {}): Route {
+  const rest = agents()
+  const every: { monthlyBudgetMicros: number | null; weeklyBudgetMicros?: number | null } = { monthlyBudgetMicros: null, ...(options.weekly === false ? {} : { weeklyBudgetMicros: null }) }
+  return (call) => {
+    const body = call.body as { monthlyBudgetMicros?: number | null; weeklyBudgetMicros?: number | null } | undefined
+    const refused = call.method !== "PUT" ? undefined
+      : options.admin === false ? { status: 403, body: { error: "forbidden" } }
+      : options.weekly === false && body?.weeklyBudgetMicros !== undefined ? { status: 404, body: WEEKLY_OFF }
+      : undefined
+    if (call.path === "/v1/org/personal-agent-policy") {
+      if (options.policy) return { body: options.policy }
+      if (options.admin === false) return { status: 403, body: { error: "forbidden" } }
+      if (refused) return refused
+      if (call.method === "PUT") Object.assign(every, body)
+      return { body: { toolPolicy: { connections: {}, tools: {} }, shareMode: "everyone", sharedLogins: false, rules: "", maxAgentsPerMember: null, ...every } }
+    }
+    const admin = /^\/v1\/org\/personal-agents\/(agent_[13])\/budget$/.exec(call.path)
+    if (admin && call.method === "PUT") {
+      if (refused) return refused
+      const item = admin[1] === "agent_1" ? { ...MINE, role: undefined } : SOMEONE_ELSES
+      return { body: { ...item, spend: { ...item.spend, weekMicros: 1_250_000, weeklyBudgetMicros: body?.weeklyBudgetMicros ?? null, overWeeklyBudget: false } } }
+    }
+    return rest(call)
+  }
+}
+
+test("agents budget --per week sets the admin's weekly limit, on your own agent too", async () => {
+  const cli = setUp(budgets(), { interactive: true })
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "$5", "--per", "week"), 0)
+  assert.equal(cli.out.at(-1), "Research Bot may spend $5.00 a week. Once it reaches that, it starts no new runs until next week. Chat with the agent is not counted.")
+  assert.equal(await cli.run("agents", "budget", "Accounting Bot", "2.50", "--per", "week"), 0)
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agents/agent_1/budget").map((call) => call.body), [{ weeklyBudgetMicros: 2_500_000 }])
+  assert.equal(cli.sent("PATCH", "/v1/personal-agents/agent_1").length, 0)
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "none", "--per", "week"), 0)
+  assert.equal(cli.out.at(-1), "Removed the admin's weekly limit on Research Bot. It may now spend: no limit.")
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agents/agent_3/budget").map((call) => call.body), [{ weeklyBudgetMicros: 5_000_000 }, { weeklyBudgetMicros: null }])
+  assert.equal(await cli.run("agents", "budget", "Accounting Bot", "20", "--per", "month"), 0)
+  assert.deepEqual(cli.sent("PATCH", "/v1/personal-agents/agent_1").map((call) => call.body), [{ monthlyBudgetMicros: 20_000_000 }])
+})
+
+test("agents budget refuses a period it does not know, and sends nothing with --dry-run", async () => {
+  const cli = setUp(budgets())
+  for (const per of ["day", "year", "weekly"]) {
+    assert.equal(await cli.run("agents", "budget", "Research Bot", "5", "--per", per), 1, per)
+    assert.equal(cli.lastError().error, "usage", per)
+  }
+  assert.equal(cli.calls.length, 0)
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "lots", "--per", "week"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "5", "--per", "week", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: { method: "PUT", path: "/v1/org/personal-agents/agent_3/budget", body: { weeklyBudgetMicros: 5_000_000 } } })
+  assert.equal(await cli.run("agents", "budget", "--all", "40", "--per", "week", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: { method: "PUT", path: "/v1/org/personal-agent-policy", body: { weeklyBudgetMicros: 40_000_000 } } })
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+})
+
+test("agents budget --per week is for admins, and says when weekly limits are off", async () => {
+  const member = setUp(budgets({ admin: false }))
+  assert.equal(await member.run("agents", "budget", "Accounting Bot", "5", "--per", "week"), 1)
+  assert.equal(member.lastError().error, "forbidden")
+  assert.equal(member.lastError().message, "Only an organization admin can set a weekly limit on an agent.")
+  assert.equal(await member.run("agents", "budget", "--all", "5", "--per", "week"), 1)
+  assert.equal(member.lastError().error, "forbidden")
+  assert.equal(await member.run("agents", "budget", "--all"), 1)
+  assert.equal(member.lastError().error, "forbidden")
+
+  const off = setUp(budgets({ weekly: false }))
+  assert.equal(await off.run("agents", "budget", "Research Bot", "5", "--per", "week"), 1)
+  assert.equal(off.lastError().error, "feature_disabled")
+  assert.equal(off.lastError().message, WEEKLY_OFF.message)
+  assert.equal(await off.run("agents", "budget", "--all", "5", "--per", "week"), 1)
+  assert.equal(off.lastError().error, "feature_disabled")
+  assert.equal(await off.run("agents", "budget", "--all", "90"), 0)
+  assert.deepEqual(off.lastJson(), { monthlyBudgetMicros: 90_000_000 })
+})
+
+test("agents budget --all shows and sets what every agent may spend each month and each week", async () => {
+  const cli = setUp(budgets(), { interactive: true })
+  assert.equal(await cli.run("agents", "budget", "--all"), 0)
+  assert.equal(cli.out.at(-1), "Each agent, each month: no limit\nEach agent, each week: no limit\nOnly routine runs count. Chat with an agent is not counted.")
+  assert.equal(await cli.run("agents", "budget", "--all", "40", "--per", "week"), 0)
+  assert.equal(cli.out.at(-1), "Every agent may spend $40.00 a week. One that reaches it starts no new runs until next week. Chat with an agent is not counted.")
+  assert.equal(await cli.run("agents", "budget", "--all", "$150"), 0)
+  assert.equal(cli.out.at(-1), "Every agent may spend $150.00 a month. One that reaches it starts no new runs until next month. Chat with an agent is not counted.")
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agent-policy").map((call) => call.body), [{ weeklyBudgetMicros: 40_000_000 }, { monthlyBudgetMicros: 150_000_000 }])
+  assert.equal(await cli.run("agents", "budget", "--all", "--json"), 0)
+  assert.deepEqual(cli.lastJson(), { monthlyBudgetMicros: 150_000_000, weeklyBudgetMicros: 40_000_000 })
+  assert.equal(await cli.run("agents", "budget", "--all", "none", "--per", "week"), 0)
+  assert.equal(cli.out.at(-1), "Removed the weekly limit for every agent.")
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agent-policy").at(-1)?.body, { weeklyBudgetMicros: null })
+  assert.equal(await cli.run("agents", "budget", "--all", "40", "50"), 1)
+  assert.equal(await cli.run("agents", "budget", "--all", "lots"), 1)
+
+  const withoutWeekly = setUp(budgets({ weekly: false }), { interactive: true })
+  assert.equal(await withoutWeekly.run("agents", "budget", "--all"), 0)
+  assert.equal(withoutWeekly.out.at(-1), "Each agent, each month: no limit\nOnly routine runs count. Chat with an agent is not counted.")
+  const older = setUp(budgets({ policy: { rules: "" } }))
+  assert.equal(await older.run("agents", "budget", "--all"), 1)
+  assert.equal(older.lastError().error, "unsupported")
+})
+
+test("agents get shows what an agent spent this week only when the server says", async () => {
+  const weekly = { ...MINE, spend: { ...MINE.spend, weekMicros: 4_000_000, weeklyBudgetMicros: 4_000_000, adminWeeklyBudgetMicros: 4_000_000, overWeeklyBudget: true } }
+  const cli = setUp((call) => call.path === "/v1/personal-agents" ? { body: { items: [weekly] } } : call.path === "/v1/personal-agents/agent_1" ? { body: weekly } : undefined, { interactive: true })
+  assert.equal(await cli.run("agents", "get", "Accounting Bot"), 0)
+  const shown = String(cli.out.at(-1)).split("\n")
+  assert.equal(shown.includes("Status: over budget"), true)
+  assert.equal(shown.includes("Spent this month: $12.34 of $80.00 a month"), true)
+  assert.equal(shown.includes("Spent this week: $4.00 of $4.00 a week"), true)
+  const plain = setUp(agents(), { interactive: true })
+  assert.equal(await plain.run("agents", "get", "Accounting Bot"), 0)
+  assert.equal(String(plain.out.at(-1)).includes("this week"), false)
+  assert.equal(String(plain.out.at(-1)).includes("Status: active"), true)
+})
+
 test("agents create passes on why someone at the limit cannot make another agent", async () => {
   const message = "Your organization allows each member 2 agents, and you have that many. Archive one to make room, or ask an admin to raise the limit."
   const cli = setUp((call) => call.method === "POST" ? { status: 409, body: { error: "personal_agent_limit_reached", message } } : undefined)

@@ -36,7 +36,7 @@ export class PersonalAgentAdminInputError extends Error {}
 type AgentRow = typeof PersonalAgentTable.$inferSelect
 
 type AdminChange = { kind: "pause" } | { kind: "resume" }
-  | { kind: "budget"; monthlyBudgetMicros: number | null }
+  | { kind: "budget"; monthlyBudgetMicros?: number | null; weeklyBudgetMicros?: number | null }
   | { kind: "transfer"; memberId: string }
 
 type AdminEvent = { action: PersonalAgentEventAction; detail?: PersonalAgentEventDetail }
@@ -109,6 +109,7 @@ async function adminItems(organizationId: string, agents: AgentRow[]): Promise<P
       agentId: agent.id,
       ownerBudgetMicros: revisionById.get(agent.current_revision_id)?.monthlyBudgetMicros ?? null,
       adminBudgetMicros: agent.admin_monthly_budget_micros,
+      adminWeeklyBudgetMicros: agent.admin_weekly_budget_micros,
     }))),
   ])
   const sharedWith = new Map<string, PersonalAgentShare[]>()
@@ -160,7 +161,7 @@ export async function changeAdminPersonalAgent(caller: PersonalAgentCaller, agen
   if (!isDenTypeId("personalAgent", agentId)) return undefined
   const { organizationId, memberId } = caller
   const filter = agentFilter(organizationId, agentId)
-  const result = await db.transaction(async (tx): Promise<{ agent: AgentRow; event?: AdminEvent } | undefined> => {
+  const result = await db.transaction(async (tx): Promise<{ agent: AgentRow; event?: AdminEvent; events?: AdminEvent[] } | undefined> => {
     const [agent] = await tx.select().from(PersonalAgentTable).where(filter).limit(1).for("update")
     if (!agent || agent.state === "archived") return undefined
     const now = new Date()
@@ -176,9 +177,16 @@ export async function changeAdminPersonalAgent(caller: PersonalAgentCaller, agen
       return { agent: { ...agent, ...patch }, event: { action: pause ? "agent.paused" : "agent.resumed" } }
     }
     if (change.kind === "budget") {
-      const patch = { admin_monthly_budget_micros: change.monthlyBudgetMicros, updated_at: now }
+      const patch = {
+        ...(change.monthlyBudgetMicros === undefined ? {} : { admin_monthly_budget_micros: change.monthlyBudgetMicros }),
+        ...(change.weeklyBudgetMicros === undefined ? {} : { admin_weekly_budget_micros: change.weeklyBudgetMicros }),
+        updated_at: now,
+      }
       await tx.update(PersonalAgentTable).set(patch).where(filter)
-      return { agent: { ...agent, ...patch }, event: { action: "agent.budget_set", detail: { monthlyBudgetMicros: change.monthlyBudgetMicros } } }
+      return { agent: { ...agent, ...patch }, events: [
+        ...(change.monthlyBudgetMicros === undefined ? [] : [{ action: "agent.budget_set" as const, detail: { monthlyBudgetMicros: change.monthlyBudgetMicros } }]),
+        ...(change.weeklyBudgetMicros === undefined ? [] : [{ action: "agent.weekly_budget_set" as const, detail: { weeklyBudgetMicros: change.weeklyBudgetMicros } }]),
+      ] }
     }
     const invalidOwner = () => new PersonalAgentAdminInputError("Choose a person who is a member of this organization.")
     if (!isDenTypeId("member", change.memberId)) throw invalidOwner()
@@ -214,7 +222,7 @@ export async function changeAdminPersonalAgent(caller: PersonalAgentCaller, agen
     return { agent: { ...agent, ...patch }, event: { action: "agent.transferred", detail: { from: oldOwner?.name ?? "Someone who left", to: newOwner.name } } }
   })
   if (!result) return undefined
-  if (result.event) await recordPersonalAgentEvent({ organizationId, agentId, actorMemberId: memberId, ...result.event })
+  for (const event of result.events ?? (result.event ? [result.event] : [])) await recordPersonalAgentEvent({ organizationId, agentId, actorMemberId: memberId, ...event })
   const [item] = await adminItems(organizationId, [result.agent])
   return item
 }
@@ -281,12 +289,14 @@ export async function setAdminPersonalAgentPolicy({ organizationId, memberId }: 
     await tx.insert(PersonalAgentOrgPolicyTable).values({
       organization_id: normalizeDenTypeId("organization", organizationId),
       monthly_budget_micros: change.monthlyBudgetMicros ?? null,
+      weekly_budget_micros: change.weeklyBudgetMicros ?? null,
       share_mode: change.shareMode,
       shared_logins: change.sharedLogins,
       max_agents_per_member: change.maxAgentsPerMember ?? null,
       updated_by_member_id: updatedBy,
     }).onDuplicateKeyUpdate({ set: {
       monthly_budget_micros: change.monthlyBudgetMicros,
+      weekly_budget_micros: change.weeklyBudgetMicros,
       share_mode: change.shareMode,
       shared_logins: change.sharedLogins,
       max_agents_per_member: change.maxAgentsPerMember,
@@ -312,6 +322,9 @@ export async function setAdminPersonalAgentPolicy({ organizationId, memberId }: 
   })
   if (change.monthlyBudgetMicros !== undefined) await recordPersonalAgentEvent({
     ...event, action: "organization.budget_set", detail: { monthlyBudgetMicros: change.monthlyBudgetMicros },
+  })
+  if (change.weeklyBudgetMicros !== undefined) await recordPersonalAgentEvent({
+    ...event, action: "organization.weekly_budget_set", detail: { weeklyBudgetMicros: change.weeklyBudgetMicros },
   })
   if (change.maxAgentsPerMember !== undefined) await recordPersonalAgentEvent({
     ...event, action: "organization.agent_limit_set", detail: { maxAgentsPerMember: change.maxAgentsPerMember },

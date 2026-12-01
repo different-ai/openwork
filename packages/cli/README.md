@@ -191,6 +191,8 @@ openwork agents run "Accounting Bot"
 openwork agents list --all
 openwork agents pause "Accounting Bot"
 openwork agents limit 5
+openwork agents budget "Accounting Bot" 20 --per week
+openwork agents budget --all 100 --per week
 ```
 
 Agents need to be on for the organization.
@@ -219,11 +221,25 @@ Agents need to be on for the organization.
 - **`agents budget`** caps what an agent may spend each month, in dollars. On
   your own agent it is your limit; on someone else's it is the admin's, and the
   lower one applies. An agent at its budget starts no new runs until next month.
+  - `agents budget <agent> <usd> --per week` caps what it may spend each week
+    instead. A weekly limit is always the admin's, on your own agent too, so
+    only an admin can set one. A week runs from Monday 05:00 UTC to the next
+    Monday 05:00 UTC, the same week spending limits for people use; the month
+    is the calendar month in UTC.
+  - `agents budget --all` shows what every agent in the organization may
+    spend, and `agents budget --all 100 --per week` (or `--per month`, the
+    default) sets it. The lowest limit that applies to an agent wins.
+  - `none` in place of the amount removes that limit.
+  - Only routine runs count toward either limit. Chat with an agent is not
+    counted.
+  - Weekly limits need weekly budgets for agents turned on for the
+    organization; without it the command says so and changes nothing.
 - **`agents limit`** shows how many agents each member may have, and
   `agents limit 5` or `agents limit none` sets it. It counts active agents:
   someone at the limit archives one before making another, and the agents
   people already have are kept when the limit is lowered.
-- **`agents list --all`**, **`limit`**, **`pause`** and **`resume`** are for admins.
+- **`agents list --all`**, **`limit`**, **`budget --all`**, **`budget --per week`**,
+  **`pause`** and **`resume`** are for admins.
 
 ## Configuration as a file
 

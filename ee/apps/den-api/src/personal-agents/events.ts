@@ -8,12 +8,12 @@ import { personalAgentPeople, personOrUnknown, type PersonalAgentTransaction } f
 
 export type PersonalAgentEventAction =
   | "agent.created" | "agent.updated" | "agent.archived" | "agent.paused" | "agent.resumed" | "agent.transferred"
-  | "agent.budget_set" | "agent.tools_changed"
+  | "agent.budget_set" | "agent.weekly_budget_set" | "agent.tools_changed"
   | "share.added" | "share.changed" | "share.removed"
   | "routine.created" | "routine.changed"
   | "memory.edited" | "memory.note_added"
   | "request.asked" | "request.denied" | "request.allowed_once" | "request.always_allowed" | "request.approved" | "request.awaiting_owner"
-  | "organization.tools_changed" | "organization.budget_set" | "organization.agent_limit_set"
+  | "organization.tools_changed" | "organization.budget_set" | "organization.weekly_budget_set" | "organization.agent_limit_set"
   | "organization.sharing_changed" | "organization.shared_logins_changed" | "organization.rules_changed"
 
 export function personalAgentRequestEventDetail(request: {

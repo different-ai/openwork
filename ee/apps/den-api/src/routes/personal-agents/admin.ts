@@ -13,6 +13,8 @@ import type { Context, Hono, MiddlewareHandler } from "hono"
 import { describeRoute, validator } from "hono-openapi"
 import { z } from "zod"
 import { addAuditRequestResource } from "../../audit/request-capture.js"
+import { markFeaturesUsed } from "../../feature-usage.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import { jsonValidator, orgRoleRoute, queryValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openapi.js"
 import {
@@ -32,6 +34,15 @@ import { keysetCursorQuerySchema } from "../../list-pagination.js"
 type RouteVariables = Partial<OrganizationContextVariables> & Partial<Pick<AuthContextVariables, "session">>
 
 const notFound = { error: "personal_agent_not_found" }
+const weeklyBudgetsOff = { error: "feature_disabled", feature: "agentWeeklyBudgets", message: "Weekly spending limits for agents are not turned on for this organization." }
+
+async function weeklyBudgetAllowed(c: { get(name: "organizationContext"): OrganizationContextVariables["organizationContext"] }, input: { weeklyBudgetMicros?: number | null }) {
+  if (input.weeklyBudgetMicros === undefined) return true
+  const payload = c.get("organizationContext")
+  if (!(await organizationFeatureEnabled(payload.organization.id, "agentWeeklyBudgets"))) return false
+  markFeaturesUsed({ organizationId: payload.organization.id, memberId: payload.currentMember.id, keys: ["agentWeeklyBudgets"] })
+  return true
+}
 const agentParams = validator("param", z.object({ id: z.string().refine((id) => isDenTypeId("personalAgent", id)) }), (result, c) => {
   if (!result.success) return c.json(notFound, 404)
 })
@@ -89,9 +100,13 @@ export function registerPersonalAgentAdminRoutes<T extends { Variables: RouteVar
   )
   app.put(
     "/v1/org/personal-agents/:id/budget",
-    adminDescription("setAdminPersonalAgentBudget", "Set an agent's monthly spending limit", "Admins only. Sets the most this agent may spend each month, or null to remove the admin's limit. Once the agent is over its budget, new runs do not start.", personalAgentAdminItemSchema),
+    adminDescription("setAdminPersonalAgentBudget", "Set an agent's spending limits", "Admins only. Sets the most this agent may spend each month, or null to remove the admin's limit. Once the agent is over its budget, new runs do not start. Where weekly budgets are on, weeklyBudgetMicros sets the most it may spend each week (Monday 05:00 UTC to the next); where they are off, sending it answers 404 feature_disabled. Only routine runs count toward either limit; chat with the agent does not.", personalAgentAdminItemSchema),
     orgRoleRoute(["admin"]), gate, agentParams, jsonValidator(setPersonalAgentAdminBudgetSchema),
-    (c) => adminAgentResponse(c, () => changeAdminPersonalAgent(caller(c), c.req.valid("param").id, { kind: "budget", ...c.req.valid("json") })),
+    async (c) => {
+      const input = c.req.valid("json")
+      if (!(await weeklyBudgetAllowed(c, input))) return c.json(weeklyBudgetsOff, 404)
+      return adminAgentResponse(c, () => changeAdminPersonalAgent(caller(c), c.req.valid("param").id, { kind: "budget", ...input }))
+    },
   )
   app.post(
     "/v1/org/personal-agents/:id/transfer",
@@ -127,8 +142,10 @@ export function registerPersonalAgentAdminRoutes<T extends { Variables: RouteVar
     orgRoleRoute(["admin"]), gate, jsonValidator(setPersonalAgentOrgPolicySchema),
     async (c) => {
       const admin = caller(c)
+      const input = c.req.valid("json")
+      if (!(await weeklyBudgetAllowed(c, input))) return c.json(weeklyBudgetsOff, 404)
       try {
-        const policy = await setAdminPersonalAgentPolicy(admin, c.req.valid("json"))
+        const policy = await setAdminPersonalAgentPolicy(admin, input)
         addAuditRequestResource(c, { type: "organization", id: admin.organizationId })
         return c.json(policy)
       } catch (error) {

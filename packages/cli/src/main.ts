@@ -80,7 +80,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> --at <HH:MM> [--on <days>] [--timezone <zone>]", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
-    budget: { usage: "agents budget <id-or-name> <usd-per-month|none>", summary: "Cap what an agent may spend each month", run: agents.setBudget },
+    budget: { usage: "agents budget <id-or-name> <usd|none> [--per week|month] | agents budget --all [<usd|none>] [--per week|month]", summary: "Cap what an agent, or with --all every agent, may spend on routine runs each month or week. Chat with an agent is not counted", run: agents.setBudget },
     limit: { usage: "agents limit [<agents-per-member>|none]", summary: "Show or set how many agents each member may have", run: agents.limit },
     pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },
     resume: { usage: "agents resume <id-or-name>", summary: "Let a paused agent run again", run: agents.resume },

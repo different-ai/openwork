@@ -22,6 +22,7 @@ export const PersonalAgentTable = mysqlTable(
     paused_at: timestamp("paused_at", { fsp: 3 }),
     paused_by_member_id: denTypeIdColumn("member", "paused_by_member_id"),
     admin_monthly_budget_micros: bigint("admin_monthly_budget_micros", { mode: "number", unsigned: true }),
+    admin_weekly_budget_micros: bigint("admin_weekly_budget_micros", { mode: "number", unsigned: true }),
     created_by_member_id: denTypeIdColumn("member", "created_by_member_id"),
     idempotency_key: varchar("idempotency_key", { length: 128 }),
     legacy_connector_access: boolean("legacy_connector_access").notNull().default(true),
@@ -149,6 +150,7 @@ export const PersonalAgentOrgPolicyTable = mysqlTable(
   {
     organization_id: denTypeIdColumn("organization", "organization_id").notNull().primaryKey(),
     monthly_budget_micros: bigint("monthly_budget_micros", { mode: "number", unsigned: true }),
+    weekly_budget_micros: bigint("weekly_budget_micros", { mode: "number", unsigned: true }),
     share_mode: mysqlEnum("share_mode", ["everyone", "admins"]).notNull().default("everyone"),
     shared_logins: boolean("shared_logins").notNull().default(false),
     max_agents_per_member: int("max_agents_per_member", { unsigned: true }),
