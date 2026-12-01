@@ -26,7 +26,7 @@ config.public.webOrigin.
 {{- end }}
 {{- if gt (int .Values.denApi.replicaCount) 1 }}
 {{- if .Values.secret.create }}
-{{- if not (trim (toString .Values.secret.values.databaseRedisUrl)) }}
+{{- if not (trim (toString (.Values.secret.values.databaseRedisUrl | default ""))) }}
 
 WARNING: denApi.replicaCount is {{ .Values.denApi.replicaCount }} with secret.values.databaseRedisUrl empty.
 Configure DATABASE_REDIS_URL before running more than one den-api replica;
@@ -50,7 +50,11 @@ after editing the external Secret.
 -}}
 {{- $ignoredSecretKeys := list -}}
 {{- range $key := (keys .Values.secret.values | sortAlpha) }}
-  {{- $val := toString (get $.Values.secret.values $key) -}}
+  {{- $raw := get $.Values.secret.values $key -}}
+  {{- $val := "" -}}
+  {{- if not (kindIs "invalid" $raw) -}}
+    {{- $val = toString $raw -}}
+  {{- end -}}
   {{- $default := "" -}}
   {{- if hasKey $defaultSecretValues $key -}}
     {{- $default = get $defaultSecretValues $key -}}

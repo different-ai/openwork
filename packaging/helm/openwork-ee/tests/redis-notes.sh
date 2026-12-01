@@ -47,8 +47,10 @@ absent 'WARNING: denApi.replicaCount'
 absent 'WARNING: secret.create is false'
 absent 'NOTE: denApi.replicaCount'
 
-# 2. Multi-replica with secret.create=true and empty databaseRedisUrl warns clearly.
+# 2. Multi-replica with secret.create=true and empty or null databaseRedisUrl warns clearly.
 render_notes --set denApi.replicaCount=2
+contains 'WARNING: denApi.replicaCount is 2 with secret.values.databaseRedisUrl empty.'
+render_notes --set denApi.replicaCount=2 --set secret.values.databaseRedisUrl=null
 contains 'WARNING: denApi.replicaCount is 2 with secret.values.databaseRedisUrl empty.'
 
 # 3. Multi-replica with secret.create=true and databaseRedisUrl set clears the warning and never prints the URL/password.
@@ -57,8 +59,8 @@ absent 'WARNING: denApi.replicaCount'
 absent 'super-secret-redis-pass'
 absent 'redis.internal.example'
 
-# 4. secret.create=false with untouched chart defaults emits no ignored secret.values warning.
-render_notes --set secret.create=false --set-string secret.existingSecret=operator-secret
+# 4. secret.create=false with untouched chart defaults (or explicit null) emits no ignored secret.values warning.
+render_notes --set secret.create=false --set-string secret.existingSecret=operator-secret --set secret.values.daytonaApiKey=null
 absent 'WARNING: secret.create is false'
 
 # 5. secret.create=false with non-default secret.values.* warns with key names only (never values).
