@@ -1625,7 +1625,6 @@ async function completeExternalMcpOAuthCallback(
     return invalidMcpOAuthCallback("Invalid or expired state.")
   }
 
-  const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage(result, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
   const isScopedRoute = input.scopedConnectionId !== undefined
   const callbackMode = statePayload.version === 2 ? statePayload.callbackMode : "legacy-v1"
   if (!isScopedRoute && (statePayload.version !== 2 || callbackMode !== "shared-v1")) {
@@ -1657,6 +1656,7 @@ async function completeExternalMcpOAuthCallback(
   if (connection.kind !== "external_mcp") {
     return invalidMcpOAuthCallback("Native provider connectors do not use the external MCP OAuth callback.")
   }
+  const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage({ ...result, serviceUrl: connection.url }, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
   const code = url.searchParams.get("code")
   const starterCheck = checkOAuthCallbackStarter({
     starterUserId: starter.userId,
@@ -1677,6 +1677,7 @@ async function completeExternalMcpOAuthCallback(
     const responseIssuer = url.searchParams.get("iss")
     return oauthCallbackConfirmationResponse(connectConfirmationPage({
       name: connection.name,
+      serviceUrl: connection.url,
       accountEmail: starter.email,
       organizationName: starter.organizationName,
       fields: {
