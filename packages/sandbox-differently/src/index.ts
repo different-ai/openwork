@@ -15,6 +15,8 @@ export type DifferentlyProviderOptions = {
   classification?: string
   platform?: SandboxPlatform
   endpoints?: boolean
+  portMode?: "gateway"
+  requiredCapabilities?: readonly string[]
   resources?: { cpu: number; memoryGb: number; diskGb: number }
   lifecycle?: { pause: boolean; stop: boolean }
   discoverLifecycle?: boolean
@@ -56,12 +58,40 @@ function trimTrailingSlashes(value: string): string {
   return value.slice(0, end)
 }
 
-type PoolView = { enabled?: boolean; health?: string; capabilities?: string[] }
+type PoolView = { pool?: string; enabled?: boolean; health?: string; capabilities?: string[] }
 
 async function readPools(options: Pick<DifferentlyProviderOptions, "url" | "apiKey">, deps: { fetch?: typeof fetch; timeoutMs?: number }): Promise<PoolView[]> {
   const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/capabilities`, { headers: { Authorization: `Bearer ${options.apiKey}` }, signal: AbortSignal.timeout(deps.timeoutMs ?? 3000) })
   if (!response.ok) throw new Error(`capabilities answered HTTP ${response.status}`)
   return ((await response.json()) as { items?: PoolView[] }).items ?? []
+}
+
+/** Check the published template and pool inventory before admitting a new launch. */
+export async function verifyDifferentlyTemplate(
+  options: Pick<DifferentlyProviderOptions, "url" | "apiKey" | "placement"> & { template: string; requiredCapabilities: readonly string[] },
+  deps: DifferentlyProviderDeps = {},
+): Promise<void> {
+  const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/templates`, {
+    headers: { Authorization: `Bearer ${options.apiKey}` },
+    signal: AbortSignal.timeout(3000),
+  })
+  if (!response.ok) throw differentlyError(response.status, await response.json().catch(() => null))
+  const { items } = await response.json() as { items: Array<{ name: string; pools?: string[]; images?: Record<string, string> }> }
+  const template = items.find(item => item.name === options.template)
+  const incompatible = (message: string) => new SandboxError({
+    providerId: DIFFERENTLY_PROVIDER_ID, code: "invalid_state", retryable: false, message,
+  })
+  if (!template) throw incompatible(`Differently template "${options.template}" is unavailable. Choose an approved template in Differently.`)
+  const pools = (await readPools(options, deps)).filter(({ pool, enabled, health }) =>
+    pool && enabled && health === "healthy"
+    && (!template.pools?.length || template.pools.includes(pool))
+    && (!Object.keys(template.images ?? {}).length || Object.hasOwn(template.images ?? {}, pool))
+    && (!options.placement?.allowedPools?.length || options.placement.allowedPools.includes(pool)))
+  if (!pools.length) throw incompatible("The selected Differently template has no healthy, enabled pool.")
+  if (!pools.some(pool => options.requiredCapabilities.every(capability => pool.capabilities?.includes(capability)))) {
+    const missing = pools.map(pool => `${pool.pool}: ${options.requiredCapabilities.filter(capability => !pool.capabilities?.includes(capability)).join(", ")}`)
+    throw incompatible(`The selected Differently template needs pool capabilities: ${missing.join("; ")}.`)
+  }
 }
 
 /**
@@ -202,30 +232,40 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
 
   const provider: SandboxProvider = {
     id,
-    describe: () => ({ stopResume: lifecycle ? lifecycle.pause || lifecycle.stop : true, callsOffPause: true, persistentStorage: false, memorySnapshotRestore: false, warmPool: false, endpointKind: "stable", exec: true, regions: [], createEnvironment: true, detachedExec: false, endpoints: options.endpoints ?? true, platform: options.platform ?? { os: "linux", isolation: "unknown" } }),
+    describe: () => ({ stopResume: lifecycle ? lifecycle.pause || lifecycle.stop : true, callsOffPause: true, persistentStorage: false, memorySnapshotRestore: false, warmPool: false, endpointKind: options.portMode === "gateway" ? "signed-expiring" : "stable", exec: true, regions: [], createEnvironment: true, detachedExec: false, endpoints: options.endpoints ?? true, platform: options.platform ?? { os: "linux", isolation: "unknown" } }),
     currentImage: () => options.template ? { id: options.template, version: options.template } : null,
     async create(spec, opts) {
       if (spec.storage.length) unsupported("storage attachments")
       if (spec.lifecycle?.autoPauseMinutes !== undefined || spec.lifecycle?.autoArchiveMinutes !== undefined) unsupported("provider-side auto-pause or auto-archive")
       const image = spec.image ?? (options.template ? { id: options.template, version: options.template } : null)
+      if (options.requiredCapabilities?.length && image && !image.id.startsWith("snp_")) {
+        await verifyDifferentlyTemplate({ ...options, template: image.id, requiredCapabilities: options.requiredCapabilities }, { fetch: send })
+      }
       const minutes = ttlMinutes(spec)
       const resources = spec.resources ?? options.resources
       const discovering = discoverLifecycle()
       const deadline = now() + opts.timeoutMs
-      const response = await call("POST", "/v1/sandboxes", {
+      const request = {
         headers: { "Idempotency-Key": spec.idempotencyKey },
         body: {
           ...(image ? image.id.startsWith("snp_") ? { fromSnapshot: image.id } : { template: image.id } : {}),
           ...(resources ? { resources: { cpu: resources.cpu, memoryMiB: Math.round(resources.memoryGb * 1024), diskGiB: resources.diskGb } } : {}),
+          ...(options.requiredCapabilities?.length ? { capabilities: [...options.requiredCapabilities] } : {}),
           ...(options.placement ? { placement: options.placement } : {}),
           ...(options.classification ? { classification: options.classification } : {}),
           ...(minutes ? { ttlSeconds: minutes * 60 } : {}),
           env: { ...spec.env },
           labels: { ...spec.labels, [KEY_LABEL]: spec.idempotencyKey, ...(minutes && !spec.ephemeral ? { [IDLE_LABEL]: String(minutes) } : {}) },
         },
-        timeoutMs: opts.timeoutMs,
+        timeoutMs: Math.max(1, Math.floor(opts.timeoutMs / 2)),
+      }
+      let replayed = false
+      const response = await call("POST", "/v1/sandboxes", request).catch(error => {
+        if (!(error instanceof SandboxError) || !["timeout", "transient"].includes(error.code) || now() >= deadline) throw error
+        replayed = true
+        return call("POST", "/v1/sandboxes", { ...request, timeoutMs: Math.max(1, deadline - now()) })
       })
-      if (response.status === 200) throw new SandboxError({ providerId: id, code: "conflict", message: `Idempotency key ${spec.idempotencyKey} already names a live sandbox` })
+      if (response.status === 200 && !replayed) throw new SandboxError({ providerId: id, code: "conflict", message: `Idempotency key ${spec.idempotencyKey} already names a live sandbox` })
       const created = await response.json() as Sandbox
       const box = handle(await running(created, Math.max(1, deadline - now())))
       await discovering
@@ -281,9 +321,19 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
       const result = await run(h, { command: spec.command ?? spec.script ?? "", timeoutMs: spec.timeoutMs })
       return { id: `differently-exec-${now()}`, exitCode: async () => result.exitCode, logs: async () => ({ stdout: result.stdout, stderr: result.stderr }) }
     },
-    async endpoint(h, port) {
+    async endpoint(h, port, opts) {
       if (options.endpoints === false) unsupported("endpoints on these pools")
-      const out = await json<{ url: string }>("POST", path(identity(h.ref), "/ports"), { body: { port } })
+      const out = await json<{ url: string; expiresAt?: string }>("POST", path(identity(h.ref), "/ports"), {
+        body: { port, ...(options.portMode ? { mode: options.portMode, ttlSeconds: opts?.ttlSeconds } : {}) },
+        timeoutMs: LIFECYCLE_REQUEST_MS,
+      })
+      if (out.expiresAt) {
+        const expiresAt = new Date(out.expiresAt)
+        if (Number.isFinite(expiresAt.getTime()) && expiresAt.getTime() > now()) {
+          return { url: out.url, expiresAt, kind: "signed-expiring" }
+        }
+      }
+      if (options.portMode || out.expiresAt) unsupported("a valid gateway port expiration; upgrade Differently and configure its browser gateway")
       return { url: out.url, expiresAt: null, kind: "stable" }
     },
     storage: { ensureVolume: async () => unsupported("volumes"), eraseSubpaths: async () => unsupported("volumes") },

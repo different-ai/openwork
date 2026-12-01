@@ -1,0 +1,78 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import type { SandboxHandle } from "@openwork/sandbox"
+import { createDifferentlyProvider, verifyDifferentlyTemplate } from "./index.js"
+
+const connection = { url: "https://differently.example", apiKey: "project-key" }
+const handle: SandboxHandle = {
+  ref: { providerId: "differently", ref: { sandboxId: "sbx_workbot" } },
+  state: "running", region: null, observedAt: 0,
+}
+
+test("published template and capability inventory excludes pools without the template image", async () => {
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    assert.deepEqual(init?.headers, { Authorization: "Bearer project-key" })
+    if (String(url).endsWith("/v1/templates")) {
+      return Response.json({ items: [{ name: "workbot", images: { azure: "workbot-linux" } }] })
+    }
+    assert.ok(String(url).endsWith("/v1/capabilities"))
+    return Response.json({ items: [
+      { pool: "gcp", enabled: true, health: "healthy", capabilities: ["exec", "ports.expose"] },
+      { pool: "azure", enabled: true, health: "healthy", capabilities: ["exec"] },
+    ] })
+  }
+  const options = { ...connection, template: "workbot" }
+  await verifyDifferentlyTemplate({ ...options, requiredCapabilities: ["exec"] }, { fetch })
+  await assert.rejects(verifyDifferentlyTemplate({ ...options, requiredCapabilities: ["exec", "ports.expose"] }, { fetch }), /azure: ports.expose/)
+})
+
+test("published port contract receives only the port", async () => {
+  const provider = createDifferentlyProvider(connection, {
+    fetch: async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { port: 6080 })
+      return Response.json({ port: 6080, url: "https://browser.example" })
+    },
+  })
+  assert.deepEqual(await provider.endpoint(handle, 6080, { ttlSeconds: 75 }), {
+    url: "https://browser.example", expiresAt: null, kind: "stable",
+  })
+})
+
+test("gateway port contract reports the expiration and requests a link again on reopen", async () => {
+  let now = Date.parse("2026-12-01T00:00:00Z")
+  let requests = 0
+  const provider = createDifferentlyProvider({ ...connection, portMode: "gateway" }, {
+    now: () => now,
+    fetch: async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { port: 6080, mode: "gateway", ttlSeconds: 75 })
+      return Response.json({
+        url: `https://browser.example/?grant=${++requests}`, expiresAt: new Date(now + 75_000).toISOString(),
+      })
+    },
+  })
+  const first = await provider.endpoint(handle, 6080, { ttlSeconds: 75 })
+  assert.equal(first.kind, "signed-expiring")
+  assert.equal(first.expiresAt?.getTime(), now + 75_000)
+  now += 76_000
+  const reopened = await provider.endpoint(handle, 6080, { ttlSeconds: 75 })
+  assert.equal(reopened.expiresAt?.getTime(), now + 75_000)
+  assert.notEqual(reopened.url, first.url)
+})
+
+test("an ambiguous create retries identically and adopts the published 200 replay", async () => {
+  const requests: Array<{ headers: HeadersInit | undefined; body: BodyInit | null | undefined }> = []
+  const provider = createDifferentlyProvider(connection, {
+    fetch: async (_url, init) => {
+      requests.push({ headers: init?.headers, body: init?.body })
+      if (requests.length === 1) throw new DOMException("Request timed out", "TimeoutError")
+      return Response.json({ id: "sbx_workbot", status: "running" })
+    },
+  })
+  const created = await provider.create({
+    idempotencyKey: "workbot-1", image: null, labels: {}, env: {}, storage: [], exposePorts: [],
+  }, { timeoutMs: 1000 })
+  assert.deepEqual(created.ref, handle.ref)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[0], requests[1])
+  assert.equal(new Headers(requests[0]?.headers).get("Idempotency-Key"), "workbot-1")
+})
