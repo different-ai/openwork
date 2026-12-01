@@ -575,6 +575,7 @@ export const personalAgentAdminItemSchema = z.object({
     ask: z.number().int().nonnegative(),
     blocked: z.number().int().nonnegative(),
   }).describe("How many tools its policy names as allow, ask and block."),
+  toolPolicy: personalAgentToolPolicySchema.optional(),
   spend: personalAgentSpendSchema,
   routines: z.array(personalAgentRoutineSummarySchema),
   audience: personalAgentAudienceSchema.default(NO_AUDIENCE),

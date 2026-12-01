@@ -18,7 +18,6 @@ test("the first page lists the organization and every kind that has something in
     ["Connectors", "2"],
     ["Models", "1"],
     ["Computers", "2"],
-    ["Limits", "1"],
     ["Scheduled tasks", "2"],
     ["Permission sets", "2"],
   ])
@@ -39,7 +38,6 @@ test("a person shows what is theirs, what their team gives them and what everyon
     ["Linear", "through Engineering"],
     ["Slack", "for everyone"],
     ["Dana's MacBook", ""],
-    ["Everyone, $50 a week", "for everyone"],
     ["Morning bug digest", "run by Bug triage"],
     ["Member permissions", "for everyone"],
   ])
@@ -49,7 +47,6 @@ test("a person shows what is theirs, what their team gives them and what everyon
     ["Release notes", "for everyone"],
     ["Linear", "through Engineering"],
     ["Slack", "for everyone"],
-    ["Everyone, $50 a week", "for everyone"],
     ["Inbox sweep", ""],
     ["Member permissions", "for everyone"],
   ])

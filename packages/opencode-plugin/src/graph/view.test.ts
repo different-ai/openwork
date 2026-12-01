@@ -107,7 +107,7 @@ test("the first frame shows the organization, its counts, the legend and the key
   const view = ready()
   const surface = view.paint()
   const lines = rows(surface)
-  assert.match(lines[0] ?? "", /◆ Acme Corp\s+20 nodes · \d+ links/)
+  assert.match(lines[0] ?? "", /◆ Acme Corp\s+19 nodes · \d+ links/)
   const text = lines.join("\n")
   assert.match(text, /1 Teams 2/)
   assert.match(text, /2 People 4/)
@@ -117,6 +117,17 @@ test("the first frame shows the organization, its counts, the legend and the key
   assert.ok(lines.slice(1, -3).some((line) => /[⠁-⣿]/.test(line)))
   const titleCell = (lines[0] ?? "").indexOf("Acme")
   assert.equal((surface.flags[titleCell] ?? 0) & BOLD, BOLD)
+})
+
+test("models settle above people and connectors settle below them", () => {
+  const sim = new Simulation()
+  sim.setGraph(graph.nodes, graph.edges)
+  sim.settle(2000)
+  const modelY = sim.body(nodeId("model", "ip_anthropic"))?.y ?? 0
+  const orgY = sim.body(nodeId("org", "org_acme"))?.y ?? 0
+  const connY = sim.body(nodeId("connector", "c_slack"))?.y ?? 0
+  assert.ok(modelY < orgY, `expected model (${modelY}) above org (${orgY})`)
+  assert.ok(connY > orgY, `expected connector (${connY}) below org (${orgY})`)
 })
 
 test("the map goes quiet once nothing is moving", () => {
@@ -162,20 +173,20 @@ test("arrow keys move to a linked or nearby node", () => {
 
 test("number keys hide and bring back a kind", () => {
   const view = ready()
-  assert.equal(view.visible.nodes.length, 20)
+  assert.equal(view.visible.nodes.length, 19)
   assert.equal(view.key("2"), "handled")
   assert.equal(view.hidden.has("member"), true)
-  assert.equal(view.visible.nodes.length, 16)
+  assert.equal(view.visible.nodes.length, 15)
   assert.ok(view.visible.edges.every((edge) => !edge.from.startsWith("member:") && !edge.to.startsWith("member:")))
-  assert.match(rows(view.paint())[0] ?? "", /16 nodes/)
+  assert.match(rows(view.paint())[0] ?? "", /15 nodes/)
   assert.equal(view.key("2"), "handled")
-  assert.equal(view.visible.nodes.length, 20)
+  assert.equal(view.visible.nodes.length, 19)
 
   assert.equal(view.key("9"), "handled")
   assert.equal(view.hidden.has("routine"), true)
   assert.equal(view.key("0"), "handled")
   assert.equal(view.hidden.has("permission"), true)
-  assert.equal(view.visible.nodes.length, 16)
+  assert.equal(view.visible.nodes.length, 15)
   assert.match(rows(view.paint()).join("\n"), /9 Scheduled tasks 2[\s\S]*0 Permission sets 2/)
 })
 
@@ -237,11 +248,59 @@ test("a live update adds the newcomer without rebuilding the map", () => {
   })
   view.setGraph(next, "Acme Corp")
   assert.deepEqual({ x: sam.x, y: sam.y }, at)
-  assert.equal(view.visible.nodes.length, 21)
+  assert.equal(view.visible.nodes.length, 20)
   assert.equal(view.animating, true)
-  assert.match(rows(view.paint())[0] ?? "", /21 nodes/)
+  assert.match(rows(view.paint())[0] ?? "", /20 nodes/)
   settle(view)
   assert.equal(view.animating, false)
+})
+
+test("focused connector and member render diamond guards and spend meters in the terminal surface", () => {
+  const rich = buildOrgGraph({
+    ...ACME,
+    maxAgentsPerMember: 5,
+    models: [{ id: "ip_anthropic", name: "Claude Opus", audience: { everyone: true, teamIds: [], memberIds: [] } }],
+    limits: [{ id: "p_all", name: "Weekly", audience: { everyone: true, teamIds: [], memberIds: [] }, amountMicroUsd: 50_000_000, timeframe: "week" }],
+    memberSpend: [
+      {
+        memberId: "m_dana",
+        state: "within_limit",
+        buckets: [{ policyId: "p_all", timeframe: "week", allowanceMicroUsd: 50_000_000, usedMicroUsd: 18_000_000, resetAt: "2026-12-07T00:00:00.000Z", hardLimit: true }],
+      },
+      {
+        memberId: "m_sam",
+        state: "blocked",
+        buckets: [{ policyId: "p_all", timeframe: "week", allowanceMicroUsd: 50_000_000, usedMicroUsd: 50_000_000, resetAt: "2026-12-07T00:00:00.000Z", hardLimit: true }],
+      },
+    ],
+    connectors: [
+      {
+        id: "c_linear",
+        name: "Linear",
+        audience: { everyone: true, teamIds: [], memberIds: [] },
+        credentialMode: "per_member",
+        connectedMemberIds: ["m_dana"],
+        toolPolicy: { allDisabled: false, disabledToolCount: 9, totalToolCount: 23 },
+      },
+    ],
+  })
+  const view = new GraphView({ mode: "dark" })
+  view.resize(120, 42)
+  view.setGraph(rich, "Acme Corp")
+  settle(view)
+  view.selected = nodeId("connector", "c_linear")
+  view.advance(500)
+  const connText = rows(view.paint()).join("\n")
+  assert.match(connText, /⬖/)
+  assert.match(connText, /⬥/)
+  assert.match(connText, /14 of 23 tools/)
+  assert.match(connText, /not signed in/)
+
+  view.selected = nodeId("member", "m_sam")
+  view.advance(500)
+  const samText = rows(view.paint()).join("\n")
+  assert.match(samText, /\$50 of \$50/)
+  assert.match(samText, /Stopped/)
 })
 
 test("a message screen forgets the organization and ignores the map keys", () => {

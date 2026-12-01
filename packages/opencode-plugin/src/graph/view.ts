@@ -1,6 +1,6 @@
 import { Browser, indexOrg, pageRows, pageTitle, type OrgIndex, type Page, type Row } from "./browse.ts"
 import { Simulation, seedOf, unit, type Body } from "./layout.ts"
-import { countByKind, KIND_LABELS, neighbours, NODE_KINDS, type GraphNode, type NodeKind, type OrgGraph } from "./model.ts"
+import { countByKind, KIND_LABELS, neighbours, NODE_KINDS, type GraphGuard, type GraphMeter, type GraphNode, type NodeKind, type OrgGraph } from "./model.ts"
 import { Surface, clipText, textWidth, type Rgb } from "./paint.ts"
 import { drawScene } from "./scene.ts"
 import { palette, type Palette } from "./theme.ts"
@@ -80,6 +80,10 @@ export class GraphView {
   visible: OrgGraph = EMPTY
   nodes = new Map<string, GraphNode>()
   links = new Map<string, Set<string>>()
+  also = new Map<string, Set<string>>()
+  guards: readonly GraphGuard[] = []
+  meters: readonly GraphMeter[] = []
+  inset = 0
   counts: Record<NodeKind, number> = countByKind(EMPTY)
   hidden = new Set<NodeKind>()
   camera = { x: 0, y: 0, zoom: 1 }
@@ -193,9 +197,14 @@ export class GraphView {
     }
     const focus = this.focus
     const near = focus ? this.links.get(focus) : undefined
+    const extra = focus ? this.also.get(focus) : undefined
     const rate = 1 - Math.exp(-elapsed / 110)
+    const wantedInset = focus && this.cols >= 84 ? 32 : 0
+    const nextInset = approach(this.inset, wantedInset, rate)
+    if (nextInset !== this.inset) active = true
+    this.inset = nextInset
     for (const node of this.visible.nodes) {
-      const wanted = !focus || node.id === focus || near?.has(node.id) ? 1 : DIMMED
+      const wanted = !focus || node.id === focus || near?.has(node.id) || extra?.has(node.id) ? 1 : DIMMED
       const emphasis = approach(this.emphasis.get(node.id) ?? 1, wanted, rate)
       const heat = approach(this.heat.get(node.id) ?? 0, node.id === focus ? 1 : 0, rate)
       if (emphasis !== wanted || heat !== (node.id === focus ? 1 : 0)) active = true
@@ -546,10 +555,26 @@ export class GraphView {
     const nodes = this.graph.nodes.filter((node) => !this.hidden.has(node.kind))
     const ids = new Set(nodes.map((node) => node.id))
     const edges = this.graph.edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to))
+    const guards = (this.graph.guards ?? []).filter((guard) => ids.has(guard.actor) && ids.has(guard.connector))
+    const meters = (this.graph.meters ?? []).filter((meter) => ids.has(meter.spender) && ids.has(meter.model))
     const first = this.sim.bodies.length === 0
-    this.visible = { nodes, edges }
+    this.visible = { nodes, edges, guards, meters }
     this.nodes = new Map(nodes.map((node) => [node.id, node]))
     this.links = neighbours(this.visible)
+    this.guards = guards
+    this.meters = meters
+    const also = new Map<string, Set<string>>()
+    const pair = (a: string, b: string) => {
+      let setA = also.get(a)
+      if (!setA) also.set(a, setA = new Set())
+      setA.add(b)
+      let setB = also.get(b)
+      if (!setB) also.set(b, setB = new Set())
+      setB.add(a)
+    }
+    for (const guard of guards) pair(guard.actor, guard.connector)
+    for (const meter of meters) pair(meter.spender, meter.model)
+    this.also = also
     const added = this.sim.setGraph(nodes, edges)
     if (first && nodes.length > 0) {
       this.sim.settle(220)
@@ -612,12 +637,12 @@ export class GraphView {
   private centre(): { x: number; y: number } {
     const top = 4
     const bottom = (this.rows - 1 - this.legendRows) * 4
-    return { x: this.cols, y: (top + Math.max(top + 4, bottom)) / 2 }
+    return { x: this.cols - this.inset, y: (top + Math.max(top + 4, bottom)) / 2 }
   }
 
   private fit(): { x: number; y: number; zoom: number } {
     const bounds = this.sim.bounds()
-    const width = Math.max(8, this.cols * 2 - 36)
+    const width = Math.max(8, this.cols * 2 - 36 - this.inset * 2)
     const height = Math.max(8, (this.rows - 2 - this.legendRows) * 4 - 20)
     const zoom = Math.min(width / Math.max(1, bounds.maxX - bounds.minX), height / Math.max(1, bounds.maxY - bounds.minY))
     return {
