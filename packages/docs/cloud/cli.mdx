@@ -54,6 +54,22 @@ For a self-hosted installation, give the login its own profile and your Den **AP
 
 A new API key is shown once. Store it when you create it. Run `openwork help members`, `openwork help teams`, or `openwork help api-keys` for the other commands and their options. Removing a member, deleting a team or key, and canceling an invitation ask for confirmation at a terminal. In scripts, these commands require `--force`.
 
+## Set up a team and its agents
+
+| Task | Example |
+| --- | --- |
+| Invite several people at once | `openwork members add ada@example.com sam@example.com` |
+| Invite everyone in a CSV file | `openwork members add --file team.csv --team Design` |
+| Give everyone a connector | `openwork connectors add slack --everyone` |
+| Make a connector read-only | `openwork connectors read-only slack` |
+| Let a team use a model | `openwork models allow opus --teams Design` |
+| Cap what each person spends | `openwork limits set 50 --per week --everyone` |
+| Create an agent | `openwork agents create "Accounting Bot" --brief "Close the books each month." --budget 80` |
+| Give the agent its own computer | `openwork agents computer "Accounting Bot" on` |
+| Run it every Friday | `openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri` |
+
+Commands that give something out take `--everyone`, `--teams`, or `--members`. Add `--dry-run` to see the request without sending it. `members add` only sends invitations: nobody joins until they accept. Spending limits need the organization's model gateway, and agent commands need agents turned on for the organization. Run `openwork help connectors`, `openwork help models`, `openwork help limits`, or `openwork help agents` for the other commands.
+
 ## Export audit history
 
 With **View audit history** permission and auditing enabled, you can list recent operations or download the individual events.
