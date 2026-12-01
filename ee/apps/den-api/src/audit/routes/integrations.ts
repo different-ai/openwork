@@ -304,6 +304,8 @@ export const integrationsAuditRoutes: readonly AuditRouteDeclaration[] = [
   change("POST", "/v1/llm-providers/:llmProviderId/member-credentials/:orgMembershipId/block", "llm_provider.member_credential.block", LLMC, res("llm_provider_member_credential", "orgMembershipId")),
 
   read("/v1/mcp-apps", "mcp_app.catalog.list", "mcp_app.catalog", res("mcp_app")),
+  change("POST", "/v1/mcp-apps", "mcp_app.deploy", "mcp_app.management", res("mcp_app"), "Requires artifactsCli. Same service call as the create_app tool: a new private Plugin and a tool-free artifact in it. The artifact is attached as the target resource. Source is never recorded."),
+  change("PUT", "/v1/mcp-apps/:appId", "mcp_app.redeploy", "mcp_app.management", res("mcp_app", "appId"), "Requires artifactsCli and editor access. Same service call as the update_app tool: the next revision of the artifact, keeping its tools and saved data. Source is never recorded."),
   read("/v1/mcp-apps/:appId/share-link", "mcp_app.share_link.read", "mcp_app.sharing", res("mcp_app", "appId")),
   read("/v1/mcp-apps/:appId/public-sharing", "mcp_app.public_sharing.read", "mcp_app.sharing", res("mcp_app", "appId")),
   change("PUT", "/v1/mcp-apps/:appId/public-sharing", "mcp_app.public_sharing.update", "mcp_app.sharing", res("mcp_app", "appId"), "Changes access to a tool-free artifact for unsigned visitors."),

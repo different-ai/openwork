@@ -8,6 +8,7 @@ export { default as agentSlackChannels } from "@openwork/features/flags/agent-sl
 export { default as artifactFastOpen } from "@openwork/features/flags/artifact-fast-open"
 export { default as artifactShareLinks } from "@openwork/features/flags/artifact-share-links"
 export { default as artifactStorage } from "@openwork/features/flags/artifact-storage"
+export { default as artifactsCli } from "@openwork/features/flags/artifacts-cli"
 export { default as automationAtomicCancellation } from "@openwork/features/flags/automation-atomic-cancellation"
 export { default as automationHourRuntime } from "@openwork/features/flags/automation-hour-runtime"
 export { default as automationSimpleReview } from "@openwork/features/flags/automation-simple-review"
