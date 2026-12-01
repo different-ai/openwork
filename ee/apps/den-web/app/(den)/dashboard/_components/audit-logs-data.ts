@@ -43,7 +43,7 @@ export class AuditReadError extends Error {
 }
 
 export function isAuditAccessError(error: unknown): error is AuditReadError {
-  return error instanceof AuditReadError && (error.status === 403 || error.status === 401
+  return error instanceof AuditReadError && (error.status === 403 || error.status === 402 || error.status === 401
     || (error.status === 404 && error.code === "organization_not_found"));
 }
 
@@ -181,7 +181,7 @@ export function useAuditCapture(scope: AuditScope, onAccessError: (error: AuditR
   const client = useQueryClient();
   const dashboard = useOrgDashboard();
   const member = dashboard.orgContext?.currentMember;
-  const auditLogs = dashboard.orgContext?.capabilities.auditLogs === true;
+  const auditLogs = dashboard.orgContext?.capabilities.auditLogs === true && dashboard.orgContext?.entitlements.auditLogs === true;
   const memberAccess = member ? getOrgAccessFlags(member.role, member.isOwner, member.permissions) : null;
   const canChange = memberAccess?.canManageAuditCapture === true;
   const allowed = dashboard.orgId === scope.orgId && dashboard.orgContext?.organization.id === scope.orgId
