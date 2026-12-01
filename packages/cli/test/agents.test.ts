@@ -192,6 +192,61 @@ test("agents computer refuses when the organization has it off or locked, and wa
   assert.deepEqual(shared.lastJson(), { agent: { id: "agent_2", name: "Support Bot" }, computer: true, changed: false, waitingForOwner: true, request: { id: "request_2" } })
 })
 
+function policy(start: number | null, options: { admin?: boolean } = {}): Route {
+  let maxAgentsPerMember = start
+  return (call) => {
+    if (call.path !== "/v1/org/personal-agent-policy") return undefined
+    if (options.admin === false) return { status: 403, body: { error: "forbidden" } }
+    if (call.method === "PUT") maxAgentsPerMember = (call.body as { maxAgentsPerMember: number | null }).maxAgentsPerMember
+    return { body: { toolPolicy: { connections: {}, tools: {} }, monthlyBudgetMicros: null, shareMode: "everyone", sharedLogins: false, rules: "", maxAgentsPerMember } }
+  }
+}
+
+test("agents limit shows and sets how many agents each member may have", async () => {
+  const cli = setUp(policy(null), { interactive: true })
+  assert.equal(await cli.run("agents", "limit"), 0)
+  assert.equal(cli.out.at(-1), "Members may have any number of agents.")
+  assert.equal(await cli.run("agents", "limit", "5"), 0)
+  assert.equal(cli.out.at(-1), "Each member may have 5 agents. Someone at the limit archives an agent before making another; agents people already have are kept.")
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agent-policy").map((call) => call.body), [{ maxAgentsPerMember: 5 }])
+  assert.equal(await cli.run("agents", "limit", "--json"), 0)
+  assert.deepEqual(cli.lastJson(), { maxAgentsPerMember: 5 })
+  assert.equal(await cli.run("agents", "limit", "1", "--json"), 0)
+  assert.deepEqual(cli.lastJson(), { maxAgentsPerMember: 1 })
+  assert.equal(await cli.run("agents", "limit", "none"), 0)
+  assert.equal(cli.out.at(-1), "Members may have any number of agents.")
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agent-policy").at(-1)?.body, { maxAgentsPerMember: null })
+})
+
+test("agents limit refuses anything but a whole number of agents, and sends nothing with --dry-run", async () => {
+  const cli = setUp(policy(3))
+  for (const value of ["0", "-1", "2.5", "five", "1001"]) {
+    assert.equal(await cli.run("agents", "limit", value), 1, value)
+    assert.equal(cli.lastError().error, "usage", value)
+  }
+  assert.equal(await cli.run("agents", "limit", "2", "3"), 1)
+  assert.equal(await cli.run("agents", "limit", "4", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: { method: "PUT", path: "/v1/org/personal-agent-policy", body: { maxAgentsPerMember: 4 } } })
+  assert.equal(cli.calls.length, 0)
+})
+
+test("agents limit is for admins, and says so when the server has no such limit", async () => {
+  const member = setUp(policy(3, { admin: false }))
+  assert.equal(await member.run("agents", "limit", "9"), 1)
+  assert.equal(member.lastError().error, "forbidden")
+  const older = setUp((call) => call.path === "/v1/org/personal-agent-policy" ? { body: { rules: "" } } : undefined)
+  assert.equal(await older.run("agents", "limit"), 1)
+  assert.equal(older.lastError().error, "unsupported")
+})
+
+test("agents create passes on why someone at the limit cannot make another agent", async () => {
+  const message = "Your organization allows each member 2 agents, and you have that many. Archive one to make room, or ask an admin to raise the limit."
+  const cli = setUp((call) => call.method === "POST" ? { status: 409, body: { error: "personal_agent_limit_reached", message } } : undefined)
+  assert.equal(await cli.run("agents", "create", "Third Bot", "--brief", "One too many."), 1)
+  assert.equal(cli.lastError().error, "personal_agent_limit_reached")
+  assert.equal(cli.lastError().message, message)
+})
+
 test("agents commands say when agents are not turned on", async () => {
   const cli = setUp(() => ({ status: 404, body: { error: "feature_disabled", message: "Agents are not turned on for this organization." } }))
   assert.equal(await cli.run("agents", "list"), 1)

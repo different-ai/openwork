@@ -146,6 +146,7 @@ openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reco
 openwork agents run "Accounting Bot"
 openwork agents list --all
 openwork agents pause "Accounting Bot"
+openwork agents limit 5
 ```
 
 Agents need to be on for the organization.
@@ -165,7 +166,11 @@ Agents need to be on for the organization.
 - **`agents budget`** caps what an agent may spend each month, in dollars. On
   your own agent it is your limit; on someone else's it is the admin's, and the
   lower one applies. An agent at its budget starts no new runs until next month.
-- **`agents list --all`**, **`pause`** and **`resume`** are for admins.
+- **`agents limit`** shows how many agents each member may have, and
+  `agents limit 5` or `agents limit none` sets it. It counts active agents:
+  someone at the limit archives one before making another, and the agents
+  people already have are kept when the limit is lowered.
+- **`agents list --all`**, **`limit`**, **`pause`** and **`resume`** are for admins.
 
 ## Configuration as a file
 
