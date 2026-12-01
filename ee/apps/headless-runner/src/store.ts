@@ -511,7 +511,7 @@ export class Store {
       title: value.title,
       instructions: value.instructions,
       repeats: options.repeats ?? null,
-      files: !isolated && options.files === true,
+      files: options.files === true,
       computer: options.computer === true,
       desktop: !isolated && options.desktop === true,
       desktopViews: isolated ? null : options.desktopViews ?? null,
