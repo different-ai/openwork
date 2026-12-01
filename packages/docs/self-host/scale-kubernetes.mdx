@@ -124,13 +124,13 @@ The Helm chart leaves `resources: {}` by default, which places pods in Kubernete
 
    Leave `config.denApiNodeOptions: ""` blank unless you need custom Node flags, so Node sizes its heap automatically from the container memory limit. If you set `--max-old-space-size` explicitly, keep it roughly 25% below `denApi.resources.limits.memory` (for example `--max-old-space-size=1536` inside a `2Gi` limit) to avoid OOMKills.
 
-2. **Check MySQL `max_connections` before scaling.** Each pod opens its own `mysql2` pool (up to 10 connections per `den-api` pod, and up to 30 connections per AI Gateway pod across its primary, usage-write, and auxiliary pools). Double those per-pod totals if `DATABASE_READ_USERNAME` and `DATABASE_READ_PASSWORD` are configured for read replicas. Default rolling updates temporarily surge by 25% rounded up (one extra pod per Deployment up to four replicas), and the pre-upgrade migration Job uses up to 10 connections:
+2. **Check MySQL `max_connections` before scaling.** With default pool settings (`config.database.pool`), each pod opens its own `mysql2` pool: up to `10` connections per `den-api` pod, and up to `20` connections per AI Gateway pod (`10` primary plus `2 * 5` auxiliary pools; releases prior to configurable pool defaults open up to `30` per AI Gateway pod). Double those per-pod totals if `DATABASE_READ_USERNAME` and `DATABASE_READ_PASSWORD` are configured for read replicas against the same MySQL server. Default rolling updates temporarily surge by 25% rounded up (one extra pod per Deployment up to four replicas), and the pre-upgrade migration Job uses up to `10` connections:
 
    ```text
-   Peak connections ~= 10 * (denApi + surge) + 30 * (gateway + surge) + 10 (migrate) + admin and CronJob headroom
+   Peak connections ~= 10 * (denApi + surge) + 20 * (gateway + surge) + 10 (migrate) + admin and CronJob headroom
    ```
 
-   MySQL's default `max_connections` (`151`) fits `denApi=2, gateway=1` (~115 peak without read replicas), but becomes tight at `denApi=3, gateway=1` (~125 peak) and is exceeded at `denApi=3, gateway=2` (~155 peak). Raise MySQL `max_connections` to `300` or higher, and verify MySQL CPU and memory headroom, before scaling beyond two Den API replicas or one Gateway replica.
+   MySQL's default `max_connections` (`151`) fits `denApi=2, gateway=1` (~95 peak without read replicas; ~115 on earlier releases with 30-connection Gateway defaults), but becomes tight at `denApi=3, gateway=2` (~125 peak; ~155 on earlier releases) and leaves little margin if you raise `config.database.pool.connectionLimit`. Raise MySQL `max_connections` to `300` or higher, and verify MySQL CPU and memory headroom, before scaling beyond two Den API replicas or one Gateway replica, or before raising pool limits in [`config.database.pool`](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md#mysql-connection-pool).
 
 ## Step 3: Scale Den API replicas (optional)
 
@@ -159,4 +159,4 @@ Proceed only after **Step 1 (Redis)** and **Step 2 (resources and MySQL headroom
 
 ## Reference
 
-See the [Helm chart reference](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md) for the complete `secret`, `redis`, `denApiNodeOptions`, and worker-provisioning configuration options.
+See the [Helm chart reference](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md) for the complete `secret`, `redis`, `database.pool`, `denApiNodeOptions`, and worker-provisioning configuration options.
