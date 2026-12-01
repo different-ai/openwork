@@ -87,7 +87,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
-    create: { usage: `computers create ${AUDIENCE_USAGE}`, summary: "Set up a cloud computer for everyone, teams or people who have none", run: computers.create },
+    create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>]`, summary: "Set up a cloud computer for everyone, teams or people who have none", run: computers.create },
+    sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
     stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
     remove: { usage: "computers remove <id> [--force]", summary: "Take a disconnected computer off the list", run: computers.remove },
@@ -164,7 +165,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine",
+  "credential-set", "credentials", "url", "auth", "routine", "size",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -278,6 +279,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       url: textOption(values, "url"),
       auth: textOption(values, "auth"),
       routine: textOption(values, "routine"),
+      size: textOption(values, "size"),
     }
     await command.run({ io, flags, json, args })
     return 0

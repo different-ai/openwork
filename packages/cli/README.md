@@ -106,6 +106,8 @@ openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
 openwork computers list
 openwork computers create --everyone
+openwork computers create --members sam@example.com --size large
+openwork computers sizes
 openwork computers stop sam@example.com
 ```
 
@@ -142,9 +144,16 @@ stops, so a change never reaches more people than you asked for.
   have none, so it is ready before they first use it. Each person keeps exactly
   one, so running it again only reaches the people it missed. People without
   OpenWork Web are skipped; the command never turns it on. So are people who
-  were invited and have not joined yet: run it again once they have. Every computer is the
-  same size. It needs admin computer setup turned on for the organization and
-  the **Set up cloud computers** permission.
+  were invited and have not joined yet: run it again once they have. It needs
+  admin computer setup turned on for the organization and the **Set up cloud
+  computers** permission. Every computer is the deployment's default size
+  unless you pass `--size small`, `--size medium` or `--size large`, which
+  needs computer sizes turned on for the organization. A computer that already
+  exists keeps the size it has; the command says so and does not change it.
+- **`computers sizes`** lists the three sizes and which ones this deployment
+  has set up. A size that is not set up is refused by `computers create` and
+  nothing is created. It needs computer sizes turned on and the **View team
+  computers** permission.
 - **`computers stop`** stops a running cloud computer, named by its id, its
   name or its owner's email. Its files are saved first and it starts again by
   itself the next time it is needed. A computer in the middle of work is not

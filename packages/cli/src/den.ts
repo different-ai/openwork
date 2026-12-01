@@ -395,7 +395,7 @@ export type Computer = {
 }
 
 /** A cloud computer OpenWork runs for a member. */
-export type CloudComputer = { id: string; name: string; status: string; owner: string | null; provider: string | null; lastSeenAt: string | null }
+export type CloudComputer = { id: string; name: string; status: string; owner: string | null; provider: string | null; lastSeenAt: string | null; size?: string | null }
 export type Computers = { devices: Computer[]; cloud: CloudComputer[]; total: number }
 
 function ownerOf(value: unknown): string | null {
@@ -423,6 +423,7 @@ export function parseComputers(body: unknown): Computers {
     owner: ownerOf(instance),
     provider: optionalText(instance, "provider"),
     lastSeenAt: optionalText(instance, "lastSeenAt"),
+    ...(field(instance, "size") === undefined ? {} : { size: optionalText(instance, "size") }),
   }))
   return { devices, cloud, total: count(body, "total") || devices.length }
 }
