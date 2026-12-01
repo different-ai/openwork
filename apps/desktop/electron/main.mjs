@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { globalOpencodeConfigDir, workspaceOpencodeConfigCandidates } from "@openwork/paths";
 
 import { configureFakeMediaForTests, installMediaPermissionHandlers } from "./media-permissions.mjs";
+import { installClientCertificateHandler } from "./client-certificates.mjs";
 import { registerMigrationIpc } from "./migration.mjs";
 import { createSystemProxyRelay, systemProxyRelayEnv } from "./system-proxy-relay.mjs";
 import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, resolveRemoteDebugPort } from "./remote-debug-port.mjs";
@@ -3446,6 +3447,11 @@ or use: pnpm dev:worktree`);
     app.quit();
   }
 } else {
+  // Decline silent platform client-certificate selection on background
+  // net.fetch / net.request calls (Electron 44+ emits with webContents === null)
+  // before any network request can start; leave BrowserWindow / WebContentsView
+  // behavior unchanged.
+  installClientCertificateHandler(app);
   app.on("before-quit", (event) => quitSequencer.handleBeforeQuit(event));
   app.on("will-quit", () => quitSequencer.handleWillQuit());
 
