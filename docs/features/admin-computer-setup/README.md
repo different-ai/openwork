@@ -40,5 +40,5 @@ openwork computers create --everyone
 ## Not included
 
 - Choosing CPU or memory. Every cloud computer is the deployment's one size. The cloud runtime starts computers from a prepared snapshot that fixes their size, so per-computer sizes need one snapshot per size first.
-- Stopping, pausing or deleting a member's cloud computer.
+- Pausing or deleting a member's cloud computer. Stopping one is its own feature, `adminComputerStop`.
 - A Den page. This ships as the API and the CLI command.

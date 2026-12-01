@@ -1,10 +1,10 @@
 import { api } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
-import { parseComputers, parseOrgDetails, type Computer, type Computers } from "../den.ts"
+import { parseComputers, parseOrgDetails, type CloudComputer, type Computer, type Computers } from "../den.ts"
 import { audienceFromFlags, describeAudience, type Audience } from "../directory.ts"
 import { CliError } from "../io.ts"
-import { items, optionalText, text } from "../json.ts"
+import { count, items, optionalText, text } from "../json.ts"
 import { emit, table } from "../output.ts"
 
 const COMPUTERS = "/v1/org/computers"
@@ -125,4 +125,39 @@ export async function remove(context: Context): Promise<void> {
   await confirmDestructive(context, `Remove ${computer.label}${computer.owner ? ` (${computer.owner})` : ""} from the list?`)
   await withRecentSignIn(context, session, (current) => api(context.io, current, "DELETE", path))
   emit(context.io, context.json, { id: computer.id, label: computer.label, removed: true }, `Removed ${computer.label}.`)
+}
+
+async function cloudComputers(context: Context, session: Session): Promise<CloudComputer[]> {
+  const found: CloudComputer[] = []
+  for (let page = 1; ; page += 1) {
+    const body = await api(context.io, session, "GET", `${COMPUTERS}?instanceDestination=cloud&instancePage=${page}`)
+    const cloud = parseComputers(body).cloud
+    found.push(...cloud)
+    if (cloud.length === 0 || found.length >= count(body, "instancesTotal")) return found
+  }
+}
+
+function cloudComputerByIdNameOrOwner(found: CloudComputer[], wanted: string): CloudComputer {
+  const lower = wanted.toLowerCase()
+  const byId = found.filter((computer) => computer.id === wanted)
+  const byName = byId.length ? byId : found.filter((computer) => computer.name.toLowerCase() === lower)
+  const matches = byName.length ? byName : found.filter((computer) => computer.owner?.toLowerCase() === lower)
+  if (matches.length === 1 && matches[0]) return matches[0]
+  throw new CliError(matches.length ? "ambiguous_computer" : "unknown_computer", matches.length
+    ? `${matches.length} cloud computers match "${wanted}". Use the id from \`openwork computers list\`, or the owner's email.`
+    : `No cloud computer with the id, name or owner "${wanted}". Run \`openwork computers list\`.`)
+}
+
+export async function stop(context: Context): Promise<void> {
+  const wanted = oneArg(context, "cloud computer id, name or owner's email")
+  const session = await openSession(context)
+  const computer = cloudComputerByIdNameOrOwner(await cloudComputers(context, session), wanted)
+  const path = `${COMPUTERS}/instances/${encodeURIComponent(computer.id)}/stop`
+  if (dryRun(context, "POST", path)) return
+  const label = computer.owner ? `${computer.name} (${computer.owner})` : computer.name
+  if (computer.status !== "stopped") await confirmDestructive(context, `Stop ${label}? Its files are saved first, and it starts again the next time it is needed.`)
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path))
+  const changed = text(answer, "result") === "stopped"
+  emit(context.io, context.json, { id: computer.id, name: computer.name, owner: computer.owner, stopped: true, changed },
+    changed ? `Stopped ${label}. It starts again the next time it is needed.` : `${label} was already stopped. Nothing changed.`)
 }

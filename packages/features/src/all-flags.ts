@@ -2,6 +2,7 @@
 // On a merge conflict here, keep either side and run `pnpm features:sync`.
 export { default as activationLocalSetup } from "@openwork/features/flags/activation-local-setup"
 export { default as adminComputerSetup } from "@openwork/features/flags/admin-computer-setup"
+export { default as adminComputerStop } from "@openwork/features/flags/admin-computer-stop"
 export { default as administratorRecovery } from "@openwork/features/flags/administrator-recovery"
 export { default as artifactFastOpen } from "@openwork/features/flags/artifact-fast-open"
 export { default as artifactShareLinks } from "@openwork/features/flags/artifact-share-links"

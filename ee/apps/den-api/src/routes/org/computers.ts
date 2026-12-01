@@ -16,6 +16,7 @@ import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, n
 import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { signInSessionOf } from "../../computer-disconnect.js"
 import { MAX_COMPUTER_SETUP_MEMBERS, setUpMemberCloudComputers } from "../../organization-computer-setup.js"
+import { stopOrganizationCloudComputer } from "../../organization-computer-stop.js"
 import { openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import { disconnectOrganizationComputer, listOrganizationComputerRecords, readOrganizationComputerRecord, removeOrganizationComputer } from "../../remote-devices.js"
 import { readOrganizationComputerInstance } from "../../organization-computer-instances.js"
@@ -61,6 +62,19 @@ const setupResponseSchema = z.object({
     z.object({ memberId: z.string(), result: z.enum(["not_joined", "not_found"]) }),
   ])),
 }).meta({ ref: "OrganizationComputerSetupResponse" })
+
+const stopResponseSchema = z.object({
+  result: z.enum(["stopped", "already_stopped"]),
+  computer: z.object({ id: z.string(), name: z.string(), status: z.literal("stopped"), ownerMemberId: z.string().nullable() }),
+}).meta({ ref: "OrganizationComputerStopResponse" })
+const stopRefusals = {
+  provisioning: { status: 409, error: "computer_starting", message: "This computer is starting up or changing state. Try again in a moment." },
+  failed: { status: 409, error: "computer_not_running", message: "This computer failed to start, so there is nothing to stop." },
+  busy: { status: 409, error: "computer_busy", message: "This computer is in the middle of work. Try again when it has finished." },
+  not_stopped: { status: 502, error: "stop_failed", message: "The computer could not be stopped. It is still running; try again." },
+  cloud_unavailable: { status: 404, error: "cloud_not_found", message: "This deployment has no cloud computers." },
+  not_found: { status: 404, error: "not_found", message: "Cloud computer not found." },
+} as const
 
 export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.post(base, describeRoute({
@@ -119,6 +133,31 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const detail = await readOrganizationComputerInstance(context.organization.id, c.req.valid("param").instanceId)
     return detail ? c.json(detail) : c.json({ error: "not_found", message: "Instance not found." }, 404)
+  })
+  app.post(`${base}/instances/:instanceId/stop`, describeRoute({
+    tags: ["Devices"], operationId: "stopOrganizationCloudComputer",
+    summary: "Stop a member's cloud computer",
+    description: "Stops a cloud computer of the current organization that is running. Its files are saved first, and it starts again by itself the next time its owner, or work sent to it, needs it. Answers stopped, or already_stopped when it was not running, so repeating the call is safe. A computer that is still starting answers 409 computer_starting, one that failed to start 409 computer_not_running, and one in the middle of work 409 computer_busy. Desktops and other registered instances answer 404. Requires adminComputerStop and computers.disconnect with a recent sign-in. Grants no access to the computer.",
+    responses: {
+      200: jsonResponse("The computer, now stopped.", stopResponseSchema),
+      400: jsonResponse("Invalid id.", invalidRequestSchema),
+      401: jsonResponse("Sign in required.", unauthorizedSchema),
+      403: jsonResponse("Disconnect team computers permission and a recent sign-in required.", forbiddenSchema),
+      404: jsonResponse("Cloud computer not found, or stopping cloud computers is off.", notFoundSchema),
+      409: jsonResponse("The computer is starting, failed to start, or is busy.", errorSchema),
+      502: jsonResponse("The computer could not be stopped.", errorSchema),
+    },
+  }), orgMemberRoute(), requireFeature("adminComputerStop", "Stopping cloud computers is not turned on for this organization."), requireOrgPermission("computers.disconnect"), paramValidator(instanceParamsSchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    const outcome = await stopOrganizationCloudComputer({ organizationId: context.organization.id, instanceId: c.req.valid("param").instanceId })
+    if (!outcome.ok) {
+      const refusal = stopRefusals[outcome.reason]
+      return c.json({ error: refusal.error, message: refusal.message }, refusal.status)
+    }
+    if (outcome.computer.ownerMemberId) addAuditRequestResource(c, { type: "member", id: outcome.computer.ownerMemberId })
+    return c.json({ result: outcome.result, computer: outcome.computer })
   })
   app.get(`${base}/:deviceId`, describeComputerRead({
     tags: ["Devices"], operationId: "getOrganizationComputer", "x-mcp": true,
