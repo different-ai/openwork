@@ -106,7 +106,8 @@ test("an operator configures a Differently Workbot pilot with a referenced proje
   value(pod, "HEADLESS_DIFFERENTLY_TEMPLATE", "workbot-desktop");
   value(pod, "HEADLESS_DIFFERENTLY_PORT_MODE", "gateway");
   secret(pod, "HEADLESS_DIFFERENTLY_API_KEY", "differently-secrets", "HEADLESS_DIFFERENTLY_API_KEY");
-  value(document(after, "Deployment", "den-api"), "DEN_FEATURE_WORKBOT_DIFFERENTLY", "true");
+  assert.match(document(after, "ConfigMap", "config"), /^  DEN_FEATURE_WORKBOT_DIFFERENTLY: "true"$/m);
+  assert.match(document(after, "Deployment", "den-api"), /configMapRef:\n\s+name: contract-openwork-ee-config/);
   evidence.recordAssertionEvidence("Differently runner configuration", "A fresh chart omits the connection; configuring the pilot supplies a project secret reference, the approved template and the Den flag", true);
 });
 
