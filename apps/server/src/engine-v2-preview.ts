@@ -32,6 +32,7 @@ import {
   createManagedOpencodeV2Server,
   engineListsModel,
   installOpencodeV2Binary,
+  OPENCODE_V2_PROVIDER_PACKAGES,
   type ManagedOpencodeV2Server,
   type OpencodeV2ProviderSpec,
   UNSET_API_KEY,
@@ -348,13 +349,7 @@ export function mapRuntimeProvidersToV2Specs(
       skip(id, "metadata");
       continue;
     }
-    const packages: Record<string, string> = {
-      "@ai-sdk/openai": "@opencode/ai/providers/openai",
-      "@ai-sdk/anthropic": "@opencode/ai/providers/anthropic",
-      "@openrouter/ai-sdk-provider": "@opencode/ai/providers/openrouter",
-      "@ai-sdk/openai-compatible": "@opencode/ai/providers/openai-compatible",
-      "@ai-sdk/azure": "@opencode/ai/providers/azure/responses",
-    };
+    const packages = OPENCODE_V2_PROVIDER_PACKAGES;
     const options = isRecord(value.options) ? value.options : {};
     const isConfigured = configuredProviderIds.has(id);
     const explicitBaseUrl = typeof options.baseURL === "string" && options.baseURL.trim()

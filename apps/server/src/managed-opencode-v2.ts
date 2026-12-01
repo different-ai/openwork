@@ -191,12 +191,36 @@ export function engineListsModel(provider: OpencodeV2ProviderSpec, model: Openco
 
 const OPENAI_COMPATIBLE_PACKAGE = "@opencode/ai/providers/openai-compatible";
 
+export const OPENCODE_V2_PROVIDER_PACKAGES: Readonly<Record<string, string>> = {
+  "@ai-sdk/openai": "@opencode/ai/providers/openai",
+  "@ai-sdk/anthropic": "@opencode/ai/providers/anthropic",
+  "@ai-sdk/google-vertex/anthropic": "@opencode/ai/providers/google-vertex/messages",
+  "@ai-sdk/amazon-bedrock": "@opencode/ai/providers/amazon-bedrock",
+  "@openrouter/ai-sdk-provider": "@opencode/ai/providers/openrouter",
+  "@ai-sdk/openai-compatible": OPENAI_COMPATIBLE_PACKAGE,
+  "@ai-sdk/azure": "@opencode/ai/providers/azure/responses",
+};
+
+const THINKING_BLOCK_BINDING_PACKAGES = new Set([
+  "@opencode/ai/providers/anthropic",
+  "@opencode/ai/providers/google-vertex/messages",
+  "@opencode/ai/providers/amazon-bedrock",
+]);
+
 export function modelCompatibility(config: Record<string, unknown>, modelId: string, providerPackage: string): Record<string, unknown> | undefined {
-  const declared = isRecord(config.compatibility) ? config.compatibility : undefined;
-  if (declared?.cacheFormat !== undefined || providerPackage !== OPENAI_COMPATIBLE_PACKAGE) return declared;
-  const upstreamId = typeof config.id === "string" ? config.id : modelId;
-  if (!/claude|anthropic/i.test(upstreamId) && !/claude|anthropic/i.test(modelId)) return declared;
-  return { ...declared, cacheFormat: "anthropic" };
+  const declared = isRecord(config.compatibility) && !Array.isArray(config.compatibility) ? config.compatibility : undefined;
+  const canonicalId = typeof config.canonical_model_id === "string" && config.canonical_model_id.trim()
+    ? config.canonical_model_id.trim() : undefined;
+  const upstreamId = canonicalId ?? (typeof config.id === "string" ? config.id : modelId);
+  const cacheModelId = typeof config.id === "string" ? config.id : modelId;
+  if (providerPackage === OPENAI_COMPATIBLE_PACKAGE && declared?.cacheFormat === undefined
+    && (/claude|anthropic/i.test(cacheModelId) || /claude|anthropic/i.test(modelId))) {
+    return { ...declared, cacheFormat: "anthropic" };
+  }
+  if (declared?.supportsThinkingBlockBinding !== undefined || !THINKING_BLOCK_BINDING_PACKAGES.has(providerPackage)) return declared;
+  const version = /(?:^|[./])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(upstreamId.toLowerCase())?.groups;
+  if (!version || !(Number(version.major) > 5 || (Number(version.major) === 5 && Number(version.minor ?? 0) >= 1))) return declared;
+  return { ...declared, supportsThinkingBlockBinding: true };
 }
 
 function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
@@ -245,9 +269,13 @@ export function renderOpencodeV2Config(input: {
       if (!passesModelFilters(provider, model)) continue;
       const config = model.config ?? {};
       const modalities = isRecord(config.modalities) ? config.modalities : {};
-      const compatibility = modelCompatibility(config, model.id, providerPackage);
+      const modelProvider = isRecord(config.provider) ? config.provider : {};
+      const modelNpm = typeof modelProvider.npm === "string" && modelProvider.npm.trim() ? modelProvider.npm.trim() : undefined;
+      const modelPackage = modelNpm ? OPENCODE_V2_PROVIDER_PACKAGES[modelNpm] ?? `aisdk:${modelNpm}` : providerPackage;
+      const compatibility = modelCompatibility(config, model.id, modelPackage);
       models[model.id] = {
         name: model.name,
+        ...(modelPackage !== providerPackage ? { package: modelPackage } : {}),
         ...(typeof config.id === "string" ? { modelID: config.id } : {}),
         capabilities: {
           tools: typeof config.tool_call === "boolean" ? config.tool_call : true,
@@ -260,7 +288,7 @@ export function renderOpencodeV2Config(input: {
         ...(typeof config.family === "string" ? { family: config.family } : {}),
         ...(isRecord(config.options) ? { settings: config.options } : {}),
         ...(isRecord(config.variants) || config.reasoning === false ? {
-          variants: nativeModelVariants(config.variants, providerPackage),
+          variants: nativeModelVariants(config.variants, modelPackage),
         } : {}),
         ...(isRecord(config.headers) ? { headers: config.headers } : {}),
         ...(compatibility ? { compatibility } : {}),
