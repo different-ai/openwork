@@ -76,16 +76,20 @@ export async function verifyDifferentlyTemplate(
     signal: AbortSignal.timeout(3000),
   })
   if (!response.ok) throw differentlyError(response.status, await response.json().catch(() => null))
-  const { items } = await response.json() as { items: Array<{ name: string; pools?: string[]; images?: Record<string, string> }> }
-  const template = items.find(item => item.name === options.template)
+  const body: unknown = await response.json()
+  const items = typeof body === "object" && body !== null && "items" in body && Array.isArray(body.items) ? body.items : []
+  const template: unknown = items.find((item: unknown) =>
+    typeof item === "object" && item !== null && "name" in item && item.name === options.template)
   const incompatible = (message: string) => new SandboxError({
     providerId: DIFFERENTLY_PROVIDER_ID, code: "invalid_state", retryable: false, message,
   })
-  if (!template) throw incompatible(`Differently template "${options.template}" is unavailable. Choose an approved template in Differently.`)
+  if (typeof template !== "object" || template === null) throw incompatible(`Differently template "${options.template}" is unavailable. Choose an approved template in Differently.`)
+  const templatePools = "pools" in template && Array.isArray(template.pools) ? template.pools : []
+  const images = "images" in template && typeof template.images === "object" && template.images !== null ? Object.keys(template.images) : []
   const pools = (await readPools(options, deps)).filter(({ pool, enabled, health }) =>
     pool && enabled && health === "healthy"
-    && (!template.pools?.length || template.pools.includes(pool))
-    && (!Object.keys(template.images ?? {}).length || Object.hasOwn(template.images ?? {}, pool))
+    && (!templatePools.length || templatePools.includes(pool))
+    && (!images.length || images.includes(pool))
     && (!options.placement?.allowedPools?.length || options.placement.allowedPools.includes(pool)))
   if (!pools.length) throw incompatible("The selected Differently template has no healthy, enabled pool.")
   if (!pools.some(pool => options.requiredCapabilities.every(capability => pool.capabilities?.includes(capability)))) {
