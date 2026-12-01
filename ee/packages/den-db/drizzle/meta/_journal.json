@@ -1660,6 +1660,13 @@
       "when": 1796154712768,
       "tag": "0237_harness_issues_linear_routing",
       "breakpoints": true
+    },
+    {
+      "idx": 238,
+      "version": "5",
+      "when": 1796157125979,
+      "tag": "0238_managed_opencode_config_lock",
+      "breakpoints": true
     }
   ]
 }

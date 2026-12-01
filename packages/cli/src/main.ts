@@ -116,9 +116,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     publish: { usage: "opencode-config publish <name> <file>", summary: "Store an OpenCode config file for the organization, or replace the one under this name", run: opencodeConfig.publish },
     list: { usage: "opencode-config list", summary: "List the managed OpenCode configs and who has each", run: opencodeConfig.list },
     show: { usage: "opencode-config show <name>", summary: "Print a managed OpenCode config", run: opencodeConfig.show },
-    assign: { usage: `opencode-config assign <name> ${AUDIENCE_USAGE}`, summary: "Give a config to everyone, teams or people; it replaces their engine rules from Agent permissions", run: opencodeConfig.assign },
+    assign: { usage: `opencode-config assign <name> ${AUDIENCE_USAGE} [--lock | --unlock]`, summary: "Give a config to everyone, teams or people; it replaces their engine rules from Agent permissions", run: opencodeConfig.assign },
     unassign: { usage: `opencode-config unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
-    status: { usage: "opencode-config status [<name>]", summary: "Show whose desktop app has applied a managed config", run: opencodeConfig.status },
+    status: { usage: "opencode-config status [<name>] [--team <id-or-name>]", summary: "Show whose desktop app has applied a managed config", run: opencodeConfig.status },
     remove: { usage: "opencode-config remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove },
   },
   artifacts: {
@@ -128,6 +128,14 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     call: { usage: "artifacts call <id-or-name> [--workflow <id-or-name>] [--input <json-file>]", summary: "Run a Workflow from the artifact's Plugin, as you", run: artifacts.call },
     grant: { usage: `artifacts grant <id-or-name> ${AUDIENCE_USAGE}`, summary: "Let everyone, teams or people open an artifact, by sharing its Plugin", run: artifacts.grant },
     revoke: { usage: `artifacts revoke <id-or-name> ${AUDIENCE_USAGE} [--force]`, summary: "Take back what `artifacts grant` gave", run: artifacts.revoke },
+  },
+  policies: {
+    publish: { usage: "policies publish <file> --team <id-or-name> [--name <config>] [--lock | --unlock]", summary: "Publish an OpenCode config file and assign it to one team in a single step", run: opencodeConfig.publishFor },
+    status: { usage: "policies status [<name>] [--team <id-or-name>]", summary: "Show whose desktop app has applied a managed config, and who edited a locked one", run: opencodeConfig.status },
+    list: { usage: "policies list", summary: "List the managed OpenCode configs and who has each", run: opencodeConfig.list },
+    show: { usage: "policies show <name>", summary: "Print a managed OpenCode config", run: opencodeConfig.show },
+    unassign: { usage: `policies unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
+    remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -216,6 +224,8 @@ function parse(argv: string[]) {
         everyone: { type: "boolean" },
         all: { type: "boolean" },
         reset: { type: "boolean" },
+        lock: { type: "boolean" },
+        unlock: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -320,6 +330,8 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       storage: textOption(values, "storage"),
       input: textOption(values, "input"),
       workflow: textOption(values, "workflow"),
+      lock: values.lock === true,
+      unlock: values.unlock === true,
     }
     await command.run({ io, flags, json, args })
     return 0

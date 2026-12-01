@@ -3,7 +3,7 @@ import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, twoArgs, withRecentSignIn, type Context } from "../context.ts"
 import { parseOrgDetails } from "../den.ts"
-import { audienceFromFlags } from "../directory.ts"
+import { audienceFromFlags, teamByIdOrName } from "../directory.ts"
 import { CliError } from "../io.ts"
 import { count, field, items, optionalText, text } from "../json.ts"
 import { emit, table } from "../output.ts"
@@ -17,7 +17,10 @@ const REPLACES = "It replaces the command, file edit, outside folder, web search
 
 type Target = { body: Record<string, unknown>; label: string }
 type Config = { id: string; name: string; version: number; sizeBytes: number; assignments: number; updatedAt: string; runsCode: boolean; redirectsModels: boolean }
-type Assignment = { scope: string; teamId: string | null; memberId: string | null; label: string; config: string; assignedAt: string }
+type Assignment = { scope: string; teamId: string | null; memberId: string | null; label: string; config: string; assignedAt: string; locked: boolean }
+type Outcome = { data: Record<string, unknown>; lines: string[] }
+
+const LOCKED = "Locked: each desktop app checks the file every 30 seconds and puts this version back when it was edited. An edit can be in effect until the next check."
 
 function parseConfig(value: unknown): Config {
   const summary = field(value, "summary")
@@ -41,6 +44,7 @@ function parseAssignment(value: unknown): Assignment {
     label: text(value, "label"),
     config: text(value, "config"),
     assignedAt: text(value, "assignedAt"),
+    locked: field(value, "locked") === true,
   }
 }
 
@@ -85,16 +89,28 @@ function targetsOf(context: Context, session: Session): Promise<Target[]> {
   })
 }
 
+function lockOf(context: Context): boolean | undefined {
+  if (context.flags.lock && context.flags.unlock) throw new CliError("usage", "Pass --lock or --unlock, not both.")
+  if (context.flags.lock) return true
+  return context.flags.unlock ? false : undefined
+}
+
+function label(entry: Assignment): string {
+  return entry.locked ? `${entry.label} (locked)` : entry.label
+}
+
 export async function publish(context: Context): Promise<void> {
   const [wanted, path] = twoArgs(context, "a config name", "a file")
   const name = configName(wanted)
   const config = documentFrom(path)
-  const session = await openSession(context)
+  const outcome = await publishFile(context, await openSession(context), name, path, config, false)
+  emit(context.io, context.json, outcome.data, outcome.lines.join("\n"))
+}
+
+async function publishFile(context: Context, session: Session, name: string, path: string, config: Record<string, unknown>, assigning: boolean): Promise<Outcome> {
   const route = `${CONFIGS}/${encodeURIComponent(name)}`
   if (context.flags.dryRun) {
-    emit(context.io, context.json, { dryRun: true, request: { method: "PUT", path: route, keys: Object.keys(config) } },
-      `Would publish ${path} as ${name} (${Object.keys(config).length} top-level ${Object.keys(config).length === 1 ? "key" : "keys"}). The server checks the file when it is published.`)
-    return
+    return { data: { dryRun: true, request: { method: "PUT", path: route, keys: Object.keys(config) } }, lines: [`Would publish ${path} as ${name} (${Object.keys(config).length} top-level ${Object.keys(config).length === 1 ? "key" : "keys"}). The server checks the file when it is published.`] }
   }
   let answer: unknown
   try {
@@ -106,13 +122,13 @@ export async function publish(context: Context): Promise<void> {
   }
   const result = text(answer, "result")
   const published = parseConfig(field(answer, "config"))
-  const reach = published.assignments
-    ? `It reaches assigned members the next time their desktop app checks in.`
-    : `Nobody has it yet. Assign it with \`openwork opencode-config assign ${name} --teams <ids-or-names>\`.`
-  emit(context.io, context.json, { result, config: published, changed: result !== "unchanged" },
-    result === "unchanged"
-      ? `${name} already holds this file (version ${published.version}). Nothing changed.`
-      : [`${result === "created" ? "Published" : "Updated"} ${name} (version ${published.version}). ${reach}`, ...warnings(published)].join("\n"))
+  const reach = published.assignments ? `It reaches assigned members the next time their desktop app checks in.` : assigning ? "" : `Nobody has it yet. Assign it with \`openwork opencode-config assign ${name} --teams <ids-or-names>\`.`
+  return {
+    data: { result, config: published, changed: result !== "unchanged" },
+    lines: result === "unchanged"
+      ? [`${name} already holds this file (version ${published.version}). Nothing changed.`]
+      : [`${result === "created" ? "Published" : "Updated"} ${name} (version ${published.version}). ${reach}`.trim(), ...warnings(published)],
+  }
 }
 
 export async function list(context: Context): Promise<void> {
@@ -121,7 +137,7 @@ export async function list(context: Context): Promise<void> {
   const answer = await api(context.io, session, "GET", CONFIGS)
   const configs = items(answer, "configs").map(parseConfig)
   const assignments = items(answer, "assignments").map(parseAssignment)
-  const assignedTo = (name: string) => assignments.filter((entry) => entry.config === name).map((entry) => entry.label).join(", ") || "nobody"
+  const assignedTo = (name: string) => assignments.filter((entry) => entry.config === name).map(label).join(", ") || "nobody"
   emit(context.io, context.json, { configs, assignments }, configs.length
     ? table(["NAME", "VERSION", "BYTES", "ASSIGNED TO", "UPDATED"], configs.map((entry) => [entry.name, String(entry.version), String(entry.sizeBytes), assignedTo(entry.name), entry.updatedAt]))
     : "No managed OpenCode configs. Publish one with `openwork opencode-config publish <name> <file>`.")
@@ -136,7 +152,7 @@ export async function show(context: Context): Promise<void> {
   const content = field(answer, "content")
   emit(context.io, context.json, { config, assignments, content }, [
     `${config.name}, version ${config.version}, ${config.sizeBytes} bytes, updated ${config.updatedAt}`,
-    `Assigned to: ${assignments.map((entry) => entry.label).join(", ") || "nobody"}`,
+    `Assigned to: ${assignments.map(label).join(", ") || "nobody"}`,
     ...warnings(config),
     "",
     JSON.stringify(content, null, 2),
@@ -146,28 +162,71 @@ export async function show(context: Context): Promise<void> {
 export async function assign(context: Context): Promise<void> {
   const name = configName(oneArg(context, "config name"))
   const session = await openSession(context)
-  const targets = await targetsOf(context, session)
+  const lock = lockOf(context)
+  const outcome = await assignTo(context, session, name, await targetsOf(context, session), lock)
+  emit(context.io, context.json, outcome.data, outcome.lines.join("\n"))
+}
+
+async function assignTo(context: Context, session: Session, name: string, targets: Target[], lock: boolean | undefined): Promise<Outcome> {
+  const bodyFor = (target: Target) => ({ config: name, target: target.body, ...(lock === undefined ? {} : { lock }) })
   if (context.flags.dryRun) {
-    emit(context.io, context.json, { dryRun: true, requests: targets.map((target) => ({ method: "POST", path: ASSIGNMENTS, body: { config: name, target: target.body } })) },
-      `Would assign ${name} to ${targets.map((target) => target.label).join(", ")}. ${REPLACES}`)
-    return
+    return {
+      data: { dryRun: true, requests: targets.map((target) => ({ method: "POST", path: ASSIGNMENTS, body: bodyFor(target) })) },
+      lines: [`Would assign ${name} to ${targets.map((target) => target.label).join(", ")}${lock ? ", locked" : ""}. ${REPLACES}`],
+    }
   }
-  const results: Array<{ target: string; result: string; replaced: string | null }> = []
+  const results: Array<{ target: string; result: string; replaced: string | null; locked: boolean }> = []
   let current = session
   for (const target of targets) {
     const answer = await withRecentSignIn(context, current, (fresh) => {
       current = fresh
-      return api(context.io, fresh, "POST", ASSIGNMENTS, { config: name, target: target.body })
+      return api(context.io, fresh, "POST", ASSIGNMENTS, bodyFor(target))
     })
-    results.push({ target: target.label, result: text(answer, "result"), replaced: optionalText(answer, "replaced") })
+    results.push({ target: target.label, result: text(answer, "result"), replaced: optionalText(answer, "replaced"), locked: field(field(answer, "assignment"), "locked") === true })
   }
   const changed = results.some((entry) => entry.result !== "exists")
-  emit(context.io, context.json, { config: name, results, changed }, [
-    ...results.map((entry) => entry.result === "exists"
-      ? `${entry.target} already had ${name}. Nothing changed.`
-      : `Assigned ${name} to ${entry.target}${entry.replaced ? `, replacing ${entry.replaced}` : ""}.`),
-    ...(changed ? [`${REPLACES} Their desktop apps pick it up the next time they check in; see \`openwork opencode-config status ${name}\`.`] : []),
-  ].join("\n"))
+  const reached = results.some((entry) => entry.result === "assigned" || entry.result === "replaced")
+  const sentence = (entry: (typeof results)[number]) => {
+    if (entry.result === "exists") return `${entry.target} already had ${name}${entry.locked ? ", locked" : ""}. Nothing changed.`
+    if (entry.result === "updated") return entry.locked ? `Locked ${name} for ${entry.target}.` : `Unlocked ${name} for ${entry.target}. Local edits are no longer put back.`
+    return `Assigned ${name} to ${entry.target}${entry.replaced ? `, replacing ${entry.replaced}` : ""}.`
+  }
+  return {
+    data: { config: name, results, changed },
+    lines: [
+      ...results.map(sentence),
+      ...(reached ? [`${REPLACES} Their desktop apps pick it up the next time they check in; see \`openwork opencode-config status ${name}\`.`] : []),
+      ...(changed && results.some((entry) => entry.locked) ? [LOCKED] : []),
+    ],
+  }
+}
+
+function slug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "")
+}
+
+export async function publishFor(context: Context): Promise<void> {
+  const path = oneArg(context, "a file")
+  if (!context.flags.team) throw new CliError("usage", "Say which team this is for: --team <id-or-name>.")
+  const lock = lockOf(context)
+  const config = documentFrom(path)
+  const session = await openSession(context)
+  const team = teamByIdOrName(parseOrgDetails(await api(context.io, session, "GET", "/v1/org")), context.flags.team)
+  const name = configName(context.flags.name ?? slug(team.name))
+  const published = await publishFile(context, session, name, path, config, true)
+  let assigned: Outcome
+  try {
+    assigned = await assignTo(context, session, name, [{ body: { teamId: team.id }, label: `team ${team.name}` }], lock)
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    throw new CliError(error.code, `${published.lines[0]} It was not assigned to team ${team.name}: ${error.message}`, error.details)
+  }
+  if (context.flags.dryRun) {
+    emit(context.io, context.json, { dryRun: true, requests: [field(published.data, "request"), ...items(assigned.data, "requests")] }, [...published.lines, ...assigned.lines].join("\n"))
+    return
+  }
+  emit(context.io, context.json, { ...assigned.data, result: field(published.data, "result"), published: field(published.data, "config"), changed: field(published.data, "changed") === true || field(assigned.data, "changed") === true },
+    [...published.lines, ...assigned.lines].join("\n"))
 }
 
 export async function unassign(context: Context): Promise<void> {
@@ -200,8 +259,9 @@ export async function status(context: Context): Promise<void> {
   if (rest.length) throw new CliError("usage", "Expected at most one config name.")
   const name = wanted === undefined ? null : configName(wanted)
   const session = await openSession(context)
+  const team = context.flags.team ? teamByIdOrName(parseOrgDetails(await api(context.io, session, "GET", "/v1/org")), context.flags.team) : null
   const answer = await api(context.io, session, "GET", name ? `${STATUS}?config=${encodeURIComponent(name)}` : STATUS)
-  const members = items(answer, "members").map((entry) => ({
+  const members = items(answer, "members").filter((entry) => !team || team.memberIds.includes(text(entry, "memberId"))).map((entry) => ({
     memberId: text(entry, "memberId"),
     email: text(entry, "email"),
     config: text(entry, "config"),
@@ -211,13 +271,24 @@ export async function status(context: Context): Promise<void> {
     deliveredVersion: typeof field(entry, "deliveredVersion") === "number" ? count(entry, "deliveredVersion") : null,
     deliveredAt: optionalText(entry, "deliveredAt"),
     appliedAt: optionalText(entry, "appliedAt"),
+    locked: field(entry, "locked") === true,
+    changedLocallyAt: optionalText(entry, "changedLocallyAt"),
+    localChanges: typeof field(entry, "localChanges") === "number" ? count(entry, "localChanges") : 0,
   }))
+  const locked = members.some((entry) => entry.locked)
+  const nobody = team
+    ? `Nobody in team ${team.name} has ${name ?? "a managed OpenCode config"}.`
+    : name ? `${name} reaches nobody. Assign it with \`openwork opencode-config assign ${name} --teams <ids-or-names>\`.` : "No managed OpenCode config is assigned to anyone."
   emit(context.io, context.json, { members }, members.length
     ? [
-        table(["MEMBER", "CONFIG", "VIA", "STATE", "VERSION", "LAST CHECK-IN"], members.map((entry) => [entry.email, entry.config, entry.via, entry.state, String(entry.version), entry.appliedAt ?? entry.deliveredAt])),
+        table(
+          ["MEMBER", "CONFIG", "VIA", "STATE", "VERSION", "LAST CHECK-IN", ...(locked ? ["LOCKED", "LOCAL EDITS", "LAST EDIT"] : [])],
+          members.map((entry) => [entry.email, entry.config, entry.via, entry.state, String(entry.version), entry.appliedAt ?? entry.deliveredAt, ...(locked ? [entry.locked ? "yes" : "no", String(entry.localChanges), entry.changedLocallyAt] : [])]),
+        ),
         "applied: the desktop app wrote this version. delivered: it received it and has not confirmed yet. outdated: it last received an older version. waiting: it has not checked in.",
+        ...(locked ? ["local edits: how many times the desktop app found the file changed and put the managed version back."] : []),
       ].join("\n")
-    : name ? `${name} reaches nobody. Assign it with \`openwork opencode-config assign ${name} --teams <ids-or-names>\`.` : "No managed OpenCode config is assigned to anyone.")
+    : nobody)
 }
 
 export async function remove(context: Context): Promise<void> {

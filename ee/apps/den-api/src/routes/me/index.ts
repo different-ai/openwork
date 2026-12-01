@@ -1,7 +1,7 @@
 import { and, eq, gt, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, AuthUserTable, InvitationTable, MemberTable, OrganizationTable, RateLimitTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER } from "@openwork/types/den/managed-opencode-config"
+import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config"
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, agentPermissionRulesForClient } from "@openwork/types/den/agent-permissions"
 import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueEventReportSchema, privateValueFillReportResponseSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills"
@@ -615,6 +615,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       const managedConfig = features.managedOpencodeConfig === true && c.req.header(MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER) === "1"
         ? await resolveManagedOpencodeConfigForMember({ organizationId: organization.id, memberId: currentMember.id, teams: memberTeams })
         : null
+      const managedConfigLocked = managedConfig !== null && managedConfig.locked && features.managedOpencodeConfigLock === true
       if (managedConfig) {
         const applied = c.req.header(MANAGED_OPENCODE_CONFIG_APPLIED_HEADER)
         await recordManagedOpencodeConfigDelivery({
@@ -622,6 +623,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
           memberId: currentMember.id,
           config: managedConfig,
           appliedHash: applied && /^[a-f0-9]{64}$/.test(applied) ? applied : null,
+          restored: managedConfigLocked && c.req.header(MANAGED_OPENCODE_CONFIG_RESTORED_HEADER) === managedConfig.hash,
         })
       }
       const supportsMcpSkills = c.req.header(AGENT_MCP_SKILLS_CAPABILITY_HEADER) === "1"
@@ -647,7 +649,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         localProviderMirror: true,
         removeOpencodeZen: true,
         agentPermissions,
-        ...(managedConfig ? { managedOpencodeConfig: { name: managedConfig.name, hash: managedConfig.hash, version: managedConfig.version, source: managedConfig.source, config: managedConfig.config } } : {}),
+        ...(managedConfig ? { managedOpencodeConfig: { name: managedConfig.name, hash: managedConfig.hash, version: managedConfig.version, source: managedConfig.source, config: managedConfig.config, ...(managedConfigLocked ? { locked: true } : {}) } } : {}),
         ...(supportsBrowserUploads ? { browserUploadPermissions: { enabled: true, organizationId: organization.id, memberId: currentMember.id } } : {}),
         ...(supportsFileSends ? { fileSendPermissions: { enabled: true, organizationId: organization.id, memberId: currentMember.id } } : {}),
         ...(defaultModel ? { defaultModel } : {}),

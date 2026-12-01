@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER = "X-OpenWork-Managed-Opencode-Config";
 export const MANAGED_OPENCODE_CONFIG_APPLIED_HEADER = "X-OpenWork-Managed-Opencode-Config-Applied";
+export const MANAGED_OPENCODE_CONFIG_RESTORED_HEADER = "X-OpenWork-Managed-Opencode-Config-Restored";
 
 export const MANAGED_OPENCODE_CONFIG_MAX_BYTES = 256 * 1024;
 export const MANAGED_OPENCODE_CONFIG_MAX_DEPTH = 32;
@@ -207,6 +208,7 @@ export const managedOpencodeConfigAssignmentSchema = z.object({
   label: z.string(),
   config: z.string(),
   assignedAt: z.string().datetime(),
+  locked: z.boolean(),
 }).meta({ ref: "ManagedOpencodeConfigAssignment" });
 
 export type ManagedOpencodeConfigAssignment = z.infer<typeof managedOpencodeConfigAssignmentSchema>;
@@ -224,6 +226,9 @@ export const managedOpencodeConfigMemberStatusSchema = z.object({
   deliveredVersion: z.number().int().nullable(),
   deliveredAt: z.string().datetime().nullable(),
   appliedAt: z.string().datetime().nullable(),
+  locked: z.boolean(),
+  changedLocallyAt: z.string().datetime().nullable(),
+  localChanges: z.number().int(),
 }).meta({ ref: "ManagedOpencodeConfigMemberStatus" });
 
 export type ManagedOpencodeConfigMemberStatus = z.infer<typeof managedOpencodeConfigMemberStatusSchema>;

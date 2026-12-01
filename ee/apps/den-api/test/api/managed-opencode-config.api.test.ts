@@ -3,7 +3,7 @@ import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { ManagedOpencodeConfigAssignmentTable, ManagedOpencodeConfigDeliveryTable, ManagedOpencodeConfigTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER } from "@openwork/types/den/managed-opencode-config"
+import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config"
 import { bootDen, field, list, summary } from "./harness.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true" } })
@@ -212,6 +212,65 @@ test("a member's own config wins over a team's, a team's over everyone's, and st
   const changed = await asDana("PUT", `${configs}/secops`, { config: { permissions: [{ action: "shell", resource: "*", effect: "deny" }] } })
   assert.deepEqual([field(changed.body, "result"), field(changed.body, "config", "version")], ["updated", 2], summary(changed))
   assert.ok((await statusOf("secops")).includes(`${sam.email}:secops:SecOps Pilot:outdated`))
+})
+
+test("locking needs its own feature, changes only the lock, and counts a put-back only for the locked version a desktop holds", async () => {
+  const lockFeature = "managedOpencodeConfigLock"
+  const lockedTeam = { config: "secops", target: { teamId: pilot } }
+  const samRow = async () => {
+    const answer = await asDana("GET", `${statusPath}?config=secops`)
+    const row = list(field(answer.body, "members")).find((entry) => entry.email === sam.email)
+    return [row?.locked, row?.localChanges, typeof row?.changedLocallyAt]
+  }
+  const teamLock = async () => {
+    const answer = await asDana("GET", configs)
+    return list(field(answer.body, "assignments")).find((entry) => entry.scope === "team")?.locked
+  }
+
+  const refused = await asDana("POST", assignments, { ...lockedTeam, lock: true })
+  assert.deepEqual([refused.status, field(refused.body, "error"), field(refused.body, "feature")], [404, "feature_disabled", lockFeature], summary(refused))
+  const before = await asSam("GET", desktop, undefined, capable)
+  const hash = String(field(before.body, "managedOpencodeConfig", "hash"))
+  assert.equal(field(before.body, "managedOpencodeConfig", "locked"), undefined)
+  await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: hash })
+  assert.deepEqual(await samRow(), [false, 0, "object"])
+
+  assert.equal((await den.setFeature(orgId, lockFeature, true)).status, 200)
+  await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: hash })
+  assert.deepEqual(await samRow(), [false, 0, "object"])
+  assert.equal((await asSam("POST", assignments, { ...lockedTeam, lock: true })).status, 403)
+  const locked = await asDana("POST", assignments, { ...lockedTeam, lock: true })
+  assert.deepEqual([locked.status, field(locked.body, "result"), field(locked.body, "assignment", "locked")], [200, "updated", true], summary(locked))
+  const again = await asDana("POST", assignments, { ...lockedTeam, lock: true })
+  assert.equal(field(again.body, "result"), "exists", summary(again))
+  const kept = await asDana("POST", assignments, lockedTeam)
+  assert.deepEqual([field(kept.body, "result"), field(kept.body, "assignment", "locked")], ["exists", true], summary(kept))
+  assert.equal(await teamLock(), true)
+
+  const managed = await asSam("GET", desktop, undefined, capable)
+  assert.equal(field(managed.body, "managedOpencodeConfig", "locked"), true, summary(managed))
+  assert.deepEqual(await samRow(), [true, 0, "object"])
+  await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: secopsHash })
+  assert.deepEqual(await samRow(), [true, 0, "object"])
+  await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: hash })
+  await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: hash })
+  assert.deepEqual(await samRow(), [true, 2, "string"])
+  const unlockedTeam = await asPriya("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: String(field((await asPriya("GET", desktop, undefined, capable)).body, "managedOpencodeConfig", "hash")) })
+  assert.equal(field(unlockedTeam.body, "managedOpencodeConfig", "locked"), undefined)
+
+  assert.equal((await den.setFeature(orgId, lockFeature, false)).status, 200)
+  assert.equal(await teamLock(), false)
+  assert.equal((await samRow())[0], false)
+  assert.equal(field((await asSam("GET", desktop, undefined, capable)).body, "managedOpencodeConfig", "locked"), undefined)
+  assert.deepEqual(refusal(await asDana("POST", assignments, { ...lockedTeam, lock: true })), [404, "feature_disabled"])
+  const untouched = await asDana("POST", assignments, { ...lockedTeam, lock: false })
+  assert.deepEqual([field(untouched.body, "result"), field(untouched.body, "assignment", "locked")], ["exists", false], summary(untouched))
+
+  assert.equal((await den.setFeature(orgId, lockFeature, true)).status, 200)
+  assert.equal(await teamLock(), true)
+  const unlocked = await asDana("POST", assignments, { ...lockedTeam, lock: false })
+  assert.deepEqual([field(unlocked.body, "result"), field(unlocked.body, "assignment", "locked")], ["updated", false], summary(unlocked))
+  assert.equal(field((await asSam("GET", desktop, undefined, capable)).body, "managedOpencodeConfig", "locked"), undefined)
 })
 
 test("a config that is still assigned cannot be removed, and unassigning gives members agent permissions back", async () => {

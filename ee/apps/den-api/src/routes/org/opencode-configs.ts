@@ -48,6 +48,7 @@ const publishBodySchema = z.strictObject({
 const assignBodySchema = z.strictObject({
   config: managedOpencodeConfigNameSchema,
   target: targetSchema,
+  lock: z.boolean().optional(),
 }).meta({ ref: "ManagedOpencodeConfigAssignRequest" })
 const unassignBodySchema = z.strictObject({ target: targetSchema }).meta({ ref: "ManagedOpencodeConfigUnassignRequest" })
 const statusQuerySchema = z.object({ config: managedOpencodeConfigNameSchema.optional() })
@@ -68,7 +69,7 @@ const readResponseSchema = z.object({
 }).meta({ ref: "ManagedOpencodeConfigReadResponse" })
 const removeResponseSchema = z.object({ result: z.enum(["removed", "not_found"]) }).meta({ ref: "ManagedOpencodeConfigRemoveResponse" })
 const assignResponseSchema = z.object({
-  result: z.enum(["assigned", "replaced", "exists"]),
+  result: z.enum(["assigned", "replaced", "updated", "exists"]),
   replaced: z.string().nullable(),
   assignment: managedOpencodeConfigAssignmentSchema,
 }).meta({ ref: "ManagedOpencodeConfigAssignResponse" })
@@ -95,6 +96,10 @@ const assignRefusals = {
   member_not_joined: { status: 409, error: "member_not_joined", message: "This person has not accepted their invitation yet. Assign the config after they join." },
 } as const
 
+function unlocked<T extends { locked: boolean }>(rows: readonly T[], lockEnabled: boolean): T[] {
+  return lockEnabled ? [...rows] : rows.map((row) => ({ ...row, locked: false }))
+}
+
 function targetOf(target: z.infer<typeof targetSchema>) {
   if ("teamId" in target) return { teamId: target.teamId }
   if ("memberId" in target) return { memberId: target.memberId }
@@ -112,7 +117,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const listed = await listManagedOpencodeConfigs(context.organization.id)
-    return c.json({ ...listed, replaces: [...MANAGED_OPENCODE_CONFIG_REPLACED_PERMISSIONS] })
+    return c.json({ ...listed, assignments: unlocked(listed.assignments, context.features.managedOpencodeConfigLock === true), replaces: [...MANAGED_OPENCODE_CONFIG_REPLACED_PERMISSIONS] })
   })
 
   app.get(statusPath, describeRoute({
@@ -124,7 +129,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     c.header("Cache-Control", "no-store")
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
-    return c.json({ members: await managedOpencodeConfigStatus(context.organization.id, c.req.valid("query").config) })
+    return c.json({ members: unlocked(await managedOpencodeConfigStatus(context.organization.id, c.req.valid("query").config), context.features.managedOpencodeConfigLock === true) })
   })
 
   app.post(assignmentsBase, describeRoute({
@@ -141,11 +146,16 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const body = c.req.valid("json")
+    const lockEnabled = context.features.managedOpencodeConfigLock === true
+    if (body.lock === true && !lockEnabled) {
+      return c.json({ error: "feature_disabled", feature: "managedOpencodeConfigLock", message: "Locking a managed OpenCode config is not turned on for this organization. Nothing was assigned." }, 404)
+    }
     const outcome = await assignManagedOpencodeConfig({
       organizationId: context.organization.id,
       name: body.config,
       target: targetOf(body.target),
       actorMemberId: context.currentMember.id,
+      ...(lockEnabled && body.lock !== undefined ? { lock: body.lock } : {}),
     })
     if (!outcome.ok) {
       const refusal = assignRefusals[outcome.reason]
@@ -153,7 +163,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     }
     if (outcome.assignment.teamId) addAuditRequestResource(c, { type: "team", id: outcome.assignment.teamId })
     if (outcome.assignment.memberId) addAuditRequestResource(c, { type: "member", id: outcome.assignment.memberId })
-    return c.json({ result: outcome.result, replaced: outcome.replaced, assignment: outcome.assignment })
+    return c.json({ result: outcome.result, replaced: outcome.replaced, assignment: { ...outcome.assignment, locked: lockEnabled && outcome.assignment.locked } })
   })
 
   app.post(`${assignmentsBase}/remove`, describeRoute({
@@ -220,7 +230,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     const found = await readManagedOpencodeConfig(context.organization.id, c.req.valid("param").name)
     if (!found) return c.json({ error: "config_not_found", message: "There is no config with this name." }, 404)
     addAuditRequestResource(c, { type: "managed_opencode_config", id: found.config.id, relationship: "target" })
-    return c.json(found)
+    return c.json({ ...found, assignments: unlocked(found.assignments, context.features.managedOpencodeConfigLock === true) })
   })
 
   app.delete(`${base}/:name`, describeRoute({

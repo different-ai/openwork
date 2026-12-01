@@ -1,4 +1,4 @@
-import { char, index, int, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { boolean, char, index, int, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { compatJsonColumn, denTypeIdColumn, timestamps } from "../columns"
 
 export const ManagedOpencodeConfigTable = mysqlTable(
@@ -30,6 +30,7 @@ export const ManagedOpencodeConfigAssignmentTable = mysqlTable(
     team_id: denTypeIdColumn("team", "team_id"),
     member_id: denTypeIdColumn("member", "member_id"),
     created_by_member_id: denTypeIdColumn("member", "created_by_member_id").notNull(),
+    locked: boolean("locked").notNull().default(false),
     created_at: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
   },
   (table) => [
@@ -50,6 +51,8 @@ export const ManagedOpencodeConfigDeliveryTable = mysqlTable(
     delivered_at: timestamp("delivered_at", { fsp: 3 }).notNull(),
     applied_hash: char("applied_hash", { length: 64 }),
     applied_at: timestamp("applied_at", { fsp: 3 }),
+    restored_at: timestamp("restored_at", { fsp: 3 }),
+    restored_count: int("restored_count").notNull().default(0),
   },
   (table) => [
     uniqueIndex("managed_opencode_config_delivery_member").on(table.organization_id, table.member_id),

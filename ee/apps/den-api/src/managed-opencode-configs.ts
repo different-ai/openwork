@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { and, asc, count, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
   ManagedOpencodeConfigAssignmentTable,
@@ -40,7 +40,7 @@ export type ManagedOpencodeConfigPublishOutcome =
   | { ok: false; reason: "too_many" }
 
 export type ManagedOpencodeConfigAssignOutcome =
-  | { ok: true; result: "assigned" | "replaced" | "exists"; assignment: ManagedOpencodeConfigAssignment; replaced: string | null }
+  | { ok: true; result: "assigned" | "replaced" | "updated" | "exists"; assignment: ManagedOpencodeConfigAssignment; replaced: string | null }
   | { ok: false; reason: "config_not_found" | "team_not_found" | "member_not_found" | "member_not_joined" }
 
 export type ManagedOpencodeConfigUnassignOutcome =
@@ -57,6 +57,7 @@ export type ResolvedManagedOpencodeConfig = {
   version: number
   source: string
   config: ManagedOpencodeConfigDocument
+  locked: boolean
 }
 
 function contentHash(canonical: string): string {
@@ -197,6 +198,7 @@ async function assignmentsOf(organizationId: OrganizationId): Promise<Array<Mana
       memberId: ManagedOpencodeConfigAssignmentTable.member_id,
       teamName: TeamTable.name,
       assignedAt: ManagedOpencodeConfigAssignmentTable.created_at,
+      locked: ManagedOpencodeConfigAssignmentTable.locked,
     })
     .from(ManagedOpencodeConfigAssignmentTable)
     .innerJoin(ManagedOpencodeConfigTable, and(
@@ -209,15 +211,15 @@ async function assignmentsOf(organizationId: OrganizationId): Promise<Array<Mana
   const labels = await memberLabels(organizationId, rows.flatMap((row) => row.memberId ? [row.memberId] : []))
   return rows.flatMap((row): Array<ManagedOpencodeConfigAssignment & { configId: ConfigId }> => {
     if (row.scopeKey === EVERYONE) {
-      return [{ configId: row.configId, scope: "everyone" as const, teamId: null, memberId: null, label: "Everyone", config: row.config, assignedAt: row.assignedAt.toISOString() }]
+      return [{ configId: row.configId, scope: "everyone" as const, teamId: null, memberId: null, label: "Everyone", config: row.config, assignedAt: row.assignedAt.toISOString(), locked: row.locked }]
     }
     if (row.teamId) {
       if (row.teamName === null) return []
-      return [{ configId: row.configId, scope: "team" as const, teamId: row.teamId, memberId: null, label: row.teamName, config: row.config, assignedAt: row.assignedAt.toISOString() }]
+      return [{ configId: row.configId, scope: "team" as const, teamId: row.teamId, memberId: null, label: row.teamName, config: row.config, assignedAt: row.assignedAt.toISOString(), locked: row.locked }]
     }
     if (!row.memberId) return []
     const member = labels.get(row.memberId)
-    return [{ configId: row.configId, scope: "member" as const, teamId: null, memberId: row.memberId, label: member?.email || member?.name || row.memberId, config: row.config, assignedAt: row.assignedAt.toISOString() }]
+    return [{ configId: row.configId, scope: "member" as const, teamId: null, memberId: row.memberId, label: member?.email || member?.name || row.memberId, config: row.config, assignedAt: row.assignedAt.toISOString(), locked: row.locked }]
   })
 }
 
@@ -319,6 +321,7 @@ export async function assignManagedOpencodeConfig(input: {
   name: string
   target: ManagedOpencodeConfigTarget
   actorMemberId: MemberId
+  lock?: boolean
 }): Promise<ManagedOpencodeConfigAssignOutcome> {
   const config = await findConfig(db.$primary, input.organizationId, input.name)
   if (!config) return { ok: false, reason: "config_not_found" }
@@ -327,7 +330,7 @@ export async function assignManagedOpencodeConfig(input: {
   const target = resolved.target
   const write = () => db.transaction(async (tx) => {
     const [existing] = await tx
-      .select({ id: ManagedOpencodeConfigAssignmentTable.id, configId: ManagedOpencodeConfigAssignmentTable.config_id, createdAt: ManagedOpencodeConfigAssignmentTable.created_at })
+      .select({ id: ManagedOpencodeConfigAssignmentTable.id, configId: ManagedOpencodeConfigAssignmentTable.config_id, createdAt: ManagedOpencodeConfigAssignmentTable.created_at, locked: ManagedOpencodeConfigAssignmentTable.locked })
       .from(ManagedOpencodeConfigAssignmentTable)
       .where(and(
         eq(ManagedOpencodeConfigAssignmentTable.organization_id, input.organizationId),
@@ -335,7 +338,12 @@ export async function assignManagedOpencodeConfig(input: {
       ))
       .limit(1)
       .for("update")
-    if (existing?.configId === config.id) return { result: "exists" as const, replaced: null, assignedAt: existing.createdAt }
+    const locked = input.lock ?? existing?.locked ?? false
+    if (existing?.configId === config.id && existing.locked === locked) return { result: "exists" as const, replaced: null, assignedAt: existing.createdAt, locked }
+    if (existing?.configId === config.id) {
+      await tx.update(ManagedOpencodeConfigAssignmentTable).set({ locked }).where(eq(ManagedOpencodeConfigAssignmentTable.id, existing.id))
+      return { result: "updated" as const, replaced: null, assignedAt: existing.createdAt, locked }
+    }
     const now = new Date()
     if (existing) {
       const [previous] = await tx
@@ -345,9 +353,9 @@ export async function assignManagedOpencodeConfig(input: {
         .limit(1)
       await tx
         .update(ManagedOpencodeConfigAssignmentTable)
-        .set({ config_id: config.id, created_by_member_id: input.actorMemberId, created_at: now })
+        .set({ config_id: config.id, created_by_member_id: input.actorMemberId, created_at: now, locked })
         .where(eq(ManagedOpencodeConfigAssignmentTable.id, existing.id))
-      return { result: "replaced" as const, replaced: previous?.name ?? null, assignedAt: now }
+      return { result: "replaced" as const, replaced: previous?.name ?? null, assignedAt: now, locked }
     }
     await tx.insert(ManagedOpencodeConfigAssignmentTable).values({
       id: createDenTypeId("managedOpencodeConfigAssignment"),
@@ -358,8 +366,9 @@ export async function assignManagedOpencodeConfig(input: {
       member_id: target.memberId,
       created_by_member_id: input.actorMemberId,
       created_at: now,
+      locked,
     })
-    return { result: "assigned" as const, replaced: null, assignedAt: now }
+    return { result: "assigned" as const, replaced: null, assignedAt: now, locked }
   })
   let written: Awaited<ReturnType<typeof write>>
   try {
@@ -379,6 +388,7 @@ export async function assignManagedOpencodeConfig(input: {
       label: target.label,
       config: config.name,
       assignedAt: written.assignedAt.toISOString(),
+      locked: written.locked,
     },
   }
 }
@@ -408,22 +418,22 @@ export async function unassignManagedOpencodeConfig(input: {
   })
 }
 
-type AssignmentRow = { configId: ConfigId; scopeKey: string; teamId: TeamId | null; memberId: MemberId | null }
+type AssignmentRow = { configId: ConfigId; scopeKey: string; teamId: TeamId | null; memberId: MemberId | null; locked: boolean }
 
 function pickAssignment(
   assignments: readonly AssignmentRow[],
   memberId: MemberId,
   teams: readonly { id: TeamId; name: string }[],
-): { configId: ConfigId; source: string } | null {
+): { configId: ConfigId; source: string; locked: boolean } | null {
   const own = assignments.find((entry) => entry.memberId === memberId)
-  if (own) return { configId: own.configId, source: "You" }
+  if (own) return { configId: own.configId, source: "You", locked: own.locked }
   const ordered = [...teams].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
   for (const team of ordered) {
     const assigned = assignments.find((entry) => entry.teamId === team.id)
-    if (assigned) return { configId: assigned.configId, source: team.name }
+    if (assigned) return { configId: assigned.configId, source: team.name, locked: assigned.locked }
   }
   const everyone = assignments.find((entry) => entry.scopeKey === EVERYONE)
-  return everyone ? { configId: everyone.configId, source: "Everyone" } : null
+  return everyone ? { configId: everyone.configId, source: "Everyone", locked: everyone.locked } : null
 }
 
 async function assignmentRows(organizationId: OrganizationId): Promise<AssignmentRow[]> {
@@ -433,6 +443,7 @@ async function assignmentRows(organizationId: OrganizationId): Promise<Assignmen
       scopeKey: ManagedOpencodeConfigAssignmentTable.scope_key,
       teamId: ManagedOpencodeConfigAssignmentTable.team_id,
       memberId: ManagedOpencodeConfigAssignmentTable.member_id,
+      locked: ManagedOpencodeConfigAssignmentTable.locked,
     })
     .from(ManagedOpencodeConfigAssignmentTable)
     .where(eq(ManagedOpencodeConfigAssignmentTable.organization_id, organizationId))
@@ -455,7 +466,7 @@ export async function resolveManagedOpencodeConfigForMember(input: {
   if (!row) return null
   const checked = checkManagedOpencodeConfig(row.content)
   if (!checked.ok) return null
-  return { id: row.id, name: row.name, hash: row.content_hash, version: row.version, source: picked.source, config: checked.config }
+  return { id: row.id, name: row.name, hash: row.content_hash, version: row.version, source: picked.source, config: checked.config, locked: picked.locked }
 }
 
 export function withoutManagedOpencodeConfigActions<T extends { action: string }>(rules: readonly T[]): T[] {
@@ -468,10 +479,12 @@ export async function recordManagedOpencodeConfigDelivery(input: {
   memberId: MemberId
   config: ResolvedManagedOpencodeConfig
   appliedHash: string | null
+  restored?: boolean
   now?: Date
 }): Promise<void> {
   const now = input.now ?? new Date()
   const applied = input.appliedHash === input.config.hash
+  const restored = input.restored === true && input.config.locked
   const [existing] = await db.$primary
     .select()
     .from(ManagedOpencodeConfigDeliveryTable)
@@ -492,6 +505,8 @@ export async function recordManagedOpencodeConfigDelivery(input: {
         delivered_at: now,
         applied_hash: applied ? input.config.hash : null,
         applied_at: applied ? now : null,
+        restored_at: restored ? now : null,
+        restored_count: restored ? 1 : 0,
       })
     } catch (error) {
       if (!isDuplicate(error)) throw error
@@ -501,7 +516,7 @@ export async function recordManagedOpencodeConfigDelivery(input: {
   const sameDelivery = existing.config_id === input.config.id && existing.delivered_hash === input.config.hash
   const sameApplied = applied ? existing.applied_hash === input.config.hash : true
   const fresh = now.getTime() - existing.delivered_at.getTime() < DELIVERY_REFRESH_MS
-  if (sameDelivery && sameApplied && fresh) return
+  if (sameDelivery && sameApplied && fresh && !restored) return
   await db
     .update(ManagedOpencodeConfigDeliveryTable)
     .set({
@@ -512,6 +527,7 @@ export async function recordManagedOpencodeConfigDelivery(input: {
       ...(applied
         ? { applied_hash: input.config.hash, applied_at: existing.applied_hash === input.config.hash ? existing.applied_at ?? now : now }
         : sameDelivery ? {} : { applied_hash: null, applied_at: null }),
+      ...(restored ? { restored_at: now, restored_count: sql`${ManagedOpencodeConfigDeliveryTable.restored_count} + 1` } : {}),
     })
     .where(eq(ManagedOpencodeConfigDeliveryTable.id, existing.id))
 }
@@ -583,6 +599,9 @@ export async function managedOpencodeConfigStatus(organizationId: OrganizationId
       deliveredVersion: current?.delivered_version ?? null,
       deliveredAt: delivery ? delivery.delivered_at.toISOString() : null,
       appliedAt: current?.applied_hash === config.hash && current.applied_at ? current.applied_at.toISOString() : null,
+      locked: picked.locked,
+      changedLocallyAt: delivery?.restored_at ? delivery.restored_at.toISOString() : null,
+      localChanges: delivery?.restored_count ?? 0,
     }]
   })
 }
