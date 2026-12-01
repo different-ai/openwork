@@ -1,9 +1,110 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { bootDen, field, summary } from "./harness.js"
+import { bootDen, field, isRecord, list, summary, text } from "./harness.js"
 
 const den = await bootDen()
 after(() => den.close())
+const { runConfigBlobWorkerOnce } = await import("../../src/config-blobs/worker.js")
+
+type Api = ReturnType<typeof den.as>
+
+async function exportGeneralSettings(api: Api) {
+  const result = await api("GET", "/v1/config-blobs/export?areas=settings.general")
+  assert.equal(result.status, 200, summary(result))
+  const [item] = list(field(result.body, "areas", "settings", "general", "items"))
+  assert.ok(isRecord(item?.spec), "the export contains General settings")
+  return { blob: result.body, spec: item.spec }
+}
+
+async function importGeneralSettings(api: Api, blob: unknown) {
+  const submitted = await api("POST", "/v1/config-blobs/change-requests", { blob, mode: "merge" })
+  assert.equal(submitted.status, 202, summary(submitted))
+  const id = text(field(submitted.body, "changeRequest", "id"), "change request ID")
+  const path = `/v1/config-blobs/change-requests/${id}`
+  async function settle() {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await runConfigBlobWorkerOnce()
+      const detail = await api("GET", path)
+      assert.equal(detail.status, 200, summary(detail))
+      if (!["uploaded", "analyzing", "queued", "applying", "stale"].includes(String(field(detail.body, "changeRequest", "status")))) return detail.body
+    }
+    throw new Error("General settings import did not settle")
+  }
+  const analyzed = await settle()
+  assert.equal(field(analyzed, "changeRequest", "status"), "needs_review", JSON.stringify(analyzed))
+  const plan = await api("GET", `${path}/plan`)
+  assert.equal(plan.status, 200, summary(plan))
+  assert.equal(field(plan.body, "plan", "summary", "blocking"), 0, summary(plan))
+  const apply = await api("POST", `${path}/apply`, { planHash: text(field(plan.body, "plan", "planHash"), "plan hash") })
+  assert.equal(apply.status, 200, summary(apply))
+  return settle()
+}
+
+async function currentMode(api: Api) {
+  const response = await api("GET", "/v1/me/desktop-config")
+  assert.equal(response.status, 200, summary(response))
+  return field(response.body, "desktopUpdatePolicy", "mode")
+}
+
+test("owner restores both desktop update modes through General settings snapshots", async () => {
+  const source = await den.createOrg(await den.signUp("Snapshot source owner"), "Snapshot source")
+  const target = await den.createOrg(await den.signUp("Snapshot target owner"), "Snapshot target")
+  const sourceOwner = den.as(source.owner, source.orgId)
+  const owner = den.as(target.owner, target.orgId)
+  for (const [mode, otherMode] of [["managed", "in_app"], ["in_app", "managed"]]) {
+    const saved = await sourceOwner("PATCH", "/v1/org", { desktopUpdateMode: mode })
+    assert.equal(saved.status, 200, summary(saved))
+    const snapshot = await exportGeneralSettings(sourceOwner)
+    assert.equal(snapshot.spec.desktopUpdateMode, mode)
+    const changed = await owner("PATCH", "/v1/org", { desktopUpdateMode: otherMode })
+    assert.equal(changed.status, 200, summary(changed))
+    assert.equal(await currentMode(owner), otherMode)
+    const applied = await importGeneralSettings(owner, snapshot.blob)
+    assert.equal(field(applied, "changeRequest", "status"), "applied", JSON.stringify(applied))
+    assert.equal(await currentMode(owner), mode)
+  }
+})
+
+test("a legacy General settings snapshot preserves the current update mode", async () => {
+  const org = await den.createOrg(await den.signUp("Legacy snapshot owner"), "Legacy snapshot workspace")
+  const owner = den.as(org.owner, org.orgId)
+  const source = await den.createOrg(await den.signUp("Legacy source owner"), "Legacy source workspace")
+  const sourceOwner = den.as(source.owner, source.orgId)
+  const edited = await sourceOwner("PATCH", "/v1/org", { allowedEmailDomains: ["example.test"] })
+  assert.equal(edited.status, 200, summary(edited))
+  const snapshot = await exportGeneralSettings(sourceOwner)
+  delete snapshot.spec.desktopUpdateMode
+  const changed = await owner("PATCH", "/v1/org", { desktopUpdateMode: "managed" })
+  assert.equal(changed.status, 200, summary(changed))
+  const applied = await importGeneralSettings(owner, snapshot.blob)
+  assert.equal(field(applied, "changeRequest", "status"), "applied", JSON.stringify(applied))
+  assert.deepEqual((await exportGeneralSettings(owner)).spec.allowedEmailDomains, ["example.test"])
+  assert.equal(await currentMode(owner), "managed")
+})
+
+test("delegated settings editors cannot change desktop update mode through a snapshot", async () => {
+  const org = await den.createOrg(await den.signUp("Delegation owner"), "Delegation workspace")
+  const member = await den.newMember(org.owner, org.orgId, "Snapshot editor")
+  const owner = den.as(org.owner, org.orgId)
+  const editor = den.as(member, org.orgId)
+  const teamId = await den.createTeam(org.owner, org.orgId, "Snapshot editors", [member.memberId])
+  const grant = await owner("POST", "/v1/permissions/sets", {
+    name: "Edit organization", teamIds: [teamId], permissions: [{ key: "organization.update", status: "allow" }],
+  })
+  assert.equal(grant.status, 201, summary(grant))
+  const permitted = await editor("PATCH", "/v1/org", { name: "Delegated settings workspace" })
+  assert.equal(permitted.status, 200, summary(permitted))
+  const snapshot = await exportGeneralSettings(editor)
+  assert.equal(snapshot.spec.desktopUpdateMode, "in_app")
+  snapshot.spec.desktopUpdateMode = "managed"
+  const rejected = await importGeneralSettings(editor, snapshot.blob)
+  const [run] = list(field(rejected, "runs"))
+  const failure = field(run, "failure", "failure")
+  assert.equal(field(run, "status"), "failed", JSON.stringify(rejected))
+  assert.equal(field(failure, "status"), 403, JSON.stringify(failure))
+  assert.match(JSON.stringify(failure), /Only organization admins/)
+  assert.equal(await currentMode(owner), "in_app")
+})
 
 test("desktop update mode defaults to in-app and is readable by members but editable only by admins", async () => {
   const org = await den.createOrg(await den.signUp("Updates Owner"), "Updates workspace")
