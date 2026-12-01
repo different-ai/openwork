@@ -1,22 +1,19 @@
-export const RUNNER_NOTIFICATION_POLL_MIN_MS = 1_000
-export const RUNNER_NOTIFICATION_POLL_MAX_MS = 15_000
+const MIN_POLL_MS = 1_000
+const FALLBACK_POLL_MS = 15_000
+const SIGNALLED_POLL_MS = 60_000
 export const RUNNER_KEEPALIVE_INTERVAL_MS = 15_000
 
-export function nextRunnerNotificationPollDelay(
-  currentDelayMs: number,
-  receivedNotifications: boolean,
-): number {
-  if (receivedNotifications) return RUNNER_NOTIFICATION_POLL_MIN_MS
-  return Math.min(
-    RUNNER_NOTIFICATION_POLL_MAX_MS,
-    Math.max(RUNNER_NOTIFICATION_POLL_MIN_MS, currentDelayMs) * 2,
-  )
-}
+export class RunnerNotificationPoll {
+  private lastReadAt = -Infinity
+  private interval = MIN_POLL_MS
 
-export function capRunnerNotificationPollDelayForKeepalive(
-  pollDelayMs: number,
-  elapsedSinceKeepaliveMs: number,
-): number {
-  const untilKeepaliveMs = RUNNER_KEEPALIVE_INTERVAL_MS - elapsedSinceKeepaliveMs
-  return Math.min(pollDelayMs, Math.max(RUNNER_NOTIFICATION_POLL_MIN_MS, untilKeepaliveMs))
+  remaining(now: number, hasPubSub: boolean) {
+    const interval = Math.min(this.interval, hasPubSub ? SIGNALLED_POLL_MS : FALLBACK_POLL_MS)
+    return Math.max(0, this.lastReadAt + interval - now)
+  }
+
+  recordRead(now: number, receivedNotifications: boolean) {
+    this.lastReadAt = now
+    this.interval = receivedNotifications ? MIN_POLL_MS : Math.min(this.interval * 2, SIGNALLED_POLL_MS)
+  }
 }

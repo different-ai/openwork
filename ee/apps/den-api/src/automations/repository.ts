@@ -52,6 +52,7 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
+import { signalRunnerNotification } from "../remote-sessions/work-signal.js"
 import { automationAffectedRows, automationUpdateChangedRows } from "./update-result.js"
 import { cloudArtifactStateUpdate } from "./cloud-artifact-state.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
@@ -606,7 +607,7 @@ export class DenAutomationRepository implements AutomationRepository {
     triggerContext?: AutomationRunTriggerContext | null
     actingMemberId?: string
   }): Promise<AutomationClaimResult> {
-    return db.transaction(async (tx) => {
+    const result = await db.transaction<AutomationClaimResult>(async (tx) => {
       const locked = await tx.select().from(AutomationTable)
         .where(eq(AutomationTable.id, normalizeAutomationId(input.automation.id))).limit(1).for("update")
       const [current] = locked
@@ -705,6 +706,10 @@ export class DenAutomationRepository implements AutomationRepository {
         ? { kind: "overlap", run: mapRun(runRows[0]) }
         : { kind: "claimed", run: mapRun(runRows[0]), revision }
     })
+    if (result.kind === "claimed" && result.run.executionTarget === "desktop") {
+      signalRunnerNotification(normalizeOrganizationId(input.automation.organizationId), normalizeMemberId(input.automation.ownerMemberId))
+    }
+    return result
   }
 
   async recordSkippedManual(input: {
@@ -1164,6 +1169,7 @@ export class DenAutomationRepository implements AutomationRepository {
         run_id: normalizeRunId(input.runId),
         created_at: new Date(input.now),
       })
+      signalRunnerNotification(normalizeOrganizationId(input.organizationId), normalizeMemberId(input.ownerMemberId))
     }
     return (await this.runById(input.runId)) ?? null
   }
@@ -1190,6 +1196,7 @@ export class DenAutomationRepository implements AutomationRepository {
         run_id: id,
         created_at: now,
       })
+      signalRunnerNotification(normalizeOrganizationId(input.organizationId), normalizeMemberId(input.ownerMemberId))
     }
     return run
   }
@@ -1534,8 +1541,9 @@ export class DenAutomationRepository implements AutomationRepository {
     })
   }
 
-  async listRunnerNotifications(input: { organizationId: string; ownerMemberId: string; after: number; limit: number }) {
-    return db.select().from(AutomationRunnerNotificationTable).where(and(
+  async listRunnerNotifications(input: { organizationId: string; ownerMemberId: string; after: number; limit: number; fromPrimary?: boolean }) {
+    const database = input.fromPrimary ? db.$primary : db
+    return database.select().from(AutomationRunnerNotificationTable).where(and(
       eq(AutomationRunnerNotificationTable.organization_id, normalizeOrganizationId(input.organizationId)),
       eq(AutomationRunnerNotificationTable.owner_member_id, normalizeMemberId(input.ownerMemberId)),
       gt(AutomationRunnerNotificationTable.id, input.after),

@@ -46,13 +46,11 @@ import { createRunnerProtocol, runnerRoute, runnerErrorSchema, runnerConflictRes
 import { sessionRunnerService, type SessionRunnerService } from "./service.js"
 import {
   RUNNER_KEEPALIVE_INTERVAL_MS,
-  RUNNER_NOTIFICATION_POLL_MIN_MS,
-  capRunnerNotificationPollDelayForKeepalive,
-  nextRunnerNotificationPollDelay,
+  RunnerNotificationPoll,
 } from "../../automations/runner-notification-poll.js"
 import { appLogger } from "../../observability/logger.js"
 import { readOrganizationEnginePolicy } from "../engine-policy.js"
-import { hasRemoteSessionSignalPubSub, onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
+import { hasRemoteSessionSignalPubSub, onRemoteSessionWork, onRunnerNotification } from "../../remote-sessions/work-signal.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 
 const REMOTE_SESSION_PUSH_HEADER = "x-openwork-remote-session-push"
@@ -182,16 +180,23 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       return streamSSE(c, async (stream) => {
         let lastKeepaliveAt = 0
         let lastOwnerCheckAt = Date.now()
-        let notificationPollDelayMs = RUNNER_NOTIFICATION_POLL_MIN_MS
+        const poll = new RunnerNotificationPoll()
+        const notificationsService = identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY) ? null : options.automationService
         let lastPushCheckAt = 0
         let lastRemoteActivityAt = 0
         let announced = new Set<string>()
         let woken = false
         let wake: (() => void) | null = null
+        const organizationId = normalizeDenTypeId("organization", identity.organizationId)
+        const memberId = normalizeDenTypeId("member", identity.ownerMemberId)
+        let notificationWoken = false
+        const stopNotifications = notificationsService && onRunnerNotification(organizationId, memberId, () => {
+          notificationWoken = true
+          wake?.()
+        })
         const unsubscribe = wantsPush
           ? onRemoteSessionWork(
-            normalizeDenTypeId("organization", identity.organizationId),
-            normalizeDenTypeId("member", identity.ownerMemberId),
+            organizationId, memberId,
             () => { woken = true; wake?.() },
           )
           : () => undefined
@@ -203,8 +208,13 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
               announceAttach = wantsPush && await takesAttaches(identity)
               lastOwnerCheckAt = Date.now()
             }
-            const notifications = options.automationService && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
-              ? await options.automationService.runnerNotifications(identity, cursor) : []
+            const signalled = notificationWoken
+            notificationWoken = false
+            const readAt = Date.now()
+            const shouldRead = signalled || poll.remaining(readAt, hasRemoteSessionSignalPubSub()) === 0
+            const notifications = notificationsService && shouldRead
+              ? await notificationsService.runnerNotifications(identity, cursor, signalled) : []
+            if (notificationsService && shouldRead) poll.recordRead(readAt, notifications.length > 0)
             for (const notification of notifications) {
               cursor = notification.id
               const payload = automationRunnerNotificationSchema.parse({
@@ -248,8 +258,10 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
               await stream.writeSSE({ event: "keepalive", data: "{}" })
               lastKeepaliveAt = Date.now()
             }
-            notificationPollDelayMs = nextRunnerNotificationPollDelay(notificationPollDelayMs, notifications.length > 0)
-            let delayMs = capRunnerNotificationPollDelayForKeepalive(notificationPollDelayMs, Date.now() - lastKeepaliveAt)
+            if (notifications.length > 0 || pushed) lastKeepaliveAt = Date.now()
+            let delayMs = Math.max(0, RUNNER_KEEPALIVE_INTERVAL_MS - (Date.now() - lastKeepaliveAt))
+            if (notificationsService) delayMs = Math.min(delayMs, poll.remaining(Date.now(), hasRemoteSessionSignalPubSub()))
+            delayMs = Math.min(delayMs, Math.max(0, 15_000 - (Date.now() - lastOwnerCheckAt)))
             if (wantsPush) {
               const nextPushMs = hasRemoteSessionSignalPubSub()
                 ? REMOTE_SESSION_PUSH_REDIS_CHECK_MS
@@ -258,11 +270,12 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
                   : REMOTE_SESSION_PUSH_IDLE_CHECK_MS
               delayMs = Math.min(delayMs, Math.max(0, nextPushMs - (Date.now() - lastPushCheckAt)))
             }
-            if (woken) continue
+            if (woken || notificationWoken) continue
             await Promise.race([stream.sleep(delayMs), new Promise<void>((resolve) => { wake = resolve })])
             wake = null
           }
         } finally {
+          stopNotifications?.()
           unsubscribe()
         }
       })
