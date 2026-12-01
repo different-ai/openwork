@@ -207,7 +207,7 @@ export const cloudCodingPushApprovalSchema = z.object({
   repositoryFullName: z.string(),
   branch: z.string(),
   baseBranch: z.string(),
-  headSha: shaSchema,
+  headSha: shaSchema.nullable(),
   title: z.string(),
   files: z.array(cloudCodingFileChangeSchema),
   fileCount: z.number().int().nonnegative(),

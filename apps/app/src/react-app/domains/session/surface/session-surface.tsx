@@ -50,6 +50,7 @@ import type {
   ComposerAttachment,
   ComposerDraft,
   ComposerPart,
+  GatewayModelAuthorization,
   McpServerEntry,
   McpStatusMap,
   ModelRef,
@@ -793,6 +794,7 @@ export type SessionSurfaceProps = {
   safeStringify?: (value: unknown) => string;
   onChangeModel?: (model: { providerID: string; modelID: string }) => void;
   providerConnectedCount?: number;
+  onConnectFailedModel?: (authorization: GatewayModelAuthorization) => void;
   onOpenSettingsSection?: ((section: ComposerSettingsSection) => void) | undefined;
   onOpenLibraryDetail?: ((detailId: string) => void) | undefined;
   skillSharingProvider?: ComponentType<CreatedSkillSharingProviderProps>;
@@ -3383,10 +3385,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, []);
 
   const handleMessageListDispatchAction = useCallback((action: DispatchAction) => {
-    if (action.target === "settings" && action.action === "open") {
-      props.onOpenSettingsSection?.(action.section);
+    if (action.target === "gateway" && props.onConnectFailedModel) {
+      props.onConnectFailedModel(action.authorization);
+      return;
     }
-  }, [props.onOpenSettingsSection]);
+    props.onOpenSettingsSection?.(action.target === "settings" ? action.section : "providers");
+  }, [props.onConnectFailedModel, props.onOpenSettingsSection]);
 
   const handleMessageListSetPrompt = useCallback((prompt: string) => {
     void typeComposerText(prompt);

@@ -230,6 +230,19 @@ execute computers in their cloud, outside the customer's AWS account.**
 Slack processing does not create a Slack app or complete OAuth: the customer
 still configures the app and connection in the installed Den.
 
+The Daytona API URL and target are empty unless Daytona computers are selected;
+the runner then falls back to Daytona's public endpoint and `us`. With the
+computer provider `off` nothing in the deployment refers to Daytona.
+
+### Outbound email
+
+`EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpSecure` and
+`SmtpCredentialsSecretArn` are empty by default, which leaves mail off. The
+credential is a customer-created Secrets Manager secret in the same account and
+region with JSON keys `username` and `password`; the root passes it to the
+platform module as `extra_secrets` references, so ECS reads it at task start
+and no password enters Terraform state or the installer's parameters.
+
 Enabling a provider is infrastructure configuration, not a member permission
 grant. Use the installed Den's normal operator controls for intended members'
 computer use; kill switches and operator locks still win. Freestyle expects the

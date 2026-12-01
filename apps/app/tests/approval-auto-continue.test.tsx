@@ -67,6 +67,7 @@ test("AgentStandingChat retries approval continuation after 409 busy without pol
     denBaseUrl: baseUrl, organizationId: "org_1", principal: "mem_1", workspaceId: "ws_1", selectedSessionId: "ses_agent",
     client: {
       ...createDenClient({ baseUrl }),
+      getOrgFeatures: async () => ({}),
       getPersonalAgentThread: async () => ({ turns }),
       getPersonalAgentTools: async () => ({ connections: [], skills: [] }),
       listPersonalAgentRuns: async () => ({ items: [] }),

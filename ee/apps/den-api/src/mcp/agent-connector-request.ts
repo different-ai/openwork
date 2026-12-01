@@ -4,7 +4,7 @@ import { createExternalMcpLifecycleDeadline } from "../capability-sources/extern
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkConnectionTools, operationTool, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, openWorkConnectionTools, operationTool, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
 import { listSponsoredAgentSkills } from "../personal-agents/agent-member.js"
 import { COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS, listRequestablePersonalAgentConnections, normalizedPersonalAgentConnectorName, personalAgentComputerOffered, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
@@ -74,7 +74,16 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
     ...(offSkills.length > 0 && access.state(SKILLS_CONNECTION_ID) !== "blocked"
       ? [{ id: SKILLS_CONNECTION_ID, name: SKILLS_CONNECTION_NAME, tools: offSkills }]
       : []),
-    ...(access.state(OPENWORK_CONNECTION_ID) === "off" ? [{ id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, tools: openWorkConnectionTools(openWorkOperations(ctx)) }] : []),
+    ...(access.state(OPENWORK_CONNECTION_ID) === "off"
+      ? [{
+          id: OPENWORK_CONNECTION_ID,
+          name: OPENWORK_CONNECTION_NAME,
+          tools: [
+            ...openWorkConnectionTools(openWorkOperations(ctx)),
+            ...(ctx.conversationMentionsEnabled ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
+          ],
+        }]
+      : []),
     ...(computerOffered && access.state(COMPUTER_CONNECTION_ID) === "off" ? [{ id: COMPUTER_CONNECTION_ID, name: COMPUTER_CONNECTION_NAME, tools: COMPUTER_CONNECTION_TOOLS }] : []),
     ...native.filter((entry) => entry.connectedForMe && access.state(entry.id) === "off")
       .map((entry) => ({ id: entry.id, name: entry.name, operations: nativeOperations(ctx.catalog, entry.nativeProviderKey) })),

@@ -106,6 +106,7 @@ export type LexicalPromptEditorHandle = {
   insertMentionAtSelection: (kind: ComposerMentionKind, value: string, inline?: boolean) => string | null;
   insertConnectorAtSelection: (connectorName: string) => void;
   insertSessionReferenceAtSelection: (reference: SessionReferenceTokenValue, inline?: boolean) => string | null;
+  replaceInlineMentionWithText: (replacement: string) => string | null;
   insertFileMentionAtSelection: (path: string) => string;
   draftOffsetAtSelection: () => number | null;
   draftSelectionRange: () => { start: number; end: number } | null;
@@ -1614,6 +1615,20 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
       editor.update(() => {
         if (insertSessionReferenceAtSelection(reference, inline)) draft = serializePromptFromRoot();
       }, { discrete: true });
+      return draft;
+    },
+    replaceInlineMentionWithText(replacement: string) {
+      let draft: string | null = null;
+      editor.update(() => {
+        const match = inlineMentionAtSelection();
+        if (!match) return;
+        const nextChar = match.node.getTextContent()[match.end];
+        const inserted = nextChar === " " ? replacement : `${replacement} `;
+        const selection = match.node.select(match.start, match.end);
+        selection.insertText(inserted);
+        draft = serializePromptFromRoot();
+      }, { discrete: true });
+      editor.focus();
       return draft;
     },
     insertFileMentionAtSelection(path: string) {

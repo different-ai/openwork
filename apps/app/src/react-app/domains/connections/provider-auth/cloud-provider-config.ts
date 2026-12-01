@@ -84,10 +84,12 @@ export type GatewayConnectProvider = {
   authUrl: string | null;
 };
 
-export const gatewayConnectProviderKey = (provider: { cloudProviderId: string; credentialSetId?: string }) =>
+export type GatewayConnectTarget = Pick<GatewayConnectProvider, "cloudProviderId" | "credentialSetId">;
+
+export const gatewayConnectProviderKey = (provider: GatewayConnectTarget) =>
   provider.credentialSetId ? `${provider.cloudProviderId}:${provider.credentialSetId}` : provider.cloudProviderId;
 
-export function isGatewaySetConnected(provider: GatewayConnectProvider, imported: Record<string, CloudImportedProvider>) {
+export function isGatewaySetConnected(provider: GatewayConnectTarget, imported: Record<string, CloudImportedProvider>) {
   const ready = imported[provider.cloudProviderId];
   if (!ready) return false;
   if (!provider.credentialSetId) return true;
@@ -164,7 +166,7 @@ export const resolveLiveGatewayImportedProviders = (providers: readonly LiveGate
     importedAt: null,
   } satisfies CloudImportedProvider]));
 
-export function isLiveGatewaySetConnected(provider: GatewayConnectProvider, providers: readonly LiveGatewayProvider[]) {
+export function isLiveGatewaySetConnected(provider: GatewayConnectTarget, providers: readonly LiveGatewayProvider[]) {
   const live = providers.find((entry) => entry.id === provider.cloudProviderId);
   if (!live) return false;
   if (provider.credentialSetId) {
@@ -187,7 +189,7 @@ export function resolvePendingGatewaySignIns(input: {
 }
 
 export function isPendingGatewaySignInConnected(
-  provider: GatewayConnectProvider,
+  provider: GatewayConnectTarget,
   snapshot: { liveGatewayProviders: readonly LiveGatewayProvider[] | null; importedCloudProviders: Record<string, CloudImportedProvider> },
 ) {
   return snapshot.liveGatewayProviders === null
@@ -209,7 +211,7 @@ export function pendingGatewayModelOptions(providers: readonly GatewayConnectPro
 }
 
 export function isGatewayModelReady(
-  provider: GatewayConnectProvider,
+  provider: GatewayConnectTarget,
   model: ModelRef,
   snapshot: { importedCloudProviders: Record<string, CloudImportedProvider>; cloudProviderServerSync: { reloadPending: boolean; skippedProviders: Record<string, { cloudProviderId: string; credentialSetId?: string }> } | null; gatewayUsageProviderScope?: number | null },
 ) {
@@ -236,7 +238,7 @@ export function subscribeWindowRefocus(wake: () => void): () => void {
 export const GATEWAY_CONNECT_TIMEOUT_MESSAGE = "Sign-in has not been confirmed. Check the browser, then refresh AI Providers. If consent expired or was canceled, retry sign-in.";
 
 export async function connectGatewayProvider(input: {
-  provider: GatewayConnectProvider;
+  provider: GatewayConnectTarget;
   startOAuth: (providerId: string, credentialSetId?: string, signal?: AbortSignal) => Promise<{ authorizationUrl: string }>;
   signal: AbortSignal;
   openUrl: (url: string) => void | Promise<void>;
