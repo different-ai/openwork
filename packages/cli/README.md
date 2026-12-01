@@ -123,6 +123,9 @@ openwork artifacts grant "Request tracker" --teams Support
 openwork artifacts call "Request tracker" --input ./input.json
 openwork policies publish ./opencode.json --team "SecOps Pilot" --lock
 openwork policies status --team "SecOps Pilot"
+openwork listeners create stripe-dispute --on webhook:stripe/charge.dispute.created --run agent:"Dispute Desk"
+openwork listeners secret stripe-dispute --file ./stripe-signing-secret.txt
+openwork listeners test stripe-dispute
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
@@ -131,6 +134,7 @@ stops, so a change never reaches more people than you asked for.
 
 - **`opencode-config`** publishes an OpenCode config file for the organization and assigns it to everyone, teams or people. For the people it reaches it replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions; the other Agent permissions still apply. `opencode-config status` shows, for each person, whether their desktop app has applied it. `assign --lock` makes each desktop app check its copy every 30 seconds, put the managed version back when it was edited, and report it; it notices an edit, it does not prevent one, and it is turned on separately. `policies publish <file> --team <team>` publishes and assigns to one team in one step. A file can add plugins and MCP servers, which run code on those people's computers. Preview: off until it is turned on for the organization.
 - **`artifacts`** lists the artifacts you can open, shares one by sharing its Plugin (`grant`, `revoke`), and runs a Workflow from its Plugin as you (`call`). `artifacts deploy` publishes a React source file as an artifact, or replaces the one with that name; it is a preview and off until it is turned on for the organization. An artifact is a view in a sandboxed frame: no listening server, no timers, no fetch, and no SQLite (`--storage` answers `not_supported`). A deployed artifact has no tools and no saved data; build it in chat for those.
+- **`listeners`** run one of your own agents or Cloud Automations once for each signed event a service posts to the listener's address. `create` takes `--on webhook:<stripe|github|custom>/<event>`, `--run agent:<id-or-name>` or `--run automation:<id>`, and an optional `--filter`. A Stripe listener accepts nothing until `listeners secret <name> --file <file>` stores the signing secret Stripe shows; the secret is never taken from the command line. `test` sends one event and `events` shows what arrived and whether it started a run. Needs the `eventListeners` feature.
 - **`members add`** invites many people at once: addresses on the command line,
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only

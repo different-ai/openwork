@@ -127,6 +127,7 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { deleteOrganizationAgentPermissions } from "../../agent-permissions.js"
 import { deleteOrganizationManagedOpencodeConfigs } from "../../managed-opencode-configs.js"
+import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
 import { deleteOrganizationFeatureIntroStates } from "../../feature-intros.js"
@@ -670,6 +671,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(DesktopPolicyMemberTable).where(eq(DesktopPolicyMemberTable.organizationId, organizationId))
         await deleteOrganizationAgentPermissions(tx, organizationId)
         await deleteOrganizationManagedOpencodeConfigs(tx, organizationId)
+        await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)
         await deleteOrganizationPrompts(tx, organizationId)

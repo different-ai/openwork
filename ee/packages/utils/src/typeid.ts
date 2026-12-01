@@ -173,6 +173,8 @@ export const idTypesMapNameToPrefix = {
   managedOpencodeConfig: "moc",
   managedOpencodeConfigAssignment: "moa",
   managedOpencodeConfigDelivery: "mod",
+  listener: "lsn",
+  listenerDelivery: "lsd",
   toolPermissionRule: "tpr",
   toolApproval: "tpa",
   cloudCodingInstallation: "cdi",

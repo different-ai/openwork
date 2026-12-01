@@ -1667,6 +1667,13 @@
       "when": 1796157125979,
       "tag": "0238_managed_opencode_config_lock",
       "breakpoints": true
+    },
+    {
+      "idx": 239,
+      "version": "5",
+      "when": 1796160875609,
+      "tag": "0239_listeners",
+      "breakpoints": true
     }
   ]
 }
