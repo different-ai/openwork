@@ -4,7 +4,7 @@ import { createExternalMcpLifecycleDeadline } from "../capability-sources/extern
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, openWorkConnectionTools, operationTool, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, openWorkConnectionTools, operationTool, personalAgentOperationAlwaysRefused, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
 import { listSponsoredAgentSkills } from "../personal-agents/agent-member.js"
 import { COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS, listRequestablePersonalAgentConnections, normalizedPersonalAgentConnectorName, personalAgentComputerOffered, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
@@ -158,6 +158,23 @@ export async function searchOffAgentTools(ctx: CapabilityRegistryContext, input:
   }
 }
 
+function refusedOpenWorkActionReason(ctx: CapabilityRegistryContext, action: string): string | null {
+  const normalizedAction = normalizedPersonalAgentConnectorName(action)
+  for (const operation of openWorkOperations(ctx)) {
+    const refused = personalAgentOperationAlwaysRefused(operation)
+    if (!refused) continue
+    const tool = operationTool(operation)
+    if (
+      operation.name === action
+      || normalizedPersonalAgentConnectorName(operation.name) === normalizedAction
+      || normalizedPersonalAgentConnectorName(tool.title) === normalizedAction
+    ) {
+      return refused
+    }
+  }
+  return null
+}
+
 export function registerAgentConnectorRequestTool(server: McpServer, input: {
   member: McpMemberIdentity
   execution: PersonalAgentExecution
@@ -181,6 +198,10 @@ export function registerAgentConnectorRequestTool(server: McpServer, input: {
     const context = await personalAgentExecutionContext(input.execution, organizationId, memberId)
     if (!context || context.paused) return respond({ ...unavailable, status: "unavailable" })
     const requested = normalizedPersonalAgentConnectorName(connectionName)
+    if (action && requested === normalizedPersonalAgentConnectorName(OPENWORK_CONNECTION_NAME)) {
+      const refused = refusedOpenWorkActionReason(input.capabilityContext, action)
+      if (refused) return respond({ status: "unavailable", message: refused })
+    }
     const candidates = (await listRequestableAgentConnections(input.capabilityContext))
       .filter((connection) => normalizedPersonalAgentConnectorName(connection.name) === requested)
     const [connection] = candidates

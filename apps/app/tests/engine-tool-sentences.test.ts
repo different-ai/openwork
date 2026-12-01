@@ -63,3 +63,24 @@ test("a connection action listed as its own Connect tool reads like the same act
     expect(past("openwork-cloud_linear_list_issues", name)).not.toMatch(/openwork-cloud/i)
   }
 })
+
+test("OpenWork management capabilities format readable verbs instead of falling back to 'a capability'", () => {
+  expect(getCapabilityCallSentence(call("execute_capability", { name: "archiveAutomation" }))).toEqual({
+    service: null,
+    present: "Archiving automation",
+    past: "Archived automation",
+    failure: "Couldn't archive automation",
+  })
+  expect(getCapabilityCallSentence(call("execute_capability", { name: "deactivateAutomation" }))).toEqual({
+    service: null,
+    present: "Deactivating automation",
+    past: "Deactivated automation",
+    failure: "Couldn't deactivate automation",
+  })
+  expect(getCapabilityCallSentence(call("execute_capability", { name: "rememberForPersonalAgent" }))).toEqual({
+    service: null,
+    present: "Remembering for personal agent",
+    past: "Remembered for personal agent",
+    failure: "Couldn't remember for personal agent",
+  })
+})
