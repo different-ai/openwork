@@ -1,4 +1,4 @@
-CREATE TABLE `managed_opencode_config_assignment` (
+CREATE TABLE IF NOT EXISTS `managed_opencode_config_assignment` (
 	`id` varchar(64) NOT NULL,
 	`organization_id` varchar(64) NOT NULL,
 	`config_id` varchar(64) NOT NULL,
@@ -11,7 +11,7 @@ CREATE TABLE `managed_opencode_config_assignment` (
 	CONSTRAINT `managed_opencode_config_assignment_scope` UNIQUE(`organization_id`,`scope_key`)
 );
 --> statement-breakpoint
-CREATE TABLE `managed_opencode_config_delivery` (
+CREATE TABLE IF NOT EXISTS `managed_opencode_config_delivery` (
 	`id` varchar(64) NOT NULL,
 	`organization_id` varchar(64) NOT NULL,
 	`member_id` varchar(64) NOT NULL,
@@ -25,7 +25,7 @@ CREATE TABLE `managed_opencode_config_delivery` (
 	CONSTRAINT `managed_opencode_config_delivery_member` UNIQUE(`organization_id`,`member_id`)
 );
 --> statement-breakpoint
-CREATE TABLE `managed_opencode_config` (
+CREATE TABLE IF NOT EXISTS `managed_opencode_config` (
 	`id` varchar(64) NOT NULL,
 	`organization_id` varchar(64) NOT NULL,
 	`name` varchar(64) NOT NULL,
