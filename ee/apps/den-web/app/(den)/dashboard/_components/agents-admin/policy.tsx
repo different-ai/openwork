@@ -8,7 +8,7 @@ import { DenTextarea } from "../../../_components/ui/textarea";
 import { toolTitle } from "../connector-setup";
 import { isNativeProviderConnectionId, useMcpConnections, useMcpConnectionTools } from "../mcp-connections-data";
 import { useEditAgentPolicy, type PolicyEdit } from "./data";
-import { ActionDialog, AddToolRuleDialog, BudgetSelect, orgBudgets, ToolRuleSelect, type DialogProps } from "./dialogs";
+import { ActionDialog, AddToolRuleDialog, AgentLimitSelect, BudgetSelect, orgBudgets, ToolRuleSelect, type DialogProps } from "./dialogs";
 
 const muted = "text-[13px] text-[var(--dls-text-secondary)]";
 const divided = "divide-y divide-[var(--dls-border)] border-y border-[var(--dls-border)]";
@@ -109,6 +109,14 @@ export function OrgAgentPolicy({ orgId, policy, connectorsHref }: { orgId: strin
         <Setting label="Most an agent may spend in a month" labelId="agents-org-budget">
           <BudgetSelect label="Most an agent may spend in a month" value={policy.monthlyBudgetMicros} limits={orgBudgets}
             disabled={edit.isPending} onChange={(monthlyBudgetMicros) => saveSettings({ monthlyBudgetMicros })} />
+        </Setting>
+        <Setting label="Most agents a member may have" hint={policy.maxAgentsPerMember === null
+          ? undefined
+          : "Someone at the limit archives an agent before making another. Agents people already have are kept."}>
+          <div data-agents-member-limit="">
+            <AgentLimitSelect label="Most agents a member may have" value={policy.maxAgentsPerMember}
+              disabled={edit.isPending} onChange={(maxAgentsPerMember) => saveSettings({ maxAgentsPerMember })} />
+          </div>
         </Setting>
       </div>
     </section>

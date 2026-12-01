@@ -10,6 +10,8 @@ import { emit, table } from "../output.ts"
 
 const MINE = "/v1/personal-agents"
 const EVERYONES = "/v1/org/personal-agents"
+const POLICY = "/v1/org/personal-agent-policy"
+const MOST_AGENTS_PER_MEMBER = 1_000
 const PAGE = 100
 
 function minePath(agent: Agent, rest = ""): string {
@@ -189,6 +191,49 @@ export async function setBudget(context: Context): Promise<void> {
   emit(context.io, context.json, changed, body.monthlyBudgetMicros === null
     ? `Removed ${own ? "your" : "the admin's"} limit on ${changed.name}. It may now spend: ${budget(changed)}.`
     : `${changed.name} may spend ${budget(changed)}. Once it reaches that, it starts no new runs until next month.`)
+}
+
+function agentLimit(value: string): number | null {
+  if (value.toLowerCase() === "none") return null
+  const count = Number(value)
+  if (!/^\d+$/.test(value) || count < 1 || count > MOST_AGENTS_PER_MEMBER) {
+    throw new CliError("usage", `Expected a whole number of agents from 1 to ${MOST_AGENTS_PER_MEMBER}, or \`none\`. Got "${value}".`)
+  }
+  return count
+}
+
+function limitFromPolicy(policy: unknown): number | null {
+  const limit = isRecord(policy) ? policy.maxAgentsPerMember : undefined
+  if (limit === null || typeof limit === "number") return limit
+  throw new CliError("unsupported", "This OpenWork server does not have a limit on agents per member yet.")
+}
+
+function limitInWords(limit: number | null): string {
+  if (limit === null) return "Members may have any number of agents."
+  return `Each member may have ${limit} ${limit === 1 ? "agent" : "agents"}.`
+}
+
+/**
+ * Show or set how many agents each member may own. The limit counts active
+ * agents: someone at it archives one before making another, and agents people
+ * already have are kept when the limit is lowered. Admins only.
+ */
+export async function limit(context: Context): Promise<void> {
+  const [wanted, ...rest] = context.args
+  if (rest.length) throw new CliError("usage", `Unexpected argument "${rest[0]}".`)
+  if (wanted === undefined) {
+    const session = await openSession(context)
+    const current = limitFromPolicy(await api(context.io, session, "GET", POLICY))
+    emit(context.io, context.json, { maxAgentsPerMember: current }, limitInWords(current))
+    return
+  }
+  const body = { maxAgentsPerMember: agentLimit(wanted) }
+  const session = await openSession(context)
+  if (dryRun(context, "PUT", POLICY, body)) return
+  const changed = limitFromPolicy(await withRecentSignIn(context, session, (current) => api(context.io, current, "PUT", POLICY, body)))
+  emit(context.io, context.json, { maxAgentsPerMember: changed }, changed === null
+    ? limitInWords(changed)
+    : `${limitInWords(changed)} Someone at the limit archives an agent before making another; agents people already have are kept.`)
 }
 
 function routineByIdOrName(routines: Routine[], wanted: string): Routine {

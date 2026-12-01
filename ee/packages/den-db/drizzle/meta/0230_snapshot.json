@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "4d3881cf-abeb-4f0e-bf59-978759f96616",
+  "id": "63478a33-0860-45bb-bc43-12221448b185",
   "prevId": "b3312177-2627-417d-ac04-e785e3573671",
   "tables": {
     "admin_metric_refresh_lease": {
@@ -16545,6 +16545,13 @@
           "autoincrement": false,
           "default": false
         },
+        "max_agents_per_member": {
+          "name": "max_agents_per_member",
+          "type": "int unsigned",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "updated_by_member_id": {
           "name": "updated_by_member_id",
           "type": "varchar(64)",
@@ -28259,29 +28266,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "delivery": {
-          "name": "delivery",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'webhook'"
-        },
-        "next_poll_at": {
-          "name": "next_poll_at",
-          "type": "timestamp(3)",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "poll_failures": {
-          "name": "poll_failures",
-          "type": "int",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp(3)",
@@ -28313,14 +28297,6 @@
           "columns": [
             "status",
             "expires_at"
-          ],
-          "isUnique": false
-        },
-        "mcp_event_subscription_poll": {
-          "name": "mcp_event_subscription_poll",
-          "columns": [
-            "delivery",
-            "next_poll_at"
           ],
           "isUnique": false
         }

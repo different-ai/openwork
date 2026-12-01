@@ -151,6 +151,7 @@ export const PersonalAgentOrgPolicyTable = mysqlTable(
     monthly_budget_micros: bigint("monthly_budget_micros", { mode: "number", unsigned: true }),
     share_mode: mysqlEnum("share_mode", ["everyone", "admins"]).notNull().default("everyone"),
     shared_logins: boolean("shared_logins").notNull().default(false),
+    max_agents_per_member: int("max_agents_per_member", { unsigned: true }),
     updated_by_member_id: denTypeIdColumn("member", "updated_by_member_id").notNull(),
     ...timestamps,
   },

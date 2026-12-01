@@ -26,6 +26,7 @@ import {
 } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openapi.js"
 import { canManagePersonalAgent, personalAgentAccess, personalAgentOwnerScope } from "../../personal-agents/access.js"
+import { PersonalAgentLimitReachedError } from "../../personal-agents/repository.js"
 import { createPersonalAgentChangeRequest } from "../../personal-agents/requests.js"
 import { personalAgentService, type PersonalAgentService } from "../../personal-agents/service.js"
 import type { AuthContextVariables } from "../../session.js"
@@ -70,6 +71,10 @@ function scope(c: { get(name: "organizationContext"): OrganizationContextVariabl
 function failure(error: unknown): { status: 400 | 403 | 404 | 409; body: { error: string; message?: string } } | null {
   if (error instanceof Error) {
     if (error.message === "personal_agent_idempotency_conflict") return { status: 409, body: { error: error.message } }
+    if (error instanceof PersonalAgentLimitReachedError) {
+      const most = error.limit === 1 ? "1 agent" : `${error.limit} agents`
+      return { status: 409, body: { error: error.message, message: `Your organization allows each member ${most}, and you have that many. Archive one to make room, or ask an admin to raise the limit.` } }
+    }
     if (error.message === "personal_agent_not_found") return { status: 404, body: notFound }
     if (error.message === "personal_agent_tool_policy_connection_invalid") {
       return { status: 400, body: { error: error.message, message: "A tool policy can name only connectors added to this organization, by their connection id. Built-in connectors such as Google Workspace cannot be limited per agent yet." } }
@@ -134,7 +139,7 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
       description: `${about} Create one only when the person asks for an agent. Write the brief as Markdown from what they said: what the agent watches or does, how it decides, and how it reports. The agent does nothing until it has a routine; add one with createPersonalAgentRoutine.`,
       responses: {
         201: jsonResponse("Agent created or returned from an earlier request.", personalAgentDetailSchema),
-        409: jsonResponse("This key was already used with a different name or brief.", notFoundSchema),
+        409: jsonResponse("This key was already used with a different name or brief, or you already have as many agents as your organization allows each member.", notFoundSchema),
         400: jsonResponse("Invalid request.", invalidRequestSchema),
         404: jsonResponse("Agents are not turned on for this organization.", notFoundSchema),
       },
@@ -175,17 +180,27 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
     describeMcpRoute({
       tags: ["Agents"], operationId: "duplicatePersonalAgent", "x-mcp": true,
       summary: "Duplicate an agent into your own copy", description: about,
-      responses: { 201: jsonResponse("Agent duplicated.", personalAgentDetailSchema), 404: jsonResponse("Not found.", notFoundSchema) },
+      responses: {
+        201: jsonResponse("Agent duplicated.", personalAgentDetailSchema),
+        404: jsonResponse("Not found.", notFoundSchema),
+        409: jsonResponse("You already have as many agents as your organization allows each member.", notFoundSchema),
+      },
     }),
     orgMemberRoute(), gate, paramValidator(idParamsSchema),
     async (c) => {
       const caller = personalAgentCaller(c)
       const access = await personalAgentAccess(caller, c.req.valid("param").id)
       if (!access) return c.json(notFound, 404)
-      const duplicated = await service.duplicate(scope(c), access)
-      if (!duplicated) return c.json(notFound, 404)
-      addAuditRequestResource(c, { type: "personal_agent", id: duplicated.agent.id })
-      return c.json(duplicated, 201)
+      try {
+        const duplicated = await service.duplicate(scope(c), access)
+        if (!duplicated) return c.json(notFound, 404)
+        addAuditRequestResource(c, { type: "personal_agent", id: duplicated.agent.id })
+        return c.json(duplicated, 201)
+      } catch (error) {
+        const mapped = failure(error)
+        if (mapped) return c.json(mapped.body, mapped.status)
+        throw error
+      }
     },
   )
 
