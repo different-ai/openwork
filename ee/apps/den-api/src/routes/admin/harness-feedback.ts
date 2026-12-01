@@ -5,9 +5,12 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { env } from "../../env.js"
 import { harnessFeedbackOrganizationIds, isHarnessFeedbackOrganization, listHarnessFeedbackOrganizations, setHarnessFeedbackOrganization } from "../../harness-feedback/access.js"
-import { listHarnessFeedback, readHarnessFeedbackGroup, readUngroupedHarnessFeedbackReport, retryHarnessFeedbackGroup } from "../../harness-feedback/repository.js"
+import { listHarnessFeedback, readHarnessFeedbackGroup, readUngroupedHarnessFeedbackReport, requeueHarnessFeedbackReports, retryHarnessFeedbackGroup } from "../../harness-feedback/repository.js"
 import { clearHarnessFeedbackWebhook, hasHarnessFeedbackWebhook, readHarnessFeedbackWebhook, setHarnessFeedbackWebhook } from "../../harness-feedback/settings.js"
 import { normalizeHarnessFeedbackWebhook, sendHarnessFeedbackSlackTest } from "../../harness-feedback/slack.js"
+import { harnessFeedbackTheme } from "../../harness-feedback/themes.js"
+import { publicLinearRoutingSettings } from "../../linear-issue-routing.js"
+import { linearRoutingSettingsSchema, registerLinearIssueRoutingRoutes } from "./linear-issue-routing.js"
 import { adminRoute } from "../../middleware/index.js"
 import { forbiddenSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import type { AuthContextVariables } from "../../session.js"
@@ -31,7 +34,7 @@ const reportSchema = z.object({
 const reportDetailsSchema = z.object({
   reports: z.array(reportSchema.extend({ symptom: z.string(), workaround: z.string().nullable() })),
 })
-const settingsSchema = z.object({
+const settingsSchema = linearRoutingSettingsSchema.extend({
   organizations: z.array(z.object({ id: z.string(), name: z.string() })),
   webhookConfigured: z.boolean(),
   jevConfigured: z.boolean(),
@@ -42,6 +45,8 @@ const feedbackSchema = z.object({
     id: z.string(),
     organizationId: z.string(),
     title: z.string(),
+    theme: harnessFeedbackTheme.nullable(),
+    themeLabel: z.string().nullable(),
     category: z.string().nullable(),
     categoryLabel: z.string().nullable(),
     surface: z.enum(HARNESS_FEEDBACK_SURFACES),
@@ -50,12 +55,17 @@ const feedbackSchema = z.object({
     firstSeenAt: z.string().datetime(),
     lastSeenAt: z.string().datetime(),
     notifyState: z.enum(HARNESS_FEEDBACK_NOTIFY_STATES),
+    linearIssueIdentifier: z.string().nullable(),
+    linearIssueUrl: z.string().nullable(),
   })),
+  themes: z.array(z.object({ theme: harnessFeedbackTheme, label: z.string(), count: z.number().int() })),
   ungroupedReports: z.array(reportSchema),
 })
 
-export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
+export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>,
+  { linearFetch }: { linearFetch?: typeof fetch } = {}) {
   const path = "/v1/admin/harness-feedback"
+  registerLinearIssueRoutingRoutes(app, path, "harness_feedback", linearFetch)
   const headers = { "cache-control": "no-store" }
 
   const noStore: MiddlewareHandler = async (c, next) => {
@@ -71,11 +81,12 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   app.get(settings, describeRoute({
     tags,
     summary: "Get harness feedback settings",
-    description: "Returns the organizations whose agents may send harness feedback, whether a Slack webhook is saved for new feedback groups, and whether the evaluation service that classifies reports is configured.",
+    description: "Returns the organizations whose agents may send harness feedback, the selected Linear team, whether a Slack fallback webhook is saved, and whether the evaluation service that classifies reports is configured.",
     responses: { 200: jsonResponse("Harness feedback settings returned.", settingsSchema), ...routeErrors },
   }), noStore, adminRoute(), async (c) => {
-    const [organizations, webhookConfigured] = await Promise.all([listHarnessFeedbackOrganizations(), hasHarnessFeedbackWebhook()])
-    return c.json({ organizations, webhookConfigured, jevConfigured: Boolean(env.agentEvaluationApiKey) }, 200, headers)
+    const [organizations, webhookConfigured, linear] = await Promise.all([listHarnessFeedbackOrganizations(), hasHarnessFeedbackWebhook(),
+      publicLinearRoutingSettings("harness_feedback", linearFetch)])
+    return c.json({ ...linear, organizations, webhookConfigured, jevConfigured: Boolean(env.agentEvaluationApiKey) }, 200, headers)
   })
 
   const organizationSwitches = [
@@ -90,7 +101,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
       method: "DELETE",
       enabled: false,
       summary: "Turn off harness feedback for an organization",
-      description: "Stops accepting harness feedback from agents in the organization and hides its groups and reports from the admin list. Stored reports are kept.",
+      description: "Stops accepting harness feedback from agents in the organization and hides its issues and reports from the admin list. Stored reports are kept.",
       done: "Harness feedback is off for the organization.",
     },
   ]
@@ -116,7 +127,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   app.put(slackSettings, describeRoute({
     tags,
     summary: "Save the harness feedback Slack webhook",
-    description: "Saves the Slack incoming webhook that receives a message for each new harness feedback group, replacing any saved one. Body: { webhookUrl: string }, an HTTPS URL on hooks.slack.com. The URL is stored encrypted and never returned.",
+    description: "Saves the Slack incoming webhook that receives a message for each new harness issue, replacing any saved one. Body: { webhookUrl: string }, an HTTPS URL on hooks.slack.com. The URL is stored encrypted and never returned.",
     responses: {
       200: jsonResponse("The webhook was saved.", okSchema),
       400: jsonResponse("The body was not a Slack webhook URL.", errorSchema("invalid_webhook")),
@@ -139,7 +150,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   app.delete(slackSettings, describeRoute({
     tags,
     summary: "Remove the harness feedback Slack webhook",
-    description: "Deletes the saved Slack webhook, so new harness feedback groups stop being posted to Slack. Succeeds when no webhook is saved.",
+    description: "Deletes the saved Slack webhook, so new harness issues stop being posted to Slack. Succeeds when no webhook is saved.",
     responses: { 200: jsonResponse("No webhook is saved.", okSchema), ...routeErrors },
   }), noStore, adminRoute(), async (c) => {
     await clearHarnessFeedbackWebhook()
@@ -171,19 +182,24 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   app.get(path, describeRoute({
     tags,
     summary: "List harness feedback",
-    description: "Returns totals, the most recently seen feedback groups and the reports not yet in a group, across the organizations that have harness feedback on. Reports that need review come first. Symptom and workaround text is left out; read a group or an ungrouped report for it.",
+    description: "Returns totals, the theme counts, the most recently seen issues and the reports not yet in an issue, across the organizations that have harness feedback on. Reports that need review come first. Symptom and workaround text is left out; read an issue or an ungrouped report for it.",
     parameters: [{
       name: "group",
       in: "query",
       required: false,
       description: "A feedback group id to list first. Ignored when it is not a group id.",
       schema: { type: "string" },
+    }, {
+      name: "theme", in: "query", required: false,
+      description: "Only return issues in this theme. Totals still cover all themes.",
+      schema: { type: "string", enum: harnessFeedbackTheme.options },
     }],
     responses: { 200: jsonResponse("Harness feedback returned.", feedbackSchema), ...routeErrors },
   }), noStore, adminRoute(), async (c) => {
     const selected = c.req.query("group")
     return c.json(await listHarnessFeedback(await harnessFeedbackOrganizationIds(),
-      selected && isDenTypeId("harnessFeedbackGroup", selected) ? selected : undefined), 200, headers)
+      selected && isDenTypeId("harnessFeedbackGroup", selected) ? selected : undefined,
+      harnessFeedbackTheme.safeParse(c.req.query("theme")).data), 200, headers)
   })
 
   app.get(`${path}/reports/:organizationId/:reportId`, describeRoute({
@@ -208,7 +224,9 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
     summary: "Get the reports in a harness feedback group",
     description: "Returns the most recent reports in one feedback group, newest first, with the symptom and workaround each agent wrote. The organization must have harness feedback on.",
     responses: {
-      200: jsonResponse("The group's reports returned.", reportDetailsSchema),
+      200: jsonResponse("The group's reports returned.", reportDetailsSchema.extend({
+        linearIssueIdentifier: z.string().nullable(), linearIssueUrl: z.string().nullable(),
+      })),
       ...routeErrors,
       404: jsonResponse("No group with that id is available.", errorSchema("not_found")),
     },
@@ -220,18 +238,30 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
     return detail ? c.json(detail, 200, headers) : notFound()
   })
 
+  app.post(`${path}/reclassify`, describeRoute({
+    tags,
+    summary: "Classify harness feedback reports again",
+    description: "Sends reports that need review back through classification for organizations that have harness feedback on.",
+    responses: {
+      200: jsonResponse("Returns how many reports were queued again.", z.object({ requeued: z.number().int().nonnegative() })),
+      ...routeErrors,
+    },
+  }), noStore, adminRoute(), async (c) => {
+    return c.json({ requeued: await requeueHarnessFeedbackReports() }, 200, headers)
+  })
+
   app.post(`${path}/:organizationId/:groupId/retry`, describeRoute({
     tags,
-    summary: "Retry the Slack message for a harness feedback group",
-    description: "Queues the Slack message again for a feedback group whose message failed to send. The organization must have harness feedback on.",
+    summary: "Retry notification for a harness feedback group",
+    description: "Queues the notification again for a feedback group whose delivery failed. The organization must have harness feedback on.",
     responses: {
-      200: jsonResponse("The Slack message was queued again.", z.object({ queued: z.literal(true) })),
+      200: jsonResponse("The notification was queued again.", z.object({ queued: z.literal(true) })),
       ...routeErrors,
       404: jsonResponse("The group cannot be retried.", errorSchema("not_found")),
     },
   }), noStore, adminRoute(), async (c) => {
     const { organizationId, groupId } = c.req.param()
-    const unavailable = () => c.json({ error: "not_found", message: "This group is no longer available to retry. Refresh the list." }, 404, headers)
+    const unavailable = () => c.json({ error: "not_found", message: "This issue is no longer available to retry. Refresh the list." }, 404, headers)
     if (!isDenTypeId("organization", organizationId) || !(await isHarnessFeedbackOrganization(organizationId, { fresh: true })) || !isDenTypeId("harnessFeedbackGroup", groupId)) return unavailable()
     return await retryHarnessFeedbackGroup(organizationId, groupId) ? c.json({ queued: true }, 200, headers) : unavailable()
   })

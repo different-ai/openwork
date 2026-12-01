@@ -105,12 +105,36 @@ openwork models allow opus --everyone
 openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
 openwork computers list
+openwork computers create --everyone
+openwork computers create --members sam@example.com --size large
+openwork computers sizes
+openwork computers stop sam@example.com
+openwork computers create --name build-box
+openwork computers grant build-box sam@example.com
+openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grants build-box
+openwork computers revoke build-box sam@example.com
+openwork opencode-config publish secops ./opencode.json
+openwork opencode-config assign secops --teams "SecOps Pilot"
+openwork opencode-config status secops
+openwork artifacts list
+openwork artifacts deploy ./tracker.tsx --name "Request tracker"
+openwork artifacts grant "Request tracker" --teams Support
+openwork artifacts call "Request tracker" --input ./input.json
+openwork policies publish ./opencode.json --team "SecOps Pilot" --lock
+openwork policies status --team "SecOps Pilot"
+openwork listeners create stripe-dispute --on webhook:stripe/charge.dispute.created --run agent:"Dispute Desk"
+openwork listeners secret stripe-dispute --file ./stripe-signing-secret.txt
+openwork listeners test stripe-dispute
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
 `--teams <ids-or-names>` or `--members <emails>`. With none of them the command
 stops, so a change never reaches more people than you asked for.
 
+- **`opencode-config`** publishes an OpenCode config file for the organization and assigns it to everyone, teams or people. For the people it reaches it replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions; the other Agent permissions still apply. `opencode-config status` shows, for each person, whether their desktop app has applied it. `assign --lock` makes each desktop app check its copy every 30 seconds, put the managed version back when it was edited, and report it; it notices an edit, it does not prevent one, and it is turned on separately. `policies publish <file> --team <team>` publishes and assigns to one team in one step. A file can add plugins and MCP servers, which run code on those people's computers. Preview: off until it is turned on for the organization.
+- **`artifacts`** lists the artifacts you can open, shares one by sharing its Plugin (`grant`, `revoke`), and runs a Workflow from its Plugin as you (`call`). `artifacts deploy` publishes a React source file as an artifact, or replaces the one with that name; it is a preview and off until it is turned on for the organization. An artifact is a view in a sandboxed frame: no listening server, no timers, no fetch, and no SQLite (`--storage` answers `not_supported`). A deployed artifact has no tools and no saved data; build it in chat for those.
+- **`listeners`** run one of your own agents or Cloud Automations once for each signed event a service posts to the listener's address. `create` takes `--on webhook:<stripe|github|custom>/<event>`, `--run agent:<id-or-name>` or `--run automation:<id>`, and an optional `--filter`. A Stripe listener accepts nothing until `listeners secret <name> --file <file>` stores the signing secret Stripe shows; the secret is never taken from the command line. `test` sends one event and `events` shows what arrived and whether it started a run. Needs the `eventListeners` feature.
 - **`members add`** invites many people at once: addresses on the command line,
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only
@@ -136,16 +160,52 @@ stops, so a change never reaches more people than you asked for.
 - **`computers list`** shows members' desktops and the cloud computers OpenWork
   runs for them. `computers disconnect` signs a desktop out; `computers remove`
   takes a disconnected one off the list.
+- **`computers create`** sets up a cloud computer for the people you name who
+  have none, so it is ready before they first use it. Each person keeps exactly
+  one, so running it again only reaches the people it missed. People without
+  OpenWork Web are skipped; the command never turns it on. So are people who
+  were invited and have not joined yet: run it again once they have. It needs
+  admin computer setup turned on for the organization and the **Set up cloud
+  computers** permission. Every computer is the deployment's default size
+  unless you pass `--size small`, `--size medium` or `--size large`, which
+  needs computer sizes turned on for the organization. A computer that already
+  exists keeps the size it has; the command says so and does not change it.
+- **`computers sizes`** lists the three sizes and which ones this deployment
+  has set up. A size that is not set up is refused by `computers create` and
+  nothing is created. It needs computer sizes turned on and the **View team
+  computers** permission.
+- **`computers stop`** stops a running cloud computer, named by its id, its
+  name or its owner's email. Its files are saved first and it starts again by
+  itself the next time it is needed. A computer in the middle of work is not
+  stopped. The command asks first unless you pass `--force`. It needs admin
+  computer stop turned on for the organization and the **Disconnect team
+  computers** permission.
+- **`computers create --name`** records a shared computer that belongs to the
+  organization instead of to a person. The name is lowercase letters, digits
+  and hyphens and is unique in the organization; asking for a name that exists
+  changes nothing. It does not take `--everyone`, `--teams` or `--members`.
+  No machine is started, and nobody can open a shared computer yet: the
+  command stores the computer so that it can be granted.
+- **`computers grant`** grants one shared computer to one member, named by
+  email, or to one agent with `--agent`. **`computers revoke`** ends that
+  grant and asks first unless you pass `--force`. **`computers grants`** lists
+  the shared computers, or with a name who that computer is granted to. A
+  member's own computer can never be granted, and teams cannot be granted.
+  These need shared computer grants turned on for the organization; creating,
+  granting and revoking need the **Set up cloud computers** permission, and
+  listing needs **View team computers**.
 
 ## Agents
 
 ```bash
 openwork agents create "Accounting Bot" --brief "Close the books each month." --connectors erp --budget 80
 openwork agents computer "Accounting Bot" on
+openwork agents connectors add "Accounting Bot" "Acme Tracker"
 openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri
 openwork agents run "Accounting Bot"
 openwork agents list --all
 openwork agents pause "Accounting Bot"
+openwork agents limit 5
 ```
 
 Agents need to be on for the organization.
@@ -158,6 +218,15 @@ Agents need to be on for the organization.
   computer, never a member's, and it needs computers for agents turned on for
   the organization. The change applies from the agent's next run; on an agent
   shared with you it waits for its owner's approval.
+- **`agents connectors add`** lets an agent use one more connector, and
+  **`remove`** stops it, without touching the agent's other tool settings.
+  Name the connector by its name or its id. The agent's owner must be able to
+  use the connector and have it connected, and a connector your organization
+  blocks for agents is refused. The change applies from the agent's next run;
+  on an agent shared with you it waits for its owner's approval. Both need
+  connector changes for agents turned on for the organization.
+  **`agents connectors list`** shows each connector and whether the agent can
+  use it.
 - **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
   `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
   is in `--timezone`, or this computer's zone. On an agent shared with you, the
@@ -165,7 +234,38 @@ Agents need to be on for the organization.
 - **`agents budget`** caps what an agent may spend each month, in dollars. On
   your own agent it is your limit; on someone else's it is the admin's, and the
   lower one applies. An agent at its budget starts no new runs until next month.
-- **`agents list --all`**, **`pause`** and **`resume`** are for admins.
+- **`agents limit`** shows how many agents each member may have, and
+  `agents limit 5` or `agents limit none` sets it. It counts active agents:
+  someone at the limit archives one before making another, and the agents
+  people already have are kept when the limit is lowered.
+- **`agents list --all`**, **`limit`**, **`pause`** and **`resume`** are for admins.
+
+### An agent in a Slack channel
+
+```bash
+openwork agents slack add "Accounting Bot" --channel C0123ABCD
+openwork agents slack list "Accounting Bot"
+openwork agents slack remove "Accounting Bot" --channel C0123ABCD
+```
+
+Agents in Slack channels need to be on for the organization, and the
+organization needs Slack connected.
+
+- **`agents slack add`** sends mentions of the bot in one channel to this
+  agent. Give the channel by its id (`C0123ABCD`), found at the bottom of the
+  channel's details in Slack; names are not accepted. Invite the bot to the
+  channel in Slack first: `/invite @openwork`. A channel has one agent; an
+  agent can be in several channels.
+- Someone who mentions the bot in that channel is let through only when they
+  can already use the agent: its owner, a person it is shared with, or a
+  member of a team or organization it is shared with. Everyone else gets one
+  private line saying they have no access, and nothing runs.
+- Agents do not answer in channels yet. A person who is let through is told so
+  privately, and nothing runs for their message either.
+- **`agents slack remove`** asks before it stops sending the channel's mentions
+  to the agent; pass `--force` to skip the question.
+- You need to be the agent's owner or a manager, hold the Manage connections
+  permission and have signed in recently to add or remove a channel.
 
 ## Configuration as a file
 

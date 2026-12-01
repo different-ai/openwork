@@ -10,7 +10,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
-import { getDeploymentsRoute, orgFeatureEnabled, permissionLockReason } from "../../_lib/den-org";
+import { getDeploymentsRoute, permissionLockReason } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { BackLink, ItemHeader, ItemPage, SectionTitle } from "./item-header";
 import { DetailRows, DisclosureGroup, DisclosureSection, ItemMenu, ItemPanel, ItemRow, ItemRowsSkeleton, type ItemMenuEntry } from "./item-list";
@@ -205,9 +205,8 @@ export function GuidedDeploymentsList() {
 }
 
 export function GuidedDeploymentPage({ deploymentId }: { deploymentId: string }) {
-  const { orgSlug, orgContext, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
+  const { orgSlug, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
   const [configuring, setConfiguring] = useState(false);
-  const configUpdates = orgFeatureEnabled(orgContext, "managedDeploymentConfigUpdates");
   const router = useRouter();
   const {
     enabled, access, deployments, configuration, loading, error, actionError, setActionError, launch, setLaunch, replace, busy, assistantsAvailable, prepare, reopen, remove, saveAwsSignIn,
@@ -222,10 +221,10 @@ export function GuidedDeploymentPage({ deploymentId }: { deploymentId: string })
   const run = deployment?.run ?? null;
   const awaiting = Boolean(run && run.state === "awaiting_approval" && !run.expired && !approvalReserved(run));
   const activeLaunch = deployment ? currentHandoff(launch, deployment) : null;
-  const configurationControls: ConfigurationControls | null = configUpdates ? {
+  const configurationControls: ConfigurationControls = {
     onEdit: () => setConfiguring(true), runReauthableAction, reauthDialogOpen, permissionReason: permissionLockReason("deployments.manage"),
     onResult: (item, next) => { replace(item); setLaunch(next); setActionError(null); },
-  } : null;
+  };
 
   const reopenKey = deployment && run && run.kind !== "configure" && awaiting && canManage && canPrepare && !activeLaunch ? `${run.id} ${signIn?.portalUrl ?? ""} ${signIn?.roleName ?? ""}` : null;
   const attempted = useRef<string | null>(null);

@@ -33,6 +33,15 @@ const graduated = [
   "sideChatPanel", "personalSkillPortability", "denGreySidebar",
   "litellmEntraMemberSignIn", "sandboxTools", "mcpThreadEvents",
   "nativeMcpEvents",
+  "workbotWorkspaceAssistant", "workbotDocuments", "remoteComputers",
+  "remoteTasksOptIn", "workbotCalmChat", "workbotAgentCheckGate",
+  "workbotAgentSendCheck", "workbotMobile", "browserSecretHandles",
+  "activationLocalSetup", "importOpencodeConnections", "questionMinimize",
+  "connectionSelectedScopesOnly", "lowStorageWarning", "automationFailureNotifications",
+  "mcpThreads", "gatewayOpenCodeSetup", "providerFilterSyncFix",
+  "managedDeploymentAssistants", "managedDeploymentConfigUpdates", "automationSharing",
+  "chatSkillCardShare", "managedDeploymentAwsSignIn", "desktopSystemProxy",
+  "officeOutlinePreview", "automationArchiveRestore",
 ]
 
 test("completed November rollouts are retired rather than permanently enabled flags", () => {

@@ -291,6 +291,7 @@ jobs:
         run: >-
           node --conditions=development --test
           apps/desktop/electron/private-values.test.mjs
+          apps/desktop/electron/private-value-standing.test.mjs
           apps/desktop/electron/session-runner-computer-requests.test.mjs
 
   # Single stable context for branch rulesets to require. Every always-run

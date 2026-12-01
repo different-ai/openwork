@@ -52,6 +52,21 @@ export type Flags = {
   url?: string
   auth?: string
   routine?: string
+  size?: string
+  agent?: string
+  channel?: string
+  as?: string
+  allow?: string
+  block?: string
+  ask?: string
+  run?: string
+  filter?: string
+  reset: boolean
+  storage?: string
+  input?: string
+  workflow?: string
+  lock: boolean
+  unlock: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

@@ -3,6 +3,7 @@ import type { AuditTx } from "@openwork-ee/den-db/audit-log"
 import { AuditEventTable } from "@openwork-ee/den-db/schema"
 import { buildOrganizationAuditEvent, logOrganizationAuditAlert, logOrganizationAuditEvent, recordOrganizationAuditEvent, type OrganizationAuditEvent } from "../../audit-events.js"
 import { db } from "../../db.js"
+import { readAuditAvailability } from "../capture.js"
 import { appendAuditChanges, logAuditOutcomeLost, type AuditChangeCapture, type AuditChangeEventInput } from "../request-capture.js"
 import { withAuditRetry } from "../retry.js"
 
@@ -38,9 +39,27 @@ function logBridgedAuditAlert(capture: AuditChangeCapture, record: LegacyAuditRe
   })
 }
 
+async function organizationEntitledForLegacyAudit(database: typeof db | AuditTx, organizationId: string): Promise<boolean> {
+  try {
+    return (await readAuditAvailability(database, organizationId)).entitlement.enabled
+  } catch {
+    return false
+  }
+}
+
 export async function finishLegacyAuditAction(capture: AuditChangeCapture | null, record: LegacyAuditRecord, auditEventIds: readonly string[] = []): Promise<void> {
   if (!capture) {
-    await recordOrganizationAuditEvent(record)
+    if (await organizationEntitledForLegacyAudit(db, record.organizationId)) {
+      await recordOrganizationAuditEvent(record)
+      return
+    }
+    logOrganizationAuditAlert({
+      auditEventId: null,
+      organizationId: record.organizationId,
+      actorUserId: record.actorUserId ?? null,
+      action: record.action,
+      payload: record.payload ?? null,
+    })
     return
   }
   logBridgedAuditAlert(capture, record, auditEventIds)
@@ -50,6 +69,9 @@ export type LegacyOrChanges = Readonly<{ record: LegacyAuditRecord; legacyEvent:
 
 export async function writeLegacyOrChangesInTx(tx: AuditTx, capture: AuditChangeCapture | null, record: LegacyAuditRecord, events: readonly (AuditChangeEventInput | null)[]): Promise<LegacyOrChanges> {
   if (!capture) {
+    if (!await organizationEntitledForLegacyAudit(tx, record.organizationId)) {
+      return { record, legacyEvent: null, auditEventIds: [] }
+    }
     const legacyEvent = buildOrganizationAuditEvent(record)
     await tx.insert(AuditEventTable).values(legacyEvent)
     return { record, legacyEvent, auditEventIds: [] }
@@ -60,4 +82,13 @@ export async function writeLegacyOrChangesInTx(tx: AuditTx, capture: AuditChange
 export function logLegacyOrChanges(capture: AuditChangeCapture | null, written: LegacyOrChanges): void {
   if (written.legacyEvent) logOrganizationAuditEvent(written.legacyEvent)
   else if (capture) logBridgedAuditAlert(capture, written.record, written.auditEventIds)
+  else {
+    logOrganizationAuditAlert({
+      auditEventId: null,
+      organizationId: written.record.organizationId,
+      actorUserId: written.record.actorUserId ?? null,
+      action: written.record.action,
+      payload: written.record.payload ?? null,
+    })
+  }
 }

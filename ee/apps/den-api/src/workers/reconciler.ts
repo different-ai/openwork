@@ -98,6 +98,7 @@ async function reconcileWorker(
     hostToken,
     clientToken,
     activityToken,
+    size: worker.size,
   })
 }
 

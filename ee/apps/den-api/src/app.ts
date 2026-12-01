@@ -1,4 +1,5 @@
 import { registerMcpEventRoutes } from "./mcp-events/routes.js"
+import { registerListenerRoutes } from "./listeners/routes.js"
 import "./load-env.js"
 import { registerSlackAssistantRoutes } from "./slack-assistant/routes.js"
 import { registerWorkbotRoutes } from "./workbot/routes.js"
@@ -60,6 +61,7 @@ import { registerMeRoutes } from "./routes/me/index.js"
 import { registerOrgRoutes } from "./routes/org/index.js"
 import { registerTelemetryRoutes } from "./routes/telemetry/index.js"
 import { registerVersionRoutes } from "./routes/version/index.js"
+import { registerDownloadLinkRoutes } from "./routes/download-link/index.js"
 import { registerFeatureRoutes } from "./routes/features/index.js"
 import { registerWebhookRoutes } from "./routes/webhooks/index.js"
 import { registerWorkerRoutes } from "./routes/workers/index.js"
@@ -295,9 +297,11 @@ registerOrgRoutes(app)
 registerSlackAssistantRoutes(app)
 registerWorkbotRoutes(app)
 registerMcpEventRoutes(app)
+registerListenerRoutes(app)
 registerHeadlessRunnerRoutes(app)
 registerVersionRoutes(app)
 registerFeatureRoutes(app)
+registerDownloadLinkRoutes(app)
 registerWebhookRoutes(app)
 registerInternalRoutes(app)
 registerWorkerRoutes(app)
@@ -455,6 +459,7 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "GitHub", description: "GitHub App installation, repository discovery, and plugin import from GitHub." },
       { name: "Diagnostics", description: "Settings › Diagnostics: desktop app startups, model providers, connectors and installation services." },
       { name: "Telemetry", description: "Telemetry event ingestion and adoption analytics." },
+      { name: "Listeners", description: "Member-owned signed webhooks that run a Cloud Automation." },
       { name: "Webhooks", description: "Signed inbound webhooks from third-party providers." },
       { name: "Admin", description: "Platform administration routes for allowlisted OpenWork administrators." },
       { name: "Deprecated", description: "Removed features that answer with 410 or an empty result for old clients." },

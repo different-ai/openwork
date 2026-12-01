@@ -247,7 +247,8 @@ export async function createV2ContextBridge(
         });
       };
       if (call.name === "openwork_skills") {
-        return Response.json(await read("/experimental/connect/skills"));
+        const force = isRecord(call.input) && call.input.force === true;
+        return Response.json(await read(force ? "/experimental/connect/skills?force=1" : "/experimental/connect/skills"));
       }
       if (call.name === "openwork_skill_read") {
         const url = z.string().startsWith("skill://").max(2_048);

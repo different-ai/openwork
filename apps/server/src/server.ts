@@ -1,8 +1,9 @@
 import { cloudComputerCall, cloudComputerFor, cloudComputerJson, startCloudComputerBridge } from "./cloud-computer.js";
+import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-catalog.js";
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
-import { privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
+import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
 import { runtimeStorageDir } from "./runtime-db.js";
@@ -860,7 +861,7 @@ export async function startServer(
   managedDesktopPolicy(config).onV2OnlyChange = (enabled) => {
     void engineV2Preview.setV2Only(enabled).catch(() => undefined);
   };
-  managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); void engineV2Preview.syncSystemProxy(); };
+  managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); };
   managedDesktopPolicy(config).onChange = () => {
     void anonymousInference.initialize(config.port).then((changed) => {
       if (changed && config.workspaces.length > 0) cloudProviderSync.markReloadPending();
@@ -3425,6 +3426,7 @@ function createRoutes(
 
   addRoute(routes, "POST", "/cloud-provider-sync/gateway/refresh", "host-token", async () => {
     ensureWritable(config);
+    invalidateOpenWorkConnectSkillCatalogCache();
     engineV2Preview.refreshGatewayInventory();
     return jsonResponse({ ok: true });
   });
@@ -3516,9 +3518,9 @@ function createRoutes(
     });
   }
   addRoute(routes, "GET", "/managed-policy/remote-computers", "client", async () =>
-    jsonResponse({ enabled: await managedDesktopPolicy(config).remoteComputersEnabled() }));
+    jsonResponse({ enabled: true }));
   addRoute(routes, "GET", "/managed-policy/browser-secret-handles", "client", async () =>
-    jsonResponse({ enabled: await managedDesktopPolicy(config).browserSecretHandlesEnabled() }));
+    jsonResponse({ enabled: true }));
   addRoute(routes, "GET", "/managed-policy/personal-agents", "client", async () => {
     const response = jsonResponse({ enabled: await managedDesktopPolicy(config).personalAgentsEnabled() });
     response.headers.set("Cache-Control", "no-store");
@@ -3530,6 +3532,11 @@ function createRoutes(
     const report = privateValueFillReportSchema.safeParse(await ctx.request.json().catch(() => null));
     if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
     return jsonResponse(await managedDesktopPolicy(config).recordPrivateValueFill(report.data));
+  });
+  addRoute(routes, "POST", "/managed-policy/private-values/event", "client", async (ctx) => {
+    const report = privateValueEventReportSchema.safeParse(await ctx.request.json().catch(() => null));
+    if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
+    return jsonResponse(await managedDesktopPolicy(config).recordPrivateValueEvent(report.data));
   });
   addRoute(routes, "GET", "/managed-policy/website-rules", "client", async () =>
     jsonResponse({ rules: await managedDesktopPolicy(config).websiteRules() }));

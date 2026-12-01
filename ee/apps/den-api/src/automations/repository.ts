@@ -55,6 +55,7 @@ import { appLogger } from "../observability/logger.js"
 import { automationAffectedRows, automationUpdateChangedRows } from "./update-result.js"
 import { cloudArtifactStateUpdate } from "./cloud-artifact-state.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
+import { signalAutomationRunnerNotification } from "../remote-sessions/work-signal.js"
 
 type AutomationRow = typeof AutomationTable.$inferSelect
 type AgentRow = typeof PersonalAgentTable.$inferSelect
@@ -686,13 +687,16 @@ export class DenAutomationRepository implements AutomationRepository {
         updated_at: createdAt,
       })
       if (!overlap && (revision.executionTarget ?? "desktop") === "desktop") {
+        const orgId = normalizeOrganizationId(input.automation.organizationId)
+        const ownerId = normalizeMemberId(input.automation.ownerMemberId)
         await tx.insert(AutomationRunnerNotificationTable).values({
-          organization_id: normalizeOrganizationId(input.automation.organizationId),
-          owner_member_id: normalizeMemberId(input.automation.ownerMemberId),
+          organization_id: orgId,
+          owner_member_id: ownerId,
           event_type: "work_available",
           run_id: newRunId,
           created_at: new Date(input.now),
         })
+        signalAutomationRunnerNotification(orgId, ownerId)
       }
       await tx.update(AutomationTable).set({
         ...(input.trigger === "manual" ? {} : { next_due_at: date(nextDueAt) }),
@@ -1157,13 +1161,16 @@ export class DenAutomationRepository implements AutomationRepository {
       updated_at: new Date(input.now),
     }).where(eq(AutomationRunTable.id, normalizeRunId(input.runId)))
     if (!immediate && owned[0].run.execution_target === "desktop" && ["claimed", "running"].includes(owned[0].run.status)) {
+      const orgId = normalizeOrganizationId(input.organizationId)
+      const ownerId = normalizeMemberId(input.ownerMemberId)
       await db.insert(AutomationRunnerNotificationTable).values({
-        organization_id: normalizeOrganizationId(input.organizationId),
-        owner_member_id: normalizeMemberId(input.ownerMemberId),
+        organization_id: orgId,
+        owner_member_id: ownerId,
         event_type: "cancellation",
         run_id: normalizeRunId(input.runId),
         created_at: new Date(input.now),
       })
+      signalAutomationRunnerNotification(orgId, ownerId)
     }
     return (await this.runById(input.runId)) ?? null
   }
@@ -1183,13 +1190,16 @@ export class DenAutomationRepository implements AutomationRepository {
     }).where(and(eq(AutomationRunTable.id, id), inArray(status, ["queued", "claimed", "running"])))
     const run = await this.runById(input.runId)
     if (automationUpdateChangedRows(result) && run?.executionTarget === "desktop" && (run.status === "claimed" || run.status === "running")) {
+      const orgId = normalizeOrganizationId(input.organizationId)
+      const ownerId = normalizeMemberId(input.ownerMemberId)
       await db.insert(AutomationRunnerNotificationTable).values({
-        organization_id: normalizeOrganizationId(input.organizationId),
-        owner_member_id: normalizeMemberId(input.ownerMemberId),
+        organization_id: orgId,
+        owner_member_id: ownerId,
         event_type: "cancellation",
         run_id: id,
         created_at: now,
       })
+      signalAutomationRunnerNotification(orgId, ownerId)
     }
     return run
   }

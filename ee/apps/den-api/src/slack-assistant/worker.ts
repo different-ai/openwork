@@ -13,6 +13,7 @@ import { organizationFeatureEnabled } from "../features.js"
 import { getCloudCodingApproval, getCloudCodingPullRequest } from "../cloud-coding/gateway/approvals.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { appLogger } from "../observability/logger.js"
+import { claimAgentSlackMention, settleAgentSlackTurn } from "../personal-agents/slack-channels.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
 import { settleSlackChoice } from "./choice.js"
 import {
@@ -72,6 +73,40 @@ const defaultWorkerDeps: WorkerDeps = {
   slack: slackClient,
   runner: (actor) => slackRunnerForActor(actor),
   live: createLiveFeeds({ open: (sessionId, signal) => openSlackRunnerEvents(sessionId, signal) }),
+}
+
+function withSlackDisplayName(slack: SlackCall, displayName: string): SlackCall {
+  return async (method, body) => {
+    if (method !== "chat.postMessage") return slack(method, body)
+    try {
+      return await slack(method, { ...body, username: displayName })
+    } catch (error) {
+      if (error instanceof SlackApiError && (error.code === "missing_scope" || error.code === "not_allowed_token_type")) {
+        const text = typeof body.text === "string" ? `*${displayName}*\n${body.text}` : undefined
+        return slack(method, { ...body, ...(text !== undefined ? { text } : {}) })
+      }
+      throw error
+    }
+  }
+}
+
+function agentChannelSessionSettings(agentChannel: NonNullable<Checkpoint["agentChannel"]>): SlackSessionSettings {
+  const instructions = [
+    `You are ${agentChannel.displayName}, an OpenWork organization agent answering a mention in a Slack channel.`,
+    "Follow the organization rules and the agent brief below. Reply concisely and clearly in plain Slack markdown.",
+    "Never claim a connector action completed unless a tool confirmed it, and never invent credentials or expose secrets.",
+    ...(agentChannel.organizationRules ? ["", "Organization rules:", agentChannel.organizationRules] : []),
+    "",
+    "Agent brief:",
+    agentChannel.brief,
+  ].join("\n")
+  return {
+    instructions,
+    reactions: true,
+    tasks: false,
+    computer: agentChannel.computer,
+    mcpScopes: agentChannel.mcpScopes,
+  }
 }
 
 function slackSessionSettings(workbot: boolean, driveFiles: boolean, answerReply: boolean, rich: boolean, computer: boolean): SlackSessionSettings {
@@ -223,6 +258,45 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   if (payload.type === "agent_session_title_changed") return checkpointEvent(event, { status: "done" })
   const cp = checkpointSchema.parse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
   if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp, richNow)
+  if ((event.status === "pending" || event.status === "awaiting_link") && payload.type === "app_mention" && installation.teamId && isInvocation(payload)
+    && !cp.agentChannel
+    && await organizationFeatureEnabled(installation.organizationId, "agentSlackChannels")) {
+    const speaker = {
+      organizationId: installation.organizationId,
+      connectionId: installation.connectionId,
+      teamId: installation.teamId,
+      channelId: event.channelId,
+      slackUserId: event.slackUserId,
+      eventId: event.id,
+      messageText: payload.text ?? "",
+    }
+    let mention = await claimAgentSlackMention(speaker)
+    if (mention.claimed && mention.outcome === "unknown_speaker" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
+      mention = await claimAgentSlackMention(speaker)
+    if (mention.claimed && mention.outcome !== "accepted") {
+      if (installation.enabled) {
+        try {
+          await slack("chat.postEphemeral", { channel: event.channelId, user: event.slackUserId, thread_ts: event.threadTs, text: mention.text })
+        } catch {
+        }
+      }
+      await releaseSlackThread(event)
+      return checkpointEvent(event, { status: "done" })
+    }
+    if (mention.claimed && mention.outcome === "accepted") {
+      cp.agentChannel = {
+        agentId: mention.agentId,
+        agentName: mention.agentName,
+        displayName: mention.displayName,
+        turnId: mention.turnId,
+        brief: mention.brief,
+        organizationRules: mention.organizationRules,
+        computer: mention.computer,
+        mcpScopes: mention.mcpScopes,
+      }
+    }
+  }
+  const activeSlack = cp.agentChannel ? withSlackDisplayName(slack, cp.agentChannel.displayName) : slack
   if (!slackRunnerAvailable()) return answerWithoutRunner(event, slack, isInvocation(payload), cp)
   const continuation = cp.cloudCodingContinuation
   const actorForContinuation = continuation ? await resolveSlackActor(installation, event.slackUserId) : null
@@ -306,11 +380,11 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     if (identity.user_id !== event.slackUserId || identity.team_id !== event.teamId || identity.bot_id)
       throw new Error("slack_actor_mismatch")
     cp.startedAt ??= Date.now()
-    cp.live = installation.progressUpdates
+    cp.live = cp.agentChannel ? false : installation.progressUpdates
     cp.workbot = true
-    cp.driveFiles = true
+    cp.driveFiles = !cp.agentChannel
     cp.answerReply = true
-    cp.rich = await richNow(actor)
+    cp.rich = cp.agentChannel ? false : await richNow(actor)
     if (cp.rich) markFeaturesUsed({ organizationId: actor.organizationId, memberId: actor.memberId, keys: ["slackRichMessages"] })
     cp.recipientUserId = event.slackUserId
     cp.recipientTeamId = event.teamId
@@ -324,7 +398,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
         .parse(await slack("conversations.open", { users: event.slackUserId }))
       const root = z
         .object({ ts: z.string() })
-        .parse(await slack("chat.postMessage", { channel: dm.channel.id, text: "Your private OpenWork reply" }))
+        .parse(await activeSlack("chat.postMessage", { channel: dm.channel.id, text: "Your private OpenWork reply" }))
       cp.channel = dm.channel.id
       cp.threadTs = root.ts
     }
@@ -335,17 +409,36 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       thread_ts: cp.threadTs,
       status: "processing",
       initiator_user_id: event.slackUserId,
-      title: "OpenWork task",
+      title: cp.agentChannel ? cp.agentChannel.displayName : "OpenWork task",
     })
     await persistSlackCheckpoint(event, cp)
     let context: unknown = { unavailable: true, instruction: "Read the relevant thread using your Slack connection." }
-    try {
-      context = await deps.slack(actor.userToken)("conversations.replies", {
-        channel: event.channelId,
-        ts: event.threadTs,
-        limit: 30,
-      })
-    } catch {
+    if (cp.agentChannel) {
+      try {
+        context = await slack("conversations.replies", {
+          channel: event.channelId,
+          ts: event.threadTs,
+          limit: 30,
+        })
+      } catch {
+        try {
+          context = await deps.slack(actor.userToken)("conversations.replies", {
+            channel: event.channelId,
+            ts: event.threadTs,
+            limit: 30,
+          })
+        } catch {
+        }
+      }
+    } else {
+      try {
+        context = await deps.slack(actor.userToken)("conversations.replies", {
+          channel: event.channelId,
+          ts: event.threadTs,
+          limit: 30,
+        })
+      } catch {
+      }
     }
     if (!payload.app_context) {
       const latest = await latestSlackContext(event)
@@ -376,7 +469,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   }
   const result = await advanceSlackRun({
     checkpoint: cp,
-    slack,
+    slack: activeSlack,
     runner,
     messageId: `msg_${event.id}`,
     saveSession: async (sessionId) => {
@@ -388,14 +481,26 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       await clearSlackSession(thread.id)
     },
     persist: (checkpoint) => persistSlackCheckpoint(event, checkpoint),
-    title: `${event.channelId} · ${(payload.text ?? "Task").slice(0, 85)}`,
-    settings: slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply, cp.rich, computer),
+    title: cp.agentChannel
+      ? `${cp.agentChannel.displayName} · ${event.channelId}`
+      : `${event.channelId} · ${(payload.text ?? "Task").slice(0, 85)}`,
+    settings: cp.agentChannel
+      ? agentChannelSessionSettings(cp.agentChannel)
+      : slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply, cp.rich, computer),
     ...(cp.workbot ? { live: deps.live } : {}),
     ...(cp.rich && cp.phase === "finish" && (await richNow(actor)) ? { richOptions: slackComposeDefaults() } : {}),
     renew: () => renewSlackLease(event),
     log: (message, fields) => appLogger.warn(message, { event_id: event.id, ...fields }),
   })
-  if (result.done) await releaseSlackThread(event)
+  if (result.done) {
+    if (cp.agentChannel) {
+      await settleAgentSlackTurn(cp.agentChannel.turnId, {
+        ok: true,
+        reply: result.checkpoint.answerText ?? result.checkpoint.sentText,
+      })
+    }
+    await releaseSlackThread(event)
+  }
   await checkpointEvent(
     event,
     {

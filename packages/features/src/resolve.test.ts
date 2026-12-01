@@ -129,7 +129,7 @@ test("environment: self_hosted by default, strict values, unknown keys warn", ()
 
   const parsed = parseFeatureEnvironment({
     DEN_DEPLOYMENT: "cloud",
-    DEN_FEATURE_WORKBOT_DOCUMENTS: "true",
+    DEN_FEATURE_ENDED_SANDBOX_NOTICE: "true",
     DEN_FEATURE_BROWSER_DEMONSTRATIONS: "false",
     DEN_FEATURE_WORKBOT: "false",
     DEN_FEATURE_PERMISSIONS: "false",
@@ -137,7 +137,7 @@ test("environment: self_hosted by default, strict values, unknown keys warn", ()
     DEN_FEATURE_NOT_A_THING: "true",
   })
   assert.equal(parsed.deployment, "cloud")
-  assert.deepEqual(parsed.locks, { workbotDocuments: true, browserDemonstrations: false })
+  assert.deepEqual(parsed.locks, { endedSandboxNotice: true, browserDemonstrations: false })
   assert.deepEqual(parsed.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_FEATURE_WORKBOT", false], ["DEN_FEATURE_PERMISSIONS", false], ["DEN_FEATURE_NOT_A_THING", false]])
 
   const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_BROWSER_DEMONSTRATIONS: "yes" })

@@ -7,7 +7,7 @@ import {
   GatewayUsageResetTable as R,
 } from "./schema/gateway-usage-limits"
 import {
-  effectiveUsagePolicyScopes,
+  effectiveUsagePolicyScopesForMembers,
   usageFail,
   type GatewayUsageScope,
   type UsageTx,
@@ -16,6 +16,8 @@ import {
 
 type MemberId = GatewayUsageScope["memberId"]
 type OrganizationId = GatewayUsageScope["organizationId"]
+
+const USAGE_MEMBER_LOCK_BATCH_SIZE = 500
 
 export async function lockUsageOrganization(tx: UsageTx, organizationId: OrganizationId) {
   const [organization] = await tx
@@ -72,17 +74,40 @@ export async function usagePolicyMembers(
   return [...members]
 }
 
+async function readUsageMembersActiveState(
+  tx: UsageTx,
+  organizationId: OrganizationId,
+  members: readonly MemberId[],
+  lock: "update" | "share",
+): Promise<Map<MemberId, boolean>> {
+  const sorted = [...new Set(members)].sort()
+  const active = new Map<MemberId, boolean>()
+  for (const memberId of sorted) active.set(memberId, false)
+  for (let offset = 0; offset < sorted.length; offset += USAGE_MEMBER_LOCK_BATCH_SIZE) {
+    const batch = sorted.slice(offset, offset + USAGE_MEMBER_LOCK_BATCH_SIZE)
+    const rows = await tx
+      .select({
+        id: MemberTable.id,
+        userId: MemberTable.userId,
+        removedAt: MemberTable.removedAt,
+      })
+      .from(MemberTable)
+      .where(and(eq(MemberTable.organizationId, organizationId), inArray(MemberTable.id, batch)))
+      .orderBy(asc(MemberTable.id))
+      .for(lock)
+    for (const member of rows) {
+      active.set(member.id, member.userId != null && member.removedAt === null)
+    }
+  }
+  return active
+}
+
 export async function lockUsageMembers(
   tx: UsageTx,
   organizationId: OrganizationId,
   members: MemberId[],
 ) {
-  for (const memberId of [...new Set(members)].sort())
-    await tx
-      .select({ id: MemberTable.id })
-      .from(MemberTable)
-      .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId)))
-      .for("update")
+  await readUsageMembersActiveState(tx, organizationId, members, "update")
 }
 
 /**
@@ -127,28 +152,15 @@ export async function withGatewayUsageEntitlementMutation<T>(
 ): Promise<T> {
   await lockUsageOrganization(tx, organizationId)
   const members = [...new Set(memberIds)].sort()
-  await lockUsageMembers(tx, organizationId, members)
-  const before = new Map<MemberId, Map<string, UsageWinner[]>>()
-  const active = new Map<MemberId, boolean>()
-  for (const memberId of members) {
-    const [member] = await tx
-      .select()
-      .from(MemberTable)
-      .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId)))
-      .for("share")
-    active.set(memberId, member?.userId != null && member.removedAt === null)
-    before.set(memberId, await effectiveUsagePolicyScopes(tx, { organizationId, memberId }, true))
-  }
+  if (!members.length) return mutation()
+  const active = await readUsageMembersActiveState(tx, organizationId, members, "update")
+  const before = await effectiveUsagePolicyScopesForMembers(tx, organizationId, members, true)
   const result = await mutation()
+  const afterByMember = await effectiveUsagePolicyScopesForMembers(tx, organizationId, members, true)
+  const afterActive = await readUsageMembersActiveState(tx, organizationId, members, "share")
   for (const memberId of members) {
-    const after = await effectiveUsagePolicyScopes(tx, { organizationId, memberId }, true)
-    const [member] = await tx
-      .select()
-      .from(MemberTable)
-      .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId)))
-      .for("share")
-    const memberChanged =
-      active.get(memberId) !== (member?.userId != null && member.removedAt === null)
+    const after = afterByMember.get(memberId) ?? new Map<string, UsageWinner[]>()
+    const memberChanged = active.get(memberId) !== (afterActive.get(memberId) ?? false)
     const previous = before.get(memberId) ?? new Map<string, UsageWinner[]>()
     const signature = (winner: UsageWinner | undefined) =>
       JSON.stringify(

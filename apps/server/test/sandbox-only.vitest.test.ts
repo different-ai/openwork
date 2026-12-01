@@ -141,7 +141,7 @@ test("Den verification shares one read and expires without losing a restriction 
     expect(request.headers.get("x-openwork-sandbox-modes")).toBe("1");
     return Response.json({ agentPermissions: { rules: [{ action: mode === "force" ? "host_execution" : "sandbox_opt_out", resource: "*", effect: "deny", source: "Everyone" }] } });
   } });
-  const policy = managedDesktopPolicy(f.config);
+  const policy = managedDesktopPolicy(f.config, { sandboxFreshnessMs: 2_000 });
   try {
     await policy.setSession({ baseUrl: `http://127.0.0.1:${den.port}`, orgId: "org_concurrent", token: "member" });
     const parallel = Promise.all(Array.from({ length: 20 }, () => policy.localSandboxAccess()));
@@ -627,7 +627,7 @@ test("sandbox settings GET backs off failed verification and recovers without lo
     await release.promise;
     return round <= 2 ? new Response(null, { status: 403 }) : required();
   } });
-  const policy = managedDesktopPolicy(f.config);
+  const policy = managedDesktopPolicy(f.config, { sandboxFreshnessMs: 2_000 });
   const { startServer } = await import("../src/server.js");
   const app = await startServer(f.config, { deferManagedEngineStartup: true });
   const read = async () => (await fetch(`http://127.0.0.1:${app.port}/workspace/ws_sandbox/sandbox-settings`, {

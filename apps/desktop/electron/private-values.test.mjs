@@ -65,7 +65,8 @@ test("anything but a confirmed yes with its rules is off: nothing is asked and n
     assert.equal(await values.enabled(), false);
     assert.deepEqual(await approve([BW]), { approved: false, values: [], keep: [] });
     assert.deepEqual(state.asked, []);
-    assert.deepEqual(await values.list(), { enabled: false, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, paste: null }, always: [], kept: [], recent: [] });
+    assert.deepEqual(await values.list(), { enabled: false, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
+      terminal: { kept: false, programs: [], commands: [] }, recent: [] });
   }
 });
 
@@ -88,8 +89,8 @@ test("every program named as a source is kept out of the agent's own terminal on
 test("the programs named as sources outlive a restart, by file name only", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "pv-sources-"));
   const file = path.join(dir, "sources.json");
-  await createPrivateValueSourceStore({ file }).add(["bw", "vault-cli", "bw"]);
-  assert.deepEqual(await createPrivateValueSourceStore({ file }).list(), ["bw", "vault-cli"]);
+  await createPrivateValueSourceStore({ file }).add({ programs: ["bw", "vault-cli", "bw"] });
+  assert.deepEqual(await createPrivateValueSourceStore({ file }).list(), { programs: ["bw", "vault-cli"], commands: [] });
   assert.equal(privateValueProgramName("/opt/homebrew/bin/bw"), "bw");
   assert.equal(privateValueProgramName("C:\\Tools\\vault-cli.EXE"), "vault-cli");
   await rm(dir, { recursive: true, force: true });
@@ -192,24 +193,24 @@ test("Settings lists the switches, what the organization set, every Always, what
   values.note("chat", { site: SITE, field: "text", source: "paste", result: "value_mismatch", value: "made-up-value" });
   values.note("chat", { site: 4, field: "text", source: "paste", result: "filled" });
   const listed = await values.list();
-  assert.deepEqual(listed.organization, { fills: "ask", commands: "limited", paste: "blocked" });
+  assert.deepEqual(listed.organization, { fills: "ask", commands: "limited", runs: null, paste: "blocked" });
   assert.deepEqual(listed.switches, { commands: true, paste: true, keep: true });
-  assert.deepEqual(listed.always, [{ id: "g1", sessionId: "chat", site: SITE, field: "password", command: "/opt/homebrew/bin/bw get password example.com", blocked: false }]);
+  assert.deepEqual(listed.always, [{ id: "g1", scope: "chat", sessionId: "chat", site: SITE, field: "password", command: "/opt/homebrew/bin/bw get password example.com", blocked: false }]);
   assert.deepEqual(listed.kept, []);
   assert.deepEqual(listed.recent.map((record) => [record.field, record.source, record.program, record.result]), [["text", "paste", undefined, "value_mismatch"], ["password", "command", "/opt/homebrew/bin/bw", "filled"]]);
   assert.doesNotMatch(JSON.stringify(listed), /made-up-value/);
   assert.deepEqual(state.records.length, 2);
 
-  assert.deepEqual((await host({ rules: [rule("private_value_fill", "deny"), rule("private_value_command", "deny")] }).values.list()).organization, { fills: "blocked", commands: "blocked", paste: null });
+  assert.deepEqual((await host({ rules: [rule("private_value_fill", "deny"), rule("private_value_command", "deny")] }).values.list()).organization, { fills: "blocked", commands: "blocked", runs: null, paste: null });
   const limited = await host({ rules: [rule("private_value_fill", "deny"), rule("private_value_fill", "allow", "*.example.com"), rule("private_value_command", "deny"), rule("private_value_command", "allow", "op *")] }).values.list();
-  assert.deepEqual(limited.organization, { fills: "limited", commands: "limited", paste: null });
+  assert.deepEqual(limited.organization, { fills: "limited", commands: "limited", runs: null, paste: null });
   assert.equal(limited.always[0].blocked, true);
 
   const keptAlways = host({ rules: [rule("private_value_fill", "deny", "api.example")] });
   keptAlways.state.grants = [{ id: "g2", sessionId: "chat", site: "run node", field: "$API_KEY", kept: true }, { id: "g3", sessionId: "chat", site: "https://api.example", field: "header Authorization", kept: true }];
   assert.deepEqual((await keptAlways.values.list()).always, [
-    { id: "g2", sessionId: "chat", site: "run node", field: "$API_KEY", kept: true, blocked: false },
-    { id: "g3", sessionId: "chat", site: "https://api.example", field: "header Authorization", kept: true, blocked: true },
+    { id: "g2", scope: "chat", sessionId: "chat", site: "run node", field: "$API_KEY", kept: true, blocked: false },
+    { id: "g3", scope: "chat", sessionId: "chat", site: "https://api.example", field: "header Authorization", kept: true, blocked: true },
   ]);
 
   const kept = await host().values.list();
@@ -226,16 +227,16 @@ test("only the fifty most recent fills are listed", async () => {
 test("turning a switch off lets go of what it allowed, and one Always or one kept value can be removed", async () => {
   const { values, state } = host();
   const [, key] = (await values.list()).kept;
-  assert.deepEqual(values.remove("kept", key.id), { ok: true });
+  assert.deepEqual(await values.remove("kept", key.id), { ok: true });
   assert.deepEqual(state.kept.map((entry) => entry.label), ["Account number"]);
-  assert.deepEqual(values.remove("kept", key.id), { ok: false });
-  assert.deepEqual(values.remove("kept", "not json"), { ok: false });
-  assert.deepEqual(values.remove("other", "g1"), { ok: false });
+  assert.deepEqual(await values.remove("kept", key.id), { ok: false });
+  assert.deepEqual(await values.remove("kept", "not json"), { ok: false });
+  assert.deepEqual(await values.remove("other", "g1"), { ok: false });
   assert.deepEqual(await values.setSwitch("everything", false), { ok: false });
   assert.deepEqual(await values.setSwitch("keep", "no"), { ok: false });
   assert.deepEqual(await values.setSwitch("keep", false), { ok: true });
   assert.deepEqual([state.switches.keep, state.kept, state.grants.length], [false, [], 1]);
-  assert.deepEqual(values.remove("always", "g1"), { ok: true });
+  assert.deepEqual(await values.remove("always", "g1"), { ok: true });
   state.grants = [{ id: "g2", sessionId: "chat", site: SITE, field: "password", command: OP.command }];
   assert.deepEqual(await values.setSwitch("commands", false), { ok: true });
   assert.deepEqual([state.switches.commands, state.grants], [false, []]);
@@ -300,4 +301,20 @@ test("a request that seals a value from its answer is refused when keeping is of
   assert.equal(refused.refused?.code, "values_blocked");
   assert.match(refused.refused?.error ?? "", /API_TOKEN cannot be kept/);
   assert.deepEqual(blockedFor.state.asked, []);
+});
+
+test("Settings says limited only where a rule limits something, and names a block on programs", async () => {
+  const summary = async (rules) => (await host({ rules }).values.list()).organization;
+  // Member decides, with websites the member may always use: nothing is limited there.
+  assert.deepEqual(await summary([rule("private_value_fill", "allow", "*.example.com")]), { fills: null, commands: null, runs: null, paste: null });
+  assert.deepEqual(await summary([rule("private_value_fill", "deny", "bank.example")]), { fills: "limited", commands: null, runs: null, paste: null });
+  assert.deepEqual(await summary([rule("private_value_fill", "deny"), rule("private_value_fill", "allow", "*.example.com")]), { fills: "limited", commands: null, runs: null, paste: null });
+  assert.deepEqual(await summary([rule("private_value_run", "deny")]), { fills: null, commands: null, runs: "blocked", paste: null });
+  assert.deepEqual(await summary([rule("private_value_run", "deny"), rule("private_value_run", "allow", "deploy *")]), { fills: null, commands: null, runs: "limited", paste: null });
+  assert.deepEqual(await summary([rule("private_value_run", "deny", "rm *")]), { fills: null, commands: null, runs: "limited", paste: null });
+  // A website block decides websites alone: a program still gets its values from a command or a paste.
+  const websitesBlocked = host({ rules: [rule("private_value_fill", "deny")] });
+  assert.deepEqual((await websitesBlocked.values.list()).organization, { fills: "blocked", commands: null, runs: null, paste: null });
+  assert.equal((await websitesBlocked.approve([BW])).refused?.code, "values_blocked");
+  assert.deepEqual(await websitesBlocked.values.approve("chat", { use: { kind: "run", command: ["deploy"] }, fills: [{ field: "$TOKEN", command: OP.command }] }, new AbortController().signal), YES);
 });

@@ -3,7 +3,6 @@ import { queryOptions, useQuery } from "@tanstack/react-query"
 import type { UIMessage } from "ai"
 import { BookOpenCheck } from "lucide-react"
 
-import { markFeatureUsed } from "@/app/lib/den"
 import { CreatedSkillSharingContext, type ReadyCreatedSkill } from "@/components/chat/created-skill-card"
 import type { CreatedSkillSharingProviderProps } from "../kernel/created-skill-sharing"
 import { Button } from "@/components/ui/button"
@@ -11,7 +10,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Skeleton } from "@/components/ui/skeleton"
 import { collectCreatedSkills } from "@/lib/created-skill"
 import { useAppsClient, useAppsIdentity } from "../domains/apps/use-apps"
-import { useOrgFeature } from "../domains/cloud/use-org-feature"
 import { isOwnedLibraryPlugin } from "../domains/settings/library-sharing"
 import { LibrarySharePage } from "../domains/settings/pages/library-share-page"
 import { useLibraryCloud } from "../domains/settings/use-library-cloud"
@@ -19,12 +17,11 @@ import { useLibraryCloud } from "../domains/settings/use-library-cloud"
 type SharingSkill = { card: ReadyCreatedSkill; onSaved: () => Promise<void>; scopeKey: string }
 
 export function CreatedSkillSharingProvider({ messages, active, children }: CreatedSkillSharingProviderProps) {
-  const feature = useOrgFeature("chatSkillCardShare", { active })
   const identity = useAppsIdentity()
   return (
     <CreatedSkillSharing
       messages={messages}
-      enabled={active && feature && identity.identityVerified}
+      enabled={active && identity.identityVerified}
       context={{ ...identity, canManage: false }}
       dialog={SkillSharingWithRole}
     >
@@ -88,7 +85,6 @@ export function CreatedSkillSharing({ messages, enabled, context, children, dial
       ownedPluginIds,
       onShareSkill: (card, onSaved) => {
         if (!enabled || !ownedPluginIds.has(card.pluginId)) return
-        markFeatureUsed("chatSkillCardShare")
         setSharing({ card, onSaved, scopeKey })
       },
     }}>

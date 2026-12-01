@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 import type { BrowserSecretKind, BrowserSecretSummary } from "@openwork/types/desktop-ipc";
 
-import { markFeatureUsed } from "@/app/lib/den";
 import { desktopBridge } from "@/app/lib/desktop";
 import { SecretField, type SecretFieldHandle } from "@/components/secret-field";
 import { Button } from "@/components/ui/button";
@@ -120,7 +119,6 @@ function BrowserSecretsBody({ sessionId, pageUrl, nameRef, secretField }: {
       const result = await desktopBridge.browserSecretsAdd({ sessionId, label, kind, origins: allowed.origins, value });
       value = "";
       if (!result.ok) return setProblem({ field: "save", message: result.error });
-      markFeatureUsed("browserSecretHandles");
       setName("");
       await queryClient.invalidateQueries({ queryKey: browserSecretsListKey(sessionId) });
       nameRef.current?.focus();

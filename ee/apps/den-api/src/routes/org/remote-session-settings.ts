@@ -19,8 +19,8 @@ const describeSettingsRoute = (options: DescribeRouteOptions & { "x-mcp": false 
 const settingsInputSchema = organizationRemoteSessionSettingsSchema.strict().meta({ ref: "OrganizationRemoteSessionSettingsInput" })
 const notFound = jsonResponse("The organization was not found, or it uses neither Devices, sessions on members' computers nor the opt-in for tasks from other devices.", notFoundSchema)
 
-function settingsResponse(features: FeatureMap, metadata: unknown, canEdit: boolean) {
-  const policy = remoteSessionAccessPolicy({ features, metadata })
+function settingsResponse(_features: FeatureMap, metadata: unknown, canEdit: boolean) {
+  const policy = remoteSessionAccessPolicy({ metadata })
   return { settings: { access: policy.ceiling }, canEdit, allowsAll: policy.enabled, optIn: policy.optIn }
 }
 

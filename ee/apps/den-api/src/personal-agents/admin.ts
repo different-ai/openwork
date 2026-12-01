@@ -138,6 +138,7 @@ async function adminItems(organizationId: string, agents: AgentRow[]): Promise<P
       sharedWith: sharedWith.get(agent.id) ?? [],
       audience: audiences.get(agent.id) ?? EMPTY_PERSONAL_AGENT_AUDIENCE,
       writeAccess: writeAccess(toolPolicies.get(agent.id) ?? EMPTY_PERSONAL_AGENT_TOOL_POLICY),
+      toolPolicy: toolPolicies.get(agent.id) ?? EMPTY_PERSONAL_AGENT_TOOL_POLICY,
       spend: agentSpend,
       routines: (routines.get(agent.id) ?? []).map((routine) => ({ ...routine, latestRun: lastRuns.get(routine.id) ?? null })),
     }
@@ -283,11 +284,13 @@ export async function setAdminPersonalAgentPolicy({ organizationId, memberId }: 
       monthly_budget_micros: change.monthlyBudgetMicros ?? null,
       share_mode: change.shareMode,
       shared_logins: change.sharedLogins,
+      max_agents_per_member: change.maxAgentsPerMember ?? null,
       updated_by_member_id: updatedBy,
     }).onDuplicateKeyUpdate({ set: {
       monthly_budget_micros: change.monthlyBudgetMicros,
       share_mode: change.shareMode,
       shared_logins: change.sharedLogins,
+      max_agents_per_member: change.maxAgentsPerMember,
       updated_by_member_id: updatedBy,
       updated_at: new Date(),
     } })
@@ -310,6 +313,9 @@ export async function setAdminPersonalAgentPolicy({ organizationId, memberId }: 
   })
   if (change.monthlyBudgetMicros !== undefined) await recordPersonalAgentEvent({
     ...event, action: "organization.budget_set", detail: { monthlyBudgetMicros: change.monthlyBudgetMicros },
+  })
+  if (change.maxAgentsPerMember !== undefined) await recordPersonalAgentEvent({
+    ...event, action: "organization.agent_limit_set", detail: { maxAgentsPerMember: change.maxAgentsPerMember },
   })
   return getAdminPersonalAgentPolicy(organizationId)
 }

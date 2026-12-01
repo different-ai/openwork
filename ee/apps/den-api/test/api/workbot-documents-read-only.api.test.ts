@@ -12,8 +12,6 @@ test("Workbot still reads connected documents and gates link navigation, but nev
   const workbot = (method: "GET" | "POST", path: string) => den.request(token, method, `/v1/workbot/documents${path}`)
   const drive = "/v1/documents/google-drive/files/file_example"
   const oneDrive = "/v1/documents/microsoft-365/files/file_example"
-  const setting = await den.setFeature(orgId, "workbotDocuments", true)
-  assert.equal(setting.status, 200, summary(setting))
 
   const session = await den.request(token, "GET", "/v1/workbot/session")
   assert.equal(session.status, 200, summary(session))
@@ -28,13 +26,6 @@ test("Workbot still reads connected documents and gates link navigation, but nev
     assert.equal((await workbot("POST", `${path}/editor`)).status, 404)
     assert.equal((await browser("POST", `${path}/editor`, {})).status, 404)
   }
-  const assistantOff = await den.setFeature(orgId, "workbotWorkspaceAssistant", false)
-  assert.equal(assistantOff.status, 200, summary(assistantOff))
-  const disabled = await workbot("GET", `${drive}/metadata`)
-  assert.equal(disabled.status, 403, summary(disabled))
-  assert.equal(field(disabled.body, "error"), "feature_disabled")
-  const assistantOn = await den.setFeature(orgId, "workbotWorkspaceAssistant", true)
-  assert.equal(assistantOn.status, 200, summary(assistantOn))
   const metadata = await workbot("GET", `${drive}/metadata`)
   assert.equal(metadata.status, 409, summary(metadata))
 

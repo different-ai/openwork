@@ -6,7 +6,9 @@ A [second pass retires 18 additional globally enabled rollouts](../globally-enab
 
 ## Retired switches
 
-The November follow-up makes `workbotAgentBrief`, `workbotProfileComputers`, `workbotDeviceActivity`, `workbotEnableAllConnectors`, `workbotAgentStoppedSources`, `chatRunCommands`, `chatTableExpand`, `sessionMultiSelect`, `followUpSuggestions`, `sideChatPanel`, `personalSkillPortability`, `denGreySidebar`, `litellmEntraMemberSignIn`, `sandboxTools`, `mcpThreadEvents`, `nativeMcpEvents` standard behavior on Cloud and self-hosted. `connectionSelectedScopesOnly` and `opencodeV2Only` remain rollback switches.
+The late-November retirement graduates 26 additional flags to GA: `workbotWorkspaceAssistant`, `workbotDocuments`, `remoteComputers`, `remoteTasksOptIn`, `workbotCalmChat`, `workbotAgentCheckGate`, `workbotAgentSendCheck`, `workbotMobile`, `browserSecretHandles`, `activationLocalSetup`, `importOpencodeConnections`, `questionMinimize`, `connectionSelectedScopesOnly`, `lowStorageWarning`, `automationFailureNotifications`, `mcpThreads`, `gatewayOpenCodeSetup`, `providerFilterSyncFix`, `managedDeploymentAssistants`, `managedDeploymentConfigUpdates`, `automationSharing`, `chatSkillCardShare`, `managedDeploymentAwsSignIn`, `desktopSystemProxy`, `officeOutlinePreview`, and `automationArchiveRestore`. `opencodeV2Only` and `managedDeployments` remain behind feature flags. `workbotAgentCheckGate` and `workbotAgentSendCheck` remain Cloud-only.
+
+The November follow-up makes `workbotAgentBrief`, `workbotProfileComputers`, `workbotDeviceActivity`, `workbotEnableAllConnectors`, `workbotAgentStoppedSources`, `chatRunCommands`, `chatTableExpand`, `sessionMultiSelect`, `followUpSuggestions`, `sideChatPanel`, `personalSkillPortability`, `denGreySidebar`, `litellmEntraMemberSignIn`, `sandboxTools`, `mcpThreadEvents`, `nativeMcpEvents` standard behavior on Cloud and self-hosted.
 
 The November cleanup removes the opt-in paths for `connectEngineTools`, `connectStandardTools`, `connectionMcpServers`, `sandboxGateway`, and `workbotDocumentEditing`. The previous off behavior remains; historical overrides and operator locks are ignored.
 
@@ -126,11 +128,4 @@ These remain controlled rollouts or operational switches. Neither a stale code d
 | `administratorRecovery` | Deploy-time administrator recovery |
 | `opencodeV2Only` | OpenCode v2 only |
 | `managedDeployments` | Managed deployments |
-| `workbotDocuments` | Workbot Documents |
-| `workbotWorkspaceAssistant` | Workbot: workspace assistant |
-| `workbotCalmChat` | Workbot: calm chat look |
-| `workbotAgentCheckGate` | Workbot: Your agent skips checks when nothing new arrived |
-| `workbotAgentSendCheck` | Workbot: Your agent checks each message before sending |
 | `browserDemonstrations` | Workbot: teach browser tasks |
-| `remoteComputers` | Desktop: computer use on remote computers |
-| `remoteTasksOptIn` | Desktop: other devices reach a computer only after its owner allows it |

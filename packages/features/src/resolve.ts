@@ -94,6 +94,15 @@ export const RETIRED_FEATURE_KEYS = [
   "nativeMcpEvents",
   "connectEngineTools", "connectStandardTools", "connectionMcpServers",
   "sandboxGateway", "workbotDocumentEditing",
+  "workbotWorkspaceAssistant", "workbotDocuments", "remoteComputers",
+  "remoteTasksOptIn", "workbotCalmChat", "workbotAgentCheckGate",
+  "workbotAgentSendCheck", "workbotMobile", "browserSecretHandles",
+  "activationLocalSetup", "importOpencodeConnections", "questionMinimize",
+  "connectionSelectedScopesOnly", "lowStorageWarning", "automationFailureNotifications",
+  "mcpThreads", "gatewayOpenCodeSetup", "providerFilterSyncFix",
+  "managedDeploymentAssistants", "managedDeploymentConfigUpdates", "automationSharing",
+  "chatSkillCardShare", "managedDeploymentAwsSignIn", "desktopSystemProxy",
+  "officeOutlinePreview", "automationArchiveRestore",
 ] as const
 
 export function isFeatureKey(value: string): value is FeatureKey {

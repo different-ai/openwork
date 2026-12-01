@@ -10,6 +10,7 @@ import {
   WorkerTokenTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { z } from "zod"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
@@ -27,7 +28,7 @@ import {
   createCloudStartupFailure,
   type CloudStartupFailure,
 } from "../../workers/cloud-failure.js"
-import { endpointKindForProvider, isCloudRuntimeProviderId } from "../../workers/cloud-runtime.js"
+import { cloudComputerSizeMachine, endpointKindForProvider, isCloudRuntimeProviderId } from "../../workers/cloud-runtime.js"
 import {
   getOpenWorkWebRuntimeAccess,
   requireOpenWorkWebRuntimeAccess,
@@ -223,6 +224,7 @@ async function runCloudProvisioning(input: {
   hostToken: string
   clientToken: string
   activityToken: string
+  size?: ComputerSize | null
 }, options: ContinueCloudProvisioningOptions) {
   const provision = options.provisionWorker ?? provisionWorker
   const store = options.store ?? databaseCloudProvisioningStore
@@ -235,6 +237,7 @@ async function runCloudProvisioning(input: {
       input.orgId,
       options.getOpenWorkWebAccess ?? getOpenWorkWebRuntimeAccess,
     )
+    const machine = cloudComputerSizeMachine(input.size)
     await withProvisioningHeartbeat({
       workerId: input.workerId,
       touch: store.touchProvisioningWorker,
@@ -247,6 +250,7 @@ async function runCloudProvisioning(input: {
             hostToken: input.hostToken,
             clientToken: input.clientToken,
             activityToken: input.activityToken,
+            ...(machine ? { machine } : {}),
           }),
           deadlineMs,
           label: `cloud provisioning for ${input.workerId}`,
@@ -307,6 +311,7 @@ export async function continueCloudProvisioning(input: {
   hostToken: string
   clientToken: string
   activityToken: string
+  size?: ComputerSize | null
 }, options: ContinueCloudProvisioningOptions = {}) {
   const existing = cloudProvisioningInFlight.get(input.workerId)
   if (existing) {

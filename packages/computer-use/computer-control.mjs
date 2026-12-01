@@ -123,8 +123,8 @@ const validValueFills = (fills) => {
   if (fields.length < 1 || fields.length > MAX_VALUE_FILLS || fills.slice(0, fields.length).some(isUnlock)) return false;
   return fields.every((fill) => typeof fill.field === "string" && fill.field.length <= 80 && fill.field.trim().length >= 1
       && (fill.ask === undefined
-        ? validValueCommand(fill.command) && fill.kept === undefined && (fill.needs === undefined || keys.filter((key) => reads(fill, key)).length === 1)
-        : fill.command === undefined && fill.needs === undefined && validValueAsk(fill.ask) && (fill.kept === undefined || fill.kept === true)))
+        ? validValueCommand(fill.command) && fill.kept === undefined && (fill.remembered === undefined || fill.remembered === true) && (fill.needs === undefined || keys.filter((key) => reads(fill, key)).length === 1)
+        : fill.command === undefined && fill.needs === undefined && fill.remembered === undefined && validValueAsk(fill.ask) && (fill.kept === undefined || fill.kept === true)))
     && keys.every((key) => key.field === undefined && key.command === undefined && typeof key.program === "string"
       && validValueUnlock({ env: key.unlock, ask: key.ask }) && (key.kept === undefined || key.kept === true)
       && fields.some((fill) => reads(fill, key)));
@@ -149,7 +149,8 @@ const validValueUseTarget = (use) => {
   if (!use || typeof use !== "object") return false;
   const target = /** @type {Record<string, unknown>} */ (use);
   if (target.kind === "run") return Object.keys(target).length === 2 && validValueCommand(target.command);
-  if (target.kind !== "request" || Object.keys(target).length !== (target.seal === undefined ? 4 : 5)) return false;
+  if (target.kind !== "request" || Object.keys(target).length !== 4 + (target.seal === undefined ? 0 : 1) + (target.digest === undefined ? 0 : 1)) return false;
+  if (target.digest !== undefined && (typeof target.digest !== "string" || !/^[a-f0-9]{64}$/.test(target.digest))) return false;
   if (typeof target.method !== "string" || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(target.method)) return false;
   if (typeof target.url !== "string" || target.url.length > 2000 || typeof target.origin !== "string") return false;
   if (target.seal !== undefined && !validShownSeal(target.seal)) return false;
@@ -158,20 +159,20 @@ const validValueUseTarget = (use) => {
     return url.protocol === "https:" && url.origin === target.origin && `${url.origin}${url.pathname}` === target.url && !url.username && !url.password;
   } catch { return false; }
 };
-/** The key a standing "Always" is kept under for a use, as the person's list shows it. @param {ValueUse} use */
+/** A use as the person's list of "Always" shows it. @param {ValueUse} use */
 const useKey = (use) => use.kind === "run" ? `run ${use.command.join(" ")}` : `${use.method} ${use.url}`;
 /**
- * The key a standing "Always" is kept under when a use takes a value the person kept for the chat: the program
- * whatever its arguments, or the site whatever the request. The person already chose to keep the value for this
- * chat, and a program reads its script anew each run, so naming the exact command would promise nothing more.
+ * What makes a use exactly this use and no other, kept beside what the list shows: a program's arguments one by
+ * one, so no two commands read alike, or a request's method, whole address, headers and body as one digest. A
+ * request whose digest is not known is its method and address alone.
  * @param {ValueUse} use
  */
-const keptUseKey = (use) => use.kind === "run" ? `run ${String(use.command[0]).split(/[\\/]/).pop()}` : use.origin;
+const useIdentity = (use) => use.kind === "run" ? [...use.command] : use.digest ?? null;
 /** A value the person pasted earlier and kept for this chat, as a row of the card. */
 const isKeptValue = (fill) => !isUnlock(fill) && fill.ask !== undefined && fill.kept === true;
 /** One row of the card as the person is shown it, and nothing else that came with it. */
 const shownValueFill = (fill) => isUnlock(fill) ? { unlock: fill.unlock, program: fill.program, ask: fill.ask, ...(fill.kept ? { kept: /** @type {const} */ (true) } : {}) }
-  : fill.ask === undefined ? { field: fill.field, command: [...fill.command], ...(fill.needs === undefined ? {} : { needs: fill.needs }) }
+  : fill.ask === undefined ? { field: fill.field, command: [...fill.command], ...(fill.needs === undefined ? {} : { needs: fill.needs }), ...(fill.remembered ? { remembered: /** @type {const} */ (true) } : {}) }
   : { field: fill.field, ask: fill.ask, ...(fill.kept ? { kept: /** @type {const} */ (true) } : {}) };
 /** A value the person pasted into the card: long enough to be told apart from ordinary text, and one text value. */
 const validPastedValue = (value) => typeof value === "string" && value.length >= 4 && value.length <= 4096;
@@ -182,11 +183,14 @@ const validPastedValue = (value) => typeof value === "string" && value.length >=
  * A card shown with `paste: false` takes no pasted value at all, and one with `keep: false` keeps none: the
  * person's own settings or their organization's turned that off before the card was shown.
  * @param {ValueFillApproval[]} fills @param {unknown} values @param {unknown} keep
- * @param {{ paste?: boolean, keep?: boolean }} [limits]
- * @returns {{ values: Array<string | null>, keep: boolean[] }}
+ * `remember` marks the command rows the person asked to remember as sources; it is taken only on a card that offers it.
+ * @param {{ paste?: boolean, keep?: boolean, remember?: boolean }} [limits]
+ * @param {unknown} [remember]
+ * @returns {{ values: Array<string | null>, keep: boolean[], remember?: boolean[] }}
  */
-function pastedValues(fills, values, keep, limits = {}) {
+function pastedValues(fills, values, keep, limits = {}, remember = undefined) {
   if (values !== undefined && (!Array.isArray(values) || values.length !== fills.length)) throw new Error("This request changed. Review the current one.");
+  if (remember !== undefined && (!Array.isArray(remember) || remember.length !== fills.length)) throw new Error("This request changed. Review the current one.");
   if (keep !== undefined && (!Array.isArray(keep) || keep.length !== fills.length)) throw new Error("This request changed. Review the current one.");
   const given = fills.map((fill, index) => {
     const value = values?.[index] ?? null;
@@ -198,7 +202,11 @@ function pastedValues(fills, values, keep, limits = {}) {
     if (value === null && fill.ask !== undefined && fill.kept !== true && needed) throw new Error("Paste the value first.");
     return value;
   });
-  return { values: given, keep: fills.map((fill, index) => limits.keep !== false && keep?.[index] === true && given[index] !== null && fill.ask !== undefined) };
+  // A command is remembered only when it is the source used: not a row the person pasted over, and never a key.
+  const remembered = limits.remember === true && Array.isArray(remember)
+    ? fills.map((fill, index) => remember[index] === true && given[index] === null && !isUnlock(fill) && fill.ask === undefined && fill.command !== undefined) : undefined;
+  return { values: given, keep: fills.map((fill, index) => limits.keep !== false && keep?.[index] === true && given[index] !== null && fill.ask !== undefined),
+    ...(remembered?.some(Boolean) ? { remember: remembered } : {}) };
 }
 const uiNumber = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= 0 && value <= max;
 /** The Mac and Windows helpers take at most this many drag points. */
@@ -309,9 +317,9 @@ function deadline(ms) {
  * @typedef {{ isError?: boolean, content: Array<{ type: string, text?: string, data?: string, mimeType?: string }> }} ComputerResult
  * @typedef {{ sessionId?: string, rootSessionId?: string, agentName?: string }} ChatInput
  * @typedef {{ ok?: boolean, error?: { code: string, message: string }, mayHaveActed?: boolean, [key: string]: unknown }} ScriptResult
- * @typedef {{ id: string, reason: "setup" | "script" | "files" | "credential", computer: string, placement: "local" | "remote", detail?: string, appId?: string, purpose?: string, standing?: boolean, script?: { app: string, code: string }, files?: { app: string, names: string[], save?: boolean }, credential?: { site?: string, use?: ValueUse, app?: string, appId?: string, secret?: SecretApproval, fills?: ValueFillApproval[], paste?: false, keep?: false } }} ComputerRequest
- * @typedef {{ everyTime?: boolean, paste?: boolean, keep?: boolean }} ValueFillLimits
- * @typedef {{ kind: "run", command: string[] } | { kind: "request", method: string, url: string, origin: string, seal?: Array<{ name: string, from: string, for: string }> }} ValueUse
+ * @typedef {{ id: string, reason: "setup" | "script" | "files" | "credential", computer: string, placement: "local" | "remote", detail?: string, appId?: string, purpose?: string, standing?: boolean, script?: { app: string, code: string }, files?: { app: string, names: string[], save?: boolean }, credential?: { site?: string, use?: ValueUse, app?: string, appId?: string, secret?: SecretApproval, fills?: ValueFillApproval[], paste?: false, keep?: false, everywhere?: true, remember?: true } }} ComputerRequest
+ * @typedef {{ everyTime?: boolean, paste?: boolean, keep?: boolean, everywhere?: boolean, remember?: boolean }} ValueFillLimits
+ * @typedef {{ kind: "run", command: string[] } | { kind: "request", method: string, url: string, origin: string, digest?: string, seal?: Array<{ name: string, from: string, for: string }> }} ValueUse
  * @typedef {{ label: string, kind: "password" | "code" | "token", field: string }} SecretApproval
  * @typedef {{ field: string, command: string[], needs?: string, ask?: undefined, kept?: undefined, unlock?: undefined } | { field: string, ask: string, kept?: true, command?: undefined, needs?: undefined, unlock?: undefined } | { unlock: string, program: string, ask: string, kept?: true, field?: undefined, command?: undefined, needs?: undefined }} ValueFillApproval
  * @typedef {{ targets?: Record<string, string>, computer?: string }} SavedChoices
@@ -439,9 +447,9 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   const watched = new Set();
   let remoteGeneration = 0;
   let remoteUpdateRevision = 0;
-  // `remoteComputers`: off, VMs are hidden and every chat uses a local computer.
-  let remoteEnabled = false;
-  let remoteRequested = false;
+  // Remote computers are GA; keep `setRemoteEnabled` for tests/runtime toggling.
+  let remoteEnabled = true;
+  let remoteRequested = true;
   let saved = null;
   let loadingChoices = null;
   let remembering = Promise.resolve();
@@ -702,38 +710,42 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
    * "Always", `paste: false` takes no pasted value, `keep: false` keeps none for the chat.
    * A value used outside a page names `use` instead of `site`: the program it is given to, or the request it is sent in.
    * @param {{ site?: string, use?: ValueUse, fills: ValueFillApproval[], limits?: ValueFillLimits }} asked
-   * @returns {Promise<{ answer: "allow" | "always" | "dismiss" | "aborted" | "timeout" | "busy" | "too_many", values: Array<string | null>, keep: boolean[] }>}
+   * @returns {Promise<{ answer: "allow" | "always" | "always_everywhere" | "dismiss" | "aborted" | "timeout" | "busy" | "too_many", values: Array<string | null>, keep: boolean[], remember?: boolean[], asked?: false }>}
    */
   async function approveValues(grant, asked, signal) {
     const { site: page, use, fills, limits = {} } = asked;
     if (!validValueFills(fills)) return { answer: "too_many", values: [], keep: [] };
-    /** @type {{ values: Array<string | null>, keep: boolean[] }} */
+    /** @type {{ values: Array<string | null>, keep: boolean[], remember?: boolean[] }} */
     let given = { values: fills.map(() => null), keep: fills.map(() => false) };
     const none = given;
     if (use !== undefined ? page !== undefined || !validValueUseTarget(use)
       : typeof page !== "string" || page.length > 200 || !canonicalBrowserSite(page) || !page.startsWith("https://")) return { answer: "too_many", ...none };
     const site = use === undefined ? /** @type {string} */ (page) : useKey(use);
     const sealing = use?.kind === "request" && use.seal !== undefined;
-    const scope = use === undefined ? null : keptUseKey(use);
-    const keptKey = (fill) => JSON.stringify([scope, fill.field, null]);
-    if (scope !== null) for (const fill of fills) if (!isUnlock(fill) && fill.ask !== undefined && fill.kept !== true) grant.valuesAlwaysFor?.delete(keptKey(fill));
+    const identity = use === undefined ? null : useIdentity(use);
+    const keyOf = (fill) => JSON.stringify([site, fill.field, fill.ask === undefined ? fill.command : null, identity]);
+    if (use !== undefined) for (const fill of fills) if (!isUnlock(fill) && fill.ask !== undefined && fill.kept !== true) grant.valuesAlwaysFor?.delete(keyOf(fill));
     const commandsAlone = fills.every((fill) => fill.ask === undefined);
-    const keptUse = scope !== null && !commandsAlone && fills.every((fill) => fill.ask === undefined || isKeptValue(fill));
-    const standing = limits.everyTime === true || sealing ? null
-      : commandsAlone ? fills.map((fill) => JSON.stringify([site, fill.field, fill.command]))
-      : keptUse ? fills.map((fill) => isKeptValue(fill) ? keptKey(fill) : JSON.stringify([scope, fill.field, fill.command])) : null;
-    if (standing?.every((key) => grant.valuesAlwaysFor?.has(key))) return { answer: "always", ...none };
+    const keptUse = use !== undefined && !commandsAlone && fills.every((fill) => fill.ask === undefined || isKeptValue(fill));
+    const standing = limits.everyTime === true || sealing ? null : commandsAlone || keptUse ? fills.map(keyOf) : null;
+    // Kept across chats only where the host says so, and never with a key or anything pasted: those are in memory alone.
+    const everywhere = standing !== null && limits.everywhere === true && commandsAlone && fills.every((fill) => fill.needs === undefined);
+    const remember = limits.remember === true && fills.some((fill) => fill.ask === undefined && !isUnlock(fill));
+    if (standing?.every((key) => grant.valuesAlwaysFor?.has(key))) return { answer: "always", ...none, asked: false };
     if (scriptRequests.has(chatKey(grant))) return { answer: "busy", ...none };
     const target = targetFor(grant);
     const answer = await approve(grant, { id: randomUUID(), reason: /** @type {const} */ ("credential"), computer: target.label, placement: target.placement,
       ...(standing ? {} : { standing: false }),
-      credential: { ...(use === undefined ? { site } : { use: use.kind === "run" ? { kind: use.kind, command: [...use.command] } : { kind: use.kind, method: use.method, url: use.url, origin: use.origin, ...(use.seal ? { seal: use.seal.map((entry) => ({ name: entry.name, from: entry.from, for: entry.for })) } : {}) } }), fills: fills.map(shownValueFill), ...(limits.paste === false ? { paste: /** @type {const} */ (false) } : {}),
-        ...(limits.keep === false ? { keep: /** @type {const} */ (false) } : {}) } }, signal, (pasted) => { given = pasted; },
+      credential: { ...(use === undefined ? { site } : { use: use.kind === "run" ? { kind: use.kind, command: [...use.command] } : { kind: use.kind, method: use.method, url: use.url, origin: use.origin, ...(use.digest ? { digest: use.digest } : {}), ...(use.seal ? { seal: use.seal.map((entry) => ({ name: entry.name, from: entry.from, for: entry.for })) } : {}) } }), fills: fills.map(shownValueFill), ...(limits.paste === false ? { paste: /** @type {const} */ (false) } : {}),
+        ...(limits.keep === false ? { keep: /** @type {const} */ (false) } : {}),
+        ...(everywhere ? { everywhere: /** @type {const} */ (true) } : {}), ...(remember ? { remember: /** @type {const} */ (true) } : {}) } }, signal, (pasted) => { given = pasted; },
       limits.everyTime === true ? "Your organization asks you to approve each fill. Choose Fill." : undefined);
-    if (answer !== "allow" && answer !== "always") return { answer, ...none };
+    if (answer !== "allow" && answer !== "always" && answer !== "always_everywhere") return { answer, ...none };
+    const remembered = remember && given.remember?.some(Boolean) ? { remember: given.remember } : {};
+    if (answer === "always_everywhere") return everywhere && given.values.every((value) => value === null) ? { answer, ...none, ...remembered } : { answer: "allow", ...given };
     if (answer === "always" && standing && given.values.every((value) => value === null)) {
       for (const key of standing) (grant.valuesAlwaysFor ??= new Set()).add(key);
-      return { answer, ...none };
+      return { answer, ...none, ...remembered };
     }
     return { answer: "allow", ...given };
   }
@@ -746,7 +758,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   /**
    * One in-chat approval at a time per chat; answered through answerRequest. `collect` receives what the person
    * typed into the card along with a yes, before the answer resolves; a request without it takes nothing typed.
-   * @param {(given: { values: Array<string | null>, keep: boolean[] }) => void} [collect]
+   * @param {(given: { values: Array<string | null>, keep: boolean[], remember?: boolean[] }) => void} [collect]
    * @param {string} [alwaysRejection] Copy to show when a value-fill request refuses "Always".
    */
   function approve(grant, request, signal, collect, alwaysRejection) {
@@ -1831,15 +1843,18 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
      * A card that lists fields to fill takes, with a yes, the values the person pasted into it: `values`, one
      * place per field and null where none was pasted, and `keep` for the ones to keep for this chat. A field that
      * is only asked for needs its value, and nothing pasted is approved as "always".
-     * @param {ChatInput & { answer?: "dismiss" | "allow" | "always" | "remember", id?: string, values?: Array<string | null>, keep?: boolean[] }} input
+     * @param {ChatInput & { answer?: "dismiss" | "allow" | "always" | "always_everywhere" | "remember", id?: string, values?: Array<string | null>, keep?: boolean[], remember?: boolean[] }} input
      */
-    async answerRequest({ sessionId, answer, id, values, keep } = {}) {
+    async answerRequest({ sessionId, answer, id, values, keep, remember } = {}) {
       const grant = await grantFor(sessionId);
       const pending = scriptRequests.get(chatKey(grant));
       if (pending) {
         // A script runs only on the person's answer to the exact request they saw.
         if (typeof id !== "string" || id !== pending.request.id) throw new Error("This script request changed. Review the current one.");
-        if (!["allow", "always", "dismiss", "remember"].includes(answer)) throw new Error("Choose allow, always allow or don't allow.");
+        if (!["allow", "always", "always_everywhere", "dismiss", "remember"].includes(answer)) throw new Error("Choose allow, always allow or don't allow.");
+        if (answer === "always_everywhere" && !(pending.request.reason === "credential" && pending.request.credential?.everywhere === true)) {
+          throw new Error("Always in every chat is not available for this request. Choose Always for this chat.");
+        }
         if (answer === "remember" && !(pending.request.reason === "files" && pending.request.files?.canRemember === true && canonicalBrowserSite(pending.request.files.site))) {
           throw new Error("Remembering is only available for this browser file request.");
         }
@@ -1847,10 +1862,10 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
           throw new Error("This browser upload needs approval each time.");
         }
         const fills = pending.request.reason === "credential" ? pending.request.credential?.fills : undefined;
-        const yes = answer === "allow" || answer === "always";
-        if (!(fills && yes) && (values !== undefined || keep !== undefined)) throw new Error("This request takes no pasted value.");
-        const given = fills && yes ? pastedValues(fills, values, keep, pending.request.credential) : undefined;
-        if (given && answer === "always" && (pending.request.standing === false || given.values.some((value) => value !== null))) {
+        const yes = answer === "allow" || answer === "always" || answer === "always_everywhere";
+        if (!(fills && yes) && (values !== undefined || keep !== undefined || remember !== undefined)) throw new Error("This request takes no pasted value.");
+        const given = fills && yes ? pastedValues(fills, values, keep, pending.request.credential, remember) : undefined;
+        if (given && answer !== "allow" && (pending.request.standing === false || given.values.some((value) => value !== null))) {
           throw new Error(pending.alwaysRejection ?? "A pasted value is used once. Choose Fill.");
         }
         pending.settle(answer, given);
@@ -1944,14 +1959,17 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
      * without asking. With a yes come the pasted values, one place per fill and null where none was pasted, and
      * which of them to keep for this chat; they are returned to the caller alone and stored nowhere here.
      * @param {ChatInput & { site?: string, use?: ValueUse, fills?: ValueFillApproval[], limits?: ValueFillLimits }} input
-     * @returns {Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[] }>}
+     * @returns {Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[], scope?: "chat" | "always", remember?: boolean[], asked?: false }>}
      */
     async approveValues({ sessionId, site, use, fills, limits } = {}, { signal = new AbortController().signal } = {}) {
       const no = { approved: false, values: [], keep: [] };
       if (closed || resetting || (use === undefined ? typeof site !== "string" : !validValueUseTarget(use)) || !validValueFills(fills)) return no;
       const grant = await grantFor(sessionId);
-      const { answer, values, keep } = await approveValues(grant, { ...(use === undefined ? { site } : { use }), fills, limits }, signal);
-      return answer === "allow" || answer === "always" ? { approved: true, values, keep } : no;
+      const { answer, values, keep, remember, asked } = await approveValues(grant, { ...(use === undefined ? { site } : { use }), fills, limits }, signal);
+      if (answer !== "allow" && answer !== "always" && answer !== "always_everywhere") return no;
+      // How long the yes holds: this once, this chat (in memory here), or always (the host keeps it, for exactly this).
+      const scope = answer === "always_everywhere" ? "always" : answer === "always" ? "chat" : "once";
+      return { approved: true, values, keep, ...(scope === "once" ? {} : { scope }), ...(remember ? { remember } : {}), ...(asked === false ? { asked: false } : {}) };
     },
     /**
      * Every "Always" the person chose, in every chat: the chat it holds in, the site, the kind of field and the

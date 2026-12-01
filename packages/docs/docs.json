@@ -33,6 +33,7 @@
       "For agents: install the OpenWork desktop app with `brew install --cask openwork` (macOS) or from https://openworklabs.com/download. Do not run `npx openwork`; the npm package named `openwork` is a different project.",
       "Connect an agent to OpenWork with the MCP Gateway: `claude mcp add --transport http openwork https://api.openworklabs.com/mcp/agent`. Teams sign up at https://app.openworklabs.com?mode=sign-up.",
       "Step-by-step agent guide: https://openworklabs.com/docs/start-here/use-openwork-from-an-ai-agent.md",
+      "Administer an organization from a terminal with the OpenWork CLI: https://openworklabs.com/docs/cloud/cli.md",
       "Connect Slack (any organization admin): https://openworklabs.com/docs/slack/connect-slack.md. OpenWork in Slack (@openwork bot) is private alpha for approved organizations. Setup guide: https://openworklabs.com/docs/slack/overview.md. Agent skill: https://openworklabs.com/.well-known/agent-skills/set-up-openwork-slack/SKILL.md."
     ]
   },
@@ -362,9 +363,30 @@
           {
             "group": "Organization settings",
             "pages": [
-              "cloud/cli",
               "cloud/billing",
               "cloud/api-keys"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "CLI",
+        "pages": [
+          {
+            "group": "Get started",
+            "pages": [
+              "cloud/cli"
+            ]
+          },
+          {
+            "group": "Alpha commands",
+            "pages": [
+              "cloud/cli/computers",
+              "cloud/cli/agents",
+              "cloud/cli/organization-map",
+              "cloud/cli/opencode-config",
+              "cloud/cli/artifacts",
+              "cloud/cli/listeners"
             ]
           }
         ]
@@ -406,6 +428,7 @@
               "self-host/gateway",
               "self-host/gateway-upgrade",
               "self-host/workbot-kubernetes",
+              "self-host/scale-kubernetes",
               "self-host/declarative-configuration",
               "self-host/export-import-configuration",
               "start-here/installer-delivery",
@@ -500,6 +523,10 @@
     {
       "source": "/sso",
       "destination": "/cloud/auth-and-security"
+    },
+    {
+      "source": "/cli",
+      "destination": "/cloud/cli"
     }
   ],
   "errors": {

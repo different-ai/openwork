@@ -52,8 +52,11 @@ function v1() {
 }
 
 const current = () => {};
+/** How many times each chat's private input was let go of. */
+const cleared = () => ({ target: useComputerStore.getState().privateInputCleared[sessionId] ?? 0, other: useComputerStore.getState().privateInputCleared[other] ?? 0 });
 
 test("steer waits for both runtime dismissals and leaves another conversation, permission and private decision untouched", async () => {
+  const before = cleared();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const runtime = new Map([first, second, unrelated, privateDecision].map(question => [question.id, question]));
@@ -85,6 +88,8 @@ test("steer waits for both runtime dismissals and leaves another conversation, p
     await entered.promise;
     expect(events).toEqual(["list", `reject:${first.id}`]);
     expect(cache.getQueryData(questionKey(workspaceId, sessionId))).toEqual([first, second, privateDecision]);
+    // What was pasted into this chat's card is let go of before the steer is delivered, and no other chat's is.
+    expect(cleared()).toEqual({ target: before.target + 1, other: before.other });
   } finally {
     release.resolve();
   }
@@ -94,6 +99,24 @@ test("steer waits for both runtime dismissals and leaves another conversation, p
   expect(cache.getQueryData(questionKey(workspaceId, other))).toEqual([unrelated]);
   expect(cache.getQueryData(permissionKey(workspaceId, sessionId))).toEqual(permission);
   expect(useComputerStore.getState().requests[sessionId]).toBe(privateValue);
+  expect(cleared()).toEqual({ target: before.target + 1, other: before.other });
+});
+
+test("a steer lets go of the pasted private value even when it cannot reach the engine, and when there is no question", async () => {
+  const before = cleared();
+  useFetch(() => { throw new Error("offline"); });
+  seedCache();
+  await expect(submitAfterDismissingSessionQuestions(v1(), current, async () => "delivered")).rejects.toThrow("offline");
+  expect(cleared()).toEqual({ target: before.target + 1, other: before.other });
+  expect(useComputerStore.getState().requests[sessionId]).toBe(privateValue);
+
+  await expect(submitAfterDismissingSessionQuestions(v1(), () => { throw new Error("This conversation moved on."); }, async () => "delivered")).rejects.toThrow("moved on");
+  expect(cleared().target).toBe(before.target + 2);
+
+  useFetch(() => Response.json([unrelated]));
+  getReactQueryClient().removeQueries({ queryKey: questionKey(workspaceId, sessionId) });
+  expect(await submitAfterDismissingSessionQuestions(v1(), current, async () => "dismissed", async () => "unchanged dispatch")).toBe("unchanged dispatch");
+  expect(cleared()).toEqual({ target: before.target + 3, other: before.other });
 });
 
 for (const stillPending of [false, true]) {
@@ -117,7 +140,9 @@ for (const stillPending of [false, true]) {
       throw new Error(`Unexpected request ${request.method} ${path}`);
     });
     const cache = seedCache();
+    const before = cleared();
     const sending = submitAfterDismissingSessionQuestions(v1(), current, async () => { events.push("steer"); return "delivered"; });
+    expect(cleared().target).toBe(before.target + 1);
     const done = sending.then(value => ({ value }), (error: Error) => ({ error: error.message }));
     try {
       await rereadEntered.promise;

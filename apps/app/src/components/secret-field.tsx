@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react"
 import { Eye, EyeOff } from "lucide-react"
 import { SECRET_INPUT_ATTRIBUTES, SECRET_REGION_ATTRIBUTES, useMultilineSecretSupported, useSecretReveal } from "@openwork/ui/secret-input"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
@@ -53,7 +53,7 @@ export function SecretField({ id, label, labelHidden = false, labelClassName, de
     clear,
     focus: () => element()?.focus(),
   }))
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     if (input.current) input.current.value = ""
     if (area.current) area.current.value = ""
   }, [])

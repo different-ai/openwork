@@ -4,6 +4,8 @@ import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { normalizeHarnessFeedbackWebhook } from "../../harness-feedback/slack.js"
+import { publicLinearRoutingSettings } from "../../linear-issue-routing.js"
+import { linearRoutingSettingsSchema, registerLinearIssueRoutingRoutes } from "./linear-issue-routing.js"
 import { adminRoute } from "../../middleware/index.js"
 import { forbiddenSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import type { AuthContextVariables } from "../../session.js"
@@ -33,7 +35,7 @@ const routeErrors = {
   403: jsonResponse("The authenticated user is not an admin.", forbiddenSchema),
 }
 const errorSchema = (...codes: [string, ...string[]]) => z.object({ error: z.enum(codes), message: z.string() })
-const settingsSchema = z.object({
+const settingsSchema = linearRoutingSettingsSchema.extend({
   enabledAt: z.string().datetime().nullable(), plainConfigured: z.boolean(), slackConfigured: z.boolean(), leadsSlackConfigured: z.boolean(), jevConfigured: z.boolean(),
   updatedAt: z.string().datetime().nullable(), updatedBy: z.string().nullable(),
 })
@@ -41,7 +43,7 @@ const threadsSchema = z.object({
   threads: z.array(z.object({
     id: z.string(), plainThreadId: z.string(), workspaceId: z.string(), title: z.string(), preview: z.string().nullable(),
     category: z.enum(SUPPORT_TRIAGE_CATEGORIES).nullable(), status: z.enum(["pending", "processing", "completed", "failed"]),
-    createdAt: z.string().datetime(), attempts: z.number().int(),
+    createdAt: z.string().datetime(), attempts: z.number().int(), linearIssueUrl: z.string().nullable(),
   })),
   total: z.number().int(),
 })
@@ -49,13 +51,18 @@ const invalidResponse = jsonResponse("The request body is not valid.", errorSche
 const noStore: MiddlewareHandler = async (c, next) => { c.header("cache-control", "no-store"); await next() }
 
 export function registerAdminSupportTriageRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>,
-  { plainFetch, slackFetch }: { plainFetch?: typeof fetch; slackFetch?: typeof fetch } = {}) {
+  { plainFetch, slackFetch, linearFetch }: { plainFetch?: typeof fetch; slackFetch?: typeof fetch; linearFetch?: typeof fetch } = {}) {
+  registerLinearIssueRoutingRoutes(app, root, "support_triage", linearFetch)
+  const readLinear = () => publicLinearRoutingSettings("support_triage", linearFetch)
   app.get(`${root}/settings`, describeRoute({
     tags,
     summary: "Get support triage settings",
-    description: "Returns when support triage was turned on and whether the Plain key, the bugs and leads Slack webhooks and the evaluation service are configured. Saved credentials are never returned.",
+    description: "Returns when support triage was turned on, the selected Linear team, and whether the Plain key, the bugs and leads Slack webhooks and the evaluation service are configured. Saved credentials are never returned.",
     responses: { 200: jsonResponse("Support triage settings returned.", settingsSchema), ...routeErrors },
-  }), noStore, adminRoute(), async (c) => c.json(publicTriageSettings(await readTriageSettings())))
+  }), noStore, adminRoute(), async (c) => {
+    const [settings, linear] = await Promise.all([readTriageSettings(), readLinear()])
+    return c.json({ ...publicTriageSettings(settings), ...linear })
+  })
 
   app.put(`${root}/settings`, describeRoute({
     tags,
@@ -74,7 +81,7 @@ export function registerAdminSupportTriageRoutes<T extends { Variables: AuthCont
     try {
       const result = await updateTriageSettings(parsed.data, normalizeDenTypeId("user", c.get("user")?.id ?? ""))
       if (result.kind === "not_configured") return c.json({ error: "not_configured", message: "Connect Plain and configure Jev before turning on support triage." }, 409)
-      return c.json(publicTriageSettings(result.settings))
+      return c.json({ ...publicTriageSettings(result.settings), ...await readLinear() })
     } catch {
       return c.json({ error: "settings_unavailable", message: "Couldn’t save support triage settings. Try again." }, 503)
     }
