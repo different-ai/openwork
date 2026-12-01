@@ -6,7 +6,21 @@ import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"
 import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, openWorkConnectionTools, operationTool, personalAgentOperationAlwaysRefused, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
 import { listSponsoredAgentSkills } from "../personal-agents/agent-member.js"
-import { COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS, listRequestablePersonalAgentConnections, normalizedPersonalAgentConnectorName, personalAgentComputerOffered, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
+import {
+  CLOUD_CODING_AGENT_CONNECTION_ID,
+  CLOUD_CODING_AGENT_CONNECTION_NAME,
+  CLOUD_CODING_AGENT_TOOLS,
+  COMPUTER_CONNECTION_ID,
+  COMPUTER_CONNECTION_NAME,
+  COMPUTER_CONNECTION_TOOLS,
+  HARNESS_FEEDBACK_AGENT_TOOLS,
+  listRequestablePersonalAgentConnections,
+  normalizedPersonalAgentConnectorName,
+  personalAgentCloudCodingOffered,
+  personalAgentComputerOffered,
+  personalAgentConnectorAccess,
+} from "../personal-agents/connector-access.js"
+import { harnessFeedbackReadAvailableForMember } from "./harness-feedback-capabilities.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
 import { personalAgentExecutionContext } from "../personal-agents/permissions-dispatch.js"
 import { personalAgentToolTitle } from "../personal-agents/permissions-policy.js"
@@ -51,8 +65,15 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
         context: agentApprovalContext(execContext, execution),
       })
     : undefined
-  const [computerOffered, external, native, skills] = await Promise.all([
+  const [computerOffered, cloudCodingOffered, harnessFeedbackOffered, external, native, skills] = await Promise.all([
     personalAgentComputerOffered(ctx.organizationId),
+    personalAgentCloudCodingOffered(ctx.organizationId, ctx.principal.userId),
+    harnessFeedbackReadAvailableForMember({
+      organizationId: ctx.organizationId,
+      memberId: member.orgMembershipId,
+      userId: ctx.principal.userId,
+      resolvePlatformAdmin: ctx.resolvePlatformAdmin,
+    }),
     listRequestablePersonalAgentConnections(scope),
     listNativeProviderUsableEntries({ organizationId: ctx.organizationId, orgMembershipId: member.orgMembershipId, teamIds: member.teamIds }),
     execContext
@@ -81,10 +102,12 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
           tools: [
             ...openWorkConnectionTools(openWorkOperations(ctx)),
             ...(ctx.conversationMentionsEnabled ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
+            ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
           ],
         }]
       : []),
     ...(computerOffered && access.state(COMPUTER_CONNECTION_ID) === "off" ? [{ id: COMPUTER_CONNECTION_ID, name: COMPUTER_CONNECTION_NAME, tools: COMPUTER_CONNECTION_TOOLS }] : []),
+    ...(cloudCodingOffered && access.state(CLOUD_CODING_AGENT_CONNECTION_ID) === "off" ? [{ id: CLOUD_CODING_AGENT_CONNECTION_ID, name: CLOUD_CODING_AGENT_CONNECTION_NAME, tools: CLOUD_CODING_AGENT_TOOLS }] : []),
     ...native.filter((entry) => entry.connectedForMe && access.state(entry.id) === "off")
       .map((entry) => ({ id: entry.id, name: entry.name, operations: nativeOperations(ctx.catalog, entry.nativeProviderKey) })),
     ...external.map((connection) => ({ id: connection.id, name: connection.name, external: connection })),

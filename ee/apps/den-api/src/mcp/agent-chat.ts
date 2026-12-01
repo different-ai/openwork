@@ -5,6 +5,7 @@ import type { Hono } from "hono"
 import type { RequestIdVariables } from "hono/request-id"
 import { z } from "zod"
 import { mcpAuditPrincipal } from "../audit/mcp-service-audit.js"
+import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { env } from "../env.js"
 import { cachedOrganizationFeatureContext } from "../features.js"
 import { tokenRoute } from "../middleware/index.js"
@@ -17,6 +18,7 @@ import { primaryReadsMiddleware } from "../read-routing.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { executeCapabilityWithBudget, readRemoteSkillSource, type ExecuteCapabilityToolResult } from "./agent.js"
 import { registerAgentConnectorRequestTool, searchOffAgentTools, searchWords, wordScore } from "./agent-connector-request.js"
+import { harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getMcpResourceContext, mcpPrincipalCredentialId, verifyMcpRequest } from "./auth.js"
 import { createCapabilityRegistryContext, executeCapability, searchCapabilityRegistry, type CapabilitySourceKind } from "./capability-registry.js"
 import { mcpMemberForToken, resolveMcpMemberIdentity, type McpMemberIdentity } from "./external-capabilities.js"
@@ -29,7 +31,7 @@ import { rejectStandaloneSseResponse } from "./standalone-sse.js"
 import { personalAgentChatTurnId } from "./workbot-turn-limits.js"
 import { listTeamsForMember } from "../member-teams.js"
 
-const AGENT_CHAT_SOURCES: readonly CapabilitySourceKind[] = ["catalog", "native", "externalMcp"]
+const AGENT_CHAT_SOURCES: readonly CapabilitySourceKind[] = ["catalog", "native", "externalMcp", "harnessFeedback"]
 
 function textResult(value: unknown, isError = false) {
   const part: { type: "text"; text: string } = { type: "text", text: JSON.stringify(value) }
@@ -55,10 +57,18 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
     const scopes = principal.scopes
     const redirectUriBase = resolvePublicOrigin(raw, env.apiPublicUrl)
     const internalApp: InternalApp = app
-    const [catalog, { features: organizationFeatures, organizationToolPermissions }] = await Promise.all([
+    const [catalog, { features: organizationFeatures, organizationToolPermissions }, harnessFeedback] = await Promise.all([
       getCatalog<unknown>(internalApp, c.env),
       cachedOrganizationFeatureContext(organizationId, principal.userId),
+      harnessFeedbackAvailable(principal),
     ])
+    const cloudCodingOn = Boolean(organizationFeatures.cloudCoding && organizationFeatures.agentCloudCoding)
+    const cloudCodingCaller = cloudCodingOn ? await resolveCloudCodingCaller(principal, raw.headers) : null
+    const sourceKinds: CapabilitySourceKind[] = [
+      ...AGENT_CHAT_SOURCES,
+      ...(organizationFeatures.conversationMentions ? ["remoteSession" as const] : []),
+      ...(cloudCodingOn ? ["cloudCoding" as const] : []),
+    ]
     const capabilityContext = createCapabilityRegistryContext({
       app: internalApp,
       env: c.env,
@@ -66,13 +76,14 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       principal,
       organizationId,
       member,
+      cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
       organizationFeatures,
       organizationToolPermissions,
       audit: mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) }),
       usageSource: "agent",
-      sourceKinds: organizationFeatures.conversationMentions ? [...AGENT_CHAT_SOURCES, "remoteSession"] : AGENT_CHAT_SOURCES,
+      sourceKinds,
     })
     const server = new McpServer({ name: "openwork-agent-chat", version: "1.0.0" })
     const loadSkills = async () => {
@@ -176,6 +187,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       return { ...result, isError: result.isError === true }
     })
     registerAgentConnectorRequestTool(server, { execution: { kind: "chat", id: turnId }, capabilityContext, member })
+    if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     const transport = new StreamableHTTPTransport()
     await server.connect(transport)
     return await transport.handleRequest(c) ?? new Response(null, { status: 204 })

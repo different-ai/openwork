@@ -16,6 +16,8 @@ import type { ExternalConnectionStatus } from "../../mcp/external-capabilities.j
 import { DEN_MCP_WRITE_SCOPE } from "../../mcp/scopes.js"
 import { scoreText, tokenize, type CapabilityMatch } from "../../mcp/search.js"
 import { LIMITED_AGENT_RUN_MESSAGE } from "../../mcp/workbot-turn-limits.js"
+import { CLOUD_CODING_AGENT_CONNECTION_ID, CLOUD_CODING_AGENT_CONNECTION_NAME, CLOUD_CODING_AGENT_TOOLS } from "../../personal-agents/connector-access.js"
+import { toolPermissionRefusal } from "../../tool-permissions/dispatch.js"
 import { getCloudCodingReadiness } from "../access.js"
 import { findCloudCodingRepository, listCloudCodingRepositories, readInstalledRepository } from "../installation.js"
 import { createCloudCodingTask, findCloudCodingTask, renewCloudCodingSetupCode, type CloudCodingTaskOrigin, type CloudCodingTaskRow } from "../tasks.js"
@@ -193,7 +195,19 @@ async function startTask(ctx: CapabilityRegistryContext, scope: Scope, caller: C
 }
 
 async function available(ctx: CapabilityRegistryContext) {
-  return Boolean(ctx.cloudCodingCaller) && ctx.member !== null && await organizationFeatureEnabled(ctx.organizationId, "cloudCoding", { userId: ctx.principal.userId })
+  if (!ctx.cloudCodingCaller || !ctx.member) return false
+  if (ctx.agentExecution && !await organizationFeatureEnabled(ctx.organizationId, "agentCloudCoding", { userId: ctx.principal.userId })) {
+    return false
+  }
+  return organizationFeatureEnabled(ctx.organizationId, "cloudCoding", { userId: ctx.principal.userId })
+}
+
+function cloudCodingAgentTool(action: Action) {
+  return CLOUD_CODING_AGENT_TOOLS.find((tool) => tool.name === `cloud-coding:${action}`) ?? {
+    name: `cloud-coding:${action}`,
+    title: action === "start" ? "Start a code change" : action === "status" ? "Check code change status" : "List Cloud coding repositories",
+    annotations: { readOnlyHint: action !== "start" },
+  }
 }
 
 export const cloudCodingSource: CapabilitySource = {
@@ -206,6 +220,8 @@ export const cloudCodingSource: CapabilitySource = {
   search: async (ctx, query, limit) => {
     const tokens = tokenize(query)
     if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || tokens.length === 0 || !await available(ctx)) return []
+    const visible = await ctx.agentToolFilter(CLOUD_CODING_AGENT_CONNECTION_ID)
+    if (!visible) return []
     const scoreStart = scoreText(tokenize(`cloud-coding:start ${definitions.start.aliases}`), tokenize(definitions.start.summary), tokens)
     const readiness = ctx.member && scoreStart === 0 ? await getCloudCodingReadiness({
       organizationId: ctx.organizationId, memberId: ctx.member.orgMembershipId, userId: ctx.principal.userId,
@@ -215,6 +231,7 @@ export const cloudCodingSource: CapabilitySource = {
     return actionSchema.options.flatMap((action): CapabilityMatch[] => {
       const { args, summary, result, aliases } = definitions[action]
       const name = `cloud-coding:${action}`
+      if (!visible(name)) return []
       const score = scoreText(tokenize(`${name} ${aliases}`), tokenize(summary), tokens, repositoryTokens)
         + (query.trim().toLowerCase() === name ? 100 : 0)
       if (score <= 0) return []
@@ -229,7 +246,21 @@ export const cloudCodingSource: CapabilitySource = {
     if (parsed.kind !== "cloudCoding" || !caller || !ctx.member || !await available(ctx)) return unknownCapabilityResult(input.name)
     const scope = { organizationId: ctx.organizationId, memberId: ctx.member.orgMembershipId, userId: ctx.principal.userId }
     const action: Action = parsed.action
-    if (action === "start") {
+    if (ctx.agentExecution) {
+      const refusal = await toolPermissionRefusal({
+        scopes: ctx.principal.scopes,
+        connection: { id: CLOUD_CODING_AGENT_CONNECTION_ID, name: CLOUD_CODING_AGENT_CONNECTION_NAME, organizationId: ctx.organizationId },
+        tool: cloudCodingAgentTool(action),
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
+      })
+      if (refusal) return output(refusal, true)
+      if (action === "start") {
+        if (input.requireReadOnly) return failure("policy_blocked", "Starting a code change isn't a read-only action.")
+        if (!ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return failure("insufficient_mcp_scope", "Starting a code change requires write access.", { requiredScope: DEN_MCP_WRITE_SCOPE })
+      }
+    } else if (action === "start") {
       if (ctx.limitedAgentRun) return failure("policy_blocked", LIMITED_AGENT_RUN_MESSAGE)
       if (input.requireReadOnly) return failure("policy_blocked", "Starting a code change isn't a read-only action.")
       if (!ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return failure("insufficient_mcp_scope", "Starting a code change requires write access.", { requiredScope: DEN_MCP_WRITE_SCOPE })

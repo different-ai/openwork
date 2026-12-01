@@ -159,6 +159,51 @@ test("standing chat never follows a redirect from the scoped MCP path", async (t
   assert.deepEqual(paths, ["/mcp/agent-chat"])
 })
 
+test("standing chat passes harness_feedback through when Den offers it", async (t) => {
+  const calls: string[] = []
+  const handler = createMcpHandler(() => {
+    const server = new Server({ name: "gateway", version: "1" }, { capabilities: { tools: {} } })
+    server.setRequestHandler("tools/list", async () => ({
+      tools: ["search_capabilities", "execute_capability", "request_agent_connector_access", "harness_feedback", "write_file"].map(name => ({
+        name,
+        inputSchema: { type: "object", properties: {} },
+      })),
+    }))
+    server.setRequestHandler("tools/call", async ({ params }) => {
+      calls.push(params.name)
+      return { content: [{ type: "text", text: "Recorded" }] }
+    })
+    return server
+  }, { legacy: "stateless" })
+  t.after(() => handler.close())
+  const origin = await listen(t, (incoming) => handler.fetch(incoming))
+  const store = new Store(nodeSqlite(":memory:"))
+  t.after(() => store.close())
+  let step = 0
+  const runner = new Runner({
+    ...basic,
+    store,
+    agentChatMcp: agentChatMcpConnector(origin),
+    model: {
+      complete: async (input) => {
+        assert.deepEqual(input.tools.map(tool => tool.name), ["search_capabilities", "execute_capability", "request_agent_connector_access", "harness_feedback"])
+        return { text: "Reported", toolCalls: step++ === 0 ? [{ name: "harness_feedback", id: "hf-1", input: {} }] : [], usage }
+      },
+    },
+  })
+  const app = createApp({ store, runner, apiToken })
+  const client = createHeadlessRunnerClient({
+    config: { url: "https://runner.example.test", token: apiToken },
+    maxTokenTtlMs: 1000,
+    mintToken: async () => assert.fail("should not mint a generic token"),
+    fetch: (url, init) => app.request(String(url), init),
+  })
+  assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "standing@example", title: "Standing agent" })).ok)
+  assert.ok((await client.sendAgentChatTurn({ sessionId, messageId: "hf", prompt: "Work", agentChatToken })).ok)
+  await runner.idle()
+  assert.deepEqual(calls, ["harness_feedback"])
+})
+
 test("the protocol does not fall back or accept success from a runner that ignores the profile", async () => {
   const requests: unknown[] = []
   const client = createHeadlessRunnerClient({ config: { url: "https://runner.example.test", token: apiToken }, maxTokenTtlMs: 1000,
