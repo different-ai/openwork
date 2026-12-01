@@ -12,6 +12,7 @@ import {
   CONFIG_CHANGE_REQUEST_OPEN_STATUSES,
   CONFIG_DECISIONS_FILE_FORMAT,
   EMPTY_CONFIG_DECISIONS,
+  collectConfigSkillFileRefs,
   configBlobSchema,
   flattenConfigAreas,
   isConfigRef,
@@ -64,7 +65,7 @@ import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./a
 import { ConfigApplyError } from "./areas/route-support.js"
 import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
 import { ConfigArchiveError, serializeConfigBlobForDownload, type ConfigDownloadPayload } from "./archive.js"
-import { checkSkillFileBlobs, storeSkillFileBlob, verifyStoredSkillFiles, type MissingSkillFile } from "../skill-file-blobs.js"
+import { checkSkillFileBlobs, readLegacyInlineSkillFiles, storeSkillFileBlob, verifyStoredSkillFiles, type MissingSkillFile } from "../skill-file-blobs.js"
 import { SKILL_FILE_MAX_BYTES, checkSkillFileEntries, sha256Hex } from "../skill-files.js"
 import {
   baseHash as computeBaseHash,
@@ -1223,6 +1224,17 @@ function revertBlob(snapshot: unknown, afterRevs: Record<string, string>): unkno
   return { ...parsed.data, areas: nestConfigAreas(areas), secrets: undefined }
 }
 
+async function materializeLegacySkillBlobs(organizationId: OrganizationId, blob: ConfigBlob): Promise<void> {
+  const collected = collectConfigSkillFileRefs(blob)
+  if (collected.refs.length === 0) return
+  const presence = await checkSkillFileBlobs(organizationId, collected.refs)
+  if (presence.missing.length === 0) return
+  const legacy = await readLegacyInlineSkillFiles(organizationId, presence.missing)
+  for (const bytes of legacy.values()) {
+    await storeSkillFileBlob(organizationId, bytes)
+  }
+}
+
 export async function revertChangeRequest(org: ConfigOrganization, id: string, caller: ConfigCaller): Promise<ConfigChangeRequestSummary> {
   const row = await loadVisible(org.id, id, caller)
   if (row.status !== "applied" && row.status !== "failed") {
@@ -1238,6 +1250,8 @@ export async function revertChangeRequest(org: ConfigOrganization, id: string, c
     }
   }
   await authorizeWrites(caller, row.areas)
+  const snapshotEnvelope = parseEnvelope(row.beforeSnapshot)
+  if (snapshotEnvelope.ok) await materializeLegacySkillBlobs(org.id, snapshotEnvelope.value.blob)
   const runs = await listApplyRuns(org.id, row.id, db.$primary)
   const afterRevs: Record<string, string> = {}
   for (const run of [...runs].reverse()) Object.assign(afterRevs, run.report.afterRevs ?? {})
@@ -1546,6 +1560,7 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
       items: [...(checked.before.get(key) ?? [])].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
     }))
     const beforeSnapshot = await assembleBlob(target, snapshotAreas, [])
+    await materializeLegacySkillBlobs(organizationId, beforeSnapshot)
     if (!await releaseClaimKeepLease(claim, { beforeSnapshot })) return null
   }
 

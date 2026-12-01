@@ -35,7 +35,7 @@ import { ConfigApplyError, applyWithSteps, isJsonObject, ownManagerAccessPreflig
 import { CONFIG_BLOB_MAX_BYTES, type ConfigBlobItem } from "@openwork/types/den/config-blobs"
 import { itemRev } from "../engine/canonical.js"
 import { readLegacyInlineSkillFiles, skillPayloadWithContents } from "../../skill-file-blobs.js"
-import { normalizedSkillPayloadFiles, skillFilesFromPayload } from "../../skill-files.js"
+import { normalizedSkillPayloadFiles, skillFileText, skillFilesFromPayload } from "../../skill-files.js"
 
 const AREA = "plugins.skills"
 
@@ -159,7 +159,9 @@ export async function computeLegacySkillTargetRevs(input: {
         ...payload,
         files: entries.map((entry) => {
           const inline = inlineByHash.get(entry.sha256)
-          return inline ? { path: entry.path, text: Buffer.from(inline).toString("utf8") } : entry
+          if (!inline) return entry
+          const text = skillFileText(inline)
+          return text !== null ? { path: entry.path, text } : { path: entry.path, base64: Buffer.from(inline).toString("base64") }
         }),
       })
       if (!hydrated) continue

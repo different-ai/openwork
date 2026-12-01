@@ -15,7 +15,7 @@ import { createHash } from "node:crypto"
 import { after, test } from "node:test"
 import { inflateRawSync } from "node:zlib"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { ConfigApplyRunTable, ConfigBlobExportTable, ConfigChangeRequestTable, SkillFileBlobTable } from "@openwork-ee/den-db/schema"
+import { ConfigApplyRunTable, ConfigBlobExportTable, ConfigChangeRequestTable, ConfigObjectVersionTable, SkillFileBlobTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   CONFIG_ARCHIVE_ASSETS_PREFIX,
@@ -777,4 +777,67 @@ test("pre-PR inline exports and before-snapshots re-import and restore without f
   const revertPlan = expectStatus(await api("GET", `/v1/config-blobs/change-requests/${revertId}/plan`), 200)
   assert.equal(field(revertPlan, "plan", "summary", "blocking"), 0, JSON.stringify(revertPlan))
   assert.equal(field(revertPlan, "plan", "summary", "update"), 1, JSON.stringify(revertPlan))
+
+  // Case 5: Updating and reverting a pre-#7604 skill whose supporting file only lives inline in config_object_version (not in skill_file_blob).
+  const legacyName = `legacy-inline-db-${den.stamp}`
+  const legacyText = "# Legacy inline file\nStored before skill_file_blob existed.\n"
+  const legacyHash = sha256(new Uint8Array(Buffer.from(legacyText, "utf8")))
+  expectStatus(await api("POST", "/v1/plugins", {
+    name: legacyName,
+    components: [{
+      type: "skill",
+      input: {
+        rawSourceText: `---\nname: ${legacyName}\ndescription: Legacy inline DB skill.\n---\n\nOriginal.`,
+        normalizedPayloadJson: { files: [{ path: "references/legacy.md", text: legacyText }] },
+      },
+    }],
+  }), 201)
+  const legacyExport = await rawRequest({ session: owner }, orgId, "GET", "/v1/config-blobs/export?areas=plugins.skills")
+  const legacyItem = list(field(legacyExport.json, "areas", "plugins", "skills", "items")).find((item) => item.name === legacyName)
+  assert.ok(legacyItem)
+  const legacySkillId = normalizeDenTypeId("configObject", text(legacyItem.id, "legacy skill id"))
+  // Rewrite DB version to legacy inline `{ path, text }` and remove its skill_file_blob row.
+  await db.update(ConfigObjectVersionTable)
+    .set({ normalizedPayloadJson: { files: [{ path: "references/legacy.md", text: legacyText }] } })
+    .where(eq(ConfigObjectVersionTable.configObjectId, legacySkillId))
+  await db.delete(SkillFileBlobTable)
+    .where(and(eq(SkillFileBlobTable.organizationId, normalizeDenTypeId("organization", orgId)), eq(SkillFileBlobTable.sha256, legacyHash)))
+
+  // Apply a Config update that replaces the skill's file, then revert it.
+  const updateLegacyBlob = structuredClone(legacyExport.json)
+  const legacySkillArea = field(updateLegacyBlob, "areas", "plugins", "skills")
+  assert.ok(typeof legacySkillArea === "object" && legacySkillArea !== null && !Array.isArray(legacySkillArea))
+  const updatedLegacyItem = list(field(legacySkillArea, "items")).find((item) => item.name === legacyName)
+  assert.ok(updatedLegacyItem)
+  const updatedLegacyContent = field(updatedLegacyItem, "spec", "content")
+  assert.ok(typeof updatedLegacyContent === "object" && updatedLegacyContent !== null && !Array.isArray(updatedLegacyContent))
+  Object.assign(updatedLegacyContent, {
+    rawSourceText: `---\nname: ${legacyName}\ndescription: Legacy inline DB skill.\n---\n\nReplaced.`,
+    payload: { files: [{ path: "references/new.md", text: "# New file\n" }] },
+  })
+  Object.assign(legacySkillArea, { items: [updatedLegacyItem] })
+
+  const legacyUpdateSub = expectStatus(await api("POST", "/v1/config-blobs/change-requests", { blob: updateLegacyBlob, mode: "merge", title: "Replace legacy inline skill" }), 202)
+  const legacyUpdateId = text(field(legacyUpdateSub, "changeRequest", "id"), "legacy update id")
+  await settle(api, legacyUpdateId)
+  const legacyUpdatePlan = expectStatus(await api("GET", `/v1/config-blobs/change-requests/${legacyUpdateId}/plan`), 200)
+  assert.equal(field(legacyUpdatePlan, "plan", "summary", "blocking"), 0, JSON.stringify(legacyUpdatePlan))
+  expectStatus(await api("POST", `/v1/config-blobs/change-requests/${legacyUpdateId}/apply`, { planHash: text(field(legacyUpdatePlan, "plan", "planHash"), "legacy update planHash") }), 200)
+  const legacyUpdateApplied = await settle(api, legacyUpdateId)
+  assert.equal(field(legacyUpdateApplied, "changeRequest", "status"), "applied", JSON.stringify(legacyUpdateApplied))
+
+  const legacyReverted = expectStatus(await api("POST", `/v1/config-blobs/change-requests/${legacyUpdateId}/revert`), 201)
+  const legacyRevertId = text(field(legacyReverted, "changeRequest", "id"), "legacy revert id")
+  const legacyRevertAnalyzed = await settle(api, legacyRevertId)
+  assert.equal(field(legacyRevertAnalyzed, "changeRequest", "status"), "needs_review", JSON.stringify(legacyRevertAnalyzed))
+  const legacyRevertPlan = expectStatus(await api("GET", `/v1/config-blobs/change-requests/${legacyRevertId}/plan`), 200)
+  assert.equal(field(legacyRevertPlan, "plan", "summary", "blocking"), 0, JSON.stringify(legacyRevertPlan))
+  expectStatus(await api("POST", `/v1/config-blobs/change-requests/${legacyRevertId}/apply`, { planHash: text(field(legacyRevertPlan, "plan", "planHash"), "legacy revert planHash") }), 200)
+  const legacyRevertApplied = await settle(api, legacyRevertId)
+  assert.equal(field(legacyRevertApplied, "changeRequest", "status"), "applied", JSON.stringify(legacyRevertApplied))
+
+  const mcpToken = await den.mintMcpToken(owner, orgId)
+  const restoredFile = await den.callMcpTool(mcpToken, "get_skill", { name: legacyName, file: "references/legacy.md" })
+  assert.equal(restoredFile.isError, false, restoredFile.raw.slice(0, 300))
+  assert.equal(restoredFile.text, legacyText)
 })
