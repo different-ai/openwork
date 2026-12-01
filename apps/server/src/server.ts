@@ -3,7 +3,7 @@ import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-cata
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
-import { privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
+import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
 import { runtimeStorageDir } from "./runtime-db.js";
@@ -3532,6 +3532,11 @@ function createRoutes(
     const report = privateValueFillReportSchema.safeParse(await ctx.request.json().catch(() => null));
     if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
     return jsonResponse(await managedDesktopPolicy(config).recordPrivateValueFill(report.data));
+  });
+  addRoute(routes, "POST", "/managed-policy/private-values/event", "client", async (ctx) => {
+    const report = privateValueEventReportSchema.safeParse(await ctx.request.json().catch(() => null));
+    if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
+    return jsonResponse(await managedDesktopPolicy(config).recordPrivateValueEvent(report.data));
   });
   addRoute(routes, "GET", "/managed-policy/website-rules", "client", async () =>
     jsonResponse({ rules: await managedDesktopPolicy(config).websiteRules() }));

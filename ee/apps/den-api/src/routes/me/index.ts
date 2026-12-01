@@ -4,14 +4,14 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER } from "@openwork/types/den/managed-opencode-config"
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, agentPermissionRulesForClient } from "@openwork/types/den/agent-permissions"
 import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
-import { PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills"
+import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueEventReportSchema, privateValueFillReportResponseSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills"
 import { desktopConfigSchema } from "@openwork/types/den/desktop-policies"
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { OPENWORK_DOWNLOAD_URL } from "../../CONSTS.js"
 import { recordProfileUpdated } from "../../audit/domain/account.js"
-import { privateValueFillEvent } from "../../audit/domain/private-values.js"
+import { privateValueChangeEvent, privateValueFillEvent } from "../../audit/domain/private-values.js"
 import { recordSessionOrganizationEntered } from "../../audit/domain/sessions.js"
 import { auditText } from "../../audit/domain/snapshot.js"
 import { appendAuditChanges, auditChangeCapture } from "../../audit/request-capture.js"
@@ -536,6 +536,35 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       if (!capture) return c.json({ recorded: false })
       const { organization } = c.get("organizationContext")
       const event = privateValueFillEvent(organization.id, c.req.valid("json"))
+      if (!event) return c.json({ recorded: false })
+      const ids = await db.transaction((tx) => appendAuditChanges(tx, capture, [event]))
+      return c.json({ recorded: ids.length > 0 })
+    },
+  )
+
+  app.post(
+    PRIVATE_VALUE_EVENTS_ROUTE,
+    describeDesktopRoute({
+      tags: ["Users"],
+      operationId: "reportPrivateValueChoice",
+      "x-mcp": false,
+      summary: "Report a kept private-value choice",
+      description: "Records in the organization audit log that the signed-in person kept, ended or removed a choice about private values on their desktop: an Always for one source and use, a remembered source command, or a program let back into the agent's terminal. Only the kind, a site or program name and the field are sent; never a value, command arguments, a URL path or a request body. Available only when private values are on for the organization.",
+      responses: {
+        200: jsonResponse("Whether the choice was recorded in the organization audit log.", privateValueFillReportResponseSchema),
+        400: jsonResponse("The report was invalid.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to report a choice.", unauthorizedSchema),
+        404: jsonResponse("The organization is unavailable or private values are off.", z.object({ error: z.enum(["organization_not_found", "feature_disabled"]), feature: z.string().optional() })),
+      },
+    }),
+    orgMemberRoute(),
+    requireFeature("privateValues"),
+    jsonValidator(privateValueEventReportSchema.refine(({ id }) => auditText(id) === id, { path: ["id"], message: "Invalid report identifier." })),
+    async (c) => {
+      const capture = auditChangeCapture(c)
+      if (!capture) return c.json({ recorded: false })
+      const { organization } = c.get("organizationContext")
+      const event = privateValueChangeEvent(organization.id, c.req.valid("json"))
       if (!event) return c.json({ recorded: false })
       const ids = await db.transaction((tx) => appendAuditChanges(tx, capture, [event]))
       return c.json({ recorded: ids.length > 0 })

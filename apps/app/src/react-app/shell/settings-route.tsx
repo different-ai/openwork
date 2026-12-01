@@ -116,7 +116,7 @@ import { ClaudeImportView } from "@/react-app/domains/settings/pages/claude-impo
 import { AppearanceView } from "@/react-app/domains/settings/pages/appearance-view";
 import { KeyboardShortcutsView } from "@/react-app/domains/settings/pages/keyboard-shortcuts-view";
 import { ComputerUseView } from "@/react-app/domains/settings/pages/computer-use-view";
-import { RememberedFileSends, RememberedFileSharing } from "@/react-app/domains/settings/pages/computer-use-view";
+import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/react-app/domains/settings/pages/computer-use-view";
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
@@ -2349,6 +2349,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             />
             <RememberedFileSharing />
             <RememberedFileSends client={openworkClient} />
+            <PrivateValues />
           </SettingsStack>
         );
       case "ai":

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserSecrets } from "./browser-secrets.mjs";
 import { createPrivateValueUse } from "./private-value-use.mjs";
-import { requestWithValues, scrubValues } from "./value-use.mjs";
+import { requestDigest, requestWithValues, scrubValues } from "./value-use.mjs";
 
 const SESSION = "s1";
 // Made up for the test.
@@ -68,9 +68,10 @@ test("a program runs with a value from a command in its environment, after one c
 
 test("a request carries a pasted value at its header place, and the card names the method and the URL without its query", async () => {
   const { calls, asked, notes, use } = world({ approve: async () => ({ approved: true, values: [PASTED], keep: [false] }) });
-  const result = await use({ values: [{ name: "TOKEN", ask: "Example token" }], request: { method: "GET", url: "https://api.example.com/v1/me?x=1", headers: { Authorization: "Bearer {{TOKEN}}" } } });
+  const request = { method: "GET", url: "https://api.example.com/v1/me?x=1", headers: { Authorization: "Bearer {{TOKEN}}" } };
+  const result = await use({ values: [{ name: "TOKEN", ask: "Example token" }], request });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(asked[0].request, { use: { kind: "request", method: "GET", url: "https://api.example.com/v1/me", origin: "https://api.example.com" }, fills: [{ field: "header Authorization", ask: "Example token" }] });
+  assert.deepEqual(asked[0].request, { use: { kind: "request", method: "GET", url: "https://api.example.com/v1/me", origin: "https://api.example.com", digest: requestDigest(request) }, fills: [{ field: "header Authorization", ask: "Example token" }] });
   assert.deepEqual(calls[1][2], [{ name: "TOKEN", value: PASTED }]);
   assert.equal(notes[0].source, "paste");
   assert.equal(notes[0].site, "GET https://api.example.com/v1/me");
