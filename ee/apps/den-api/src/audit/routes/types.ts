@@ -18,6 +18,7 @@ export type AuditRouteDeclaration = Readonly<{
   external?: string
   jobOutcome?: string
   readOnly?: true
+  attemptsOnly?: true
   notes?: string
 }>
 
@@ -39,7 +40,8 @@ export const AUDIT_ROUTE_EVENT_SUFFIXES: Readonly<Record<AuditRouteClass, readon
 }
 
 export function auditRouteEventTypes(declaration: AuditRouteDeclaration): string[] {
-  return AUDIT_ROUTE_EVENT_SUFFIXES[declaration.class].map((suffix) => `${declaration.action}.${suffix}`)
+  const suffixes = declaration.attemptsOnly ? ["attempted"] : AUDIT_ROUTE_EVENT_SUFFIXES[declaration.class]
+  return suffixes.map((suffix) => `${declaration.action}.${suffix}`)
 }
 
 export type AuditExclusion = Readonly<{ method: AuditRouteMethod; path: string; reason: string }>

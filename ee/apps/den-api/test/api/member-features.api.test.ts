@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { inArray } from "@openwork-ee/den-db/drizzle"
+import { Hono } from "hono"
+import { eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { PlatformAuditEventTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, summary, text } from "./harness.js"
@@ -47,6 +48,28 @@ test("the public feature read that desktops poll writes no audit row, while othe
   const afterReads = await audited()
   assert.equal(afterReads.features, 0)
   assert.equal(afterReads.bootstrap, before.bootstrap + 1)
+})
+
+test("public version polls retain failed and denied requests", async () => {
+  const route = "/v1/app-version"
+  const rows = () => db.$primary.select({ status: PlatformAuditEventTable.status })
+    .from(PlatformAuditEventTable).where(eq(PlatformAuditEventTable.route, route))
+  const before = await rows()
+  assert.equal((await den.request(null, "GET", route)).status, 200)
+  assert.deepEqual(await rows(), before)
+
+  const { auditRequestMiddleware } = await import("../../src/audit/request-capture.js")
+  for (const status of [403, 503] as const) {
+    const failed = new Hono()
+    failed.use("*", auditRequestMiddleware)
+    failed.get(route, (c) => c.body(null, status))
+    assert.equal((await failed.request(route)).status, status)
+  }
+  const after = await rows()
+  assert.equal(after.length, before.length + 2)
+  for (const status of [403, 503]) {
+    assert.equal(after.filter((row) => row.status === status).length, before.filter((row) => row.status === status).length + 1)
+  }
 })
 
 test("only a platform administrator can read or change a member's features", async () => {
