@@ -6,6 +6,7 @@ import { COMPUTER_CONNECTION_ID, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAM
 import { personalAgentExecutionContext, personalAgentPolicyRefusal } from "./permissions-dispatch.js"
 
 export { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME }
+export { REMOTE_SESSION_AGENT_TOOLS, personalAgentRemoteSessionToolForExecution, remoteSessionAgentTool } from "./remote-session-policy.js"
 
 export function isBuiltInAgentConnection(connectionId: string): boolean {
   return connectionId === OPENWORK_CONNECTION_ID

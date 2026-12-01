@@ -1,9 +1,11 @@
 import {
   boundRemoteSessionsResponseSchema,
+  memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
   remoteSessionTailResponseSchema,
   type BoundRemoteSession,
+  type MemberSessionListResponse,
   type RemoteSessionStreamSnapshotEvent,
   type RemoteSessionStreamUpdateEvent,
   type RemoteSessionTailResponse,
@@ -3815,6 +3817,13 @@ export function createDenClient(options: {
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
         method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
       });
+    },
+
+    async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/sessions", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return memberSessionListResponseSchema.parse(payload);
     },
 
     async getBoundRemoteSessions(

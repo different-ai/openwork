@@ -1,31 +1,241 @@
+import {
+  filterMemberSessions,
+  memberSessionToConversationReference,
+  sanitizeConversationTitle,
+} from "@openwork/types/conversation-references";
+import type { MemberSession } from "@openwork/types/den/remote-sessions";
+import { Laptop, Lock, MessageSquare, X } from "lucide-react";
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
-import type { TextComposerProps } from "@/react-app/kernel/text-composer-slot";
+import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
 import { QuestionPanel } from "../../modals/question-modal";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
-import { LexicalPromptEditor } from "./editor";
+import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-suggestion-menu";
+import { LexicalPromptEditor, type LexicalPromptEditorHandle } from "./editor";
+import type { MentionTrigger } from "./mention-suggestions";
 
 const NO_MENTIONS = {};
 
-export function TextComposer({ label, draft, onDraftChange, onSend, disabled, sending, question, topAccessory, status, sendLabel, onStop }: TextComposerProps) {
+function emptyMentionReason(mentions: TextComposerConversationMentions, query: string) {
+  if (query.trim()) return { locked: false, text: t("agents.mentions_empty_search") };
+  if (mentions.data?.ceiling === "off") return { locked: true, text: t("agents.mentions_empty_org_off") };
+  const hasEnabled = (mentions.data?.computers ?? []).some((computer) => computer.effectiveAccess !== "off");
+  if (!hasEnabled) return { locked: true, text: t("agents.mentions_empty_devices_off") };
+  return { locked: false, text: t("agents.mentions_empty") };
+}
+
+export function TextComposer({
+  label,
+  draft,
+  onDraftChange,
+  onSend,
+  disabled,
+  sending,
+  question,
+  topAccessory,
+  status,
+  sendLabel,
+  onStop,
+  conversationMentions,
+}: TextComposerProps) {
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<LexicalPromptEditorHandle | null>(null);
+  const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [highlighted, setHighlighted] = useState(0);
+
+  const mentionsEnabled = Boolean(conversationMentions?.enabled && !disabled && !sending && !question);
+  const mentionOpen = mentionsEnabled && mentionTrigger !== null && dismissedAt !== mentionTrigger.offset;
+
+  const selectedKeys = useMemo(
+    () => new Set((conversationMentions?.references ?? []).map((item) => item.key)),
+    [conversationMentions?.references],
+  );
+  const matchedSessions = useMemo(
+    () => (mentionOpen && conversationMentions
+      ? filterMemberSessions(conversationMentions.sessions, mentionTrigger.query, { excludeKeys: selectedKeys })
+      : []),
+    [mentionOpen, conversationMentions, mentionTrigger?.query, selectedKeys],
+  );
+  const activeIndex = highlighted < matchedSessions.length ? highlighted : 0;
+
+  const notifyMentionOpen = useCallback((open: boolean) => {
+    conversationMentions?.onOpenChange?.(open);
+  }, [conversationMentions]);
+
+  const handleInlineMentionChange = useCallback((trigger: MentionTrigger | null) => {
+    if (!mentionsEnabled) {
+      setMentionTrigger(null);
+      notifyMentionOpen(false);
+      return;
+    }
+    const nextDismissed = !trigger || (dismissedAt !== null && trigger.offset !== dismissedAt) ? null : dismissedAt;
+    setMentionTrigger(trigger);
+    setDismissedAt(nextDismissed);
+    setHighlighted(0);
+    notifyMentionOpen(trigger !== null && nextDismissed !== trigger.offset);
+  }, [mentionsEnabled, dismissedAt, notifyMentionOpen]);
+
+  const selectSession = useCallback((session: MemberSession) => {
+    if (!conversationMentions) return;
+    const reference = memberSessionToConversationReference(session);
+    if (!reference) return;
+    conversationMentions.onAddReference(reference);
+    const updated = editorRef.current?.replaceInlineMentionWithText(`@${reference.title}`);
+    if (updated !== null && updated !== undefined) onDraftChange(updated);
+    setMentionTrigger(null);
+    setDismissedAt(null);
+    setHighlighted(0);
+    notifyMentionOpen(false);
+  }, [conversationMentions, onDraftChange, notifyMentionOpen]);
+
+  const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!mentionOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setDismissedAt(mentionTrigger.offset);
+      notifyMentionOpen(false);
+      return;
+    }
+    if (matchedSessions.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      setHighlighted((activeIndex + 1) % matchedSessions.length);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      setHighlighted((activeIndex - 1 + matchedSessions.length) % matchedSessions.length);
+      return;
+    }
+    if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.stopPropagation();
+      const chosen = matchedSessions[activeIndex] ?? matchedSessions[0];
+      if (chosen) selectSession(chosen);
+    }
+  };
+
   const canSend = !disabled && !sending && !question && draft.trim().length > 0;
-  const submit = () => { if (canSend) void onSend(); };
+  const submit = () => {
+    if (!canSend) return;
+    setMentionTrigger(null);
+    setDismissedAt(null);
+    notifyMentionOpen(false);
+    void onSend();
+  };
+
+  const references = conversationMentions?.references ?? [];
+  const empty = conversationMentions && mentionTrigger ? emptyMentionReason(conversationMentions, mentionTrigger.query) : null;
 
   return (
     <ComposerFrame topAccessory={<>
       {question ? <div data-composer-interaction="question"><QuestionPanel key={question.requestId} {...question} variant="composer" /></div> : null}
       {topAccessory}
     </>}>
-      <div className="px-4 pt-3 pb-2">
+      <div ref={anchorRef} onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
+        {conversationMentions && (
+          <ComposerSuggestionMenu
+            open={mentionOpen}
+            quiet
+            anchor={anchorRef}
+            onDismiss={() => {
+              setDismissedAt(mentionTrigger?.offset ?? -1);
+              notifyMentionOpen(false);
+            }}
+          >
+            <div role="listbox" aria-label={t("agents.mentions_label")} data-agent-conversation-mentions className="flex flex-col gap-0.5">
+              {conversationMentions.loading && !conversationMentions.data ? (
+                <div role="status" aria-label={t("agents.mentions_loading")} className="flex flex-col gap-2 px-2 py-2">
+                  <Skeleton className="h-4 w-44" />
+                  <Skeleton className="h-4 w-36" />
+                </div>
+              ) : conversationMentions.error && !conversationMentions.data ? (
+                <div role="status" className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-dls-secondary">
+                  <span>{t("agents.mentions_load_failed")}</span>
+                  <Button variant="ghost" size="sm" type="button" onClick={conversationMentions.onRetry}>
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : matchedSessions.length === 0 ? (
+                <div role="status" className="flex items-center gap-2 px-2 py-1.5 text-xs text-dls-secondary">
+                  {empty?.locked ? <Lock aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+                  <span>{empty?.text}</span>
+                </div>
+              ) : (
+                matchedSessions.map((session, index) => {
+                  const title = sanitizeConversationTitle(session.title);
+                  const meta = [session.computerLabel, session.workspaceName].filter(Boolean).join(" · ");
+                  const active = index === activeIndex;
+                  return (
+                    <button
+                      key={session.key}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      data-agent-conversation-option={session.key}
+                      onMouseEnter={() => setHighlighted(index)}
+                      onClick={() => selectSession(session)}
+                      className={composerSuggestionRowClass(active)}
+                    >
+                      <MessageSquare aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-dls-secondary" />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-[13px] font-medium leading-snug text-dls-text">{title}</span>
+                        {meta ? (
+                          <span className="flex items-center gap-1 truncate text-xs text-dls-secondary">
+                            <Laptop aria-hidden="true" className="size-3 shrink-0" />
+                            <span className="truncate">{meta}</span>
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </ComposerSuggestionMenu>
+        )}
+        {references.length > 0 && conversationMentions ? (
+          <div data-agent-conversation-chips className="mb-2 flex flex-wrap gap-1.5">
+            {references.map((reference) => (
+              <span
+                key={reference.key}
+                className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-md bg-dls-surface px-2 text-xs text-dls-text border border-dls-border"
+                title={reference.computerLabel ? `${reference.title} (${reference.computerLabel})` : reference.title}
+              >
+                <MessageSquare aria-hidden="true" className="size-3 shrink-0 text-dls-secondary" />
+                <span className="truncate font-medium">{reference.title}</span>
+                {reference.computerLabel ? <span className="truncate text-dls-secondary">· {reference.computerLabel}</span> : null}
+                <button
+                  type="button"
+                  onClick={() => conversationMentions.onRemoveReference(reference.key)}
+                  aria-label={t("agents.mentions_remove", { title: reference.title })}
+                  className="grid size-4 shrink-0 place-items-center rounded text-dls-secondary hover:text-dls-text"
+                >
+                  <X aria-hidden="true" className="size-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
         <LexicalPromptEditor
+          ref={editorRef}
           value={draft}
           mentions={NO_MENTIONS}
           readOnly={sending}
-          submitDisabled={false}
+          submitDisabled={mentionOpen && matchedSessions.length > 0}
           ariaLabel={label}
           placeholder={label}
           onChange={onDraftChange}
+          onInlineMentionChange={mentionsEnabled ? handleInlineMentionChange : undefined}
           onSubmit={submit}
         />
         <div data-composer-toolbar className="mt-2 flex items-center justify-end gap-2">

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { conversationReferencesSchema } from "@openwork/types/conversation-references"
 import {
   automationDetailSchema,
   automationExecutionTargetSchema,
@@ -341,6 +342,7 @@ export type PersonalAgentChatResponse = z.infer<typeof personalAgentChatResponse
 export const sendPersonalAgentChatMessageSchema = z.object({
   clientMessageId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).transform((value) => value.toLowerCase()),
   message: z.string().trim().min(1).max(16_000),
+  references: conversationReferencesSchema.optional(),
 }).strict()
 export type SendPersonalAgentChatMessage = z.infer<typeof sendPersonalAgentChatMessageSchema>
 
@@ -354,6 +356,7 @@ export const personalAgentChatTurnSchema = z.object({
   id: z.string(),
   clientMessageId: z.string(),
   message: z.string(),
+  references: conversationReferencesSchema.optional(),
   status: z.enum(["running", "succeeded", "failed"]),
   reply: z.string().nullable(),
   parts: z.array(personalAgentChatPartSchema).max(REMOTE_SESSION_TRANSCRIPT_PARTS_MAX).optional(),
