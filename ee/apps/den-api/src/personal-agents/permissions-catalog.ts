@@ -18,7 +18,7 @@ import { externalToolsSearchCacheKey } from "../mcp/external-capabilities.js"
 import { getExternalToolsSearchCache, setExternalToolsSearchCache } from "../mcp/external-tools-search-cache.js"
 import { nativeOperations } from "../mcp/native-capabilities.js"
 import { env } from "../env.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, operationTool } from "./builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, operationTool, personalAgentOperationAlwaysRefused } from "./builtin-connection.js"
 import { listSponsoredAgentSkills } from "./agent-member.js"
 import { canManagePersonalAgent, type PersonalAgentAccess, type PersonalAgentCaller } from "./access.js"
 import { organizationToolRule, personalAgentOrganizationRules, personalAgentToolRule } from "./org-rules.js"
@@ -83,9 +83,12 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
   const callerPolicies = [...teamPolicies?.values() ?? [], ...memberPolicies?.values() ?? []]
   const logins = organization.sharedLogins ? await personalAgentSharedLogins(caller.organizationId, agent.agentId) : null
   const available = filterPersonalAgents(filterGmailThreadRead(operations, gmailThreadRead), true)
-  const openWork = available.filter((operation) => !isCredentialBoundNativeOperation(operation) && catalogOperationAvailableToCapabilities({
-    generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled, managedDeploymentsEnabled, usageSource: "agent",
-  }, operation))
+  const openWork = available.filter((operation) =>
+    !isCredentialBoundNativeOperation(operation)
+    && !personalAgentOperationAlwaysRefused(operation)
+    && catalogOperationAvailableToCapabilities({
+      generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled, managedDeploymentsEnabled, usageSource: "agent",
+    }, operation))
   const connectionTools = (connectionId: string, tools: readonly ListedTool[], connectionBlocksTool: (toolName: string) => boolean) => {
     const state = personalAgentConnectorState(agent, policy, connectionId)
     const onlyChosenTools = state === "off" && policy.connections[connectionId] === "ask"

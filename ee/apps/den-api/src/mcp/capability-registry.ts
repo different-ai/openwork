@@ -14,7 +14,7 @@ import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
 import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterMicrosoftGraphResources, filterPersonalAgents, filterTeamsMeetingTranscripts } from "./catalog-availability.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
@@ -543,7 +543,7 @@ const catalogSource: CapabilitySource = {
     const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
     if (!visible) return []
     return searchCapabilities(
-      openWorkOperations(ctx).filter((operation) => visible(operation.name)),
+      openWorkOperations(ctx).filter((operation) => visible(operation.name) && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
       query,
       limit,
     ).map((match) => ({ ...match, scriptPath: codemodeScriptPath("den", match.name) }))
@@ -552,7 +552,10 @@ const catalogSource: CapabilitySource = {
     const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
     return visible ? leavesFromBuilt(buildDenCatalogToolTree({
       ...ctx,
-      catalog: ctx.catalog.filter((operation) => catalogOperationAvailableToCapabilities(ctx, operation) && visible(operation.name)),
+      catalog: ctx.catalog.filter((operation) =>
+        catalogOperationAvailableToCapabilities(ctx, operation)
+        && visible(operation.name)
+        && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
     })) : []
   },
   execute: async (ctx, parsed, input) => {
