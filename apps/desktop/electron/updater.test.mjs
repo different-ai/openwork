@@ -13,6 +13,7 @@ import {
   evaluateUpdateOsSupport,
   macOSVersionToDarwinMinimum,
   parseManifestMinimumOs,
+  resolveCompatibleArchitectureDownloadUrl,
   UNSUPPORTED_OS_UPDATE_REASON,
 } from "./os-version-gate.mjs";
 import {
@@ -1554,6 +1555,224 @@ describe("OS version comparison and macOS minimum update gate", () => {
       assert.equal(listed.ok, true);
       assert.deepEqual(listed.releases.map((entry) => entry.version), ["0.18.75"]);
     } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed on unreadable minimum OS values and handles macOS 10.16 compatibility mode", () => {
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0-beta" },
+        { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+      ).supported,
+      false,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumSystemVersion: "not-a-version" },
+        { platform: "darwin", systemVersion: "14.5", osRelease: "23.5.0" },
+      ).supported,
+      false,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0", minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "10.16", osRelease: "23.4.0" },
+      ).supported,
+      true,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0", minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "10.16", osRelease: "21.6.0" },
+      ).supported,
+      false,
+    );
+  });
+
+  it("strips inline YAML comments when parsing minimum OS fields", () => {
+    const parsed = parseManifestMinimumOs([
+      "version: 0.19.0",
+      "minimumSystemVersion: 22.0.0 # darwin 22 = macOS 13",
+      "minimumMacOSVersion: '13.0' # floor",
+    ].join("\n"));
+    assert.deepEqual(parsed, {
+      minimumSystemVersion: "22.0.0",
+      minimumMacOSVersion: "13.0",
+    });
+  });
+
+  it("falls back to the current version's matching-arch DMG when latest requires a newer macOS", () => {
+    const manifest13 = [
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-arm64-0.19.0.dmg",
+      "minimumSystemVersion: 22.0.0",
+      "minimumMacOSVersion: '13.0'",
+    ].join("\n");
+    const mac12 = resolveCompatibleArchitectureDownloadUrl({
+      rawManifest: manifest13,
+      selectedUrl: "openwork-mac-arm64-0.19.0.dmg",
+      version: "0.18.75",
+      assetName: "openwork-mac-arm64-0.18.75.dmg",
+      releaseDownloadBaseUrl: "https://github.com/different-ai/openwork/releases/latest/download",
+      runtime: { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+    });
+    assert.equal(mac12.fallbackToCurrentVersion, true);
+    assert.equal(
+      mac12.url,
+      "https://github.com/different-ai/openwork/releases/download/v0.18.75/openwork-mac-arm64-0.18.75.dmg",
+    );
+
+    const mac13 = resolveCompatibleArchitectureDownloadUrl({
+      rawManifest: manifest13,
+      selectedUrl: "openwork-mac-arm64-0.19.0.dmg",
+      version: "0.18.75",
+      assetName: "openwork-mac-arm64-0.18.75.dmg",
+      releaseDownloadBaseUrl: "https://github.com/different-ai/openwork/releases/latest/download",
+      runtime: { platform: "darwin", systemVersion: "13.6.9", osRelease: "22.6.0" },
+    });
+    assert.equal(mac13.fallbackToCurrentVersion, false);
+    assert.equal(
+      mac13.url,
+      "https://github.com/different-ai/openwork/releases/latest/download/openwork-mac-arm64-0.19.0.dmg",
+    );
+  });
+
+  it("returns the unsupported-OS message when a stale recovery selection becomes incompatible", async () => {
+    let manifestBody = [
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-x64-0.19.0.dmg",
+      "    sha512: aaa",
+    ].join("\n");
+    const { tempDir, handlers, calls } = await registerFakeUpdaterIpc(
+      {
+        version: "0.19.0",
+        platform: "darwin",
+        systemVersion: "12.7.6",
+        osRelease: "21.6.0",
+        electronNet: {
+          fetch: async () => ({ ok: true, status: 200, text: async () => manifestBody }),
+        },
+      },
+      { arch: "x64" },
+    );
+    try {
+      const listed = await handlers.get("openwork:recovery:list")(null, { versions: ["0.19.0"] });
+      assert.deepEqual(listed.releases.map((entry) => entry.version), ["0.19.0"]);
+
+      manifestBody = [
+        "version: 0.19.0",
+        "files:",
+        "  - url: openwork-mac-x64-0.19.0.dmg",
+        "    sha512: aaa",
+        "minimumSystemVersion: 22.0.0",
+        "minimumMacOSVersion: '13.0'",
+      ].join("\n");
+      const used = await handlers.get("openwork:recovery:use")(null, "0.19.0");
+      assert.deepEqual(used, {
+        ok: false,
+        reason: UNSUPPORTED_OS_UPDATE_REASON,
+        unsupportedOs: true,
+      });
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses packaged recovery install when updater check reports an incompatible OS", async () => {
+    const manifestBody = [
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-x64-0.19.0.dmg",
+      "    sha512: aaa",
+    ].join("\n");
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc(
+      {
+        version: "0.19.0",
+        platform: "darwin",
+        systemVersion: "12.7.6",
+        osRelease: "21.6.0",
+        electronNet: {
+          fetch: async () => ({ ok: true, status: 200, text: async () => manifestBody }),
+        },
+      },
+      { arch: "x64" },
+    );
+    try {
+      await handlers.get("openwork:recovery:list")(null, { versions: ["0.19.0"] });
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: {
+          version: "0.19.0",
+          minimumSystemVersion: "22.0.0",
+          minimumMacOSVersion: "13.0",
+        },
+      });
+      const used = await handlers.get("openwork:recovery:use")(null, "0.19.0");
+      assert.deepEqual(used, { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON });
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("disarms autoInstallOnAppQuit on win32 when a non-preserving check reports no update", async () => {
+    const { tempDir, handlers, updater } = await registerFakeUpdaterIpc({
+      version: "0.17.1",
+      platform: "win32",
+      osRelease: "10.0.22621",
+    });
+    try {
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      updater.checkForUpdates = async () => ({ isUpdateAvailable: false, updateInfo: { version: "0.17.0" } });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, false);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+        ok: false,
+        reason: "update-not-downloaded",
+      });
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs once per skipped version even when alternating between two unsupported versions", async () => {
+    const { tempDir, handlers, updater } = await registerFakeUpdaterIpc({
+      version: "0.19.0",
+      platform: "darwin",
+      systemVersion: "12.7.6",
+      osRelease: "21.6.0",
+    });
+    const infoLines = [];
+    const originalInfo = console.info;
+    console.info = (...args) => infoLines.push(args.join(" "));
+    try {
+      const check = handlers.get("openwork:updater:check");
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.0", minimumSystemVersion: "22.0.0", minimumMacOSVersion: "13.0" },
+      });
+      await check(null, "stable");
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.1", minimumSystemVersion: "22.0.0", minimumMacOSVersion: "13.0" },
+      });
+      await check(null, "stable");
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.0", minimumSystemVersion: "22.0.0", minimumMacOSVersion: "13.0" },
+      });
+      await check(null, "stable");
+      const skipLines = infoLines.filter((line) => line.startsWith("[updater] skipping update "));
+      assert.equal(skipLines.length, 2);
+    } finally {
+      console.info = originalInfo;
       await rm(tempDir, { recursive: true, force: true });
     }
   });

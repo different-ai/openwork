@@ -1,35 +1,43 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  compareOsVersions,
+  macOSVersionToDarwinMinimum,
+  stripInlineYamlComment,
+} from "../../apps/desktop/electron/os-version-gate.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_BUILDER_BASE_CONFIG = join(REPO_ROOT, "apps/desktop/electron-builder.base.yml");
+const DEFAULT_DESKTOP_PACKAGE_JSON = join(REPO_ROOT, "apps/desktop/package.json");
+
+export { macOSVersionToDarwinMinimum };
 
 function walk(dir) {
   const entries = [];
   for (const entry of readdirSync(dir)) {
-    const entryPath = join(dir, entry);
-    const stat = statSync(entryPath);
-    if (stat.isDirectory()) entries.push(...walk(entryPath));
-    else if (stat.isFile()) entries.push(entryPath);
+    const path = join(dir, entry);
+    const stat = statSync(path);
+    if (stat.isDirectory()) entries.push(...walk(path));
+    else if (stat.isFile()) entries.push(path);
   }
   return entries;
 }
 
-function isUpdaterManifest(filePath) {
-  return /^(?:latest|cloud|enterprise).*\.ya?ml$/.test(basename(filePath));
+function isUpdaterManifest(path) {
+  return /^(?:latest|cloud|enterprise).*\.ya?ml$/.test(basename(path));
 }
 
 function isMacUpdaterManifest(name) {
   return /-mac\.ya?ml$/i.test(basename(name));
 }
 
-function isReleaseAsset(filePath) {
-  if (isUpdaterManifest(filePath)) return false;
-  if (!basename(filePath).startsWith("openwork-")) return false;
-  return /\.(AppImage|blockmap|dmg|exe|rpm|zip)$/i.test(filePath) || /\.tar\.gz$/i.test(filePath);
+function isReleaseAsset(path) {
+  if (isUpdaterManifest(path)) return false;
+  if (!basename(path).startsWith("openwork-")) return false;
+  return /\.(AppImage|blockmap|dmg|exe|rpm|zip)$/i.test(path) || /\.tar\.gz$/i.test(path);
 }
 
 function runGh(args) {
@@ -38,8 +46,7 @@ function runGh(args) {
 }
 
 function unquoteYamlScalar(value) {
-  const trimmed = String(value || "").trim();
-  return trimmed.replace(/^['"]|['"]$/g, "");
+  return stripInlineYamlComment(value);
 }
 
 function parseYamlScalar(value) {
@@ -56,27 +63,43 @@ function quoteYamlScalar(value) {
   return string;
 }
 
-export function macOSVersionToDarwinMinimum(macOSVersion) {
-  const normalized = unquoteYamlScalar(macOSVersion);
-  if (!/^\d+(?:\.\d+)*$/.test(normalized)) return null;
-  const macMajor = Number(normalized.split(".")[0]);
-  if (!Number.isInteger(macMajor)) return null;
-  if (macMajor >= 11 && macMajor <= 15) return `${macMajor + 9}.0.0`;
-  if (macMajor >= 26) return `${macMajor - 1}.0.0`;
-  return null;
+export function readConfiguredElectronMajor(packageJsonPath = DEFAULT_DESKTOP_PACKAGE_JSON) {
+  if (!packageJsonPath || !existsSync(packageJsonPath)) return null;
+  const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"));
+  const raw = pkg?.devDependencies?.electron ?? pkg?.dependencies?.electron;
+  if (typeof raw !== "string") return null;
+  const match = raw.match(/(\d+)\.\d+\.\d+/);
+  return match ? Number(match[1]) : null;
 }
 
 export function readConfiguredMacMinimumSystemVersion(configPath = DEFAULT_BUILDER_BASE_CONFIG) {
   if (!configPath || !existsSync(configPath)) return null;
   const raw = readFileSync(configPath, "utf8");
-  let inMacSection = false;
+  let macIndent = null;
+  let childIndent = null;
   for (const line of raw.split(/\r?\n/)) {
-    if (/^[A-Za-z][A-Za-z0-9_-]*:\s*(?:#.*)?$/.test(line)) {
-      inMacSection = /^mac:\s*(?:#.*)?$/.test(line);
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (macIndent === null) {
+      if (/^\s*mac:\s*(?:#.*)?$/.test(line)) {
+        macIndent = indent;
+        childIndent = null;
+      }
       continue;
     }
-    if (!inMacSection) continue;
-    const match = line.match(/^  minimumSystemVersion:\s*(.+?)\s*(?:#.*)?$/);
+    if (indent <= macIndent) {
+      if (/^\s*mac:\s*(?:#.*)?$/.test(line)) {
+        macIndent = indent;
+        childIndent = null;
+      } else {
+        macIndent = null;
+        childIndent = null;
+      }
+      continue;
+    }
+    if (childIndent === null) childIndent = indent;
+    if (indent !== childIndent) continue;
+    const match = line.trim().match(/^minimumSystemVersion:\s*(.+)$/);
     if (match) {
       const value = unquoteYamlScalar(match[1]);
       return value || null;
@@ -85,8 +108,48 @@ export function readConfiguredMacMinimumSystemVersion(configPath = DEFAULT_BUILD
   return null;
 }
 
-export function parseManifest(filePath) {
-  const raw = readFileSync(filePath, "utf8");
+export function assertValidMacDarwinMinimum(name, value) {
+  const normalized = unquoteYamlScalar(value);
+  if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+    throw new Error(
+      `${name} has invalid minimumSystemVersion "${value}"; macOS feeds must use a 3-part Darwin kernel version (e.g. 22.0.0 for macOS 13).`,
+    );
+  }
+  const major = Number(normalized.split(".")[0]);
+  if (!Number.isInteger(major) || major < 20) {
+    throw new Error(
+      `${name} has non-Darwin minimumSystemVersion "${normalized}" (major ${major} < 20); use Darwin kernel version (e.g. 22.0.0 for macOS 13), not macOS product version.`,
+    );
+  }
+  return normalized;
+}
+
+export function assertMacMinimumOsPolicy({ electronMajor, configuredMacMinOs }) {
+  if (configuredMacMinOs) {
+    const darwin = macOSVersionToDarwinMinimum(configuredMacMinOs);
+    if (!darwin) {
+      throw new Error(`Unsupported mac.minimumSystemVersion: "${configuredMacMinOs}".`);
+    }
+    if (electronMajor !== null && electronMajor >= 44) {
+      const comparison = compareOsVersions(configuredMacMinOs, "13.0");
+      if (comparison === null || comparison < 0) {
+        throw new Error(
+          `Electron ${electronMajor} requires mac.minimumSystemVersion >= 13.0, got "${configuredMacMinOs}".`,
+        );
+      }
+    }
+    return { configuredMacMinOs, darwinMinimum: darwin };
+  }
+  if (electronMajor !== null && electronMajor >= 44) {
+    throw new Error(
+      `Electron ${electronMajor} requires mac.minimumSystemVersion (e.g. "13.0") in apps/desktop/electron-builder.base.yml.`,
+    );
+  }
+  return { configuredMacMinOs: null, darwinMinimum: null };
+}
+
+export function parseManifest(path) {
+  const raw = readFileSync(path, "utf8");
   const parsed = { files: [] };
   let currentFile = null;
 
@@ -115,9 +178,9 @@ export function parseManifest(filePath) {
     }
   }
 
-  if (!parsed.version) throw new Error(`Missing version in ${filePath}`);
+  if (!parsed.version) throw new Error(`Missing version in ${path}`);
   if (!Array.isArray(parsed.files) || parsed.files.length === 0) {
-    throw new Error(`Missing files in ${filePath}`);
+    throw new Error(`Missing files in ${path}`);
   }
   return parsed;
 }
@@ -173,17 +236,39 @@ function mergeConsistentField(name, manifests, field) {
 export function applyMacMinimumOsToManifest(name, manifest, configuredMacMinOs) {
   if (!isMacUpdaterManifest(name)) return manifest;
   const result = { ...manifest };
-  const minimumMacOSVersion = result.minimumMacOSVersion || configuredMacMinOs || null;
-  if (minimumMacOSVersion) {
-    result.minimumMacOSVersion = minimumMacOSVersion;
-    if (!result.minimumSystemVersion) {
-      const darwinMinimum = macOSVersionToDarwinMinimum(minimumMacOSVersion);
-      if (!darwinMinimum) {
-        throw new Error(`${name} has unsupported mac.minimumSystemVersion: ${minimumMacOSVersion}`);
-      }
-      result.minimumSystemVersion = darwinMinimum;
-    }
+
+  if (result.minimumSystemVersion) {
+    result.minimumSystemVersion = assertValidMacDarwinMinimum(name, result.minimumSystemVersion);
   }
+
+  if (configuredMacMinOs) {
+    const expectedDarwin = macOSVersionToDarwinMinimum(configuredMacMinOs);
+    if (!expectedDarwin) {
+      throw new Error(`${name} has unsupported mac.minimumSystemVersion: ${configuredMacMinOs}`);
+    }
+    if (result.minimumMacOSVersion && result.minimumMacOSVersion !== configuredMacMinOs) {
+      throw new Error(
+        `${name} has minimumMacOSVersion "${result.minimumMacOSVersion}", which disagrees with configured mac.minimumSystemVersion "${configuredMacMinOs}".`,
+      );
+    }
+    if (result.minimumSystemVersion && result.minimumSystemVersion !== expectedDarwin) {
+      throw new Error(
+        `${name} has minimumSystemVersion "${result.minimumSystemVersion}", which disagrees with expected Darwin floor "${expectedDarwin}" for macOS "${configuredMacMinOs}".`,
+      );
+    }
+    result.minimumMacOSVersion = configuredMacMinOs;
+    result.minimumSystemVersion = expectedDarwin;
+    return result;
+  }
+
+  if (result.minimumMacOSVersion && !result.minimumSystemVersion) {
+    const darwinMinimum = macOSVersionToDarwinMinimum(result.minimumMacOSVersion);
+    if (!darwinMinimum) {
+      throw new Error(`${name} has unsupported minimumMacOSVersion: ${result.minimumMacOSVersion}`);
+    }
+    result.minimumSystemVersion = darwinMinimum;
+  }
+
   return result;
 }
 
@@ -218,32 +303,37 @@ export function mergeManifests(name, paths, { configuredMacMinOs = null } = {}) 
   return applyMacMinimumOsToManifest(name, merged, configuredMacMinOs);
 }
 
-export function stampMacMinimumOsInFile(filePath, configuredMacMinOs) {
-  if (!configuredMacMinOs || !isMacUpdaterManifest(filePath)) return false;
-  const darwinMinimum = macOSVersionToDarwinMinimum(configuredMacMinOs);
-  if (!darwinMinimum) {
-    throw new Error(`${filePath} has unsupported mac.minimumSystemVersion: ${configuredMacMinOs}`);
-  }
-  const raw = readFileSync(filePath, "utf8");
+export function stampMacMinimumOsInFile(path, configuredMacMinOs) {
+  if (!configuredMacMinOs || !isMacUpdaterManifest(path)) return false;
+  const existing = parseManifest(path);
+  const validated = applyMacMinimumOsToManifest(basename(path), existing, configuredMacMinOs);
+  const raw = readFileSync(path, "utf8");
   const lines = raw.split(/\r?\n/).filter((line, index, all) => !(index === all.length - 1 && line === ""));
   const filtered = lines.filter(
     (line) => !/^minimum(?:System|MacOS)Version:\s*/.test(line),
   );
   const releaseDateIndex = filtered.findIndex((line) => /^releaseDate:\s*/.test(line));
   const additions = [
-    `minimumSystemVersion: ${quoteYamlScalar(darwinMinimum)}`,
-    `minimumMacOSVersion: ${quoteYamlScalar(configuredMacMinOs)}`,
+    `minimumSystemVersion: ${quoteYamlScalar(validated.minimumSystemVersion)}`,
+    `minimumMacOSVersion: ${quoteYamlScalar(validated.minimumMacOSVersion)}`,
   ];
   if (releaseDateIndex >= 0) {
     filtered.splice(releaseDateIndex, 0, ...additions);
   } else {
     filtered.push(...additions);
   }
-  writeFileSync(filePath, `${filtered.join("\n")}\n`, "utf8");
+  writeFileSync(path, `${filtered.join("\n")}\n`, "utf8");
+  const reparsed = parseManifest(path);
+  if (
+    reparsed.minimumSystemVersion !== validated.minimumSystemVersion
+    || reparsed.minimumMacOSVersion !== validated.minimumMacOSVersion
+  ) {
+    throw new Error(`Failed to verify stamped minimum OS fields in ${path}.`);
+  }
   return true;
 }
 
-export function validateManifest(name, manifest) {
+export function validateManifest(name, manifest, { configuredMacMinOs = null, electronMajor = null } = {}) {
   const distribution = name.startsWith("cloud")
     ? "cloud"
     : name.startsWith("enterprise")
@@ -264,6 +354,17 @@ export function validateManifest(name, manifest) {
         throw new Error(`${name} is missing ${arch} artifacts.`);
       }
     }
+    if (manifest.minimumSystemVersion) {
+      assertValidMacDarwinMinimum(name, manifest.minimumSystemVersion);
+    }
+    const { darwinMinimum } = assertMacMinimumOsPolicy({ electronMajor, configuredMacMinOs });
+    if (configuredMacMinOs) {
+      if (manifest.minimumSystemVersion !== darwinMinimum || manifest.minimumMacOSVersion !== configuredMacMinOs) {
+        throw new Error(
+          `${name} must declare minimumSystemVersion=${darwinMinimum} and minimumMacOSVersion=${configuredMacMinOs}.`,
+        );
+      }
+    }
   }
   if (feedName === "latest.yml") {
     for (const arch of ["win-arm64", "win-x64"]) {
@@ -280,11 +381,22 @@ export function validateManifest(name, manifest) {
   }
 }
 
+export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  try {
+    return realpathSync(resolve(argv1)) === realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return pathToFileURL(resolve(argv1)).href === moduleUrl;
+  }
+}
+
 function main(argv) {
   const stampMacosOnly = argv.includes("--stamp-macos-manifests");
   const manifestsOnly = argv.includes("--manifests-only");
   const positional = argv.filter((arg) => arg !== "--manifests-only" && arg !== "--stamp-macos-manifests");
+  const electronMajor = readConfiguredElectronMajor();
   const configuredMacMinOs = readConfiguredMacMinimumSystemVersion();
+  const { darwinMinimum } = assertMacMinimumOsPolicy({ electronMajor, configuredMacMinOs });
 
   if (stampMacosOnly) {
     const [distRootArg] = positional;
@@ -292,10 +404,22 @@ function main(argv) {
       console.error("Usage: node scripts/release/publish-electron-assets.mjs --stamp-macos-manifests <dist-root>");
       process.exit(2);
     }
-    if (!configuredMacMinOs) return;
+    if (!configuredMacMinOs) {
+      console.info(
+        `[publish-electron-assets] Electron ${electronMajor ?? "unknown"}: mac.minimumSystemVersion is unset; leaving macOS manifests without a minimum OS floor.`,
+      );
+      return;
+    }
     const distRoot = resolve(distRootArg);
-    for (const filePath of walk(distRoot).filter((candidate) => isUpdaterManifest(candidate) && isMacUpdaterManifest(candidate))) {
-      stampMacMinimumOsInFile(filePath, configuredMacMinOs);
+    const macManifests = walk(distRoot).filter((candidate) => isUpdaterManifest(candidate) && isMacUpdaterManifest(candidate));
+    if (macManifests.length === 0) {
+      throw new Error(`No macOS updater manifests found under ${distRoot} to stamp with macOS ${configuredMacMinOs}.`);
+    }
+    for (const path of macManifests) {
+      stampMacMinimumOsInFile(path, configuredMacMinOs);
+      console.info(
+        `[publish-electron-assets] stamped ${basename(path)} with minimumSystemVersion=${darwinMinimum} minimumMacOSVersion=${configuredMacMinOs}`,
+      );
     }
     return;
   }
@@ -320,10 +444,10 @@ function main(argv) {
   const releaseAssets = files.filter(isReleaseAsset);
   const manifestsByName = new Map();
 
-  for (const filePath of files.filter(isUpdaterManifest)) {
-    const name = basename(filePath);
+  for (const path of files.filter(isUpdaterManifest)) {
+    const name = basename(path);
     const current = manifestsByName.get(name) || [];
-    current.push(filePath);
+    current.push(path);
     manifestsByName.set(name, current);
   }
 
@@ -343,14 +467,20 @@ function main(argv) {
 
   for (const [name, paths] of [...manifestsByName.entries()].sort()) {
     const manifest = mergeManifests(name, paths, { configuredMacMinOs });
-    validateManifest(name, manifest);
+    validateManifest(name, manifest, { configuredMacMinOs, electronMajor });
     const outputPath = join(outputDir, name);
     mkdirSync(dirname(outputPath), { recursive: true });
     writeFileSync(outputPath, stringifyManifest(manifest), "utf8");
+    if (isMacUpdaterManifest(name) && configuredMacMinOs) {
+      const reparsed = parseManifest(outputPath);
+      if (reparsed.minimumSystemVersion !== darwinMinimum || reparsed.minimumMacOSVersion !== configuredMacMinOs) {
+        throw new Error(`Serialized ${name} failed minimum OS verification.`);
+      }
+    }
     runGh(["release", "upload", releaseTag, `${outputPath}#${name}`, "--repo", repo, "--clobber"]);
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isExecutedAsMain()) {
   main(process.argv.slice(2));
 }

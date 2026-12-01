@@ -8,7 +8,7 @@ import {
   evaluateUpdateOsSupport,
   parseManifestMinimumOs,
   readRuntimeSystemVersion,
-  UNSUPPORTED_OS_UPDATE_REASON,
+  unsupportedOsUpdateReason,
 } from "./os-version-gate.mjs";
 import {
   cacheVerifiedRecoveryArtifact,
@@ -363,7 +363,7 @@ export function registerUpdaterIpc({
   let macStagedVersion = null;
   let stagedUpdate = null;
   let stagedUpdateInfo = null;
-  let lastLoggedUnsupportedOsKey = null;
+  const loggedUnsupportedOsKeys = new Set();
   let recoveryReleases = [];
   const recoveryWitness = { installRequests: [], openedArtifactUrls: [], quitRequested: false };
   let updaterOperationQueue = Promise.resolve();
@@ -382,8 +382,8 @@ export function registerUpdaterIpc({
       : `OS kernel ${osSupport.minimumSystemVersion}`;
     const running = osSupport.runningVersion ?? "unknown";
     const key = `${version ?? "unknown"}:${required}:${running}`;
-    if (lastLoggedUnsupportedOsKey === key) return;
-    lastLoggedUnsupportedOsKey = key;
+    if (loggedUnsupportedOsKeys.has(key)) return;
+    loggedUnsupportedOsKeys.add(key);
     console.info(
       `[updater] skipping update ${version ?? "unknown"}: requires ${required} (running ${running})`,
     );
@@ -528,27 +528,34 @@ export function registerUpdaterIpc({
     updater.autoInstallOnAppQuit = true;
   }
 
-  async function resolveRecoveryArtifact(version) {
-    if (!electronNet?.fetch) return null;
+  async function inspectRecoveryArtifact(version) {
+    if (!electronNet?.fetch) return { artifact: null, unsupportedOs: false };
     try {
       const manifestUrl = `https://github.com/different-ai/openwork/releases/download/v${version}/${recoveryManifestName(platform, arch, distribution)}`;
       const response = await electronNet.fetch(manifestUrl, { headers: { Accept: "text/yaml, text/plain, */*" } });
-      if (!response.ok) return null;
+      if (!response.ok) return { artifact: null, unsupportedOs: false };
       const rawManifest = await response.text();
       const osSupport = evaluateUpdateOsSupport(parseManifestMinimumOs(rawManifest), runtimeOs);
       if (!osSupport.supported) {
         logUnsupportedOsSkip(version, osSupport);
-        return null;
+        return { artifact: null, unsupportedOs: true };
       }
-      return selectRecoveryArtifact(parseRecoveryManifest(rawManifest), {
-        version,
-        platform,
-        arch,
-        distribution,
-      });
+      return {
+        artifact: selectRecoveryArtifact(parseRecoveryManifest(rawManifest), {
+          version,
+          platform,
+          arch,
+          distribution,
+        }),
+        unsupportedOs: false,
+      };
     } catch {
-      return null;
+      return { artifact: null, unsupportedOs: false };
     }
+  }
+
+  async function resolveRecoveryArtifact(version) {
+    return (await inspectRecoveryArtifact(version)).artifact;
   }
 
   async function cacheCurrentHealthyRelease() {
@@ -689,7 +696,11 @@ export function registerUpdaterIpc({
         message: "The verified installer is open. Follow the operating system steps to finish.",
       };
     }
-    const freshArtifact = await resolveRecoveryArtifact(release.version);
+    const inspected = await inspectRecoveryArtifact(release.version);
+    if (inspected.unsupportedOs) {
+      return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true };
+    }
+    const freshArtifact = inspected.artifact;
     if (!freshArtifact || freshArtifact.url !== release.artifact.url || freshArtifact.sha512 !== release.artifact.sha512) {
       return { ok: false, reason: "This installer could not be verified. Refresh the list and try again." };
     }
@@ -705,7 +716,7 @@ export function registerUpdaterIpc({
         const osSupport = evaluateUpdateOsSupport(result?.updateInfo, runtimeOs);
         if (!osSupport.supported) {
           logUnsupportedOsSkip(release.version, osSupport);
-          throw new Error(UNSUPPORTED_OS_UPDATE_REASON);
+          throw new Error(unsupportedOsUpdateReason(platform));
         }
         if (result?.isUpdateAvailable === false) {
           throw new Error("That recovery version is not available for this system.");
@@ -908,7 +919,7 @@ export function registerUpdaterIpc({
           updateDownloaded = false;
           checkedUpdateVersion = null;
           checkedUpdateInfo = null;
-          return { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON, unsupportedOs: true };
+          return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true };
         }
         if (result?.isUpdateAvailable === false) {
           checkedUpdateVersion = null;
@@ -930,7 +941,7 @@ export function registerUpdaterIpc({
         updateDownloaded = false;
         checkedUpdateVersion = null;
         checkedUpdateInfo = null;
-        return { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON, unsupportedOs: true };
+        return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true };
       }
       await cacheCurrentHealthyRelease().catch((error) => {
         console.warn("[updater] could not cache the current healthy installer", error);
@@ -965,7 +976,7 @@ export function registerUpdaterIpc({
       macStagedVersion = null;
       stagedUpdate = null;
       stagedUpdateInfo = null;
-      return { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON, unsupportedOs: true };
+      return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true };
     }
     try {
       // Re-assert the in-place-write default right before the swap; the ShipIt

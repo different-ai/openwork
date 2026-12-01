@@ -8,7 +8,6 @@ import {
   isAlphaUpdateAllowed,
   isUpdateAllowed,
   isUpdateAllowedByDesktopConfig,
-  isUpdateSupportedOnOs,
   resolveAutomaticStableDesktopUpdate,
   resolveDesktopUpdateChannel,
   resolveFreshStableDesktopUpdate,
@@ -96,22 +95,6 @@ export function resolveCheckedUpdateState(input: {
   if (input.unsupportedOs) return "unsupported";
   if (!input.available) return "idle";
   return input.allowed ? "available" : "blocked";
-}
-
-function isUnsupportedOsCheckResult(result: {
-  unsupportedOs?: boolean;
-  minimumSystemVersion?: string | null;
-  minimumMacOSVersion?: string | null;
-}): boolean {
-  if (result.unsupportedOs === true) return true;
-  const electronMeta = typeof window !== "undefined" ? window.__OPENWORK_ELECTRON__?.meta : undefined;
-  return !isUpdateSupportedOnOs({
-    platform: electronMeta?.platform,
-    osVersion: electronMeta?.osVersion,
-    osRelease: electronMeta?.osRelease,
-    minimumMacOSVersion: result.minimumMacOSVersion,
-    minimumSystemVersion: result.minimumSystemVersion,
-  });
 }
 
 type ElectronUpdaterEnvAction =
@@ -558,7 +541,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const latestDesktopConfig = checkedReleaseChannel === "alpha"
         ? desktopConfigRef.current
         : freshDesktopConfig;
-      const unsupportedOs = isUnsupportedOsCheckResult(result);
+      const unsupportedOs = result.unsupportedOs === true;
       const availableAllowed = !unsupportedOs && result.available && result.latestVersion
         ? targetVersion
           ? result.latestVersion === targetVersion
@@ -635,7 +618,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     const comparison = result.latestVersion
       ? compareVersions(result.latestVersion, stagedVersion)
       : null;
-    const unsupportedOs = isUnsupportedOsCheckResult(result);
+    const unsupportedOs = result.unsupportedOs === true;
     const allowed = !unsupportedOs && result.available && result.latestVersion && comparison === 1
       ? channel === "stable"
         ? result.latestVersion === targetVersion

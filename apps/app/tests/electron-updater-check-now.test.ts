@@ -778,24 +778,21 @@ describe("Settings staged-update discovery", () => {
     expect(button("Install & restart").disabled).toBe(true);
   });
 
-  test("renderer version gate blocks a 13.0-min release on macOS 12 even if bridge returns available", async () => {
-    Reflect.set(window, "__OPENWORK_ELECTRON__", {
-      ...window.__OPENWORK_ELECTRON__,
-      meta: { platform: "darwin", osVersion: "12.7.6", osRelease: "21.6.0" },
-    });
-    checkResult = async () => ({
-      available: true,
-      minimumMacOSVersion: "13.0",
-      minimumSystemVersion: "22.0.0",
-      channel: "stable",
-      currentVersion,
-      latestVersion: newerVersion,
-      totalBytes: artifactBytes,
-    });
+  test("download returning unsupportedOs transitions to neutral unsupported state without erroring", async () => {
+    autoDownload = false;
+    await act(async () => { root.render(createElement(Harness)); });
     await click("Check now");
-    expect(downloads).toEqual([]);
+    expect(updater.updateStatus?.state).toBe("available");
+    downloadResult = async () => ({
+      ok: false,
+      unsupportedOs: true,
+      reason: "This version of macOS is no longer supported by new OpenWork updates.",
+    });
+    await click("Download");
     expect(updater.updateStatus?.state).toBe("unsupported");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(button("Download").disabled).toBe(true);
+    expect(button("Install & restart").disabled).toBe(true);
   });
 
   test("unsupported newer release preserves an already-staged compatible build", async () => {
@@ -820,10 +817,6 @@ describe("Settings staged-update discovery", () => {
   });
 
   test("macOS 13+ updates normally when a release declares a 13.0 minimum", async () => {
-    Reflect.set(window, "__OPENWORK_ELECTRON__", {
-      ...window.__OPENWORK_ELECTRON__,
-      meta: { platform: "darwin", osVersion: "13.6.9", osRelease: "22.6.0" },
-    });
     checkResult = async () => ({
       available: true,
       minimumMacOSVersion: "13.0",

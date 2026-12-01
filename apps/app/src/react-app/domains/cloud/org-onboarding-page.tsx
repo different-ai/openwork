@@ -31,7 +31,6 @@ import { applyBrandAppName, applyBrandIcon, relaunchDesktopApp } from "@/app/lib
 import {
   isAlphaChannelAllowedByDesktopConfig,
   isAlphaUpdateAllowed,
-  isUpdateSupportedOnOs,
   resolveFreshStableDesktopUpdate,
 } from "@/app/lib/version-gate";
 import {
@@ -151,15 +150,7 @@ async function stageOnboardingUpdate(
       if (update.reason !== "unavailable") updateAnalytics.failed(currentVersion, "check");
       return false;
     }
-    const electronMeta = typeof window !== "undefined" ? window.__OPENWORK_ELECTRON__?.meta : undefined;
-    const unsupportedOs = update.unsupportedOs === true || !isUpdateSupportedOnOs({
-      platform: electronMeta?.platform,
-      osVersion: electronMeta?.osVersion,
-      osRelease: electronMeta?.osRelease,
-      minimumMacOSVersion: update.minimumMacOSVersion,
-      minimumSystemVersion: update.minimumSystemVersion,
-    });
-    if (!update.available || unsupportedOs) return false;
+    if (!update.available || update.unsupportedOs === true) return false;
     if (
       channelState.channel === "alpha" &&
       update.latestVersion &&

@@ -3,6 +3,13 @@ import os from "node:os";
 export const UNSUPPORTED_OS_UPDATE_REASON =
   "This version of macOS is no longer supported by new OpenWork updates.";
 
+const GENERIC_UNSUPPORTED_OS_UPDATE_REASON =
+  "This operating system version is no longer supported by new OpenWork updates.";
+
+export function unsupportedOsUpdateReason(platform = process.platform) {
+  return platform === "darwin" ? UNSUPPORTED_OS_UPDATE_REASON : GENERIC_UNSUPPORTED_OS_UPDATE_REASON;
+}
+
 function normalizeVersionString(value) {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
     return String(value);
@@ -10,6 +17,26 @@ function normalizeVersionString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
+}
+
+export function stripInlineYamlComment(rawValue) {
+  const trimmed = String(rawValue ?? "").trim();
+  if (!trimmed) return "";
+  const quote = trimmed[0];
+  if (quote === "'" || quote === "\"") {
+    for (let index = 1; index < trimmed.length; index += 1) {
+      if (trimmed[index] === quote) {
+        if (quote === "'" && trimmed[index + 1] === "'") {
+          index += 1;
+          continue;
+        }
+        return trimmed.slice(1, index).replace(/''/g, "'").trim();
+      }
+    }
+    return trimmed.slice(1).trim();
+  }
+  const commentIndex = trimmed.search(/\s+#/);
+  return (commentIndex >= 0 ? trimmed.slice(0, commentIndex) : trimmed).trim();
 }
 
 export function parseNumericOsVersion(value) {
@@ -64,13 +91,27 @@ export function readRuntimeSystemVersion() {
   }
 }
 
+function resolveRunningMacOSVersion(systemVersion, osRelease) {
+  const fallbackMajor = darwinKernelToMacOSMajor(osRelease);
+  const parsedSystem = parseNumericOsVersion(systemVersion);
+  if (parsedSystem) {
+    // Under SYSTEM_VERSION_COMPAT=1, macOS 11+ reports "10.16" as the product
+    // version while os.release() still exposes Darwin >= 20.
+    if (parsedSystem[0] === 10 && (parsedSystem[1] ?? 0) >= 16 && fallbackMajor !== null) {
+      return `${fallbackMajor}.0`;
+    }
+    return systemVersion;
+  }
+  return fallbackMajor !== null ? `${fallbackMajor}.0` : null;
+}
+
 export function parseManifestMinimumOs(raw) {
   let minimumSystemVersion = null;
   let minimumMacOSVersion = null;
   for (const line of String(raw ?? "").split(/\r?\n/)) {
     const match = line.match(/^(minimumSystemVersion|minimumMacOSVersion):\s*(.+?)\s*$/);
     if (!match) continue;
-    const value = match[2].trim().replace(/^['"]|['"]$/g, "");
+    const value = stripInlineYamlComment(match[2]);
     if (!value) continue;
     if (match[1] === "minimumSystemVersion") minimumSystemVersion = value;
     else minimumMacOSVersion = value;
@@ -88,10 +129,20 @@ export function evaluateUpdateOsSupport(updateInfo, runtime = {}) {
   );
   const minimumSystemVersion = normalizeVersionString(updateInfo?.minimumSystemVersion);
   const minimumMacOSVersion = normalizeVersionString(updateInfo?.minimumMacOSVersion);
+  const runningMacOSVersion = platform === "darwin"
+    ? resolveRunningMacOSVersion(systemVersion, osRelease)
+    : null;
 
   if (platform === "darwin" && minimumMacOSVersion) {
-    const fallbackMajor = darwinKernelToMacOSMajor(osRelease);
-    const runningMacOSVersion = systemVersion ?? (fallbackMajor !== null ? `${fallbackMajor}.0` : null);
+    if (!parseNumericOsVersion(minimumMacOSVersion)) {
+      return {
+        supported: false,
+        minimumSystemVersion,
+        minimumMacOSVersion,
+        runningVersion: runningMacOSVersion ?? osRelease,
+        requiredVersion: minimumMacOSVersion,
+      };
+    }
     if (runningMacOSVersion) {
       const comparison = compareOsVersions(runningMacOSVersion, minimumMacOSVersion);
       if (comparison !== null && comparison < 0) {
@@ -106,16 +157,27 @@ export function evaluateUpdateOsSupport(updateInfo, runtime = {}) {
     }
   }
 
-  if (minimumSystemVersion && osRelease) {
-    const comparison = compareOsVersions(osRelease, minimumSystemVersion);
-    if (comparison !== null && comparison < 0) {
+  if (minimumSystemVersion) {
+    if (!parseNumericOsVersion(minimumSystemVersion)) {
       return {
         supported: false,
         minimumSystemVersion,
         minimumMacOSVersion,
-        runningVersion: osRelease,
+        runningVersion: platform === "darwin" ? (runningMacOSVersion ?? osRelease) : osRelease,
         requiredVersion: minimumSystemVersion,
       };
+    }
+    if (osRelease) {
+      const comparison = compareOsVersions(osRelease, minimumSystemVersion);
+      if (comparison !== null && comparison < 0) {
+        return {
+          supported: false,
+          minimumSystemVersion,
+          minimumMacOSVersion,
+          runningVersion: osRelease,
+          requiredVersion: minimumSystemVersion,
+        };
+      }
     }
   }
 
@@ -123,7 +185,37 @@ export function evaluateUpdateOsSupport(updateInfo, runtime = {}) {
     supported: true,
     minimumSystemVersion,
     minimumMacOSVersion,
-    runningVersion: platform === "darwin" ? (systemVersion ?? osRelease) : osRelease,
+    runningVersion: platform === "darwin" ? (runningMacOSVersion ?? osRelease) : osRelease,
     requiredVersion: null,
   };
+}
+
+export function resolveCompatibleArchitectureDownloadUrl({
+  rawManifest,
+  selectedUrl,
+  version,
+  assetName,
+  releaseDownloadBaseUrl,
+  runtime = {},
+}) {
+  const osSupport = evaluateUpdateOsSupport(parseManifestMinimumOs(rawManifest), runtime);
+  if (!osSupport.supported) {
+    const normalizedVersion = normalizeVersionString(version)?.replace(/^v/i, "") ?? null;
+    if (normalizedVersion && /^\d+\.\d+\.\d+$/.test(normalizedVersion) && assetName) {
+      const releaseRoot = releaseDownloadBaseUrl.replace(/\/latest\/download\/?$/, "");
+      return {
+        url: `${releaseRoot}/download/v${normalizedVersion}/${assetName}`,
+        fallbackToCurrentVersion: true,
+        osSupport,
+      };
+    }
+    return { url: null, fallbackToCurrentVersion: false, osSupport };
+  }
+  if (!selectedUrl) {
+    return { url: null, fallbackToCurrentVersion: false, osSupport };
+  }
+  const url = /^https?:\/\//i.test(selectedUrl)
+    ? selectedUrl
+    : new URL(selectedUrl, `${releaseDownloadBaseUrl}/`).toString();
+  return { url, fallbackToCurrentVersion: false, osSupport };
 }
