@@ -769,7 +769,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       appServers: appServersEnabled,
       cloudCoding: cloudCodingCaller !== null,
       remoteSessionStatus: Boolean(memberIdentity),
-      remoteSessionEvents: organizationFeatures.mcpThreads,
+      remoteSessionEvents: true,
       canSendSlackMessages: slackSendAsBotAvailable(capabilityContext),
       slackRichMessages: organizationFeatures.slackRichMessages,
       myAgent: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE)),
@@ -778,7 +778,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       nativeEvents: Boolean(auditPrincipal),
       skills: skillsExtension && advertisesInstructions && !listsSkillsNatively ? await loadRemoteSkills() : undefined,
     })
-    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: organizationFeatures.mcpThreads })
+    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: true })
     if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     if (skillsExtension) registerSkillsExtension(server, loadResolvedSkills)
     if (personalRun !== undefined && memberIdentity && organizationFeatures.personalAgents) {
@@ -984,7 +984,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       },
       executeCapabilityTool,
     )
-    if (organizationFeatures.mcpThreads && memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
+    if (memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
       registerConnectFullTools({
         server,
         tools: remoteSessionDirectTools({ answer: capabilityContext.remoteSessionAnswersAllowed, attach: capabilityContext.remoteSessionAttachAllowed }),

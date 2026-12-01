@@ -54,9 +54,11 @@ async function runner() {
   const id = normalizeDenTypeId("remoteDevice", remoteDeviceResponseSchema.parse(successful(report)).device.id)
   const tokens = await asMaya("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.4.0", platform: "darwin", concurrency: 1,
-    capabilities: [COMPUTER_SHELL_RUNNER_CAPABILITY, "remote_session_v1"],
+    capabilities: [COMPUTER_SHELL_RUNNER_CAPABILITY, "remote_session_v1", "remote_session_access_v1", "remote_session_choice_v1"],
   })
   const token = text(field(successful(tokens), "token"), "runner token")
+  const chosen = await den.request(token, "PUT", "/v1/session-runners/sessions", { body: { access: "created", chosen: true, sessions: [] } })
+  assert.equal(chosen.status, 200, summary(chosen))
   return { id, token }
 }
 

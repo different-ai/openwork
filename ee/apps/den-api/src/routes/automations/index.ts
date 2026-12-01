@@ -213,7 +213,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
       description: "Only the owner can see or change sharing. Sharing exposes the definition, never runs or results, and never lets someone run or edit your Automation.",
       responses: { 200: jsonResponse("Sharing audience.", automationSharingSchema), 404: jsonResponse("Not found or sharing disabled.", notFoundSchema) },
     }),
-    orgMemberRoute(), requireFeature("automationSharing"), paramValidator(idParamsSchema),
+    orgMemberRoute(), paramValidator(idParamsSchema),
     async (c) => {
       try { return c.json(await getAutomationSharing(scope(c), c.req.valid("param").id)) }
       catch (error) {
@@ -236,7 +236,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
         404: jsonResponse("Not found or sharing disabled.", notFoundSchema),
       },
     }),
-    orgMemberRoute(), requireFeature("automationSharing"), paramValidator(idParamsSchema), jsonValidator(updateAutomationSharingSchema),
+    orgMemberRoute(), paramValidator(idParamsSchema), jsonValidator(updateAutomationSharingSchema),
     async (c) => {
       try {
         const id = c.req.valid("param").id
@@ -265,7 +265,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
         404: jsonResponse("Sharing disabled.", notFoundSchema),
       },
     }),
-    orgMemberRoute(), requireFeature("automationSharing"), queryValidator(listSharedAutomationsQuerySchema),
+    orgMemberRoute(), queryValidator(listSharedAutomationsQuerySchema),
     async (c) => c.json(await listSharedAutomations(scope(c), c.req.valid("query"))),
   )
   app.post(
@@ -282,7 +282,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
         409: jsonResponse("Runtime or model access unavailable.", invalidRequestSchema),
       },
     }),
-    orgMemberRoute(), requireFeature("automationSharing"), paramValidator(idParamsSchema), jsonValidator(copySharedAutomationSchema),
+    orgMemberRoute(), paramValidator(idParamsSchema), jsonValidator(copySharedAutomationSchema),
     async (c) => {
       try { return c.json(await service.copyShared(scope(c), c.req.valid("param").id, c.req.valid("json")), 201) }
       catch (error) {

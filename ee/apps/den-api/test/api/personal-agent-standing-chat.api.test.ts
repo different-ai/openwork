@@ -306,14 +306,6 @@ test("an agent's computer is a connector: offered only where the organization ha
   }
   const ask = (token: string) => call(token, "request_agent_connector_access", { connectionName: "Computer" })
 
-  assert.equal(await listed(), undefined)
-  const without = await turn("computer-not-offered")
-  assert.equal(without.computer, false)
-  assert.ok(!(await off(without.entry.token)).includes("Computer"))
-  assert.equal(field(result(await ask(without.entry.token)), "structuredContent", "status"), "unavailable")
-  await finish(without.entry)
-
-  assert.equal((await den.setFeature(orgId, "remoteComputers", true)).status, 200)
   const start = await listed()
   assert.equal(field(start, "name"), "Computer")
   assert.equal(field(start, "blocked"), true)

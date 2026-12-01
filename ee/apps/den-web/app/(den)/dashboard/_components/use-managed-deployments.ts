@@ -34,7 +34,7 @@ export function useManagedDeployments() {
   const [launch, setLaunch] = useState<DeploymentLaunch | null>(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
-  const assistantsAvailable = enabled && orgFeatureEnabled(orgContext, "managedDeploymentAssistants") && (configuration?.assistantsAvailable ?? false);
+  const assistantsAvailable = enabled && (configuration?.assistantsAvailable ?? false);
   const available = configuration?.providers.some((entry) => entry.available && (entry.provider === "aws" || entry.provider === "gcp")) ?? false;
 
   useEffect(() => {

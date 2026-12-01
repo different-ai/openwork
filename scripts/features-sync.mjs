@@ -211,9 +211,6 @@ function renderSchema(full) {
 // shrinks: write the doc, set `docs`, and remove the key here.
 const FEATURES_WITHOUT_DOCS = new Set([
   "administratorRecovery",
-  "workbotDocuments",
-  "workbotWorkspaceAssistant",
-  "remoteComputers",
 ])
 
 /** The internal doc exists under docs/ (not the published packages/docs) and its images resolve. */

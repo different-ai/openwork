@@ -105,8 +105,6 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     focusManager.setFocused(true);
     orgFeatures = {
       sampleFeature: false,
-      automationSharing: false,
-      automationArchiveRestore: false,
       personalAgents: false,
     };
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -130,7 +128,7 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     if (ownedDom) await GlobalRegistrator.unregister();
   });
 
-  test("useOrgFeature, automation feature hooks, and standing chat feature disable background polling and use jittered 5m intervals", async () => {
+  test("useOrgFeature and standing chat feature disable background polling and use jittered 5m intervals", async () => {
     const scope: AgentScope = {
       denBaseUrl: "https://den.example.test",
       organizationId: orgId,
@@ -143,10 +141,8 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
 
     function Harness() {
       const sample = useOrgFeature("sampleFeature");
-      const sharing = automations.useAutomationSharingEnabled(context);
-      const archive = automations.useAutomationArchiveRestoreEnabled(context);
       const standing = useStandingChatFeature(scope, context.client);
-      return <div data-sample={sample} data-sharing={sharing} data-archive={archive} data-standing={standing} />;
+      return <div data-sample={sample} data-standing={standing} />;
     }
 
     await act(async () => {
@@ -248,8 +244,7 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
 
     function Harness() {
       const sample = useOrgFeature("sampleFeature");
-      const sharing = automations.useAutomationSharingEnabled(context);
-      return <div data-sample={sample} data-sharing={sharing} />;
+      return <div data-sample={sample} />;
     }
 
     await act(async () => {
@@ -258,14 +253,13 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     await waitFor(() => getOrgFeaturesSpy.mock.calls.length === 1);
     const node = host.firstElementChild;
     expect(node?.getAttribute("data-sample")).toBe("false");
-    expect(node?.getAttribute("data-sharing")).toBe("false");
 
     // Admin toggles feature flags on; inventory change event invalidates immediately without waiting 5 minutes.
-    orgFeatures = { sampleFeature: true, automationSharing: true };
+    orgFeatures = { sampleFeature: true };
     await act(async () => {
       window.dispatchEvent(new Event(CLOUD_INVENTORY_CHANGED_EVENT));
     });
-    await waitFor(() => node?.getAttribute("data-sample") === "true" && node?.getAttribute("data-sharing") === "true");
+    await waitFor(() => node?.getAttribute("data-sample") === "true");
     expect(getOrgFeaturesSpy.mock.calls.length).toBe(2);
 
     // Unrelated settings update for the same scope does not trigger another fetch.
@@ -276,7 +270,7 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     expect(getOrgFeaturesSpy.mock.calls.length).toBe(2);
 
     // Switching active org or updating the session invalidates immediately and picks up updated flags.
-    orgFeatures = { sampleFeature: false, automationSharing: true };
+    orgFeatures = { sampleFeature: false };
     await act(async () => {
       dispatchDenSettingsChanged({
         settings: {
@@ -290,11 +284,11 @@ describe("org feature hooks avoid 60s background GET /v1/org polling and stay re
     await waitFor(() => node?.getAttribute("data-sample") === "false");
     expect(getOrgFeaturesSpy.mock.calls.length).toBe(3);
 
-    orgFeatures = { sampleFeature: true, automationSharing: false };
+    orgFeatures = { sampleFeature: true };
     await act(async () => {
       dispatchDenSessionUpdated({ status: "success" });
     });
-    await waitFor(() => node?.getAttribute("data-sample") === "true" && node?.getAttribute("data-sharing") === "false");
+    await waitFor(() => node?.getAttribute("data-sample") === "true");
     expect(getOrgFeaturesSpy.mock.calls.length).toBe(4);
   });
 

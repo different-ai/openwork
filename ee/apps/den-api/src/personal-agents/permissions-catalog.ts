@@ -63,15 +63,15 @@ function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
 export async function personalAgentToolCatalog(caller: PersonalAgentCaller, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const memberId = normalizeDenTypeId("member", caller.memberId)
-  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, computerOffered, conversationMentions] = await Promise.all([
+  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions] = await Promise.all([
     listTeamsForMember({ organizationId, memberId }),
     personalAgentOrganizationRules(organizationId, { fresh: true }),
     organizationFeatureEnabled(organizationId, "toolPermissions"),
     organizationFeatureEnabled(organizationId, "managedDeployments"),
     organizationFeatureEnabled(organizationId, "gmailThreadRead"),
-    organizationFeatureEnabled(organizationId, "remoteComputers"),
     organizationFeatureEnabled(organizationId, "conversationMentions"),
   ])
+  const computerOffered = true
   const teamIds = teams.map(({ id }) => id)
   const [connections, native, teamPolicies, memberPolicies, agentSkills] = await Promise.all([
     listUsableExternalMcpConnections({ organizationId, orgMembershipId: memberId, teamIds }),

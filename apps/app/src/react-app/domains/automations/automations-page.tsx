@@ -31,7 +31,7 @@ import type {
 } from "@openwork/types/automations"
 import { AUTOMATION_FREE_MODEL, automationScheduleSchema } from "@openwork/types/automations"
 
-import { markFeatureUsed, readDenSettings } from "@/app/lib/den"
+import { readDenSettings } from "@/app/lib/den"
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -518,7 +518,6 @@ export function AutomationsPage(props: {
                 disabled={busyAction !== null}
                 onClick={() => void act("restore", async () => {
                   await client.deactivateAutomation(organizationId, task.id)
-                  markFeatureUsed("automationArchiveRestore")
                 }, t("automations.restored"))}
               >
                 {t("automations.restore")}

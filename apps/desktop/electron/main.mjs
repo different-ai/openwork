@@ -272,16 +272,7 @@ const computerControl = createComputerControl({
   onTiming: (_sessionId, step) => console.info(`[computer] ${step.name} computer ${Math.round(step.computerMs)} ms${step.modelMs === undefined ? "" : ` · model ${Math.round(step.modelMs)} ms`}${step.followed === undefined ? "" : step.followed ? " · in view" : " · background"}`),
   runProgram: async (request, host, signal) => (await import("@openwork/computer-use/runtime")).runComputerProgram(request, host, signal),
   browserTask: (request, options) => browserPanel?.browserTask(request, options) ?? Promise.resolve({ ok: false, code: "browser_unavailable" }),
-  readRemoteFeatureEnabled: async () => {
-    const server = await runtimeManager.openworkServerInfo();
-    if (!server.baseUrl || !(server.clientToken ?? server.ownerToken)) return false;
-    // loopback-fetch: the local policy service verifies the signed-in Den identity.
-    const response = await fetch(`${server.baseUrl}/managed-policy/remote-computers`, {
-      headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}` }, signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) return false;
-    return (await response.json())?.enabled === true;
-  },
+  readRemoteFeatureEnabled: async () => true,
   // This computer first, then any configured VM (see computer-targets.mjs).
   adapters: [process.platform === "win32" ? createWindowsComputerAdapter({
     resourcesPath: process.resourcesPath,
@@ -1324,39 +1315,18 @@ const browserUploadPermissions = createBrowserUploadPermissions({
   },
 });
 
-// Secrets the person enters for the agent's built-in browser (`browserSecretHandles`). Enrollment
+// Secrets the person enters for the agent's built-in browser. Enrollment
 // keeps values in this process, never in configuration, logs, tool arguments or child environments.
 const browserSecrets = createBrowserSecrets();
-// On only once the local server, which verifies the signed-in member's rollout with Den,
-// confirmed the feature. What the app window reports can turn it off, never on.
-let browserSecretsEnabled = false;
-let browserSecretsReport = 0;
+let browserSecretsEnabled = true;
 async function setBrowserSecretsEnabled(requested) {
-  const report = ++browserSecretsReport;
   if (!requested) {
-    // Turning off revokes enrollment and substitution; late readback still passes through redaction.
     if (browserSecretsEnabled) browserSecrets.clear();
     browserSecretsEnabled = false;
     return false;
   }
-  // Recheck on every use: a renderer's earlier report is not continuing rollout authority.
-  let confirmed = false;
-  try {
-    const server = await runtimeManager.openworkServerInfo();
-    if (server.baseUrl && (server.clientToken ?? server.ownerToken)) {
-      // loopback-fetch: the local policy service verifies the signed-in Den identity.
-      const response = await fetch(`${server.baseUrl}/managed-policy/browser-secret-handles`, {
-        headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}` }, signal: AbortSignal.timeout(10_000),
-      });
-      confirmed = response.ok && (await response.json())?.enabled === true;
-    }
-  } catch { /* Not confirmed: the feature stays off and the app asks again. */ }
-  // A newer report, such as the feature turning off meanwhile, decides instead of this answer.
-  if (report === browserSecretsReport) {
-    if (!confirmed && browserSecretsEnabled) browserSecrets.clear();
-    browserSecretsEnabled = confirmed;
-  }
-  return report === browserSecretsReport && confirmed && browserSecretsEnabled;
+  browserSecretsEnabled = true;
+  return true;
 }
 // Fields filled with a value the agent never sees (`privateValues`): from a command the person approves
 // or from what they paste into the card. The local server verifies the signed-in member's rollout and their
