@@ -14,6 +14,8 @@ const AGENT_PAGES = 5
 const AGENT_PAGE_SIZE = 100
 const ROUTINE_AGENTS = 20
 const ROUTINE_PAGE_SIZE = 100
+const TOOL_CATALOGS = 8
+const TOOL_CATALOG_TIMEOUT_MS = 4_000
 const ADMIN_ROLES = new Set(["owner", "admin"])
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
@@ -315,6 +317,23 @@ function readConnectorToolSummary(connection: unknown): ConnectorToolSummary | u
   }
 }
 
+interface ToolCatalog {
+  readonly names: ReadonlySet<string>
+  readonly disabled: ReadonlySet<string>
+  readonly allDisabled: boolean
+}
+
+function readToolCatalog(body: unknown): ToolCatalog | null {
+  const names = new Set(items(body, "tools").map((tool) => text(tool, "name")).filter((name) => name.length > 0))
+  if (names.size === 0) return null
+  const policy = record(body, "policy")
+  return {
+    names,
+    disabled: new Set(strings(policy, "disabledTools").filter((name) => names.has(name))),
+    allDisabled: policy.allDisabled === true,
+  }
+}
+
 function readConnectors(body: unknown, viewerMemberId: string | null): Item<"connectors">[] {
   const connectors: Item<"connectors">[] = []
   for (const connection of items(body, "connections")) {
@@ -568,7 +587,7 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
   const toolRules = admin && record(org, "features").toolPermissions === true && connectorList.length > 0
     ? await get("/v1/org/tool-permissions").catch(() => null)
     : null
-  const enrichedConnectors = !toolRules ? connectorList : (() => {
+  const enrichedConnectors = await (async () => {
     const memberOverridesByConn = new Map<string, Map<string, { allDisabled: boolean; blocked: Set<string> }>>()
     const apply = (connId: string, memberId: string, toolName: string, rule: string) => {
       if (rule !== "block" && rule !== "ask") return
@@ -594,14 +613,45 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
         }
       }
     }
+    const narrowed = connectorList.filter((connector) => {
+      if (connector.connected === false || connector.toolPolicy?.allDisabled) return false
+      if ((connector.toolPolicy?.disabledToolCount ?? 0) > 0) return true
+      if (memberOverridesByConn.has(connector.id)) return true
+      return agentList.some((agent) => Object.values(agent.toolPolicy?.tools[connector.id] ?? {}).some((rule) => rule !== "allow"))
+    }).slice(0, TOOL_CATALOGS)
+    const catalogs = new Map<string, ToolCatalog>()
+    const found = await Promise.all(narrowed.map((connector) => denRequest(fetcher, session, `/v1/mcp-connections/${encodeURIComponent(connector.id)}/tools`, {
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TOOL_CATALOG_TIMEOUT_MS)]) : AbortSignal.timeout(TOOL_CATALOG_TIMEOUT_MS),
+    }).then(readToolCatalog, (error: unknown) => {
+      if (error instanceof DenAuthError || signal?.aborted) throw error
+      return null
+    })))
+    for (const [index, catalog] of found.entries()) {
+      const connector = narrowed[index]
+      if (connector && catalog) catalogs.set(connector.id, catalog)
+    }
     return connectorList.map((connector) => {
       const byMember = memberOverridesByConn.get(connector.id)
-      if (!byMember || byMember.size === 0) return connector
+      const catalog = catalogs.get(connector.id)
+      if (!catalog && (!byMember || byMember.size === 0)) return connector
+      const toolPolicy: ConnectorToolSummary | undefined = catalog
+        ? { allDisabled: connector.toolPolicy?.allDisabled ?? catalog.allDisabled, disabledToolCount: catalog.disabled.size, totalToolCount: catalog.names.size }
+        : connector.toolPolicy
       const memberToolOverrides: Record<string, ConnectorToolSummary> = {}
-      for (const [memberId, entry] of byMember) {
-        memberToolOverrides[memberId] = { allDisabled: entry.allDisabled, disabledToolCount: entry.blocked.size }
+      for (const [memberId, entry] of byMember ?? []) {
+        memberToolOverrides[memberId] = catalog
+          ? {
+            allDisabled: entry.allDisabled,
+            disabledToolCount: [...catalog.names].filter((name) => catalog.disabled.has(name) || entry.blocked.has(name)).length,
+            totalToolCount: catalog.names.size,
+          }
+          : { allDisabled: entry.allDisabled, disabledToolCount: entry.blocked.size }
       }
-      return { ...connector, memberToolOverrides }
+      return {
+        ...connector,
+        ...(toolPolicy ? { toolPolicy } : {}),
+        ...(byMember && byMember.size > 0 ? { memberToolOverrides } : {}),
+      }
     })
   })()
 

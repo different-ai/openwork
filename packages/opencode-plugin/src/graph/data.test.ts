@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { DenAuthError } from "../den.ts"
 import { describeSchedule, graphEnabled, loadOrgGraph } from "./data.ts"
+import { buildOrgGraph, nodeId } from "./model.ts"
 import { fakeOrg, orgBody, SESSION } from "./test-org.ts"
 
 test("the map is off unless the organization has it turned on", async () => {
@@ -116,6 +117,59 @@ test("loads connector sign-in state, tool policy summary, agent budgets, max age
   assert.deepEqual(loaded.snapshot?.agents[0]?.spend, { monthMicros: 12_000_000, budgetMicros: 80_000_000, overBudget: false })
   assert.equal(loaded.snapshot?.memberSpend?.length, 1)
   assert.equal(loaded.snapshot?.memberSpend?.[0]?.buckets[0]?.usedMicroUsd, 18_000_000)
+})
+
+test("a narrowed connector reads its tool list so the map can say how many of the total are allowed", async () => {
+  const names = Array.from({ length: 23 }, (_, index) => `tool_${index + 1}`)
+  const den = fakeOrg({ ...orgBody(), features: { orgGraph: true, toolPermissions: true } })
+  den.responses = {
+    "/v1/org/tool-permissions": {
+      rules: [
+        { id: "r1", subject: { kind: "member", id: "m_dana", name: "Dana Reyes" }, connectionId: "c_linear", toolName: "tool_1", rule: "block" },
+        { id: "r2", subject: { kind: "member", id: "m_dana", name: "Dana Reyes" }, connectionId: "c_linear", toolName: "tool_20", rule: "block" },
+      ],
+    },
+    "/v1/mcp-connections?scope=manageable": {
+      connections: [
+        { id: "c_linear", name: "Linear", connected: true, toolPolicySummary: { allDisabled: false, disabledToolCount: 10 }, access: { orgWide: false, teamIds: ["t_eng"], memberIds: [] } },
+        { id: "c_slack", name: "Slack", connected: true, toolPolicySummary: { allDisabled: false, disabledToolCount: 0 }, access: { orgWide: true, teamIds: [], memberIds: [] } },
+        { id: "c_notion", name: "Notion", connected: true, toolPolicySummary: { allDisabled: false, disabledToolCount: 2 }, access: { orgWide: true, teamIds: [], memberIds: [] } },
+      ],
+    },
+    "/v1/mcp-connections/c_linear/tools": {
+      tools: names.map((name) => ({ name, inputSchema: {} })),
+      policy: { allDisabled: false, disabledTools: [...names.slice(0, 9), "tool_removed_upstream"] },
+    },
+  }
+  const loaded = await loadOrgGraph(den.fetch, SESSION)
+  assert.deepEqual(loaded.partial, [])
+  assert.deepEqual(den.calls.filter((call) => call.endsWith("/tools")).sort(), ["GET /v1/mcp-connections/c_linear/tools", "GET /v1/mcp-connections/c_notion/tools"])
+
+  const [linear, slack, notion] = loaded.snapshot?.connectors ?? []
+  assert.deepEqual(linear?.toolPolicy, { allDisabled: false, disabledToolCount: 9, totalToolCount: 23 })
+  assert.deepEqual(linear?.memberToolOverrides?.m_dana, { allDisabled: false, disabledToolCount: 10, totalToolCount: 23 })
+  assert.deepEqual(slack?.toolPolicy, { allDisabled: false, disabledToolCount: 0 })
+  assert.deepEqual(notion?.toolPolicy, { allDisabled: false, disabledToolCount: 2 })
+
+  assert.ok(loaded.snapshot)
+  const graph = buildOrgGraph(loaded.snapshot)
+  const label = (member: string, connector: string) => graph.guards?.find((guard) => guard.actor === nodeId("member", member) && guard.connector === nodeId("connector", connector))?.label
+  assert.equal(label("m_sam", "c_linear"), "14 of 23 tools")
+  assert.equal(label("m_dana", "c_linear"), "13 of 23 tools")
+  assert.equal(label("m_sam", "c_notion"), "2 tools off")
+  assert.equal(label("m_sam", "c_slack"), "all tools")
+})
+
+test("an empty tool list is never shown as a total", async () => {
+  const den = fakeOrg()
+  den.responses = {
+    "/v1/mcp-connections?scope=manageable": {
+      connections: [{ id: "c_linear", name: "Linear", connected: true, toolPolicySummary: { allDisabled: false, disabledToolCount: 3 }, access: { orgWide: true, teamIds: [], memberIds: [] } }],
+    },
+    "/v1/mcp-connections/c_linear/tools": { tools: [], policy: { allDisabled: false, disabledTools: ["tool_1", "tool_2", "tool_3"] } },
+  }
+  const loaded = await loadOrgGraph(den.fetch, SESSION)
+  assert.deepEqual(loaded.snapshot?.connectors[0]?.toolPolicy, { allDisabled: false, disabledToolCount: 3 })
 })
 
 test("a member without admin permissions is never asked for what they cannot see", async () => {
