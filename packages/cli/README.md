@@ -185,6 +185,7 @@ stops, so a change never reaches more people than you asked for.
 ```bash
 openwork agents create "Accounting Bot" --brief "Close the books each month." --connectors erp --budget 80
 openwork agents computer "Accounting Bot" on
+openwork agents connectors add "Accounting Bot" "Acme Tracker"
 openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri
 openwork agents run "Accounting Bot"
 openwork agents list --all
@@ -202,6 +203,15 @@ Agents need to be on for the organization.
   computer, never a member's, and it needs computers for agents turned on for
   the organization. The change applies from the agent's next run; on an agent
   shared with you it waits for its owner's approval.
+- **`agents connectors add`** lets an agent use one more connector, and
+  **`remove`** stops it, without touching the agent's other tool settings.
+  Name the connector by its name or its id. The agent's owner must be able to
+  use the connector and have it connected, and a connector your organization
+  blocks for agents is refused. The change applies from the agent's next run;
+  on an agent shared with you it waits for its owner's approval. Both need
+  connector changes for agents turned on for the organization.
+  **`agents connectors list`** shows each connector and whether the agent can
+  use it.
 - **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
   `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
   is in `--timezone`, or this computer's zone. On an agent shared with you, the
