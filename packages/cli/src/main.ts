@@ -76,6 +76,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     create: { usage: "agents create <name> --brief <text> | --brief-file <file> [--connectors <a,b>] [--budget <usd-per-month>]", summary: "Create an agent you own", run: agents.create },
     get: { usage: "agents get <id-or-name>", summary: "Show an agent, its routines and what it spent", run: agents.get },
     computer: { usage: "agents computer <id-or-name> on|off", summary: "Give an agent a computer of its own, or take it away", run: agents.computer },
+    connectors: { usage: "agents connectors add|remove|list <id-or-name> [<connector-id-or-name>]", summary: "Add or remove one connector on an agent, or list what it can use", run: agents.connectors },
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> --at <HH:MM> [--on <days>] [--timezone <zone>]", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },

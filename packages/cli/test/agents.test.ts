@@ -192,6 +192,89 @@ test("agents computer refuses when the organization has it off or locked, and wa
   assert.deepEqual(shared.lastJson(), { agent: { id: "agent_2", name: "Support Bot" }, computer: true, changed: false, waitingForOwner: true, request: { id: "request_2" } })
 })
 
+const TRACKER_ID = "emc_01hzy3k5m7p9r1t3v5x7z9b2d4"
+
+function agentConnectors(options: { has?: boolean; off?: boolean } = {}): Route {
+  let has = options.has === true
+  const listed = () => [
+    { connectionId: "computer", name: "Computer", available: true, blocked: true, lockedByOrganization: false, tools: [] },
+    { connectionId: TRACKER_ID, name: "Acme Tracker", available: true, blocked: !has, lockedByOrganization: false, onlyChosenTools: false, tools: [] },
+    { connectionId: "emc_01hzy3k5m7p9r1t3v5x7z9b2d5", name: "Acme Ledger", available: true, blocked: true, lockedByOrganization: true, tools: [] },
+  ]
+  const off = { status: 404, body: { error: "feature_disabled", feature: "agentConnectorChanges", message: "Adding or removing one connector on an agent is not turned on for this organization." } }
+  return (call) => {
+    if (call.path.endsWith("/tools") && call.method === "GET") return { body: { connections: listed(), skills: [] } }
+    if (call.path === "/v1/personal-agents/agent_1/connectors" && call.method === "POST") {
+      if (options.off) return off
+      const changed = !has
+      has = true
+      return { body: { changed, connectionId: TRACKER_ID, name: "Acme Tracker", enabled: true } }
+    }
+    if (call.path === `/v1/personal-agents/agent_1/connectors/${TRACKER_ID}` && call.method === "DELETE") {
+      if (options.off) return off
+      const changed = has
+      has = false
+      return { body: { changed, connectionId: TRACKER_ID, name: "Acme Tracker", enabled: false } }
+    }
+    if (call.path.startsWith("/v1/personal-agents/agent_2/connectors")) return { status: 202, body: { request: { id: "request_3" } } }
+    return agents()(call)
+  }
+}
+
+test("agents connectors list shows what an agent can use", async () => {
+  const cli = setUp(agentConnectors({ has: true }), { interactive: true })
+  assert.equal(await cli.run("agents", "connectors", "list", "Accounting Bot"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+AGENT CAN USE\ncomputer\s+Computer\s+no\nemc_\w+\s+Acme Tracker\s+yes\nemc_\w+\s+Acme Ledger\s+blocked by your organization$/)
+  assert.equal(await cli.run("agents", "connectors", "list", "Accounting Bot", "extra"), 1)
+  assert.equal(await cli.run("agents", "connectors", "show", "Accounting Bot"), 1)
+  assert.equal(await cli.run("agents", "connectors", "list"), 1)
+  assert.deepEqual(cli.calls.filter((call) => call.method !== "GET"), [])
+})
+
+test("agents connectors add sends one connector by name or id and says when nothing changed", async () => {
+  const cli = setUp(agentConnectors())
+  assert.equal(await cli.run("agents", "connectors", "add", "Accounting Bot"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("agents", "connectors", "add", "Accounting Bot", "Acme Tracker", "--dry-run"), 0)
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/connectors").length, 0)
+  assert.equal(await cli.run("agents", "connectors", "add", "Accounting Bot", "Acme Tracker"), 0)
+  assert.deepEqual(cli.lastJson(), { agent: { id: "agent_1", name: "Accounting Bot" }, connector: { id: TRACKER_ID, name: "Acme Tracker" }, enabled: true, changed: true, waitingForOwner: false })
+  assert.equal(await cli.run("agents", "connectors", "add", "agent_1", TRACKER_ID), 0)
+  assert.equal(cli.lastJson().changed, false)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/connectors").map((call) => call.body), [{ name: "Acme Tracker" }, { connectionId: TRACKER_ID }])
+  assert.equal(cli.sent("PATCH", "/v1/personal-agents/agent_1").length, 0)
+  const words = setUp(agentConnectors({ has: true }), { interactive: true })
+  assert.equal(await words.run("agents", "connectors", "add", "Accounting Bot", "Acme Tracker"), 0)
+  assert.equal(words.out.at(-1), "Accounting Bot can already use Acme Tracker. Nothing changed.")
+})
+
+test("agents connectors remove finds the connector by name, and waits for the owner of a shared agent", async () => {
+  const cli = setUp(agentConnectors({ has: true }), { interactive: true })
+  assert.equal(await cli.run("agents", "connectors", "remove", "Accounting Bot", "acme  tracker"), 0)
+  assert.equal(cli.out.at(-1), "Accounting Bot can no longer use Acme Tracker, from its next run.")
+  assert.equal(await cli.run("agents", "connectors", "remove", "Accounting Bot", TRACKER_ID), 0)
+  assert.equal(cli.out.at(-1), "Accounting Bot does not use Acme Tracker. Nothing changed.")
+  assert.equal(cli.sent("DELETE", `/v1/personal-agents/agent_1/connectors/${TRACKER_ID}`).length, 2)
+  const unknown = setUp(agentConnectors())
+  assert.equal(await unknown.run("agents", "connectors", "remove", "Accounting Bot", "Acme Payroll"), 1)
+  assert.equal(unknown.lastError().error, "unknown_connector")
+  assert.deepEqual(unknown.calls.filter((call) => call.method === "DELETE"), [])
+  const shared = setUp(agentConnectors())
+  assert.equal(await shared.run("agents", "connectors", "add", "Support Bot", "Acme Tracker"), 0)
+  assert.deepEqual(shared.lastJson(), { agent: { id: "agent_2", name: "Support Bot" }, connector: { id: null, name: "Acme Tracker" }, enabled: true, changed: false, waitingForOwner: true, request: { id: "request_3" } })
+  assert.equal(await shared.run("agents", "connectors", "remove", "Support Bot", "Acme Tracker"), 0)
+  assert.equal(shared.lastJson().waitingForOwner, true)
+  assert.equal(shared.lastJson().connector.id, TRACKER_ID)
+})
+
+test("agents connectors add and remove report that the feature is off", async () => {
+  const cli = setUp(agentConnectors({ off: true }))
+  assert.equal(await cli.run("agents", "connectors", "add", "Accounting Bot", "Acme Tracker"), 1)
+  assert.equal(cli.lastError().error, "feature_disabled")
+  assert.equal(await cli.run("agents", "connectors", "remove", "Accounting Bot", TRACKER_ID), 1)
+  assert.equal(cli.lastError().error, "feature_disabled")
+})
+
 function policy(start: number | null, options: { admin?: boolean } = {}): Route {
   let maxAgentsPerMember = start
   return (call) => {
