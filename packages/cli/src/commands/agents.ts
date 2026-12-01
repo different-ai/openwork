@@ -323,7 +323,8 @@ export async function computer(context: Context): Promise<void> {
     : `${agent.name} no longer has a computer, from its next run.`)
 }
 
-type AgentConnector = { id: string; name: string; on: boolean; locked: boolean; onlyChosenTools: boolean }
+type AgentToolRow = { name: string; title: string; write: boolean; access: string; chosen: string | null; lockedByOrganization: boolean }
+type AgentConnector = { id: string; name: string; on: boolean; locked: boolean; onlyChosenTools: boolean; tools: AgentToolRow[] }
 
 const CONNECTOR_ID = /^emc_[0-9a-z]{26}$/
 
@@ -339,27 +340,135 @@ async function agentConnectors(context: Context, session: Session, agent: Agent)
     on: field(connection, "blocked") !== true,
     locked: field(connection, "lockedByOrganization") === true,
     onlyChosenTools: field(connection, "onlyChosenTools") === true,
+    tools: items(connection, "tools").map((tool) => ({
+      name: text(tool, "name"),
+      title: optionalText(tool, "title") ?? text(tool, "name"),
+      write: field(tool, "write") === true,
+      access: optionalText(tool, "access") ?? "allow",
+      chosen: optionalText(tool, "chosen"),
+      lockedByOrganization: field(tool, "lockedByOrganization") === true,
+    })),
   }))
 }
 
 function connectorUse(connector: AgentConnector): string {
   if (connector.locked) return "blocked by your organization"
-  if (!connector.on) return "no"
+  if (!connector.on) return connector.onlyChosenTools ? "chosen tools only" : "no"
   return connector.onlyChosenTools ? "chosen tools only" : "yes"
 }
 
-async function connectorToRemove(context: Context, session: Session, agent: Agent, wanted: string): Promise<{ id: string; name: string }> {
-  if (CONNECTOR_ID.test(wanted)) return { id: wanted, name: wanted }
-  const found = (await agentConnectors(context, session, agent)).filter((connector) => sameConnectorName(connector.name, wanted))
+function parseAgentToolPolicy(detail: unknown): { connections: Record<string, "allow" | "ask" | "block">; tools: Record<string, Record<string, "allow" | "ask" | "block">> } {
+  const revision = field(detail, "revision")
+  const rawPolicy = isRecord(revision) ? field(revision, "toolPolicy") : undefined
+  const connections: Record<string, "allow" | "ask" | "block"> = {}
+  const tools: Record<string, Record<string, "allow" | "ask" | "block">> = {}
+  if (!isRecord(rawPolicy)) return { connections, tools }
+  const rawConnections = field(rawPolicy, "connections")
+  if (isRecord(rawConnections)) {
+    for (const [key, value] of Object.entries(rawConnections)) {
+      if (value === "allow" || value === "ask" || value === "block") connections[key] = value
+    }
+  }
+  const rawTools = field(rawPolicy, "tools")
+  if (isRecord(rawTools)) {
+    for (const [connId, entry] of Object.entries(rawTools)) {
+      if (!isRecord(entry)) continue
+      const parsed: Record<string, "allow" | "ask" | "block"> = {}
+      for (const [toolName, access] of Object.entries(entry)) {
+        if (access === "allow" || access === "ask" || access === "block") parsed[toolName] = access
+      }
+      if (Object.keys(parsed).length > 0) tools[connId] = parsed
+    }
+  }
+  return { connections, tools }
+}
+
+async function resolveAgentConnector(context: Context, session: Session, agent: Agent, wanted: string): Promise<AgentConnector> {
+  const listed = await agentConnectors(context, session, agent)
+  const byId = listed.find((connector) => connector.id === wanted)
+  if (byId) return byId
+  const found = listed.filter((connector) => sameConnectorName(connector.name, wanted))
   if (found.length === 1 && found[0]) return found[0]
   throw new CliError(found.length ? "ambiguous_connector" : "unknown_connector", found.length
     ? `${found.length} connectors are named "${wanted}". Use the id from \`openwork agents connectors list ${JSON.stringify(agent.name)}\`.`
     : `No connector named "${wanted}" for ${agent.name}. Run \`openwork agents connectors list ${JSON.stringify(agent.name)}\`, or use the connector's id.`)
 }
 
+async function connectorToRemove(context: Context, session: Session, agent: Agent, wanted: string): Promise<{ id: string; name: string }> {
+  if (CONNECTOR_ID.test(wanted)) return { id: wanted, name: wanted }
+  const found = await resolveAgentConnector(context, session, agent, wanted)
+  return { id: found.id, name: found.name }
+}
+
+async function connectorTools(context: Context, wanted: string, connectorArg: string): Promise<void> {
+  const allow = splitList(context.flags.allow)
+  const block = splitList(context.flags.block)
+  const ask = splitList(context.flags.ask)
+  const resetAll = context.flags.all
+  const hasMutation = allow.length > 0 || block.length > 0 || ask.length > 0 || resetAll
+  if (resetAll && (allow.length > 0 || block.length > 0 || ask.length > 0)) {
+    throw new CliError("usage", "Pass --all by itself, or choose tools with --allow, --block or --ask.")
+  }
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const target = await resolveAgentConnector(context, session, agent, connectorArg)
+  if (!hasMutation) {
+    emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, connector: { id: target.id, name: target.name, mode: connectorUse(target) }, tools: target.tools }, target.tools.length
+      ? table(["TOOL", "CAN CHANGE THINGS", "ACCESS", "ORG LOCKED"], target.tools.map((tool) => [tool.name, tool.write ? "yes" : "no", tool.access, tool.lockedByOrganization ? "yes" : "no"]))
+      : `${target.name} lists no tools for ${agent.name} yet.`)
+    return
+  }
+  if (target.locked) {
+    throw new CliError("connector_blocked_by_organization", `${target.name} is blocked for agents by your organization.`)
+  }
+  const known = new Set(target.tools.map((tool) => tool.name))
+  if (known.size > 0) {
+    const unknown = [...allow, ...block, ...ask].filter((name) => !known.has(name))
+    if (unknown.length > 0) {
+      throw new CliError("unknown_tool", `${target.name} has no tool named: ${unknown.join(", ")}. Run \`openwork agents connectors tools ${JSON.stringify(agent.name)} ${JSON.stringify(target.name)}\` to see its tools.`)
+    }
+  }
+  const detail = await api(context.io, session, "GET", minePath(agent))
+  const policy = parseAgentToolPolicy(detail)
+  const nextConnections: Record<string, "allow" | "ask" | "block"> = { ...policy.connections }
+  const nextTools: Record<string, Record<string, "allow" | "ask" | "block">> = {}
+  for (const [connId, map] of Object.entries(policy.tools)) nextTools[connId] = { ...map }
+  if (resetAll) {
+    nextConnections[target.id] = "allow"
+    delete nextTools[target.id]
+  } else if (allow.length > 0 && block.length === 0 && ask.length === 0) {
+    nextConnections[target.id] = "ask"
+    nextTools[target.id] = Object.fromEntries(allow.map((name) => [name, "allow" as const]))
+  } else {
+    if (nextConnections[target.id] === "block") nextConnections[target.id] = "allow"
+    const current: Record<string, "allow" | "ask" | "block"> = { ...(nextTools[target.id] ?? {}) }
+    for (const name of allow) current[name] = "allow"
+    for (const name of ask) current[name] = "ask"
+    for (const name of block) current[name] = "block"
+    nextTools[target.id] = current
+  }
+  const body = { toolPolicy: { connections: nextConnections, tools: nextTools } }
+  if (dryRun(context, "PATCH", minePath(agent), body)) return
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "PATCH", minePath(agent), body))
+  const summary = { id: agent.id, name: agent.name }
+  const request = field(answer, "request")
+  if (isRecord(request)) {
+    emit(context.io, context.json, { agent: summary, connector: { id: target.id, name: target.name }, waitingForOwner: true, request },
+      `Asked ${agent.owner ?? "the owner"} to update ${target.name} tools on ${agent.name}. It changes once they approve.`)
+    return
+  }
+  const mode = resetAll ? "all tools" : allow.length > 0 && block.length === 0 && ask.length === 0 ? `chosen tools only (${allow.length})` : "updated tool rules"
+  emit(context.io, context.json, { agent: summary, connector: { id: target.id, name: target.name }, mode, toolPolicy: body.toolPolicy, waitingForOwner: false },
+    resetAll
+      ? `${agent.name} can use all tools on ${target.name} from its next run.`
+      : allow.length > 0 && block.length === 0 && ask.length === 0
+        ? `${agent.name} can use only ${allow.length} chosen ${allow.length === 1 ? "tool" : "tools"} on ${target.name}: ${allow.join(", ")}.`
+        : `Updated ${target.name} tool rules on ${agent.name}.`)
+}
+
 export async function connectors(context: Context): Promise<void> {
   const [verb, wanted, connector, ...rest] = context.args
-  if (verb !== "add" && verb !== "remove" && verb !== "list") throw new CliError("usage", "Expected `add`, `remove` or `list`.")
+  if (verb !== "add" && verb !== "remove" && verb !== "list" && verb !== "tools") throw new CliError("usage", "Expected `add`, `remove`, `list` or `tools`.")
   if (!wanted) throw new CliError("usage", "Expected an agent id or name.")
   if (verb === "list") {
     if (connector !== undefined) throw new CliError("usage", `Unexpected argument "${connector}".`)
@@ -372,6 +481,10 @@ export async function connectors(context: Context): Promise<void> {
     return
   }
   if (!connector || rest.length) throw new CliError("usage", "Expected an agent id or name and a connector id or name.")
+  if (verb === "tools") {
+    await connectorTools(context, wanted, connector)
+    return
+  }
   const adding = verb === "add"
   const session = await openSession(context)
   const agent = await myAgent(context, session, wanted)

@@ -868,3 +868,77 @@ test("agents slack refuses an unknown subcommand and options it does not take, a
   assert.equal(await cli.run("help", "agents"), 0)
   assert.match(cli.out.at(-1) ?? "", /agents slack add <id-or-name> --channel <channel-id>\n\s+Put an agent in a Slack channel \(invite the bot there first: \/invite @openwork\)/)
 })
+
+test("agents connectors tools lists tools and sets chosen tools only, per-tool blocks, or all tools", async () => {
+  const patches: unknown[] = []
+  const route: Route = (call) => {
+    if (call.path === "/v1/personal-agents" && call.method === "GET") {
+      return { body: { items: [{ agent: { id: "agent_1", name: "Accounting Bot", ownerMemberId: "member_1", state: "active" }, role: "owner", routineCount: 0 }] } }
+    }
+    if (call.path === "/v1/personal-agents/agent_1" && call.method === "GET") {
+      return {
+        body: {
+          agent: { id: "agent_1", name: "Accounting Bot", ownerMemberId: "member_1", state: "active" },
+          revision: { toolPolicy: { connections: { emc_01aaaaaaaaaaaaaaaaaaaaaaaa: "allow" }, tools: {} } },
+        },
+      }
+    }
+    if (call.path === "/v1/personal-agents/agent_1/tools" && call.method === "GET") {
+      return {
+        body: {
+          connections: [
+            {
+              connectionId: "emc_01aaaaaaaaaaaaaaaaaaaaaaaa",
+              name: "NetSuite",
+              blocked: false,
+              lockedByOrganization: false,
+              onlyChosenTools: false,
+              tools: [
+                { name: "list_invoices", title: "List invoices", write: false, access: "allow", chosen: null, lockedByOrganization: false },
+                { name: "get_invoice", title: "Get invoice", write: false, access: "allow", chosen: null, lockedByOrganization: false },
+                { name: "post_entry", title: "Post entry", write: true, access: "ask", chosen: null, lockedByOrganization: false },
+              ],
+            },
+          ],
+        },
+      }
+    }
+    if (call.path === "/v1/personal-agents/agent_1" && call.method === "PATCH") {
+      patches.push(call.body)
+      return { body: { agent: { id: "agent_1", name: "Accounting Bot" }, revision: { toolPolicy: (call.body as { toolPolicy: unknown }).toolPolicy } } }
+    }
+    return undefined
+  }
+  const cli = setUp(route, { interactive: true })
+
+  assert.equal(await cli.run("agents", "connectors", "tools", "Accounting Bot", "NetSuite"), 0)
+  assert.match(cli.out.at(-1) ?? "", /list_invoices\s+no\s+allow/)
+
+  assert.equal(await cli.run("agents", "connectors", "tools", "Accounting Bot", "NetSuite", "--allow", "list_invoices,get_invoice"), 0)
+  assert.deepEqual(patches[0], {
+    toolPolicy: {
+      connections: { emc_01aaaaaaaaaaaaaaaaaaaaaaaa: "ask" },
+      tools: { emc_01aaaaaaaaaaaaaaaaaaaaaaaa: { list_invoices: "allow", get_invoice: "allow" } },
+    },
+  })
+  assert.match(cli.out.at(-1) ?? "", /only 2 chosen tools on NetSuite: list_invoices, get_invoice/)
+
+  assert.equal(await cli.run("agents", "connectors", "tools", "Accounting Bot", "NetSuite", "--block", "post_entry"), 0)
+  assert.deepEqual(patches[1], {
+    toolPolicy: {
+      connections: { emc_01aaaaaaaaaaaaaaaaaaaaaaaa: "allow" },
+      tools: { emc_01aaaaaaaaaaaaaaaaaaaaaaaa: { post_entry: "block" } },
+    },
+  })
+
+  assert.equal(await cli.run("agents", "connectors", "tools", "Accounting Bot", "NetSuite", "--all"), 0)
+  assert.deepEqual(patches[2], {
+    toolPolicy: {
+      connections: { emc_01aaaaaaaaaaaaaaaaaaaaaaaa: "allow" },
+      tools: {},
+    },
+  })
+
+  assert.equal(await cli.run("agents", "connectors", "tools", "Accounting Bot", "NetSuite", "--allow", "does_not_exist", "--json"), 1)
+  assert.equal(cli.lastError().error, "unknown_tool")
+})
