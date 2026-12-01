@@ -32,7 +32,8 @@ import {
   textOverlap,
 } from "./plugins-support.js"
 import { ConfigApplyError, applyWithSteps, isJsonObject, ownManagerAccessPreflight, specObject, touches } from "./route-support.js"
-import { skillPayloadWithContents } from "../../skill-file-blobs.js"
+import { storeInlineSkillFiles } from "../../skill-file-blobs.js"
+import { normalizedSkillPayloadFiles, skillFilesFromPayload } from "../../skill-files.js"
 
 const AREA = "plugins.skills"
 
@@ -84,6 +85,15 @@ function contentOf(spec: ConfigItem["spec"]): { rawSourceText: string | null; pa
   }
 }
 
+function comparableSpec(spec: Record<string, unknown>): Record<string, unknown> {
+  if (spec.type !== "skill" || !isJsonObject(spec.content)) return spec
+  const payload = isJsonObject(spec.content.payload) ? spec.content.payload : null
+  if (!payload || !("files" in payload)) return spec
+  const normalized = normalizedSkillPayloadFiles(payload)
+  if (normalized === payload) return spec
+  return { ...spec, content: { ...spec.content, payload: normalized } }
+}
+
 async function readSkills(ctx: ConfigAreaContext, ids: readonly string[] | null): Promise<ConfigItem[]> {
   const organizationId = normalizeDenTypeId("organization", ctx.organizationId)
   let rows: Row[] = (await loadConfigObjects(ctx.db, organizationId, ids)).filter((row) => !isAgentTemplate(row.objectType, row.currentRelativePath))
@@ -116,7 +126,13 @@ async function readSkills(ctx: ConfigAreaContext, ids: readonly string[] | null)
   const payloads = new Map<string, Record<string, unknown> | null>()
   for (const row of rows) {
     const payload = latest.get(row.id)?.normalizedPayloadJson ?? null
-    payloads.set(row.id, row.objectType === "skill" ? await skillPayloadWithContents(organizationId, payload) : payload)
+    if (row.objectType === "skill" && payload) {
+      const entries = skillFilesFromPayload(payload)
+      if (entries.some((entry) => entry.inline)) await storeInlineSkillFiles(organizationId, entries)
+      payloads.set(row.id, normalizedSkillPayloadFiles(payload))
+    } else {
+      payloads.set(row.id, payload)
+    }
   }
 
   const items = rows.map((row): ConfigItem => {
@@ -171,7 +187,7 @@ export const pluginsSkillsArea = defineConfigArea({
   deployments: ["cloud", "self_hosted"],
   viewPermission: "sharing.manage_all",
   managePermission: "sharing.manage_all",
-  tables: ["config_object", "config_object_version", "config_object_access_grant", "remote_mcp_app"],
+  tables: ["config_object", "config_object_version", "config_object_access_grant", "remote_mcp_app", "skill_file_blob"],
   assignedKeys: true,
   ensureKeys: (ctx, items) => ensureItemKeys("config_object", ctx.organizationId, items),
   identityOnly: (item) => item.spec.creatorOnly === true,
@@ -186,14 +202,15 @@ export const pluginsSkillsArea = defineConfigArea({
       ? `${item.spec.type}\n${normalizeText(item.name)}`
       : null,
   }],
+  comparableSpec,
   similarity: (blob, target) => {
     if (blob.spec.type !== target.spec.type) return { score: 0, reasons: ["different type"] }
     const reasons = [`same type (${String(blob.spec.type)})`]
     const name = nameSimilarity(blob.name, target.name)
     if (name === 1) reasons.push("same title")
     else if (name > 0) reasons.push(`similar title (${Math.round(name * 100)}%)`)
-    const left = contentOf(blob.spec)
-    const right = contentOf(target.spec)
+    const left = contentOf(comparableSpec(blob.spec))
+    const right = contentOf(comparableSpec(target.spec))
     const content = Math.max(textOverlap(left.rawSourceText, right.rawSourceText), jsonOverlap(left.payload, right.payload))
     if (content === 1) reasons.push("same content")
     else if (content > 0) reasons.push(`${Math.round(content * 100)}% of the content equal`)
@@ -276,6 +293,7 @@ export const pluginsSkillsArea = defineConfigArea({
         const created = await log.run({ action: "create", target: "object", detail: `${spec.type} "${op.item.name}"` }, () => createConfigObject({
           context: actor,
           configImportOwnerId,
+          allowStoredFileRefs: true,
           ...(op.preferredId ? { id: normalizeDenTypeId("configObject", op.preferredId) } : {}),
           ...(itemKey(op.item.key) ? { externalKey: itemKey(op.item.key) } : {}),
           objectType: spec.type,
@@ -311,7 +329,7 @@ export const pluginsSkillsArea = defineConfigArea({
       }
       if (contentChanged) {
         await log.run({ action: "create", target: "content", detail: "new version" }, () =>
-          createConfigObjectVersion({ context: actor, configObjectId, value }), "content")
+          createConfigObjectVersion({ context: actor, configObjectId, allowStoredFileRefs: true, value }), "content")
       }
       if (lifecycleChanged) {
         await log.run({ action: "set", target: "archived", detail: String(spec.archived) }, () =>

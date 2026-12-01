@@ -4,8 +4,8 @@ import { join } from "node:path"
 import type { Io } from "../src/io.ts"
 import { main } from "../src/main.ts"
 
-export type Call = { method: string; path: string; query: string; headers: Headers; body: unknown }
-export type Reply = { status?: number; body?: unknown; text?: string; headers?: Record<string, string> }
+export type Call = { method: string; path: string; query: string; headers: Headers; body: unknown; rawBody?: Uint8Array }
+export type Reply = { status?: number; body?: unknown; text?: string; bytes?: Uint8Array; headers?: Record<string, string> }
 export type Route = (call: Call) => Reply | undefined
 
 export const ORG = { id: "organization_1", name: "Acme", slug: "acme", role: "owner", planTier: "team", memberCount: 2, isActive: true }
@@ -38,10 +38,21 @@ export function harness(options: { interactive?: boolean; env?: Record<string, s
     sleep: async () => {},
     fetch: async (input, init) => {
       const url = new URL(String(input))
-      const call: Call = { method: init?.method ?? "GET", path: url.pathname, query: url.search, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined }
+      const headers = new Headers(init?.headers)
+      let body: unknown = undefined
+      let rawBody: Uint8Array | undefined = undefined
+      if (init?.body instanceof Uint8Array) {
+        rawBody = new Uint8Array(init.body)
+      } else if (init?.body !== undefined && init?.body !== null) {
+        body = JSON.parse(String(init.body))
+      }
+      const call: Call = { method: init?.method ?? "GET", path: url.pathname, query: url.search, headers, body, ...(rawBody ? { rawBody } : {}) }
       calls.push(call)
       const reply = options.routes?.(call) ?? builtIn(call)
-      return new Response(reply.text ?? (reply.body === undefined ? null : JSON.stringify(reply.body)), { status: reply.status ?? 200, headers: reply.headers })
+      const responseBody = reply.bytes !== undefined
+        ? new Uint8Array(reply.bytes)
+        : reply.text ?? (reply.body === undefined ? null : JSON.stringify(reply.body))
+      return new Response(responseBody, { status: reply.status ?? 200, headers: reply.headers })
     },
   }
   function builtIn(call: Call): Reply {
