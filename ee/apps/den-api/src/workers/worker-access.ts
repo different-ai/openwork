@@ -1,5 +1,5 @@
-import { and, asc, eq, inArray, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
-import { CloudComputerGrantTable, MemberTable, WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
+import { and, asc, eq, inArray, isNotNull, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { CloudComputerGrantTable, CloudComputerTeamGrantTable, MemberTable, TeamMemberTable, TeamTable, WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { db } from "../db.js"
@@ -187,26 +187,46 @@ export function sharedCloudWorkerCondition() {
 }
 
 export function grantedSharedCloudWorkerCondition(organizationId: OrganizationId, memberId: MemberId) {
+  const own = db.$primary
+    .select({ workerId: CloudComputerGrantTable.worker_id })
+    .from(CloudComputerGrantTable)
+    .innerJoin(MemberTable, eq(MemberTable.id, CloudComputerGrantTable.member_id))
+    .where(and(
+      eq(CloudComputerGrantTable.organization_id, organizationId),
+      eq(CloudComputerGrantTable.member_id, memberId),
+      eq(MemberTable.organizationId, organizationId),
+      isNull(MemberTable.removedAt),
+      eq(MemberTable.isSetupAgent, false),
+    ))
+  const throughTeam = db.$primary
+    .select({ workerId: CloudComputerTeamGrantTable.worker_id })
+    .from(CloudComputerTeamGrantTable)
+    .innerJoin(TeamTable, and(eq(TeamTable.id, CloudComputerTeamGrantTable.team_id), eq(TeamTable.organizationId, organizationId)))
+    .innerJoin(TeamMemberTable, eq(TeamMemberTable.teamId, TeamTable.id))
+    .innerJoin(MemberTable, eq(MemberTable.id, TeamMemberTable.orgMembershipId))
+    .where(and(
+      eq(CloudComputerTeamGrantTable.organization_id, organizationId),
+      eq(TeamMemberTable.orgMembershipId, memberId),
+      eq(MemberTable.organizationId, organizationId),
+      isNull(MemberTable.removedAt),
+      eq(MemberTable.isSetupAgent, false),
+    ))
   return and(
     eq(WorkerTable.org_id, organizationId),
     sharedCloudWorkerCondition(),
-    inArray(WorkerTable.id, db.$primary
-      .select({ workerId: CloudComputerGrantTable.worker_id })
-      .from(CloudComputerGrantTable)
-      .innerJoin(MemberTable, eq(MemberTable.id, CloudComputerGrantTable.member_id))
-      .where(and(
-        eq(CloudComputerGrantTable.organization_id, organizationId),
-        eq(CloudComputerGrantTable.member_id, memberId),
-        eq(MemberTable.organizationId, organizationId),
-        isNull(MemberTable.removedAt),
-        eq(MemberTable.isSetupAgent, false),
-      ))),
+    or(inArray(WorkerTable.id, own), inArray(WorkerTable.id, throughTeam)),
   )
 }
 
 async function loadOwnedCloudWorker(ownership: CloudRuntimeOwnership) {
   const granted = "grantedMemberId" in ownership
-  if (granted && !await organizationFeatureEnabled(ownership.organizationId, "computerGrants")) return null
+  if (granted) {
+    const [member] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+      eq(MemberTable.id, ownership.grantedMemberId), eq(MemberTable.organizationId, ownership.organizationId),
+      isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false),
+    )).limit(1)
+    if (!member || !await organizationFeatureEnabled(ownership.organizationId, "computerGrants", { userId: member.userId ?? undefined })) return null
+  }
   const ownershipPredicate = "userId" in ownership
     ? eq(WorkerTable.created_by_user_id, ownership.userId)
     : granted

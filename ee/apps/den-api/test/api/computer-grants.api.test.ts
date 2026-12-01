@@ -157,7 +157,7 @@ test("an admin creates a named shared computer that belongs to the organization,
   const created = await asLee("POST", shared, { name: "build-box" })
   assert.equal(created.status, 200, summary(created))
   assert.equal(field(created.body, "result"), "created")
-  assert.deepEqual(Object.keys(computer(created)).sort(), ["createdAt", "grants", "id", "name", "status"])
+  assert.deepEqual(Object.keys(computer(created)).sort(), ["createdAt", "grants", "id", "name", "status", "teamGrants"])
   assert.deepEqual([computer(created).name, computer(created).status, computer(created).grants], ["build-box", "stopped", 0])
   buildBox = String(computer(created).id)
 
