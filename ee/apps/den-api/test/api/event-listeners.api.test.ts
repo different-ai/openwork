@@ -12,7 +12,7 @@ after(() => den.close())
 
 const { db } = await import("../../src/db.js")
 const { dispatchListenerDelivery } = await import("../../src/listeners/worker.js")
-const { listenerEventForRun } = await import("../../src/listeners/repository.js")
+const { isListenerRunKey, listenerEventForRun } = await import("../../src/listeners/repository.js")
 const { listenerEventPrompt } = await import("../../src/listeners/protocol.js")
 
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana-listeners@acme.test"), "Listener fixture")
@@ -254,12 +254,36 @@ test("a custom listener takes Standard Webhooks signatures, and a test event run
   assert.equal((await deliveries(stripeId)).length, before + 1)
 })
 
+test("a listener follows its owner's override at intake, dispatch and run time", async () => {
+  const signedIn = await den.signIn(`platform-admin+${den.stamp}@example.test`)
+  const token = String(field(signedIn.body, "token"))
+  const change = async (value: boolean | null) => {
+    const result = await den.request(token, "PUT", `/v1/admin/organizations/${orgId}/members/${dana.memberId}/capabilities`, { body: { capabilities: { eventListeners: value } } })
+    assert.equal(result.status, 200, summary(result))
+  }
+  const [delivered] = (await deliveries(customId)).filter((row) => row.status === "delivered")
+  assert.ok(delivered)
+  assert.equal(isListenerRunKey(delivered.run_key), true)
+  assert.equal(isListenerRunKey("automation:fixture:manual%3A241de60b-1621-4881-bfe6-40209740c771"), false)
+  const body = JSON.stringify({ type: "ping" })
+  await change(false)
+  assert.equal((await post(customId, body, customHeaders(customSecret, body, "owner-off"))).status, 404)
+  assert.equal(await listenerEventForRun(delivered.run_key), null)
+  await drain()
+  assert.ok((await deliveries(stripeId)).some((row) => row.status === "skipped" && row.error === "feature_off" && row.run_id === null))
+  assert.equal((await den.setFeature(orgId, "eventListeners", false)).status, 200)
+  await change(true)
+  assert.equal((await post(customId, body, customHeaders(customSecret, body, "owner-on"))).status, 202)
+  assert.ok(await listenerEventForRun(delivered.run_key))
+  await change(null)
+})
+
 test("turning listeners off stops the address and the queue; removing a listener deletes its events", async () => {
   assert.equal((await den.setFeature(orgId, "eventListeners", false)).status, 200)
   const body = JSON.stringify({ type: "ping" })
   assert.equal((await post(customId, body, customHeaders(customSecret, body, "msg_2"))).status, 404)
   await drain()
-  const waiting = (await deliveries(stripeId)).find((row) => row.error === "feature_off")
+  const waiting = (await deliveries(customId)).find((row) => row.error === "feature_off")
   assert.equal(waiting?.status, "skipped")
   assert.equal(waiting?.payload, null)
 

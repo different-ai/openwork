@@ -1,9 +1,6 @@
-import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
-import { MemberTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { HTTPException } from "hono/http-exception"
 import { automationService } from "../automations/service.js"
-import { db } from "../db.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { appLogger } from "../observability/logger.js"
 import {
@@ -26,15 +23,8 @@ export async function dispatchListenerDelivery() {
       await finishDelivery(delivery.id, "skipped", { error: "listener_removed" })
       return true
     }
-    if (!await organizationFeatureEnabled(listener.organization_id, "eventListeners")) {
+    if (!listener.userId || !await organizationFeatureEnabled(listener.organization_id, "eventListeners", { userId: listener.userId })) {
       await finishDelivery(delivery.id, "skipped", { error: "feature_off" })
-      return true
-    }
-    const [owner] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
-      eq(MemberTable.id, listener.owner_member_id), eq(MemberTable.organizationId, listener.organization_id), isNull(MemberTable.removedAt),
-    )).limit(1)
-    if (!owner?.userId) {
-      await finishDelivery(delivery.id, "failed", { error: "owner_inactive" })
       return true
     }
     const started = await runForKey(delivery.run_key)
@@ -42,7 +32,7 @@ export async function dispatchListenerDelivery() {
       await finishDelivery(delivery.id, started.status === "skipped" ? "skipped" : "delivered", { runId: started.id })
       return true
     }
-    const scope = { organizationId: listener.organization_id, ownerMemberId: listener.owner_member_id, userId: owner.userId }
+    const scope = { organizationId: listener.organization_id, ownerMemberId: listener.owner_member_id, userId: listener.userId }
     const current = await automationService.get(scope, listener.automation_id)
     if (!current || current.automation.state === "archived") {
       await finishDelivery(delivery.id, "failed", { error: "target_missing" })

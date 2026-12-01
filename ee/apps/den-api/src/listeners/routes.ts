@@ -38,8 +38,8 @@ const listenerSchema = z.object({
   target: z.object({ automationId: z.string(), name: z.string().nullable(), agentId: z.string().nullable(), available: z.boolean() }),
   url: z.string().nullable(),
   hasSecret: z.boolean(),
-  lastEventAt: z.string().nullable(),
-  createdAt: z.string(),
+  lastEventAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
 }).meta({ ref: "Listener" })
 const deliverySchema = z.object({
   id: z.string(),
@@ -48,7 +48,7 @@ const deliverySchema = z.object({
   attempts: z.number(),
   runId: z.string().nullable(),
   error: z.string().nullable(),
-  receivedAt: z.string(),
+  receivedAt: z.iso.datetime(),
 }).meta({ ref: "ListenerDelivery" })
 const createBodySchema = z.strictObject({
   name: listenerNameSchema,
@@ -106,7 +106,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
     try {
       const id = c.req.param("listenerId")
       const listener = isDenTypeId("listener", id) ? await findListener(normalizeDenTypeId("listener", id)) : null
-      if (!listener || !await organizationFeatureEnabled(listener.organization_id, "eventListeners")) return reply(404)
+      if (!listener?.userId || !await organizationFeatureEnabled(listener.organization_id, "eventListeners", { userId: listener.userId })) return reply(404)
       if (!listener.secret) return reply(409)
       const bytes = await readCapped(c.req.raw)
       if (bytes === null) return reply(400)

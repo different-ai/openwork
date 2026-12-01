@@ -33,7 +33,7 @@ import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { env } from "../env.js"
 import { isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
 import { listenerEventPrompt } from "../listeners/protocol.js"
-import { listenerEventForRun } from "../listeners/repository.js"
+import { isListenerRunKey, listenerEventForRun } from "../listeners/repository.js"
 import { runnerStanding } from "../computer-disconnect.js"
 import { shouldApplyAutomationModelAccessFailure } from "./model-attention-rollout.js"
 import { automationDesktopLeaseOwner, automationRepository, runWorkspaceId, type StoredRunnerSessionReport } from "./repository.js"
@@ -1034,6 +1034,16 @@ export class AutomationService {
   ): Promise<void> {
     const action = claimed.revision.action
     if (action?.kind !== "agent") return
+    const fromListener = claimed.run.trigger === "manual" && isListenerRunKey(claimed.run.idempotencyKey)
+    const listenerEvent = fromListener ? await listenerEventForRun(claimed.run.idempotencyKey) : null
+    if (fromListener && !listenerEvent) {
+      await this.completeCloud({
+        automationId: claimed.automation.id, runId: claimed.run.id, leaseOwner, status: "cancelled",
+        resultSummary: "The listener or its event is no longer available.", updateArtifactState: false,
+        error: { code: "cancelled", message: "The listener or its event is no longer available.", retryable: false }, now: Date.now(),
+      })
+      return
+    }
     const executor = engineKind === HEADLESS_AGENT_ENGINE_KIND ? headlessAgentExecutor : cloudAgentExecutor
     if (!executor) {
       await this.completeCloud({
@@ -1118,9 +1128,6 @@ export class AutomationService {
     interval.unref()
     const meeting = claimed.run.triggerContext
     const schedule = claimed.revision.schedule
-    const listenerEvent = claimed.run.trigger === "manual" && await organizationFeatureEnabled(claimed.automation.organizationId, "eventListeners")
-      ? await listenerEventForRun(claimed.run.idempotencyKey)
-      : null
     const taskAction = meeting?.kind === "calendar_meeting" && schedule.kind === "calendar"
       ? { ...action, instructions: calendarTriggerPrompt({ instructions: action.instructions, trigger: schedule, meeting }) }
       : listenerEvent

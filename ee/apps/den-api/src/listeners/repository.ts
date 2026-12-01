@@ -1,8 +1,9 @@
-import { and, asc, desc, eq, inArray, lt, lte, sql } from "@openwork-ee/den-db/drizzle"
-import { AutomationRunTable, ListenerDeliveryTable as Delivery, ListenerTable as Listener, type ListenerFilterClause } from "@openwork-ee/den-db/schema"
-import { createDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, lt, lte, sql } from "@openwork-ee/den-db/drizzle"
+import { AutomationRunTable, ListenerDeliveryTable as Delivery, ListenerTable as Listener, MemberTable, type ListenerFilterClause } from "@openwork-ee/den-db/schema"
+import { createDenTypeId, isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { automationOccurrenceIdentity } from "@openwork/automations"
 import { db } from "../db.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { LISTENER_MAX_PER_MEMBER, listenerDedupeKey, type ListenerEvent, type ListenerProvider } from "./protocol.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -34,8 +35,11 @@ export async function listListeners(organizationId: OrganizationId, ownerMemberI
     .orderBy(asc(Listener.name))
 }
 
+const activeOwner = and(eq(MemberTable.id, Listener.owner_member_id), eq(MemberTable.organizationId, Listener.organization_id), isNull(MemberTable.removedAt))
+
 export async function findListener(id: ListenerId) {
-  const [row] = await db.$primary.select().from(Listener).where(eq(Listener.id, id)).limit(1)
+  const [row] = await db.$primary.select({ ...getTableColumns(Listener), userId: MemberTable.userId }).from(Listener)
+    .innerJoin(MemberTable, activeOwner).where(eq(Listener.id, id)).limit(1)
   return row ?? null
 }
 
@@ -159,11 +163,17 @@ export async function listDeliveries(listenerId: ListenerId, limit = 20) {
   }).from(Delivery).where(eq(Delivery.listener_id, listenerId)).orderBy(desc(Delivery.created_at), desc(Delivery.id)).limit(limit)
 }
 
+export function isListenerRunKey(runKey: string) {
+  return isDenTypeId("listenerDelivery", runKey.split(":manual%3A")[1])
+}
+
 export async function listenerEventForRun(runKey: string) {
   const [row] = await db.$primary.select({
+    organizationId: Listener.organization_id, userId: MemberTable.userId,
     listener: Listener.name, provider: Listener.provider, eventName: Delivery.event_name, payload: Delivery.payload,
-  }).from(Delivery).innerJoin(Listener, eq(Listener.id, Delivery.listener_id)).where(eq(Delivery.run_key, runKey)).limit(1)
-  return row?.payload ? { listener: row.listener, provider: row.provider, eventName: row.eventName, payload: row.payload } : null
+  }).from(Delivery).innerJoin(Listener, eq(Listener.id, Delivery.listener_id)).innerJoin(MemberTable, activeOwner).where(eq(Delivery.run_key, runKey)).limit(1)
+  if (!row?.payload || !row.userId || !await organizationFeatureEnabled(row.organizationId, "eventListeners", { userId: row.userId })) return null
+  return { listener: row.listener, provider: row.provider, eventName: row.eventName, payload: row.payload }
 }
 
 export async function runForKey(runKey: string) {
