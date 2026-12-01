@@ -82,7 +82,7 @@ To keep organization names, wordmarks, and desktop icons inside your deployment,
 
 Our hosted deployment uses Render for long-running services and worker provisioning. Render gives us service deploys, env vars, health checks, logs, and worker builds without asking us to operate raw AWS services directly. If you want to run closer to AWS yourself, use the same service boundaries on ECS/Fargate, EC2, Kubernetes, or another container platform.
 
-In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Den controller application instances are stateless replicas; shared control-plane state is stored in PlanetScale.
+In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Shared control-plane state is stored in PlanetScale. For self-hosted Kubernetes deployments running multiple Den API replicas, connect Redis (`DATABASE_REDIS_URL`) before raising `denApi.replicaCount` (see [Add Redis and scale Den API on Kubernetes](/self-host/scale-kubernetes)).
 
 The production shape is straightforward:
 

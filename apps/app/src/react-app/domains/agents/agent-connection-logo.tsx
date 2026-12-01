@@ -23,12 +23,12 @@ export function AgentConnectionLogo({ connectionId, name, size = "sm", muted = f
     : composerConnectorLogoUrls({ name })[failed];
   return (
     <span aria-hidden="true" data-agent-connection-logo={connectionId ?? name}
-      className={`flex shrink-0 items-center justify-center border border-dls-border bg-dls-surface text-dls-text ${tile} ${muted ? "opacity-50 grayscale" : ""}`}>
+      className={`flex shrink-0 items-center justify-center border border-border/70 bg-background text-foreground ${tile} ${muted ? "bg-muted/40 opacity-55 grayscale" : ""}`}>
       {connectionId === "openwork" ? <OpenWorkMark className={mark} />
-        : connectionId === "computer" ? <Monitor className={mark} strokeWidth={1.8} />
-          : connectionId === "skills" ? <BookOpen className={mark} strokeWidth={1.8} />
+        : connectionId === "computer" ? <Monitor className={mark} strokeWidth={1.6} />
+          : connectionId === "skills" ? <BookOpen className={mark} strokeWidth={1.6} />
             : url ? <img src={url} alt="" decoding="async" className={`${mark} object-contain`} onError={() => setFailed((current) => current + 1)} />
-              : <Plug className={`${mark} text-dls-secondary`} strokeWidth={1.8} />}
+              : <Plug className={`${mark} text-muted-foreground`} strokeWidth={1.6} />}
     </span>
   );
 }

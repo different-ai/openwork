@@ -41,7 +41,9 @@ import {
   type CloudRuntimeState,
   type CloudRuntimeStore,
   type CloudRuntimeWorker,
+  type CurrentCloudImageVersion,
 } from "../../workers/worker-access.js"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { appLogger } from "../../observability/logger.js"
 import {
   cloudStartupFailureFromWorker,
@@ -117,6 +119,7 @@ type CloudWorkerStore = CloudRuntimeStore & {
     hostToken: string
     clientToken: string
     activityToken: string
+    size?: ComputerSize | null
   }) => Promise<void>
   deleteCreateRaceLoser: (workerId: WorkerId) => Promise<void>
 }
@@ -124,6 +127,7 @@ type EnsureCloudWorker = (input: {
   orgId: OrgId
   createdByUserId: UserId
   name: string
+  size?: ComputerSize | null
   continueProvisioning: typeof continueCloudProvisioning
   store: CloudWorkerStore
 }) => Promise<CloudWorker>
@@ -267,6 +271,7 @@ const databaseCloudWorkerStore: CloudWorkerStore = {
         destination: "cloud",
         status: "provisioning",
         sandbox_backend: CLOUD_INSTANCE_BACKEND,
+        size: input.size ?? null,
       })
       await tx.insert(WorkerTokenTable).values([
         {
@@ -400,6 +405,7 @@ async function createCloudWorker(input: {
   orgId: OrgId
   createdByUserId: UserId
   name: string
+  size?: ComputerSize | null
   continueProvisioning: typeof continueCloudProvisioning
   store: CloudWorkerStore
 }): Promise<CloudWorker> {
@@ -416,6 +422,7 @@ async function createCloudWorker(input: {
     hostToken,
     clientToken,
     activityToken,
+    size: input.size ?? null,
   })
 
   const canonical = await getCloudWorker(input.orgId, input.createdByUserId, input.store, { primary: true })
@@ -431,15 +438,17 @@ async function createCloudWorker(input: {
     hostToken,
     clientToken,
     activityToken,
+    size: input.size ?? null,
   })
 
-  return canonical ?? { id: workerId, name: input.name, status: "provisioning" }
+  return canonical ?? { id: workerId, name: input.name, status: "provisioning", size: input.size ?? null }
 }
 
 async function ensureCloudWorker(input: {
   orgId: OrgId
   createdByUserId: UserId
   name: string
+  size?: ComputerSize | null
   continueProvisioning: typeof continueCloudProvisioning
   store: CloudWorkerStore
 }) {
@@ -467,16 +476,29 @@ async function ensureCloudWorker(input: {
   return promise
 }
 
-export function ensureMemberCloudWorker(input: { orgId: OrgId; createdByUserId: UserId }) {
+export function ensureMemberCloudWorker(input: {
+  orgId: OrgId
+  createdByUserId: UserId
+  size?: ComputerSize | null
+  continueProvisioning?: typeof continueCloudProvisioning
+}) {
   return ensureCloudWorker({
     ...input,
     name: CLOUD_INSTANCE_NAME,
-    continueProvisioning: continueCloudProvisioning,
+    continueProvisioning: input.continueProvisioning ?? continueCloudProvisioning,
     store: databaseCloudWorkerStore,
   })
 }
 
-type CurrentImageVersion = () => string | null
+export function findMemberCloudWorker(input: { orgId: OrgId; userId: UserId }) {
+  return getCloudWorker(input.orgId, input.userId, databaseCloudWorkerStore, { primary: true })
+}
+
+export function memberCloudComputersAvailable() {
+  return cloudHostingAvailable({ orgMode: env.orgMode, openworkWebEnabled: env.openworkWebEnabled }) && cloudRuntimeAvailable()
+}
+
+type CurrentImageVersion = CurrentCloudImageVersion
 
 function workerNeedsUserRequestedUpdate(worker: CloudWorker, imageVersion: string | null) {
   return Boolean(imageVersion && (worker.image_version ?? null) !== imageVersion)
@@ -503,7 +525,7 @@ function memberCloudInstanceResponse(
   sandbox: CloudSandboxRecord | null,
   currentImageVersion: CurrentImageVersion,
 ): CloudInstanceMemberResponse {
-  const latestVersion = currentImageVersion()
+  const latestVersion = currentImageVersion(worker.size)
   const instanceName = cloudInstanceName(worker, sandbox, latestVersion)
   const failure = instance.status === "ready"
     ? null
@@ -585,7 +607,7 @@ async function requestCloudInstanceUpdate(input: {
   }
   const worker = input.worker
 
-  if (!workerNeedsUserRequestedUpdate(worker, input.currentImageVersion())) {
+  if (!workerNeedsUserRequestedUpdate(worker, input.currentImageVersion(worker.size))) {
     return { ok: false, error: "already_current" }
   }
 
@@ -754,7 +776,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   const stopCloudWorker = options.stopCloudWorker ?? ((workerId) => getCloudRuntime().stop(workerId))
   const hasActiveAutomationRun = options.hasActiveAutomationRun ?? defaultHasActiveCloudAutomationRun
   const now = options.now ?? Date.now
-  const currentImageVersion: CurrentImageVersion = () => currentCloudImageVersion({ provisionerMode: options.provisionerMode })
+  const currentImageVersion: CurrentImageVersion = (size) => currentCloudImageVersion({ provisionerMode: options.provisionerMode, size })
   const gatewayKey = options.gatewayKey !== undefined ? options.gatewayKey : env.gatewayKey
   const wakingWorkers = new Set<CloudWorker["id"]>()
 

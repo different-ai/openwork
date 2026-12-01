@@ -278,7 +278,6 @@ async function runEnterpriseMcpOperation<T>(input: OperationInput & {
       memberApiKey = await resolveMemberApiKey(input.connection, input.member.orgMembershipId)
     }
     const requestSelectedScopesOnly = input.connection.oauthConfiguration?.requestSelectedScopesOnly === true
-      && await organizationFeatureEnabled(input.connection.organizationId, "connectionSelectedScopesOnly")
     const client = createOperationClient(input, tracker, memberApiKey)
     return await input.operation(client, toEnterpriseConnection(input.connection, input.member, tracker, memberApiKey, requestSelectedScopesOnly))
   } catch (error) {

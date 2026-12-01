@@ -34,21 +34,17 @@ async function legacyInstalled() {
   return created.id
 }
 
-test("feature off keeps historical create and installer handoff unchanged", async () => {
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", false)).status, 200)
-  const { id, call } = await create()
+test("explicit legacy creates keep historical installer handoff unchanged", async () => {
+  const { id, call } = await create({ ...input, target: { ...input.target, runtimeProfile: "legacy" } })
   assert.equal(field(call.body, "target", "runtimeProfile"), "legacy")
   const ordinary = await owner("POST", `/v1/managed-deployments/${id}/launch`, { kind: "install" })
   assert.equal(ordinary.status, 200, summary(ordinary))
   const url = text(field(ordinary.body, "approvalUrl"), "ordinary approval URL")
   assert.ok(!url.includes("HeadlessRunnerEnabled"))
   assert.ok(!url.includes("ManagedRuntimeProfile"))
-  const denied = await owner("POST", "/v1/managed-deployments", { ...input, target: { ...input.target, runtimeProfile: "gateway" } })
-  assert.equal(denied.status, 404, summary(denied))
 })
 
 test("only new omitted-profile AWS creates default to gateway with every runtime service included and no model key", async () => {
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", true)).status, 200)
   const { id, call } = await create()
   assert.equal(field(call.body, "target", "runtimeProfile"), "gateway")
   for (const key of ["headlessRunnerEnabled", "workbotEnabled", "slackAssistantEnabled"]) assert.equal(field(call.body, "target", "assistants", key), true)
@@ -99,7 +95,6 @@ test("an existing legacy record upgrades only through an explicit newer Update a
 })
 
 test("unchanged historical assistant settings can Retry, reopen and Update without adopting a profile", async () => {
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", true)).status, 200)
   const id = await legacyInstalled()
   const path = `/v1/managed-deployments/${id}/launch`
   const legacyAssistants = { headlessRunnerEnabled: true, workbotEnabled: true, slackAssistantEnabled: true, computerProvider: "off", modelProtocol: "anthropic", modelBaseUrl: "https://legacy-model.example.test/v1", model: "legacy-model", modelSecretArn: "arn:aws:secretsmanager:us-east-1:123456789012:secret:managed/model-Ef34Gh" }
@@ -124,9 +119,6 @@ test("unchanged historical assistant settings can Retry, reopen and Update witho
   assert.equal(reopened.status, 200, summary(reopened))
   assert.equal(field(reopened.body, "command"), retryCommand)
   assert.equal(field(reopened.body, "deployment", "run", "id"), field(retry.body, "deployment", "run", "id"))
-  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/managedDeploymentAssistants", { killed: true })).status, 200)
-  assert.equal((await owner("POST", path, { kind: "retry" })).status, 404)
-  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/managedDeploymentAssistants", { killed: false })).status, 200)
   const retryId = text(field(retry.body, "deployment", "run", "id"), "legacy Retry run")
   await db.update(ManagedDeploymentRunTable).set({ state: "failed" }).where(eq(ManagedDeploymentRunTable.id, retryId))
   const ordinaryUpdate = await owner("POST", path, { kind: "update", runtimeProfile: "legacy", assistants: legacyAssistants })
@@ -189,13 +181,13 @@ test("Google Cloud rejects AWS profiles and computer settings", async () => {
   }
 })
 
-test("kill blocks stored gateway-profile launches and reopening but not authenticated reporting or health identity checks", async () => {
+test("kill blocks managed deployment launches and reopening but not authenticated reporting or health identity checks", async () => {
   const { id } = await create()
   const path = `/v1/managed-deployments/${id}/launch`
   const prepared = await owner("POST", path, { kind: "install" })
   assert.equal(prepared.status, 200, summary(prepared))
   const runId = text(field(prepared.body, "deployment", "run", "id"), "run ID")
-  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/managedDeploymentAssistants", { killed: true })).status, 200)
+  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/managedDeployments", { killed: true })).status, 200)
   assert.equal((await owner("POST", path, { kind: "install" })).status, 404)
   const token = randomBytes(32).toString("base64url")
   await db.update(ManagedDeploymentRunTable).set({ state: "provisioning", token_hash: hashToken(token) }).where(eq(ManagedDeploymentRunTable.id, runId))
@@ -204,11 +196,10 @@ test("kill blocks stored gateway-profile launches and reopening but not authenti
   assert.equal(field(health.body, "error"), "unauthorized")
   const progress = await den.request(token, "POST", `/v1/managed-deployments/${id}/runs/${runId}/events`, { body: { sequence: 1, step: "runner_connected", outcome: "succeeded" } })
   assert.equal(progress.status, 200, summary(progress))
-  assert.equal((await owner("GET", "/v1/managed-deployments")).status, 200)
-  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/managedDeploymentAssistants", { killed: false })).status, 200)
+  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/managedDeployments", { killed: false })).status, 200)
 })
 
-test("MCP uses the same gateway defaults and feature gate without requesting upstream keys", async () => {
+test("MCP uses the same gateway defaults without requesting upstream keys", async () => {
   const token = await den.mintMcpToken(org.owner, org.orgId)
   const enabled = await den.callMcpTool(token, "execute_capability", { name: "getManagedDeploymentsConfiguration" })
   assert.equal(enabled.isError, false, enabled.raw)
@@ -216,8 +207,4 @@ test("MCP uses the same gateway defaults and feature gate without requesting ups
   const created = await den.callMcpTool(token, "execute_capability", { name: "postManagedDeployments", body: input })
   assert.equal(created.isError, false, created.raw)
   assert.equal(field(created.body, "target", "runtimeProfile"), "gateway")
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", false)).status, 200)
-  const denied = await den.callMcpTool(token, "execute_capability", { name: "postManagedDeployments", body: { ...input, target: { ...input.target, runtimeProfile: "gateway" } } })
-  assert.equal(denied.isError, true, denied.raw)
-  assert.equal(field(denied.body, "error"), "feature_disabled")
 })

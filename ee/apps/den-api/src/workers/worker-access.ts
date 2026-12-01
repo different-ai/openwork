@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
-import { WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
+import { and, asc, eq, inArray, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
+import { CloudComputerGrantTable, MemberTable, WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { db } from "../db.js"
 import { appLogger } from "../observability/logger.js"
 import type { RuntimeInstanceInspection, RuntimeInstanceRecord } from "@openwork-ee/cloud-runtime/orchestrator"
@@ -9,6 +10,7 @@ import { cloudRuntimeStore, currentCloudImageVersion, getCloudRuntime } from "./
 import { recoverClaimedCloudWorker, wakeCloudWorker } from "./cloud-lifecycle.js"
 import { probeCloudWorkerActivity, type ProbeCloudWorkerActivity } from "./cloud-activity.js"
 import { env } from "../env.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { fetchWithConnectRetry, previewFetch } from "./preview-fetch.js"
 import {
   cloudStartupFailureFromWorker,
@@ -22,7 +24,9 @@ export type CloudRuntimeWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "n
   "cloud_failure_code" | "cloud_failure_stage" | "cloud_failure_reference" | "cloud_failure_at"
 >> & {
   image_version?: typeof WorkerTable.$inferSelect.image_version
+  size?: typeof WorkerTable.$inferSelect.size
 }
+export type CurrentCloudImageVersion = (size?: ComputerSize | null) => string | null
 export type CloudRuntimeToken = Pick<typeof WorkerTokenTable.$inferSelect, "scope" | "token">
 export type CloudRuntimeSandboxRecord = Pick<RuntimeInstanceRecord, "endpointUrl" | "endpointExpiresAt">
   & Partial<Pick<RuntimeInstanceRecord, "sandbox">>
@@ -38,6 +42,7 @@ export type CloudRuntimeStore = {
 type OrganizationId = typeof WorkerTable.$inferSelect.org_id
 type UserId = NonNullable<typeof WorkerTable.$inferSelect.created_by_user_id>
 type WorkerId = typeof WorkerTable.$inferSelect.id
+type MemberId = typeof MemberTable.$inferSelect.id
 type GetSandboxRecord = (workerId: WorkerId) => Promise<CloudRuntimeSandboxRecord | null>
 type InspectSandbox = (workerId: WorkerId) => Promise<CloudRuntimeSandboxInspection>
 type RefreshSignedPreview = (workerId: WorkerId) => Promise<CloudRuntimeSandboxRecord | null>
@@ -47,6 +52,7 @@ type StartWake = (workerId: WorkerId) => void
 export type CloudRuntimeOwnership =
   | { organizationId: OrganizationId; userId: UserId }
   | { organizationId: OrganizationId; workerId: WorkerId }
+  | { organizationId: OrganizationId; workerId: WorkerId; grantedMemberId: MemberId }
 
 export type CloudRuntimeState =
   | { status: "ready"; url: string; expiresAt: Date }
@@ -78,7 +84,7 @@ export type ResolveCloudRuntimeStateOptions = {
   startRecovery: StartWake
   store: CloudRuntimeStore
   now: () => number
-  currentImageVersion?: () => string | null
+  currentImageVersion?: CurrentCloudImageVersion
   forceFailedRecovery?: boolean
   probeActivity?: ProbeCloudWorkerActivity
   unreachableGraceMs?: number
@@ -171,11 +177,42 @@ const databaseCloudRuntimeStore: CloudRuntimeStore = {
   },
 }
 
+export function sharedCloudWorkerCondition() {
+  return and(
+    isNotNull(WorkerTable.shared_name),
+    isNull(WorkerTable.created_by_user_id),
+    eq(WorkerTable.destination, "cloud"),
+    eq(WorkerTable.sandbox_backend, CLOUD_INSTANCE_BACKEND),
+  )
+}
+
+export function grantedSharedCloudWorkerCondition(organizationId: OrganizationId, memberId: MemberId) {
+  return and(
+    eq(WorkerTable.org_id, organizationId),
+    sharedCloudWorkerCondition(),
+    inArray(WorkerTable.id, db.$primary
+      .select({ workerId: CloudComputerGrantTable.worker_id })
+      .from(CloudComputerGrantTable)
+      .innerJoin(MemberTable, eq(MemberTable.id, CloudComputerGrantTable.member_id))
+      .where(and(
+        eq(CloudComputerGrantTable.organization_id, organizationId),
+        eq(CloudComputerGrantTable.member_id, memberId),
+        eq(MemberTable.organizationId, organizationId),
+        isNull(MemberTable.removedAt),
+        eq(MemberTable.isSetupAgent, false),
+      ))),
+  )
+}
+
 async function loadOwnedCloudWorker(ownership: CloudRuntimeOwnership) {
+  const granted = "grantedMemberId" in ownership
+  if (granted && !await organizationFeatureEnabled(ownership.organizationId, "computerGrants")) return null
   const ownershipPredicate = "userId" in ownership
     ? eq(WorkerTable.created_by_user_id, ownership.userId)
-    : eq(WorkerTable.id, ownership.workerId)
-  const rows = await db.select({
+    : granted
+      ? and(eq(WorkerTable.id, ownership.workerId), grantedSharedCloudWorkerCondition(ownership.organizationId, ownership.grantedMemberId))
+      : eq(WorkerTable.id, ownership.workerId)
+  const rows = await (granted ? db.$primary : db).select({
     id: WorkerTable.id,
     name: WorkerTable.name,
     status: WorkerTable.status,
@@ -338,6 +375,10 @@ function isStoppedSandboxState(inspection: CloudRuntimeSandboxInspection) {
   return inspection?.state === "stopped"
 }
 
+function defaultCurrentImageVersion(size?: ComputerSize | null) {
+  return currentCloudImageVersion({ size })
+}
+
 function workerNeedsSnapshotRecycle(worker: CloudRuntimeWorker, imageVersion: string | null) {
   return Boolean(imageVersion && "image_version" in worker && worker.image_version !== imageVersion)
 }
@@ -348,9 +389,9 @@ async function startStaleStoppedRecycle(input: {
   inspectSandbox: InspectSandbox
   startRecovery: StartWake
   store: CloudRuntimeStore
-  currentImageVersion: () => string | null
+  currentImageVersion: CurrentCloudImageVersion
 }) {
-  if (!input.sandboxExists || !workerNeedsSnapshotRecycle(input.worker, input.currentImageVersion())) return false
+  if (!input.sandboxExists || !workerNeedsSnapshotRecycle(input.worker, input.currentImageVersion(input.worker.size))) return false
   let inspection: CloudRuntimeSandboxInspection = null
   try {
     inspection = await input.inspectSandbox(input.worker.id)
@@ -457,7 +498,7 @@ export async function resolveCloudRuntimeState(input: {
       inspectSandbox: options.inspectSandbox,
       startRecovery: options.startRecovery,
       store: options.store,
-      currentImageVersion: options.currentImageVersion ?? currentCloudImageVersion,
+      currentImageVersion: options.currentImageVersion ?? defaultCurrentImageVersion,
     })) return { status: "waking", url: null, reason: "stopped" }
     options.startWake(input.worker.id)
     return { status: "waking", url: null, reason: "stopped" }
@@ -486,7 +527,7 @@ export async function resolveCloudRuntimeState(input: {
     inspectSandbox: options.inspectSandbox,
     startRecovery: options.startRecovery,
     store: options.store,
-    currentImageVersion: options.currentImageVersion ?? currentCloudImageVersion,
+    currentImageVersion: options.currentImageVersion ?? defaultCurrentImageVersion,
   })) return { status: "waking", url: null, reason: "stopped" }
 
   if (sandbox.endpointExpiresAt.getTime() > options.now()) {

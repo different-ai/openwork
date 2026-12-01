@@ -33,7 +33,7 @@ const asOlive = den.as(olive, orgId)
 const asAdmin = den.as(admin, orgId)
 
 const RELEASED = ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"]
-const WITH_ACCESS = [...RELEASED, "remote_session_access_v1"]
+const WITH_ACCESS = [...RELEASED, "remote_session_access_v1", "remote_session_choice_v1"]
 const WORKSPACE = "workspace-notes"
 const LOCAL_SESSION = "ses_startedonthelaptop"
 const ORGANIZATION_DENIED = "Your organization only allows sessions that were started remotely."
@@ -170,23 +170,23 @@ test("the organization allows only sessions started remotely until someone who c
   for (const [as, canEdit] of [[asMilo, false], [asAdmin, false], [asOwner, true]] as const) {
     const read = await as("GET", "/v1/org/remote-session-settings")
     assert.equal(read.status, 200, summary(read))
-    assert.deepEqual(organizationRemoteSessionSettingsResponseSchema.parse(read.body), { settings: { access: "created" }, canEdit, allowsAll: true, optIn: false })
+    assert.deepEqual(organizationRemoteSessionSettingsResponseSchema.parse(read.body), { settings: { access: "created" }, canEdit, allowsAll: true, optIn: true })
   }
 
   // The laptop's owner allows everything there; the organization does not, so Den keeps none of it.
-  const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [localSession] })
+  const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [localSession] })
   assert.equal(report.status, 200, summary(report))
-  assert.deepEqual(runnerSessionReportResponseSchema.parse(report.body).sessionAccess, { ceiling: "created", optIn: false })
+  assert.deepEqual(runnerSessionReportResponseSchema.parse(report.body).sessionAccess, { ceiling: "created", optIn: true })
   const stored = await runnerRow(laptop.computerId)
   assert.deepEqual([stored.session_access, stored.sessions], ["created", []])
-  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: false })
+  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: true })
 
   const listed = sessionsOf(await asMilo("GET", "/v1/sessions"))
   assert.equal(listed.ceiling, "created")
   assert.deepEqual(listed.sessions, [])
   assert.deepEqual(
     listed.computers.map((computer) => [computer.label, computer.supportsAccess, computer.access, computer.effectiveAccess]).sort(),
-    [["Milo's MacBook Pro", true, "created", "created"], ["Milo's old Mac mini", false, "created", "created"]],
+    [["Milo's MacBook Pro", true, "created", "created"], ["Milo's old Mac mini", false, "off", "off"]],
   )
 
   assert.deepEqual(errorOf(await asMilo("POST", "/v1/remote-sessions/attach", attachBody)), { status: 409, error: "session_access_denied", message: ORGANIZATION_DENIED })
@@ -202,29 +202,29 @@ test("the organization allows only sessions started remotely until someone who c
   assert.equal(sessionsOf(await asMilo("GET", "/v1/sessions")).ceiling, "created")
   const raised = await asOwner("PATCH", "/v1/org/remote-session-settings", { access: "all" })
   assert.equal(raised.status, 200, summary(raised))
-  assert.deepEqual(organizationRemoteSessionSettingsResponseSchema.parse(raised.body), { settings: { access: "all" }, canEdit: true, allowsAll: true, optIn: false })
+  assert.deepEqual(organizationRemoteSessionSettingsResponseSchema.parse(raised.body), { settings: { access: "all" }, canEdit: true, allowsAll: true, optIn: true })
   assert.deepEqual(field((await asMilo("GET", "/v1/org/remote-session-settings")).body, "settings"), { access: "all" })
 })
 
 test("a computer must understand session access, and its owner must allow every session, before anything can be attached", async () => {
-  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "all", optIn: false })
+  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "all", optIn: true })
   const released = await oldMac.call("GET", "/v1/session-runners/work")
   assert.equal(field(released.body, "sessionAccess"), undefined, "an app that never registered the capability is told nothing")
-  const olderReport = await oldMac.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [localSession] })
+  const olderReport = await oldMac.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [localSession] })
   assert.deepEqual([olderReport.status, field(olderReport.body, "error")], [403, "runner_capability_missing"])
 
   const update = await asMilo("POST", "/v1/remote-sessions/attach", { ...attachBody, computerId: oldMac.computerId })
-  assert.deepEqual([update.status, field(update.body, "error"), field(update.body, "retryable")], [409, "desktop_update_required", false], summary(update))
+  assert.deepEqual([update.status, field(update.body, "error"), field(update.body, "retryable")], [409, "remote_access_off", false], summary(update))
 
   // The laptop last reported while the organization allowed nothing, so Den still holds `created` for it.
   assert.deepEqual(errorOf(await asMilo("POST", "/v1/remote-sessions/attach", attachBody)), { status: 409, error: "session_access_denied", message: COMPUTER_DENIED })
 
-  const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [localSession] })
+  const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [localSession] })
   assert.equal(report.status, 200, summary(report))
-  assert.deepEqual(runnerSessionReportResponseSchema.parse(report.body).sessionAccess, { ceiling: "all", optIn: false })
+  assert.deepEqual(runnerSessionReportResponseSchema.parse(report.body).sessionAccess, { ceiling: "all", optIn: true })
   const stored = await runnerRow(laptop.computerId)
   assert.deepEqual([stored.session_access, stored.sessions], ["all", [localSession]])
-  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "created", sessions: [localSession] })).status, 400, "sessions are reported only while access is all")
+  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [localSession] })).status, 400, "sessions are reported only while access is all")
 
   assert.equal((await db.select().from(RemoteSessionCommandTable)).length, 0, "no refusal queued anything")
 })
@@ -233,12 +233,12 @@ test("session reports enforce RFC 3339 bounds while older out-of-range stored ti
   const maximum = Date.parse("9999-12-31T23:59:59.999Z")
   try {
     for (const updatedAt of [0, maximum - 1, maximum]) {
-      const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [{ ...localSession, updatedAt }] })
+      const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [{ ...localSession, updatedAt }] })
       assert.equal(report.status, 200, summary(report))
       assert.equal(sessionsOf(await asMilo("GET", "/v1/sessions")).sessions[0]?.updatedAt, new Date(updatedAt).toISOString())
     }
     for (const updatedAt of [-1, 0.5, maximum + 1, Number.MAX_SAFE_INTEGER]) {
-      const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [{ ...localSession, updatedAt }] })
+      const report = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [{ ...localSession, updatedAt }] })
       assert.equal(report.status, 400, summary(report))
       assert.deepEqual((await runnerRow(laptop.computerId)).sessions, [{ ...localSession, updatedAt: maximum }], "invalid reports do not replace the last valid report")
     }
@@ -421,8 +421,8 @@ test("once attached the session is reachable like one started remotely: status, 
   assert.equal(await requestCount(attachCommandId), requests, "nothing of hers reached Milo's laptop")
 })
 
-test("an app that cannot dismiss a question says so, and nothing is sent to it", async () => {
-  // A task Milo started remotely on his old Mac, whose app takes answers but predates dismissals.
+test("an app from before the owner could choose takes nothing: its session is refused and no longer listed", async () => {
+  // A task Milo started remotely on his old Mac, whose app cannot say that its owner allows tasks from other devices.
   const commandId = createDenTypeId("remoteSessionCommand")
   await db.insert(RemoteSessionCommandTable).values({
     id: commandId, org_id: orgId, owner_member_id: milo.memberId, created_by_user_id: milo.userId,
@@ -431,12 +431,11 @@ test("an app that cannot dismiss a question says so, and nothing is sent to it",
     session_waiting_for: "question", session_engine: "v2", session_observed_at: new Date(),
   })
   const dismissal = await asMilo("POST", "/v1/remote-sessions/answer", { sessionId: "ses_startedremotely", workspaceId: WORKSPACE, kind: "dismiss", requestId: "que_inbox" })
-  assert.deepEqual([dismissal.status, field(dismissal.body, "error"), field(dismissal.body, "retryable"), field(dismissal.body, "target")], [409, "answer_unsupported", false, "desktop"], summary(dismissal))
+  assert.deepEqual([dismissal.status, field(dismissal.body, "error"), field(dismissal.body, "retryable"), field(dismissal.body, "target")], [409, "remote_access_off", false, "desktop"], summary(dismissal))
   assert.equal(await requestCount(commandId), 0)
 
   const listed = sessionsOf(await asMilo("GET", "/v1/sessions")).sessions.find((entry) => entry.commandId === commandId)
-  assert.ok(listed)
-  assert.deepEqual([listed.origin, listed.reach, listed.computerId, listed.computerLabel], ["remote", "reachable", oldMac.computerId, "Milo's old Mac mini"])
+  assert.equal(listed, undefined)
 })
 
 let remoteOnOldMacId = ""
@@ -475,7 +474,6 @@ test("lowering the ceiling detaches every attach at once and leaves sessions sta
   const listed = sessionsOf(await asMilo("GET", "/v1/sessions"))
   assert.equal(listed.ceiling, "created")
   assert.deepEqual(await listedSessions(), [
-    ["ses_startedremotely", "remote", "reachable", remoteOnOldMacId],
     [REMOTE_ON_LAPTOP, "remote", "reachable", remoteOnLaptopId],
   ].sort(), "the attached session is gone from the list; the remote ones stay")
   assert.equal(listed.computers.find((entry) => entry.computerId === laptop.computerId)?.effectiveAccess, "created")
@@ -485,7 +483,7 @@ test("lowering the ceiling detaches every attach at once and leaves sessions sta
 
 test("raising the ceiling again reopens nothing by itself: the session is attached again, as a new command", async () => {
   assert.equal((await asOwner("PATCH", "/v1/org/remote-session-settings", { access: "all" })).status, 200)
-  assert.deepEqual((await listedSessions()).map((entry) => entry[0]), ["ses_startedremotely", REMOTE_ON_LAPTOP].sort(), "the detached session stays out until its computer reports it again")
+  assert.deepEqual((await listedSessions()).map((entry) => entry[0]), [REMOTE_ON_LAPTOP], "the detached session stays out until its computer reports it again")
   // Both allow it again, but the old attach was let go of: the person is told to connect again, and nothing is sent.
   const requests = await requestCount(attachCommandId)
   const disconnected = await asMilo("POST", "/v1/remote-sessions/send", sendToLocal)
@@ -495,10 +493,9 @@ test("raising the ceiling again reopens nothing by itself: the session is attach
   assert.equal(await requestCount(attachCommandId), requests)
 
   // The laptop reports its sessions again, the remotely started one among them: that one is listed once, as the remote session.
-  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [localSession, remoteOnLaptop] })).status, 200)
+  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [localSession, remoteOnLaptop] })).status, 200)
   assert.deepEqual(await listedSessions(), [
     [LOCAL_SESSION, "local", "attachable", null],
-    ["ses_startedremotely", "remote", "reachable", remoteOnOldMacId],
     [REMOTE_ON_LAPTOP, "remote", "reachable", remoteOnLaptopId],
   ].sort())
 
@@ -514,13 +511,13 @@ test("raising the ceiling again reopens nothing by itself: the session is attach
 
 test("when the owner stops sharing on the computer its attaches are detached, and its remotely started sessions are not", async () => {
   // Milo turns it off in Settings > Devices on the laptop: the laptop reports it.
-  const narrowed = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "created", sessions: [] })
+  const narrowed = await laptop.call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })
   assert.equal(narrowed.status, 200, summary(narrowed))
   assert.deepEqual(await storedCommand(attachCommandId), DETACHED)
   assert.equal((await storedCommand(remoteOnLaptopId)).status, "delivered")
   assert.deepEqual(errorOf(await asMilo("POST", "/v1/remote-sessions/send", sendToLocal)), { status: 409, error: "session_access_denied", message: COMPUTER_DENIED })
   assert.deepEqual(errorOf(await asMilo("POST", "/v1/remote-sessions/attach", attachBody)), { status: 409, error: "session_access_denied", message: COMPUTER_DENIED })
-  assert.deepEqual((await listedSessions()).map((entry) => entry[0]), ["ses_startedremotely", REMOTE_ON_LAPTOP].sort())
+  assert.deepEqual((await listedSessions()).map((entry) => entry[0]), [REMOTE_ON_LAPTOP])
   assert.deepEqual(await statusOf(attachCommandId), ["error", "detached"])
 
   // The session Milo started remotely on that laptop is read exactly as before.
@@ -531,7 +528,7 @@ test("when the owner stops sharing on the computer its attaches are detached, an
   assert.deepEqual([read.status, field(read.body, "state"), field(read.body, "messageCount")], [200, "done", 2], summary(read))
 
   // He turns it back on: the session is attachable again, and attaching is new work.
-  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [localSession, remoteOnLaptop] })).status, 200)
+  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [localSession, remoteOnLaptop] })).status, 200)
   assert.ok((await listedSessions()).some((entry) => entry[0] === LOCAL_SESSION && entry[2] === "attachable"))
   const third = await attachAndDeliver()
   assert.notEqual(third, attachCommandId)
@@ -558,13 +555,12 @@ test("a computer that lost an attach's receipt detaches it, so the session can b
   // The laptop still reports the session and both still allow it: it is attachable again, for the app and for the agent.
   assert.deepEqual(await listedSessions(), [
     [LOCAL_SESSION, "local", "attachable", null],
-    ["ses_startedremotely", "remote", "reachable", remoteOnOldMacId],
     [REMOTE_ON_LAPTOP, "remote", "reachable", remoteOnLaptopId],
   ].sort())
   const token = await den.mintMcpToken(milo, orgId)
   const listedByAgent = await den.callMcpTool(token, "execute_capability", { name: "remote-session:list", body: { target: "desktop" } })
   assert.deepEqual(list(field(listedByAgent.body, "sessions")).map((entry) => [entry.sessionId, entry.origin, entry.reach]).sort(), [
-    [LOCAL_SESSION, "local", "attachable"], ["ses_startedremotely", "remote", "reachable"], [REMOTE_ON_LAPTOP, "remote", "reachable"],
+    [LOCAL_SESSION, "local", "attachable"], [REMOTE_ON_LAPTOP, "remote", "reachable"],
   ].sort())
   // Until it is attached again nothing more is sent to the laptop for it.
   const requests = await requestCount(attachCommandId)
@@ -590,14 +586,14 @@ test("an offline computer cannot be attached, and says so", async () => {
   assert.equal(sessionsOf(await asMilo("GET", "/v1/sessions")).computers.find((entry) => entry.computerId === laptop.computerId)?.online, false)
 })
 
-test("an app that goes back to a version without session access keeps nothing it reported, and remotely started sessions remain reachable", async () => {
+test("an app that goes back to a version without session access keeps nothing it reported, and takes nothing until it is updated", async () => {
   await connectComputer(milo, laptop.runnerId, RELEASED, "Milo's MacBook Pro")
   const downgraded = await runnerRow(laptop.computerId)
   assert.deepEqual([downgraded.session_access, downgraded.sessions, downgraded.sessions_updated_at], [null, null, null])
   const computer = sessionsOf(await asMilo("GET", "/v1/sessions")).computers.find((entry) => entry.computerId === laptop.computerId)
-  assert.deepEqual([computer?.supportsAccess, computer?.access, computer?.effectiveAccess], [false, "created", "created"])
+  assert.deepEqual([computer?.supportsAccess, computer?.access, computer?.effectiveAccess], [false, "off", "off"])
 
-  // Sessions started remotely work as they always have.
+  // That app cannot say its owner allows tasks from other devices, so its remotely started sessions wait for the update.
   const remote = await asMilo("POST", "/v1/remote-sessions/read", { commandId: remoteOnLaptopId })
-  assert.deepEqual([remote.status, field(remote.body, "state")], [200, "delivered"], summary(remote))
+  assert.deepEqual([remote.status, field(remote.body, "error"), field(remote.body, "retryable")], [409, "remote_access_off", false], summary(remote))
 })

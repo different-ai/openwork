@@ -69,12 +69,14 @@ export function jsonRpcResult(payload: unknown): Record<string, unknown> | null 
   return record.result;
 }
 
+export const MCP_POST_TIMEOUT_MS = 15_000;
+
 export async function mcpPost(fetcher: McpFetch, url: string, headers: Record<string, string>, body: unknown) {
   const response = await fetcher(url, {
     method: "POST",
     headers: { accept: "application/json, text/event-stream", "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5_000),
+    signal: AbortSignal.timeout(MCP_POST_TIMEOUT_MS),
   });
   const requestId = isRecord(body) && (typeof body.id === "string" || typeof body.id === "number") ? body.id : undefined;
   return { response, payload: await readMcpPayload(response, requestId) };

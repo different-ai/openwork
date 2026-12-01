@@ -1615,8 +1615,78 @@
     {
       "idx": 231,
       "version": "5",
-      "when": 1796091172554,
-      "tag": "0231_mcp_event_poll_delivery",
+      "when": 1796091332034,
+      "tag": "0231_worker_size",
+      "breakpoints": true
+    },
+    {
+      "idx": 232,
+      "version": "5",
+      "when": 1796101692370,
+      "tag": "0232_gateway_provider_credentials_provider_subject",
+      "breakpoints": true
+    },
+    {
+      "idx": 233,
+      "version": "5",
+      "when": 1796103243911,
+      "tag": "0233_cloud_computer_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 234,
+      "version": "5",
+      "when": 1796103408972,
+      "tag": "0234_personal_agent_slack_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 235,
+      "version": "5",
+      "when": 1796107266480,
+      "tag": "0235_managed_opencode_config",
+      "breakpoints": true
+    },
+    {
+      "idx": 236,
+      "version": "5",
+      "when": 1796136749005,
+      "tag": "0236_personal_agent_slack_channel_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 237,
+      "version": "5",
+      "when": 1796154712768,
+      "tag": "0237_harness_issues_linear_routing",
+      "breakpoints": true
+    },
+    {
+      "idx": 238,
+      "version": "5",
+      "when": 1796157125979,
+      "tag": "0238_managed_opencode_config_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 239,
+      "version": "5",
+      "when": 1796160875609,
+      "tag": "0239_listeners",
+      "breakpoints": true
+    },
+    {
+      "idx": 240,
+      "version": "5",
+      "when": 1796163788251,
+      "tag": "0240_mcp_events_forwarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 241,
+      "version": "5",
+      "when": 1796164933151,
+      "tag": "0241_mcp_event_poll_delivery",
       "breakpoints": true
     }
   ]

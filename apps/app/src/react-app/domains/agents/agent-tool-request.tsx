@@ -19,15 +19,20 @@ export function canDecideAgentToolRequest(request: PersonalAgentRequest): boolea
     && request.canDecide.some((choice) => choice !== "approve");
 }
 
-export function AgentToolDecision({ runtime, agent, request, onAllowed, onChooseTools }: {
+export function AgentToolDecision({ runtime, agent, request, onAllowed, onDecided, onChooseTools }: {
   runtime: AgentsRuntime;
   agent: PersonalAgentDetail;
   request: PersonalAgentRequest;
   onAllowed?: () => void;
+  onDecided?: (allowed: boolean) => void;
   onChooseTools?: () => void;
 }) {
   const decision = useDecideAgentToolRequest(runtime, agent.agent.id, request.id, (updated, choice) => {
-    if (choice === "turn_on" ? updated.status === "always_allowed" && updated.requestedByCaller : shouldRerunAfterToolDecision(updated, choice)) onAllowed?.();
+    const allowed = choice === "turn_on"
+      ? updated.status === "always_allowed" && updated.requestedByCaller
+      : shouldRerunAfterToolDecision(updated, choice);
+    onDecided?.(allowed);
+    if (allowed) onAllowed?.();
   });
   const name = agent.agent.name;
   const connectorAccess = request.connectorAccess === true;

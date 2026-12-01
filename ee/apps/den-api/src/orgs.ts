@@ -11,6 +11,7 @@ import {
   ConfigObjectAccessGrantTable,
   ConnectedAccountTable,
   ConnectorInstanceAccessGrantTable,
+  CloudComputerGrantTable,
   DesktopPolicyMemberTable,
   ExternalMcpConnectionAccessGrantTable,
   AutomationShareTable,
@@ -38,6 +39,8 @@ import { appendDomainChanges } from "./audit/domain/legacy.js"
 import { memberOwnershipTransferredEvent, memberRemovedEvent, memberRoleUpdatedEvent } from "./audit/domain/members.js"
 import { currentAuditChangeCapture } from "./audit/request-capture.js"
 import { cache } from "./cache.js"
+import { deleteMemberManagedOpencodeConfig } from "./managed-opencode-configs.js"
+import { deleteMemberListeners } from "./listeners/repository.js"
 import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
@@ -45,6 +48,7 @@ import { db } from "./db.js"
 import { env } from "./env.js"
 import { parseOrganizationPlan, type PlanTier } from "./entitlements.js"
 import { getOrganizationFeatures, readOrganizationForAuthorization, type FeatureMap } from "./features.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 import {
   getRoleValueAfterOwnershipTransfer,
   roleIncludesAdmin,
@@ -65,6 +69,7 @@ import {
   serializeOrganizationMetadata,
   type ManagedBrandAssetMetadata,
 } from "./organization-limits.js"
+import { rememberMemberTeamMembershipRevision } from "./member-teams.js"
 import { ensureDefaultDesktopPolicyForOrganization } from "./desktop-policies.js"
 import {
   ASSIGNABLE_ORGANIZATION_ROLES,
@@ -1568,16 +1573,41 @@ export async function getOrganizationContextForUser(input: {
   }
   const { organization } = organizationRead
 
-  const [currentMemberRows, features] = await Promise.all([
-    db
-      .select()
+  const loadCurrentMember = async () => {
+    if (!shouldReadFromPrimary()) {
+      const cached = await cache.org.membership({ organizationId: organization.id, userId: input.userId })
+      if (!cached) return null
+      if (cached.createdAt !== undefined && cached.joinedAt !== undefined && cached.openworkWeb !== undefined) {
+        return {
+          id: cached.id,
+          userId: input.userId,
+          role: cached.role,
+          createdAt: cached.createdAt,
+          joinedAt: cached.joinedAt,
+          openworkWeb: cached.openworkWeb,
+        }
+      }
+    }
+    const rows = await db
+      .select({
+        id: MemberTable.id,
+        userId: MemberTable.userId,
+        role: MemberTable.role,
+        createdAt: MemberTable.createdAt,
+        joinedAt: MemberTable.joinedAt,
+        openworkWeb: MemberTable.openworkWeb,
+      })
       .from(MemberTable)
       .where(and(eq(MemberTable.organizationId, organization.id), eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt)))
-      .limit(1),
+      .limit(1)
+    return rows[0] ?? null
+  }
+
+  const [currentMember, features] = await Promise.all([
+    loadCurrentMember(),
     getOrganizationFeatures(organization.id, { userId: input.userId }),
   ])
 
-  const currentMember = currentMemberRows[0]
   if (!currentMember) {
     return null
   }
@@ -1586,7 +1616,17 @@ export async function getOrganizationContextForUser(input: {
     return null
   }
 
-  const currentAdminTeams = await listMemberAdminTeams({ organizationId: organization.id, memberId: currentMember.id })
+  rememberMemberTeamMembershipRevision({
+    organizationId: organization.id,
+    memberId: currentMember.id,
+    revision: organization.teamMembershipRevision,
+  })
+
+  const currentAdminTeams = await listMemberAdminTeams({
+    organizationId: organization.id,
+    memberId: currentMember.id,
+    teamMembershipRevision: organization.teamMembershipRevision,
+  })
 
   return {
     organization: {
@@ -2158,6 +2198,16 @@ export async function removeOrganizationMember(input: {
         eq(ExternalMcpConnectionAccessGrantTable.organizationId, input.organizationId),
         eq(ExternalMcpConnectionAccessGrantTable.orgMembershipId, member.id),
       ))
+
+    await tx
+      .delete(CloudComputerGrantTable)
+      .where(and(
+        eq(CloudComputerGrantTable.organization_id, input.organizationId),
+        eq(CloudComputerGrantTable.member_id, member.id),
+      ))
+
+    await deleteMemberManagedOpencodeConfig(tx, input.organizationId, member.id)
+    await deleteMemberListeners(tx, input.organizationId, member.id)
 
     await tx
       .update(MarketplaceAccessGrantTable)

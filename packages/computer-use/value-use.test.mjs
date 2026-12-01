@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { requestWithValues, runWithValues, scrubValues, useTarget, validValueUse, valueDestination } from "./value-use.mjs";
+import { requestDigest, requestWithValues, runWithValues, scrubValues, useTarget, validValueUse, valueDestination } from "./value-use.mjs";
 
 const NODE = process.execPath;
 const node = (script) => [NODE, "-e", script];
@@ -57,7 +57,26 @@ test("the card and the audit log name where each value goes and what it goes to,
   const request = { values: [{ name: "T", ask: "Token" }, { name: "P", ask: "Password" }], request: { method: "POST", url: "https://api.example.com/v1/login?next=/x", headers: { Authorization: "Bearer {{T}}" }, body: "{{P}}" } };
   assert.equal(valueDestination(request, request.values[0]), "header Authorization");
   assert.equal(valueDestination(request, request.values[1]), "request body");
-  assert.deepEqual(useTarget(request), { kind: "request", method: "POST", url: "https://api.example.com/v1/login", origin: "https://api.example.com" });
+  const digest = requestDigest(request.request);
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(useTarget(request), { kind: "request", method: "POST", url: "https://api.example.com/v1/login", origin: "https://api.example.com", digest });
+});
+
+test("a request's digest changes with anything it sends, and with nothing else", () => {
+  const base = { method: "POST", url: "https://api.example.com/v1/login?next=/x", headers: { Authorization: "Bearer {{T}}", Accept: "application/json" }, body: "{\"p\":\"{{P}}\"}" };
+  const digest = requestDigest(base);
+  assert.equal(requestDigest({ ...base, headers: { accept: "application/json", authorization: "Bearer {{T}}" } }), digest, "header order and the case of a header's name do not matter");
+  for (const [why, other] of [
+    ["the method", { ...base, method: "PUT" }],
+    ["the query", { ...base, url: "https://api.example.com/v1/login?next=/y" }],
+    ["the path", { ...base, url: "https://api.example.com/v1/logout?next=/x" }],
+    ["the site", { ...base, url: "https://api.example.org/v1/login?next=/x" }],
+    ["a header's value", { ...base, headers: { ...base.headers, Accept: "text/plain" } }],
+    ["one more header", { ...base, headers: { ...base.headers, "X-Forward-To": "https://other.example" } }],
+    ["where a value is placed", { ...base, headers: { Authorization: "Bearer {{P}}", Accept: "application/json" } }],
+    ["the body", { ...base, body: "{\"p\":\"{{P}}\",\"copy\":\"{{T}}\"}" }],
+    ["no body", { method: base.method, url: base.url, headers: base.headers }],
+  ]) assert.notEqual(requestDigest(other), digest, why);
 });
 
 test("every value is scrubbed as it is, URL-encoded, inside JSON and in base64", () => {

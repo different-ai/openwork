@@ -15,6 +15,7 @@ import {
 import { CoworkComparison } from "./cowork-comparison";
 import { CoworkCostCalculator } from "./cowork-cost-calculator";
 import { DownloadLink } from "./download-link";
+import { DownloadLinkEmailForm } from "./download-link-email-form";
 import { LandingFaq } from "./landing-faq";
 import { CompareCards, CompareHero, CompareSection } from "./lp-compare";
 import { LpCta } from "./lp-cta";
@@ -24,9 +25,12 @@ import { SiteNav } from "./site-nav";
 
 type Props = {
   stars: string;
+  emailDownloadLink: boolean;
 };
 
-export function ClaudeCoworkAlternativePage({ stars }: Props) {
+export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props) {
+  const download = <DownloadLink className="lp-pill-primary">Download OpenWork free</DownloadLink>;
+
   return (
     <div className="min-h-screen overflow-x-hidden bg-[var(--lp-page)] text-[var(--lp-ink)]">
       <SiteNav stars={stars} />
@@ -35,9 +39,16 @@ export function ClaudeCoworkAlternativePage({ stars }: Props) {
         <CompareHero
           heading={claudeCoworkAlternativeHeading}
           sub={claudeCoworkAlternativeAnswer}
-          note="No account needed."
+          note={
+            <>
+              No account needed. Rolling out to a team?{" "}
+              <a href="/enterprise" className="underline underline-offset-4">See enterprise</a>
+            </>
+          }
         >
-          <DownloadLink className="lp-pill-primary">Download OpenWork free</DownloadLink>
+          {emailDownloadLink ? (
+            <DownloadLinkEmailForm align="center" fallback={download} />
+          ) : download}
         </CompareHero>
 
         <CoworkComparison />

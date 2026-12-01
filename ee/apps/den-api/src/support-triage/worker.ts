@@ -1,20 +1,23 @@
 import { SUPPORT_TRIAGE_ACTION_CATEGORIES } from "@openwork-ee/den-db/schema"
 import { env } from "../env.js"
+import { createLinearRoutingClient, deterministicLinearId, LinearDeliveryError } from "../linear-client.js"
+import { linearRoutingConfigured, readLinearRoutingTeamId } from "../linear-issue-routing.js"
 import { createEvaluationModel, type EvaluationModel } from "../llm/evaluation-model.js"
 import { appLogger } from "../observability/logger.js"
 import { classifySupportTriage } from "./classifier.js"
 import { createPlainClient, type PlainClient } from "./plain.js"
 import { claimTriageThreads, enqueueTriagePage, MAX_ATTEMPTS, updateTriageThread, type ClaimedTriageThread } from "./repository.js"
 import { advanceTriagePoll, currentTriageSettings, readTriageSettings, type TriageSettings } from "./settings.js"
-import { postsToSlack, sendTriagedThread, slackWebhookFor } from "./slack.js"
+import { postsToSlack, sendTriagedThread, slackWebhookFor, supportTriageLinks } from "./slack.js"
 
 const POLL_MS = 60_000
 const RETRY_BASE_MS = 60_000
 const POLL_OVERLAP_MS = 2 * POLL_MS
 const CONCURRENCY = 4
+const linear = createLinearRoutingClient(env.linear)
 
 type ActiveSettings = TriageSettings & { enabledAt: Date; plainApiKey: string }
-type RunOptions = { now?: () => number; slackFetch?: typeof fetch; canContinue?: () => boolean }
+type RunOptions = { now?: () => number; slackFetch?: typeof fetch; linearFetch?: typeof fetch; canContinue?: () => boolean }
 
 export async function pollSupportTriage(plain: PlainClient, workspaceId: string, settings: ActiveSettings, through: Date, canContinue: () => boolean) {
   const lower = Math.max(settings.enabledAt.getTime(), (settings.polledThrough?.getTime() ?? 0) - POLL_OVERLAP_MS)
@@ -36,7 +39,7 @@ export async function pollSupportTriage(plain: PlainClient, workspaceId: string,
 }
 
 export async function processTriageThread(row: ClaimedTriageThread, plain: PlainClient, settings: ActiveSettings, model: EvaluationModel,
-  { now = Date.now, slackFetch, canContinue = () => true }: RunOptions = {}) {
+  { now = Date.now, slackFetch, linearFetch, canContinue = () => true }: RunOptions = {}) {
   const current = async () => canContinue() && await currentTriageSettings(settings.revision) && row.leaseExpiresAt.getTime() - now() > 5_000
   const save = (update: Parameters<typeof updateTriageThread>[1]) => updateTriageThread(row, update, new Date(now()))
   const complete = (status: "completed" | "failed", extra: Parameters<typeof updateTriageThread>[1] = {}) =>
@@ -82,6 +85,22 @@ export async function processTriageThread(row: ClaimedTriageThread, plain: Plain
     }
     if (!postsToSlack(category) || slackState === "delivered") return await complete("completed")
     if (slackState === "sending" || slackState === "failed") return await complete("failed", { slackState: "failed" })
+    if (category === "bug") {
+      if (row.linearIssueId) return await complete("completed")
+      const teamId = linearRoutingConfigured() ? await readLinearRoutingTeamId("support_triage") : null
+      if (teamId) {
+        const client = linearFetch ? createLinearRoutingClient(env.linear, linearFetch) : linear
+        if (!await current()) return
+        const { plainLink, adminLink } = supportTriageLinks(env.webUrl, row)
+        const issue = await client.ensureIssue(deterministicLinearId(`openwork:support-triage-thread:${row.id}`), async () => ({
+          teamId, title: row.title,
+          description: [`**Sender domain:** ${senderDomain === undefined ? await plain.senderDomain(threadId) ?? "Unknown" : senderDomain ?? "Unknown"}`,
+            `[Open in Plain](${plainLink})`, `[Open in Den admin](${adminLink})`].join("\n\n"),
+          labelIds: await client.ensureLinearLabels(teamId, ["support: Bug"]),
+        }))
+        return await complete("completed", { linearIssueId: issue.id, linearIssueUrl: issue.url })
+      }
+    }
     const webhookUrl = slackWebhookFor(category, settings)
     if (!webhookUrl) return await complete("completed")
     if (senderDomain === undefined) senderDomain = await plain.senderDomain(threadId)
@@ -92,8 +111,9 @@ export async function processTriageThread(row: ClaimedTriageThread, plain: Plain
     if (outcome !== "transient") return await complete("failed", { slackState: "failed" })
     slackState = "pending"
     throw new Error("Support triage Slack delivery unavailable")
-  } catch {
-    const terminal = row.attempts >= MAX_ATTEMPTS || slackState === "sending"
+  } catch (error) {
+    const terminal = row.attempts >= MAX_ATTEMPTS || slackState === "sending" ||
+      (error instanceof LinearDeliveryError && error.outcome === "permanent")
     appLogger.warn("support_triage_thread_failed", { thread_id: row.id })
     return await save({ status: terminal ? "failed" : "pending", leaseOwner: null, leaseExpiresAt: null,
       slackState: slackState === "sending" ? "failed" : slackState,
@@ -101,7 +121,7 @@ export async function processTriageThread(row: ClaimedTriageThread, plain: Plain
   }
 }
 
-export function createSupportTriageTick(model: EvaluationModel, { now = Date.now, slackFetch, canContinue = () => true, plainFetch }:
+export function createSupportTriageTick(model: EvaluationModel, { now = Date.now, slackFetch, linearFetch, canContinue = () => true, plainFetch }:
   RunOptions & { plainFetch?: typeof fetch } = {}) {
   let connection: { apiKey: string; client: PlainClient } | undefined
   return async () => {
@@ -125,7 +145,7 @@ export function createSupportTriageTick(model: EvaluationModel, { now = Date.now
     const rows = await claimTriageThreads(workspaceId, active.revision, active.enabledAt, new Date(now()), CONCURRENCY)
     await Promise.all(rows.map(async (row) => {
       try {
-        await processTriageThread(row, plain, active, model, { now, slackFetch, canContinue })
+        await processTriageThread(row, plain, active, model, { now, slackFetch, linearFetch, canContinue })
       } catch {
         appLogger.warn("support_triage_settlement_failed", { thread_id: row.id })
       }

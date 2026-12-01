@@ -2,14 +2,22 @@ import { useQuery } from "@tanstack/react-query"
 
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
+import {
+  ORG_FEATURE_STALE_MS,
+  orgFeatureRefetchInterval,
+  useOrgFeatureInvalidation,
+} from "@/react-app/infra/org-feature-polling"
 
 export type OrgFeatureOptions = {
   desktopOnly?: boolean
   active?: boolean
 }
 
+const ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
+
 export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}) {
   const context = useAutomationsDenContext()
+  useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const allowed = options.active !== false && context.ready && Boolean(context.client && context.organizationId)
     && (!options.desktopOnly || isDesktopRuntime())
   const query = useQuery({
@@ -19,10 +27,10 @@ export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}
       return context.client.getOrgFeatures(context.organizationId)
     },
     enabled: allowed,
-    staleTime: 30_000,
+    staleTime: ORG_FEATURE_STALE_MS,
     retry: false,
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: true,
+    refetchInterval: orgFeatureRefetchInterval,
+    refetchIntervalInBackground: false,
   })
   const data = !allowed ? false : query.data === undefined ? undefined : query.data[name] === true
   return {

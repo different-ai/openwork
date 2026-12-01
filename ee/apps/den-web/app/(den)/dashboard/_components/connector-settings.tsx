@@ -6,8 +6,6 @@ import { DenButton } from "../../_components/ui/button";
 import { DenCheckbox } from "../../_components/ui/checkbox";
 import { DenSelect } from "../../_components/ui/select";
 import { DenInput } from "../../_components/ui/input";
-import { orgFeatureEnabled } from "../../_lib/den-org";
-import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ApiKeySchemeAdvanced } from "./connector-setup-fields";
 import { ConfirmDialog } from "./item-list";
 import { credentialModeForAuth } from "./member-api-key";
@@ -27,8 +25,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null }: { connection: ExternalMcpConnection; onSaved: (message: string) => void; lockedReason?: string | null }) {
   const updateConnection = useUpdateMcpConnection();
-  const { orgContext } = useOrgDashboard();
-  const canRequestSelectedScopesOnly = orgFeatureEnabled(orgContext, "connectionSelectedScopesOnly");
   const [name, setName] = useState(connection.name);
   const [url, setUrl] = useState(connection.url);
   const [authType, setAuthType] = useState<ExternalMcpAuthType>(connection.authType);
@@ -62,7 +58,7 @@ export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null
   const requestedScopes = [...new Set(scopes.split(/[\s,]+/).filter(Boolean))];
   const requestSelectedScopesOnly = selectedScopesOnly && requestedScopes.length > 0;
   const scopesChanged = requestedScopes.join(" ") !== (connection.requestedScopes ?? []).join(" ")
-    || (canRequestSelectedScopesOnly && requestSelectedScopesOnly !== (connection.requestSelectedScopesOnly === true));
+    || requestSelectedScopesOnly !== (connection.requestSelectedScopesOnly === true);
   const keepsSavedClientSecret = connection.oauthClientHasSecret === true && clientId.trim() === (connection.oauthClientId ?? "") && !identityChanged;
   const clientChanged = usesOAuthApp && (clientId.trim() !== (connection.oauthClientId ?? "") || Boolean(clientSecret.trim()) || ((manualChanged || identityChanged) && Boolean(manualAddresses.authorizationEndpoint.trim())));
   const changed = name.trim() !== connection.name || identityChanged || Boolean(usesSharedKey && normalizedApiKey) || clientChanged || scopesChanged || manualChanged || exposeDirectly !== connection.exposeDirectly;
@@ -80,7 +76,7 @@ export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null
       authType,
       credentialMode: chosenMode,
       exposeDirectly,
-      ...(authType === "oauth" && !managedByPlugin ? { requestedScopes, ...(canRequestSelectedScopesOnly ? { requestSelectedScopesOnly } : {}) } : {}),
+      ...(authType === "oauth" && !managedByPlugin ? { requestedScopes, requestSelectedScopesOnly } : {}),
       ...(authType === "oauth" && (manualChanged || (identityChanged && Boolean(manualAddresses.authorizationEndpoint.trim()))) ? { manualOAuthEndpoints: manualAddresses.authorizationEndpoint.trim() ? { authorizationEndpoint: manualAddresses.authorizationEndpoint.trim(), tokenEndpoint: manualAddresses.tokenEndpoint.trim() } : null } : {}),
       ...(!managedByPlugin ? apiKeyAuthSchemeInput(authType, apiKeyAuthScheme) : {}),
       ...(usesSharedKey && !managedByPlugin && normalizedApiKey ? { apiKey: normalizedApiKey } : {}),
@@ -168,7 +164,7 @@ export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null
           <DenInput value={scopes} disabled={managedByPlugin} onChange={(event) => setScopes(event.target.value)} placeholder="records.read records.write" data-testid="connector-settings-scopes" />
         </Field>
       ) : null}
-      {authType === "oauth" && canRequestSelectedScopesOnly ? (
+      {authType === "oauth" ? (
         <label className="flex items-start gap-2 text-[13px] text-gray-700">
           <DenCheckbox className="mt-0.5" checked={requestSelectedScopesOnly} disabled={managedByPlugin || requestedScopes.length === 0} onCheckedChange={setSelectedScopesOnly} data-testid="connector-settings-selected-scopes-only" />
           <span>

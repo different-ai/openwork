@@ -31,7 +31,7 @@ import { z } from "zod";
  *
  * To add a permission: add a definition below and enforce it wherever that
  * action can happen. Only engine actions belong in agent-permission-engine.ts;
- * browser_upload, file_send, host_execution, sandbox_opt_out, mcp_skill and the four private_value
+ * browser_upload, file_send, host_execution, sandbox_opt_out, mcp_skill and the five private_value
  * actions are enforced by the OpenWork host and must never enter the engine grammar.
  *
  * host_execution is the sandbox-only switch: blocking it means the agent's

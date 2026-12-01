@@ -449,26 +449,26 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         organization: { id: organization.id, name: organization.name, brandAppName: workbot.name },
         memberId,
         enabled: on,
-        computer: features.remoteComputers,
-        browser: features.remoteComputers,
+        computer: true,
+        browser: true,
         browserRecovery: env.features.deployment === "cloud",
-        browserDemonstrations: features.browserDemonstrations && features.remoteComputers,
-        browserLiveView: features.remoteComputers,
+        browserDemonstrations: features.browserDemonstrations,
+        browserLiveView: true,
         canSchedule,
         calendar: on,
-        documents: on && features.workbotDocuments,
+        documents: on,
         nativeDictation: true,
-        workspaceAssistant: on && features.workbotWorkspaceAssistant,
-        guidedNavigation: on && features.workbotWorkspaceAssistant,
+        workspaceAssistant: on,
+        guidedNavigation: on,
         driveFiles: true,
         accountMenu: true,
         workingStatus: true,
         quickReply: true,
-        browserChat: features.remoteComputers,
+        browserChat: true,
         instantOpen: true,
         profileSheet: true,
         centeredProfile: true,
-        browserPreview: features.remoteComputers,
+        browserPreview: true,
         remoteTasks: true,
         profileNav: true,
         quietCalendar: true,
@@ -479,7 +479,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         profileComputers: true,
         deviceActivity: true,
         openworkApps: true,
-        calmChat: features.workbotCalmChat,
+        calmChat: true,
         devices: on,
         conversationMentions: on && features.conversationMentions,
         commandPalette: true,
@@ -487,7 +487,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         gatewayModels: true,
         stepTurns: true,
         sessionCells: true,
-        mobile: features.workbotMobile,
+        mobile: true,
       })
     },
   )
@@ -775,9 +775,6 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const inner = c.req.path.slice("/v1/workbot/documents".length)
       const editor = /^\/v1\/documents\/(?:google-drive|microsoft-365)\/files\/[A-Za-z0-9_-]{1,512}\/(editor|content|metadata)$/.exec(inner)
       if (inner !== "/v1/capabilities/google-workspace/drive-files" && inner !== "/v1/documents/microsoft-365/files" && !editor) return c.json({ error: "not_found" }, 404)
-      const features = resolved.features
-      if (editor?.[1] === "metadata" && !features.workbotWorkspaceAssistant) return c.json({ error: "feature_disabled", message: "Opening document links is off for this workspace." }, 403)
-      if (!features.workbotDocuments) return c.json({ error: "workbot_documents_not_enabled", message: "Documents is off for this workspace." }, 403)
       if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
       const url = new URL(c.req.url)
       const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId }) })

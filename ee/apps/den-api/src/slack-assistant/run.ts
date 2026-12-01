@@ -44,6 +44,16 @@ export const checkpointSchema = z.object({
   reported: z.array(z.string()).default([]),
   watchUntil: z.number().optional(),
   cloudCodingContinuation: z.object({ approvalId: z.string(), memberId: z.string() }).optional(),
+  agentChannel: z.object({
+    agentId: z.string(),
+    agentName: z.string(),
+    displayName: z.string(),
+    turnId: z.string(),
+    brief: z.string(),
+    organizationRules: z.string(),
+    computer: z.boolean(),
+    mcpScopes: z.array(z.string()),
+  }).optional(),
 })
 export type Checkpoint = z.infer<typeof checkpointSchema>
 

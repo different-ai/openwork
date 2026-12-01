@@ -44,7 +44,7 @@ function unknownAgent(wanted: string): CliError {
   return new CliError("unknown_agent", `No agent with the id or name "${wanted}". Run \`openwork agents list\`, or \`openwork agents list --all\` as an admin.`)
 }
 
-async function myAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
+export async function myAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
   const agent = only(matching(await myAgents(context, session), wanted), wanted)
   if (!agent) throw unknownAgent(wanted)
   return agent
@@ -56,7 +56,7 @@ async function anyAgent(context: Context, session: Session, wanted: string): Pro
   return agent
 }
 
-async function mineOrAnyAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
+export async function mineOrAnyAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
   const mine = only(matching(await myAgents(context, session), wanted), wanted)
   if (mine) return mine
   try {
@@ -323,6 +323,196 @@ export async function computer(context: Context): Promise<void> {
     : `${agent.name} no longer has a computer, from its next run.`)
 }
 
+type AgentToolRow = { name: string; title: string; write: boolean; access: string; chosen: string | null; lockedByOrganization: boolean }
+type AgentConnector = { id: string; name: string; on: boolean; locked: boolean; onlyChosenTools: boolean; tools: AgentToolRow[] }
+
+const CONNECTOR_ID = /^emc_[0-9a-z]{26}$/
+
+function sameConnectorName(one: string, other: string): boolean {
+  const plain = (name: string) => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase()
+  return plain(one) === plain(other)
+}
+
+async function agentConnectors(context: Context, session: Session, agent: Agent): Promise<AgentConnector[]> {
+  return items(await api(context.io, session, "GET", minePath(agent, "/tools")), "connections").map((connection) => ({
+    id: text(connection, "connectionId"),
+    name: text(connection, "name"),
+    on: field(connection, "blocked") !== true,
+    locked: field(connection, "lockedByOrganization") === true,
+    onlyChosenTools: field(connection, "onlyChosenTools") === true,
+    tools: items(connection, "tools").map((tool) => ({
+      name: text(tool, "name"),
+      title: optionalText(tool, "title") ?? text(tool, "name"),
+      write: field(tool, "write") === true,
+      access: optionalText(tool, "access") ?? "allow",
+      chosen: optionalText(tool, "chosen"),
+      lockedByOrganization: field(tool, "lockedByOrganization") === true,
+    })),
+  }))
+}
+
+function connectorUse(connector: AgentConnector): string {
+  if (connector.locked) return "blocked by your organization"
+  if (!connector.on) return connector.onlyChosenTools ? "chosen tools only" : "no"
+  return connector.onlyChosenTools ? "chosen tools only" : "yes"
+}
+
+function parseAgentToolPolicy(detail: unknown): { connections: Record<string, "allow" | "ask" | "block">; tools: Record<string, Record<string, "allow" | "ask" | "block">> } {
+  const revision = field(detail, "revision")
+  const rawPolicy = isRecord(revision) ? field(revision, "toolPolicy") : undefined
+  const connections: Record<string, "allow" | "ask" | "block"> = {}
+  const tools: Record<string, Record<string, "allow" | "ask" | "block">> = {}
+  if (!isRecord(rawPolicy)) return { connections, tools }
+  const rawConnections = field(rawPolicy, "connections")
+  if (isRecord(rawConnections)) {
+    for (const [key, value] of Object.entries(rawConnections)) {
+      if (value === "allow" || value === "ask" || value === "block") connections[key] = value
+    }
+  }
+  const rawTools = field(rawPolicy, "tools")
+  if (isRecord(rawTools)) {
+    for (const [connId, entry] of Object.entries(rawTools)) {
+      if (!isRecord(entry)) continue
+      const parsed: Record<string, "allow" | "ask" | "block"> = {}
+      for (const [toolName, access] of Object.entries(entry)) {
+        if (access === "allow" || access === "ask" || access === "block") parsed[toolName] = access
+      }
+      if (Object.keys(parsed).length > 0) tools[connId] = parsed
+    }
+  }
+  return { connections, tools }
+}
+
+async function resolveAgentConnector(context: Context, session: Session, agent: Agent, wanted: string): Promise<AgentConnector> {
+  const listed = await agentConnectors(context, session, agent)
+  const byId = listed.find((connector) => connector.id === wanted)
+  if (byId) return byId
+  const found = listed.filter((connector) => sameConnectorName(connector.name, wanted))
+  if (found.length === 1 && found[0]) return found[0]
+  throw new CliError(found.length ? "ambiguous_connector" : "unknown_connector", found.length
+    ? `${found.length} connectors are named "${wanted}". Use the id from \`openwork agents connectors list ${JSON.stringify(agent.name)}\`.`
+    : `No connector named "${wanted}" for ${agent.name}. Run \`openwork agents connectors list ${JSON.stringify(agent.name)}\`, or use the connector's id.`)
+}
+
+async function connectorToRemove(context: Context, session: Session, agent: Agent, wanted: string): Promise<{ id: string; name: string }> {
+  if (CONNECTOR_ID.test(wanted)) return { id: wanted, name: wanted }
+  const found = await resolveAgentConnector(context, session, agent, wanted)
+  return { id: found.id, name: found.name }
+}
+
+async function connectorTools(context: Context, wanted: string, connectorArg: string): Promise<void> {
+  const allow = splitList(context.flags.allow)
+  const block = splitList(context.flags.block)
+  const ask = splitList(context.flags.ask)
+  const resetAll = context.flags.all
+  const hasMutation = allow.length > 0 || block.length > 0 || ask.length > 0 || resetAll
+  if (resetAll && (allow.length > 0 || block.length > 0 || ask.length > 0)) {
+    throw new CliError("usage", "Pass --all by itself, or choose tools with --allow, --block or --ask.")
+  }
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const target = await resolveAgentConnector(context, session, agent, connectorArg)
+  if (!hasMutation) {
+    emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, connector: { id: target.id, name: target.name, mode: connectorUse(target) }, tools: target.tools }, target.tools.length
+      ? table(["TOOL", "CAN CHANGE THINGS", "ACCESS", "ORG LOCKED"], target.tools.map((tool) => [tool.name, tool.write ? "yes" : "no", tool.access, tool.lockedByOrganization ? "yes" : "no"]))
+      : `${target.name} lists no tools for ${agent.name} yet.`)
+    return
+  }
+  if (target.locked) {
+    throw new CliError("connector_blocked_by_organization", `${target.name} is blocked for agents by your organization.`)
+  }
+  const known = new Set(target.tools.map((tool) => tool.name))
+  if (known.size > 0) {
+    const unknown = [...allow, ...block, ...ask].filter((name) => !known.has(name))
+    if (unknown.length > 0) {
+      throw new CliError("unknown_tool", `${target.name} has no tool named: ${unknown.join(", ")}. Run \`openwork agents connectors tools ${JSON.stringify(agent.name)} ${JSON.stringify(target.name)}\` to see its tools.`)
+    }
+  }
+  const detail = await api(context.io, session, "GET", minePath(agent))
+  const policy = parseAgentToolPolicy(detail)
+  const nextConnections: Record<string, "allow" | "ask" | "block"> = { ...policy.connections }
+  const nextTools: Record<string, Record<string, "allow" | "ask" | "block">> = {}
+  for (const [connId, map] of Object.entries(policy.tools)) nextTools[connId] = { ...map }
+  if (resetAll) {
+    nextConnections[target.id] = "allow"
+    delete nextTools[target.id]
+  } else if (allow.length > 0 && block.length === 0 && ask.length === 0) {
+    nextConnections[target.id] = "ask"
+    nextTools[target.id] = Object.fromEntries(allow.map((name) => [name, "allow" as const]))
+  } else {
+    if (nextConnections[target.id] === "block") nextConnections[target.id] = "allow"
+    const current: Record<string, "allow" | "ask" | "block"> = { ...(nextTools[target.id] ?? {}) }
+    for (const name of allow) current[name] = "allow"
+    for (const name of ask) current[name] = "ask"
+    for (const name of block) current[name] = "block"
+    nextTools[target.id] = current
+  }
+  const body = { toolPolicy: { connections: nextConnections, tools: nextTools } }
+  if (dryRun(context, "PATCH", minePath(agent), body)) return
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "PATCH", minePath(agent), body))
+  const summary = { id: agent.id, name: agent.name }
+  const request = field(answer, "request")
+  if (isRecord(request)) {
+    emit(context.io, context.json, { agent: summary, connector: { id: target.id, name: target.name }, waitingForOwner: true, request },
+      `Asked ${agent.owner ?? "the owner"} to update ${target.name} tools on ${agent.name}. It changes once they approve.`)
+    return
+  }
+  const mode = resetAll ? "all tools" : allow.length > 0 && block.length === 0 && ask.length === 0 ? `chosen tools only (${allow.length})` : "updated tool rules"
+  emit(context.io, context.json, { agent: summary, connector: { id: target.id, name: target.name }, mode, toolPolicy: body.toolPolicy, waitingForOwner: false },
+    resetAll
+      ? `${agent.name} can use all tools on ${target.name} from its next run.`
+      : allow.length > 0 && block.length === 0 && ask.length === 0
+        ? `${agent.name} can use only ${allow.length} chosen ${allow.length === 1 ? "tool" : "tools"} on ${target.name}: ${allow.join(", ")}.`
+        : `Updated ${target.name} tool rules on ${agent.name}.`)
+}
+
+export async function connectors(context: Context): Promise<void> {
+  const [verb, wanted, connector, ...rest] = context.args
+  if (verb !== "add" && verb !== "remove" && verb !== "list" && verb !== "tools") throw new CliError("usage", "Expected `add`, `remove`, `list` or `tools`.")
+  if (!wanted) throw new CliError("usage", "Expected an agent id or name.")
+  if (verb === "list") {
+    if (connector !== undefined) throw new CliError("usage", `Unexpected argument "${connector}".`)
+    const session = await openSession(context)
+    const agent = await myAgent(context, session, wanted)
+    const listed = await agentConnectors(context, session, agent)
+    emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, connectors: listed }, listed.length
+      ? table(["ID", "NAME", "AGENT CAN USE"], listed.map((entry) => [entry.id, entry.name, connectorUse(entry)]))
+      : `${agent.name} has no connectors to use. See yours with \`openwork connectors list\`.`)
+    return
+  }
+  if (!connector || rest.length) throw new CliError("usage", "Expected an agent id or name and a connector id or name.")
+  if (verb === "tools") {
+    await connectorTools(context, wanted, connector)
+    return
+  }
+  const adding = verb === "add"
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const target = adding ? { id: connector, name: connector } : await connectorToRemove(context, session, agent, connector)
+  const [method, path, body] = adding
+    ? ["POST", minePath(agent, "/connectors"), CONNECTOR_ID.test(connector) ? { connectionId: connector } : { name: connector }] as const
+    : ["DELETE", minePath(agent, `/connectors/${encodeURIComponent(target.id)}`), undefined] as const
+  if (dryRun(context, method, path, body)) return
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, method, path, body))
+  const summary = { id: agent.id, name: agent.name }
+  const request = field(answer, "request")
+  if (isRecord(request)) {
+    emit(context.io, context.json, { agent: summary, connector: { id: adding ? null : target.id, name: target.name }, enabled: adding, changed: false, waitingForOwner: true, request },
+      `Asked ${agent.owner ?? "the owner"} to ${adding ? "add" : "remove"} ${target.name} ${adding ? "to" : "from"} ${agent.name}. It changes once they approve.`)
+    return
+  }
+  const changed = field(answer, "changed") === true
+  const name = optionalText(answer, "name") ?? target.name
+  const result = { agent: summary, connector: { id: optionalText(answer, "connectionId") ?? target.id, name }, enabled: adding, changed, waitingForOwner: false }
+  if (!changed) {
+    emit(context.io, context.json, result, `${agent.name} ${adding ? "can already use" : "does not use"} ${name}. Nothing changed.`)
+    return
+  }
+  emit(context.io, context.json, result, adding
+    ? `${agent.name} can use ${name} from its next run. A tool that changes something still asks first.`
+    : `${agent.name} can no longer use ${name}, from its next run.`)
+}
+
 const DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
 const DAY_GROUPS: Record<string, number[]> = { weekdays: [1, 2, 3, 4, 5], weekends: [0, 6] }
 
@@ -368,4 +558,89 @@ export async function schedule(context: Context): Promise<void> {
   }
   const routine = parseCreatedRoutine(answer)
   emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, waitingForOwner: false, routine }, `${agent.name} runs "${routine.name}" ${routine.schedule}${routine.nextDueAt ? `. Next run: ${routine.nextDueAt}` : ""}.`)
+}
+
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{1,63}$/
+const SLACK_CHANNEL_NAME = /^#?[a-z0-9._-]{1,80}$/i
+const INVITE_FIRST = "Invite the bot to the channel in Slack first: /invite @openwork"
+
+function validateSlackChannel(raw: string): string {
+  const channel = raw.trim()
+  if (!SLACK_CHANNEL_ID.test(channel) && !SLACK_CHANNEL_NAME.test(channel)) {
+    throw new CliError("usage", "Give the Slack channel by #name (such as #accounting-help) or by id (such as C0123ABCD).")
+  }
+  if (/^D[A-Z0-9]{1,63}$/.test(channel)) {
+    throw new CliError("usage", "Give a public or private Slack channel (#name or C.../G... id), not a direct message.")
+  }
+  return channel
+}
+
+function slackChannelFromFlags(context: Context): string {
+  return validateSlackChannel(context.flags.channel ?? "")
+}
+
+function slackChannelIds(listed: unknown): string[] {
+  return items(listed, "channels").map((channel) => text(channel, "channelId"))
+}
+
+function slackChannelLabel(channel: unknown): string {
+  const id = text(channel, "channelId")
+  const name = optionalText(channel, "channelName")
+  return name ? `#${name} (${id})` : id
+}
+
+async function addAgentToSlackChannel(context: Context, wanted: string, channelRef: string): Promise<void> {
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const path = minePath(agent, "/slack-channels")
+  const displayName = context.flags.as?.trim()
+  const body = {
+    ...(SLACK_CHANNEL_ID.test(channelRef) ? { channelId: channelRef } : { channel: channelRef }),
+    ...(displayName ? { displayName } : {}),
+  }
+  if (dryRun(context, "POST", path, body)) return
+  const added = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path, body))
+  const label = slackChannelLabel(added)
+  const postsAs = optionalText(added, "displayName") ?? agent.name
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channel: added },
+    `Mentions of the bot in ${label} now go to ${agent.name} and reply as "${postsAs}". Only people who can use the agent are let through. ${INVITE_FIRST}`)
+}
+
+export async function channel(context: Context): Promise<void> {
+  const [wanted, target] = twoArgs(context, "an agent id or name", "a Slack channel (#name or id)")
+  await addAgentToSlackChannel(context, wanted, validateSlackChannel(target))
+}
+
+export async function slackList(context: Context): Promise<void> {
+  const wanted = oneArg(context, "agent id or name")
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const listed = await api(context.io, session, "GET", minePath(agent, "/slack-channels"))
+  const channels = items(listed, "channels")
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channels }, channels.length
+    ? table(["CHANNEL", "NAME", "POSTS AS", "ADDED"], channels.map((entry) => [
+      text(entry, "channelId"),
+      optionalText(entry, "channelName") ? `#${optionalText(entry, "channelName")}` : "—",
+      optionalText(entry, "displayName") ?? agent.name,
+      text(entry, "addedAt").slice(0, 10),
+    ]))
+    : `${agent.name} is in no Slack channel. Add one with \`openwork agents channel ${JSON.stringify(agent.name)} "#accounting-help"\`. ${INVITE_FIRST}`)
+}
+
+export async function slackAdd(context: Context): Promise<void> {
+  const wanted = oneArg(context, "agent id or name")
+  await addAgentToSlackChannel(context, wanted, slackChannelFromFlags(context))
+}
+
+export async function slackRemove(context: Context): Promise<void> {
+  const wanted = oneArg(context, "agent id or name")
+  const channelRef = slackChannelFromFlags(context)
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const path = minePath(agent, `/slack-channels/${encodeURIComponent(channelRef.replace(/^#/, ""))}`)
+  if (dryRun(context, "DELETE", path)) return
+  await confirmDestructive(context, `Take ${agent.name} out of the Slack channel ${channelRef}? Mentions there stop going to this agent.`)
+  const left = await withRecentSignIn(context, session, (current) => api(context.io, current, "DELETE", path))
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channels: items(left, "channels") },
+    `Took ${agent.name} out of ${channelRef}. It is in ${slackChannelIds(left).length} Slack channels now.`)
 }

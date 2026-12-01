@@ -216,9 +216,11 @@ test("a capable runner supplies effective contact and remote session access, and
   const id = await report(asMaya, installId, { label: "Runner Mac" })
   const token = await asMaya("POST", "/v1/session-runners/token", {
     runnerId: installId, protocolVersion: 1, supportedExecutionTargets: ["desktop"],
-    capabilities: [COMPUTER_SHELL_RUNNER_CAPABILITY, "remote_session_v1"], appVersion: "1.5.0", platform: "darwin", concurrency: 1,
+    capabilities: [COMPUTER_SHELL_RUNNER_CAPABILITY, "remote_session_v1", "remote_session_access_v1", "remote_session_choice_v1"], appVersion: "1.5.0", platform: "darwin", concurrency: 1,
   })
   assert.equal(token.status, 200, summary(token))
+  const chosen = await den.request(text(field(token.body, "token"), "runner token"), "PUT", "/v1/session-runners/sessions", { body: { access: "created", chosen: true, sessions: [] } })
+  assert.equal(chosen.status, 200, summary(chosen))
   const runner = automationRunnerRowId({ organizationId, ownerMemberId: mayaId, runnerId: installId })
   const seenAt = new Date()
   await db.update(AutomationRunnerTable).set({ last_seen_at: seenAt }).where(eq(AutomationRunnerTable.id, runner))
@@ -233,7 +235,7 @@ test("a capable runner supplies effective contact and remote session access, and
   await db.insert(ComputerGrantTable).values({ id: createDenTypeId("computerGrant"), organizationId, targetDeviceId: id, sourceKey: "owner", folders: ["/notes", "/other"], revokedAt: new Date() })
   const item = await detail(id)
   assert.deepEqual(item.computer.status, { state: "online", lastSeenAt: seenAt.toISOString() })
-  assert.deepEqual(item.sessions, { sendTasks: true, readSessions: "started_by_them", access: { effective: "created", chosen: false, reason: null } })
+  assert.deepEqual(item.sessions, { sendTasks: true, readSessions: "started_by_them", access: { effective: "created", chosen: true, reason: null } })
   assert.deepEqual(item.runCode.value, { value: "sandbox", folders: 2 })
   assert.deepEqual(item.runCode.sources.map(({ label }) => label), ["Maya Okafor's OpenWork apps", "Workbot"])
   const revoked = await asOwner("DELETE", `/v1/org/computers/${id}/sources/workbot`)

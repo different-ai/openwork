@@ -18,6 +18,7 @@ import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js
 import { parseExternalCapabilityName } from "../mcp/external-capabilities.js"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
 import { parseNativeCapabilityName } from "../mcp/native-capabilities.js"
+import { personalAgentComputerOn } from "../personal-agents/connector-access.js"
 import { connectionBlockedExecution, type CloudAgentEvent, type CloudAgentExecution, type CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime } from "./headless-runtime.js"
 import { organizationCloudModel } from "../workbot/model.js"
@@ -49,6 +50,7 @@ export type HeadlessAgentExecutorDeps = {
   client: HeadlessRunnerClient | null
   ownerUserId: (scope: OwnerScope) => Promise<string | null>
   stillHeadless: (organizationId: string) => Promise<boolean>
+  agentComputerOn: typeof personalAgentComputerOn
   cloudModel: typeof organizationCloudModel
   gatewayCatalog: typeof cloudAgentGatewayCatalog
   stepTurns: (organizationId: string) => Promise<boolean>
@@ -100,6 +102,7 @@ function defaultDeps(): HeadlessAgentExecutorDeps {
     client: runner ? createHeadlessRunnerClient(runner) : null,
     ownerUserId,
     stillHeadless: async (organizationId) => (await cloudAutomationRuntime(organizationId)) === "headless",
+    agentComputerOn: personalAgentComputerOn,
     cloudModel: organizationCloudModel,
     gatewayCatalog: cloudAgentGatewayCatalog,
     stepTurns: async () => true,
@@ -228,10 +231,18 @@ export async function executeHeadlessAgent(
     }
 
     if (!sessionId) {
+      const computer = input.forAgent && input.mcpScopes?.length
+        ? await deps.agentComputerOn({
+            scopes: new Set(input.mcpScopes),
+            organizationId: input.organizationId,
+            memberId: input.ownerMemberId,
+          })
+        : false
       const created = await client.createSession({
         title: `Automation: ${input.automationName}`,
         instructions: HEADLESS_AUTOMATION_INSTRUCTIONS,
         repeats: automationRepeatLimits(input.maximumRuntimeMs),
+        ...(computer ? { computer: true } : {}),
       })
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
       sessionId = created.value.id

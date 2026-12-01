@@ -9,6 +9,7 @@ import { DenCard } from "../../../app/(den)/_components/ui/card";
 import { DenInput } from "../../../app/(den)/_components/ui/input";
 import { DenNotice } from "../../../app/(den)/_components/ui/notice";
 import { DenSelect } from "../../../app/(den)/_components/ui/select";
+import { LinearTeamSetting, linearSettingsSchema } from "../linear-team-setting";
 import { sendAdmin } from "../admin-request";
 import { useAdminReport } from "../use-admin-report";
 
@@ -16,7 +17,7 @@ const PATH = "/v1/admin/harness-feedback/settings";
 const SLACK = `${PATH}/slack`;
 const organization = z.object({ id: z.string(), name: z.string() });
 const organizations = z.object({ organizations: z.array(organization) });
-const settings = organizations.extend({ webhookConfigured: z.boolean(), jevConfigured: z.boolean() });
+const settings = organizations.extend({ ...linearSettingsSchema.shape, webhookConfigured: z.boolean(), jevConfigured: z.boolean() });
 const parseSettings = (data: unknown) => settings.safeParse(data).data ?? null;
 const parseOrganizations = (data: unknown) => organizations.safeParse(data).data ?? null;
 
@@ -73,13 +74,15 @@ export function HarnessFeedbackSettings({ revision, refresh }: { revision: numbe
       const response = await sendAdmin(path, method, body);
       if (!response.ok) {
         setFeedback({ message: response.message, tone: "error" });
-        return;
+        return false;
       }
       if (path === SLACK) setWebhook("");
       setFeedback({ message: success, tone: "success" });
       if (method !== "POST") refresh();
+      return true;
     } catch {
       setFeedback({ message: "Couldn’t confirm the result. Refresh before trying again.", tone: "error" });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -93,7 +96,7 @@ export function HarnessFeedbackSettings({ revision, refresh }: { revision: numbe
       {result.status !== "loading" && result.status !== "ready" ? <DenNotice presentation="inline" message="Couldn’t load feedback settings." action={<DenButton size="sm" variant="secondary" onClick={refresh}>Try again</DenButton>} /> : null}
       {!data && result.status === "loading" ? <div role="status" aria-label="Loading settings" className="h-48 animate-pulse rounded-lg bg-muted motion-reduce:animate-none" /> : null}
       {data ? <>
-        {!data.jevConfigured ? <DenNotice tone="neutral" presentation="inline" message="Jev isn’t set up on this deployment. Reports will wait until automatic classification is available." /> : null}
+        {!data.jevConfigured ? <DenNotice tone="neutral" presentation="inline" message="Jev isn’t set up on this deployment. Reports will wait until automatic classification and issue naming are available." /> : null}
         <section aria-labelledby="feedback-organizations" className="space-y-2">
           <h3 id="feedback-organizations" className="text-sm font-medium">Enabled organizations</h3>
           {!data.organizations.length ? <p className="text-sm text-muted-foreground">Harness feedback is off. Add an organization to start collecting reports.</p> : (
@@ -107,10 +110,14 @@ export function HarnessFeedbackSettings({ revision, refresh }: { revision: numbe
           )}
           <OrganizationPicker enabled={data.organizations} disabled={disabled} add={(id) => void update(`${PATH}/organizations/${encodeURIComponent(id)}`, "PUT", "Organization added.")} />
         </section>
+        <div className="border-t border-border pt-3">
+          <LinearTeamSetting root="/v1/admin/harness-feedback" settings={data} disabled={disabled}
+            save={(teamId) => update(`${PATH}/linear`, "PUT", teamId ? "Linear team saved." : "Linear team cleared.", { teamId })} />
+        </div>
         <section aria-labelledby="feedback-slack" className="space-y-2 border-t border-border pt-3">
           <div className="flex min-h-10 flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 id="feedback-slack" className="text-sm font-medium">Slack notifications</h3>
+              <h3 id="feedback-slack" className="text-sm font-medium">Slack fallback</h3>
               <DenBadge>{data.webhookConfigured ? "Connected" : "Not set up"}</DenBadge>
             </div>
             {data.webhookConfigured ? <div className="flex flex-wrap gap-2">

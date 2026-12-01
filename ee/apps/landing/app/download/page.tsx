@@ -79,6 +79,14 @@ export default async function Download() {
             after install to sync shared skills.
           </p>
 
+          <p className="mt-2 max-w-md text-[13px] text-gray-500">
+            Want your team on it?{" "}
+            <a href="/bring-to-your-team" className="text-gray-700 underline underline-offset-2">
+              Get a message for your manager
+            </a>
+            .
+          </p>
+
           <div className="mt-16">
             <SiteFooter />
           </div>

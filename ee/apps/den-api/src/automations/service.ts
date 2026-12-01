@@ -32,6 +32,8 @@ import { listSharedAutomations } from "./sharing.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { env } from "../env.js"
 import { isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
+import { listenerEventPrompt } from "../listeners/protocol.js"
+import { isListenerRunKey, listenerEventForRun } from "../listeners/repository.js"
 import { runnerStanding } from "../computer-disconnect.js"
 import { shouldApplyAutomationModelAccessFailure } from "./model-attention-rollout.js"
 import { automationDesktopLeaseOwner, automationRepository, runWorkspaceId, type StoredRunnerSessionReport } from "./repository.js"
@@ -108,6 +110,7 @@ async function requireRoutineAgentActive(scope: OwnerScope, automation: { agentI
 export type AutomationRunNowOptions = AutomationPlacementOptions & {
   executionTarget?: AutomationExecutionTarget
   actingMemberId?: string
+  nonce?: string
 }
 export type DesktopRunnerScope = OwnerScope & {
   runnerId: string
@@ -529,7 +532,7 @@ export class AutomationService {
         actingMemberId,
         automation: current.automation,
         revision,
-        nonce: randomUUID(),
+        nonce: options.nonce ?? randomUUID(),
         code: blocked.code,
         message: blocked.message,
         now,
@@ -544,7 +547,7 @@ export class AutomationService {
       trigger: "manual",
       actingMemberId,
       scheduledFor: null,
-      nonce: randomUUID(),
+      nonce: options.nonce ?? randomUUID(),
       leaseOwner: schedulerOwner,
       leaseMs: env.automations.leaseMs,
       claimDeadlineMs: AUTOMATION_MANUAL_CLAIM_WINDOW_MS,
@@ -1031,6 +1034,16 @@ export class AutomationService {
   ): Promise<void> {
     const action = claimed.revision.action
     if (action?.kind !== "agent") return
+    const fromListener = claimed.run.trigger === "manual" && isListenerRunKey(claimed.run.idempotencyKey)
+    const listenerEvent = fromListener ? await listenerEventForRun(claimed.run.idempotencyKey) : null
+    if (fromListener && !listenerEvent) {
+      await this.completeCloud({
+        automationId: claimed.automation.id, runId: claimed.run.id, leaseOwner, status: "cancelled",
+        resultSummary: "The listener or its event is no longer available.", updateArtifactState: false,
+        error: { code: "cancelled", message: "The listener or its event is no longer available.", retryable: false }, now: Date.now(),
+      })
+      return
+    }
     const executor = engineKind === HEADLESS_AGENT_ENGINE_KIND ? headlessAgentExecutor : cloudAgentExecutor
     if (!executor) {
       await this.completeCloud({
@@ -1117,7 +1130,9 @@ export class AutomationService {
     const schedule = claimed.revision.schedule
     const taskAction = meeting?.kind === "calendar_meeting" && schedule.kind === "calendar"
       ? { ...action, instructions: calendarTriggerPrompt({ instructions: action.instructions, trigger: schedule, meeting }) }
-      : action
+      : listenerEvent
+        ? { ...action, instructions: listenerEventPrompt({ instructions: action.instructions, ...listenerEvent }) }
+        : action
     const organizationId = claimed.automation.organizationId
     const agentId = claimed.automation.agentId
     const memberId = claimed.actingMemberId ?? claimed.automation.ownerMemberId

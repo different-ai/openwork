@@ -261,6 +261,22 @@ export interface NativePermissionDomain {
   reply?(input: { sessionID: string; requestID: string; decision: "once" | "reject" }, options?: NativeRequestOptions): Promise<void>
 }
 
+export interface RpcDefinition {
+  readonly id: string
+  readonly events: Readonly<Record<string, unknown>>
+  readonly methods: Readonly<Record<string, { readonly input: unknown; readonly output: unknown }>>
+}
+
+export interface RpcCallContext {
+  readonly signal?: AbortSignal
+}
+
+export type RpcHandler = (input: unknown, context?: RpcCallContext) => Promise<unknown>
+
+export interface RpcDomain {
+  readonly register: (definition: RpcDefinition, handlers: Readonly<Record<string, RpcHandler>>) => Promise<Registration>
+}
+
 export interface PluginContext {
   readonly app: { readonly version: string }
   readonly location: { readonly directory: string }
@@ -273,6 +289,7 @@ export interface PluginContext {
   readonly session?: NativeSessionDomain
   readonly model?: NativeModelDomain
   readonly permission?: NativePermissionDomain
+  readonly rpc?: RpcDomain
 }
 
 export interface NativePluginContext extends PluginContext {

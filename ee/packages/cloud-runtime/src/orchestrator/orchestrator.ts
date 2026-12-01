@@ -35,6 +35,12 @@ export type ProvisionInput = {
   hostToken: string
   clientToken: string
   activityToken: string
+  machine?: ProvisionMachine
+}
+
+export type ProvisionMachine = {
+  image?: ImageRef
+  resources?: SandboxResources
 }
 
 export type ProvisionedInstance = {
@@ -150,6 +156,14 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return currentImage()?.version ?? null
   }
 
+  function imageFor(input: ProvisionInput) {
+    return input.machine?.image ?? currentImage()
+  }
+
+  function imageVersionFor(input: ProvisionInput) {
+    return imageFor(input)?.version ?? null
+  }
+
   function endpointTtlSeconds() {
     return Math.max(1, Math.min(config.endpointTtlSeconds, maxEndpointTtlSeconds))
   }
@@ -213,8 +227,8 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return {
       workerId: input.workerId,
       idempotencyKey: name,
-      image: currentImage(),
-      resources: config.resources,
+      image: imageFor(input),
+      resources: input.machine?.resources ?? config.resources,
       labels: labels(input.workerId),
       env: {
         DEN_WORKER_ID: input.workerId,
@@ -231,7 +245,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return currentInstanceName(config.instanceNamePrefix, input, currentImageVersion())
   }
 
-  function provisioned(url: string, region: string | null, imageVersion: string | null | undefined = currentImageVersion()): ProvisionedInstance {
+  function provisioned(input: ProvisionInput, url: string, region: string | null, imageVersion: string | null | undefined = imageVersionFor(input)): ProvisionedInstance {
     return {
       provider: provider.id,
       url,
@@ -364,7 +378,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
   async function startOnInstance(context: WakeContext, sessionId: string): Promise<ProvisionedInstance> {
     const started = await startProcess(context.input, context.handle, sessionId)
     await persist(context.input, context.handle, started, context.workspaceVolumeId, context.dataVolumeId)
-    return provisioned(started.endpointUrl, context.handle.region, context.imageVersion)
+    return provisioned(context.input, started.endpointUrl, context.handle.region, context.imageVersion)
   }
 
   async function waitForStartToSettle(handle: SandboxHandle) {
@@ -466,7 +480,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
       if (healthy) {
         const resumed = { endpointUrl: endpoint.url, endpointExpiresAt: endpointSafeUntil(endpoint.expiresAt, issuedAtMs, ttlSeconds) }
         await persist(context.input, handle, resumed, context.workspaceVolumeId, context.dataVolumeId)
-        return provisioned(resumed.endpointUrl, handle.region, context.imageVersion)
+        return provisioned(context.input, resumed.endpointUrl, handle.region, context.imageVersion)
       }
     }
 
@@ -511,7 +525,11 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
 
     try {
       replacement = await provider.create(
-        instanceSpec(input.provisionInput, input.replacementName ?? instanceName(input.provisionInput), input.volume),
+        instanceSpec(
+          input.provisionInput,
+          input.replacementName ?? currentInstanceName(config.instanceNamePrefix, input.provisionInput, imageVersionFor(input.provisionInput)),
+          input.volume,
+        ),
         { timeoutMs: config.createTimeoutMs },
       )
       const started = await startProcess(
@@ -526,7 +544,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
 
       await persist(input.provisionInput, replacement, started, input.volume.id, input.volume.id)
       await provider.destroy(input.oldHandle, { timeoutMs: config.destroyTimeoutMs })
-      return provisioned(started.endpointUrl, replacement.region)
+      return provisioned(input.provisionInput, started.endpointUrl, replacement.region)
     } catch (error) {
       if (replacement) {
         await provider.destroy(replacement, { timeoutMs: config.destroyTimeoutMs }).catch((destroyError) => {
@@ -550,7 +568,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
   }
 
   async function provision(input: ProvisionInput): Promise<ProvisionedInstance> {
-    const version = currentImageVersion()
+    const version = imageVersionFor(input)
     const name = currentInstanceName(config.instanceNamePrefix, input, version)
     const volume = await sharedVolume()
     const existing = await findOwnedInstance(input, version)
@@ -581,8 +599,8 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     }
   }
 
-  function shouldRecycle(workerImageVersion: string | null, handle: SandboxHandle) {
-    const imageVersion = currentImageVersion()
+  function shouldRecycle(input: ProvisionInput, workerImageVersion: string | null, handle: SandboxHandle) {
+    const imageVersion = imageVersionFor(input)
     return Boolean(imageVersion && workerImageVersion !== imageVersion && handle.state === "stopped")
   }
 
@@ -613,7 +631,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     const workerImageVersion = await store.getWorkerImageVersion(input.workerId)
     const handle = await requireLiveHandle(record)
 
-    if (shouldRecycle(workerImageVersion, handle)) {
+    if (shouldRecycle(input, workerImageVersion, handle)) {
       const volume = await sharedVolume()
       if (await checkpointExists(input.workerId, volume)) {
         return recycle({
@@ -655,7 +673,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
         oldWorkspaceVolumeId: record.storage.workspaceVolumeId,
         oldDataVolumeId: record.storage.dataVolumeId,
         oldImageVersion: workerImageVersion,
-        replacementName: recoveryInstanceName(config.instanceNamePrefix, input, currentImageVersion(), randomSuffix()),
+        replacementName: recoveryInstanceName(config.instanceNamePrefix, input, imageVersionFor(input), randomSuffix()),
         requireRestoreMarker: hasCheckpoint,
       })
     }

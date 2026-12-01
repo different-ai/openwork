@@ -288,3 +288,61 @@ test("limits usage shows that a member was stopped at their limit", async () => 
   assert.equal(await cli.run("limits", "usage"), 0)
   assert.equal(cli.out.at(-1), "You: no limit.")
 })
+
+test("connectors tools, read-only and read-write manage per-member and per-team tool subsets", async () => {
+  const storedRules: { subject: { kind: string; id: string; name: string }; connectionId: string; toolName: string; rule: string }[] = []
+  const route: Route = (call) => {
+    const base = connectors()(call)
+    if (base) return base
+    if (call.path === "/v1/org/tool-permissions" && call.method === "GET") return { body: { rules: storedRules, writtenRules: "" } }
+    if (call.path === "/v1/org/tool-permissions/rule" && call.method === "PUT") {
+      const body = call.body as { subject: { kind: string; id: string }; connectionId: string; toolName: string; rule: string | null }
+      const idx = storedRules.findIndex((r) => r.subject.kind === body.subject.kind && r.subject.id === body.subject.id && r.toolName === body.toolName)
+      if (body.rule === null) {
+        if (idx >= 0) storedRules.splice(idx, 1)
+      } else {
+        const entry = { subject: { ...body.subject, name: body.subject.id }, connectionId: body.connectionId, toolName: body.toolName, rule: body.rule }
+        if (idx >= 0) storedRules[idx] = entry
+        else storedRules.push(entry)
+      }
+      return { body: { rules: storedRules, writtenRules: "" } }
+    }
+    return undefined
+  }
+  const cli = setUp(route, { interactive: true })
+
+  assert.equal(await cli.run("connectors", "tools", "Ledger", "--members", "sam@acme.test", "--allow", "list_invoices,get_invoice"), 0)
+  assert.deepEqual(
+    cli.sent("PUT", "/v1/org/tool-permissions/rule").map((c) => {
+      const b = c.body as { subject: { kind: string; id: string }; toolName: string; rule: string | null }
+      return [b.subject.kind, b.subject.id, b.toolName, b.rule]
+    }),
+    [
+      ["member", "member_2", "list_invoices", "allow"],
+      ["member", "member_2", "get_invoice", "allow"],
+      ["member", "member_2", "post_journal_entry", "block"],
+      ["member", "member_2", "delete_invoice", "block"],
+    ],
+  )
+
+  assert.equal(await cli.run("connectors", "tools", "Ledger", "--members", "sam@acme.test"), 0)
+  assert.match(cli.out.at(-1) ?? "", /post_journal_entry\s+block/)
+
+  assert.equal(await cli.run("connectors", "read-only", "Ledger", "--teams", "Platform"), 0)
+  const teamPuts = cli.sent("PUT", "/v1/org/tool-permissions/rule").filter((c) => (c.body as { subject: { kind: string } }).subject.kind === "team")
+  assert.deepEqual(teamPuts.map((c) => [(c.body as { toolName: string }).toolName, (c.body as { rule: string }).rule]), [
+    ["post_journal_entry", "block"],
+    ["delete_invoice", "block"],
+  ])
+
+  assert.equal(await cli.run("connectors", "read-write", "Ledger", "--teams", "Platform"), 0)
+  assert.equal(storedRules.filter((r) => r.subject.kind === "team").length, 0)
+
+  assert.equal(await cli.run("connectors", "tools", "Ledger", "--members", "sam@acme.test", "--reset"), 0)
+  assert.equal(storedRules.filter((r) => r.subject.kind === "member").length, 0)
+
+  assert.equal(await cli.run("connectors", "tools", "Ledger", "--allow", "list_invoices", "--json"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("connectors", "tools", "Ledger", "--members", "sam@acme.test", "--allow", "nope", "--json"), 1)
+  assert.equal(cli.lastError().error, "unknown_tool")
+})

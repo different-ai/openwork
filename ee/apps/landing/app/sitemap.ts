@@ -17,6 +17,7 @@ const paths: { path: string; priority: number }[] = [
   { path: "/dashboard", priority: 0.8 },
   { path: "/download", priority: 0.7 },
   { path: "/enterprise", priority: 0.7 },
+  { path: "/bring-to-your-team", priority: 0.6 },
   { path: "/shadow-ai", priority: 0.8 },
   { path: "/ai-governance", priority: 0.8 },
   { path: "/sovereign-ai", priority: 0.8 },

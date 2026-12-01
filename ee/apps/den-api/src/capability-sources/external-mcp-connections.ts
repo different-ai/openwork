@@ -1442,11 +1442,7 @@ async function withoutRetiredPluginOwnedConnections(
   return [...byId.values()].filter((connection) => !retired.has(connection.id))
 }
 
-export async function externalMcpConnectionReadyForMember(
-  connection: ExternalMcpConnectionRow,
-  orgMembershipId: OrgMembershipId,
-  readAccount: typeof readConnectedAccountForExternalMcpIdentity = readConnectedAccountForExternalMcpIdentity,
-): Promise<boolean> {
+function staticExternalMcpConnectionReadiness(connection: ExternalMcpConnectionRow): boolean | null {
   if (connection.oauthIssuerReviewRequiredAt) return false
   if (connection.authType === "none") return true
   if (connection.credentialMode === "shared") {
@@ -1455,6 +1451,16 @@ export async function externalMcpConnectionReadyForMember(
     return false
   }
   if (connection.authType !== "oauth" && connection.authType !== "apikey") return false
+  return null
+}
+
+export async function externalMcpConnectionReadyForMember(
+  connection: ExternalMcpConnectionRow,
+  orgMembershipId: OrgMembershipId,
+  readAccount: typeof readConnectedAccountForExternalMcpIdentity = readConnectedAccountForExternalMcpIdentity,
+): Promise<boolean> {
+  const direct = staticExternalMcpConnectionReadiness(connection)
+  if (direct !== null) return direct
   const account = await readAccount({ connection, orgMembershipId })
   if (!account.current) return false
   return usesMemberApiKey(connection) ? memberApiKeyUsable(account.value) : Boolean(account.value?.accessToken)
@@ -1472,13 +1478,72 @@ export async function listReadyExternalMcpConnections(input: {
 export async function readyExternalMcpConnectionsForMember(
   connections: ExternalMcpConnectionRow[],
   orgMembershipId: OrgMembershipId,
-  readAccount: typeof readConnectedAccountForExternalMcpIdentity = readConnectedAccountForExternalMcpIdentity,
+  readAccount?: typeof readConnectedAccountForExternalMcpIdentity,
 ): Promise<ExternalMcpConnectionRow[]> {
-  const readiness = await Promise.all(connections.map(async (connection) => ({
-    connection,
-    ready: await externalMcpConnectionReadyForMember(connection, orgMembershipId, readAccount),
-  })))
-  return readiness.flatMap(({ connection, ready }) => ready ? [connection] : [])
+  if (readAccount) {
+    const readiness = await Promise.all(connections.map(async (connection) => ({
+      connection,
+      ready: await externalMcpConnectionReadyForMember(connection, orgMembershipId, readAccount),
+    })))
+    return readiness.flatMap(({ connection, ready }) => ready ? [connection] : [])
+  }
+
+  const perMemberByOrg = new Map<OrganizationId, ExternalMcpConnectionRow[]>()
+  for (const connection of connections) {
+    if (staticExternalMcpConnectionReadiness(connection) !== null) continue
+    const group = perMemberByOrg.get(connection.organizationId)
+    if (group) group.push(connection)
+    else perMemberByOrg.set(connection.organizationId, [connection])
+  }
+
+  const readyPerMemberIds = new Set<ExternalMcpConnectionId>()
+  for (const [organizationId, orgConnections] of perMemberByOrg) {
+    const expectedById = new Map(orgConnections.map((connection) => [connection.id, connection]))
+    const rows = await db.$primary
+      .select({
+        providerId: ConnectedAccountTable.providerId,
+        accessToken: ConnectedAccountTable.accessToken,
+        tokenType: ConnectedAccountTable.tokenType,
+        credentialHealth: ConnectedAccountTable.credentialHealth,
+        connection: {
+          id: ExternalMcpConnectionTable.id,
+          organizationId: ExternalMcpConnectionTable.organizationId,
+          url: ExternalMcpConnectionTable.url,
+          authType: ExternalMcpConnectionTable.authType,
+          credentialMode: ExternalMcpConnectionTable.credentialMode,
+          apiKeyAuthScheme: ExternalMcpConnectionTable.apiKeyAuthScheme,
+          oauthIssuerReviewRequiredAt: ExternalMcpConnectionTable.oauthIssuerReviewRequiredAt,
+        },
+      })
+      .from(ConnectedAccountTable)
+      .innerJoin(
+        ExternalMcpConnectionTable,
+        and(
+          eq(ExternalMcpConnectionTable.id, ConnectedAccountTable.providerId),
+          eq(ExternalMcpConnectionTable.organizationId, ConnectedAccountTable.organizationId),
+        ),
+      )
+      .where(and(
+        eq(ConnectedAccountTable.organizationId, organizationId),
+        eq(ConnectedAccountTable.orgMembershipId, orgMembershipId),
+        inArray(ConnectedAccountTable.providerId, [...expectedById.keys()]),
+      ))
+
+    for (const row of rows) {
+      const expected = expectedById.get(row.connection.id)
+      if (!expected) continue
+      if (row.connection.oauthIssuerReviewRequiredAt || !sameExternalMcpIdentity(row.connection, expected)) continue
+      const ready = usesMemberApiKey(expected)
+        ? memberApiKeyUsable(row)
+        : Boolean(row.accessToken)
+      if (ready) readyPerMemberIds.add(expected.id)
+    }
+  }
+
+  return connections.filter((connection) => {
+    const direct = staticExternalMcpConnectionReadiness(connection)
+    return direct !== null ? direct : readyPerMemberIds.has(connection.id)
+  })
 }
 
 export async function listUsableNativeProviderConnections(input: {
@@ -1648,9 +1713,14 @@ type ExternalMcpIdentityRead<TValue> =
 
 type ExternalMcpTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
+type ExternalMcpIdentityFields = Pick<
+  ExternalMcpConnectionRow,
+  "id" | "organizationId" | "url" | "authType" | "credentialMode" | "apiKeyAuthScheme"
+>
+
 function sameExternalMcpIdentity(
-  current: ExternalMcpConnectionRow,
-  expected: ExternalMcpConnectionRow,
+  current: ExternalMcpIdentityFields,
+  expected: ExternalMcpIdentityFields,
 ): boolean {
   return current.id === expected.id
     && current.organizationId === expected.organizationId

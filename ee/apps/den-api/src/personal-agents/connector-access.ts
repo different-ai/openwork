@@ -1,4 +1,5 @@
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { CLOUD_CODING_CONNECTION_ID } from "@openwork/types/den/cloud-coding"
 import type { PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections } from "../capability-sources/external-mcp-connections.js"
 import { organizationFeatureEnabled } from "../features.js"
@@ -21,8 +22,31 @@ export const COMPUTER_CONNECTION_TOOLS = [
   { name: "look", title: "Look at files on its own computer", annotations: { readOnlyHint: true } },
 ] as const
 
-export function personalAgentComputerOffered(organizationId: string): Promise<boolean> {
-  return organizationFeatureEnabled(normalizeDenTypeId("organization", organizationId), "remoteComputers")
+export const CLOUD_CODING_AGENT_CONNECTION_ID = CLOUD_CODING_CONNECTION_ID
+export const CLOUD_CODING_AGENT_CONNECTION_NAME = "Cloud coding"
+export const CLOUD_CODING_AGENT_TOOLS = [
+  { name: "cloud-coding:repositories", title: "List Cloud coding repositories", annotations: { readOnlyHint: true } },
+  { name: "cloud-coding:status", title: "Check code change status", annotations: { readOnlyHint: true } },
+  { name: "cloud-coding:start", title: "Start a code change", annotations: { readOnlyHint: false } },
+] as const
+
+export const HARNESS_FEEDBACK_AGENT_TOOLS = [
+  { name: "harness-feedback:issues", title: "List OpenWork harness issues", annotations: { readOnlyHint: true } },
+  { name: "harness-feedback:issue", title: "Read an OpenWork harness issue", annotations: { readOnlyHint: true } },
+] as const
+
+export async function personalAgentCloudCodingOffered(organizationId: string, userId?: string): Promise<boolean> {
+  const orgId = normalizeDenTypeId("organization", organizationId)
+  const options = userId ? { userId } : undefined
+  const [cloudCoding, agentCloudCoding] = await Promise.all([
+    organizationFeatureEnabled(orgId, "cloudCoding", options),
+    organizationFeatureEnabled(orgId, "agentCloudCoding", options),
+  ])
+  return cloudCoding && agentCloudCoding
+}
+
+export async function personalAgentComputerOffered(_organizationId: string): Promise<boolean> {
+  return true
 }
 
 export async function personalAgentComputerOn(input: { scopes: ReadonlySet<string>; organizationId: string; memberId: string }): Promise<boolean> {

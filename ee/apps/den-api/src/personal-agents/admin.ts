@@ -138,6 +138,7 @@ async function adminItems(organizationId: string, agents: AgentRow[]): Promise<P
       sharedWith: sharedWith.get(agent.id) ?? [],
       audience: audiences.get(agent.id) ?? EMPTY_PERSONAL_AGENT_AUDIENCE,
       writeAccess: writeAccess(toolPolicies.get(agent.id) ?? EMPTY_PERSONAL_AGENT_TOOL_POLICY),
+      toolPolicy: toolPolicies.get(agent.id) ?? EMPTY_PERSONAL_AGENT_TOOL_POLICY,
       spend: agentSpend,
       routines: (routines.get(agent.id) ?? []).map((routine) => ({ ...routine, latestRun: lastRuns.get(routine.id) ?? null })),
     }

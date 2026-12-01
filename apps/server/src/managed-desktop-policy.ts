@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED, desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
-import { PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
+import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import type { ServerConfig } from "./types.js";
 import { isRecord } from "./workspace-kv-store.js";
@@ -13,6 +13,7 @@ import { ApiError } from "./errors.js";
 import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy, runtimeProviderMap } from "./runtime-opencode-config-store.js";
 import { policyDenial, policyRequestActions, type ManagedPolicyAction } from "./managed-policy-rules.js";
 import { agentPermissionDenial, agentPermissionRulesOf } from "./agent-permission-engine.js";
+import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config";
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, resolveSandboxRequirement, type AgentPermissionAction, type AgentPermissionRule } from "@openwork/types/den/agent-permissions-runtime";
 import { readSandboxSettings, readAppliedSandboxSettings, readSandboxRequirement, sandboxSettingsRevision, writeSandboxRequirement, type SandboxSettings } from "./sandbox-settings-store.js";
 import { readActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
@@ -25,10 +26,18 @@ export function agentPermissionRulesForActions(rules: readonly AgentPermissionRu
 const services = new WeakMap<ServerConfig, ManagedDesktopPolicy>();
 const MANAGED_PROVIDER = /^(?:lpr_|ipr_)|^openwork(?:-auto)?$/i;
 function sessionKey(session: CloudProviderDenSession) { return `${session.baseUrl}\n${session.orgId}\n${session.token}`; }
-const DEN_READ_DEADLINE_MS = 6_000;
-const DEN_READ_ATTEMPT_TIMEOUT_MS = 3_500;
+const DEN_READ_DEADLINE_MS = 22_000;
+export const DEN_READ_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEN_READ_MAX_ATTEMPTS = 2;
-const DEN_READ_RETRY_DELAY_MS = 200;
+export const DEN_READ_RETRY_DELAY_MS = 1_000;
+export const DEN_READ_RETRY_MAX_DELAY_MS = 8_000;
+
+export function denReadRetryDelayMs(attempt: number, random: () => number = Math.random): number {
+  const retryIndex = Math.max(0, attempt - 2);
+  const capMs = Math.min(DEN_READ_RETRY_MAX_DELAY_MS, DEN_READ_RETRY_DELAY_MS * 2 ** retryIndex);
+  const sample = Math.max(0, Math.min(1, random()));
+  return Math.floor(sample * capMs);
+}
 const RETRYABLE_DEN_STATUSES = new Set([502, 503, 504]);
 const RETRYABLE_TRANSPORT_CODES = new Set([
   "ABORT_ERR",
@@ -66,7 +75,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
   return null;
 }
 
-const SANDBOX_FRESHNESS_MS = 2_000;
+export const SANDBOX_FRESHNESS_MS = 60_000;
 type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
@@ -95,6 +104,10 @@ class ManagedDesktopPolicy {
   private generation = 0;
   private readonly lookupPersonalAgentsFeature = createPersonalAgentsFeatureLookup(externalFetch);
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
+  private appliedManagedOpencodeConfig: string | null = null;
+  managedOpencodeConfigApplied(hash: string | null): void { this.appliedManagedOpencodeConfig = hash; }
+  private restoredManagedOpencodeConfig: string | null = null;
+  managedOpencodeConfigRestored(hash: string): void { this.restoredManagedOpencodeConfig = hash; }
   private fetching: { generation: number; promise: Promise<DesktopConfig | null> } | undefined;
   private lastKnown: { key: string; policy: DesktopConfig } | undefined;
   onChange: (() => void) | undefined;
@@ -160,17 +173,19 @@ class ManagedDesktopPolicy {
     for (let attempt = 1; attempt <= DEN_READ_MAX_ATTEMPTS; attempt += 1) {
       this.identityChanged(generation);
       if (attempt > 1) {
-        if (deadline - performance.now() <= DEN_READ_RETRY_DELAY_MS) throw new Error("Den read deadline exceeded");
-        await delay(DEN_READ_RETRY_DELAY_MS);
+        const retryDelayMs = denReadRetryDelayMs(attempt);
+        if (deadline - performance.now() <= retryDelayMs) throw new Error("Den read deadline exceeded");
+        if (retryDelayMs > 0) await delay(retryDelayMs);
         this.identityChanged(generation);
       }
       const remainingMs = Math.floor(deadline - performance.now());
       if (remainingMs <= 0) throw new Error("Den read deadline exceeded");
       try {
         onSend?.();
+        const restored = path === "/v1/me/desktop-config" ? this.restoredManagedOpencodeConfig : null;
         const response = await externalFetch(`${session.baseUrl}${path}`, {
           headers: { Accept: "application/json", Authorization: `Bearer ${session.token}`, "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId,
-            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1" } : {}),
+            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1", [MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER]: "1", ...(this.appliedManagedOpencodeConfig ? { [MANAGED_OPENCODE_CONFIG_APPLIED_HEADER]: this.appliedManagedOpencodeConfig } : {}), ...(restored ? { [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: restored } : {}) } : {}),
           },
           redirect: "error",
           signal: AbortSignal.timeout(Math.min(DEN_READ_ATTEMPT_TIMEOUT_MS, remainingMs)),
@@ -188,6 +203,7 @@ class ManagedDesktopPolicy {
           throw new Error("Den request failed");
         }
         const payload: unknown = await response.json();
+        if (restored !== null && this.restoredManagedOpencodeConfig === restored) this.restoredManagedOpencodeConfig = null;
         this.identityChanged(generation);
         return payload;
       } catch (error) {
@@ -227,7 +243,7 @@ class ManagedDesktopPolicy {
     }
     if (generation !== this.generation) throw new ApiError(409, "policy_identity_changed", "The signed-in account changed. Retry the action.");
     const restrictsModelAccess = policy.allowCustomProviders === false || !localModelsAllowed(policy);
-    const hasAgentPermissions = (policy.agentPermissions?.rules.length ?? 0) > 0;
+    const hasAgentPermissions = (policy.agentPermissions?.rules.length ?? 0) > 0 || policy.managedOpencodeConfig !== undefined;
     const result = DESKTOP_POLICY_ENFORCEMENT_ENABLED || restrictsModelAccess || hasAgentPermissions
       ? await writeManagedDesktopPolicy(this.config, policy)
       : await clearManagedDesktopPolicy(this.config);
@@ -247,6 +263,12 @@ class ManagedDesktopPolicy {
     const generation = this.generation;
     const rules = await this.agentPermissionRulesFor(["external_directory"], true);
     this.identityChanged(generation);
+    const managed = (this.knownPolicy() ?? (await readGlobalRuntimeOpencodeConfig(this.config)).managedPolicy)?.managedOpencodeConfig;
+    this.identityChanged(generation);
+    if (managed) {
+      throw new ApiError(403, "organization_policy_denied",
+        `Your organization manages OpenCode with the "${managed.name}" config. OpenCode v1 cannot apply it. Use the default OpenCode v2 engine to continue.`);
+    }
     const restrictive = rules.find((rule) => rule.effect !== "allow");
     if (!restrictive) return;
     throw new ApiError(403, "organization_policy_denied",
@@ -521,16 +543,17 @@ class ManagedDesktopPolicy {
       || (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) throw new Error("Untrusted Den origin");
     return url.origin;
   }
-  private async readSignedOutFeatures(): Promise<Record<string, unknown>> {
-    const origin = await this.signedOutDenOrigin();
-    const response = await externalFetch(new URL("/v1/features", origin).href, { headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(DEN_READ_ATTEMPT_TIMEOUT_MS) });
-    if (!response.ok) throw new Error("Feature verification failed");
-    const payload: unknown = await response.json();
-    const features = isRecord(payload) && isRecord(payload.features) ? payload.features : payload;
-    return isRecord(features) ? features : {};
-  }
   private desktopFresh(): boolean {
     return performance.now() - this.sandboxDesktopSentAt < this.sandboxFreshnessMs;
+  }
+
+  async cachedHostExecutionState(): Promise<"allowed" | "sandbox_only" | "unverified"> {
+    if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition) {
+      return "sandbox_only";
+    }
+    const { hostDenied, hostPolicyVerified } = this.sandboxAuthority();
+    if (hostDenied) return "sandbox_only";
+    return hostPolicyVerified ? "allowed" : "unverified";
   }
 
   async verifySandboxHostAuthority(): Promise<void> {
@@ -568,32 +591,6 @@ class ManagedDesktopPolicy {
     this.identityChanged(generation);
   }
 
-  async systemProxyEnabled(): Promise<boolean | undefined> {
-    const session = this.session;
-    const generation = this.generation;
-    try {
-      let features: Record<string, unknown>;
-      if (session) {
-        const payload = await this.readDenJson(session, "/v1/org", generation);
-        features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
-      } else {
-        features = await this.readSignedOutFeatures();
-      }
-      this.identityChanged(generation);
-      return features.desktopSystemProxy === true;
-    } catch {
-      return undefined;
-    }
-  }
-
-  async remoteComputersEnabled(): Promise<boolean> {
-    return this.organizationFeatureEnabled("remoteComputers");
-  }
-
-  async browserSecretHandlesEnabled(): Promise<boolean> {
-    return this.organizationFeatureEnabled("browserSecretHandles");
-  }
-
   cachedPersonalAgentsEnabled(): boolean {
     return this.lookupPersonalAgentsFeature.cached(this.session);
   }
@@ -608,16 +605,27 @@ class ManagedDesktopPolicy {
     return this.organizationFeatureEnabled("privateValues");
   }
 
-  async privateValuePolicy(): Promise<{ enabled: boolean; rules: AgentPermissionRule[] }> {
+  async privateValuePolicy(): Promise<{ enabled: boolean; scope: { baseUrl: string; organizationId: string; memberId: string } | null; rules: AgentPermissionRule[] }> {
     const session = this.session;
     const generation = this.generation;
-    if (!session || !await this.privateValuesEnabled()) return { enabled: false, rules: [] };
+    if (!session || !await this.privateValuesEnabled()) return { enabled: false, scope: null, rules: [] };
     const policy = desktopConfigSchema.parse(await this.readDenJson(session, "/v1/me/desktop-config", generation));
     this.identityChanged(generation);
-    return { enabled: true, rules: agentPermissionRulesForActions(agentPermissionRulesOf(policy), AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS) };
+    const member = policy.browserUploadPermissions;
+    const scope = member?.enabled && member.organizationId === session.orgId && member.memberId
+      ? { baseUrl: session.baseUrl, organizationId: member.organizationId, memberId: member.memberId } : null;
+    return { enabled: true, scope, rules: agentPermissionRulesForActions(agentPermissionRulesOf(policy), AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS) };
   }
 
-  async recordPrivateValueFill(report: PrivateValueFillReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
+  recordPrivateValueFill(report: PrivateValueFillReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
+    return this.reportPrivateValues(PRIVATE_VALUE_FILLS_ROUTE, report);
+  }
+
+  recordPrivateValueEvent(report: PrivateValueEventReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
+    return this.reportPrivateValues(PRIVATE_VALUE_EVENTS_ROUTE, report);
+  }
+
+  private async reportPrivateValues(route: string, report: PrivateValueFillReport | PrivateValueEventReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return { ok: false, code: "not_signed_in" };
@@ -625,7 +633,7 @@ class ManagedDesktopPolicy {
       if (attempt > 0) await delay(100 * attempt);
       if (generation !== this.generation) return { ok: false, code: "policy_identity_changed" };
       try {
-        const response = await externalFetch(`${session.baseUrl}${PRIVATE_VALUE_FILLS_ROUTE}`, {
+        const response = await externalFetch(`${session.baseUrl}${route}`, {
           method: "POST",
           headers: {
             Accept: "application/json", "Content-Type": "application/json",
@@ -650,7 +658,7 @@ class ManagedDesktopPolicy {
     return { ok: false, code: "den_unavailable" };
   }
 
-  private async organizationFeatureEnabled(key: "remoteComputers" | "browserSecretHandles" | "privateValues"): Promise<boolean> {
+  private async organizationFeatureEnabled(key: "privateValues"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

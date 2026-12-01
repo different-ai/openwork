@@ -4,6 +4,7 @@ import type {
   ConfigApplyFailure,
   ConfigApplyStep,
   ConfigAreaKey,
+  ConfigBlobItem,
   ConfigDeployment,
   ConfigFieldChange,
   ConfigSpec,
@@ -115,6 +116,7 @@ export type ConfigArea = {
   requiredRefs?: string[]
   informationalName?: boolean
   comparableSpec?: (spec: ConfigSpec) => ConfigSpec
+  legacyItemRev?: (item: Pick<ConfigBlobItem, "name" | "key" | "spec">) => string | null
   cosmeticFields?: string[]
   uniqueFields?: Array<{ label: string; get: (item: ConfigItem | ResolvedConfigItem) => string | null }>
   uniqueAmongCreates?: Array<{ label: string; get: (item: ConfigItem | ResolvedConfigItem) => string | null }>

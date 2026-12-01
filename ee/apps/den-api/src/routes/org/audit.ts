@@ -33,6 +33,7 @@ const filterDescription = "Time filters are inclusive operation-start bounds (IS
 const errors = {
   400: jsonResponse("Malformed query, cursor, mismatched filters, operation scope or export format.", z.object({ error: z.enum(["audit_invalid_query", "audit_invalid_cursor"]) })),
   401: jsonResponse("Authentication required.", unauthorizedSchema),
+  402: jsonResponse("Audit logs requires an Enterprise plan or explicit self-hosted installation entitlement.", enterprisePlanRequiredSchema),
   403: jsonResponse("Organization administrator permission and visibility required.", z.object({ error: z.enum(["forbidden", "audit_visibility_disabled"]), message: z.string().optional() })),
   404: jsonResponse("Organization or retained operation not found, including foreign-tenant targets.", z.object({ error: z.enum(["organization_not_found", "audit_operation_not_found"]) })),
   410: jsonResponse("Cursor expired.", z.object({ error: z.enum(["audit_cursor_expired"]) })),
@@ -67,12 +68,20 @@ function parseQuery<T>(schema: z.ZodType<T>, c: AuditRouteContext): T {
   return parsed.data
 }
 
+const AUDIT_ENTERPRISE_REQUIRED_BODY = {
+  error: "enterprise_plan_required",
+  feature: "auditLogs",
+  message: "Audit logs requires an Enterprise plan or explicit self-hosted installation entitlement.",
+} as const
+
 async function serveAudit(c: AuditRouteContext, action: "event_types" | "operations" | "events" | "usage" | "export", read: (organizationId: string) => Promise<Response>, operationId?: string) {
   c.header("Cache-Control", "no-store")
   if (!("auditVisibilityEnabled" in env && env.auditVisibilityEnabled === true)) return c.json({ error: "audit_visibility_disabled" }, 403)
   const organization = c.get("organizationContext")
   if (!organization) return c.json({ error: "organization_not_found" }, 404)
   try {
+    const availability = await readAuditAvailability(db, organization.organization.id)
+    if (!availability.entitlement.enabled) return c.json(AUDIT_ENTERPRISE_REQUIRED_BODY, 402)
     if (operationId !== undefined && !denTypeIdSchema("auditOperation").safeParse(operationId).success) throw new AuditReadError("audit_invalid_query")
     const credentialId = c.get("apiKey")?.id
     const context: AuditContext = {
@@ -129,7 +138,7 @@ export async function setOrganizationAuditCapture(params: {
     if (!member) return "forbidden"
     const permissions = await resolvePermissionsForMember({ organizationId: params.organizationId, memberId: member.id, database: tx })
     if (!permissions.has("audit.manage")) return "forbidden"
-    if (input.captureOn && !entitlement.enabled) return "enterprise_plan_required"
+    if (!entitlement.enabled) return "enterprise_plan_required"
     if (input.captureOn && !env.auditCaptureEnabled) return "audit_capture_unavailable"
     const initialization = await initializeAuditPolicyInTx(tx, params.organizationId, env.auditCaptureEnabled)
     if (input.expectedRevision === 0 && initialization.policy && !initialization.initialized) throw new AuditLogError("audit_policy_changed")
@@ -171,7 +180,7 @@ export function registerOrgAuditRoutes<T extends { Variables: Variables }>(app: 
         const denied = permissionDeniedResponse("audit.manage")
         return c.json(denied, 403, permissionFailureHeaders(denied))
       }
-      if (rejection === "enterprise_plan_required") return c.json({ error: rejection, feature: "auditLogs", message: "Audit logs requires an Enterprise plan or explicit self-hosted installation entitlement." }, 402)
+      if (rejection === "enterprise_plan_required") return c.json(AUDIT_ENTERPRISE_REQUIRED_BODY, 402)
       if (rejection === "audit_capture_unavailable") return c.json({ error: rejection }, 409)
       return c.json(await readAuditUsage({ database: db, organizationId: organization.organization.id }, env.auditCaptureEnabled))
     } catch (error) {
@@ -251,6 +260,7 @@ Read \`X-Audit-Next-Cursor\` from the response headers, not the body. Pass it as
       },
       400: jsonResponse("`audit_invalid_query`: invalid parameters. All parameters are optional; unknown, repeated or empty parameters are rejected. `audit_invalid_cursor`: the cursor is invalid or does not match the organization, format or filters.", z.object({ error: z.enum(["audit_invalid_query", "audit_invalid_cursor"]) })),
       401: jsonResponse("`unauthorized`: authentication failed or Den throttled the API key (401, not 429).", unauthorizedSchema),
+      402: errors[402],
       403: jsonResponse("`forbidden`: access denied or missing `audit.view`. `audit_visibility_disabled`: deployment audit visibility (`DEN_AUDIT_VISIBILITY_ENABLED`, on by default) is off. `sso_required`: organization SSO is required for the session; does not apply to API keys.", z.union([
         z.object({ error: z.literal("forbidden"), message: z.string(), code: z.literal("requires_admin").optional(), retryable: z.literal(false).optional(), action_url: z.string().optional(), requiredPermission: z.literal("audit.view").optional() }),
         z.object({ error: z.literal("audit_visibility_disabled") }),

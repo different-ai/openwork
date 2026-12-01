@@ -179,6 +179,10 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.equal(field(start, "onlyChosenTools"), false)
   const startTools = field(start, "tools")
   assert.ok(Array.isArray(startTools) && startTools.some((tool) => field(tool, "name") === "listPersonalAgentRoutines" && field(tool, "access") === "block"), JSON.stringify(startTools).slice(0, 400))
+  for (const blockedName of ["archiveAutomation", "deactivateAutomation", "updateAutomation", "createCloudAutomation", "copySharedAutomation", "createPersonalAgent", "duplicatePersonalAgent", "sharePersonalAgent", "unsharePersonalAgent"]) {
+    assert.ok(Array.isArray(startTools) && !startTools.some((tool) => field(tool, "name") === blockedName), `unapprovable tool ${blockedName} should not appear in agent tool catalog`)
+  }
+  assert.ok(Array.isArray(startTools) && startTools.some((tool) => field(tool, "name") === "listAutomations"), "read-only automation listing should stay in agent tool catalog")
 
   const payloadOf = (response: Awaited<ReturnType<typeof call>>): unknown => {
     const content = field(result(response), "content")
@@ -195,6 +199,25 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.deepEqual(closed.matches, [])
   assert.ok(closed.off.includes("OpenWork"), JSON.stringify(closed))
   assert.ok((await offTools(first.token, "list agent routines")).includes("OpenWork:listPersonalAgentRoutines"))
+  assert.ok((await offTools(first.token, "list automations")).includes("OpenWork:listAutomations"))
+  assert.ok(!(await offTools(first.token, "archive automation")).includes("OpenWork:archiveAutomation"))
+  assert.ok(!(await offTools(first.token, "deactivate automation")).includes("OpenWork:deactivateAutomation"))
+  assert.ok(!(await offTools(first.token, "create agent")).includes("OpenWork:createPersonalAgent"))
+  assert.ok(!(await offTools(first.token, "duplicate agent")).includes("OpenWork:duplicatePersonalAgent"))
+  assert.ok(!(await offTools(first.token, "share agent")).includes("OpenWork:sharePersonalAgent"))
+  for (const [action, expected] of [
+    ["archiveAutomation", /cannot change Automations/],
+    ["Archive an Automation", /cannot change Automations/],
+    ["deactivateAutomation", /cannot change Automations/],
+    ["createPersonalAgent", /cannot make another agent/],
+    ["duplicatePersonalAgent", /cannot make another agent/],
+    ["sharePersonalAgent", /cannot change who it is shared with/],
+  ] as const) {
+    const refused = await call(first.token, "request_agent_connector_access", { connectionName: "OpenWork", action })
+    assert.equal(field(result(refused), "structuredContent", "status"), "unavailable", refused.text)
+    assert.match(text(field(result(refused), "structuredContent", "message"), refused.text), expected)
+  }
+  assert.deepEqual(field((await asOwner("GET", `${path}/requests`)).body, "items"), [])
   assert.ok((await offTools(first.token, "create a skill")).includes("Skills:skill:create-skill"))
   assert.equal(field(payloadOf(await call(first.token, "search_capabilities", { query: "skills" })), "skills"), undefined)
   assert.equal(field(result(await readSkill(first.token)), "isError"), true)
@@ -250,6 +273,12 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   const open = await search(fourth.token)
   assert.ok(open.matches.includes("listPersonalAgentRoutines") && open.matches.includes("createPersonalAgentRoutine"), JSON.stringify(open))
   assert.ok(!open.off.includes("OpenWork"))
+  const automationSearch = await search(fourth.token, "archive automation")
+  assert.ok(!automationSearch.matches.includes("archiveAutomation"), JSON.stringify(automationSearch))
+  assert.ok(!automationSearch.matches.includes("deactivateAutomation"), JSON.stringify(automationSearch))
+  assert.ok(!(await search(fourth.token, "create agent")).matches.includes("createPersonalAgent"))
+  assert.ok(!(await search(fourth.token, "duplicate agent")).matches.includes("duplicatePersonalAgent"))
+  assert.ok(!(await search(fourth.token, "share agent")).matches.includes("sharePersonalAgent"))
   assert.equal(field(result(await list(fourth.token)), "isError"), false)
   assert.match(errorText(await call(fourth.token, "execute_capability", routine)), /needs a yes from a person first/)
   assert.equal((await decide(await pendingRoutine(), "deny")).status, 200)
@@ -272,6 +301,10 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.match(errorText(widened), /cannot change what it is allowed to use or spend/)
   const another = await call(fifth.token, "execute_capability", { name: "createPersonalAgent", body: { name: "Second", brief: "Another agent." } })
   assert.match(errorText(another), /cannot make another agent/)
+  const duplicated = await call(fifth.token, "execute_capability", { name: "duplicatePersonalAgent", path: { id: agentId } })
+  assert.match(errorText(duplicated), /cannot make another agent/)
+  const archivedAutomation = await call(fifth.token, "execute_capability", { name: "archiveAutomation", path: { id: "atm_00000000000000000000000000" } })
+  assert.match(errorText(archivedAutomation), /cannot change Automations/)
   assert.deepEqual(personalAgentDetailSchema.parse((await asOwner("GET", path)).body).routines.map(({ name }) => name), ["Morning pipeline"])
 })
 
@@ -306,14 +339,6 @@ test("an agent's computer is a connector: offered only where the organization ha
   }
   const ask = (token: string) => call(token, "request_agent_connector_access", { connectionName: "Computer" })
 
-  assert.equal(await listed(), undefined)
-  const without = await turn("computer-not-offered")
-  assert.equal(without.computer, false)
-  assert.ok(!(await off(without.entry.token)).includes("Computer"))
-  assert.equal(field(result(await ask(without.entry.token)), "structuredContent", "status"), "unavailable")
-  await finish(without.entry)
-
-  assert.equal((await den.setFeature(orgId, "remoteComputers", true)).status, 200)
   const start = await listed()
   assert.equal(field(start, "name"), "Computer")
   assert.equal(field(start, "blocked"), true)
