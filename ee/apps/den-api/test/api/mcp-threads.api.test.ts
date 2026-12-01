@@ -75,10 +75,11 @@ test("the remote-session actions are tools of their own, named for clients that 
 test("registers the desktop runner before exercising events and watches", async () => {
   const minted = await den.as(org.owner, org.orgId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1,
-    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"],
+    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"],
   })
   assert.equal(minted.status, 200, summary(minted))
   desktop = text(field(minted.body, "token"), "desktop token")
+  assert.equal((await report("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })).status, 200)
   assert.equal((await report("PUT", "/v1/session-runners/inventory", {
     computer: { label: "Thread laptop", platform: "darwin", appVersion: "1.6.0" },
     workspaces: [{ workspaceId: "fixture-workspace", name: "Fixture", active: true, engine: "v2", defaultModel: null, models: [] }],

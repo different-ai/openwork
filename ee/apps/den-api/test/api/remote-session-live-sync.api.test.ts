@@ -17,7 +17,7 @@ const asOwner = den.as(owner, orgId)
 const WORKSPACE = "ws_remote_studio"
 const PARENT_SESSION = "ses_parent_origin_1"
 const PARENT_WORKSPACE = "ws_parent_laptop_1"
-const CAPABILITIES = ["remote_session_v1", "remote_session_only_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"]
+const CAPABILITIES = ["remote_session_v1", "remote_session_only_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"]
 
 async function connectComputer(person: Member, runnerId: string, label: string) {
   const minted = await den.as(person, orgId)("POST", "/v1/session-runners/token", {
@@ -27,6 +27,8 @@ async function connectComputer(person: Member, runnerId: string, label: string) 
   const token = text(field(minted.body, "token"), "runner token")
   const computerId = automationRunnerRowId({ organizationId: orgId, ownerMemberId: person.memberId, runnerId })
   const call = (method: "GET" | "POST" | "PUT", path: string, body?: unknown) => den.request(token, method, path, body === undefined ? {} : { body })
+  const allowed = await call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })
+  assert.equal(allowed.status, 200, summary(allowed))
   const inv = await call("PUT", "/v1/session-runners/inventory", {
     computer: { label, platform: "darwin", appVersion: "1.6.0" },
     workspaces: [{ workspaceId: WORKSPACE, name: "Studio", active: true, engine: "v2", defaultModel: null, models: [] }],

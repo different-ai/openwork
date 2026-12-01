@@ -136,7 +136,7 @@ test("the desktop and its runner are one computer, and a desktop that only regis
   const studio = devices.find((device) => device.id !== macbook?.id)
   assert.deepEqual([studio?.kind, studio?.label, studio?.availability, studio?.appVersion, studio?.computerId], ["desktop", "Mac", "online", "1.2.0", null])
   // The desktop that takes remote tasks says what other devices may do there; the one that takes none says nothing.
-  assert.deepEqual([macbook?.remoteAccess, studio?.remoteAccess], [{ effective: "created", chosen: false, reason: null }, null])
+  assert.deepEqual([macbook?.remoteAccess, studio?.remoteAccess], [{ effective: "off", chosen: false, reason: "update_required" }, null])
   // Listing again copies nothing twice.
   assert.equal(devicesOf(await asMember("GET", "/v1/remote-devices")).length, 2)
 
@@ -440,7 +440,7 @@ test("owners and regular org admins inspect all members and shared computers, ne
     const macbook = page.devices.find((device) => device.label === "Milo's MacBook Pro")!
     assert.ok(macbook)
     assert.deepEqual([macbook.owner?.email, macbook.shared, macbook.availability], [member.email, false, "online"])
-    assert.deepEqual(macbook.remoteAccess, { effective: "created", chosen: false, reason: null })
+    assert.deepEqual(macbook.remoteAccess, { effective: "off", chosen: false, reason: "update_required" })
     assert.ok(page.devices.filter((device) => device.kind === "vm" || device.computerId === null).every((device) => device.remoteAccess === null), "only a desktop that takes tasks says anything about remote access")
     // Both hold Disconnect team computers: a live desktop is disconnected, never just removed.
     assert.deepEqual([macbook.owner?.former, macbook.disconnectedAt, macbook.canDisconnect, macbook.canRemove], [false, null, true, false])
