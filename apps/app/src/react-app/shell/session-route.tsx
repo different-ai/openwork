@@ -2837,8 +2837,8 @@ export function SessionRoute() {
   const sessionExtensions = useMemo(() => ({
     ...agentExtensions,
     connectionAuthentication: cloudCodingSlots.authentication,
-    renderChatApprovalDock: approvalsScope ? (completedAt: number, active: boolean) => <>
-      <ChatApprovalDock scope={approvalsScope} completedAt={completedAt} />
+    renderChatApprovalDock: approvalsScope ? (completedAt: number, active: boolean, onContinue?: () => void | Promise<void>) => <>
+      <ChatApprovalDock scope={approvalsScope} completedAt={completedAt} onAllowed={active ? onContinue : undefined} />
       {cloudCodingSlots.renderChatApprovalDock?.(completedAt, active)}
     </> : cloudCodingSlots.renderChatApprovalDock,
   }), [agentExtensions, approvalsScope, cloudCodingSlots]);

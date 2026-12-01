@@ -3021,6 +3021,7 @@ export default {
   "tool_approvals.chat_request": "Not run: {tool} in {connection}. Allow once covers the next use of this tool in your chats.",
   "tool_approvals.automation_line": "Allow once covers its next run.",
   "tool_approvals.chat_allowed": "Allowed once. Nothing ran. Ask again to try it.",
+  "tool_approvals.chat_allowed_continuing": "Allowed once. Continuing…",
   "tool_approvals.chat_denied": "Denied. Nothing ran.",
   "tool_approvals.automation_started": "Allowed once. Started a new run.",
   "tool_approvals.automation_next_run": "Allowed once. It covers the next run.",
