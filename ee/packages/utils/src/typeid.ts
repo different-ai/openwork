@@ -169,6 +169,7 @@ export const idTypesMapNameToPrefix = {
   personalAgentEvent: "pge",
   personalAgentAudience: "pgu",
   personalAgentSharedLogin: "pgl",
+  personalAgentSlackChannel: "pgk",
   toolPermissionRule: "tpr",
   toolApproval: "tpa",
   cloudCodingInstallation: "cdi",
