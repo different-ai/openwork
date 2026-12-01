@@ -1,6 +1,6 @@
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderCredentialTable, GatewayProviderTable } from "@openwork-ee/den-db"
-import { isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap as pickApiKeyFromMap, liteLlmEntraScope } from "@openwork-ee/gateway-catalog"
+import { isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap as pickApiKeyFromMap, liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
 export { pickInferenceApiKeyFromMap as pickApiKeyFromMap } from "@openwork-ee/gateway-catalog"
 import { parseGatewayProviderSecret } from "@openwork/types/den/gateway"
 import type { GatewayAwsKeysSecret, GatewayProviderCredentialKind } from "@openwork/types/den/gateway"
@@ -66,7 +66,7 @@ type ParsedSecret = Exclude<ReturnType<typeof parseSecret>, { kind: "invalid_sec
 async function materialize(
   credential: GatewayCredential,
   parsed: ParsedSecret,
-  input: { envNames: string[]; now: Date; mintGcpAccessToken?: MintGcpAccessToken; mintAwsRoleCredentials?: MintAwsRoleCredentials; set: GatewayGrantSelection["row"]["credentialSet"]; apiScope: string | null },
+  input: { envNames: string[]; now: Date; mintGcpAccessToken?: MintGcpAccessToken; mintAwsRoleCredentials?: MintAwsRoleCredentials; set: GatewayGrantSelection["row"]["credentialSet"]; apiScope: string | null; apiIssuer: string | null },
 ): Promise<MaterializedCredential> {
   switch (parsed.kind) {
     case "api_key":
@@ -85,6 +85,14 @@ async function materialize(
       if (input.apiScope !== null && (input.set.credential_mode !== "member" || !identity
         || identity.tenantId.toLowerCase() !== input.set.oauth_tenant_id?.toLowerCase()
         || identity.clientId !== input.set.oauth_client_id || identity.scope !== input.apiScope)) {
+        return { kind: "auth_required", credentialId: credential.id, reason: "inactive" }
+      }
+      return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: parsed.token.accessToken }
+    }
+    case "oauth_oidc": {
+      const identity = parsed.token.oidcIdentity
+      if (input.set.credential_mode !== "member" || !identity || input.apiIssuer === null || identity.issuer !== input.apiIssuer
+        || identity.clientId !== input.set.oauth_client_id || identity.scope !== input.apiScope) {
         return { kind: "auth_required", credentialId: credential.id, reason: "inactive" }
       }
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: parsed.token.accessToken }
@@ -142,7 +150,7 @@ export async function resolveUpstreamCredential(input: {
     ? { kind: "auth_required", credentialId, reason: "inactive" } : { kind: "org_credential_missing" }
   if (input.provider.status !== "active" || set.status !== "active") return inactive(null)
   const lookup: GatewayCredentialLookup = { scope: input.scope, selection: input.selection, subject,
-    consistency: liteLlmEntraScope(input.provider) !== null ? "primary" : undefined }
+    consistency: liteLlmEntraScope(input.provider) !== null || liteLlmOidcSettings(input.provider) !== null ? "primary" : undefined }
   let credential = await input.loadProviderCredential(lookup)
   if (!credential) return set.credential_mode === "member" ? { kind: "auth_required", credentialId: null, reason: "missing" } : { kind: "org_credential_missing" }
   if (set.credential_mode === "member" && credential.kind === "oauth_google" && credential.status === "refresh_failed") {
@@ -164,10 +172,12 @@ export async function resolveUpstreamCredential(input: {
   }
 
   const refreshKind = credential.kind
-  const apiScope = liteLlmEntraScope(input.provider)
+  const oidc = liteLlmOidcSettings(input.provider)
+  const apiScope = oidc?.scope ?? liteLlmEntraScope(input.provider)
+  const apiIssuer = oidc?.issuer ?? null
   if (set.credential_mode === "member" && isRefreshableCredentialKind(refreshKind) && parsed.kind === refreshKind && input.refreshMemberToken
     && needsOauthRefresh(credential, hasRefreshToken(parsed), clock())) {
-    const outcome = await input.refreshMemberToken({ credential: { ...credential, kind: refreshKind }, provider: { ...set, api_scope: apiScope }, authorization: lookup, subject, now: clock(), clock })
+    const outcome = await input.refreshMemberToken({ credential: { ...credential, kind: refreshKind }, provider: { ...set, api_scope: apiScope, api_issuer: apiIssuer }, authorization: lookup, subject, now: clock(), clock })
     if (outcome.kind === "auth_required") return { ...outcome, credentialId: credential.id, reason: "refresh_failed" }
     if (outcome.kind === "refreshed") {
       credential = outcome.credential
@@ -181,7 +191,7 @@ export async function resolveUpstreamCredential(input: {
   if (isExpired(credential, clock())) return set.credential_mode === "member"
     ? { kind: "auth_required", credentialId: credential.id, reason: "expired" }
     : { kind: "org_credential_expired", credentialId: credential.id }
-  const result = await materialize(credential, parsed, { envNames: input.envNames, now: clock(), mintGcpAccessToken: input.mintGcpAccessToken, mintAwsRoleCredentials: input.mintAwsRoleCredentials, set, apiScope })
+  const result = await materialize(credential, parsed, { envNames: input.envNames, now: clock(), mintGcpAccessToken: input.mintGcpAccessToken, mintAwsRoleCredentials: input.mintAwsRoleCredentials, set, apiScope, apiIssuer })
   const snapshot = credential
   const isCurrent = async () => {
     const current = await input.loadProviderCredential(lookup)

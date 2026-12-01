@@ -113,6 +113,7 @@ import {
   McpEventReceiptTable,
   McpEventSubscriptionTable,
   McpEventTurnTable,
+  RemoteSessionTailTable,
   HeadlessResumeRevocationTable,
   SandboxOrganizationTable,
 } from "@openwork-ee/den-db/schema"
@@ -142,6 +143,7 @@ import { ORGANIZATION_DELETION_METADATA_KEY, updateOrganizationMetadata } from "
 import { invalidateWebOriginApprovalCache } from "../../organization-web-origins.js"
 import { cancelOrganizationSubscriptions } from "../../stripe-billing.js"
 import { deleteSandboxModelKeyForOrganization } from "../../sandbox-organizations.js"
+import { deleteOrganizationMcpAppStorage } from "../../mcp-app-storage/lifecycle.js"
 import { purgeOrganizationHistory } from "./delete-organization-purge.js"
 import { ensureOwner, orgAccessFailureStatus, type OrgRouteVariables } from "./shared.js"
 
@@ -463,6 +465,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
       }
 
       await purgeOrganizationHistory(organizationId)
+      await deleteOrganizationMcpAppStorage(organizationId)
 
       let affectedSessions: Array<{ id: typeof AuthSessionTable.$inferSelect.id; token: typeof AuthSessionTable.$inferSelect.token }> = []
       let alreadyDeleted = false
@@ -640,6 +643,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(McpEventReceiptTable).where(eq(McpEventReceiptTable.organizationId, organizationId))
         await tx.delete(McpEventSubscriptionTable).where(eq(McpEventSubscriptionTable.organizationId, organizationId))
         await tx.delete(McpEventTurnTable).where(eq(McpEventTurnTable.organizationId, organizationId))
+        await tx.delete(RemoteSessionTailTable).where(eq(RemoteSessionTailTable.org_id, organizationId))
         await deleteHeadlessSessionIndexForOrganization(tx, organizationId)
         await unlessResumeTableMissing("headless_resume_grant", () => tx.delete(HeadlessResumeGrantTable).where(eq(HeadlessResumeGrantTable.organizationId, organizationId)))
         await unlessResumeTableMissing("headless_resume_revocation", () => tx.delete(HeadlessResumeRevocationTable).where(eq(HeadlessResumeRevocationTable.organizationId, organizationId)))

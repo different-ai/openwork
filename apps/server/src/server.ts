@@ -3,6 +3,7 @@ import { createV2SessionHomes, nativeSession, nativeSessionDirectory } from "./o
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
+import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
 import { runtimeStorageDir } from "./runtime-db.js";
 import { readHostResponse } from "./host-response.js";
@@ -123,6 +124,8 @@ import { registerCoreRoutes } from "./routes/core.js";
 import { sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { readAppliedSandboxSettings, readSandboxSettings, sandboxSettingsUpdateSchema, updateSandboxSettings } from "./sandbox-settings-store.js";
 import { closeLocalSandboxRuntime, localSandboxRuntime } from "./local-sandbox-runtime.js";
+import { closeComputerSharing, computerSharing } from "./computers/sharing.js";
+import { registerComputerSharingRoutes } from "./routes/computer-sharing.js";
 import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -857,7 +860,7 @@ export async function startServer(
   managedDesktopPolicy(config).onV2OnlyChange = (enabled) => {
     void engineV2Preview.setV2Only(enabled).catch(() => undefined);
   };
-  managedDesktopPolicy(config).onIdentityDelivered = () => { void engineV2Preview.syncSystemProxy(); };
+  managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); void engineV2Preview.syncSystemProxy(); };
   managedDesktopPolicy(config).onChange = () => {
     void anonymousInference.initialize(config.port).then((changed) => {
       if (changed && config.workspaces.length > 0) cloudProviderSync.markReloadPending();
@@ -1307,6 +1310,7 @@ export async function startServer(
       reloadBaselineRefreshers.delete(config);
       await stopCloudComputer();
       await server.stop();
+      await closeComputerSharing(config).catch(() => console.warn("[openwork:computers] shutdown cleanup failed"));
       await closeLocalSandboxRuntime(config).catch(() => console.warn("[openwork:sandbox] shutdown cleanup failed"));
       if (recoveryError) throw recoveryError;
     },
@@ -2823,6 +2827,7 @@ function createRoutes(
   });
 
   registerSandboxStatusRoutes({ routes, config, requireClientScope, resolveWorkspaceWithoutBootstrap });
+  registerComputerSharingRoutes(routes, config);
 
   registerClaudeImportRoutes({
     routes,
@@ -3514,6 +3519,11 @@ function createRoutes(
     jsonResponse({ enabled: await managedDesktopPolicy(config).remoteComputersEnabled() }));
   addRoute(routes, "GET", "/managed-policy/browser-secret-handles", "client", async () =>
     jsonResponse({ enabled: await managedDesktopPolicy(config).browserSecretHandlesEnabled() }));
+  addRoute(routes, "GET", "/managed-policy/personal-agents", "client", async () => {
+    const response = jsonResponse({ enabled: await managedDesktopPolicy(config).personalAgentsEnabled() });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
   addRoute(routes, "GET", "/managed-policy/private-values", "client", async () =>
     jsonResponse(await managedDesktopPolicy(config).privateValuePolicy()));
   addRoute(routes, "POST", "/managed-policy/private-values/record", "client", async (ctx) => {
@@ -3885,7 +3895,10 @@ function createRoutes(
     },
   });
 
-  registerUiControlRoutes({ routes, jsonResponse, readJsonBody, requireClientScope });
+  registerUiControlRoutes({
+    routes, jsonResponse, readJsonBody, requireClientScope,
+    cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
+  });
 
   registerFileRoutes({
     routes,
@@ -5628,7 +5641,7 @@ async function postMcpEntryWithRetry(
       const response = await loopbackFetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({ name, config: mcpConfig }),
+        body: JSON.stringify({ name, config: openworkCloudV1RegistrationConfig(name, mcpConfig) }),
         signal: AbortSignal.timeout(15_000),
       });
       enginePoolForConfig(config)?.reportRequestSuccess(url.origin);

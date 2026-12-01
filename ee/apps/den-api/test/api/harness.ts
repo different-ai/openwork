@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { serve } from "@hono/node-server"
 import { createDenDb, ensureSchemaRepairs } from "@openwork-ee/den-db"
 import { inlineIndexes } from "./schema-statements.js"
 
@@ -164,20 +165,35 @@ async function productionLikeDatabase(options: { replica: boolean }) {
   if (!("getConnection" in client)) throw new Error("productionLike needs MySQL mode")
   const replica = options.replica ? readClient : null
   if (options.replica && (!replica || !("getConnection" in replica))) throw new Error("productionLike needs replica credentials")
-  const REPLICA_CONNECTIONS = 10
-  let frozen = false
-
-  async function snapshotAll(): Promise<void> {
-    if (!replica || !("getConnection" in replica)) return
-    const connections = await Promise.all(Array.from({ length: REPLICA_CONNECTIONS }, () => replica.getConnection()))
-    try {
-      await Promise.all(connections.map(async (connection) => {
-        await connection.query("COMMIT")
-        await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
-      }))
-    } finally {
-      for (const connection of connections) connection.release()
+  let pinnedSnapshot: { query: (...args: unknown[]) => Promise<unknown>; end: () => Promise<void> } | null = null
+  if (replica && "getConnection" in replica) {
+    for (const method of ["query", "execute"] as const) {
+      const live = replica[method]
+      const routed = (...args: unknown[]): Promise<unknown> => pinnedSnapshot ? pinnedSnapshot.query(...args) : Reflect.apply(live, replica, args)
+      Object.defineProperty(replica, method, { value: routed, configurable: true, writable: true })
     }
+  }
+
+  async function freezeReplica(): Promise<void> {
+    if (pinnedSnapshot || !replica || !("getConnection" in replica)) return
+    const connection = await replica.getConnection()
+    await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+    pinnedSnapshot = {
+      query: (...args) => Reflect.apply(connection.query, connection, args),
+      async end() {
+        try {
+          await connection.query("COMMIT")
+        } finally {
+          connection.release()
+        }
+      },
+    }
+  }
+
+  async function thawReplica(): Promise<void> {
+    const current = pinnedSnapshot
+    pinnedSnapshot = null
+    await current?.end()
   }
 
   const concurrentStatements: ConcurrentStatement[] = []
@@ -210,19 +226,9 @@ async function productionLikeDatabase(options: { replica: boolean }) {
     return connection
   }
 
-  await snapshotAll()
   return {
-    async catchUp(): Promise<void> {
-      if (!frozen) await snapshotAll()
-    },
-    async freeze(): Promise<void> {
-      await snapshotAll()
-      frozen = true
-    },
-    async thaw(): Promise<void> {
-      frozen = false
-      await snapshotAll()
-    },
+    freeze: freezeReplica,
+    thaw: thawReplica,
     concurrentStatements,
   }
 }
@@ -418,7 +424,7 @@ export type McpToolResult = { status: number; isError: boolean; rpcError: Json; 
 
 export type Den = Awaited<ReturnType<typeof bootDen>>
 
-export async function bootDen(options: { env?: Record<string, string>; productionLike?: boolean } = {}) {
+export async function bootDen(options: { env?: Record<string, string>; productionLike?: boolean; http?: boolean } = {}) {
   const stamp = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`
   const platformAdminEmail = `platform-admin+${stamp}@example.test`
   const database = await createDatabase()
@@ -447,6 +453,7 @@ export async function bootDen(options: { env?: Record<string, string>; productio
     RESEND_API_KEY: "",
     STRIPE_SECRET_KEY: "",
     LOOPS_API_KEY: "",
+    POSTHOG_KEY: "",
     OTEL_SDK_DISABLED: "true",
     ...(readUser ? { DATABASE_READ_USERNAME: readUser.username, DATABASE_READ_PASSWORD: readUser.password } : {}),
     ...options.env,
@@ -457,9 +464,14 @@ export async function bootDen(options: { env?: Record<string, string>; productio
   })
 
   const production = productionLike ? await productionLikeDatabase({ replica: !transactionsOnly }) : null
+  const listening = Promise.withResolvers<string>()
+  const server = options.http ? serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 }, (address) => {
+    listening.resolve(`http://127.0.0.1:${address.port}`)
+  }) : null
+  server?.once("error", listening.reject)
+  const requestOrigin = server ? await listening.promise : API_ORIGIN
 
   async function request(token: string | null, method: Method, pathname: string, options: RequestOptions = {}): Promise<Call> {
-    await production?.catchUp()
     const headers = new Headers({ origin: WEB_ORIGIN, ...options.headers })
     if (token) headers.set("authorization", `Bearer ${token}`)
     if (options.orgId) headers.set("x-openwork-org-id", options.orgId)
@@ -468,7 +480,9 @@ export async function bootDen(options: { env?: Record<string, string>; productio
       body = JSON.stringify(options.body)
       if (!headers.has("content-type")) headers.set("content-type", "application/json")
     }
-    const response = await app.request(new URL(pathname, API_ORIGIN).toString(), { method, headers, body })
+    const url = new URL(pathname, requestOrigin)
+    const init = { method, headers, body }
+    const response = await (server ? fetch(url, init) : app.request(url.toString(), init))
     const raw = await response.text()
     return { status: response.status, body: parseJson(raw), text: raw, headers: response.headers }
   }
@@ -603,6 +617,9 @@ export async function bootDen(options: { env?: Record<string, string>; productio
     as,
     production,
     async close() {
+      if (server) await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve())
+      })
       const { client, readClient } = await import("../../src/db.js")
       if (readClient && "getConnection" in readClient) await readClient.end().catch(() => undefined)
       if ("getConnection" in client) await client.end().catch(() => undefined)

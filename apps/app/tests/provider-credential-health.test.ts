@@ -1,7 +1,9 @@
+import type { UIMessage } from "ai";
+import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createJSONStorage } from "zustand/middleware";
-import { isProviderCredentialRejection, presentOpencodeSessionError, sessionErrorAnalyticsProperties } from "../src/react-app/domains/session/sync/session-error";
+import { isProviderCredentialRejection, presentOpencodeSessionError, sessionErrorAnalyticsProperties, sessionErrorPresentationFromUIMessage } from "../src/react-app/domains/session/sync/session-error";
 import { captureAnalyticsEvent, initAnalytics, markTaskRunStart, takeTaskRunStart } from "../src/app/lib/analytics";
 import { taskRunQuality } from "../src/app/lib/analytics";
 import { dispatchDenSessionUpdated } from "../src/app/lib/den-session-events";
@@ -9,7 +11,7 @@ import { dispatchDenSessionUpdated } from "../src/app/lib/den-session-events";
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { credentialHealthKey, useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
-const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, observeProviderCredentialMessages } = await import("../src/react-app/domains/session/sync/session-sync");
+const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, observeProviderCredentialMessages, trackWorkspaceSessionSync, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
 const { useSessionActivityStore } = await import("../src/react-app/domains/session/status/session-activity-store");
 afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
 
@@ -210,15 +212,42 @@ test("the native adapter retains a confirmed 401 even when the engine omits the 
 test("the native adapter keeps the Gateway's sign-in reply so chat asks the member to sign in", async () => {
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
   const message = "Google requires you to sign in again. Reconnect your Vertex account in My Library.";
-  const body = { error: { message, type: "invalid_request_error", code: "openwork_auth_required", provider_id: "ipr_fixture", credential_set_id: "set_fixture" } };
+  const body = { error: { message, type: "invalid_request_error", code: "openwork_auth_required", provider_id: "ipr_01m88mmp6mee19my5q9e2rq8p9", credential_set_id: "gcs_01m88mmp6mee19my5q9e2rq8pa" } };
   const mapped = mapV2SessionError({ type: "provider.auth", message, status: 401, response: { body: JSON.stringify(body) } });
   expect(presentOpencodeSessionError(mapped)).toMatchObject({
     kind: "gateway-auth-required",
     title: "Sign in to keep using this model",
     description: message,
+    gatewayAuthorization: { cloudProviderId: body.error.provider_id, credentialSetId: body.error.credential_set_id },
     connectUrl: null,
   });
   expect(isProviderCredentialRejection(mapped)).toBe(false);
+});
+
+test("a live sign-in failure keeps the running model when the engine omits the response body", () => {
+  const sessionID = "live-gateway-rejection";
+  const sync = { workspaceId: workspace, baseUrl: "http://127.0.0.1:9/w/sign-in/opencode2", openworkToken: "synthetic-local-token" };
+  spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [] }));
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const release = trackWorkspaceSessionSync(sync, sessionID);
+  const query = getReactQueryClient();
+  const key = transcriptKey(workspace, sessionID);
+  const providerID = "ipr_01m88mmp6mee19my5q9e2rq8p9";
+  const modelID = "gwm_01m88mmp6mee19my5q9e2rq8pa_01m88mmp6mee19my5q9e2rq8pb_01m88mmp6mee19my5q9e2rq8pc";
+  try {
+    __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID, providerID, modelID } });
+    __applySessionSyncEventForTest(sync, { type: "session.execution.failed", properties: {
+      sessionID, error: { name: "APIError", data: { statusCode: 401, message: "Unauthorized" } },
+    } });
+    const failure = query.getQueryData<UIMessage[]>(key)?.at(-1);
+    expect(failure && sessionErrorPresentationFromUIMessage(failure)?.gatewayAuthorization).toEqual({
+      cloudProviderId: providerID, credentialSetId: "gcs_01m88mmp6mee19my5q9e2rq8pb",
+    });
+  } finally {
+    release();
+    dispose();
+    query.removeQueries({ queryKey: key, exact: true });
+  }
 });
 
 test("durable assistant outcomes recover missed lifecycle events without reviving stale verdicts", () => {

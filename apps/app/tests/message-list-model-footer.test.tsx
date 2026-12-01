@@ -5,6 +5,9 @@ import { createRoot, type Root } from "react-dom/client"
 import type { UIMessage } from "ai"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ModelOption } from "../src/app/types"
+import type { DispatchAction } from "../src/components/chat/message-list-provider"
+import { presentOpencodeSessionError } from "../src/react-app/domains/session/sync/session-error"
+import { createSessionErrorUIMessage, snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter"
 
 GlobalRegistrator.register({ url: "https://web.example/" })
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
@@ -41,7 +44,7 @@ function answer(id: string): UIMessage {
     metadata: { opencode: { created: 1000, completed: 8000, replyModel: { providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet", resolved: true } } },
   }
 }
-async function render(messages: UIMessage[], streaming = false, modelOptions?: readonly ModelOption[]) {
+async function render(messages: UIMessage[], streaming = false, modelOptions?: readonly ModelOption[], dispatchAction: (action: DispatchAction) => void = () => {}) {
   if (modelOptions) useModelPickerCatalogStore.getState().publish("session_fixture", Symbol(), modelOptions)
   const container = document.createElement("div")
   document.body.append(container)
@@ -53,7 +56,7 @@ async function render(messages: UIMessage[], streaming = false, modelOptions?: r
     children: createElement(MessageListProvider, {
       workspaceId: "workspace_fixture", sessionId: "session_fixture",
       showThinking: true, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
-      dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
+      dispatchAction, setPrompt: () => {}, onRevertToUserMessage: () => {},
       onForkAtMessage: () => {}, onEditUserMessage: () => {},
       onMcpReconnect: async () => {}, onMcpReopenAuthorization: async () => {},
       children: createElement(MessageList, { messages, status: streaming ? "streaming" : "ready" }),
@@ -240,4 +243,55 @@ test("live model: a new turn never shows the previous turn's model", async () =>
 test("missing model metadata never invents a footer", async () => {
   const container = await render([{ id: "reply", role: "assistant", parts: [{ type: "text", text: "Ready." }] }])
   expect(container.querySelector('[data-testid="reply-model"]')).toBeNull()
+})
+
+function signInError(turnId: string, providerId: string, credentialSetId?: string) {
+  const responseBody = JSON.stringify({ error: {
+    code: "openwork_auth_required", provider_id: providerId, credential_set_id: credentialSetId,
+    message: "Sign in to your Vertex account.", connect_url: "https://discarded.example/",
+  } })
+  return createSessionErrorUIMessage(turnId, presentOpencodeSessionError({ name: "APIError", data: { statusCode: 401, responseBody } }))
+}
+
+test("Connect uses the failed turn’s credential set even with an empty model catalog", async () => {
+  const provider = "ipr_01m88mmp6mee19my5q9e2rq8p9"
+  const firstSet = "gcs_01m88mmp6mee19my5q9e2rq8pa"
+  const secondSet = "gcs_01m88mmp6mee19my5q9e2rq8pb"
+  const actions: DispatchAction[] = []
+  const container = await render([
+    signInError("first", provider, firstSet),
+    { id: "user", role: "user", parts: [{ type: "text", text: "Try the other model." }] },
+    signInError("second", provider, secondSet),
+  ], false, [], action => actions.push(action))
+  const buttons = container.querySelectorAll<HTMLButtonElement>('[data-testid="session-error-gateway-connect"]')
+  expect(buttons.length).toBe(2)
+  await act(async () => { buttons[1].click(); buttons[0].click() })
+  expect(actions).toEqual([secondSet, firstSet].map(credentialSetId => ({
+    target: "gateway", action: "connect", authorization: { cloudProviderId: provider, credentialSetId },
+  })))
+})
+
+test("Connect on an older sign-in error without a credential set opens provider settings", async () => {
+  const actions: DispatchAction[] = []
+  const container = await render([signInError("old", "ipr_01m88mmp6mee19my5q9e2rq8p9")], false, [], action => actions.push(action))
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="session-error-gateway-connect"]')?.click())
+  expect(actions).toEqual([{ target: "settings", action: "open", section: "providers" }])
+})
+
+test("a saved turn with a bodyless 401 reconnects its model after the picker changes", async () => {
+  const providerID = "ipr_01m88mmp6mee19my5q9e2rq8p9"
+  const modelID = "gwm_01m88mmp6mee19my5q9e2rq8pa_01m88mmp6mee19my5q9e2rq8pb_01m88mmp6mee19my5q9e2rq8pc"
+  const messages = snapshotToUIMessages({ messages: [{ info: {
+    id: "failed", sessionID: "session_fixture", role: "assistant", parentID: "question", time: { created: 1, completed: 2 },
+    providerID, modelID, mode: "build", agent: "build", path: { cwd: "/", root: "/" }, cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    error: { name: "APIError", data: { statusCode: 401, message: "Unauthorized", isRetryable: false } },
+  }, parts: [] }] })
+  const actions: DispatchAction[] = []
+  const container = await render(messages, false, [{ providerID: "local", modelID: "another-model", title: "Other model", description: "" }], action => actions.push(action))
+  expect(container.textContent).toContain("Check your model connection")
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="session-error-gateway-connect"]')?.click())
+  expect(actions).toEqual([{ target: "gateway", action: "connect", authorization: {
+    cloudProviderId: providerID, credentialSetId: "gcs_01m88mmp6mee19my5q9e2rq8pb",
+  } }])
 })

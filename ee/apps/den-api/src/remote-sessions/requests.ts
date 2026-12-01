@@ -14,6 +14,8 @@ import {
 } from "@openwork/types/automations"
 import { db } from "../db.js"
 import { detachableCommands, detachedCommandValues } from "./commands.js"
+import { signalRemoteSessionCommandUpdated, signalRemoteSessionRequestDone, signalRemoteSessionUserUpdate, signalRemoteSessionWork } from "./work-signal.js"
+import { deleteRemoteSessionTailsForCommands, saveRemoteSessionTail } from "./tails.js"
 
 export const UNKNOWN_RECEIPT_ERROR_CODE = "unknown_receipt"
 
@@ -85,6 +87,11 @@ export interface RemoteSessionRequestStore {
     now: number
     limit: number
   }): Promise<RemoteSessionRequest[]>
+  listLatestSendCreatedAt?(input: {
+    organizationId: string
+    createdByUserId: string
+    commandIds: readonly string[]
+  }): Promise<Map<string, number>>
 }
 
 type RequestRow = typeof RemoteSessionRequestTable.$inferSelect
@@ -92,6 +99,14 @@ type RequestRow = typeof RemoteSessionRequestTable.$inferSelect
 function requestIdOrNull(value: string): DenTypeId<"remoteSessionRequest"> | null {
   try {
     return normalizeDenTypeId("remoteSessionRequest", value)
+  } catch {
+    return null
+  }
+}
+
+function commandIdOrNull(value: string): DenTypeId<"remoteSessionCommand"> | null {
+  try {
+    return normalizeDenTypeId("remoteSessionCommand", value)
   } catch {
     return null
   }
@@ -191,6 +206,7 @@ export const databaseRemoteSessionRequestStore: RemoteSessionRequestStore = {
     })
     const request = await requestById(id)
     if (!request) throw new Error("remote_session_request_enqueue_failed")
+    signalRemoteSessionWork(request.organizationId, request.ownerMemberId)
     return request
   },
 
@@ -219,7 +235,7 @@ export const databaseRemoteSessionRequestStore: RemoteSessionRequestStore = {
   async complete(input) {
     const requestId = requestIdOrNull(input.requestId)
     if (!requestId) return null
-    return db.transaction(async (tx) => {
+    const completed = await db.transaction(async (tx) => {
       const scope = and(
         eq(RemoteSessionRequestTable.id, requestId),
         eq(RemoteSessionRequestTable.org_id, normalizeDenTypeId("organization", input.organizationId)),
@@ -267,6 +283,33 @@ export const databaseRemoteSessionRequestStore: RemoteSessionRequestStore = {
       return { ...existing, status: input.status, outcome: input.status === "done" ? input.outcome : null,
         error: input.status === "failed" ? input.error : null, completedAt: input.now, updatedAt: input.now }
     })
+    if (completed) {
+      if (completed.status === "done" && completed.outcome?.action === "read") {
+        await saveRemoteSessionTail({
+          organizationId: completed.organizationId,
+          createdByUserId: completed.createdByUserId,
+          threadKey: `command:${completed.commandId}`,
+          ownerMemberId: completed.ownerMemberId,
+          commandId: completed.commandId,
+          runnerId: completed.targetRunnerId,
+          page: completed.outcome.result,
+          now: input.now,
+        }).catch(() => undefined)
+      }
+      if (completed.status === "failed" && completed.error?.code === UNKNOWN_RECEIPT_ERROR_CODE) {
+        await deleteRemoteSessionTailsForCommands({
+          organizationId: completed.organizationId,
+          commandIds: [completed.commandId],
+        }).catch(() => undefined)
+      }
+      signalRemoteSessionRequestDone(completed.id)
+      if ((completed.status === "done" && completed.outcome?.action === "send")
+        || (completed.status === "failed" && completed.error?.code === UNKNOWN_RECEIPT_ERROR_CODE)) {
+        signalRemoteSessionCommandUpdated(completed.commandId)
+        signalRemoteSessionUserUpdate(completed.organizationId, completed.createdByUserId)
+      }
+    }
+    return completed
   },
 
   async get(input) {
@@ -311,5 +354,29 @@ export const databaseRemoteSessionRequestStore: RemoteSessionRequestStore = {
       gt(RemoteSessionRequestTable.expires_at, new Date(input.now)),
     )).orderBy(asc(RemoteSessionRequestTable.claimed_at), asc(RemoteSessionRequestTable.id)).limit(input.limit)
     return rows.map(mapRequest)
+  },
+
+  async listLatestSendCreatedAt(input) {
+    const result = new Map<string, number>()
+    const commandIds = input.commandIds
+      .map(commandIdOrNull)
+      .filter((id): id is DenTypeId<"remoteSessionCommand"> => Boolean(id))
+    if (commandIds.length === 0) return result
+    const rows = await db.$primary.select({
+      commandId: RemoteSessionRequestTable.command_id,
+      createdAt: RemoteSessionRequestTable.created_at,
+    }).from(RemoteSessionRequestTable).where(and(
+      eq(RemoteSessionRequestTable.org_id, normalizeDenTypeId("organization", input.organizationId)),
+      eq(RemoteSessionRequestTable.created_by_user_id, normalizeDenTypeId("user", input.createdByUserId)),
+      eq(RemoteSessionRequestTable.action, "send"),
+      inArray(RemoteSessionRequestTable.status, ["pending", "claimed", "done"]),
+      inArray(RemoteSessionRequestTable.command_id, commandIds),
+    ))
+    for (const row of rows) {
+      const ts = row.createdAt.getTime()
+      const prev = result.get(row.commandId)
+      if (prev === undefined || ts > prev) result.set(row.commandId, ts)
+    }
+    return result
   },
 }

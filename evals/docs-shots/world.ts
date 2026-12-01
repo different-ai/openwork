@@ -11,6 +11,8 @@ import { mcpMock } from "../packages/env/src/mock.ts";
 import { resolvePlace } from "../packages/env/src/place.ts";
 import type { Place } from "../packages/env/src/place.ts";
 import { hold } from "../../packages/world/src/hold.ts";
+import { startAcmeIdp } from "./acme-idp.ts";
+import type { AcmeIdp } from "./acme-idp.ts";
 
 export const ACME_DOCS_ORGANIZATION_NAME = "Acme Robotics";
 export const ACME_DOCS_MEMBER = "jordan";
@@ -59,6 +61,8 @@ export interface AcmeDocsWorld {
   den: Den;
   org: DenOrgHandle;
   docs: App;
+  /** Acme's identity provider and LiteLLM proxy; only in a local world, where Den can reach it. */
+  idp: AcmeIdp | null;
   pluginIds: string[];
   app(name: string): App;
 }
@@ -150,8 +154,9 @@ export async function bootAcmeDocs(
   // tab. No request reaches the gateway: locally the URLs only satisfy
   // den-api's GATEWAY_ENABLED boot check and point at a closed port.
   const gatewayUrl = `http://127.0.0.1:${await allocateFreePort()}`;
-  const gatewayEnv = place.kind === "local"
-    ? { GATEWAY_ENABLED: "true", DB_MODE: "mysql", GATEWAY_PROXY_BASE_URL: gatewayUrl, GATEWAY_PUBLIC_BASE_URL: gatewayUrl }
+  const idp = place.kind === "local" ? stack.use(await startAcmeIdp(await allocateFreePort())) : null;
+  const gatewayEnv = idp
+    ? { GATEWAY_ENABLED: "true", DB_MODE: "mysql", GATEWAY_PROXY_BASE_URL: gatewayUrl, GATEWAY_PUBLIC_BASE_URL: gatewayUrl, GATEWAY_EGRESS_ALLOWED_ORIGINS: idp.url }
     : {};
   const den = stack.use(await server({
     place,
@@ -194,6 +199,7 @@ export async function bootAcmeDocs(
     den,
     org,
     docs,
+    idp,
     pluginIds,
     app(name) {
       if (name !== ACME_DOCS_APP) throw new Error(`Unknown Acme docs app ${JSON.stringify(name)}.`);

@@ -11,6 +11,7 @@ import { normalizeConfiguredPublicApiBaseUrl } from "./request-url.js"
 import { resolveDenServiceVersion } from "./service-version.js"
 import { denApiAppVersion } from "./version.js"
 import { z } from "zod"
+import { resolveArtifactStorageConfig } from "./mcp-app-storage/config.js"
 import { readFreeInferenceConfig } from "@openwork/types/den/inference"
 import { readWorkbotFreeGrantSecret } from "@openwork/free-auto/node"
 import { parseFeatureEnvironment } from "@openwork/features"
@@ -45,6 +46,14 @@ const EnvSchema = z.object({
   GITHUB_CONNECTOR_APP_CLIENT_SECRET: z.string().optional(),
   GITHUB_CONNECTOR_APP_PRIVATE_KEY: z.string().optional(),
   GITHUB_CONNECTOR_APP_WEBHOOK_SECRET: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_ID: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_SLUG: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_CLIENT_ID: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_CLIENT_SECRET: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_PRIVATE_KEY: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_WEBHOOK_SECRET: z.string().optional(),
+  GITHUB_CLOUD_CODING_API_BASE: z.string().optional(),
+  GITHUB_CLOUD_CODING_WEB_BASE: z.string().optional(),
   GITHUB_SYNC_WORKER_INTERVAL_MS: z.string().optional(),
   GITHUB_SYNC_RETRY_BASE_MS: z.string().optional(),
   GITHUB_SYNC_MAX_ATTEMPTS: z.string().optional(),
@@ -73,6 +82,8 @@ const EnvSchema = z.object({
   SMTP_SECURE: z.string().optional(),
   LOOPS_API_KEY: z.string().optional(),
   LOOPS_MARKETING_ENABLED: z.string().optional(),
+  POSTHOG_KEY: z.string().optional(),
+  POSTHOG_HOST: z.string().optional(),
   LINEAR_API_KEY: z.string().optional(),
   LINEAR_COMPLIANCE_TEAM_ID: z.string().optional(),
   LINEAR_API_BASE: z.string().optional(),
@@ -170,6 +181,12 @@ const EnvSchema = z.object({
   DEN_PLAN_GATING_ENABLED: z.string().optional(),
   DEN_GENERATED_ARTIFACT_VIEWS_ENABLED: z.string().optional(),
   DEN_APP_MCP_SERVERS_ENABLED: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_BACKEND: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_LOCAL_DIR: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_CELLD_URL: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_CELLD_TOKEN: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_MAX_BYTES: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_MAX_ROWS: z.string().optional(),
   SCIM_MAINTENANCE_INTERVAL_MS: z.string().optional(),
   LIFECYCLE_EMAILS_ENABLED: z.string().optional(),
   LIFECYCLE_EMAILS_INTERVAL_MS: z.string().optional(),
@@ -545,6 +562,15 @@ for (const { entry, problem } of configSecretEnvAllowlist.ignored) {
 }
 
 const devMode = (parsed.OPENWORK_DEV_MODE ?? "0").trim() === "1"
+const artifactStorage = resolveArtifactStorageConfig({
+  backend: parsed.DEN_ARTIFACT_STORAGE_BACKEND,
+  localDir: parsed.DEN_ARTIFACT_STORAGE_LOCAL_DIR,
+  celldUrl: parsed.DEN_ARTIFACT_STORAGE_CELLD_URL,
+  celldToken: parsed.DEN_ARTIFACT_STORAGE_CELLD_TOKEN,
+  maxBytes: parsed.DEN_ARTIFACT_STORAGE_MAX_BYTES,
+  maxRows: parsed.DEN_ARTIFACT_STORAGE_MAX_ROWS,
+  devMode,
+})
 const port = Number(parsed.PORT ?? "8790")
 const botIdProtectionEnabled = (parsed.DEN_BOTID_PROTECTION_ENABLED ?? "0").trim() === "1"
 const maintenanceToken = optionalString(parsed.DEN_MAINTENANCE_TOKEN)
@@ -690,6 +716,7 @@ export const env = {
   planGatingEnabled,
   generatedArtifactViewsEnabled,
   appMcpServersEnabled,
+  artifactStorage,
   scimMaintenanceIntervalMs: Number(parsed.SCIM_MAINTENANCE_INTERVAL_MS ?? "300000"),
   lifecycleEmails: {
     enabled: parsed.LIFECYCLE_EMAILS_ENABLED?.trim() === "1",
@@ -718,6 +745,16 @@ export const env = {
     clientSecret: optionalString(parsed.GITHUB_CONNECTOR_APP_CLIENT_SECRET),
     privateKey: optionalString(parsed.GITHUB_CONNECTOR_APP_PRIVATE_KEY),
     webhookSecret: optionalString(parsed.GITHUB_CONNECTOR_APP_WEBHOOK_SECRET),
+  },
+  githubCloudCodingApp: {
+    appId: optionalString(parsed.GITHUB_CLOUD_CODING_APP_ID),
+    slug: optionalString(parsed.GITHUB_CLOUD_CODING_APP_SLUG),
+    clientId: optionalString(parsed.GITHUB_CLOUD_CODING_APP_CLIENT_ID),
+    clientSecret: optionalString(parsed.GITHUB_CLOUD_CODING_APP_CLIENT_SECRET),
+    privateKey: optionalString(parsed.GITHUB_CLOUD_CODING_APP_PRIVATE_KEY),
+    webhookSecret: optionalString(parsed.GITHUB_CLOUD_CODING_APP_WEBHOOK_SECRET),
+    apiBaseUrl: (optionalString(parsed.GITHUB_CLOUD_CODING_API_BASE) ?? "https://api.github.com").replace(/\/+$/, ""),
+    webBaseUrl: (optionalString(parsed.GITHUB_CLOUD_CODING_WEB_BASE) ?? "https://github.com").replace(/\/+$/, ""),
   },
   githubSync: {
     workerIntervalMs: Number(parsed.GITHUB_SYNC_WORKER_INTERVAL_MS ?? "5000"),
@@ -750,6 +787,10 @@ export const env = {
   loops: {
     apiKey: optionalString(parsed.LOOPS_API_KEY),
     marketingEnabled: parsed.LOOPS_MARKETING_ENABLED?.trim() === "1",
+  },
+  posthog: {
+    apiKey: optionalString(parsed.POSTHOG_KEY),
+    host: optionalString(parsed.POSTHOG_HOST) ?? "https://us.i.posthog.com",
   },
   linear: {
     apiKey: optionalString(parsed.LINEAR_API_KEY),

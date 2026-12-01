@@ -48,6 +48,38 @@ export function liteLlmEntraScope(provider: { provider_id: string; settings: unk
   return typeof litellm.entraScope === "string" && litellm.entraScope.trim() ? litellm.entraScope : null
 }
 
+/**
+ * `settings.litellm.keySource` of a provider whose proxy validates tokens from
+ * the organization's own OpenID Connect identity provider (company SSO): each
+ * member signs in there and the gateway forwards their own access token.
+ */
+export const LITELLM_OIDC_KEY_SOURCE = "oidc"
+
+export type LiteLlmOidcSettings = { issuer: string; scope: string }
+
+/**
+ * The issuer and API scope of a LiteLLM provider in company SSO sign-in mode.
+ * Null for every other provider and LiteLLM mode.
+ */
+export function liteLlmOidcSettings(provider: { provider_id: string; settings: unknown }): LiteLlmOidcSettings | null {
+  if (!isLiteLlmProviderId(provider.provider_id) || !isRecord(provider.settings)) return null
+  const litellm = provider.settings.litellm
+  if (!isRecord(litellm) || litellm.mode !== "member" || litellm.keySource !== LITELLM_OIDC_KEY_SOURCE) return null
+  const issuer = typeof litellm.oidcIssuer === "string" ? litellm.oidcIssuer.trim() : ""
+  const scope = typeof litellm.oidcScope === "string" ? litellm.oidcScope.trim() : ""
+  return issuer && scope ? { issuer, scope } : null
+}
+
+/**
+ * Whether members sign in to this LiteLLM provider and the gateway forwards
+ * their own access token (Microsoft Entra or company SSO), instead of a
+ * LiteLLM key. Such providers have no admin key: no sync and no member keys.
+ */
+export function isLiteLlmTokenSignIn(provider: { provider_id: string; settings: unknown }): boolean {
+  const source = liteLlmKeySource(provider)
+  return source === LITELLM_ENTRA_KEY_SOURCE || source === LITELLM_OIDC_KEY_SOURCE
+}
+
 /** The models.dev-shaped provider entry, without models. */
 export function liteLlmCatalogEntry(): JsonRecord {
   return { id: LITELLM_PROVIDER_ID, name: LITELLM_PROVIDER_NAME, npm: LITELLM_NPM, env: [...LITELLM_ENV], doc: LITELLM_DOC_URL, models: {} }
@@ -68,13 +100,13 @@ export function liteLlmSpendTrackingEnabled(credentialMode: "org" | "member"): b
   return credentialMode === "org"
 }
 
-export type LiteLlmKeySource = "personal" | "issued" | "entra"
+export type LiteLlmKeySource = "personal" | "issued" | "entra" | "oidc"
 
 export function liteLlmKeySource(provider: { provider_id: string; settings: unknown }): LiteLlmKeySource | null {
   if (!isLiteLlmProviderId(provider.provider_id) || !isRecord(provider.settings)) return null
   const litellm = provider.settings.litellm
   if (!isRecord(litellm) || litellm.mode !== "member") return null
-  if (litellm.keySource === "issued" || litellm.keySource === LITELLM_ENTRA_KEY_SOURCE) return litellm.keySource
+  if (litellm.keySource === "issued" || litellm.keySource === LITELLM_ENTRA_KEY_SOURCE || litellm.keySource === LITELLM_OIDC_KEY_SOURCE) return litellm.keySource
   return "personal"
 }
 

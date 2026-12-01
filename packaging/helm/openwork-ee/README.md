@@ -5,6 +5,8 @@ Initial Helm chart for the OpenWork EE Den stack:
 - `den-api` control plane on port `8788`
 - `den-web` web app on port `3005`
 - optional OpenWork Gateway service on port `8791` (`gateway.enabled`)
+- optional private headless runner and Workbot, both default-off. See the
+  [staged companion lifecycle, secrets and retention guide](companions.md).
 
 Gateway retains the chart's legacy `inference.*` aliases, secret keys, image
 repository, resource names and selectors for upgrade safety. Only explicit
@@ -432,57 +434,82 @@ The publish workflow writes every key into `values.yaml` and
 
 ### Automations settings
 
-Automations are on by default. Organization admins choose in **Settings ›
-Automations** whether members can use Desktop Automations (run on a member's
-signed-in desktop) and Cloud Automations (run headlessly in OpenWork Cloud;
-these also need the headless runner, `DEN_HEADLESS_RUNNER_URL`). These settings
-are generally available on cloud and self-hosted deployments.
+Automations are on by default in the chart (`config.public.automationsEnabled:
+"true"` and `config.public.automationsRuntimeEnabled: "true"`). Organization
+admins choose in **Settings › General**, under **Where Automations can run**,
+whether members can use Desktop Automations (run on a member's signed-in
+desktop) and Cloud Automations. On a self-hosted deployment, Cloud Automations
+need a configured headless runner. See the [companion chart reference](companions.md)
+for managed runner setup and manual configuration.
 
-Availability and server shutdown remain separate so a Den upgrade cannot remove
-routes beneath an older published Desktop:
+Note that the shipped cloud starter values files under `examples/`
+(`values.aws-load-balancer.yaml`, `values.aws-load-balancer-http-smoke.yaml`,
+`values.azure-ingress.yaml`, and `values.gcp-ingress.yaml`) explicitly override
+both `config.public.automationsEnabled` and
+`config.public.automationsRuntimeEnabled` to `"false"`. If you base your values
+on one of those files, remove those overrides or set both keys to `"true"` to
+enable Automations.
+
+Desktop availability and server runtime shutdown remain separate so a Den
+upgrade cannot remove routes beneath an older published Desktop:
 
 | `automationsEnabled` | `automationsRuntimeEnabled` | Behavior |
 | --- | --- | --- |
-| `"true"` (default) | `"true"` (default) | Automations are available and execute normally. |
-| `"false"` | `"true"` | New Desktops hide Automations; legacy routes and scheduling remain available during the upgrade window. |
-| `"false"` | `"false"` | Automations are hard-disabled: routes, MCP resources, and scheduler startup are omitted. |
-| `"true"` | `"false"` | The runtime shutdown wins and Desktop receives `automationsEnabled: false`. |
+| `"true"` (default) | `"true"` (default) | Automations are available and execute normally, subject to organization settings and headless runner configuration for Cloud Automations. |
+| `"false"` | `"true"` | Desktop v0.18.35+ receives `automationsEnabled: false` and hides Automations (no desktop runner registration). Desktop Automations are disabled, while the Den Automations runtime (routes, MCP resources, personal agent routes, scheduler startup, legacy Desktop routes, and eligible Cloud Automation execution when the headless runner is configured) remains active. |
+| `"false"` | `"false"` | Automations are hard-disabled: Desktop receives `automationsEnabled: false`, Desktop and Cloud availability are both off, and routes, MCP resources, personal agent routes, and scheduler startup are omitted. |
+| `"true"` | `"false"` | Runtime shutdown wins. Den forces `automationsEnabled` to `false` as well, matching the `"false"` / `"false"` hard-disabled state. |
 
-To turn Automations off for the whole install:
+To turn Automations off for the whole install in Helm, set **both** values to
+`"false"` (setting only `automationsEnabled: "false"` leaves the chart's
+`"true"` default for `automationsRuntimeEnabled` active):
 
 ```yaml
 config:
   public:
     automationsEnabled: "false"
+    automationsRuntimeEnabled: "false"
 ```
 
-These render `DEN_AUTOMATIONS_ENABLED=true` and
-`DEN_AUTOMATIONS_RUNTIME_ENABLED=true` for Den. An entirely unconfigured Den
-keeps availability fail-closed while preserving the legacy runtime. When using
-raw environment variables, an explicit `DEN_AUTOMATIONS_ENABLED` value also
-becomes the runtime default: `false` is therefore a complete shutdown unless
-`DEN_AUTOMATIONS_RUNTIME_ENABLED=true` explicitly selects mixed-version
-compatibility. The chart always renders both values to make that choice
-unambiguous. Hosted OpenWork Cloud explicitly enables availability.
+The chart renders `config.public.automationsEnabled` as
+`DEN_AUTOMATIONS_ENABLED` and `config.public.automationsRuntimeEnabled` as
+`DEN_AUTOMATIONS_RUNTIME_ENABLED`, always emitting both keys so the mode is
+explicit. When running Den with raw environment variables outside the chart:
 
-Desktop v0.18.35 and newer consume the value from `/v1/me/desktop-config`, hide
-the Automation surface, and do not register a runner unless the value is
-explicitly true. Older clients predate that contract, so the runtime flag must
-remain true while they are in use even when availability is false.
+- Leaving both `DEN_AUTOMATIONS_ENABLED` and `DEN_AUTOMATIONS_RUNTIME_ENABLED`
+  unset defaults **both** to `true`.
+- Setting `DEN_AUTOMATIONS_ENABLED` while leaving
+  `DEN_AUTOMATIONS_RUNTIME_ENABLED` unset makes `DEN_AUTOMATIONS_ENABLED` the
+  default for the runtime flag as well. Raw `DEN_AUTOMATIONS_ENABLED=false`
+  alone therefore performs a complete shutdown unless
+  `DEN_AUTOMATIONS_RUNTIME_ENABLED=true` is also set.
+- Setting `DEN_AUTOMATIONS_RUNTIME_ENABLED=false` always wins over
+  `DEN_AUTOMATIONS_ENABLED` (whether `"true"` or unset) and disables both
+  availability and runtime.
 
-For an existing deployment, stage the upgrade so independently released Den
-and Desktop versions never observe an unintended flag state:
+Desktop v0.18.35 and newer read `automationsEnabled` from
+`/v1/me/desktop-config`, hide the Automation surface, and do not register a
+desktop runner unless the value is explicitly `true`. Older clients predate
+that contract, so `automationsRuntimeEnabled` must remain `"true"` while they
+are still in use even when `automationsEnabled` is `"false"`.
+
+For an existing deployment with older Desktop clients, stage a shutdown so
+independently released Den and Desktop versions never observe an unintended
+flag state:
 
 1. Keep `config.public.automationsRuntimeEnabled: "true"` while any connected
    Desktop is older than v0.18.35.
-2. Upgrade Den. Legacy Desktops retain their existing routes and scheduling;
-   compatible Desktops honor `automationsEnabled` from desktop config.
+2. Upgrade Den. Legacy Desktop routes and the scheduler stay available, but
+   Desktop runs are skipped when `automationsEnabled` is `"false"`. Compatible
+   Desktops also hide Automations in that state. Eligible Cloud Automations can
+   still run while `automationsRuntimeEnabled` is `"true"`.
 3. Roll out Desktop v0.18.35 or newer to the whole deployment.
-4. To keep Automations, set both values to true. To disable them, set both
-   values to false only after the Desktop rollout is complete.
+4. To keep Automations, set both values to `"true"`. To disable them
+   completely, set both values to `"false"` once the Desktop rollout is
+   complete.
 
 New installations with no legacy Desktop clients can hard-disable Automations
-immediately by setting both values to false.
+immediately by setting both values to `"false"`.
 
 ### Dashboards rollout
 

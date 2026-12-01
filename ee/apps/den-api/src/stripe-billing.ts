@@ -17,6 +17,7 @@ import { env } from "./env.js"
 import { setInferenceEnabled } from "./inference.js"
 import { assertOrganizationManagedModelsAllowed, updateOrganizationMetadata } from "./organization-metadata.js"
 import { appLogger } from "./observability/logger.js"
+import { captureProductEvent } from "./product-analytics.js"
 import { isOpenWorkWebAvailable } from "./openwork-web-availability.js"
 import { hasOpenWorkWebComplimentaryAccess, resolveOpenWorkWebAccess } from "./openwork-web-access.js"
 import { parseOrganizationPlan } from "./entitlements.js"
@@ -547,6 +548,26 @@ export async function upsertOrgSubscriptionFromStripe(subscription: Stripe.Subsc
     return written.existingSubscription
   }
   const { existingSubscription } = written
+  const sameSubscription = existingSubscription?.stripe_subscription_id === subscription.id
+  const wasActive = Boolean(sameSubscription && existingSubscription && ACTIVE_STATUSES.has(existingSubscription.status))
+  if (ACTIVE_STATUSES.has(status) && !wasActive) {
+    captureProductEvent({
+      event: "den_subscription_started",
+      organizationId,
+      actor: { memberId: metadata.orgMemberId },
+      properties: { type: subscriptionType },
+      dedupe: { key: subscription.id, at: fromUnixSeconds(subscription.start_date) ?? new Date() },
+    })
+  }
+  if (status === "canceled" && sameSubscription && existingSubscription?.status !== "canceled") {
+    captureProductEvent({
+      event: "den_subscription_ended",
+      organizationId,
+      actor: { memberId: metadata.orgMemberId },
+      properties: { type: subscriptionType, reason: subscription.cancellation_details?.reason ?? "unknown" },
+      dedupe: { key: subscription.id, at: fromUnixSeconds(subscription.ended_at ?? subscription.canceled_at) ?? new Date() },
+    })
+  }
 
   if (subscriptionType === INFERENCE_SUBSCRIPTION_TYPE) {
     if (INFERENCE_DISABLING_STATUSES.has(status)) {

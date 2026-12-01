@@ -16,9 +16,10 @@ import { describeRoute, generateSpecs, resolver } from "hono-openapi"
 import { z } from "zod"
 import { db } from "./db.js"
 import { env } from "./env.js"
-import { getOrganizationFeatures } from "./features.js"
+import { cachedOrganizationFeatureContext } from "./features.js"
 import { publicRoute } from "./middleware/index.js"
 import { registerAdminMcpRoutes } from "./mcp/admin.js"
+import { registerAgentChatMcpRoutes } from "./mcp/agent-chat.js"
 import { registerAgentMcpRoutes } from "./mcp/agent.js"
 import { registerExternalConnectionProxyRoutes } from "./mcp/external-connection-proxy.js"
 import { registerPublicMcpAppRoutes } from "./mcp/public-app-server.js"
@@ -40,6 +41,10 @@ import { registerDevRoutes } from "./routes/dev/index.js"
 import { registerInternalRoutes } from "./routes/internal/index.js"
 import { registerMcpTokenRoutes } from "./routes/mcp/index.js"
 import { registerAutomationRoutes } from "./routes/automations/index.js"
+import { registerToolPermissionRoutes } from "./routes/tool-permissions/index.js"
+import { registerPersonalAgentRoutes } from "./routes/personal-agents/index.js"
+import { registerComputerRunnerRoutes } from "./routes/computer-runners/index.js"
+import { registerDesktopComputerSourceRoutes } from "./routes/computer-sources/index.js"
 import { registerSessionRunnerRoutes } from "./routes/session-runners/index.js"
 import { registerRemoteSessionRoutes } from "./routes/remote-sessions/index.js"
 import { automationService, configureCloudAgentExecutor, configureCloudWorkflowExecutor, configureHeadlessAgentExecutor } from "./automations/service.js"
@@ -49,6 +54,7 @@ import { getCatalog } from "./mcp/index.js"
 import { buildCapabilityToolTree, createCapabilityRegistryContext } from "./mcp/capability-registry.js"
 import { executeMarketplaceCapability } from "./mcp/marketplace-capabilities.js"
 import { resolveMcpMemberIdentity } from "./mcp/external-capabilities.js"
+import { automationRunScope } from "./mcp/workbot-turn-limits.js"
 import { DEN_MCP_REQUESTED_SCOPES } from "./mcp/scopes.js"
 import { registerMeRoutes } from "./routes/me/index.js"
 import { registerOrgRoutes } from "./routes/org/index.js"
@@ -57,6 +63,8 @@ import { registerVersionRoutes } from "./routes/version/index.js"
 import { registerFeatureRoutes } from "./routes/features/index.js"
 import { registerWebhookRoutes } from "./routes/webhooks/index.js"
 import { registerWorkerRoutes } from "./routes/workers/index.js"
+import { registerCloudCodingHelperRoute } from "./routes/cloud-coding-gateway/helper.js"
+import { registerCloudCodingGatewayRoutes } from "./routes/cloud-coding-gateway/index.js"
 import type { AuthContextVariables } from "./session.js"
 import { sessionMiddleware } from "./session.js"
 import { inventoryRevisionMiddleware } from "./middleware/inventory-revision.js"
@@ -277,7 +285,11 @@ registerDeprecatedSkillHubRoutes(app)
 registerDevRoutes(app)
 registerMeRoutes(app)
 registerSessionRunnerRoutes(app, { automationService: env.automations.runtimeEnabled ? automationService : undefined })
+registerComputerRunnerRoutes(app)
+registerDesktopComputerSourceRoutes(app)
 registerAutomationRoutes(app, { enabled: env.automations.runtimeEnabled, sessionRunners: false })
+if (env.automations.runtimeEnabled) registerPersonalAgentRoutes(app)
+registerToolPermissionRoutes(app)
 registerRemoteSessionRoutes(app)
 registerOrgRoutes(app)
 registerSlackAssistantRoutes(app)
@@ -289,9 +301,12 @@ registerFeatureRoutes(app)
 registerWebhookRoutes(app)
 registerInternalRoutes(app)
 registerWorkerRoutes(app)
+registerCloudCodingHelperRoute(app)
+registerCloudCodingGatewayRoutes(app)
 registerMcpTokenRoutes(app)
 registerMcpRoutes(app)
 registerAgentMcpRoutes(app)
+registerAgentChatMcpRoutes(app)
 registerExternalConnectionProxyRoutes(app)
 registerPublicMcpAppRoutes(app)
 registerAdminMcpRoutes(app)
@@ -310,11 +325,13 @@ configureCloudWorkflowExecutor(async ({ organizationId, ownerMemberId, automatio
   )).limit(1)
   const userId = members[0]?.userId
   if (!userId) return { ok: false, message: "The Automation owner is no longer active.", retryable: false }
-  const organizationFeatures = await getOrganizationFeatures(normalizedOrganizationId, { userId })
+  const { features: organizationFeatures, organizationToolPermissions } = await cachedOrganizationFeatureContext(normalizedOrganizationId, userId)
   const member = await resolveMcpMemberIdentity({ userId, organizationId })
   if (!member) return { ok: false, message: "The Automation owner is no longer active.", retryable: false }
   const catalog = await getCatalog(app as unknown as Hono, undefined)
-  const principal = { userId, organizationId, scopes: new Set(DEN_MCP_REQUESTED_SCOPES), payload: {} }
+  const scopes = new Set<string>(DEN_MCP_REQUESTED_SCOPES)
+  if (organizationToolPermissions) scopes.add(automationRunScope(automationRunId))
+  const principal = { userId, organizationId, scopes, payload: {} }
   const capabilityContext = createCapabilityRegistryContext({
     app: app as unknown as Hono,
     env: undefined,
@@ -325,6 +342,7 @@ configureCloudWorkflowExecutor(async ({ organizationId, ownerMemberId, automatio
     redirectUriBase: env.apiPublicUrl ?? "http://127.0.0.1",
     generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
     organizationFeatures,
+    organizationToolPermissions,
     usageSource: "automation",
   })
   const result = await executeMarketplaceCapability({
@@ -418,6 +436,8 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "Worker Activity", description: "Worker heartbeat and activity reporting routes." },
       { name: "Managed deployments", description: "OpenWork installations in an organization's own cloud account: launch approval, installer milestones and health reports." },
       { name: "Automations", description: "Scheduled Automations, their runs, and desktop runner presence." },
+      { name: "Tool permissions", description: "Organization rules and member approvals for external connector tools." },
+      { name: "Agents", description: "A member's own agents: a Markdown brief, a tool policy, and routines that run as Cloud Automations." },
       { name: "Devices", description: "Personal and shared computers, plus permission-gated team computer inventory for the current organization, including registered OpenWork instances. Inventory grants no control or access to private content." },
       { name: "Documents", description: "Connected Drive and OneDrive documents: listings, metadata and read-only previews." },
       { name: "Workbot", description: "The signed-in member's single Workbot conversation." },

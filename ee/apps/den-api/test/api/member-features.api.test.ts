@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { inArray } from "@openwork-ee/den-db/drizzle"
+import { PlatformAuditEventTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, summary, text } from "./harness.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
+const { db } = await import("../../src/db.js")
 const org = await den.createOrg(await den.signUp("Feature Owner"), "Member feature workspace")
 const target = await den.newMember(org.owner, org.orgId, "Selected Member")
 const peer = await den.newMember(org.owner, org.orgId, "Unchanged Member")
@@ -30,6 +33,20 @@ test("published clients still receive fixed values for graduated features", asyn
     assert.equal(field(signedIn.body, "features", key), true, key)
     assert.equal(field(admin.body, "featureStates", key), undefined, key)
   }
+})
+
+test("the public feature read that desktops poll writes no audit row, while other public reads still do", async () => {
+  const audited = async () => {
+    const rows = await db.$primary.select({ route: PlatformAuditEventTable.route }).from(PlatformAuditEventTable)
+      .where(inArray(PlatformAuditEventTable.route, ["/v1/features", "/v1/auth/bootstrap/status"]))
+    return { features: rows.filter((row) => row.route === "/v1/features").length, bootstrap: rows.filter((row) => row.route === "/v1/auth/bootstrap/status").length }
+  }
+  const before = await audited()
+  for (let poll = 0; poll < 3; poll++) assert.equal((await den.request(null, "GET", "/v1/features")).status, 200)
+  assert.equal((await den.request(null, "GET", "/v1/auth/bootstrap/status")).status, 200)
+  const afterReads = await audited()
+  assert.equal(afterReads.features, 0)
+  assert.equal(afterReads.bootstrap, before.bootstrap + 1)
 })
 
 test("only a platform administrator can read or change a member's features", async () => {

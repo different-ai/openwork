@@ -1,0 +1,232 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { harness, type Route } from "./harness.ts"
+
+const FRIDAY = { kind: "weekly", timezone: "America/New_York", daysOfWeek: [5], hour: 16, minute: 0 }
+const MINE = {
+  agent: { id: "agent_1", name: "Accounting Bot", state: "active", pausedAt: null },
+  revision: { brief: "Close the books every month.", toolPolicy: { connections: { connection_1: "allow" }, tools: {} } },
+  role: "owner",
+  owner: { memberId: "member_1", name: "Owner" },
+  routines: [{ id: "automation_1", name: "Month-end close", state: "active", schedule: FRIDAY, nextDueAt: "2026-12-04T21:00:00.000Z" }],
+  spend: { monthMicros: 12_340_000, budgetMicros: 80_000_000, overBudget: false },
+}
+const SHARED = { ...MINE, agent: { ...MINE.agent, id: "agent_2", name: "Support Bot" }, role: "manager", owner: { memberId: "member_2", name: "Sam" }, routines: [] }
+const SOMEONE_ELSES = { agent: { id: "agent_3", name: "Research Bot", state: "active", pausedAt: null }, owner: { memberId: "member_2", name: "Sam" }, routines: [], spend: { monthMicros: 0, budgetMicros: null, overBudget: false } }
+const ROUTINE = { automation: { id: "automation_1", name: "Month-end close", state: "active", nextDueAt: "2026-12-04T21:00:00.000Z" }, revision: { schedule: FRIDAY, instructions: "Close the month." } }
+
+function agents(options: { admin?: boolean; given?: Record<string, string> } = {}): Route {
+  return (call) => {
+    if (call.path === "/v1/personal-agents" && call.method === "GET") return { body: { items: [MINE, SHARED, { ...MINE, agent: { ...MINE.agent, id: "agent_0", state: "archived" } }] } }
+    if (call.path === "/v1/personal-agents" && call.method === "POST") {
+      const body = call.body as { name: string; brief: string; monthlyBudgetMicros?: number | null }
+      return { status: 201, body: { ...MINE, agent: { ...MINE.agent, id: "agent_9", name: body.name }, revision: { brief: body.brief, toolPolicy: { connections: options.given ?? {}, tools: {} } }, routines: [], spend: { monthMicros: 0, budgetMicros: body.monthlyBudgetMicros ?? null, overBudget: false } } }
+    }
+    if (call.path === "/v1/org/personal-agents") return options.admin === false ? { status: 403, body: { error: "forbidden" } } : { body: { items: [SOMEONE_ELSES, { ...MINE, role: undefined }], policy: {}, monthMicros: 0 } }
+    if (call.path === "/v1/personal-agents/agent_1" && call.method === "GET") return { body: MINE }
+    if (call.path === "/v1/personal-agents/agent_1" && call.method === "PATCH") return { body: { ...MINE, spend: { ...MINE.spend, budgetMicros: (call.body as { monthlyBudgetMicros: number | null }).monthlyBudgetMicros } } }
+    if (call.path === "/v1/personal-agents/agent_1" && call.method === "DELETE") return { body: MINE }
+    if (call.path === "/v1/personal-agents/agent_1/routines" && call.method === "GET") return { body: { items: [ROUTINE] } }
+    if (call.path === "/v1/personal-agents/agent_1/routines" && call.method === "POST") {
+      const body = call.body as { name: string; schedule: unknown; instructions: string }
+      return { status: 201, body: { automation: { id: "automation_9", name: body.name, state: "active", nextDueAt: "2026-12-04T21:00:00.000Z" }, revision: { schedule: body.schedule, instructions: body.instructions } } }
+    }
+    if (call.path === "/v1/personal-agents/agent_2/routines" && call.method === "POST") return { status: 202, body: { request: { id: "request_1" } } }
+    if (call.path === "/v1/personal-agents/agent_1/run") return { status: 202, body: { run: { id: "run_1", status: "queued" }, routine: { automation: { name: "Month-end close" } } } }
+    if (call.path === "/v1/org/personal-agents/agent_3/pause") return { body: { ...SOMEONE_ELSES, agent: { ...SOMEONE_ELSES.agent, pausedAt: "2026-11-30T00:00:00.000Z" } } }
+    if (call.path === "/v1/org/personal-agents/agent_3/resume") return { body: SOMEONE_ELSES }
+    if (call.path === "/v1/org/personal-agents/agent_3/budget") return { body: { ...SOMEONE_ELSES, spend: { monthMicros: 0, budgetMicros: (call.body as { monthlyBudgetMicros: number | null }).monthlyBudgetMicros, overBudget: false } } }
+    if (call.path === "/v1/org/personal-agents/agent_3/archive") return { body: SOMEONE_ELSES }
+    return undefined
+  }
+}
+
+function setUp(routes: Route, options: { interactive?: boolean } = {}) {
+  const cli = harness({ interactive: options.interactive, env: { OPENWORK_API_KEY: "den_key" }, routes })
+  return { ...cli, lastJson: () => JSON.parse(cli.out.at(-1) ?? "null"), lastError: () => JSON.parse(cli.err.at(-1) ?? "null") }
+}
+
+test("agents list shows your active agents, and the whole organization's with --all", async () => {
+  const cli = setUp(agents(), { interactive: true })
+  assert.equal(await cli.run("agents", "list"), 0)
+  assert.equal(cli.sent("GET", "/v1/personal-agents")[0]?.query, "?limit=100")
+  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+OWNER\s+STATUS\s+SPENT THIS MONTH\s+BUDGET\s+ROUTINES\nagent_1\s+Accounting Bot\s+Owner\s+active\s+\$12\.34\s+\$80\.00 a month\s+Month-end close \(Fri 16:00 America\/New_York\)\nagent_2\s+Support Bot\s+Sam\s+active\s+\$12\.34\s+\$80\.00 a month\s+none$/)
+  assert.equal(await cli.run("agents", "list", "--all", "--json"), 0)
+  assert.deepEqual(cli.lastJson().agents.map((agent: { name: string; budgetMicros: number | null }) => [agent.name, agent.budgetMicros]), [["Research Bot", null], ["Accounting Bot", 80_000_000]])
+})
+
+test("agents create sends the brief, connectors and monthly budget, and says when a connector was not given", async () => {
+  const cli = setUp(agents({ given: { connection_1: "allow" } }), { interactive: true })
+  assert.equal(await cli.run("agents", "create", "Accounting Bot", "--brief", "Close the books.", "--connectors", "NetSuite, Slack", "--budget", "80"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents")[0]?.body, { name: "Accounting Bot", brief: "Close the books.", connectorNames: ["NetSuite", "Slack"], monthlyBudgetMicros: 80_000_000 })
+  assert.match(cli.out.at(-1) ?? "", /^Created the agent Accounting Bot \(agent_9\)\. Budget: \$80\.00 a month\.\nIt was given 1 of the 2 connectors you named\./)
+
+  assert.equal(await cli.run("agents", "create", "Accounting Bot"), 1)
+  assert.match(cli.err.at(-1) ?? "", /Say what the agent does/)
+  assert.equal(cli.sent("POST", "/v1/personal-agents").length, 1)
+})
+
+test("agents schedule turns --on and --at into a weekly schedule", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "schedule", "accounting bot", "Month-end close", "--instructions", "Close the month.", "--at", "16:00", "--on", "Friday", "--timezone", "America/New_York"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/routines")[0]?.body, { name: "Month-end close", instructions: "Close the month.", schedule: FRIDAY })
+  assert.equal(cli.lastJson().routine.schedule, "Fri 16:00 America/New_York")
+
+  assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "9:05", "--on", "weekdays,sat", "--timezone", "UTC"), 0)
+  assert.deepEqual((cli.sent("POST", "/v1/personal-agents/agent_1/routines")[1]?.body as { schedule: unknown }).schedule, { kind: "weekly", timezone: "UTC", daysOfWeek: [1, 2, 3, 4, 5, 6], hour: 9, minute: 5 })
+
+  assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "09:00", "--timezone", "UTC"), 0)
+  assert.deepEqual((cli.sent("POST", "/v1/personal-agents/agent_1/routines")[2]?.body as { schedule: unknown }).schedule, { kind: "daily", timezone: "UTC", hour: 9, minute: 0 })
+})
+
+test("agents schedule refuses a time or day it cannot read before asking the API", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "4pm"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "16:00", "--on", "someday"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--at", "16:00"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(cli.calls.length, 0)
+})
+
+test("agents schedule on an agent shared with you waits for its owner", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "schedule", "Support Bot", "Digest", "--instructions", "Summarize.", "--at", "09:00", "--timezone", "UTC"), 0)
+  assert.equal(cli.lastJson().waitingForOwner, true)
+})
+
+test("agents run starts a named routine now", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "run", "Accounting Bot", "--routine", "month-end close"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/run")[0]?.body, { routineId: "automation_1" })
+  assert.deepEqual([cli.lastJson().runId, cli.lastJson().status], ["run_1", "queued"])
+  assert.equal(await cli.run("agents", "run", "Accounting Bot", "--routine", "missing"), 1)
+  assert.equal(cli.lastError().error, "unknown_routine")
+  assert.equal(await cli.run("agents", "run", "Research Bot"), 1)
+  assert.equal(cli.lastError().error, "unknown_agent")
+})
+
+test("agents budget sets your own limit on your agent and the admin's limit on someone else's", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "budget", "Accounting Bot", "$20"), 0)
+  assert.deepEqual(cli.sent("PATCH", "/v1/personal-agents/agent_1")[0]?.body, { monthlyBudgetMicros: 20_000_000 })
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "12.50"), 0)
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agents/agent_3/budget")[0]?.body, { monthlyBudgetMicros: 12_500_000 })
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "none"), 0)
+  assert.deepEqual(cli.sent("PUT", "/v1/org/personal-agents/agent_3/budget")[1]?.body, { monthlyBudgetMicros: null })
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "lots"), 1)
+  assert.equal(cli.lastError().error, "usage")
+})
+
+test("someone who is not an admin cannot reach an agent that is not theirs", async () => {
+  const cli = setUp(agents({ admin: false }))
+  assert.equal(await cli.run("agents", "budget", "Research Bot", "20"), 1)
+  assert.equal(cli.lastError().error, "unknown_agent")
+  assert.equal(await cli.run("agents", "pause", "Accounting Bot"), 1)
+  assert.equal(cli.lastError().error, "forbidden")
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+})
+
+test("agents pause and resume go through the admin routes", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "pause", "Research Bot"), 0)
+  assert.equal(cli.lastJson().paused, true)
+  assert.equal(await cli.run("agents", "resume", "agent_3"), 0)
+  assert.equal(cli.lastJson().paused, false)
+  assert.deepEqual(cli.calls.filter((call) => call.method === "POST").map((call) => call.path), ["/v1/org/personal-agents/agent_3/pause", "/v1/org/personal-agents/agent_3/resume"])
+})
+
+test("agents archive asks first, and uses the owner's route for your own agent", async () => {
+  const cli = setUp(agents())
+  assert.equal(await cli.run("agents", "archive", "Accounting Bot"), 1)
+  assert.equal(cli.lastError().error, "confirmation_required")
+  assert.equal(await cli.run("agents", "archive", "Accounting Bot", "--force"), 0)
+  assert.equal(cli.sent("DELETE", "/v1/personal-agents/agent_1").length, 1)
+  assert.equal(await cli.run("agents", "archive", "Research Bot", "--force"), 0)
+  assert.equal(cli.sent("POST", "/v1/org/personal-agents/agent_3/archive").length, 1)
+})
+
+function agentComputer(options: { offered?: boolean; on?: boolean; locked?: boolean } = {}): Route {
+  const computer = { connectionId: "computer", name: "Computer", available: true, blocked: !options.on, lockedByOrganization: options.locked === true, tools: [] }
+  const connections = [{ connectionId: "connection_1", name: "NetSuite", available: true, blocked: false, lockedByOrganization: false, tools: [] }, ...(options.offered === false ? [] : [computer])]
+  return (call) => {
+    if (call.path.endsWith("/tools") && call.method === "GET") return { body: { connections, skills: [] } }
+    if (call.path === "/v1/personal-agents/agent_2" && call.method === "GET") return { body: SHARED }
+    if (call.path === "/v1/personal-agents/agent_2" && call.method === "PATCH") return { status: 202, body: { request: { id: "request_2" } } }
+    return agents()(call)
+  }
+}
+
+test("agents computer turns the agent's own computer on and keeps its other rules", async () => {
+  const cli = setUp(agentComputer())
+  assert.equal(await cli.run("agents", "computer", "Accounting Bot", "maybe"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("agents", "computer", "Accounting Bot", "on", "--dry-run"), 0)
+  assert.equal(cli.sent("PATCH", "/v1/personal-agents/agent_1").length, 0)
+  assert.equal(await cli.run("agents", "computer", "Accounting Bot", "on"), 0)
+  assert.deepEqual(cli.sent("PATCH", "/v1/personal-agents/agent_1").map((call) => call.body), [{ toolPolicy: { connections: { connection_1: "allow", computer: "allow" }, tools: {} } }])
+  assert.deepEqual(cli.lastJson(), { agent: { id: "agent_1", name: "Accounting Bot" }, computer: true, changed: true, waitingForOwner: false })
+})
+
+test("agents computer off blocks it, and changes nothing when it is already that way", async () => {
+  const cli = setUp(agentComputer({ on: true }), { interactive: true })
+  assert.equal(await cli.run("agents", "computer", "Accounting Bot", "on"), 0)
+  assert.equal(cli.out.at(-1), "Accounting Bot already has its own computer. Nothing changed.")
+  assert.equal(cli.sent("PATCH", "/v1/personal-agents/agent_1").length, 0)
+  assert.equal(await cli.run("agents", "computer", "Accounting Bot", "off"), 0)
+  assert.deepEqual(cli.sent("PATCH", "/v1/personal-agents/agent_1").map((call) => call.body), [{ toolPolicy: { connections: { connection_1: "allow", computer: "block" }, tools: {} } }])
+  assert.equal(cli.out.at(-1), "Accounting Bot no longer has a computer, from its next run.")
+})
+
+test("agents computer refuses when the organization has it off or locked, and waits for the owner of a shared agent", async () => {
+  const off = setUp(agentComputer({ offered: false }))
+  assert.equal(await off.run("agents", "computer", "Accounting Bot", "on"), 1)
+  assert.equal(off.lastError().error, "agent_computers_off")
+  const locked = setUp(agentComputer({ locked: true }))
+  assert.equal(await locked.run("agents", "computer", "Accounting Bot", "on"), 1)
+  assert.equal(locked.lastError().error, "locked_by_organization")
+  assert.equal(locked.calls.filter((call) => call.method === "PATCH").length, 0)
+  const shared = setUp(agentComputer())
+  assert.equal(await shared.run("agents", "computer", "Support Bot", "on"), 0)
+  assert.deepEqual(shared.lastJson(), { agent: { id: "agent_2", name: "Support Bot" }, computer: true, changed: false, waitingForOwner: true, request: { id: "request_2" } })
+})
+
+test("agents commands say when agents are not turned on", async () => {
+  const cli = setUp(() => ({ status: 404, body: { error: "feature_disabled", message: "Agents are not turned on for this organization." } }))
+  assert.equal(await cli.run("agents", "list"), 1)
+  assert.deepEqual(cli.lastError(), { error: "feature_disabled", message: "Agents are not turned on for this organization.", details: { error: "feature_disabled", message: "Agents are not turned on for this organization." } })
+})
+
+const DESKTOP = { id: "device_1", kind: "desktop", provider: "local", label: "Sam's MacBook", availability: "online", lastSeenAt: "2026-11-30T10:00:00.000Z", owner: { memberId: "member_2", name: "Sam", email: "sam@acme.test", former: false }, shared: false, canRemove: false, canDisconnect: true }
+const OLD = { ...DESKTOP, id: "device_2", label: "Old iMac", availability: "disconnected", canRemove: true, canDisconnect: false }
+const CLOUD = { id: "worker_1", name: "Cloud", destination: "cloud", status: "healthy", owner: { memberId: "member_1", name: "Owner", email: "owner@acme.test" }, provider: "daytona", lastSeenAt: null }
+
+const computers: Route = (call) => {
+  if (call.path === "/v1/org/computers") return { body: { devices: [DESKTOP, OLD], total: 2, instances: [CLOUD, { ...CLOUD, id: "install_1", destination: "local" }] } }
+  if (call.path === "/v1/org/computers/device_1/disconnect") return { body: { device: DESKTOP, signedOut: true } }
+  if (call.path === "/v1/org/computers/device_2" && call.method === "DELETE") return { status: 204 }
+  return undefined
+}
+
+test("computers list shows desktops and the cloud computers OpenWork runs", async () => {
+  const cli = setUp(computers, { interactive: true })
+  assert.equal(await cli.run("computers", "list"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+KIND\s+OWNER\s+STATUS\s+LAST SEEN\ndevice_1\s+Sam's MacBook\s+desktop\s+sam@acme\.test\s+online\s+2026-11-30T10:00:00\.000Z\ndevice_2\s+Old iMac\s+desktop\s+sam@acme\.test\s+disconnected\s+2026-11-30T10:00:00\.000Z\nworker_1\s+Cloud\s+cloud\s+owner@acme\.test\s+healthy\s+-$/)
+})
+
+test("computers disconnect and remove ask first and only act on what the API allows", async () => {
+  const cli = setUp(computers)
+  assert.equal(await cli.run("computers", "disconnect", "device_1"), 1)
+  assert.equal(cli.lastError().error, "confirmation_required")
+  assert.equal(await cli.run("computers", "disconnect", "device_1", "--force"), 0)
+  assert.deepEqual(cli.lastJson(), { id: "device_1", label: "Sam's MacBook", disconnected: true, signedOut: true })
+  assert.equal(await cli.run("computers", "disconnect", "device_2", "--force"), 1)
+  assert.equal(cli.lastError().error, "cannot_disconnect")
+  assert.equal(await cli.run("computers", "remove", "device_1", "--force"), 1)
+  assert.equal(cli.lastError().error, "cannot_remove")
+  assert.equal(await cli.run("computers", "remove", "device_2", "--force"), 0)
+  assert.equal(await cli.run("computers", "disconnect", "worker_1", "--force"), 1)
+  assert.equal(cli.lastError().error, "unknown_computer")
+  assert.deepEqual(cli.calls.filter((call) => call.method !== "GET").map((call) => `${call.method} ${call.path}`), ["POST /v1/org/computers/device_1/disconnect", "DELETE /v1/org/computers/device_2"])
+})

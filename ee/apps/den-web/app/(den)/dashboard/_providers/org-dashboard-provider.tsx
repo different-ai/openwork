@@ -15,6 +15,7 @@ import { linkedWorkbotOrganization, workbotSignInRoute } from "../_lib/workbot-t
 import { usePathname, useRouter } from "next/navigation";
 import { useDenFlow } from "../../_providers/den-flow-provider";
 import { getErrorMessage, getOrgLimitError, getOrgPaymentRequiredError, getRequestError, isReauthRequiredError, requestJson, WORKSPACE_REAUTH_SECURITY_MESSAGE } from "../../_lib/den-flow";
+import { InvitationEmailNotSentError, parseInvitationEmailNotSent, type InvitationEmailNotSent, type InvitationSavedWithoutEmail } from "../../_lib/invitation-email";
 import { ReauthDialog } from "../../_components/reauth-dialog";
 import {
   type DenOrgContext,
@@ -72,6 +73,8 @@ type OrgDashboardContextValue = {
   deleteOrganization: () => Promise<void>;
   switchOrganization: (slug: string) => void;
   inviteMember: (input: { email: string; role: string; teamId?: string | null }) => Promise<string | null>;
+  invitationSavedWithoutEmail: InvitationSavedWithoutEmail | null;
+  dismissInvitationSavedWithoutEmail: () => void;
   startSeatCheckout: () => Promise<void>;
   cancelInvitation: (invitationId: string) => Promise<void>;
   getInvitationLink: (invitationId: string) => Promise<string>;
@@ -142,6 +145,7 @@ export function OrgDashboardProvider({
   const [orgBusy, setOrgBusy] = useState(true);
   const [orgError, setOrgError] = useState<string | null>(null);
   const [mutationBusy, setMutationBusy] = useState<string | null>(null);
+  const [invitationSavedWithoutEmail, setInvitationSavedWithoutEmail] = useState<InvitationSavedWithoutEmail | null>(null);
   const [orgSettingsCompletion, setOrgSettingsCompletion] = useState<OrgSettingsCompletion | null>(null);
   const pendingReauthMutationsRef = useRef<PendingReauthMutation[]>([]);
   const pathnameRef = useRef(pathname);
@@ -812,7 +816,7 @@ export function OrgDashboardProvider({
       throw new Error(permissionLockReason("teams.manage"));
     }
 
-    let invitedMemberId: string | null = null;
+    const outcome: { memberId: string | null; emailNotSent: InvitationEmailNotSent | null } = { memberId: null, emailNotSent: null };
     await runMutation("invite-member", async () => {
       ensureActiveOrganizationSelected();
       const { response, payload } = await requestJson(
@@ -825,6 +829,9 @@ export function OrgDashboardProvider({
       );
 
       if (!response.ok) {
+        outcome.emailNotSent = parseInvitationEmailNotSent(payload);
+        if (outcome.emailNotSent) return;
+
         const paymentRequiredError = getOrgPaymentRequiredError(payload);
         if (paymentRequiredError) {
           throw paymentRequiredError;
@@ -836,9 +843,18 @@ export function OrgDashboardProvider({
         }
         throw getRequestError(payload, response, `Failed to invite member (${response.status}).`);
       }
-      invitedMemberId = stringField(payload, "memberId");
+      outcome.memberId = stringField(payload, "memberId");
     });
-    return invitedMemberId;
+    if (outcome.emailNotSent) {
+      setInvitationSavedWithoutEmail({
+        organizationId: orgContext?.organization.id ?? null,
+        email: input.email.trim(),
+        invitationId: outcome.emailNotSent.invitationId,
+        message: outcome.emailNotSent.message,
+      });
+      throw new InvitationEmailNotSentError(outcome.emailNotSent);
+    }
+    return outcome.memberId;
   }
 
   async function startSeatCheckout() {
@@ -1154,6 +1170,8 @@ export function OrgDashboardProvider({
     deleteOrganization,
     switchOrganization,
     inviteMember,
+    invitationSavedWithoutEmail,
+    dismissInvitationSavedWithoutEmail: () => setInvitationSavedWithoutEmail(null),
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,

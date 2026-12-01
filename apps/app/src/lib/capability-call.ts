@@ -323,6 +323,16 @@ export function getCapabilityCallSentence(
     }
   }
 
+  if (toolName === "request_agent_connector_access") {
+    return { service: null, present: "Asking you for access…", past: "Asked you for access", failure: "Couldn't ask you for access" }
+  }
+  if (toolName === "bash") {
+    return { service: "Computer", present: "Running a command · Computer", past: "Ran a command · Computer", failure: "Couldn't run command · Computer" }
+  }
+  if (toolName === "look") {
+    return { service: "Computer", present: "Checking files · Computer", past: "Checked files · Computer", failure: "Couldn't check files · Computer" }
+  }
+
   if (toolName.endsWith("_list_skills")) {
     return { service: null, present: "Looking through your skills…", past: "Looked through your skills" }
   }

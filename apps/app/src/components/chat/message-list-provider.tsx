@@ -7,6 +7,8 @@ import type {
   ChatToolReconnectResult,
 } from "@/components/tools/error-attribution"
 import * as React from "react"
+import type { GatewayModelAuthorization } from "@/app/types"
+import type { DynamicToolUIPart } from "ai"
 import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
 import type { McpAppOrigin } from "./mcp-app-origin"
@@ -22,6 +24,7 @@ import type { SentMessageDraft } from "@/react-app/domains/session/surface/compo
 interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
+  assistantBubbles: boolean
   waitingFollowUpIds: readonly string[]
   workspaceId: string
   sessionId: string
@@ -39,6 +42,7 @@ interface MessageListContextValue {
   resolveAutoRouteName: AutoRouteNameResolver
   connectorIdentities: ConnectorToolIdentity[]
   syncDegraded: boolean
+  renderAgentProposal?: (part: DynamicToolUIPart) => React.ReactNode
   dispatchAction: (action: DispatchAction) => void
   setPrompt: (prompt: string) => void
   onRevertToUserMessage: (messageId: string) => void
@@ -68,6 +72,7 @@ interface MessageListProviderProps {
   client?: OpenworkServerClient
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
+  assistantBubbles?: boolean
   waitingFollowUpIds?: readonly string[]
   children: React.ReactNode
   workspaceId: string
@@ -100,14 +105,19 @@ interface MessageListProviderProps {
   providerConnectedCount: number
   connectorIdentities?: ConnectorToolIdentity[]
   syncDegraded?: boolean
+  renderAgentProposal?: (part: DynamicToolUIPart) => React.ReactNode
   dispatchAction: (action: DispatchAction) => void
   setPrompt: (prompt: string) => void
 }
 
-export interface DispatchAction {
+export type DispatchAction = {
   target: "settings"
   action: "open"
   section: "commands" | "skills" | "mcps" | "plugins" | "providers"
+} | {
+  target: "gateway"
+  action: "connect"
+  authorization: GatewayModelAuthorization
 }
 
 const NO_WAITING_FOLLOW_UPS: readonly string[] = []
@@ -116,6 +126,7 @@ export function MessageListProvider({
   client,
   mcpAppEngine,
   readOnly = false,
+  assistantBubbles = false,
   waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
   children,
   workspaceId,
@@ -131,6 +142,7 @@ export function MessageListProvider({
   providerConnectedCount,
   connectorIdentities = [],
   syncDegraded = false,
+  renderAgentProposal,
   dispatchAction,
   setPrompt,
   onRevertToUserMessage,
@@ -245,6 +257,7 @@ export function MessageListProvider({
     () => ({
       mcpAppOrigin,
       readOnly,
+      assistantBubbles,
       waitingFollowUpIds,
       workspaceId,
       sessionId,
@@ -263,6 +276,7 @@ export function MessageListProvider({
       resolveAutoRouteName,
       connectorIdentities,
       syncDegraded,
+      renderAgentProposal,
       composerSubagentToolCallIds,
       ...stableHandlers,
       onForkAtMessage: canForkAtMessage ? stableHandlers.onForkAtMessage : undefined,
@@ -284,6 +298,7 @@ export function MessageListProvider({
     [
       mcpAppOrigin,
       readOnly,
+      assistantBubbles,
       waitingFollowUpIds,
       workspaceId,
       sessionId,
@@ -302,6 +317,7 @@ export function MessageListProvider({
       resolveAutoRouteName,
       connectorIdentities,
       syncDegraded,
+      renderAgentProposal,
       composerSubagentToolCallIds,
       stableHandlers,
       canForkAtMessage,

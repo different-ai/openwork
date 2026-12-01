@@ -3,11 +3,13 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
+import { conversationReferencesSchema, type ConversationReference } from "@openwork/types/conversation-references";
 import { workbotDocumentNavigationSchema, workbotViewContextSchema, WORKBOT_MAX_MESSAGE_CHARS, type WorkbotViewContext } from "@openwork/types/workbot-context";
 import { errorMessage as getErrorMessage, hostFetch, workbotHost } from "./host";
 import { liveRetryDelay, liveStreamOff, retryAfterMs } from "./live-retry";
 import { workbotAccessFailureSchema, type WorkbotAccessReason } from "@openwork/types/den/workbot-settings";
 import { remoteDeviceListResponseSchema } from "@openwork/types/den/remote-devices";
+import { memberSessionListResponseSchema, type MemberSessionListResponse } from "@openwork/types/den/remote-sessions";
 import { loadThreadSnapshot, saveThreadSnapshot } from "./thread-cache";
 import { workbotLiveReadiness } from "./live-readiness";
 import { nextWorking } from "./computer-work";
@@ -76,6 +78,7 @@ const turnSchema = z.object({
   id: z.string(),
   text: z.string(),
   context: workbotViewContextSchema.optional(),
+  references: conversationReferencesSchema.default([]),
   navigation: z.array(z.object({ id: z.string(), fileId: workbotDocumentNavigationSchema.shape.fileId })).default([]),
   teaching: z.object({ id: z.string() }).optional(),
   sentAt: z.number().nullable(),
@@ -402,7 +405,7 @@ export function useSendWorkbotMessage() {
   const queryClient = useQueryClient();
   const chat = useWorkbotChat();
   return useMutation({
-    mutationFn: async (input: { id: string; text: string; attachments?: string[]; context?: WorkbotViewContext; teachingId?: string; teachingStepId?: number }) => {
+    mutationFn: async (input: { id: string; text: string; attachments?: string[]; context?: WorkbotViewContext; references?: ConversationReference[]; teachingId?: string; teachingStepId?: number }) => {
       if (input.text.length > MAX_MESSAGE_CHARS) throw new WorkbotSendError("That's too long for one message. Send it as a file instead.", 400);
       await workbotLiveReadiness.wait(chat);
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -600,6 +603,23 @@ export function useWorkbotDevices() {
   });
 }
 
+/** Conversations across the member's enabled devices, for @ conversation mentions. */
+export function useWorkbotSessions(enabled: boolean) {
+  const host = workbotHost();
+  return useQuery<MemberSessionListResponse>({
+    queryKey: ["workbot", "sessions", host.identity?.organizationId, host.identity?.principalId],
+    enabled,
+    queryFn: async () => {
+      const { response, payload } = await requestJson("/v1/workbot/sessions", { method: "GET" }, 15_000);
+      if (!response.ok) throw new Error(getErrorMessage(payload, "Couldn't load your conversations."));
+      return memberSessionListResponseSchema.parse(payload);
+    },
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+  });
+}
+
 /** Leaving the welcome screen: Workbot starts the conversation with its own hello. */
 export function useStartWorkbot() {
   const queryClient = useQueryClient();
@@ -641,7 +661,7 @@ export function useEditWorkbotMessage() {
   const queryClient = useQueryClient();
   const chat = useWorkbotChat();
   return useMutation({
-    mutationFn: async (input: { id: string; newId: string; text: string; attachments?: string[]; context?: WorkbotViewContext }) => {
+    mutationFn: async (input: { id: string; newId: string; text: string; attachments?: string[]; context?: WorkbotViewContext; references?: ConversationReference[] }) => {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { id, ...body } = input;
       const { response, payload } = await requestJson(

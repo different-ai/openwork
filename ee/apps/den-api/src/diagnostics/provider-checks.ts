@@ -129,7 +129,7 @@ function memberCounts(credentials: readonly GatewayCredentialInput[], now: numbe
   const attention = new Set<string>()
   for (const credential of credentials) {
     if (!credential.org_membership_id || credential.status === "revoked") continue
-    const oauth = credential.kind === "oauth_google" || credential.kind === "oauth_azure" || credential.kind === "aws_sso"
+    const oauth = credential.kind === "oauth_google" || credential.kind === "oauth_azure" || credential.kind === "oauth_oidc" || credential.kind === "aws_sso"
     const expired = !oauth && credential.expires_at !== null && credential.expires_at.getTime() <= now
     if (credential.status === "refresh_failed" || credential.last_error === "invalid_client" || expired) attention.add(credential.org_membership_id)
     else connected.add(credential.org_membership_id)

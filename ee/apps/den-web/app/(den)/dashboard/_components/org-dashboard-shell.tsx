@@ -56,7 +56,6 @@ import {
   getPermissionsRoute,
   getLibraryMyAgentRoute,
 } from "../../_lib/den-org";
-import { myAgentAvailable } from "./my-agent-availability";
 import { useOrgListWindow } from "../../_lib/use-org-list-window";
 import { countLabel, organizationPlanLabel } from "../../_lib/plan-display";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -78,7 +77,6 @@ import { UserProfileDialog } from "./user-profile-dialog";
 import { DownloadOpenWorkButton } from "./download-openwork-button";
 import { useWorkbotEntry } from "./workbot-entry-dialog";
 import { BUILT_IN_ROLES } from "../../_lib/role-catalog";
-import { FeatureIntroHelpButton, FeatureIntroNavDot } from "../_features/feature-intros/feature-intro-help-button";
 
 const OPENWORK_DOCS_URL = "https://openworklabs.com/docs";
 
@@ -482,12 +480,13 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     runtimeConfigLoaded,
 
     managedDeployments: orgFeatureEnabled(orgContext, "managedDeployments"),
+    personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
+    cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
     workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
     workbotEntry: workbot.entry,
-    myBot: myAgentAvailable(orgContext),
   });
 
   const orgSwitcher = isSingleOrgMode ? (
@@ -706,8 +705,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                 {section.items.map((item) => {
                   const isDashboardRoot =
                     activeOrg && item.href === getOrgDashboardRoute(activeOrg.slug);
-                  const isLibraryItem =
-                    Boolean(activeOrg && item.href === getLibraryRoute(activeOrg.slug));
                   const childActive = (child: DashboardNavChild) =>
                     pathname === child.href || pathname.startsWith(`${child.href}/`);
                   const groupActive = (item.href !== "#" && (
@@ -717,26 +714,20 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                     item.href !== "#" &&
                     (item.children
                       ? groupActive
-                      : isDashboardRoot
+                      : isDashboardRoot || item.exact
                         ? pathname === item.href
-                        : isLibraryItem
-                          ? pathname === item.href
-                            || pathname.startsWith(`${item.href}/`)
-                            || (activeOrg != null && (
-                              pathname === getYourConnectionsRoute(activeOrg.slug)
-                              || pathname.startsWith(`${getYourConnectionsRoute(activeOrg.slug)}/`)
-                            ))
-                          : pathname === item.href
-                            || pathname.startsWith(`${item.href}/`)
-                            || (item.matchHrefs ?? []).some(
-                              (href) => pathname === href || pathname.startsWith(`${href}/`),
-                            ));
+                        : pathname === item.href
+                          || pathname.startsWith(`${item.href}/`)
+                          || (item.matchHrefs ?? []).some(
+                            (href) => pathname === href || pathname.startsWith(`${href}/`),
+                          ));
 
                   return (
                     <div key={item.label}>
                       <Link
                         href={item.href}
                         data-testid={item.testId}
+                        aria-current={selected ? "page" : undefined}
                         onClick={(event) => {
                           setSidebarOpen(false);
                           if (workbot.interceptNavigation(item.href)) event.preventDefault();
@@ -759,7 +750,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                               <LockKeyhole className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                             </span>
                           ) : null}
-                          {item.attention ? null : <FeatureIntroNavDot href={item.href} />}
                           {item.attention ? (
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" role="img" aria-label={item.attention} title={item.attention} data-testid="nav-attention" />
                           ) : null}
@@ -790,7 +780,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                             >
                               <span className="min-w-0 truncate">{child.label}</span>
                               <span className="flex shrink-0 items-center gap-1.5">
-                                <FeatureIntroNavDot href={child.href} />
                                 {child.badge ? (
                                   <span className="shrink-0 rounded-full border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium leading-3 text-gray-600" data-testid="nav-badge">
                                     {child.badge}
@@ -883,7 +872,6 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                   <span className="hidden sm:inline">Docs</span>
                 </a>
                 <Suspense fallback={null}>
-                  <FeatureIntroHelpButton />
                 </Suspense>
                 <DownloadOpenWorkButton
                   key={`${activeOrg?.id}:${pathname}`}
