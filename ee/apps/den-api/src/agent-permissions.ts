@@ -11,6 +11,7 @@ import {
   type AgentPermissionSettings,
 } from "@openwork/types/den/agent-permissions"
 import { db } from "./db.js"
+import { listTeamsForMember } from "./member-teams.js"
 
 type OrganizationId = DenTypeId<"organization">
 type TeamId = DenTypeId<"team">
@@ -219,13 +220,13 @@ export async function deleteOrganizationAgentPermissions(database: Database, org
 export async function readAgentPermissionRulesForMember(input: {
   organizationId: OrganizationId
   orgMemberId: MemberId
+  teams?: readonly { id: TeamId; name: string }[]
 }): Promise<AgentPermissionRule[]> {
-  const teams = await db
-    .select({ id: TeamTable.id, name: TeamTable.name })
-    .from(TeamMemberTable)
-    .innerJoin(TeamTable, eq(TeamMemberTable.teamId, TeamTable.id))
-    .where(and(eq(TeamTable.organizationId, input.organizationId), eq(TeamMemberTable.orgMembershipId, input.orgMemberId)))
-    .orderBy(asc(TeamTable.name))
+  const memberTeams = input.teams ?? await listTeamsForMember({
+    organizationId: input.organizationId,
+    memberId: input.orgMemberId,
+  })
+  const teams = [...memberTeams].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
   const teamIds = teams.map((team) => team.id)
   const policies = await db
     .select({ id: AgentPermissionPolicyTable.id, teamId: AgentPermissionPolicyTable.teamId, scopeKey: AgentPermissionPolicyTable.scopeKey })
