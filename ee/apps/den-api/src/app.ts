@@ -43,6 +43,8 @@ import { registerMcpTokenRoutes } from "./routes/mcp/index.js"
 import { registerAutomationRoutes } from "./routes/automations/index.js"
 import { registerToolPermissionRoutes } from "./routes/tool-permissions/index.js"
 import { registerPersonalAgentRoutes } from "./routes/personal-agents/index.js"
+import { registerComputerRunnerRoutes } from "./routes/computer-runners/index.js"
+import { registerDesktopComputerSourceRoutes } from "./routes/computer-sources/index.js"
 import { registerSessionRunnerRoutes } from "./routes/session-runners/index.js"
 import { registerRemoteSessionRoutes } from "./routes/remote-sessions/index.js"
 import { automationService, configureCloudAgentExecutor, configureCloudWorkflowExecutor, configureHeadlessAgentExecutor } from "./automations/service.js"
@@ -61,6 +63,8 @@ import { registerVersionRoutes } from "./routes/version/index.js"
 import { registerFeatureRoutes } from "./routes/features/index.js"
 import { registerWebhookRoutes } from "./routes/webhooks/index.js"
 import { registerWorkerRoutes } from "./routes/workers/index.js"
+import { registerCloudCodingHelperRoute } from "./routes/cloud-coding-gateway/helper.js"
+import { registerCloudCodingGatewayRoutes } from "./routes/cloud-coding-gateway/index.js"
 import type { AuthContextVariables } from "./session.js"
 import { sessionMiddleware } from "./session.js"
 import { inventoryRevisionMiddleware } from "./middleware/inventory-revision.js"
@@ -281,6 +285,8 @@ registerDeprecatedSkillHubRoutes(app)
 registerDevRoutes(app)
 registerMeRoutes(app)
 registerSessionRunnerRoutes(app, { automationService: env.automations.runtimeEnabled ? automationService : undefined })
+registerComputerRunnerRoutes(app)
+registerDesktopComputerSourceRoutes(app)
 registerAutomationRoutes(app, { enabled: env.automations.runtimeEnabled, sessionRunners: false })
 if (env.automations.runtimeEnabled) registerPersonalAgentRoutes(app)
 registerToolPermissionRoutes(app)
@@ -295,6 +301,8 @@ registerFeatureRoutes(app)
 registerWebhookRoutes(app)
 registerInternalRoutes(app)
 registerWorkerRoutes(app)
+registerCloudCodingHelperRoute(app)
+registerCloudCodingGatewayRoutes(app)
 registerMcpTokenRoutes(app)
 registerMcpRoutes(app)
 registerAgentMcpRoutes(app)

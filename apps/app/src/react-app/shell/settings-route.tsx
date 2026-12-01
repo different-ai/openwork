@@ -118,6 +118,8 @@ import { KeyboardShortcutsView } from "@/react-app/domains/settings/pages/keyboa
 import { ComputerUseView } from "@/react-app/domains/settings/pages/computer-use-view";
 import { RememberedFileSends, RememberedFileSharing } from "@/react-app/domains/settings/pages/computer-use-view";
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
+import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
+import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { CloudAccountView } from "@/react-app/domains/settings/pages/cloud-account-view";
 import {
   connectPluginsForComposer,
@@ -480,6 +482,11 @@ function PermissionsRouteStart() {
   return <span hidden ref={markStart} />;
 }
 
+function DevicesSettingsPanel() {
+  const computersEnabled = useOrgFeature("computers");
+  return <DevicesView computersEnabled={computersEnabled} SharingSection={ComputerSharingSection} />;
+}
+
 function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const navigate = useNavigate();
   const toggleSidebar = useUiStateStore((state) => state.toggleSidebar);
@@ -788,6 +795,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     [connectionsStore],
   );
   const providerFilterSyncFixEnabled = useDesktopFeature("providerFilterSyncFix");
+  const providerOauthPollSingleFlight = useDesktopFeature("providerOauthPollSingleFlight");
   const providerFilterSyncFixRef = useRef(providerFilterSyncFixEnabled);
   providerFilterSyncFixRef.current = providerFilterSyncFixEnabled;
   const providerAuthStore = useMemo(
@@ -2725,7 +2733,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       case "computer":
         return <ComputerUseView />;
       case "devices":
-        return <DevicesView />;
+        return <DevicesSettingsPanel />;
       case "updates":
         return (
           <UpdatesView
@@ -2902,6 +2910,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onSubmitApiKey={providerAuthStore.submitProviderApiKey}
         onSubmitOAuth={providerAuthStore.completeProviderAuthOAuth}
         onRefreshProviders={providerAuthStore.refreshProviders}
+        providerOauthPollSingleFlight={providerOauthPollSingleFlight}
         hideOpenWorkModelsDeviceRow={!openWorkModelsRow.showDeviceRow}
         openWorkModelsState={visibleAutoPreferences ? !visibleAutoPreferences.enabled ? "off" : visibleAutoPreferences.available ? "included" : "unavailable" : undefined}
         organizationName={cloudSession.activeOrgName}

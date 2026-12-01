@@ -36,6 +36,7 @@ const MESSAGES = {
   installer_unknown: "OpenWork can't tell which installer this deployment runs. Update the deployment, then edit the configuration.",
   installer_unavailable: "This deployment's installer can't be run again exactly as it was installed. Update the deployment when a newer version is available, then edit the configuration.",
   gateway_needs_current_installer: "The gateway runtime can be turned on only from the currently published installer. Update the deployment; Update can turn it on in the same step.",
+  email_needs_current_installer: "Outbound email can be set only from the currently published installer. Update the deployment, then edit the configuration.",
   configuration_changed: "This deployment changed since you opened it. Check the current values and try again.",
   release_not_configured: "OpenWork's installer isn't configured. Ask your OpenWork operator.",
 }
@@ -125,6 +126,7 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
         }
 
         if (plan.enablesGateway && !basis.gatewayAvailable) return refuse(409, "gateway_needs_current_installer")
+        if (plan.changesEmail && !basis.gatewayAvailable) return refuse(409, "email_needs_current_installer")
         if (!apiOrigin) return refuse(503, "release_not_configured")
         if (basis.active && basis.active.state !== "failed" && basis.active.state !== "ready") {
           await tx.update(ManagedDeploymentRunTable).set({ state: "failed" }).where(eq(ManagedDeploymentRunTable.id, basis.active.id))

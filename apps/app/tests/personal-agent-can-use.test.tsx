@@ -53,6 +53,16 @@ test("names an app that is off apart from the tools its owner picked", () => {
   expect(agentCanUseSummary({ connections: [connection("Turned off", { blocked: true }), connection("Notion", { blocked: true, onlyChosenTools: true })] })).toBe("Notion");
 });
 
+test("names granted skills alongside usable apps", () => {
+  expect(agentCanUseSummary({
+    connections: [connection("Turned off", { blocked: true })],
+    skills: [
+      { id: "s1", capability: "plugin:p:s1", name: "release-notes", title: "Release notes", description: "Draft notes", granted: true },
+      { id: "s2", capability: "plugin:p:s2", name: "other", title: "Other", description: "Off", granted: false },
+    ],
+  })).toBe("Release notes");
+});
+
 test("does not confuse an empty catalog with loading or an unavailable catalog", () => {
   expect(agentCanUseSummary({ connections: unavailable })).toBe("No apps yet. It’ll ask when it needs one.");
   expect(agentCanUseSummary(undefined)).toBeNull();

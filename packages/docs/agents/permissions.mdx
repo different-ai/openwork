@@ -17,7 +17,7 @@ These settings apply only to agents. New agents start with connections off unles
 
 ## Answer a tool request
 
-When a tool needs a yes, the run doesn't use it. A card in the chat names the tool and connection. The options depend on your role and your organization's rules:
+When a tool needs a yes, the run doesn't use it. A card in the chat names the tool and connection. An agent knows about the tools on connections that are off, so when your request needs one it asks for that single tool and the rest of the connection stays off. Your skills work the same way: reading them is one tool of the OpenWork connection, called **Read your skills**. The options depend on your role and your organization's rules:
 
 ![A request in the chat to let Bug watcher use Create issue in Linear, with Deny, Always allow and Allow once](/images/agents/tool-request.png)
 
@@ -32,6 +32,8 @@ Approval doesn't resume the run that asked. The app requests another run if you 
 Click the agent's name to open its panel. Go to **Settings**, then **What it can use**. Use the switch next to a connection to turn it on or off for this agent. When it's **Off**, the agent can't use any of its tools. Turn it back on to find the same per-tool choices, and expand the connection to choose **Allow**, **Ask**, or **Block** for each tool.
 
 A manager's change waits for the owner's approval. These settings are separate from the brief. A saved change applies the next time the agent tries to use a tool, even in a run that's already going. Turning a connection on doesn't override [organization tool rules](/agents/tool-permissions).
+
+If your organization has cloud computers turned on, **Computer** appears with the connections. It gives the agent a Linux computer of its own in its chat (routines don't use it yet), for work that needs real programs, files or code. It starts off, and the agent asks in chat when it needs it. The computer has none of your files or sign-ins. Once it's on, the agent runs commands there without asking each time. An admin can turn it off for every agent under **Agents** in the dashboard.
 
 ![Settings for Bug watcher: each Linear tool set to Allow, Ask or Block](/images/agents/what-it-can-use.png)
 

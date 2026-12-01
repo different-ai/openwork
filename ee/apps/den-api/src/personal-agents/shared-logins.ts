@@ -4,12 +4,13 @@ import { createDenTypeId, isDenTypeId, normalizeDenTypeId, type DenTypeId } from
 import { externalMcpConnectionReadyForMember, getExternalMcpConnection, memberCanUseExternalMcpConnection, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
 import { db } from "../db.js"
 import { listTeamsForMember } from "../member-teams.js"
-import { personalAgentRunId } from "../mcp/workbot-turn-limits.js"
+import { personalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { withPrimaryReads } from "../read-routing.js"
 import { activePersonalAgentMember, canManagePersonalAgent, personalAgentAccess, personalAgentPeople, personOrUnknown, type PersonalAgentAccess, type PersonalAgentCaller } from "./access.js"
+import { ensurePersonalAgentMember } from "./agent-member.js"
 import { recordPersonalAgentEvent } from "./events.js"
 import { personalAgentOrgPolicy } from "./permissions-policy.js"
-import { personalAgentDispatchContext } from "./permissions-dispatch.js"
+import { personalAgentExecutionContext } from "./permissions-dispatch.js"
 
 export function supportsPersonalAgentSharedLogin(connection: ExternalMcpConnectionRow): boolean {
   return connection.kind === "external_mcp" && connection.credentialMode === "per_member" && connection.authType !== "none"
@@ -88,12 +89,19 @@ export async function personalAgentCredentialMember(input: {
   actingMemberId: DenTypeId<"member">
 }): Promise<DenTypeId<"member">> {
   const { connection, actingMemberId } = input
-  const runId = input.scopes && personalAgentRunId(input.scopes)
-  if (!runId || !supportsPersonalAgentSharedLogin(connection)) return actingMemberId
+  const execution = input.scopes && personalAgentExecution(input.scopes)
+  if (!execution || !supportsPersonalAgentSharedLogin(connection)) return actingMemberId
   const organizationId = connection.organizationId
-  if (!(await personalAgentOrgPolicy(organizationId))?.shared_logins) return actingMemberId
-  const context = await personalAgentDispatchContext(runId, organizationId, actingMemberId)
+  const context = await personalAgentExecutionContext(execution, organizationId, actingMemberId)
   if (!context || context.paused) return actingMemberId
+  const agentIdentity = await ensurePersonalAgentMember(organizationId, context.agentId)
+  if (agentIdentity) {
+    const ownReady = await withPrimaryReads(async () =>
+      await externalMcpConnectionReadyForMember(connection, agentIdentity.memberId)
+      && await memberHasConnection(connection, agentIdentity.sponsorMemberId))
+    if (ownReady) return agentIdentity.memberId
+  }
+  if (execution.kind !== "run" || !(await personalAgentOrgPolicy(organizationId))?.shared_logins) return actingMemberId
   const [login] = await db.$primary.select({ memberId: PersonalAgentSharedLoginTable.member_id }).from(PersonalAgentSharedLoginTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, PersonalAgentSharedLoginTable.member_id), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
     .where(and(loginScope(organizationId, context.agentId), eq(PersonalAgentSharedLoginTable.connection_id, connection.id))).limit(1)

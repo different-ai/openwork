@@ -46,6 +46,7 @@ export function nextAgentToolPolicy(policy: PersonalAgentToolPolicy, { connectio
 
 export function catalogAfterToolChoice(catalog: PersonalAgentToolCatalog, { connectionId, toolName, access }: ToolChoice): PersonalAgentToolCatalog {
   return {
+    ...catalog,
     connections: catalog.connections.map((connection) => connection.connectionId !== connectionId ? connection : {
       ...connection,
       onlyChosenTools: connection.blocked ? connection.tools.some((tool) => tool.name === toolName ? access !== "block"
@@ -64,12 +65,20 @@ function accessWhenOn(tool: PersonalAgentToolCatalog["connections"][number]["too
 
 export function catalogAfterConnectionChoice(catalog: PersonalAgentToolCatalog, { connectionId, enabled }: ConnectionChoice): PersonalAgentToolCatalog {
   return {
+    ...catalog,
     connections: catalog.connections.map((connection) => connection.connectionId !== connectionId ? connection : {
       ...connection,
       blocked: !enabled,
       onlyChosenTools: false,
       tools: connection.tools.map((tool) => ({ ...tool, access: enabled ? accessWhenOn(tool) : "block" })),
     }),
+  };
+}
+
+export function catalogAfterSkillChoice(catalog: PersonalAgentToolCatalog, skillId: string, granted: boolean): PersonalAgentToolCatalog {
+  return {
+    ...catalog,
+    skills: (catalog.skills ?? []).map((skill) => skill.id === skillId ? { ...skill, granted } : skill),
   };
 }
 
@@ -97,6 +106,31 @@ export function useShareAgentLogin(runtime: AgentsRuntime, agentId: string) {
       queryClient.setQueryData(key, catalog);
     },
     onError: () => toast.error(t("agents.permissions_save_failed")),
+  });
+}
+
+export function useToggleAgentSkill(runtime: AgentsRuntime, agentId: string) {
+  const { client, organizationId } = runtime;
+  const queryClient = useQueryClient();
+  const key = agentToolsKey(runtime, agentId);
+  return useMutation({
+    mutationKey: [...key, "skill"],
+    scope: { id: `${key.join(":")}:skill` },
+    mutationFn: ({ skillId, granted }: { skillId: string; granted: boolean }) => client.setPersonalAgentSkill(organizationId, agentId, skillId, granted),
+    onMutate: ({ skillId, granted }) => {
+      void queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<PersonalAgentToolCatalog>(key);
+      queryClient.setQueryData<PersonalAgentToolCatalog>(key, (catalog) => catalog ? catalogAfterSkillChoice(catalog, skillId, granted) : catalog);
+      return previous;
+    },
+    onSuccess: async (catalog) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      queryClient.setQueryData(key, catalog);
+    },
+    onError: (_error, _change, previous) => {
+      if (previous) queryClient.setQueryData(key, previous);
+      toast.error(t("agents.permissions_save_failed"));
+    },
   });
 }
 

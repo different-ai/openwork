@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { markFeatureUsed } from "@/app/lib/den";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
@@ -104,6 +105,7 @@ export type ProviderAuthModalProps = {
     code?: string,
   ) => Promise<{ connected: boolean; pending?: boolean; message?: string }>;
   onRefreshProviders?: () => Promise<unknown>;
+  providerOauthPollSingleFlight?: boolean;
   openWorkModelsState?: "included" | "off" | "unavailable";
   hideOpenWorkModelsDeviceRow?: boolean;
   organizationName?: string;
@@ -142,6 +144,8 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const returnProviderIdRef = useRef<string | null>(null);
   const previousViewRef = useRef(view);
   const providerPollRef = useRef<number | null>(null);
+  const providerPollsInFlight = useRef(0);
+  const singleFlightProviderPoll = useRef(props.providerOauthPollSingleFlight);
   const oauthAutoPollRef = useRef<number | null>(null);
   const oauthCodeCopiedResetRef = useRef<number | null>(null);
   const autoOpenedPreferredProviderIdRef = useRef<string | null>(null);
@@ -437,12 +441,16 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   const pollProviders = async () => {
     const id = activeProviderId;
-    if (!id || pollingBusy) return;
+    const singleFlight = singleFlightProviderPoll.current;
+    if (!id || (singleFlight ? providerPollsInFlight.current > 0 : pollingBusy)) return;
+    providerPollsInFlight.current += 1;
     setPollingBusy(true);
     try {
+      if (singleFlight) markFeatureUsed("providerOauthPollSingleFlight");
       await props.onRefreshProviders?.();
     } finally {
-      setPollingBusy(false);
+      providerPollsInFlight.current -= 1;
+      setPollingBusy(singleFlightProviderPoll.current ? providerPollsInFlight.current > 0 : false);
     }
     if ((props.connectedProviderIds ?? []).includes(id)) {
       handleClose();
@@ -459,6 +467,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   useEffect(() => {
+    singleFlightProviderPoll.current = props.providerOauthPollSingleFlight;
     if (!props.open || !isOauthView) {
       stopProviderPolling();
       return;
@@ -468,7 +477,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       return;
     }
     startProviderPolling();
-  }, [isActiveProviderConnected, isOauthView, props.open]);
+  }, [isActiveProviderConnected, isOauthView, props.open, props.providerOauthPollSingleFlight]);
 
   const openOauthUrl = async (url: string) => {
     if (!url) return;

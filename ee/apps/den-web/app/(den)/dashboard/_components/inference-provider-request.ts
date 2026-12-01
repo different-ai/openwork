@@ -21,6 +21,7 @@ import type {
   GatewayUsableModel,
 } from "@openwork/types/den/gateway";
 import { gatewayCustomProviderStatusSchema, type GatewayCustomProviderStatus } from "@openwork/types/den/gateway-custom-providers";
+import { GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS } from "@openwork/types/den/gateway-litellm-sign-in";
 import { z } from "zod";
 
 export type InferenceCredentialStatus = "ready" | "member_auth_required" | "org_credential_missing";
@@ -95,7 +96,7 @@ const accessGrantSchema: z.ZodType<GatewayAccessGrant> = z.object({
 });
 const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
   mode: z.enum(["org", "member"]),
-  keySource: z.enum(["personal", "issued", "entra"]).nullable().catch(null),
+  keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable().catch(null),
   issueStrategy: z.enum(["per_team", "mirror"]).nullable().catch(null),
   mirrorFallback: z.enum(["per_team", "error"]).nullable().catch(null),
   issuedMemberCount: z.number().catch(0),
@@ -105,6 +106,13 @@ const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
   lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(),
   modelCount: z.number(), teamCount: z.number(), connectedMemberCount: z.number(),
   entraScope: z.string().optional().catch(undefined),
+  oidcIssuer: z.string().optional().catch(undefined),
+  oidcScope: z.string().optional().catch(undefined),
+  signInCheck: z.object({
+    at: z.string(), memberId: z.string(), memberName: z.string().nullable(),
+    outcome: z.enum(GATEWAY_LITELLM_SIGN_IN_OUTCOMES), step: z.enum(GATEWAY_LITELLM_SIGN_IN_STEPS).nullable(),
+    code: z.string().nullable(), httpStatus: z.number().nullable(),
+  }).nullable().optional().catch(null),
 });
 const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
   controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),
@@ -172,13 +180,14 @@ export function supportsMemberCredentialMode(providerId: string): boolean {
 }
 
 export function getMemberSignInBrand(method: GatewayMemberSignInMethod): string {
-  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : "AWS";
+  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "AWS";
 }
 
 export const MEMBER_SIGN_IN_DOC_URLS: Record<GatewayMemberSignInMethod, string> = {
   google: "https://openworklabs.com/docs/ai-gateway/google-agent-platform",
   aws_sso: "https://openworklabs.com/docs/ai-gateway/amazon-bedrock",
   microsoft: "https://openworklabs.com/docs/ai-gateway/microsoft-foundry",
+  oidc: "https://openworklabs.com/docs/ai-gateway/litellm-company-sso",
 };
 
 export type AwsSsoInput = GatewayAwsSsoSettings;

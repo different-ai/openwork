@@ -1,3 +1,4 @@
+import { deleteCloudCodingMemberData, revokeCloudCodingTokens } from "./cloud-coding/links.js"
 import { removeMemberPersonalAgentShares } from "./personal-agents/share-cleanup.js"
 import { recordFreeAutoFounder } from "@openwork-ee/den-db"
 import { assertWorkspaceCreateAllowed } from "./workspace-create-limit.js"
@@ -80,6 +81,7 @@ import { permissionDeniedMessage } from "./permissions/effective.js"
 import type { PermissionDatabase } from "@openwork-ee/den-db/permissions"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { appLogger } from "./observability/logger.js"
+import { captureProductEvent, inviteRoleForAnalytics, type ProductEvents } from "./product-analytics.js"
 import { isSingleOrgOwnerEmailEligible, resolveSingleOrgMembershipRole } from "./single-org-policy.js"
 import type { AdminReauthMinutes, MaxSessionLengthDays, SessionLengthHours } from "./session-security-settings.js"
 
@@ -664,6 +666,15 @@ async function acceptInvitation(invitation: InvitationRow, userId: UserId, optio
       memberId: accepted.member.id,
       change: "added",
     })
+    captureProductEvent({
+      event: "den_invite_accepted",
+      organizationId: accepted.invitation.organizationId,
+      actor: { userId },
+      properties: {
+        role: inviteRoleForAnalytics(accepted.invitation.role),
+        seconds_since_invite: Math.max(0, Math.round((Date.now() - accepted.invitation.createdAt.getTime()) / 1000)),
+      },
+    })
   }
   return accepted
 }
@@ -1033,6 +1044,7 @@ async function createOrganizationRecord(input: {
   logo?: string | null
   metadata?: Record<string, unknown> | null
   enforceCreateLimit?: boolean
+  kind: ProductEvents["den_organization_created"]["kind"]
 }) {
   const organizationId = createDenTypeId("organization")
   const metadata =
@@ -1066,6 +1078,13 @@ async function createOrganizationRecord(input: {
   await ensureDefaultDesktopPolicyForOrganization({
     organizationId,
     createdByOrgMemberId: ownerMemberId,
+  })
+
+  captureProductEvent({
+    event: "den_organization_created",
+    organizationId,
+    actor: { userId: input.userId },
+    properties: { kind: input.kind },
   })
 
   return organizationId
@@ -1149,6 +1168,7 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
         userId,
         name: env.singleOrg.name,
         slug: env.singleOrg.slug,
+        kind: "singleton",
       })
       return organizationId
     } catch {
@@ -1239,6 +1259,7 @@ export async function ensurePersonalOrganizationForUser(userId: UserId) {
       name: user?.name,
       email: user?.email,
     }),
+    kind: "personal",
   })
 
   return organizationId
@@ -1253,6 +1274,7 @@ export async function createOrganizationForUser(input: {
     userId: input.userId,
     name: input.name.trim(),
     enforceCreateLimit: input.enforceCreateLimit,
+    kind: "created",
   })
 }
 
@@ -1988,6 +2010,7 @@ export async function removeOrganizationMember(input: {
   requiredPermission?: PermissionKey
   actorlessAuthorityUserId?: typeof AuthUserTable.$inferSelect["id"] | null
 }): Promise<MemberMutationResult> {
+  let githubTokens: string[] = []
   let gatewayCredentials: Awaited<ReturnType<typeof revokeInferenceCredentialsForMembers>> = []
   const capture = currentAuditChangeCapture(input.organizationId)
   if (input.removedByOrgMemberId) {
@@ -2077,6 +2100,7 @@ export async function removeOrganizationMember(input: {
     }
 
     gatewayCredentials = await revokeInferenceCredentialsForMembers(tx, [member.id])
+    githubTokens = await deleteCloudCodingMemberData({ organizationId: input.organizationId, memberId: member.id }, tx)
     await tx
       .delete(ConnectedAccountTable)
       .where(and(
@@ -2188,6 +2212,7 @@ export async function removeOrganizationMember(input: {
   }
 
   await revokeUpstreamCredentials(gatewayCredentials)
+  await revokeCloudCodingTokens(githubTokens)
 
   await revokeOrganizationApiKeysForMember({
     organizationId: input.organizationId,

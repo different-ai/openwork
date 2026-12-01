@@ -19,7 +19,25 @@ import { clientSelectedFeatures, getNativeOAuthProvider, providerScopesSatisfy }
 import { listTeamsForMember } from "../../orgs.js"
 import { INTERNAL_CAPABILITY_CONNECTOR_HEADER, readInternalCapabilityConnectorId } from "../../session.js"
 import type { OrgRouteVariables } from "./shared.js"
-import { driveIdSchema, driveItemNameSchema, driveItemSchema, graphError, graphErrorStatus, graphItemIdSchema, needsConnectionSchema, pageTokenSchema, pagingDescription, pagingResponseFields, upstreamErrorSchema, type Microsoft365Access, type Microsoft365Identity } from "./microsoft-365-shared.js"
+import {
+  driveIdSchema,
+  driveItemNameSchema,
+  driveItemSchema,
+  emailAddressSchema,
+  graphError,
+  graphErrorStatus,
+  graphItemIdSchema,
+  mailMessageSchema,
+  mailMessageSummarySchema,
+  needsConnectionSchema,
+  pageTokenSchema,
+  pagingDescription,
+  pagingResponseFields,
+  upstreamErrorSchema,
+  type Microsoft365Access,
+  type Microsoft365Identity,
+} from "./microsoft-365-shared.js"
+import { registerMicrosoftCollaborationRoutes } from "./microsoft-collaboration.js"
 import { registerMicrosoftDriveFileRoutes, type MicrosoftDriveFileRouteOptions } from "./microsoft-drive-files.js"
 import { registerMicrosoftGraphResourceRoutes } from "./microsoft-graph-resource-routes.js"
 import { registerMicrosoftDocumentRoutes } from "./microsoft-documents.js"
@@ -27,34 +45,6 @@ import { registerMicrosoftDocumentRoutes } from "./microsoft-documents.js"
 const FILE_WRITE_FEATURES: readonly string[] = ["filesWrite", "filesFull"]
 
 const CONNECT_MICROSOFT_ACCOUNT_MESSAGE = "Connect your Microsoft work account first: open Settings > Connect and use Connect your account on the Microsoft 365 row, or connect from the OpenWork Cloud dashboard."
-
-const emailAddressSchema = z.object({
-  name: z.string(),
-  address: z.string(),
-}).meta({ ref: "Microsoft365EmailAddress" })
-
-const mailMessageSummarySchema = z.object({
-  id: z.string(),
-  conversationId: z.string(),
-  subject: z.string(),
-  receivedDateTime: z.string(),
-  preview: z.string(),
-  from: emailAddressSchema.nullable(),
-  to: z.array(emailAddressSchema),
-  webLink: z.string(),
-  hasAttachments: z.boolean(),
-}).meta({ ref: "Microsoft365MailMessageSummary" })
-
-const mailMessageSchema = mailMessageSummarySchema.extend({
-  isDraft: z.boolean(),
-  isRead: z.boolean(),
-  categories: z.array(z.string()),
-  parentFolderId: z.string(),
-  cc: z.array(emailAddressSchema),
-  body: z.string(),
-  bodyContentType: z.string(),
-  bodyTruncated: z.boolean(),
-}).meta({ ref: "Microsoft365MailMessage" })
 
 const mailMessagesQuerySchema = z.object({
   pageToken: pageTokenSchema,
@@ -587,6 +577,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   }
 
   registerMicrosoftGraphResourceRoutes(app, { access, memberRoute: orgMemberRouteMiddleware })
+  registerMicrosoftCollaborationRoutes(app, { access, memberRoute: orgMemberRouteMiddleware })
 
   registerMicrosoftDriveFileRoutes(app, {
     access,

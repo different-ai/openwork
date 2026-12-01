@@ -9,6 +9,46 @@ export const pagingDescription = "Pass nextPageToken as pageToken for the next p
 export const graphItemIdSchema = z.string().trim().min(1).max(512)
   .refine((value) => value !== "." && value !== ".." && !/[\s/\\?#]/.test(value), "Use a Microsoft Graph item id, not a path or URL.")
 
+export const teamsGraphIdSchema = z.string().trim().min(1).max(1_024)
+  .refine((value) => value !== "." && value !== ".." && !/[\s/\\?#]/.test(value), "Use a Microsoft Teams id, not a path or URL.")
+
+export const siteIdSchema = z.string().min(1).max(512).regex(/^[A-Za-z0-9.,_-]+$/).describe("SharePoint site id from a site search.")
+
+export const emailAddressSchema = z.object({
+  name: z.string(),
+  address: z.string(),
+}).meta({ ref: "Microsoft365EmailAddress" })
+
+export const mailMessageSummarySchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  subject: z.string(),
+  receivedDateTime: z.string(),
+  preview: z.string(),
+  from: emailAddressSchema.nullable(),
+  to: z.array(emailAddressSchema),
+  webLink: z.string(),
+  hasAttachments: z.boolean(),
+}).meta({ ref: "Microsoft365MailMessageSummary" })
+
+export const mailMessageSchema = mailMessageSummarySchema.extend({
+  isDraft: z.boolean(),
+  isRead: z.boolean(),
+  categories: z.array(z.string()),
+  parentFolderId: z.string(),
+  cc: z.array(emailAddressSchema),
+  body: z.string(),
+  bodyContentType: z.string(),
+  bodyTruncated: z.boolean(),
+}).meta({ ref: "Microsoft365MailMessage" })
+
+export const siteSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  webUrl: z.string(),
+  description: z.string(),
+}).meta({ ref: "Microsoft365Site" })
+
 export const driveIdSchema = graphItemIdSchema.describe("The file's driveId from a search, folder or link result. Omit for the member's own OneDrive.")
 
 export const driveItemNameSchema = z.string().trim().min(1).max(255)

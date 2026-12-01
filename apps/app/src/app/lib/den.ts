@@ -1,9 +1,11 @@
 import {
   boundRemoteSessionsResponseSchema,
+  memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
   remoteSessionTailResponseSchema,
   type BoundRemoteSession,
+  type MemberSessionListResponse,
   type RemoteSessionStreamSnapshotEvent,
   type RemoteSessionStreamUpdateEvent,
   type RemoteSessionTailResponse,
@@ -51,6 +53,10 @@ import type {
   UpdatePersonalAgentRoutine,
 } from "@openwork/types/den/personal-agents";
 import type { DecideToolApproval, ToolApproval, ToolApprovalList } from "@openwork/types/den/tool-permissions";
+import {
+  cloudCodingOverviewSchema, cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema,
+  cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
+} from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
@@ -102,6 +108,7 @@ import {
   type RemoteDeviceDisconnectResponse,
   type RemoteDeviceRegisterRequest,
 } from "@openwork/types/den/remote-devices";
+import { computerListResponseSchema, listedComputerSchema, type ComputerAccessSetting, type ListedComputer } from "@openwork/types/den/computers";
 
 export type { SharedDesktopConfig };
 export { normalizeDesktopConfig };
@@ -3107,6 +3114,19 @@ export function createDenClient(options: {
       })).devices;
     },
 
+    async listComputers(orgId: string): Promise<ListedComputer[]> {
+      return computerListResponseSchema.parse(await requestJson<unknown>(baseUrls, "/v1/computers", {
+        method: "GET", token, organizationId: orgId,
+      })).computers;
+    },
+
+    async setComputerAccess(orgId: string, computerId: string, input: ComputerAccessSetting): Promise<ListedComputer> {
+      const payload = await requestJson<{ computer: unknown }>(baseUrls, `/v1/computers/${encodeURIComponent(computerId)}/access`, {
+        method: "PUT", token, organizationId: orgId, body: input,
+      });
+      return listedComputerSchema.parse(payload?.computer);
+    },
+
     async getRemoteDevice(orgId: string, deviceId: string): Promise<RemoteDeviceDetailResponse> {
       return remoteDeviceDetailResponseSchema.parse(await requestJson<unknown>(baseUrls, `/v1/remote-devices/${encodeURIComponent(deviceId)}`, {
         method: "GET", token, organizationId: orgId,
@@ -3586,6 +3606,38 @@ export function createDenClient(options: {
       return requestJson<PersonalAgentMemory | PersonalAgentPendingChange>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/memory/notes`, { method: "POST", token, organizationId: orgId, body: input });
     },
 
+    async listCloudCodingApprovals(orgId: string) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud-coding/approvals?status=pending", { method: "GET", token, organizationId: orgId });
+      return cloudCodingPushApprovalListSchema.parse(payload).approvals;
+    },
+
+    async getCloudCodingApproval(orgId: string, approvalId: string) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud-coding/approvals/${encodeURIComponent(approvalId)}`, { method: "GET", token, organizationId: orgId });
+      return cloudCodingPushApprovalSchema.parse(payload);
+    },
+
+    async decideCloudCodingApproval(orgId: string, approvalId: string, decision: CloudCodingPushDecisionInput["decision"]) {
+      const body = cloudCodingPushDecisionInputSchema.parse({ decision });
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud-coding/approvals/${encodeURIComponent(approvalId)}/decision`, { method: "POST", token, organizationId: orgId, body });
+      return cloudCodingPushApprovalSchema.parse(payload);
+    },
+
+    async requestCloudCodingAdmin(orgId: string) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud-coding/admin-requests", { method: "POST", token, organizationId: orgId });
+      if (!isRecord(payload) || payload.sent !== true) throw new Error("The request was not confirmed.");
+      return { sent: true } as const;
+    },
+
+    async getCloudCodingOverview(orgId: string) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud-coding", { method: "GET", token, organizationId: orgId });
+      return cloudCodingOverviewSchema.parse(payload);
+    },
+
+    async startCloudCodingGitHubLink(orgId: string) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud-coding/github/link/start", { method: "POST", token, organizationId: orgId });
+      return cloudCodingRedirectSchema.parse(payload);
+    },
+
     async listToolApprovals(orgId: string): Promise<ToolApprovalList> {
       return requestJson<ToolApprovalList>(baseUrls, "/v1/tool-approvals", { method: "GET", token, organizationId: orgId });
     },
@@ -3630,11 +3682,23 @@ export function createDenClient(options: {
       return requestJson<PersonalAgentDetail | PersonalAgentPendingChange>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}`, { method: "PATCH", token, organizationId: orgId, body: input });
     },
 
+    async duplicatePersonalAgent(orgId: string, agentId: string): Promise<PersonalAgentDetail> {
+      return requestJson<PersonalAgentDetail>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/duplicate`, { method: "POST", token, organizationId: orgId });
+    },
+
     async setPersonalAgentSharedLogin(orgId: string, agentId: string, connectionId: string, shared: boolean): Promise<PersonalAgentToolCatalog> {
       return requestJson<PersonalAgentToolCatalog>(
         baseUrls,
         `/v1/personal-agents/${encodeURIComponent(agentId)}/shared-logins/${encodeURIComponent(connectionId)}`,
         { method: "PUT", token, organizationId: orgId, body: { shared } },
+      );
+    },
+
+    async setPersonalAgentSkill(orgId: string, agentId: string, skillId: string, granted: boolean): Promise<PersonalAgentToolCatalog> {
+      return requestJson<PersonalAgentToolCatalog>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+        { method: "PUT", token, organizationId: orgId, body: { granted } },
       );
     },
 
@@ -3753,6 +3817,13 @@ export function createDenClient(options: {
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
         method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
       });
+    },
+
+    async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/sessions", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return memberSessionListResponseSchema.parse(payload);
     },
 
     async getBoundRemoteSessions(

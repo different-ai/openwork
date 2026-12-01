@@ -1,4 +1,5 @@
 import { PerformanceObserver } from "node:perf_hooks";
+import { MCP_APP_LAUNCH_TOOL_NAME, MCP_APP_PARALLEL_RESOLVE_CAPABILITY } from "@openwork/types/mcp-app";
 import { timeMcpApp } from "@openwork/types/mcp-app-timing";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -959,7 +960,22 @@ export async function resolveConnectMcpAppResource(input: {
   const fingerprint = await launchFingerprint(input, serverName, item.config);
 
   const { value: match, client } = await withResolveClient(item.config, async (client) => {
-    const tool = (await listTools(client)).find((candidate) => candidate.name === input.launch.toolName);
+    const read = (resourceUri: string) => readAppResource(input, serverName, fingerprint, resourceUri, client).catch((cause: unknown) => {
+      if (cause instanceof McpAppHostError) throw cause;
+      throw new McpAppHostError(
+        "resource_read_failed",
+        "The current MCP App tool definition advertises a resource that resources/read could not load.",
+      );
+    });
+
+    const listed = listTools(client);
+    const expectedUri = input.launch.resourceUri;
+    const prefetched = input.launch.toolName === MCP_APP_LAUNCH_TOOL_NAME
+      && BUILT_APP_REVISION_URI.exec(expectedUri)?.[1] === input.launch.connectionId
+      && client.getServerCapabilities()?.experimental?.[MCP_APP_PARALLEL_RESOLVE_CAPABILITY]
+      ? read(expectedUri).then((resource) => ({ resource }), (error: unknown) => ({ error }))
+      : null;
+    const tool = (await listed).find((candidate) => candidate.name === input.launch.toolName);
     if (!tool) {
       throw new McpAppHostError("tool_not_found", "The originating MCP App tool is no longer advertised.");
     }
@@ -974,13 +990,9 @@ export async function resolveConnectMcpAppResource(input: {
     if ((await diagnoseMcpToolDenies(input.workspaceRoot, serverName, [projectedName])).length > 0) {
       throw new McpAppHostError("tool_denied", "This MCP App tool is denied by the workspace tool policy.");
     }
-    const resource = await readAppResource(input, serverName, fingerprint, resourceUri, client).catch((cause: unknown) => {
-      if (cause instanceof McpAppHostError) throw cause;
-      throw new McpAppHostError(
-        "resource_read_failed",
-        "The current MCP App tool definition advertises a resource that resources/read could not load.",
-      );
-    });
+    const loaded = prefetched && resourceUri === expectedUri ? await prefetched : null;
+    if (loaded && "error" in loaded) throw loaded.error;
+    const resource = loaded?.resource ?? await read(resourceUri);
 
     return {
       app: {

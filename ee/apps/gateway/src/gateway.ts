@@ -6,7 +6,7 @@ import { and, eq } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
-import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
+import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { fixedModelPricing, readModelPrice, type PricingCatalog } from "./pricing.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
@@ -132,10 +132,14 @@ function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function usesLiteLlmEntra(provider: GatewayProvider) {
+function usesLiteLlmTokenSignIn(provider: GatewayProvider) {
   const settings = provider.settings
   return isLiteLlmProviderId(provider.provider_id) && isJsonObject(settings)
-    && isJsonObject(settings.litellm) && settings.litellm.keySource === "entra"
+    && isJsonObject(settings.litellm) && (settings.litellm.keySource === "entra" || settings.litellm.keySource === "oidc")
+}
+
+function liteLlmTokenSignInConfigured(provider: GatewayProvider) {
+  return liteLlmEntraScope(provider) !== null || liteLlmOidcSettings(provider) !== null
 }
 
 function gatewayError(status: number, code: string, message: string, extra: JsonObject = {}) {
@@ -187,23 +191,26 @@ export function liteLlmProviderAuthError(input: {
   const denied = input.status === 403
   const model = input.modelId.trim() || "this model"
   let message: string
-  if (input.credentialMode === "member" && input.keySource === "entra") {
+  if (input.credentialMode === "member" && (input.keySource === "entra" || input.keySource === "oidc")) {
+    const brand = input.keySource === "oidc" ? "company" : "Microsoft"
     if (denied) {
       if (input.reason === "model_denied") {
-        message = `LiteLLM denied access to ${model} for your Microsoft account. Ask your LiteLLM administrator to grant your user or team access to ${model}.`
+        message = `LiteLLM denied access to ${model} for your ${brand} account. Ask your LiteLLM administrator to grant your user or team access to ${model}.`
       } else if (input.reason === "user_not_found") {
-        message = "LiteLLM did not recognize your Microsoft account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM."
+        message = `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
       } else if (input.reason === "budget_exceeded") {
         message = "LiteLLM blocked this request because your LiteLLM budget limit was reached. Ask your LiteLLM administrator to check your user or team budget."
       } else {
-        message = `LiteLLM denied access to ${model} for your Microsoft sign-in. Ask your LiteLLM administrator to check your user or team permissions and budget in LiteLLM.`
+        message = `LiteLLM denied access to ${model} for your ${brand} sign-in. Ask your LiteLLM administrator to check your user or team permissions and budget in LiteLLM.`
       }
     } else if (input.reason === "jwt_mismatch") {
-      message = "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings, then sign in again."
+      message = input.keySource === "oidc"
+        ? "LiteLLM rejected your company sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience and signing keys (JWT_PUBLIC_KEY_URL), then sign in again."
+        : "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings, then sign in again."
     } else if (input.reason === "user_not_found") {
-      message = "LiteLLM did not recognize your Microsoft account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM."
+      message = `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
     } else {
-      message = "LiteLLM rejected your Microsoft sign-in. Sign in with Microsoft again in OpenWork; if the problem persists, ask your administrator to check LiteLLM JWT settings."
+      message = `LiteLLM rejected your ${brand} sign-in. Sign in ${input.keySource === "oidc" ? "" : "with Microsoft "}again in OpenWork; if the problem persists, ask your administrator to check LiteLLM JWT settings.`
     }
   } else if (input.credentialMode === "org") {
     if (denied) {
@@ -775,10 +782,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (!provider) {
       return gatewayError(404, "provider_not_found", `Unknown inference provider: ${inferenceProviderId}.`)
     }
-    const entraMode = usesLiteLlmEntra(provider)
+    const entraMode = usesLiteLlmTokenSignIn(provider)
     if (entraMode) {
       const current = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
-      if (!current || !usesLiteLlmEntra(current) || liteLlmEntraScope(current) === null) {
+      if (!current || !usesLiteLlmTokenSignIn(current) || !liteLlmTokenSignInConfigured(current) || liteLlmKeySource(current) !== liteLlmKeySource(provider)) {
         return gatewayError(503, "provider_configuration_changed", "The inference provider changed. Retry the same selection.")
       }
       provider = current
@@ -967,7 +974,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           return reject(response, "member_auth_required", `Member credential required (${credential.googleReason ?? credential.reason})`)
         }
         case "configuration_required": {
-          const client = resolved.family === "microsoft_foundry" || liteLlmEntraScope(provider) !== null ? "Microsoft Entra ID app registration (check that its client secret has not expired)" : "Google OAuth client"
+          const client = resolved.family === "microsoft_foundry" || liteLlmEntraScope(provider) !== null ? "Microsoft Entra ID app registration (check that its client secret has not expired)"
+            : liteLlmOidcSettings(provider) !== null ? "company sign-in app (check its client ID and secret in AI Gateway)" : "Google OAuth client"
           return reject(
             gatewayError(502, "provider_misconfigured", `The ${client} requires administrator repair. Contact your organization administrator.`, { provider_id: provider.id }),
             "provider_misconfigured",

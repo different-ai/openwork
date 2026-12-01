@@ -170,6 +170,25 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
     },
   )
 
+  app.post(
+    "/v1/personal-agents/:id/duplicate",
+    describeMcpRoute({
+      tags: ["Agents"], operationId: "duplicatePersonalAgent", "x-mcp": true,
+      summary: "Duplicate an agent into your own copy", description: about,
+      responses: { 201: jsonResponse("Agent duplicated.", personalAgentDetailSchema), 404: jsonResponse("Not found.", notFoundSchema) },
+    }),
+    orgMemberRoute(), gate, paramValidator(idParamsSchema),
+    async (c) => {
+      const caller = personalAgentCaller(c)
+      const access = await personalAgentAccess(caller, c.req.valid("param").id)
+      if (!access) return c.json(notFound, 404)
+      const duplicated = await service.duplicate(scope(c), access)
+      if (!duplicated) return c.json(notFound, 404)
+      addAuditRequestResource(c, { type: "personal_agent", id: duplicated.agent.id })
+      return c.json(duplicated, 201)
+    },
+  )
+
   app.patch(
     "/v1/personal-agents/:id",
     describeMcpRoute({

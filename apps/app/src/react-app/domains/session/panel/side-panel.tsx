@@ -59,8 +59,7 @@ import {
   getNativeMenuPoint,
   hasNativeBrowserOccluder,
 } from "./utils";
-import { computeBrowserBounds, createBrowserBoundsSync } from "./browser-bounds-sync";
-import { browserOperationLabels } from "./browser-status";
+import { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } from "./browser-bounds-sync";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
 import { isBrowserSecretsDialogTarget } from "./browser-secrets";
@@ -320,27 +319,18 @@ export function BrowserPanelContent({
     const view = content.ownerDocument.defaultView ?? window;
     let disposed = false;
     let ready = false;
-    let boundsFrame: number | null = null;
-    const boundsSync = createBrowserBoundsSync(browser, sessionId, (error) => {
-      reportFailure("Could not show the browser. Try reopening this tab.", error);
-    }, view === window ? undefined : "window");
-
-    const scheduleBounds = () => {
-      if (!disposed && ready && boundsFrame === null) {
-        boundsFrame = view.requestAnimationFrame(watchBounds);
-      }
-    };
-
-    const resetNativeView = async () => {
-      await browser.hide?.({ preserveShortcutFocus: true });
-
-      if (disposed) {
-        return;
-      }
-
-      ready = true;
-      scheduleBounds();
-    };
+    let watcher: ReturnType<typeof observeBrowserBounds> | null = null;
+    const boundsSync = createBrowserBoundsSync(
+      browser,
+      sessionId,
+      (error) => {
+        reportFailure("Could not show the browser. Try reopening this tab.", error);
+      },
+      view === window ? undefined : "window",
+      () => {
+        if (ready && !disposed) watcher?.schedule();
+      },
+    );
 
     const syncBounds = () => {
       if (!ready || disposed) return;
@@ -351,34 +341,30 @@ export function BrowserPanelContent({
       boundsSync.sync(bounds, view.devicePixelRatio, occluded);
     };
 
-    const invalidateBounds = () => {
-      boundsSync.invalidate();
-      scheduleBounds();
-    };
+    watcher = observeBrowserBounds({
+      content,
+      view,
+      extendedOccluders,
+      onSync: syncBounds,
+      onInvalidate: () => boundsSync.invalidate(),
+    });
 
-    const watchBounds = () => {
-      boundsFrame = null;
-      syncBounds();
-      scheduleBounds();
+    const resetNativeView = async () => {
+      await browser.hide?.({ preserveShortcutFocus: true });
+
+      if (disposed) {
+        return;
+      }
+
+      ready = true;
+      watcher?.schedule();
     };
 
     void resetNativeView();
 
-    const observer = new ResizeObserver(syncBounds);
-    observer.observe(content);
-    view.addEventListener("resize", invalidateBounds);
-    window.addEventListener("openwork:browser:bounds-invalidated", invalidateBounds);
-
     return () => {
       disposed = true;
-      observer.disconnect();
-      view.removeEventListener("resize", invalidateBounds);
-      window.removeEventListener("openwork:browser:bounds-invalidated", invalidateBounds);
-
-      if (boundsFrame !== null) {
-        view.cancelAnimationFrame(boundsFrame);
-      }
-
+      watcher?.dispose();
       boundsSync.dispose();
     };
   }, [isAvailable, sessionId, reportFailure, extendedOccluders]);
@@ -387,19 +373,7 @@ export function BrowserPanelContent({
     <>
       {failure?.owner === failureOwner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
         actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
-      {isAvailable && tab.browserTask ? (
-        <div data-browser-shortcut-tab={tab.id} className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
-          <span className="shrink-0 font-medium">Built-in browser</span>
-          <span role="status" className="min-w-0 flex-1 truncate text-muted-foreground">
-            {tab.browserTask?.status === "paused" ? "You have control · your next message hands it back" : tab.browserTask?.status === "running" ? browserOperationLabels[tab.browserTask.operation ?? ""] ?? "Working on this page" : tab.browserTask?.status === "needs_attention" ? browserOperationLabels[tab.browserTask.operation ?? ""] ?? "Review this page" : "This conversation's tab"}
-          </span>
-          <Button variant="outline" size="sm" className="h-6 px-2 text-xs"
-            onClick={() => { void window.__OPENWORK_ELECTRON__?.browser?.taskControl?.(tab.id, tab.browserTask?.status === "paused" ? "resume" : "pause"); }}>
-            {tab.browserTask?.status === "paused" ? "Resume browser" : "Take over"}
-          </Button>
-        </div>
-      ) : null}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+      <div data-browser-toolbar className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
         {isAvailable ? (
           <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
             <Tooltip>
@@ -588,7 +562,7 @@ export function BrowserPanelContent({
           {tab.loadError.message}
         </div>
       ) : null}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div data-browser-page className="relative min-h-0 flex-1 overflow-hidden">
         {isAvailable ? (
           <div ref={contentRef} data-browser-shortcut-tab={tab.id} className={`h-full overflow-hidden${tab.agentViewport ? " bg-muted" : ""}`}>
             {blockedSite && !suspended ? (
@@ -824,7 +798,7 @@ export function SidePanel({
   return (
     <TooltipProvider delay={1000}>
       <div
-        className={cn("flex h-full flex-col", titlebar ? "[&>*:not([data-panel-titlebar-row])]:rounded-r-[14px] [&>*:not([data-panel-titlebar-row])]:border [&>*:not([data-panel-titlebar-row])]:border-border [&>*:not([data-panel-titlebar-row])]:bg-dls-surface" : null)}
+        className="flex h-full flex-col"
         onKeyDownCapture={(event) => {
           if (isBrowserSecretsDialogTarget(event.target)) return;
           if (!handlePanelEscape(event.key, onClose)) return;
@@ -833,7 +807,8 @@ export function SidePanel({
         }}
       >
         {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <div data-panel-titlebar-row={titlebar ? "" : undefined} className={cn("shrink-0", titlebar ? null : "border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150")}>
-          <div data-panel-titlebar={titlebar ? "" : undefined} className={cn("flex items-center gap-1 px-2", titlebar ? "window-titlebar electron:titlebar-drag" : "h-10 border-b border-border/60")}>
+          <div data-panel-titlebar={titlebar ? "" : undefined} className={cn("flex items-center gap-1", titlebar ? "window-titlebar pe-2 electron:titlebar-drag [&_[data-panel-tab-active=true]]:bg-dls-surface [&_[data-panel-tab-active=true]]:shadow-sm" : "h-10 border-b border-border/60 px-2")}>
+            {titlebar ? <span data-panel-titlebar-separator aria-hidden="true" className="me-1 h-4 w-px shrink-0 bg-foreground/20" /> : null}
             <div className={cn("no-scrollbar min-w-0 overflow-x-auto", titlebar ? "titlebar-no-drag" : "flex-1")}>
               <PanelTabList
                 values={tabs.map((tab) => tab.id)}
@@ -894,6 +869,7 @@ export function SidePanel({
             ) : null}
           </div>
         </div> : null}
+        <div data-panel-card={titlebar ? "" : undefined} className={titlebar ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-r-[14px] border border-border bg-dls-surface [&_[data-browser-toolbar]]:!bg-transparent [&_[data-browser-toolbar]]:[backdrop-filter:none]! [&_[data-browser-page]]:mx-1.5 [&_[data-browser-page]]:mb-1.5" : "contents"}>
         {!activeTab ? (
           <PanelEmpty
             view={emptyView}
@@ -963,6 +939,7 @@ export function SidePanel({
             />
           </div>
         ) : null}
+        </div>
       </div>
     </TooltipProvider>
   );

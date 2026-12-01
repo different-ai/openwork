@@ -10,6 +10,7 @@ import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "./eve
 import { CONNECTOR_ONLY_TOOL_NAME, decideToolApproval, listAgentToolApprovals, pendingToolApprovalCutoff, toolApprovalRequiresAsk, toolApprovalRules, type ToolApprovalRow } from "../tool-permissions/approvals.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { isBuiltInAgentConnection } from "./builtin-connection.js"
+import { SKILLS_CONNECTION_ID } from "./agent-member.js"
 import { personalAgentConnectorState } from "./connector-access.js"
 import { readSubjectToolPolicy } from "../tool-permissions/rules.js"
 import { appendPersonalAgentMemoryNote } from "./memory.js"
@@ -161,6 +162,7 @@ async function decidePersonalAgentToolRequest(access: PersonalAgentAccess, membe
       const rules = await toolApprovalRules(approval, { mode: "agent", agentId: agent.id }, tx)
       if (rules.some(({ kind, toolName, rule }) => rule === "block" && (kind !== "agent" || toolName !== CONNECTOR_ONLY_TOOL_NAME))) return "blocked"
       const policy = await readSubjectToolPolicy({ organizationId: access.organizationId, kind: "agent", id: agent.id }, tx)
+      if (approval.connection_id === SKILLS_CONNECTION_ID) return policy.connections[SKILLS_CONNECTION_ID] === "allow" ? "on" : "limited"
       if (policy.connections[approval.connection_id] === "ask") return "limited"
       return personalAgentConnectorState({ defaultConnectorsOff: approval.chat_turn_id !== null, legacyConnectorAccess: agent.legacy_connector_access, neverConnectionIds: agent.never_connection_ids ?? [] }, policy, approval.connection_id)
     }, onAlwaysAllow: (tx) => recordPersonalAgentEvent({

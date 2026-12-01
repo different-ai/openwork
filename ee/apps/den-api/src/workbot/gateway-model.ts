@@ -1,5 +1,5 @@
 import type { HeadlessModelAccess, HeadlessModelCatalog } from "@openwork-ee/headless-protocol"
-import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { isLiteLlmProviderId, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { WORKBOT_DEFAULT_MODEL_ID } from "@openwork/types/den/workbot-settings"
 import type { WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { GatewayProviderSummary } from "@openwork/types/den/gateway"
@@ -58,7 +58,19 @@ export function cloudAgentGatewayCatalogProjection(models: CloudAgentGatewayMode
   }
 }
 
-export type CloudAgentGatewaySnapshot = { memberId: string; gatewayBaseUrl: string; summaries: CloudAgentGatewaySummary[] }
+function memberLiteLlmModel(models: CloudAgentGatewayModel[], model: string): CloudAgentGatewayModel | undefined {
+  const requested = parseGatewayModelAlias(model)
+  if (!requested) return undefined
+  const matches = models.filter(entry => {
+    if (!isLiteLlmProviderId(entry.provider)) return false
+    const candidate = parseGatewayModelAlias(entry.id)
+    return candidate?.modelGroupId === requested.modelGroupId
+      && candidate.gatewayProviderModelId === requested.gatewayProviderModelId
+  })
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+export type CloudAgentGatewaySnapshot = { memberId: string; gatewayBaseUrl: string; summaries: CloudAgentGatewaySummary[]; memberModelAliases?: boolean }
 export type CloudAgentGatewayDeps = {
   snapshot: (actor: CloudAgentGatewayActor) => Promise<CloudAgentGatewaySnapshot>
   memberKey: (actor: CloudAgentGatewayActor, memberId: string) => Promise<string>
@@ -77,6 +89,7 @@ export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps)
     async access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
       const snapshot = await current(actor)
       const selected = snapshot.models.find((entry) => entry.id === model)
+        ?? (snapshot.memberModelAliases ? memberLiteLlmModel(snapshot.models, model) : undefined)
       if (!selected) {
         const reason = !snapshot.summaries.some(provider => provider.status === "active") ? "gateway_provider_missing"
           : !parseGatewayModelAlias(model) ? "gateway_model_unavailable"
@@ -85,7 +98,7 @@ export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps)
         throw new CloudAgentGatewayAccessError(reason)
       }
       const apiKey = await deps.memberKey(actor, snapshot.memberId)
-      return { baseUrl: selected.baseUrl, apiKey, protocol: selected.protocol }
+      return { baseUrl: selected.baseUrl, apiKey, protocol: selected.protocol, ...(selected.id !== model ? { model: selected.id } : {}) }
     },
   }
 }
@@ -120,7 +133,9 @@ const databaseDeps: CloudAgentGatewayDeps = {
       }
       summaries.push(summary)
     }
-    return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
+    const { organizationFeatureEnabled } = await import("../features.js")
+    const memberModelAliases = await organizationFeatureEnabled(organizationId, "workbotLitellmMemberModel", { userId })
+    return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, memberModelAliases }
   },
   async missingModelReason(actor, memberId, model) {
     const selection = parseGatewayModelAlias(model)

@@ -2,6 +2,7 @@ import { AUTOMATION_CLOUD_DEFAULT_MODEL, type AutomationRun } from "@openwork/ty
 import { personalAgentToolPolicyBlocks, type AutomationListItem } from "@openwork/automations"
 import {
   EMPTY_PERSONAL_AGENT_TOOL_POLICY,
+  PERSONAL_AGENT_NAME_MAX_LENGTH,
   PERSONAL_AGENT_ROUTINE_LIST_LIMIT,
   PERSONAL_AGENT_TOOL_POLICY_MAX_SCOPE_CHARACTERS,
   personalAgentToolPolicySchema,
@@ -19,7 +20,8 @@ import { automationRepository, listAgentRoutines } from "../automations/reposito
 import { automationService, type AutomationRunNowOptions, type AutomationService } from "../automations/service.js"
 import { externalMcpConnectionReadyForMember, getExternalMcpConnection } from "../capability-sources/external-mcp-connections.js"
 import { agentToolLimitScopes } from "../mcp/workbot-turn-limits.js"
-import type { PersonalAgentTransaction } from "./access.js"
+import { personalAgentOwnerScope, type PersonalAgentAccess as AgentAccessContext, type PersonalAgentTransaction } from "./access.js"
+import { listSponsoredAgentSkills, setPersonalAgentSkillGrant } from "./agent-member.js"
 import { recordPersonalAgentEvent } from "./events.js"
 import { personalAgentUsableConnections } from "./permissions-catalog.js"
 import { isBuiltInAgentConnection } from "./builtin-connection.js"
@@ -110,6 +112,72 @@ export class PersonalAgentService {
 
   archive(scope: OwnerScope, agentId: string) {
     return personalAgentRepository.archive({ ...scope, agentId, now: Date.now() })
+  }
+
+  async duplicate(callerScope: OwnerScope, sourceAccess: AgentAccessContext): Promise<PersonalAgentDetail | null> {
+    if (sourceAccess.state !== "active") return null
+    const sourceScope = personalAgentOwnerScope(sourceAccess)
+    const source = await this.get(sourceScope, sourceAccess.agentId, callerScope.ownerMemberId)
+    if (!source || source.agent.state !== "active") return null
+    const caller = { organizationId: callerScope.organizationId, memberId: callerScope.ownerMemberId }
+    const [usable, sourceSkills, routines] = await Promise.all([
+      personalAgentUsableConnections(caller),
+      listSponsoredAgentSkills({
+        organizationId: callerScope.organizationId,
+        agentId: sourceAccess.agentId,
+        callerMemberId: callerScope.ownerMemberId,
+      }),
+      listAgentRoutines({ ...sourceScope, agentId: sourceAccess.agentId, limit: PERSONAL_AGENT_ROUTINE_LIST_LIMIT, memberId: callerScope.ownerMemberId }),
+    ])
+    const usableIds = new Set<string>(usable.map((connection) => connection.id))
+    const canCarry = (connectionId: string) => isBuiltInAgentConnection(connectionId) || usableIds.has(connectionId)
+    const copiedPolicy: PersonalAgentToolPolicy = {
+      connections: Object.fromEntries(Object.entries(source.revision.toolPolicy.connections).filter(([id]) => canCarry(id))),
+      tools: Object.fromEntries(Object.entries(source.revision.toolPolicy.tools).filter(([id]) => canCarry(id))),
+    }
+    const suffix = " copy"
+    const copyName = `${source.agent.name.slice(0, PERSONAL_AGENT_NAME_MAX_LENGTH - suffix.length).trim()}${suffix}`
+    const created = await this.create(callerScope, {
+      name: copyName,
+      brief: source.revision.brief,
+      defaultExecutionTarget: source.revision.defaultExecutionTarget,
+    })
+    if (Object.keys(copiedPolicy.connections).length > 0 || Object.keys(copiedPolicy.tools).length > 0) {
+      await this.update(callerScope, created.agent.id, { toolPolicy: copiedPolicy })
+    }
+    const duplicateAccess: AgentAccessContext = {
+      agentId: created.agent.id,
+      organizationId: callerScope.organizationId,
+      ownerMemberId: callerScope.ownerMemberId,
+      role: "owner",
+      state: "active",
+      pausedAt: null,
+      legacyConnectorAccess: false,
+      neverConnectionIds: [],
+    }
+    const callerSkills = await listSponsoredAgentSkills({
+      organizationId: callerScope.organizationId,
+      agentId: created.agent.id,
+      callerMemberId: callerScope.ownerMemberId,
+    })
+    const callerReadable = new Set(callerSkills.catalog.map((skill) => skill.id))
+    for (const skill of sourceSkills.catalog) {
+      if (skill.granted && callerReadable.has(skill.id)) {
+        await setPersonalAgentSkillGrant(caller, duplicateAccess, skill.id, true)
+      }
+    }
+    for (const item of routines) {
+      const action = item.revision.action
+      if (item.automation.state === "archived" || !action || action.kind !== "agent") continue
+      const added = await this.createRoutine(callerScope, created.agent.id, {
+        name: item.automation.name,
+        instructions: action.instructions,
+        schedule: item.revision.schedule,
+        model: action.model,
+      })
+      if (added) await this.updateRoutine(callerScope, created.agent.id, added.automation.id, { active: false })
+    }
+    return this.get(callerScope, created.agent.id)
   }
 
   private async routine(scope: OwnerScope, agentId: string, routineId: string): Promise<AutomationListItem> {

@@ -29,7 +29,7 @@ import {
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { isElectronRuntime } from "@/app/lib/runtime-env"
-import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
+import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types"
 import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
@@ -645,7 +645,7 @@ type AssistantMessageProps = {
 
 const AssistantMessage = React.memo(
   ({ message, isStreaming, hideReasoning }: AssistantMessageProps) => {
-    const { showThinking, highlightQuery, onRunCommand } = useMessageList()
+    const { showThinking, highlightQuery, onRunCommand, assistantBubbles } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
     const assistantRenderGroups = React.useMemo(
       () => {
@@ -667,7 +667,9 @@ const AssistantMessage = React.memo(
               return (
                 <div key={`text-${index}`} className="flex min-w-0 items-start gap-2">
                   <MessageContent
-                    className="text-foreground prose w-full min-w-0 flex-1 rounded-lg bg-transparent p-0"
+                    className={assistantBubbles
+                      ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+                      : "text-foreground prose w-full min-w-0 flex-1 rounded-lg bg-transparent p-0"}
                     markdown
                     sessionReferences
                     githubReferences
@@ -1105,7 +1107,8 @@ const MessageComponent = React.memo(
           resumePrompt={presentation?.recoveryPrompt}
           canRetry={isLastMessage && !isStreaming}
           technicalDetails={presentation?.technicalDetails}
-          gatewayConnectUrl={presentation?.kind === "gateway-auth-required" || presentation?.kind === "provider-credentials" ? presentation.connectUrl ?? null : undefined}
+          showConnect={presentation?.kind === "gateway-auth-required" || presentation?.kind === "provider-credentials"}
+          gatewayAuthorization={presentation?.gatewayAuthorization}
           gatewaySelectionRequired={presentation?.kind === "gateway-selection-required"}
           changeModel={presentation !== null && ["provider-access-denied", "provider-unavailable", "provider-unreachable", "model-unavailable", "rate-limited", "gateway-usage-limit", "conversation-too-long", "attachment-unsupported"].includes(presentation.kind)}
         />
@@ -1229,12 +1232,13 @@ interface ErrorMessageProps {
   resumePrompt?: string | null
   canRetry?: boolean
   technicalDetails?: string | null
-  gatewayConnectUrl?: string | null
+  showConnect?: boolean
+  gatewayAuthorization?: GatewayModelAuthorization
   gatewaySelectionRequired?: boolean
   changeModel?: boolean
 }
 
-function ErrorMessage({ error, description, showDescriptionOnResume, resumePrompt, canRetry = true, technicalDetails, gatewayConnectUrl, gatewaySelectionRequired, changeModel }: ErrorMessageProps) {
+function ErrorMessage({ error, description, showDescriptionOnResume, resumePrompt, canRetry = true, technicalDetails, showConnect, gatewayAuthorization, gatewaySelectionRequired, changeModel }: ErrorMessageProps) {
   const { onResumeInterrupted, dispatchAction, sessionId } = useMessageList()
   const selection = error?.includes("gateway_selection_required") ? presentOpencodeSessionError(error) : null
   const displayError = selection?.title ?? error
@@ -1250,15 +1254,17 @@ function ErrorMessage({ error, description, showDescriptionOnResume, resumePromp
       technicalDetails={displayTechnicalDetails}
       onRetry={canRetry && resumable && resumePrompt ? () => onResumeInterrupted?.(resumePrompt) : undefined}
       retryTestId="session-error-resume"
-      actions={gatewaySelectionRequired || selection || changeModel || gatewayConnectUrl !== undefined ? <>
+      actions={gatewaySelectionRequired || selection || changeModel || showConnect ? <>
         {gatewaySelectionRequired || selection ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-selection"
           onClick={() => openAlternativeModelPicker(sessionId)}>
           Choose group and credential set
         </Button> : null}
         {changeModel && !gatewaySelectionRequired && !selection ? <Button variant="ghost" size="xs"
           onClick={() => openAlternativeModelPicker(sessionId)}>Change model</Button> : null}
-        {gatewayConnectUrl !== undefined ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-connect"
-          onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>Connect</Button> : null}
+        {showConnect ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-connect"
+          onClick={() => dispatchAction(gatewayAuthorization
+            ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
+            : { target: "settings", action: "open", section: "providers" })}>Connect</Button> : null}
       </> : null} />
   )
 }

@@ -51,7 +51,8 @@ export type DraftPlan =
 function draftIncomplete(draft: AwsManagedDeploymentInput): boolean {
   const computers = draft.target.assistants;
   const provider = computers?.computerProvider ?? "off";
-  return !draft.name.trim() || !draft.ownerEmail.trim()
+  const email = draft.target.email;
+  return !draft.name.trim() || !draft.ownerEmail.trim() || (email !== undefined && (!email.from.trim() || !email.smtpHost.trim()))
     || (provider !== "off" && (!computers?.computerSecretArn || (provider === "daytona" && !computers.computerSnapshot)));
 }
 
@@ -62,6 +63,7 @@ export function planConfigurationDraft(deployment: AwsDeployment, draft: AwsMana
     const issue = parsed.error.issues[0];
     if (issue?.path[0] === "name") return { ok: false, field: "name", incomplete, message: "Enter a name of up to 80 characters." };
     if (issue?.path[0] === "ownerEmail") return { ok: false, field: "ownerEmail", incomplete, message: "Enter the first administrator's email address." };
+    if (incomplete && issue?.path[1] === "email") return { ok: false, field: null, incomplete, message: "Outbound email needs both a sender address and an SMTP host." };
     return { ok: false, field: null, incomplete, message: issue?.message ?? "Check the configuration and try again." };
   }
   const plan = planDeploymentConfigurationChange(recordedConfiguration(deployment), parsed.data);
@@ -77,9 +79,28 @@ export function gatewayLockReason(deployment: EditableDeployment, assistantsAvai
     : "This deployment's installer isn't the published one. Ask your OpenWork operator.";
 }
 
+export function emailLockReason(deployment: EditableDeployment): string | null {
+  if (deployment.configuration.gatewayAvailable) return null;
+  return deployment.updateAvailable && deployment.availableVersion
+    ? `Outbound email can be set after Update to ${deployment.availableVersion}.`
+    : "This deployment's installer isn't the published one. Ask your OpenWork operator.";
+}
+
 export function planLockReason(deployment: EditableDeployment, plan: Extract<DeploymentConfigurationPlan, { ok: true }>, assistantsAvailable: boolean): string | null {
   if (plan.needsAssistantsFeature && !assistantsAvailable) return GATEWAY_RUNTIME_NOT_ENABLED;
-  return plan.enablesGateway ? gatewayLockReason(deployment, assistantsAvailable) : null;
+  const gateway = plan.enablesGateway ? gatewayLockReason(deployment, assistantsAvailable) : null;
+  return gateway ?? (plan.changesEmail ? emailLockReason(deployment) : null);
+}
+
+export type EmailDraft = NonNullable<AwsManagedDeploymentInput["target"]["email"]>;
+export const EMPTY_EMAIL: EmailDraft = { from: "", smtpHost: "", smtpPort: 587, smtpSecure: false };
+
+export function withEmail(draft: AwsManagedDeploymentInput, email: EmailDraft): AwsManagedDeploymentInput {
+  const { email: _removed, ...target } = draft.target;
+  const next = { ...email, smtpCredentialsSecretArn: email.smtpCredentialsSecretArn || undefined };
+  if (next.smtpCredentialsSecretArn === undefined) delete next.smtpCredentialsSecretArn;
+  const off = !next.from && !next.smtpHost && !next.smtpCredentialsSecretArn;
+  return { ...draft, target: off ? target : { ...target, email: next } };
 }
 
 export type RuntimeBlock = {
@@ -148,6 +169,11 @@ const FIELD_LABELS: Record<DeploymentConfigurationField, string> = {
   "target.assistants.computerSnapshot": "Daytona computer snapshot",
   "target.assistants.daytonaApiUrl": "Daytona HTTPS API endpoint",
   "target.assistants.daytonaTarget": "Daytona target",
+  "target.email.from": "Email sender address",
+  "target.email.smtpHost": "SMTP host",
+  "target.email.smtpPort": "SMTP port",
+  "target.email.smtpSecure": "Connect with TLS",
+  "target.email.smtpCredentialsSecretArn": "SMTP credentials secret ARN",
 };
 
 export function fieldLabel(field: DeploymentConfigurationField): string {

@@ -90,7 +90,7 @@ export function ConfigExportSection() {
         <div className="min-w-0">
           <p className="text-[13px] font-medium text-gray-900">Whole organization</p>
           <p id={descriptionId} className="mt-0.5 max-w-[620px] text-[12px] leading-5 text-gray-500">
-            Exports the organization configuration you can access, including shared skills and plugins. This is not a full backup.
+            Exports the organization configuration you can access, including shared and private skills and plugins. This is not a full backup.
           </p>
         </div>
         <DenSwitch
@@ -109,7 +109,7 @@ export function ConfigExportSection() {
       <DenNotice
         tone="neutral"
         presentation="inline"
-        message="Private skills and plugins are not included. Credentials, billing, and activity history are also excluded."
+        message="This export can include private server-stored skills and plugins. Keep the file confidential. Credentials, billing, and activity history are excluded."
         action={<DenButton href={`${getLibraryRoute(activeOrg?.slug)}/private-skills`} variant="secondary" size="sm">Move my private skills</DenButton>}
       />
 

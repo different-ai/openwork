@@ -155,6 +155,9 @@ export const idTypesMapNameToPrefix = {
   supportTriageThread: "stt",
   remoteDevice: "rdv",
   remoteDeviceEvent: "rde",
+  computerAccess: "cpa",
+  computerGrant: "cpg",
+  computerCommand: "cpc",
   automationShare: "ats",
   personalAgent: "pga",
   personalAgentRevision: "pgv",
@@ -167,6 +170,13 @@ export const idTypesMapNameToPrefix = {
   personalAgentSharedLogin: "pgl",
   toolPermissionRule: "tpr",
   toolApproval: "tpa",
+  cloudCodingInstallation: "cdi",
+  cloudCodingRepository: "cdr",
+  cloudCodingAccessGrant: "cdg",
+  cloudCodingGithubLink: "cdl",
+  cloudCodingTask: "cdt",
+  cloudCodingPushApproval: "cda",
+  cloudCodingPullRequest: "cdp",
 } as const
 
 export const denTypeIdPrefixes = idTypesMapNameToPrefix

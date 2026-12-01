@@ -1,4 +1,5 @@
 import { decodeFileContent, truncateText } from "./binary-content.js"
+import { extractSitePageCanvas } from "./microsoft-site-pages.js"
 
 export const DEFAULT_GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -155,6 +156,74 @@ export type Microsoft365TeamsMessage = {
   content: string
   from: Microsoft365EmailAddress | null
   webUrl: string
+}
+
+export type Microsoft365TeamsChatMember = {
+  id: string
+  displayName: string
+  email: string
+  userId: string
+  roles: string[]
+}
+
+export type Microsoft365TeamsChannelMessage = {
+  id: string
+  createdDateTime: string
+  lastModifiedDateTime: string
+  subject: string
+  content: string
+  contentType: string
+  messageType: string
+  from: Microsoft365EmailAddress | null
+  webUrl: string
+}
+
+export type Microsoft365SitePageSummary = {
+  id: string
+  name: string
+  title: string
+  description: string
+  webUrl: string
+  createdDateTime: string
+  lastModifiedDateTime: string
+  pageLayout: string
+}
+
+export type Microsoft365SitePageSection = {
+  layout: string
+  text: string
+  unsupportedWebPartCount: number
+}
+
+export type Microsoft365SitePage = Microsoft365SitePageSummary & {
+  sectionCount: number
+  sections: Microsoft365SitePageSection[]
+  text: string
+  truncated: boolean
+}
+
+export type Microsoft365CalendarScheduleItem = {
+  status: string
+  start: string
+  startTimeZone: string
+  end: string
+  endTimeZone: string
+  isPrivate: boolean
+}
+
+export type Microsoft365CalendarWorkingHours = {
+  daysOfWeek: string[]
+  startTime: string
+  endTime: string
+  timeZone: string
+}
+
+export type Microsoft365CalendarSchedule = {
+  scheduleId: string
+  availabilityView: string
+  scheduleItems: Microsoft365CalendarScheduleItem[]
+  workingHours: Microsoft365CalendarWorkingHours | null
+  error: string | null
 }
 
 export type Microsoft365TeamsTranscript = {
@@ -563,6 +632,125 @@ export function extractMicrosoftTeamsMessages(json: unknown): Microsoft365TeamsM
     .filter((message) => Boolean(message.id))
 }
 
+export function extractMicrosoftTeamsChatMember(json: unknown): Microsoft365TeamsChatMember {
+  const member = isRecord(json) ? json : {}
+  return {
+    id: readString(member, "id"),
+    displayName: readString(member, "displayName"),
+    email: readString(member, "email"),
+    userId: readString(member, "userId"),
+    roles: readArray(member, "roles").filter((role): role is string => typeof role === "string" && role.length > 0),
+  }
+}
+
+export function extractMicrosoftTeamsChatMembers(json: unknown): Microsoft365TeamsChatMember[] {
+  const root = isRecord(json) ? json : {}
+  return readArray(root, "value")
+    .map(extractMicrosoftTeamsChatMember)
+    .filter((member) => Boolean(member.id || member.userId))
+}
+
+export function extractMicrosoftTeamsChannelMessage(json: unknown): Microsoft365TeamsChannelMessage {
+  const message = isRecord(json) ? json : {}
+  const body = readRecord(message, "body")
+  return {
+    id: readString(message, "id"),
+    createdDateTime: readString(message, "createdDateTime"),
+    lastModifiedDateTime: readString(message, "lastModifiedDateTime"),
+    subject: readString(message, "subject"),
+    content: body ? readString(body, "content") : "",
+    contentType: body ? readString(body, "contentType") : "",
+    messageType: readString(message, "messageType"),
+    from: readChatMessageSender(message),
+    webUrl: readString(message, "webUrl"),
+  }
+}
+
+export function extractMicrosoftTeamsChannelMessages(json: unknown): Microsoft365TeamsChannelMessage[] {
+  const root = isRecord(json) ? json : {}
+  return readArray(root, "value")
+    .map(extractMicrosoftTeamsChannelMessage)
+    .filter((message) => Boolean(message.id))
+}
+
+export function extractMicrosoftSite(json: unknown): Microsoft365Site {
+  const site = isRecord(json) ? json : {}
+  return {
+    id: readString(site, "id"),
+    name: readString(site, "displayName") || readString(site, "name"),
+    webUrl: readString(site, "webUrl"),
+    description: readString(site, "description"),
+  }
+}
+
+const SITE_PAGE_SELECT = "id,name,title,description,webUrl,createdDateTime,lastModifiedDateTime,pageLayout"
+
+export function extractMicrosoftSitePageSummary(json: unknown): Microsoft365SitePageSummary {
+  const page = isRecord(json) ? json : {}
+  return {
+    id: readString(page, "id"),
+    name: readString(page, "name"),
+    title: readString(page, "title"),
+    description: readString(page, "description"),
+    webUrl: readString(page, "webUrl"),
+    createdDateTime: readString(page, "createdDateTime"),
+    lastModifiedDateTime: readString(page, "lastModifiedDateTime"),
+    pageLayout: readString(page, "pageLayout"),
+  }
+}
+
+export function extractMicrosoftSitePageSummaries(json: unknown): Microsoft365SitePageSummary[] {
+  const root = isRecord(json) ? json : {}
+  return readArray(root, "value")
+    .map(extractMicrosoftSitePageSummary)
+    .filter((page) => Boolean(page.id))
+}
+
+export function extractMicrosoftSitePage(json: unknown, maxCharacters = DEFAULT_MAX_CONTENT_CHARACTERS): Microsoft365SitePage {
+  const page = isRecord(json) ? json : {}
+  const summary = extractMicrosoftSitePageSummary(page)
+  const canvas = extractSitePageCanvas(page.canvasLayout, maxCharacters)
+  return { ...summary, ...canvas }
+}
+
+function extractWorkingHours(value: unknown): Microsoft365CalendarWorkingHours | null {
+  if (!isRecord(value)) return null
+  const daysOfWeek = readArray(value, "daysOfWeek").filter((day): day is string => typeof day === "string" && day.length > 0)
+  const startTime = readString(value, "startTime")
+  const endTime = readString(value, "endTime")
+  const tz = readRecord(value, "timeZone")
+  const timeZone = tz ? readString(tz, "name") : ""
+  if (!daysOfWeek.length && !startTime && !endTime && !timeZone) return null
+  return { daysOfWeek, startTime, endTime, timeZone }
+}
+
+export function extractMicrosoftCalendarSchedules(json: unknown): Microsoft365CalendarSchedule[] {
+  const root = isRecord(json) ? json : {}
+  return readArray(root, "value").filter(isRecord).map((entry) => {
+    const errorRecord = readRecord(entry, "error")
+    const errorMessage = errorRecord ? (readString(errorRecord, "message") || readString(errorRecord, "responseCode") || "Unavailable") : null
+    const scheduleItems: Microsoft365CalendarScheduleItem[] = readArray(entry, "scheduleItems").filter(isRecord).map((item) => {
+      const start = readEventTime(item, "start")
+      const end = readEventTime(item, "end")
+      return {
+        status: readString(item, "status"),
+        start: start.dateTime,
+        startTimeZone: start.timeZone,
+        end: end.dateTime,
+        endTimeZone: end.timeZone,
+        isPrivate: readBoolean(item, "isPrivate"),
+      }
+    })
+    return {
+      scheduleId: readString(entry, "scheduleId"),
+      availabilityView: readString(entry, "availabilityView"),
+      scheduleItems,
+      workingHours: extractWorkingHours(entry.workingHours),
+      error: errorMessage,
+    }
+  }).filter((entry) => Boolean(entry.scheduleId))
+}
+
 export function extractMicrosoftTeamsMeetingIds(json: unknown): string[] {
   const root = isRecord(json) ? json : {}
   return readArray(root, "value").filter(isRecord).map((meeting) => readString(meeting, "id")).filter(Boolean)
@@ -677,6 +865,13 @@ export class MicrosoftGraphScopeError extends Error {
   constructor() {
     super("Files outside your own OneDrive need the Microsoft 365 permission to read all files the member can access (or full file access to save them). An admin can enable it on the Microsoft 365 connector in OpenWork Cloud -> Connectors; then reconnect your account.")
     this.name = "MicrosoftGraphScopeError"
+  }
+}
+
+export class MicrosoftGraphNotDraftError extends Error {
+  constructor() {
+    super("Only unsent Outlook drafts can be edited.")
+    this.name = "MicrosoftGraphNotDraftError"
   }
 }
 
@@ -983,6 +1178,58 @@ export class MicrosoftGraphClient {
     ))
   }
 
+  async updateMailDraft(messageId: string, input: {
+    to?: string[]
+    cc?: string[]
+    bcc?: string[]
+    subject?: string
+    body?: string
+    bodyContentType?: Microsoft365BodyContentType
+  }): Promise<Microsoft365MailMessage> {
+    const checkUrl = this.url(`me/messages/${encodeURIComponent(messageId)}`)
+    checkUrl.searchParams.set("$select", "id,isDraft")
+    const existing = await this.requestJson("Microsoft 365 mail draft check", checkUrl)
+    if (!isRecord(existing) || existing.isDraft !== true) {
+      throw new MicrosoftGraphNotDraftError()
+    }
+    const recipient = (address: string) => ({ emailAddress: { address } })
+    const patchBody: Record<string, unknown> = {}
+    if (input.subject !== undefined) patchBody.subject = input.subject
+    if (input.body !== undefined) patchBody.body = graphItemBody(input.body, input.bodyContentType)
+    if (input.to !== undefined) patchBody.toRecipients = input.to.map(recipient)
+    if (input.cc !== undefined) patchBody.ccRecipients = input.cc.map(recipient)
+    if (input.bcc !== undefined) patchBody.bccRecipients = input.bcc.map(recipient)
+    return extractMicrosoftMailMessage(await this.requestMutation(
+      "Microsoft 365 mail draft update", `me/messages/${encodeURIComponent(messageId)}`, "PATCH", 200, patchBody,
+    ))
+  }
+
+  async getCalendarSchedule(input: {
+    schedules: string[]
+    start: string
+    end: string
+    timeZone: string
+    intervalMinutes: number
+  }): Promise<Microsoft365CalendarSchedule[]> {
+    const url = this.url("me/calendar/getSchedule")
+    const safeTz = input.timeZone.replace(/["\r\n]/g, "") || "UTC"
+    const json = await this.requestJson("Microsoft 365 calendar availability", url, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "content-type": "application/json",
+        Prefer: `outlook.timezone="${safeTz}"`,
+      },
+      body: JSON.stringify({
+        schedules: input.schedules,
+        startTime: { dateTime: input.start.replace(/Z$/i, ""), timeZone: "UTC" },
+        endTime: { dateTime: input.end.replace(/Z$/i, ""), timeZone: "UTC" },
+        availabilityViewInterval: input.intervalMinutes,
+      }),
+    })
+    return extractMicrosoftCalendarSchedules(json)
+  }
+
   async moveMailMessage(messageId: string, destinationId: "archive" | "deleteditems" | "inbox"): Promise<Microsoft365MailMessage> {
     return extractMicrosoftMailMessage(await this.requestMutation(
       "Microsoft 365 mail message move", `me/messages/${encodeURIComponent(messageId)}/move`, "POST", 201, { destinationId },
@@ -1126,6 +1373,36 @@ export class MicrosoftGraphClient {
     return extractMicrosoftDrives(await this.requestJson("Microsoft 365 SharePoint library list", url))
   }
 
+  async getSiteByPath(hostname: string, sitePath: string): Promise<Microsoft365Site> {
+    const encodedHost = encodeURIComponent(hostname)
+    const normalizedSitePath = sitePath.replace(/^\/+|\/+$/g, "")
+    const encodedPath = normalizedSitePath
+      ? `sites/${encodedHost}:/${encodeOneDrivePath(normalizedSitePath)}`
+      : `sites/${encodedHost}`
+    const url = this.url(encodedPath)
+    url.searchParams.set("$select", "id,displayName,name,webUrl,description")
+    const site = extractMicrosoftSite(await this.requestJson("Microsoft 365 SharePoint site lookup", url))
+    if (!site.id) throw new MicrosoftGraphRequestError("Microsoft 365 SharePoint site lookup", 502, "Microsoft Graph did not return a SharePoint site id.")
+    return site
+  }
+
+  async listSitePages(siteId: string, maxResults: number, pageToken?: string): Promise<MicrosoftGraphPage<Microsoft365SitePageSummary>> {
+    const encodedSite = encodeURIComponent(siteId).replace(/%2C/gi, ",")
+    const url = this.url(`sites/${encodedSite}/pages/microsoft.graph.sitePage`)
+    url.searchParams.set("$top", String(maxResults))
+    url.searchParams.set("$select", SITE_PAGE_SELECT)
+    return this.requestPage("Microsoft 365 SharePoint page list", "site-pages", url, pageToken, extractMicrosoftSitePageSummaries)
+  }
+
+  async getSitePage(siteId: string, pageId: string): Promise<Microsoft365SitePage> {
+    const encodedSite = encodeURIComponent(siteId).replace(/%2C/gi, ",")
+    const url = this.url(`sites/${encodedSite}/pages/${encodeURIComponent(pageId)}/microsoft.graph.sitePage`)
+    url.searchParams.set("$expand", "canvasLayout")
+    const page = extractMicrosoftSitePage(await this.requestJson("Microsoft 365 SharePoint page read", url), this.maxContentCharacters)
+    if (!page.id) throw new MicrosoftGraphRequestError("Microsoft 365 SharePoint page read", 502, "Microsoft Graph did not return a SharePoint page id.")
+    return page
+  }
+
   async getDriveItem(ref: Microsoft365DriveRef): Promise<Microsoft365DriveItem> {
     await this.assertReachable(ref.driveId)
     const url = this.url(driveItemPath(ref))
@@ -1258,6 +1535,53 @@ export class MicrosoftGraphClient {
   async sendTeamsMessage(chatId: string, content: string): Promise<Microsoft365TeamsMessage> {
     return extractMicrosoftTeamsMessage(await this.requestMutation(
       "Microsoft 365 Teams message send", `chats/${encodeURIComponent(chatId)}/messages`, "POST", 201, { body: { contentType: "text", content } },
+    ))
+  }
+
+  async listTeamsChatMembers(chatId: string, maxResults: number, pageToken?: string): Promise<MicrosoftGraphPage<Microsoft365TeamsChatMember>> {
+    const url = this.url(`chats/${encodeURIComponent(chatId)}/members`)
+    url.searchParams.set("$top", String(maxResults))
+    return this.requestPage("Microsoft 365 Teams chat member list", "teams-chat-members", url, pageToken, extractMicrosoftTeamsChatMembers)
+  }
+
+  async listTeamsChannelMessages(teamId: string, channelId: string, maxResults: number, pageToken?: string): Promise<MicrosoftGraphPage<Microsoft365TeamsChannelMessage>> {
+    const url = this.url(`teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages`)
+    url.searchParams.set("$top", String(maxResults))
+    return this.requestPage("Microsoft 365 Teams channel message list", "teams-channel-messages", url, pageToken, extractMicrosoftTeamsChannelMessages)
+  }
+
+  async listTeamsChannelMessageReplies(
+    teamId: string,
+    channelId: string,
+    messageId: string,
+    maxResults: number,
+    pageToken?: string,
+  ): Promise<MicrosoftGraphPage<Microsoft365TeamsChannelMessage>> {
+    const url = this.url(`teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/replies`)
+    url.searchParams.set("$top", String(maxResults))
+    return this.requestPage("Microsoft 365 Teams channel reply list", "teams-channel-replies", url, pageToken, extractMicrosoftTeamsChannelMessages)
+  }
+
+  async sendTeamsChannelMessage(teamId: string, channelId: string, input: { subject?: string; content: string }): Promise<Microsoft365TeamsChannelMessage> {
+    return extractMicrosoftTeamsChannelMessage(await this.requestMutation(
+      "Microsoft 365 Teams channel message send",
+      `teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages`,
+      "POST",
+      201,
+      {
+        ...(input.subject ? { subject: input.subject } : {}),
+        body: { contentType: "text", content: input.content },
+      },
+    ))
+  }
+
+  async replyTeamsChannelMessage(teamId: string, channelId: string, messageId: string, content: string): Promise<Microsoft365TeamsChannelMessage> {
+    return extractMicrosoftTeamsChannelMessage(await this.requestMutation(
+      "Microsoft 365 Teams channel reply send",
+      `teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/replies`,
+      "POST",
+      201,
+      { body: { contentType: "text", content } },
     ))
   }
 

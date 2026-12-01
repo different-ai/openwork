@@ -14,6 +14,7 @@ export const PersonalAgentTable = mysqlTable(
     id: denTypeIdColumn("personalAgent", "id").notNull().primaryKey(),
     organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
     owner_member_id: denTypeIdColumn("member", "owner_member_id").notNull(),
+    member_id: denTypeIdColumn("member", "member_id"),
     name: varchar("name", { length: 120 }).notNull(),
     state: mysqlEnum("state", ["active", "archived"]).notNull().default("active"),
     current_revision_id: denTypeIdColumn("personalAgentRevision", "current_revision_id").notNull(),
@@ -29,6 +30,7 @@ export const PersonalAgentTable = mysqlTable(
   },
   (table) => [
     index("personal_agent_org_owner_state").on(table.organization_id, table.owner_member_id, table.state),
+    uniqueIndex("personal_agent_member_id").on(table.member_id),
     uniqueIndex("personal_agent_idempotency").on(table.organization_id, table.created_by_member_id, table.idempotency_key),
   ],
 )

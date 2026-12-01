@@ -16,6 +16,8 @@ import { registerOrgWorkflowRunRoutes } from "./codemode-runs.js"
 import { registerOrgWorkflowRoutes } from "./codemode-scripts.js"
 import { LEGACY_ORG_PROXY_HEADER } from "../../middleware/user-organizations.js"
 import type { OrgRouteVariables } from "./shared.js"
+import { registerCloudCodingRoutes } from "./cloud-coding.js"
+import { registerCloudCodingApprovalRoutes } from "./cloud-coding-approvals.js"
 import { registerOrgCoreRoutes } from "./core.js"
 import { registerOrgConfigBlobRoutes } from "./config-blobs.js"
 import { registerOrgServiceReadinessRoutes } from "./service-readiness.js"
@@ -36,7 +38,11 @@ import { registerModelsAnalyticsRoutes } from "./models-analytics.js"
 import { registerLibraryUsageRoutes } from "./library-usage.js"
 import { registerOrgHeadlessSessionRoutes } from "./headless-sessions.js"
 import { registerOrgWorkbotUsageRoutes } from "./workbot-usage.js"
+import { registerComputerInventoryRoutes } from "./computer-inventory.js"
+import { registerOrgComputerRulesRoutes } from "./computer-rules.js"
+import { registerComputerSourceRoutes } from "./computer-sources.js"
 import { registerOrgComputerRoutes } from "./computers.js"
+import { registerOrgMemberComputerRoutes } from "./member-computers.js"
 import { registerOrgRemoteDeviceRoutes } from "./remote-devices.js"
 import { registerOrgLlmProviderRoutes } from "./llm-providers.js"
 import { registerOrgMemberRoutes } from "./members.js"
@@ -85,6 +91,8 @@ function extractLegacyOrgProxyTarget(pathname: string) {
 
 export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & RequestIdVariables }>(app: Hono<T>) {
   registerOrgCoreRoutes(app)
+  registerCloudCodingRoutes(app)
+  registerCloudCodingApprovalRoutes(app)
   registerOrgServiceReadinessRoutes(app)
   registerOrgDiagnosticsRoutes(app)
   registerOrgActivityRoutes(app)
@@ -109,7 +117,11 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerLibraryUsageRoutes(app)
   registerOrgHeadlessSessionRoutes(app)
   registerOrgWorkbotUsageRoutes(app)
+  registerComputerInventoryRoutes(app)
+  registerOrgComputerRulesRoutes(app)
+  registerComputerSourceRoutes(app)
   registerOrgComputerRoutes(app)
+  registerOrgMemberComputerRoutes(app)
   registerOrgRemoteDeviceRoutes(app)
   registerOrgScimRoutes(app)
   registerOrgSsoRoutes(app)

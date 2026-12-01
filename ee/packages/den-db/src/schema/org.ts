@@ -91,6 +91,7 @@ export const MemberTable = mysqlTable(
     joinedAt: timestamp("joined_at", { fsp: 3 }).defaultNow(),
     removedAt: timestamp("removed_at", { fsp: 3 }),
     removedByOrgMember: denTypeIdColumn("member", "removed_by_org_member"),
+    sponsorMemberId: denTypeIdColumn("member", "sponsor_member_id"),
     isSetupAgent: boolean("is_setup_agent").notNull().default(false),
     openworkWeb: boolean("openwork_web").notNull().default(true),
     createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
@@ -101,6 +102,7 @@ export const MemberTable = mysqlTable(
     index("member_invited_by_org_member").on(table.invitedByOrgMember),
     index("member_removed_at").on(table.removedAt),
     index("member_removed_by_org_member").on(table.removedByOrgMember),
+    index("member_sponsor_member_id").on(table.sponsorMemberId),
     uniqueIndex("member_organization_user").on(table.organizationId, table.userId),
   ],
 )

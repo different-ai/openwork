@@ -201,6 +201,8 @@ export type OAuthTokenExchangeFailureCode =
   | "oauth_identity_unavailable"
   | "oauth_reauthentication_required"
   | "oauth_token_endpoint_unavailable"
+  | "oauth_issuer_mismatch"
+  | "oauth_access_token_not_jwt"
 
 export class OAuthTokenExchangeError extends Error {
   readonly phase = "AUTH_TOKEN_ACQUISITION"

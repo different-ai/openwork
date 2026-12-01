@@ -6,6 +6,7 @@ import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from ".
 
 const restoreCatalog = stubPublicModelCatalog()
 const owners = new Map<string, string>()
+const computers: unknown[] = []
 const sent: { session: string; id: string; token: string; status: "running" | "completed" }[] = []
 const runner = await startFakeHttpServer((request, raw, response) => {
   const url = new URL(request.url ?? "/", "http://runner")
@@ -15,6 +16,7 @@ const runner = await startFakeHttpServer((request, raw, response) => {
     const body: unknown = JSON.parse(raw)
     assert.equal(field(body, "profile"), "agent_chat")
     owners.set(session, text(field(body, "owner"), "chat owner"))
+    computers.push(field(body, "computer"))
     response.writeHead(201).end(JSON.stringify({ id: session, profile: "agent_chat" }))
     return
   }
@@ -166,8 +168,8 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   }
   const search = async (token: string, query = "agent routine") => names(await call(token, "search_capabilities", { query }))
   const list = (token: string) => call(token, "execute_capability", { name: "listPersonalAgentRoutines", path: { id: agentId } })
-  const ask = async (token: string, action: string) => {
-    const asked = await call(token, "request_agent_connector_access", { connectionName: "OpenWork", action })
+  const ask = async (token: string, action: string, connectionName = "OpenWork") => {
+    const asked = await call(token, "request_agent_connector_access", { connectionName, action })
     return text(field(result(asked), "structuredContent", "requestId"), asked.text)
   }
   const decide = (requestId: string, decision: string) => asOwner("POST", `${path}/requests/${requestId}/decision`, { decision })
@@ -178,10 +180,25 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   const startTools = field(start, "tools")
   assert.ok(Array.isArray(startTools) && startTools.some((tool) => field(tool, "name") === "listPersonalAgentRoutines" && field(tool, "access") === "block"), JSON.stringify(startTools).slice(0, 400))
 
+  const payloadOf = (response: Awaited<ReturnType<typeof call>>): unknown => {
+    const content = field(result(response), "content")
+    return JSON.parse(text(field(Array.isArray(content) ? content[0] : null, "text"), response.text))
+  }
+  const offTools = async (token: string, query: string) => {
+    const tools = field(payloadOf(await call(token, "search_capabilities", { query })), "offTools")
+    return Array.isArray(tools) ? tools.map((tool) => `${text(field(tool, "connector"), "connector")}:${text(field(tool, "tool"), "tool")}`) : []
+  }
+  const readSkill = (token: string) => call(token, "execute_capability", { name: "skill:create-skill" })
+
   const first = await turn("openwork-first")
   const closed = await search(first.token)
   assert.deepEqual(closed.matches, [])
   assert.ok(closed.off.includes("OpenWork"), JSON.stringify(closed))
+  assert.ok((await offTools(first.token, "list agent routines")).includes("OpenWork:listPersonalAgentRoutines"))
+  assert.ok((await offTools(first.token, "create a skill")).includes("Skills:skill:create-skill"))
+  assert.equal(field(payloadOf(await call(first.token, "search_capabilities", { query: "skills" })), "skills"), undefined)
+  assert.equal(field(result(await readSkill(first.token)), "isError"), true)
+  assert.equal((await decide(await ask(first.token, "skill:create-skill", "Skills"), "always_allow")).status, 200)
   assert.equal(field(result(await list(first.token)), "isError"), true)
   const listAsk = await ask(first.token, "listPersonalAgentRoutines")
   const items = field((await asOwner("GET", `${path}/requests`)).body, "items")
@@ -189,13 +206,23 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.deepEqual(field(waiting, "canDecide"), ["deny", "allow_once", "always_allow", "turn_on"])
   assert.equal((await decide(listAsk, "always_allow")).status, 200)
   const picked = personalAgentDetailSchema.parse((await asOwner("GET", path)).body).revision.toolPolicy
-  assert.deepEqual(picked, { connections: { openwork: "ask" }, tools: { openwork: { listPersonalAgentRoutines: "allow" } } })
+  assert.deepEqual(picked, { connections: { openwork: "ask", skills: "ask" }, tools: { openwork: { listPersonalAgentRoutines: "allow" }, skills: { "skill:create-skill": "allow" } } })
   const limited = await openWorkTools()
   assert.equal(field(limited, "blocked"), true)
   assert.equal(field(limited, "onlyChosenTools"), true)
   await finish(first)
 
   const second = await turn("openwork-second")
+  const listed = field(payloadOf(await call(second.token, "search_capabilities", { query: "skills" })), "skills")
+  assert.ok(Array.isArray(listed) && listed.some((skill) => field(skill, "name") === "skill:create-skill"), JSON.stringify(listed))
+  assert.ok(!Array.isArray(listed) || !listed.some((skill) => field(skill, "name") === "skill:build-an-app"), JSON.stringify(listed))
+  assert.ok(!(await offTools(second.token, "create a skill")).includes("Skills:skill:create-skill"))
+  assert.ok((await offTools(second.token, "build an app")).includes("Skills:skill:build-an-app"))
+  const skillRead = await readSkill(second.token)
+  assert.equal(field(result(skillRead), "isError"), false, skillRead.text)
+  assert.match(skillRead.text, /name: create-skill/)
+  assert.ok(!(await offTools(second.token, "list agent routines")).includes("OpenWork:listPersonalAgentRoutines"))
+  assert.ok((await offTools(second.token, "add agent routine")).includes("OpenWork:createPersonalAgentRoutine"))
   assert.deepEqual((await search(second.token, "list agent routines")).matches, ["listPersonalAgentRoutines"])
   assert.equal(field(result(await list(second.token)), "isError"), false)
   assert.equal(field(result(await call(second.token, "execute_capability", routine)), "isError"), true)
@@ -246,4 +273,70 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   const another = await call(fifth.token, "execute_capability", { name: "createPersonalAgent", body: { name: "Second", brief: "Another agent." } })
   assert.match(errorText(another), /cannot make another agent/)
   assert.deepEqual(personalAgentDetailSchema.parse((await asOwner("GET", path)).body).routines.map(({ name }) => name), ["Morning pipeline"])
+})
+
+test("an agent's computer is a connector: offered only where the organization has computers, off until its owner turns it on, and an admin can block it", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Computer Owner", "computer@acme.test"), "Agent computer fixture")
+  const asOwner = den.as(owner, orgId)
+  await grantGatewayModels(den, owner, orgId, [owner])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "Numbers helper", brief: "Work through spreadsheets." })
+  assert.equal(created.status, 201, summary(created))
+  const path = `/v1/personal-agents/${personalAgentDetailSchema.parse(created.body).agent.id}`
+  const listed = async () => {
+    const connections = field((await asOwner("GET", `${path}/tools`)).body, "connections")
+    return Array.isArray(connections) ? connections.find((connection) => field(connection, "connectionId") === "computer") : undefined
+  }
+  const turn = async (clientMessageId: string) => {
+    const before = sent.length
+    const response = await asOwner("POST", `${path}/standing-chat`, { clientMessageId, message: "Add up the totals in this sheet." })
+    assert.equal(response.status, 202, summary(response))
+    const entry = sent[before]
+    assert.ok(entry)
+    return { entry, computer: computers.at(-1) }
+  }
+  const finish = async (entry: (typeof sent)[number]) => {
+    entry.status = "completed"
+    assert.equal((await asOwner("GET", `${path}/standing-chat`)).status, 200)
+  }
+  const off = async (token: string) => {
+    const content = field(result(await call(token, "search_capabilities", { query: "computer" })), "content")
+    const names = field(JSON.parse(text(field(Array.isArray(content) ? content[0] : null, "text"), "search result")), "offConnectors")
+    return Array.isArray(names) ? names : []
+  }
+  const ask = (token: string) => call(token, "request_agent_connector_access", { connectionName: "Computer" })
+
+  assert.equal(await listed(), undefined)
+  const without = await turn("computer-not-offered")
+  assert.equal(without.computer, false)
+  assert.ok(!(await off(without.entry.token)).includes("Computer"))
+  assert.equal(field(result(await ask(without.entry.token)), "structuredContent", "status"), "unavailable")
+  await finish(without.entry)
+
+  assert.equal((await den.setFeature(orgId, "remoteComputers", true)).status, 200)
+  const start = await listed()
+  assert.equal(field(start, "name"), "Computer")
+  assert.equal(field(start, "blocked"), true)
+  const tools = field(start, "tools")
+  assert.deepEqual(Array.isArray(tools) ? tools.map((tool) => [field(tool, "name"), field(tool, "write")]) : null, [["bash", false], ["look", false]])
+  const first = await turn("computer-off")
+  assert.equal(first.computer, false)
+  assert.ok((await off(first.entry.token)).includes("Computer"))
+  const asked = await ask(first.entry.token)
+  const requestId = text(field(result(asked), "structuredContent", "requestId"), asked.text)
+  assert.equal((await asOwner("POST", `${path}/requests/${requestId}/decision`, { decision: "turn_on" })).status, 200)
+  assert.deepEqual(personalAgentDetailSchema.parse((await asOwner("GET", path)).body).revision.toolPolicy, { connections: { computer: "allow" }, tools: {} })
+  await finish(first.entry)
+
+  const second = await turn("computer-on")
+  assert.equal(second.computer, true)
+  assert.ok(!(await off(second.entry.token)).includes("Computer"))
+  await finish(second.entry)
+
+  assert.equal((await asOwner("PUT", "/v1/org/personal-agent-policy", { toolPolicy: { connections: { computer: "block" }, tools: {} } })).status, 200)
+  assert.equal(field(await listed(), "lockedByOrganization"), true)
+  const blocked = await turn("computer-admin-blocked")
+  assert.equal(blocked.computer, false)
+  assert.ok(!(await off(blocked.entry.token)).includes("Computer"))
+  assert.equal(field(result(await ask(blocked.entry.token)), "structuredContent", "status"), "unavailable")
 })

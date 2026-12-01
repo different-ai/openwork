@@ -5,6 +5,7 @@ import type { ToolApproval, ToolApprovalDecision } from "@openwork/types/den/too
 import { db } from "../db.js"
 import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
 import { loadApplicableToolPermissionRules, type ToolPermissionRuleScope } from "./evaluate.js"
+import { grantAgentSkillByCapability, SKILLS_CONNECTION_ID, syncAgentMemberConnectionGrants } from "../personal-agents/agent-member.js"
 import { limitAgentConnectionToChosenTools, setSubjectToolRule, type ToolPermissionTransaction } from "./rules.js"
 
 export type ToolApprovalRow = typeof ToolApprovalTable.$inferSelect
@@ -204,7 +205,9 @@ export async function decideToolApproval(input: {
       if ((input.decision === "allow_once" || input.decision === "always_allow") && row.tool_name === CONNECTOR_ONLY_TOOL_NAME) throw new Error("tool_approval_forbidden")
       if (input.decision === "always_allow") {
         if (!owner) throw new Error("tool_approval_forbidden")
-        if (state === "off") await limitAgentConnectionToChosenTools(tx, { organizationId, kind: "agent", id: agent.id }, row.connection_id, memberId)
+        if (row.connection_id !== SKILLS_CONNECTION_ID && row.connection_id !== "computer" && state === "off") {
+          await limitAgentConnectionToChosenTools(tx, { organizationId, kind: "agent", id: agent.id }, row.connection_id, memberId)
+        }
       }
       if (input.decision === "turn_on") {
         if (!owner) {
@@ -213,9 +216,20 @@ export async function decideToolApproval(input: {
           await tx.update(table).set(changes).where(eq(table.id, row.id))
           return { ...row, ...changes, status: "pending" }
         }
-        await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, {
-          connectionId: row.connection_id, toolName: CONNECTOR_ONLY_TOOL_NAME, rule: "allow",
-        }, memberId, tx)
+        if (row.connection_id === SKILLS_CONNECTION_ID) {
+          await grantAgentSkillByCapability(tx, {
+            organizationId,
+            agentId: agent.id,
+            actorMemberId: memberId,
+            capability: CONNECTOR_ONLY_TOOL_NAME,
+            granted: true,
+          })
+        } else {
+          await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, {
+            connectionId: row.connection_id, toolName: CONNECTOR_ONLY_TOOL_NAME, rule: "allow",
+          }, memberId, tx)
+          await syncAgentMemberConnectionGrants(organizationId, agent.id, tx)
+        }
         await tx.update(PersonalAgentTable).set({ updated_at: new Date() }).where(eq(PersonalAgentTable.id, agent.id))
         await input.agent.onAlwaysAllow?.(tx)
       }
@@ -225,7 +239,20 @@ export async function decideToolApproval(input: {
     if (input.decision === "always_allow") {
       if (!agent || !owner) throw new Error("tool_approval_forbidden")
       if (await toolApprovalRequiresAsk(row, tx)) throw new Error("personal_agent_organization_asks")
-      await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, { connectionId: row.connection_id, toolName: row.tool_name, rule: "allow" }, memberId, tx)
+      if (row.connection_id === SKILLS_CONNECTION_ID) {
+        await grantAgentSkillByCapability(tx, {
+          organizationId,
+          agentId: agent.id,
+          actorMemberId: memberId,
+          capability: row.tool_name,
+          granted: true,
+        })
+      } else if (row.connection_id === "computer") {
+        await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, { connectionId: row.connection_id, toolName: CONNECTOR_ONLY_TOOL_NAME, rule: "allow" }, memberId, tx)
+      } else {
+        await setSubjectToolRule({ organizationId, kind: "agent", id: agent.id }, { connectionId: row.connection_id, toolName: row.tool_name, rule: "allow" }, memberId, tx)
+        await syncAgentMemberConnectionGrants(organizationId, agent.id, tx)
+      }
       await tx.update(PersonalAgentTable).set({ updated_at: new Date() }).where(eq(PersonalAgentTable.id, agent.id))
       await input.agent?.onAlwaysAllow?.(tx)
     }

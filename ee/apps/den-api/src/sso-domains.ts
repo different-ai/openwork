@@ -1,5 +1,7 @@
+import { domainToASCII } from "node:url"
 import { or, eq, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import type { SsoConnectionTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
+import { DNS_NAME_MAX_LENGTH, SSO_DOMAIN_MAX_LENGTH } from "@openwork-ee/den-sso"
 
 const MAX_SERIALIZED_LENGTH = 255
 const DOMAIN_PATTERN = /^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/
@@ -8,6 +10,19 @@ export type SsoDomainsResult =
   | { ok: true; domains: string[] }
   | { ok: false; message: string }
 
+function domainProblem(domain: string): string | null {
+  if (DOMAIN_PATTERN.test(domain)) {
+    return domain.length > SSO_DOMAIN_MAX_LENGTH
+      ? `"${domain}" is too long to verify: its DNS record name would pass the ${DNS_NAME_MAX_LENGTH}-character limit for DNS names.`
+      : null
+  }
+  if (/[/:]/.test(domain)) return `"${domain}" is a web address. Enter only the email domain, like example.com.`
+  const ascii = [...domain].some((character) => character.charCodeAt(0) > 127) ? domainToASCII(domain) : ""
+  return DOMAIN_PATTERN.test(ascii)
+    ? `"${domain}" has characters DNS cannot store as written. Enter its ASCII form instead: ${ascii}`
+    : `"${domain}" is not a valid email domain. Enter domains like example.com.`
+}
+
 export function normalizeSsoDomains(value: string | readonly string[]): SsoDomainsResult {
   const entries = (typeof value === "string" ? [value] : value)
     .flatMap((entry) => entry.split(/[\s,]+/))
@@ -15,8 +30,10 @@ export function normalizeSsoDomains(value: string | readonly string[]): SsoDomai
     .filter(Boolean)
   const domains = [...new Set(entries)]
   if (domains.length === 0) return { ok: false, message: "Enter at least one email domain." }
-  const invalid = domains.find((domain) => !DOMAIN_PATTERN.test(domain))
-  if (invalid) return { ok: false, message: `"${invalid}" is not a valid email domain. Enter domains like example.com.` }
+  for (const domain of domains) {
+    const problem = domainProblem(domain)
+    if (problem) return { ok: false, message: problem }
+  }
   if (serializeSsoDomains(domains).length > MAX_SERIALIZED_LENGTH) {
     return { ok: false, message: "These domains are too long together. Split them across two SSO connections." }
   }

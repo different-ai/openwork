@@ -1,6 +1,6 @@
 import {
   assistantsEnabled, awsNetworkSchema, awsTargetSchema, deploymentConfigurationFieldSchema,
-  type AwsAssistants, type AwsManagedDeploymentInput, type AwsNetwork, type AwsTarget,
+  type AwsAssistants, type AwsEmail, type AwsManagedDeploymentInput, type AwsNetwork, type AwsTarget,
   type DeploymentConfigurationChange, type DeploymentConfigurationField,
 } from "@openwork/managed-deployments/schema"
 
@@ -17,12 +17,14 @@ export type DeploymentConfigurationPlan =
     requiresApproval: boolean
     targetChanged: boolean
     enablesGateway: boolean
+    changesEmail: boolean
     needsAssistantsFeature: boolean
   }
   | { ok: false; rejection: DeploymentConfigurationRejection }
 
 const COMPUTER_KEYS = ["computerProvider", "computerSecretArn", "computerSnapshot", "daytonaApiUrl", "daytonaTarget"] satisfies (keyof AwsAssistants)[]
 const OWN_RUNNER_KEYS = ["headlessRunnerEnabled", "workbotEnabled", "slackAssistantEnabled", "modelProtocol", "modelBaseUrl", "model", "modelSecretArn"] satisfies (keyof AwsAssistants)[]
+const EMAIL_KEYS = ["from", "smtpHost", "smtpPort", "smtpSecure", "smtpCredentialsSecretArn"] satisfies (keyof AwsEmail)[]
 const FIXED_FIELD_NAMES: Partial<Record<DeploymentConfigurationField, string>> = {
   domainName: "address", "target.accountId": "AWS account", "target.region": "region", "target.route53ZoneId": "hosted zone", "target.network": "network",
 }
@@ -58,7 +60,7 @@ function networkIdentity(network: AwsNetwork) {
   return canonical(parsed.data.mode === "existing" ? { ...parsed.data, ecsClusterArn: parsed.data.ecsClusterArn || undefined } : parsed.data)
 }
 
-function text(value: string | boolean | undefined) {
+function text(value: string | number | boolean | undefined) {
   return value === undefined ? null : String(value)
 }
 
@@ -99,6 +101,7 @@ export function planDeploymentConfigurationChange(current: DeploymentConfigurati
   const candidate = awsTargetSchema.safeParse({
     accountId: current.target.accountId, region: current.target.region, route53ZoneId: current.target.route53ZoneId, network: current.target.network,
     runtimeProfile: profile, assistants: requested.target.assistants,
+    ...(requested.target.email ? { email: requested.target.email } : {}),
   })
   if (!candidate.success) {
     const issue = candidate.error.issues[0]
@@ -116,12 +119,15 @@ export function planDeploymentConfigurationChange(current: DeploymentConfigurati
   if (enablesGateway) changes.push({ field: "target.runtimeProfile", before: "legacy", after: "gateway", effect: "adds_gateway_runtime" })
   const computers = COMPUTER_KEYS.filter((key) => text(before[key]) !== text(target.assistants[key]))
   for (const key of computers) changes.push({ field: `target.assistants.${key}`, before: text(before[key]), after: text(target.assistants[key]), effect: "restarts_runner" })
+  const emails = EMAIL_KEYS.filter((key) => text(current.target.email?.[key]) !== text(target.email?.[key]))
+  for (const key of emails) changes.push({ field: `target.email.${key}`, before: text(current.target.email?.[key]), after: text(target.email?.[key]), effect: "restarts_den" })
 
   return {
     ok: true, changes, next: { ...current, name, ownerEmail, target },
     requiresApproval: changes.some((change) => change.field !== "name"),
-    targetChanged: enablesGateway || computers.length > 0,
+    targetChanged: enablesGateway || computers.length > 0 || emails.length > 0,
     enablesGateway,
+    changesEmail: emails.length > 0,
     needsAssistantsFeature: current.target.runtimeProfile === "gateway" || target.runtimeProfile === "gateway" || assistantsEnabled(before) || assistantsEnabled(target.assistants),
   }
 }

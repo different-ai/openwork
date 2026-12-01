@@ -1,5 +1,5 @@
 import type { PersonalAgentDetail } from "@openwork/types/den/personal-agents";
-import { BookOpen, ChevronRight, Clock, Play, SlidersHorizontal, X } from "lucide-react";
+import { BookOpen, ChevronRight, Clock, Copy, Play, SlidersHorizontal, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -79,7 +79,7 @@ function AgentPanelBody({ runtime, agent, view, compact, setView }: {
           })}</p>}
         </div>
         <AgentCanUse runtime={runtime} agentId={agentId} onOpen={() => setView("settings")} />
-        <div className="flex min-h-12 items-center justify-between gap-3 border-y border-dls-border py-2">
+        {(paused || routines.length > 0) && <div className="flex min-h-12 items-center justify-between gap-3 border-y border-dls-border py-2">
           {paused ? <p className="text-sm font-medium">{t("agents.panel_admin_paused")}</p> : <>
             <span className="min-w-0">
               <span className="block text-sm font-medium text-dls-text">{on ? t("agents.panel_on") : t("agents.panel_off")}</span>
@@ -92,14 +92,14 @@ function AgentPanelBody({ runtime, agent, view, compact, setView }: {
               title={!canManage ? t("agents.panel_schedule_readonly") : undefined}
               size="sm"
               checked={on}
-              disabled={!canManage || routines.length === 0 || actions.setActive.isPending}
+              disabled={!canManage || actions.setActive.isPending}
               onCheckedChange={(active) => actions.setActive.mutate(
                 { agentId, owner: agent.owner, routineIds: routines.map((routine) => routine.id), active },
                 { onError: () => toast.error(t("agents.panel_schedule_failed")) },
               )}
             />
           </>}
-        </div>
+        </div>}
         <section className="flex flex-col">
           <h2 className="pb-1 text-xs text-dls-secondary">{t("agents.panel_routines")}</h2>
           {routines.length === 0 ? <p className="text-sm text-dls-secondary">{t("agents.panel_no_routines")}</p> : null}
@@ -149,6 +149,16 @@ function AgentPanelBody({ runtime, agent, view, compact, setView }: {
             <Play aria-hidden="true" />{t("agents.panel_run_now")}
           </Button>
           {canManage && agent.canShare !== false && <AgentShare runtime={runtime} agent={agent} />}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-agent-duplicate
+            disabled={actions.duplicate.isPending}
+            onClick={() => actions.duplicate.mutate(agentId)}
+          >
+            <Copy aria-hidden="true" />{t("agents.panel_duplicate")}
+          </Button>
           <Button type="button" variant="ghost" size="sm" onClick={() => setView("settings")}>
             <SlidersHorizontal aria-hidden="true" />{t("agents.panel_settings_button")}
           </Button>

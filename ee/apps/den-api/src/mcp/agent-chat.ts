@@ -8,19 +8,26 @@ import { mcpAuditPrincipal } from "../audit/mcp-service-audit.js"
 import { env } from "../env.js"
 import { cachedOrganizationFeatureContext } from "../features.js"
 import { tokenRoute } from "../middleware/index.js"
-import { personalAgentChatDispatchContext } from "../personal-agents/permissions-dispatch.js"
+import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/agent-member.js"
+import { personalAgentChatDispatchContext, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { readSkillFileBytes } from "../skill-file-blobs.js"
+import { skillFileText } from "../skill-files.js"
+import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
 import { primaryReadsMiddleware } from "../read-routing.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
-import { executeCapabilityWithBudget, type ExecuteCapabilityToolResult } from "./agent.js"
-import { listRequestableAgentConnections, registerAgentConnectorRequestTool } from "./agent-connector-request.js"
+import { executeCapabilityWithBudget, readRemoteSkillSource, type ExecuteCapabilityToolResult } from "./agent.js"
+import { registerAgentConnectorRequestTool, searchOffAgentTools, searchWords, wordScore } from "./agent-connector-request.js"
 import { getMcpResourceContext, mcpPrincipalCredentialId, verifyMcpRequest } from "./auth.js"
 import { createCapabilityRegistryContext, executeCapability, searchCapabilityRegistry, type CapabilitySourceKind } from "./capability-registry.js"
-import { mcpMemberForToken, resolveMcpMemberIdentity } from "./external-capabilities.js"
+import { mcpMemberForToken, resolveMcpMemberIdentity, type McpMemberIdentity } from "./external-capabilities.js"
 import type { InternalApp } from "./catalog.js"
 import { getCatalog } from "./index.js"
+import type { RemoteSkillDescriptor } from "./marketplace-capabilities.js"
+import { findRemoteSkill, standardSkillMarkdown, supportingFilesNote } from "./skill-tools.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
 import { rejectStandaloneSseResponse } from "./standalone-sse.js"
 import { personalAgentChatTurnId } from "./workbot-turn-limits.js"
+import { listTeamsForMember } from "../member-teams.js"
 
 const AGENT_CHAT_SOURCES: readonly CapabilitySourceKind[] = ["catalog", "native", "externalMcp"]
 
@@ -65,31 +72,106 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       organizationToolPermissions,
       audit: mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) }),
       usageSource: "agent",
-      sourceKinds: AGENT_CHAT_SOURCES,
+      sourceKinds: organizationFeatures.conversationMentions ? [...AGENT_CHAT_SOURCES, "remoteSession"] : AGENT_CHAT_SOURCES,
     })
     const server = new McpServer({ name: "openwork-agent-chat", version: "1.0.0" })
+    const loadSkills = async () => {
+      const approvedOnce = await approvedAgentConnectorTools({
+        organizationId,
+        memberId: identity.orgMembershipId,
+        connectionId: SKILLS_CONNECTION_ID,
+        context: agentApprovalContext(context, { kind: "chat", id: turnId }),
+      })
+      return listSponsoredAgentSkills({
+        organizationId,
+        agentId: context.agentId,
+        callerMemberId: identity.orgMembershipId,
+        approvedOnce,
+      })
+    }
+    const sponsorReader = async (): Promise<McpMemberIdentity> => {
+      const agentIdentity = await ensurePersonalAgentMember(organizationId, context.agentId)
+      if (!agentIdentity || agentIdentity.sponsorMemberId === identity.orgMembershipId) return identity
+      const teams = await listTeamsForMember({ organizationId, memberId: agentIdentity.sponsorMemberId })
+      return { orgMembershipId: agentIdentity.sponsorMemberId, teamIds: teams.map((team) => team.id) }
+    }
     server.registerTool("search_capabilities", {
-      description: "Search the tools this agent can reach: OpenWork's own tools (its routines, memory and requests, and the person's OpenWork data) and the person's connected apps. A connector listed in offConnectors has no tools here until a person allows it; ask for it by exact name with request_agent_connector_access. Matches give the exact name, and pathParams, queryParams and bodySchema, or argumentsSchema and schemaDigest for a connected app.",
+      description: "Search every tool this agent could use: OpenWork's own tools (its routines, memory and requests, the person's OpenWork data), skills shared with this agent, and the person's connected apps. matches are tools you can call now, with the exact name, and pathParams, queryParams and bodySchema, or argumentsSchema and schemaDigest for a connected app. skills are the skills granted to this agent that you can read now. offTools are tools or skills that fit the query but are off for this agent: ask for that one with request_agent_connector_access, passing its connector and tool. offConnectors names every connector that is off.",
       inputSchema: z.object({ query: z.string().trim().min(1).max(500), limit: z.number().int().min(1).max(20).optional() }).strict(),
     }, async ({ query, limit }) => {
-      const [found, off] = await Promise.all([
+      const words = searchWords(query)
+      const [found, agentSkills] = await Promise.all([
         searchCapabilityRegistry(capabilityContext, { query, limit: limit ?? 5 }),
-        listRequestableAgentConnections(capabilityContext),
+        loadSkills(),
       ])
-      return textResult({ matches: found.matches, ...(found.externalCoverageHint ? { hint: found.externalCoverageHint } : {}),
-        offConnectors: off.map(({ name }) => name).slice(0, 100) })
+      const aboutSkills = words.includes("skill")
+      const wanted = words.filter((word) => word !== "skill")
+      const scored = agentSkills.granted.map((skill) => ({ skill, score: wordScore(wanted, skill.name, skill.title, skill.description) }))
+      const named = scored.filter(({ score }) => score > 0).sort((a, b) => b.score - a.score)
+      const fitting = named.length > 0 || !aboutSkills ? named : scored
+      const off = await searchOffAgentTools(capabilityContext, {
+        query,
+        limit: 8,
+        alsoMatch: (connectionId, toolName) => connectionId === SKILLS_CONNECTION_ID && (
+          aboutSkills
+          || agentSkills.offForCaller.some((skill) => skill.capability === toolName && wordScore(wanted, skill.name, skill.title, skill.description) > 0)
+        ),
+      })
+      return textResult({
+        matches: found.matches,
+        ...(found.externalCoverageHint ? { hint: found.externalCoverageHint } : {}),
+        ...(fitting.length > 0 ? {
+          skills: fitting.slice(0, 20).map(({ skill }) => ({ name: skill.capability, title: skill.title, description: skill.description.slice(0, 240) })),
+          skillsHint: "Read a skill with execute_capability and its name, then follow it.",
+        } : {}),
+        offTools: off.offTools,
+        offConnectors: off.offConnectors,
+      })
     })
+    const readSkill = async (skill: RemoteSkillDescriptor, file: unknown): Promise<ExecuteCapabilityToolResult> => {
+      const refusal = await personalAgentRunDispatchRefusal(scopes, organizationId)
+      if (refusal) return textResult(refusal, true)
+      const readerMember = await sponsorReader()
+      const source = await readRemoteSkillSource({ skill, organizationId, member: readerMember, recordUse: typeof file !== "string" })
+      if (!source) return textResult({ error: "skill_unavailable", message: `Skill "${skill.name}" is no longer available.` }, true)
+      if ("blocked" in source) return textResult({ error: "skill_needs_setup", message: source.blocked.message }, true)
+      const files = source.files ?? []
+      if (typeof file === "string") {
+        const entry = files.find(({ path }) => path === file.replace(/^\.\//, ""))
+        const bytes = entry && await readSkillFileBytes(organizationId, entry)
+        const text = bytes ? skillFileText(bytes) : null
+        return text === null
+          ? textResult({ error: "unknown_skill_file", message: `Skill "${skill.name}" has no readable file "${file}".`, files: files.map(({ path }) => path) }, true)
+          : { content: [{ type: "text", text }] }
+      }
+      const note = supportingFilesNote(skill, files).replace("get_skill", "execute_capability, passing body")
+      return { content: [{ type: "text", text: [standardSkillMarkdown(skill, source.content), ...(note ? ["---", note] : [])].join("\n\n") }] }
+    }
     server.registerTool("execute_capability", {
-      description: "Call a tool by its exact name from search. For an OpenWork tool pass path, query and body as the match's pathParams, queryParams and bodySchema describe. For a connected app pass its arguments object as body and copy the schema digest. A tool that needs approval cannot run until a person approves it.",
+      description: "Call a tool by its exact name from search. For an OpenWork tool pass path, query and body as the match's pathParams, queryParams and bodySchema describe. For a connected app pass its arguments object as body and copy the schema digest. For a skill pass its name, and body { file } to read one of its supporting files. A tool that needs approval cannot run until a person approves it.",
       inputSchema: z.object({ name: z.string().min(1).max(400), schemaDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
         path: z.record(z.string(), z.unknown()).optional(), query: z.record(z.string(), z.unknown()).optional(),
         arguments: z.record(z.string(), z.unknown()).optional(), body: z.record(z.string(), z.unknown()).optional() }).strict(),
     }, async ({ name, schemaDigest, path, query, arguments: args, body }) => {
+      const isSkill = name.startsWith("skill:") || name.startsWith("plugin:")
+      const agentSkills = isSkill ? await loadSkills() : null
+      const grantedSkill = agentSkills ? findRemoteSkill(agentSkills.granted, name) : undefined
+      const offSkill = !grantedSkill && agentSkills ? findRemoteSkill(agentSkills.offForCaller, name) : undefined
       const result = await executeCapabilityWithBudget({
         capability: name,
-        invoke: (): Promise<ExecuteCapabilityToolResult> => executeCapability(capabilityContext, {
-          name, schemaDigest, path, query, body, ...(args === undefined ? {} : { arguments: args }),
-        }),
+        invoke: async (): Promise<ExecuteCapabilityToolResult> => {
+          if (grantedSkill) return readSkill(grantedSkill, (args ?? body)?.file)
+          if (offSkill) {
+            return textResult({
+              error: "skill_access_required",
+              message: `This agent does not have access to "${offSkill.title}" yet. Ask the person for it with request_agent_connector_access (connectionName "${SKILLS_CONNECTION_NAME}", action "${offSkill.capability}").`,
+              retryable: false,
+            }, true)
+          }
+          return executeCapability(capabilityContext, {
+            name, schemaDigest, path, query, body, ...(args === undefined ? {} : { arguments: args }),
+          })
+        },
       })
       return { ...result, isError: result.isError === true }
     })

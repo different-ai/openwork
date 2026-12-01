@@ -28,6 +28,16 @@
       "development": "./src/workbot-context.ts",
       "default": "./src/workbot-context.ts"
     },
+    "./conversation-references": {
+      "types": {
+        "openwork-build": "./dist/types/src/conversation-references.d.ts",
+        "default": "./src/conversation-references.ts"
+      },
+      "development": "./src/conversation-references.ts",
+      "bun": "./src/conversation-references.ts",
+      "browser": "./src/conversation-references.ts",
+      "default": "./dist/conversation-references.js"
+    },
     "./google-drive-upload": {
       "types": {
         "openwork-build": "./dist/types/src/google-drive-upload.d.ts",
@@ -220,6 +230,30 @@
       "development": "./src/den/desktop-policies.ts",
       "default": "./src/den/desktop-policies.ts"
     },
+    "./computer-sharing": {
+      "types": {
+        "openwork-build": "./dist/types/src/computer-sharing.d.ts",
+        "default": "./src/computer-sharing.ts"
+      },
+      "development": "./src/computer-sharing.ts",
+      "default": "./src/computer-sharing.ts"
+    },
+    "./den/computers": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/computers.d.ts",
+        "default": "./src/den/computers.ts"
+      },
+      "development": "./src/den/computers.ts",
+      "default": "./src/den/computers.ts"
+    },
+    "./den/computer-inventory": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/computer-inventory.d.ts",
+        "default": "./src/den/computer-inventory.ts"
+      },
+      "development": "./src/den/computer-inventory.ts",
+      "default": "./src/den/computer-inventory.ts"
+    },
     "./den/remote-devices": {
       "types": {
         "openwork-build": "./dist/types/src/den/remote-devices.d.ts",
@@ -275,6 +309,15 @@
       },
       "development": "./src/den/gateway.ts",
       "default": "./dist/den/gateway.js"
+    },
+    "./den/gateway-litellm-sign-in": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/gateway-litellm-sign-in.d.ts",
+        "default": "./src/den/gateway-litellm-sign-in.ts"
+      },
+      "development": "./src/den/gateway-litellm-sign-in.ts",
+      "bun": "./src/den/gateway-litellm-sign-in.ts",
+      "default": "./dist/den/gateway-litellm-sign-in.js"
     },
     "./den/gateway-usage-limits": {
       "types": {
@@ -704,6 +747,14 @@
       },
       "development": "./src/browser-demonstration.ts",
       "default": "./dist/browser-demonstration.js"
+    },
+    "./den/cloud-coding": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/cloud-coding.d.ts",
+        "default": "./src/den/cloud-coding.ts"
+      },
+      "development": "./src/den/cloud-coding.ts",
+      "default": "./src/den/cloud-coding.ts"
     }
   },
   "files": [

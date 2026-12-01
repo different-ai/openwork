@@ -33,7 +33,8 @@ import {
   listOrganizationSsoConnections,
   renameOrganizationSsoConnection,
 } from "../../sso.js"
-import { getSsoDomainVerificationDnsName, isOrganizationSsoReady } from "@openwork-ee/den-sso"
+import { isOrganizationSsoReady } from "@openwork-ee/den-sso"
+import { ssoDomainVerificationRecordsFor } from "../../sso-domain-verification.js"
 import { defaultSsoConnectionName, parseSsoDomains } from "../../sso-domains.js"
 import { getSsoTestPresentation, ssoConnectionEnableBlocker } from "../../sso-test-lifecycle.js"
 import { ConfigApplyItemError, defineConfigArea, type ConfigApplyOp, type ConfigApplyResult, type ConfigAreaContext, type ConfigItem, type ConfigPreflightInfo, type ConfigPreflightResult } from "../area.js"
@@ -420,7 +421,7 @@ function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, 
   const warnings: string[] = []
   const domains = parseSsoDomains(connection.domain)
   if (!provider?.domainVerified) {
-    const records = domains.map((domain) => getSsoDomainVerificationDnsName(connection.providerId, domain)).join(", ")
+    const records = ssoDomainVerificationRecordsFor(connection).map((record) => record.dnsName).join(", ")
     warnings.push(`Domain verification doesn't carry over: verify ${domains.join(", ")} for this organization (DNS TXT record${domains.length > 1 ? "s" : ""} ${records}) in Settings › Auth & Security.`)
   }
   if (connection.kind === "saml") {

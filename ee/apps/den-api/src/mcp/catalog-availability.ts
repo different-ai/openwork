@@ -1,4 +1,5 @@
-import type { FeatureMap } from "@openwork/features"
+import type { FeatureKey, FeatureMap } from "@openwork/features"
+import { MICROSOFT_COLLABORATION_FLAG, MICROSOFT_COLLABORATION_OPENAPI_PATHS } from "../routes/org/microsoft-collaboration.js"
 import { MICROSOFT_GRAPH_RESOURCE_PREFIX, microsoftGraphResources } from "../routes/org/microsoft-graph-resources.js"
 
 export type CatalogAvailabilityContext = {
@@ -20,9 +21,13 @@ export function filterTeamsMeetingTranscripts<T extends { path: string }>(catalo
   return enabled ? catalog : catalog.filter(({ path }) => path !== TEAMS_EVENT_TRANSCRIPT_PATH)
 }
 
-const microsoftGraphResourceFlags = new Map(microsoftGraphResources.map(({ route, flag }) => [
-  `${MICROSOFT_GRAPH_RESOURCE_PREFIX}${route.replace(/:(\w+)/g, "{$1}")}`, flag,
-]))
+const microsoftGraphResourceFlags = new Map<string, FeatureKey>([
+  ...microsoftGraphResources.map(({ route, flag }) => [
+    `${MICROSOFT_GRAPH_RESOURCE_PREFIX}${route.replace(/:(\w+)/g, "{$1}")}`,
+    flag,
+  ] as const),
+  ...MICROSOFT_COLLABORATION_OPENAPI_PATHS.map((path) => [path, MICROSOFT_COLLABORATION_FLAG] as const),
+])
 
 export function filterMicrosoftGraphResources<T extends { path: string }>(catalog: readonly T[], features: Partial<FeatureMap>): readonly T[] {
   return catalog.filter(({ path }) => {

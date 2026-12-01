@@ -1,3 +1,4 @@
+import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { registerNativeMcpEvents } from "../native-mcp-events/mcp.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { registerMcpEventTools } from "../mcp-events/tools.js"
@@ -116,8 +117,11 @@ import {
   supportsConnectNativeSkills,
 } from "./connect-mcp-server-index.js"
 import { registerAgentSkillTools } from "./skill-created-app.js"
-import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
-import { personalAgentRunId } from "./workbot-turn-limits.js"
+import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, upsertAgentConfigObjectSkillGrant } from "../personal-agents/agent-member.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
+import { listTeamsForMember } from "../member-teams.js"
+import { personalAgentExecution, personalAgentRunId } from "./workbot-turn-limits.js"
 import { GET_SKILL_TOOL_NAME, LIST_SKILLS_TOOL_NAME, registerAgentSkillCatalogTools, standardSkillMarkdown, type RemoteSkillSource } from "./skill-tools.js"
 import { isSkillDocumentUri, isSkillFileUri, readCachedSkill, rememberSkillRead, skillReadResponse } from "./skill-read-cache.js"
 import {
@@ -561,6 +565,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       memberId: memberIdentity?.orgMembershipId,
       credentialId: mcpPrincipalCredentialId(principal),
     })
+    const cloudCodingCaller = organizationFeatures.cloudCoding && memberIdentity ? await resolveCloudCodingCaller(principal, c.req.raw.headers) : null
     const capabilityContext = createCapabilityRegistryContext({
       app: app as unknown as Hono,
       env: c.env,
@@ -568,6 +573,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       principal,
       organizationId,
       member: memberIdentity,
+      cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
       organizationFeatures,
@@ -576,15 +582,48 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       usageSource: "agent",
     })
     const appServersEnabled = env.appMcpServersEnabled
+    const agentExecution = personalAgentExecution(principal.scopes)
+    let skillReaderPromise: Promise<typeof memberIdentity> | null = null
+    const loadSkillReaderMember = (): Promise<typeof memberIdentity> => {
+      skillReaderPromise ??= (async () => {
+        if (!agentExecution || !memberIdentity) return memberIdentity
+        const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+        if (!execContext) return memberIdentity
+        const agentIdentity = await ensurePersonalAgentMember(organizationId, execContext.agentId)
+        if (!agentIdentity || agentIdentity.sponsorMemberId === memberIdentity.orgMembershipId) return memberIdentity
+        const sponsorTeams = await listTeamsForMember({ organizationId, memberId: agentIdentity.sponsorMemberId })
+        return { orgMembershipId: agentIdentity.sponsorMemberId, teamIds: sponsorTeams.map((team) => team.id) }
+      })()
+      return skillReaderPromise
+    }
     let remoteSkillsPromise: Promise<RemoteSkillDescriptor[]> | null = null
     const loadRemoteSkills = (): Promise<RemoteSkillDescriptor[]> => {
-      remoteSkillsPromise ??= (async () => [
-        ...listBuiltinSkillDescriptors(),
-        ...(await listAccessibleMarketplaceSkillDescriptors({
-          organizationId: principal.organizationId,
-          member: memberIdentity,
-        })),
-      ].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability)))()
+      remoteSkillsPromise ??= (async () => {
+        if (agentExecution && memberIdentity) {
+          const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+          if (!execContext || execContext.paused) return []
+          const approvedOnce = await approvedAgentConnectorTools({
+            organizationId,
+            memberId: memberIdentity.orgMembershipId,
+            connectionId: SKILLS_CONNECTION_ID,
+            context: agentApprovalContext(execContext, agentExecution),
+          })
+          const sponsored = await listSponsoredAgentSkills({
+            organizationId: principal.organizationId,
+            agentId: execContext.agentId,
+            callerMemberId: memberIdentity.orgMembershipId,
+            approvedOnce,
+          })
+          return [...sponsored.granted].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
+        }
+        return [
+          ...listBuiltinSkillDescriptors(),
+          ...(await listAccessibleMarketplaceSkillDescriptors({
+            organizationId: principal.organizationId,
+            member: memberIdentity,
+          })),
+        ].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
+      })()
       return remoteSkillsPromise
     }
     let libraryContextPromise: Promise<PluginArchActorContext | null> | null = null
@@ -623,7 +662,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const loadResolvedSkills = (): Promise<ResolvedSkill[]> => resolvedSkillsPromise ??= (async () => resolveAgentSkills({
       skills: await loadRemoteSkills(),
       organizationId: principal.organizationId,
-      member: memberIdentity,
+      member: await loadSkillReaderMember(),
       buildAnApp,
     }))()
     if (skillBatch && requestInfo.id !== null) {
@@ -688,9 +727,11 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const server = createAgentMcpServer({
       harnessFeedbackInstructions: harnessFeedback ? HARNESS_FEEDBACK_INSTRUCTIONS : undefined,
       appServers: appServersEnabled,
+      cloudCoding: cloudCodingCaller !== null,
       remoteSessionStatus: Boolean(memberIdentity),
       remoteSessionEvents: organizationFeatures.mcpThreads,
       canSendSlackMessages: slackSendAsBotAvailable(capabilityContext),
+      slackRichMessages: organizationFeatures.slackRichMessages,
       myAgent: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE)),
       personalAgents: Boolean(organizationFeatures.personalAgents && memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE) && !capabilityContext.limitedAgentRun),
       skillsExtension,
@@ -808,7 +849,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         server,
         skills: await loadRemoteSkills(),
         organizationId: principal.organizationId,
-        member: memberIdentity,
+        member: await loadSkillReaderMember(),
         buildAnApp,
         ...(nativeSkills ? { resolveSkills: loadResolvedSkills } : {}),
         ...(indexSync ? { indexSync: { revision: inventoryRevision, known: indexSync.known } } : {}),
@@ -911,10 +952,10 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     registerAgentSkillCatalogTools({
       server,
       listSkills: loadRemoteSkills,
-      readSkill: (skill, read) => readRemoteSkillSource({
+      readSkill: async (skill, read) => readRemoteSkillSource({
         skill,
         organizationId: principal.organizationId,
-        member: memberIdentity,
+        member: await loadSkillReaderMember(),
         buildAnApp,
         recordUse: read.file === undefined,
       }),
@@ -966,6 +1007,21 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
               ok: false,
               error: "skill_creation_incomplete",
               message: "The Plugin was created, but its skill could not be resolved.",
+            }
+          }
+          if (agentExecution && memberIdentity) {
+            const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+            const agentIdentity = execContext ? await ensurePersonalAgentMember(organizationId, execContext.agentId) : null
+            if (agentIdentity) {
+              await db.transaction((tx) => upsertAgentConfigObjectSkillGrant(tx, {
+                organizationId,
+                agentMemberId: agentIdentity.memberId,
+                configObjectId: skill.id,
+                pluginId: plugin.id,
+                actorMemberId: memberIdentity.orgMembershipId,
+                granted: true,
+                role: "manager",
+              }))
             }
           }
           return {

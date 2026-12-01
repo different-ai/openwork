@@ -1,4 +1,4 @@
-import { MCP_CONSUMPTION_EXCLUSIONS, OPERATIONAL_EXCLUSIONS, type AuditRouteClass, type AuditRouteDeclaration, type AuditRouteMethod } from "./types.js"
+import { HIGH_VOLUME_EXCLUSIONS, MCP_CONSUMPTION_EXCLUSIONS, OPERATIONAL_EXCLUSIONS, type AuditRouteClass, type AuditRouteDeclaration, type AuditRouteMethod } from "./types.js"
 
 function route(
   method: AuditRouteMethod, path: string, auditClass: AuditRouteClass, action: string, kind: string,
@@ -32,6 +32,11 @@ function support(method: AuditRouteMethod, path: string, action: string, notes: 
 function mcp(method: AuditRouteMethod, path: string, action: string): AuditRouteDeclaration {
   const exclusion = MCP_CONSUMPTION_EXCLUSIONS.find((entry) => entry.method === method && entry.path === path)
   return route(method, path, "mcp_consumption", action, "mcp.transport", "mcp_transport", null, exclusion?.reason ?? "MCP consumption transport.")
+}
+
+function highVolume(path: string, action: string, kind: string, type: string): AuditRouteDeclaration {
+  const exclusion = HIGH_VOLUME_EXCLUSIONS.find((entry) => entry.method === "GET" && entry.path === path)
+  return route("GET", path, "excluded_high_volume", action, kind, type, null, exclusion?.reason ?? "High-volume read excluded from audit logs.")
 }
 
 function operational(path: string, action: string): AuditRouteDeclaration {
@@ -82,9 +87,10 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   readOnly("/openapi.json", "api_docs.openapi.read", "platform.discovery", "api_document", null),
   readOnly("/v1/config-blobs/schema/:formatVersion", "config_blob.schema.read", "platform.discovery", "api_document", null, "Public JSON Schema of the config blob format (envelope and area spec schemas); no organization, no flag, side-effect free."),
   readOnly("/v1/app-version", "app_version.read", "platform.discovery", "app_version", null),
+  readOnly("/v1/cloud-coding/gateway/helper.mjs", "cloud_coding.helper.download", "platform.discovery", "cloud_coding_helper", null, "Public static JavaScript with no credentials or organization data."),
   readOnly("/v1/orgs/sso/singleton", "auth.sso_singleton.read", "platform.discovery", "deployment", null),
   readOnly("/v1/auth/bootstrap/status", "auth.bootstrap.status.read", "platform.discovery", "deployment", null),
-  readOnly("/v1/features", "feature.deployment.list", "platform.discovery", "feature", null, "Public deployment-wide feature state (kill switch and operator locks, never organization overrides) for people without an organization; side-effect free."),
+  highVolume("/v1/features", "feature.deployment.list", "platform.discovery", "feature"),
   readOnly("/v1/install-config", "install_config.public.read", "install.distribution", "install_config", null, "Public deployment setup for desktop builds resolving pasted install links; any token is ignored and no organization is identified. Side-effect free."),
   readOnly("/v1/install/:platform", "install_page.redirect", "install.distribution", "install_artifact", "platform", "Redirects older token download links to the normal install page; side-effect free."),
 

@@ -1,4 +1,5 @@
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { isTrueFoundryProviderId, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
 import { readProviderCatalog } from "./models/catalog.js"
 
@@ -80,7 +81,13 @@ export function createPricingCatalog(raw: unknown): PricingCatalog {
 }
 
 export function fixedModelPricing(providerId: string, modelId: string, price: ModelPrice): PricingCatalog {
-  return { getModelPrice: (provider, model) => provider === providerId && model === modelId ? price : null }
+  const responseModelId = isTrueFoundryProviderId(providerId) ? splitTrueFoundryModelId(modelId).model : modelId
+  return {
+    getModelPrice(provider, model) {
+      if (provider !== providerId) return null
+      return model === modelId || (model !== "" && model === responseModelId) ? price : null
+    },
+  }
 }
 
 let fileCatalog: PricingCatalog | null = null

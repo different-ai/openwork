@@ -1,0 +1,14 @@
+{"state":{"status":"pending","runner":"none","payload":"none"}}
+{"action":"BeginClaim","params":["r1",true],"state":{"deadlinePassed":false}}
+{"action":"Claim","params":["r1"],"state":{"reply":"ok","status":"claimed","runner":"r1","payload":"none"}}
+{"action":"BeginClaim","params":["r2",true],"state":{"deadlinePassed":false}}
+{"action":"Claim","params":["r2"],"state":{"reply":"conflict","status":"claimed","runner":"r1","payload":"none"}}
+{"action":"BeginClaim","params":["r1",true],"state":{"deadlinePassed":false}}
+{"action":"Claim","params":["r1"],"state":{"reply":"ok","status":"claimed","runner":"r1","payload":"none"}}
+{"action":"PassDeadline","state":{"deadlinePassed":true,"status":"claimed","runner":"r1","payload":"none"}}
+{"action":"BeginClaim","params":["r1",true],"state":{"deadlinePassed":true}}
+{"action":"Claim","params":["r1"],"state":{"reply":"conflict","status":"claimed","runner":"r1","payload":"none"}}
+{"action":"RecordExpiry","state":{"status":"expired","runner":"r1","payload":"none"}}
+{"action":"Complete","params":["delivered-a"],"state":{"reply":"ok","status":"delivered","runner":"r1","payload":"delivered-a"}}
+{"action":"Complete","params":["delivered-b"],"state":{"reply":"conflict","status":"delivered","runner":"r1","payload":"delivered-a"}}
+{"action":"Complete","params":["delivered-a"],"state":{"reply":"ok","status":"delivered","runner":"r1","payload":"delivered-a"}}
