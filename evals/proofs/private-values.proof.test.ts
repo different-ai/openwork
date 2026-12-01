@@ -82,7 +82,7 @@ test("a person keeps a sign-in in their password manager, or pastes it by hand, 
   await step("before: with the feature off, the agent is not told it can fill from a command, and trying runs nothing", async () => {
     await agent.run("session.open", { sessionId });
     if (await probe.has("Not now")) await user.click({ role: "button", label: "Not now" });
-    await user.see({ testId: "session-browser-toggle" }, { timeoutMs: 60_000 });
+    await user.see("composer", { editable: true, timeoutMs: 60_000 });
     tabId = tabHandle(await agent.run("browser.open_url", { url: world.signInUrl, provider: "builtin" }));
     await probe.eventually(() => browser("observe", { tabId }), {
       within: 30_000, label: "the https sign-in page is readable", until: (reply) => reply.ok && String(reply.url).startsWith(world.site),
@@ -119,7 +119,7 @@ test("a person keeps a sign-in in their password manager, or pastes it by hand, 
     const observed = await probe.eventually(() => browser("observe", { tabId }), {
       within: 150_000, label: "the observation offers fill_from", until: (reply) => reply.privateValues === "fill_from",
     });
-    await user.see({ testId: "session-browser-toggle" });
+    await user.see("composer", { editable: true });
     evidence.recordAssertionEvidence("What the agent is told follows the organization's switch",
       `observation says privateValues: ${JSON.stringify(observed.privateValues)}; the app was not restarted or reloaded.`, observed.privateValues === "fill_from");
     expect(observed.privateValues).toBe("fill_from");
@@ -594,7 +594,7 @@ governed("an organization's owner limits private values in Den, and the person's
   const backToChat = async () => {
     await agent.run("route.session");
     await probe.eventually(() => agent.run("session.open", { sessionId }).then(() => true, () => false), { within: 30_000, label: "the chat is open again", until: Boolean });
-    await user.see({ testId: "session-browser-toggle" }, { timeoutMs: 30_000 });
+    await user.see("composer", { editable: true, timeoutMs: 30_000 });
   };
   const freshForm = async () => {
     await backToChat();
@@ -689,7 +689,7 @@ governed("an organization's owner limits private values in Den, and the person's
     await admin.screenshot();
     await agent.run("session.open", { sessionId });
     if (await probe.has("Not now")) await user.click({ role: "button", label: "Not now" });
-    await user.see({ testId: "session-browser-toggle" }, { timeoutMs: 60_000 });
+    await user.see("composer", { editable: true, timeoutMs: 60_000 });
     tabId = tabHandle(await agent.run("browser.open_url", { url: world.signInUrl, provider: "builtin" }));
     await probe.eventually(() => browser("observe", { tabId }), {
       within: 150_000, label: "the sign-in page offers fill_from", until: (reply) => reply.ok && reply.privateValues === "fill_from",
