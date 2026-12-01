@@ -44,7 +44,7 @@ export async function claimTriageThreads(workspaceId: string, revision: string, 
   })
 }
 
-type Progress = Partial<Pick<Thread, "category" | "judgmentDetail" | "labelApplied" | "dispositionApplied" | "slackState" | "status" | "nextAttemptAt" | "leaseOwner" | "leaseExpiresAt">>
+type Progress = Partial<Pick<Thread, "category" | "judgmentDetail" | "labelApplied" | "dispositionApplied" | "slackState" | "status" | "nextAttemptAt" | "leaseOwner" | "leaseExpiresAt" | "linearIssueId" | "linearIssueUrl">>
 
 export async function updateTriageThread(row: ClaimedTriageThread, progress: Progress, now: Date) {
   return db.transaction(async (tx) => {
@@ -61,6 +61,7 @@ export async function listTriageThreads({ category, limit, offset }: { category?
   const [rows, [total]] = await Promise.all([
     db.$primary.select({ id: Threads.id, plainThreadId: Threads.plainThreadId, workspaceId: Threads.workspaceId, title: Threads.title,
       preview: Threads.preview, category: Threads.category, status: Threads.status, createdAt: Threads.createdAt, attempts: Threads.attempts,
+      linearIssueUrl: Threads.linearIssueUrl,
     }).from(Threads).where(filter).orderBy(desc(Threads.createdAt), desc(Threads.id)).limit(limit).offset(offset),
     db.$primary.select({ value: count() }).from(Threads).where(filter),
   ])

@@ -2,13 +2,19 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { eq, sql } from "@openwork-ee/den-db/drizzle"
 import { SupportTriageThreadTable as Threads } from "@openwork-ee/den-db/schema"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { fakeLinear, linearFixtureKey, linearFixtureTeam } from "./fake-linear.js"
 import type { EvaluationModel } from "../../src/llm/evaluation-model.js"
 import { bootDen, field, summary, type Method } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_AGENT_EVALUATION_API_KEY: "fixture-jev", DEN_AUDIT_CAPTURE_ENABLED: "true" } })
+const den = await bootDen({ env: { DEN_AGENT_EVALUATION_API_KEY: "fixture-jev", DEN_AUDIT_CAPTURE_ENABLED: "true", LINEAR_API_KEY: "" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
-const { createSupportTriageTick } = await import("../../src/support-triage/worker.js")
+const { env } = await import("../../src/env.js")
+const { createSupportTriageTick, processTriageThread } = await import("../../src/support-triage/worker.js")
+const { createPlainClient } = await import("../../src/support-triage/plain.js")
+const { claimTriageThreads } = await import("../../src/support-triage/repository.js")
+const { readTriageSettings } = await import("../../src/support-triage/settings.js")
 const { classifySupportTriage } = await import("../../src/support-triage/classifier.js")
 const { slackWebhookFor } = await import("../../src/support-triage/slack.js")
 const admin = await den.signUp("Platform Admin", process.env.DEN_BOOTSTRAP_ADMIN_EMAILS)
@@ -279,4 +285,67 @@ test("poll pagination, enable boundary, deduplication, category actions, and saf
   const seen = windows.length
   await tick()
   assert.equal(windows.length, seen)
+})
+
+test("a configured Linear team gets bugs with the support label while enterprise stays in Slack", async (t) => {
+  assert.deepEqual((await request("GET", "/linear/teams")).body, { linearConfigured: false, teams: [] })
+  const previous = env.linear.apiKey
+  env.linear.apiKey = linearFixtureKey
+  const linear = fakeLinear({ loseIssueResponse: true })
+  const originalFetch = globalThis.fetch
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input) === env.linear.apiBase ? linear.fetch(input, init) : originalFetch(input, init))
+  try {
+    assert.equal((await den.request(outsider.token, "PUT", `${root}/settings/linear`, { body: { teamId: null } })).status, 403)
+    assert.deepEqual((await request("GET", "/linear/teams")).body, { linearConfigured: true, teams: [linearFixtureTeam] })
+    assert.deepEqual((await request("PUT", "/settings/linear", { teamId: linearFixtureTeam.id })).body, { linearConfigured: true, linearTeam: linearFixtureTeam })
+    const configured = await request("PUT", "/settings", { plainApiKey: key, slackWebhookUrl: webhook, enabled: true })
+    assert.deepEqual(field(configured.body, "linearTeam"), linearFixtureTeam)
+    const settings = await readTriageSettings()
+    assert.ok(settings?.enabledAt && settings.plainApiKey)
+    const active = { ...settings, enabledAt: settings.enabledAt, plainApiKey: settings.plainApiKey }
+    const workspaceId = "w_linear_fixture"
+    const bugId = createDenTypeId("supportTriageThread")
+    const enterpriseId = createDenTypeId("supportTriageThread")
+    let time = active.enabledAt.getTime() + 1000
+    const now = () => new Date(time)
+    const threads = [
+      { id: bugId, plainThreadId: "th_linear_demo_bug", category: "bug", title: "Fixture bug" },
+      { id: enterpriseId, plainThreadId: "th_linear_demo_lead", category: "enterprise", title: "Fixture enterprise lead" },
+    ] satisfies Pick<typeof Threads.$inferInsert, "id" | "plainThreadId" | "category" | "title">[]
+    await db.insert(Threads).values(threads.map((thread) => ({ ...thread, workspaceId, createdAt: now(), nextAttemptAt: now(), labelApplied: true, dispositionApplied: true })))
+    const plain = { ...createPlainClient({ apiKey: key, fetch: async () => assert.fail("Plain disposition must not repeat") }),
+      senderDomain: async () => "example.invalid" }
+    const slack: string[] = []
+    const slackFetch: typeof fetch = async (_url, options) => { slack.push(String(options?.body)); return new Response("ok") }
+    const tick = async () => {
+      const rows = await claimTriageThreads(workspaceId, active.revision, active.enabledAt, now(), 4)
+      for (const row of rows) await processTriageThread(row, plain, active, fakeModel({}), { now: () => time, linearFetch: linear.fetch, slackFetch })
+    }
+    const stored = async (id: typeof bugId) => (await db.$primary.select().from(Threads).where(eq(Threads.id, id)))[0]
+    await tick()
+    const retry = await stored(bugId)
+    assert.equal(retry?.status, "pending")
+    assert.equal(retry?.linearIssueId, null)
+    assert.equal(retry?.nextAttemptAt.getTime(), time + 60_000)
+    assert.equal((await stored(enterpriseId))?.status, "completed")
+    assert.equal(slack.length, 1)
+    assert.match(slack[0] ?? "", /Possible enterprise lead/)
+    const [issue] = linear.issueInputs
+    assert.equal(issue?.title, "Fixture bug")
+    assert.deepEqual(issue?.labelIds, [linear.labels.get("support: Bug")])
+    assert.match(String(issue?.description), /example\.invalid[\s\S]*app\.plain\.com\/workspace\/w_linear_fixture\/thread\/th_linear_demo_bug\/[\s\S]*\/admin\/support-triage/)
+    time += 60_000
+    await tick()
+    assert.equal(slack.length, 1)
+    assert.equal(linear.issueInputs.length, 1)
+    const completed = await stored(bugId)
+    assert.equal(completed?.status, "completed")
+    assert.equal(completed?.linearIssueId, issue?.id)
+    assert.ok(completed?.linearIssueUrl)
+    assert.ok((await request("GET", "/threads?category=bug")).text.includes(completed.linearIssueUrl))
+    assert.deepEqual((await request("PUT", "/settings/linear", { teamId: null })).body, { linearConfigured: true, linearTeam: null })
+  } finally {
+    env.linear.apiKey = previous
+  }
 })
