@@ -44,7 +44,7 @@ function unknownAgent(wanted: string): CliError {
   return new CliError("unknown_agent", `No agent with the id or name "${wanted}". Run \`openwork agents list\`, or \`openwork agents list --all\` as an admin.`)
 }
 
-async function myAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
+export async function myAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
   const agent = only(matching(await myAgents(context, session), wanted), wanted)
   if (!agent) throw unknownAgent(wanted)
   return agent

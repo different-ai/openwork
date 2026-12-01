@@ -385,7 +385,8 @@
               "cloud/cli/agents",
               "cloud/cli/organization-map",
               "cloud/cli/opencode-config",
-              "cloud/cli/artifacts"
+              "cloud/cli/artifacts",
+              "cloud/cli/listeners"
             ]
           }
         ]

@@ -1,4 +1,5 @@
 import { registerMcpEventRoutes } from "./mcp-events/routes.js"
+import { registerListenerRoutes } from "./listeners/routes.js"
 import "./load-env.js"
 import { registerSlackAssistantRoutes } from "./slack-assistant/routes.js"
 import { registerWorkbotRoutes } from "./workbot/routes.js"
@@ -296,6 +297,7 @@ registerOrgRoutes(app)
 registerSlackAssistantRoutes(app)
 registerWorkbotRoutes(app)
 registerMcpEventRoutes(app)
+registerListenerRoutes(app)
 registerHeadlessRunnerRoutes(app)
 registerVersionRoutes(app)
 registerFeatureRoutes(app)

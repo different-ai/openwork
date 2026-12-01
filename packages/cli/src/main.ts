@@ -7,6 +7,7 @@ import * as auth from "./commands/auth.ts"
 import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
 import * as opencodeConfig from "./commands/opencode-config.ts"
+import * as listeners from "./commands/listeners.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import * as limits from "./commands/limits.ts"
@@ -135,7 +136,15 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     list: { usage: "policies list", summary: "List the managed OpenCode configs and who has each", run: opencodeConfig.list },
     show: { usage: "policies show <name>", summary: "Print a managed OpenCode config", run: opencodeConfig.show },
     unassign: { usage: `policies unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
-    remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove },
+    remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove }
+  },
+  listeners: {
+    create: { usage: "listeners create <name> --on webhook:<stripe|github|custom>/<event> --run agent:<id-or-name>|automation:<id> [--filter <condition>]", summary: "Run one of your agents or Cloud Automations once for each signed event a service sends", run: listeners.create },
+    list: { usage: "listeners list", summary: "List your listeners, what each waits for and what it runs", run: listeners.list },
+    test: { usage: "listeners test <id-or-name> [--file <json>]", summary: "Send a listener one test event, so what it runs starts once", run: listeners.test },
+    events: { usage: "listeners events <id-or-name>", summary: "Show the last events a listener received and whether each started a run", run: listeners.events },
+    secret: { usage: "listeners secret <id-or-name> [--file <file>] [--force]", summary: "Store the signing secret Stripe shows, or replace a generated one", run: listeners.secret },
+    remove: { usage: "listeners remove <id-or-name> [--force]", summary: "Remove a listener; its address stops accepting events", run: listeners.remove },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -200,7 +209,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow",
+  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -326,6 +335,8 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       allow: textOption(values, "allow"),
       block: textOption(values, "block"),
       ask: textOption(values, "ask"),
+      run: textOption(values, "run"),
+      filter: textOption(values, "filter"),
       reset: values.reset === true,
       storage: textOption(values, "storage"),
       input: textOption(values, "input"),

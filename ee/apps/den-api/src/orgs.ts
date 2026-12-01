@@ -40,6 +40,7 @@ import { memberOwnershipTransferredEvent, memberRemovedEvent, memberRoleUpdatedE
 import { currentAuditChangeCapture } from "./audit/request-capture.js"
 import { cache } from "./cache.js"
 import { deleteMemberManagedOpencodeConfig } from "./managed-opencode-configs.js"
+import { deleteMemberListeners } from "./listeners/repository.js"
 import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
@@ -2206,6 +2207,7 @@ export async function removeOrganizationMember(input: {
       ))
 
     await deleteMemberManagedOpencodeConfig(tx, input.organizationId, member.id)
+    await deleteMemberListeners(tx, input.organizationId, member.id)
 
     await tx
       .update(MarketplaceAccessGrantTable)

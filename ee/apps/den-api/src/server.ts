@@ -1,5 +1,6 @@
 import { startNativeEventWorker } from "./native-mcp-events/worker.js"
 import { startMcpEventWorker } from "./mcp-events/worker.js"
+import { startListenerWorker } from "./listeners/worker.js"
 import { Server } from "node:http"
 import { DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS, serveDenHttp } from "./http-server.js"
 import { DEN_SHUTDOWN_DRAIN_MS, installGracefulShutdown, trackEventStreams } from "./graceful-shutdown.js"
@@ -44,6 +45,7 @@ const stopSlackAssistantWorker = startSlackAssistantWorker()
 const stopSlackDesktopHandoffWorker = startSlackDesktopHandoffWorker()
 const stopCloudCodingSlackNoticeWorker = startCloudCodingSlackNoticeWorker()
 const stopMcpEventWorker = startMcpEventWorker()
+const stopListenerWorker = startListenerWorker()
 const stopNativeEventWorker = startNativeEventWorker()
 const stopWorkbotProactiveWorker = startWorkbotProactiveWorker()
 const stopHarnessFeedbackWorker = startHarnessFeedbackWorker()
@@ -120,6 +122,7 @@ async function stopBackgroundLoops() {
     stopHarnessFeedbackNotifier(),
     stopSupportTriageWorker(),
     stopMcpEventWorker(),
+    stopListenerWorker(),
     stopNativeEventWorker(),
     stopCloudIdleStopLoop(),
     stopWorkerProvisioningReconcileLoop(),

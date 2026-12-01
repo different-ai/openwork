@@ -32,6 +32,8 @@ import { listSharedAutomations } from "./sharing.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { env } from "../env.js"
 import { isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
+import { listenerEventPrompt } from "../listeners/protocol.js"
+import { listenerEventForRun } from "../listeners/repository.js"
 import { runnerStanding } from "../computer-disconnect.js"
 import { shouldApplyAutomationModelAccessFailure } from "./model-attention-rollout.js"
 import { automationDesktopLeaseOwner, automationRepository, runWorkspaceId, type StoredRunnerSessionReport } from "./repository.js"
@@ -108,6 +110,7 @@ async function requireRoutineAgentActive(scope: OwnerScope, automation: { agentI
 export type AutomationRunNowOptions = AutomationPlacementOptions & {
   executionTarget?: AutomationExecutionTarget
   actingMemberId?: string
+  nonce?: string
 }
 export type DesktopRunnerScope = OwnerScope & {
   runnerId: string
@@ -529,7 +532,7 @@ export class AutomationService {
         actingMemberId,
         automation: current.automation,
         revision,
-        nonce: randomUUID(),
+        nonce: options.nonce ?? randomUUID(),
         code: blocked.code,
         message: blocked.message,
         now,
@@ -544,7 +547,7 @@ export class AutomationService {
       trigger: "manual",
       actingMemberId,
       scheduledFor: null,
-      nonce: randomUUID(),
+      nonce: options.nonce ?? randomUUID(),
       leaseOwner: schedulerOwner,
       leaseMs: env.automations.leaseMs,
       claimDeadlineMs: AUTOMATION_MANUAL_CLAIM_WINDOW_MS,
@@ -1115,9 +1118,14 @@ export class AutomationService {
     interval.unref()
     const meeting = claimed.run.triggerContext
     const schedule = claimed.revision.schedule
+    const listenerEvent = claimed.run.trigger === "manual" && await organizationFeatureEnabled(claimed.automation.organizationId, "eventListeners")
+      ? await listenerEventForRun(claimed.run.idempotencyKey)
+      : null
     const taskAction = meeting?.kind === "calendar_meeting" && schedule.kind === "calendar"
       ? { ...action, instructions: calendarTriggerPrompt({ instructions: action.instructions, trigger: schedule, meeting }) }
-      : action
+      : listenerEvent
+        ? { ...action, instructions: listenerEventPrompt({ instructions: action.instructions, ...listenerEvent }) }
+        : action
     const organizationId = claimed.automation.organizationId
     const agentId = claimed.automation.agentId
     const memberId = claimed.actingMemberId ?? claimed.automation.ownerMemberId
