@@ -5,7 +5,7 @@ import { db } from "../db.js"
 import { isLiteLlmProviderId, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
 import { createInferenceEgressFetch, logoutAwsSso } from "@openwork-ee/gateway-upstreams"
 import { revokeGoogleToken } from "./inference-provider-google-oauth.js"
-import { providerMemberSignInMethod, providerMemberSignInScope, sameMemberSignInConfiguration } from "./gateway-member-sign-in.js"
+import { providerMemberSignInMethod, providerMemberSignInScope, sameMemberSignInConfiguration, sameMemberSignInScope } from "./gateway-member-sign-in.js"
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type MemberId = typeof MemberTable.$inferSelect.id
@@ -86,7 +86,7 @@ export async function lockMemberOAuthAuthorization(tx: Tx, provider: Provider, s
   const [current] = await tx.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.id, provider.id)).for("update")
   if (!current || current.status !== "active" || !(providerMemberSignInMethod(current) || isLiteLlmProviderId(current.provider_id) || isTrueFoundryProviderId(current.provider_id))
     || current.organization_id !== provider.organization_id || current.provider_id !== provider.provider_id
-    || providerMemberSignInScope(current) !== providerMemberSignInScope(provider)) return false
+    || !sameMemberSignInScope(providerMemberSignInScope(current), providerMemberSignInScope(provider))) return false
   const [currentSet] = await tx.select().from(GatewayCredentialSetTable).where(eq(GatewayCredentialSetTable.id, set.id)).for("update")
   if (!currentSet || currentSet.gateway_provider_id !== provider.id || currentSet.status !== "active" || currentSet.credential_mode !== "member"
     || !sameMemberSignInConfiguration(currentSet, set)) return false

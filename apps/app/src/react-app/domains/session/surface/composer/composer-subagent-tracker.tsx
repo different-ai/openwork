@@ -12,23 +12,28 @@ import {
 import { isTaskToolPart, taskChildSessionId, type TaskToolPart } from "@/lib/build-in-tools"
 import { useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store"
 import { REMOTE_SESSION_STATUS_THREADS_MAX } from "@openwork/types/automations"
-import { readDenSettings } from "@/app/lib/den"
 import {
+  mergeRemoteThreadStart,
   remoteFollowUpMatches,
-  remoteToolCallStartedAt,
   type RemoteThreadFollowUp,
   type RemoteThreadStart,
 } from "@/lib/remote-session-thread"
-import { remoteThreadFollowUpsInParts, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
+import {
+  remoteThreadActivitiesInParts,
+  remoteThreadFollowUpsInParts,
+} from "@/lib/remote-thread-starts"
 import { RemoteTrackerRow } from "@/react-app/domains/session/remote-threads/remote-tracker-row"
 import {
   REMOTE_THREAD_FOLLOW_MAX_MS,
+  fetchBoundRemoteSessions,
   remoteThreadAwaitingFollowUp,
   reviveRemoteThreads,
+  useRemoteThreadOrganization,
   useRemoteThreadStore,
   type RemoteThreadEntry,
   type RemoteThreadOwner,
 } from "@/react-app/domains/session/remote-threads/remote-thread-store"
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
 import { formatElapsedSeconds } from "@/lib/tool-call-duration"
 import { cn } from "@/lib/utils"
 import { t } from "@/i18n"
@@ -123,17 +128,21 @@ export function useComposerSubagentParts(
 export type RemoteTrackerTask = { start: RemoteThreadStart; startedAt: number | null }
 
 export function currentTurnRemoteTasks(messages: readonly UIMessage[]): RemoteTrackerTask[] {
-  const seen = new Set<string>()
-  const tasks: RemoteTrackerTask[] = []
+  const tasks = new Map<string, RemoteTrackerTask>()
   for (const message of messages.slice(currentTurnStart(messages))) {
     if (message.role !== "assistant") continue
-    for (const { start, part } of remoteThreadStartsInParts(message.parts)) {
-      if (seen.has(start.key)) continue
-      seen.add(start.key)
-      tasks.push({ start, startedAt: remoteToolCallStartedAt(part) })
+    for (const { start, kind, startedAt } of remoteThreadActivitiesInParts(message.parts)) {
+      if (kind !== "create" && kind !== "interaction") continue
+      const existing = tasks.get(start.key)
+      tasks.set(
+        start.key,
+        existing
+          ? { start: mergeRemoteThreadStart(existing.start, start), startedAt: latest(existing.startedAt, startedAt) }
+          : { start, startedAt },
+      )
     }
   }
-  return tasks
+  return [...tasks.values()]
 }
 
 export type ConversationRemoteTasks = {
@@ -148,22 +157,41 @@ function latest(left: number | null, right: number | null): number | null {
 
 export function conversationRemoteTasks(messages: readonly UIMessage[], now = Date.now()): ConversationRemoteTasks {
   const turnStart = currentTurnStart(messages)
-  const current = currentTurnRemoteTasks(messages)
-  const currentKeys = new Set(current.map((task) => task.start.key))
+  const currentMap = new Map<string, RemoteTrackerTask>()
+  for (const task of currentTurnRemoteTasks(messages)) currentMap.set(task.start.key, task)
   const earlier = new Map<string, RemoteTrackerTask>()
   const allFollowUps: RemoteThreadFollowUp[] = []
   const followUps: RemoteThreadFollowUp[] = []
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return
     if (index < turnStart) {
-      for (const { start, part } of remoteThreadStartsInParts(message.parts)) {
-        if (!currentKeys.has(start.key) && !earlier.has(start.key)) earlier.set(start.key, { start, startedAt: remoteToolCallStartedAt(part) })
+      for (const { start, kind, startedAt } of remoteThreadActivitiesInParts(message.parts)) {
+        if (kind !== "create" && kind !== "interaction") continue
+        const currentTask = currentMap.get(start.key)
+        if (currentTask) {
+          currentMap.set(start.key, {
+            start: kind === "create" ? mergeRemoteThreadStart(start, currentTask.start) : mergeRemoteThreadStart(currentTask.start, start),
+            startedAt: latest(currentTask.startedAt, startedAt),
+          })
+          continue
+        }
+        const existing = earlier.get(start.key)
+        earlier.set(
+          start.key,
+          existing
+            ? {
+                start: kind === "create" ? mergeRemoteThreadStart(start, existing.start) : mergeRemoteThreadStart(existing.start, start),
+                startedAt: latest(existing.startedAt, startedAt),
+              }
+            : { start, startedAt },
+        )
       }
     }
     const sent = remoteThreadFollowUpsInParts(message.parts)
     allFollowUps.push(...sent)
     if (index >= turnStart) followUps.push(...sent)
   })
+  const current = [...currentMap.values()]
   const candidates = [...earlier.values()]
     .map((task) => ({
       ...task,
@@ -177,11 +205,17 @@ export function conversationRemoteTasks(messages: readonly UIMessage[], now = Da
   return { current, earlier: candidates, followUps }
 }
 
-function remoteEntryListed(entry: RemoteThreadEntry, followUps: readonly RemoteThreadFollowUp[], now: number): boolean {
+function remoteEntryListed(
+  entry: RemoteThreadEntry,
+  followUps: readonly RemoteThreadFollowUp[],
+  now: number,
+  includeSettled = false,
+): boolean {
   if (!entry.status) return false
   if (followUps.some((followUp) => remoteFollowUpMatches(followUp, entry.start, entry.status?.sessionId ?? null))) return true
   if (remoteThreadAwaitingFollowUp(entry, now)) return true
   const state = entry.status?.state
+  if (includeSettled && state === "idle") return true
   return state !== undefined && state !== "idle" && state !== "error"
 }
 
@@ -191,52 +225,71 @@ export function selectComposerRemoteTasks(
   organizationId: string | null,
   now: number,
   owner?: RemoteThreadOwner,
+  options?: ReadonlySet<string> | { retained?: ReadonlySet<string>; includeSettled?: boolean },
 ): RemoteTrackerTask[] {
+  const retained = options ? ("has" in options ? options : options.retained) : undefined
+  const includeSettled = options && !("has" in options) ? options.includeSettled === true : false
   const listable = (entry: RemoteThreadEntry | undefined): entry is RemoteThreadEntry =>
-    Boolean(entry && organizationId && entry.organizationId === organizationId && remoteEntryListed(entry, tasks.followUps, now))
+    Boolean(entry && organizationId && entry.organizationId === organizationId
+      && (retained?.has(entry.start.key) || remoteEntryListed(entry, tasks.followUps, now, includeSettled)))
   const listed = tasks.earlier.filter((task) => listable(threads[task.start.key]))
   const known = new Set([...tasks.earlier, ...tasks.current].map((task) => task.start.key))
-  const ownerKey = owner ? `${owner.workspaceId}:${owner.sessionId}` : null
-  const followed = ownerKey === null ? [] : Object.values(threads)
-    .filter((entry) => !known.has(entry.start.key) && Object.hasOwn(entry.owners, ownerKey) && listable(entry))
+  const owned = !owner ? [] : Object.values(threads)
+    .filter((entry) => !known.has(entry.start.key)
+      && Object.values(entry.owners).some((candidate) => candidate.sessionId === owner.sessionId)
+      && listable(entry))
     .sort((left, right) => (left.activeSince ?? left.firstSeenAt) - (right.activeSince ?? right.firstSeenAt))
     .map((entry) => ({ start: entry.start, startedAt: entry.activeSince }))
-  return [...followed, ...listed.reverse(), ...tasks.current]
+  return [...owned, ...listed.reverse(), ...tasks.current]
 }
 
 const NO_FOLLOW_UPS: readonly RemoteThreadFollowUp[] = []
 
-export function useComposerRemoteTasks(messages: readonly UIMessage[], owner: RemoteThreadOwner): RemoteTrackerTask[] {
+export function useComposerRemoteTasks(messages: readonly UIMessage[], owner: RemoteThreadOwner, parentActive: boolean): RemoteTrackerTask[] {
+  const liveSyncEnabled = useDesktopFeature("remoteSessionLiveSync")
   const tasks = useMemo<ConversationRemoteTasks>(
     () => conversationRemoteTasks(messages),
     [messages],
   )
-  const organizationId = readDenSettings().activeOrgId?.trim() || null
+  const organizationId = useRemoteThreadOrganization()
   const { workspaceId, sessionId } = owner
   const earlierSignature = tasks.earlier.map((task) => task.start.key).join("\n")
   const latestTasks = useRef(tasks)
   latestTasks.current = tasks
   useEffect(() => {
+    if (liveSyncEnabled) {
+      if (organizationId && sessionId) void fetchBoundRemoteSessions(sessionId)
+      return
+    }
     if (!earlierSignature || !organizationId) return
     const store = useRemoteThreadStore.getState()
     const stops = latestTasks.current.earlier.map((task) => store.watch(task.start, { owner: { workspaceId, sessionId }, organizationId, startedAt: task.startedAt }))
     return () => { for (const stop of stops) stop() }
-  }, [earlierSignature, organizationId, workspaceId, sessionId])
+  }, [liveSyncEnabled, earlierSignature, organizationId, workspaceId, sessionId])
   const followUps = tasks.followUps.length > 0 ? tasks.followUps : NO_FOLLOW_UPS
   const matchSignature = useRemoteThreadStore((state) => followUps.length === 0 ? ""
     : Object.values(state.threads).map((entry) => `${entry.start.key}=${entry.status?.sessionId ?? entry.start.sessionId ?? ""}`).sort().join("\n"))
   useEffect(() => {
-    if (followUps.length > 0) reviveRemoteThreads(followUps)
-  }, [followUps, matchSignature])
+    if (!liveSyncEnabled && followUps.length > 0) reviveRemoteThreads(followUps)
+  }, [liveSyncEnabled, followUps, matchSignature])
+  const scope = JSON.stringify([organizationId, workspaceId, sessionId, currentTurnKey(messages), liveSyncEnabled])
+  const kept = useRef({ scope, ids: new Set<string>() })
   const listedSignature = useRemoteThreadStore((state) =>
-    selectComposerRemoteTasks(tasks, state.threads, organizationId, Date.now(), owner).map((task) => task.start.key).join("\n"))
-  return useMemo(() => {
+    selectComposerRemoteTasks(tasks, state.threads, organizationId, Date.now(), owner, {
+      retained: parentActive && kept.current.scope === scope ? kept.current.ids : undefined,
+      includeSettled: liveSyncEnabled,
+    }).map((task) => task.start.key).join("\n"))
+  const listed = useMemo(() => {
     if (!listedSignature) return []
     const keys = new Set(listedSignature.split("\n"))
     const threads = useRemoteThreadStore.getState().threads
-    return selectComposerRemoteTasks(tasks, threads, organizationId, Date.now(), { workspaceId, sessionId })
-      .filter((task) => keys.has(task.start.key))
-  }, [tasks, listedSignature, organizationId, workspaceId, sessionId])
+    return selectComposerRemoteTasks(tasks, threads, organizationId, Date.now(), { workspaceId, sessionId }, {
+      retained: keys,
+      includeSettled: liveSyncEnabled,
+    }).filter((task) => keys.has(task.start.key))
+  }, [tasks, listedSignature, organizationId, workspaceId, sessionId, liveSyncEnabled])
+  kept.current = { scope, ids: new Set(listed.map((task) => task.start.key)) }
+  return listed
 }
 
 export function subagentTrackerSummary(kinds: readonly SubagentTrackerKind[]): { kind: SubagentTrackerKind; text: string }[] {
@@ -294,10 +347,10 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const anyAttention = current.includes("attention")
   const settled = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped" || kind === "error")
   const allQuiet = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped")
-  const expanded = manualExpanded ?? (anyAttention || (!allQuiet && ids.length <= 3))
+  const expanded = manualExpanded ?? (anyAttention || ((!allQuiet || remoteTasks.length > 0) && ids.length <= 3))
   const summary = subagentTrackerSummary(current)
 
-  if (ids.length === 0 || (!props.parentActive && settled)) return null
+  if (ids.length === 0 || (!props.parentActive && settled && remoteTasks.length === 0)) return null
   const unresolved = !props.parentActive && current.length < ids.length
 
   return (

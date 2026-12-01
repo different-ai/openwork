@@ -4,6 +4,8 @@ import { ArrowUp, Check, ChevronDown, CircleAlert, Copy, FileText, Globe, Lock, 
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { calmChat, computerTabLabel, computerViews, setWorkbotHost, workbotHost, type WorkbotHost } from "./host";
 import { OpenWorkMark } from "./mark";
+import { createCloudCodingApprovals, useCloudCodingApprovals } from "./cloud-coding-approvals";
+import { CloudCodingApprovalCard } from "./cloud-coding-card";
 import { chatTitle, RemoveChatButton, SideChatTitle, useChatLocation } from "./chats";
 import { DesktopNavigation, MobileNavigation, type NavigationProps } from "./navigation";
 import { ProfileSheet, type ProfileTab } from "./profile-sheet";
@@ -19,6 +21,7 @@ import {
   useWorkbotLive,
   useWorkbotLiveStatus,
   useWorkbotLiveText,
+  useWorkbotSessions,
   useWorkbotThread,
   WorkbotChatProvider,
   WorkbotSendError,
@@ -50,7 +53,17 @@ import { WorkbotDocuments } from "./documents";
 import { DeviceComputerNavigationContext, WorkbotDevices } from "./devices";
 import { LastGlimpse, LiveGlimpse, WorkbotComputer } from "./computer";
 import { readBrowserSkillRunPrompt, type BrowserTeachingContext } from "@openwork/types/browser-demonstration";
+import {
+  conversationMentionAtCaret,
+  filterMemberSessions,
+  memberSessionToConversationReference,
+  replaceConversationMention,
+  type ConversationMentionTrigger,
+  type ConversationReference,
+} from "@openwork/types/conversation-references";
+import type { MemberSession } from "@openwork/types/den/remote-sessions";
 import { readWorkbotCorrectionPrompt, workbotCorrectionPrompt, workbotContextLabel, workbotViewContextSchema, type WorkbotViewContext } from "@openwork/types/workbot-context";
+import { ConversationMentionMenu, ConversationReferenceChips, SentConversationReferences } from "./conversation-mentions";
 import type { DocumentOpenOutcome, DocumentOpenRequest } from "@openwork/documents";
 import { ComputerNavigationContext, DockedChat, DocumentNavigationContext, DocumentNavigationStatus, DocumentOffers, type DocumentNavigationState, OpenDocumentContext, SentContext, TeachingNavigationContext, TeachingOffer, useWideScreen, WorkspaceNavigationContext } from "./workspace";
 import { useQueryClient } from "@tanstack/react-query";
@@ -108,6 +121,7 @@ export function WorkbotScreen({ host }: { host: WorkbotHost }) {
     clearTimeout(disposeComposers.current);
     return () => { disposeComposers.current = setTimeout(() => { for (const owner of composers.values()) owner.dispose(); }, 0); };
   }, [composers]);
+  const approvals = useMemo(() => createCloudCodingApprovals((path, init) => workbotHost().requestJson(path, init)), [host.identity?.organizationId, host.identity?.principalId]);
   const [workspaceDrafts, setWorkspaceDrafts] = useState(false);
   const [chat, openChat] = useChatLocation(sideChats, workspaceDrafts ? () => false : undefined);
   const chats = useWorkbotChats(sideChats);
@@ -125,14 +139,14 @@ export function WorkbotScreen({ host }: { host: WorkbotHost }) {
     <div ref={viewport} className="workbot-viewport">
     <WorkbotChatProvider value={chat}>
       <BrowserExperience key={`${host.identity?.organizationId ?? ""}:${host.identity?.principalId ?? ""}:${chat ?? "main"}`}>
-        <ChatScreen host={host} composerState={composer} position={position} navigation={navigation} onDraftsChange={setWorkspaceDrafts} />
+        <ChatScreen host={host} approvalStore={approvals} composerState={composer} position={position} navigation={navigation} onDraftsChange={setWorkspaceDrafts} />
       </BrowserExperience>
     </WorkbotChatProvider>
     </div>
   );
 }
 
-function ChatScreen({ host, composerState, position, navigation, onDraftsChange }: { host: WorkbotHost; composerState: ComposerState; position: ConversationScrollState; navigation: ChatNavigation | null; onDraftsChange(dirty: boolean): void }) {
+function ChatScreen({ host, approvalStore, composerState, position, navigation, onDraftsChange }: { host: WorkbotHost; approvalStore: ReturnType<typeof createCloudCodingApprovals>; composerState: ComposerState; position: ConversationScrollState; navigation: ChatNavigation | null; onDraftsChange(dirty: boolean): void }) {
   const { user } = host;
   const side = navigation?.chat != null;
   const queryClient = useQueryClient();
@@ -285,6 +299,12 @@ function ChatScreen({ host, composerState, position, navigation, onDraftsChange 
   const filesEnabled = data?.filesEnabled ?? false;
   const activityNow = useTaskClock(data?.turns);
   const liveStatus = useWorkbotLiveStatus(stream.live);
+  const approvals = useCloudCodingApprovals(approvalStore, { ...host.identity, open: data !== null && (tab === "home" || (browserChat && wideScreen && tab === "computer")), busy: data?.status === "busy" || greetingAwaited || pending.some(entry => !entry.failed) });
+  const approvalCards = approvals.entries.length || approvals.error ? <div className="max-h-[45dvh] overflow-y-auto">
+    {approvals.error && <ErrorLine action={{ label: "Retry", onClick: () => void approvalStore.refresh() }}>{approvals.error}</ErrorLine>}
+    {approvals.entries.map(entry => <CloudCodingApprovalCard key={entry.approval.id} entry={entry} icons={host.appIcons("GitHub", "github.com")}
+      onDecide={decision => void approvalStore.decide(entry.approval.id, decision)} onRetry={() => void approvalStore.retry(entry.approval.id)} onDismiss={() => approvalStore.dismiss(entry.approval.id)} />)}
+  </div> : null;
   const remote = useWorkbotRemoteJobs(data !== null, { follow: true });
   const watcherKey = [...remoteWatcherTaskIds(remote.data?.jobs ?? [])].join("\n");
   const watcherIds = useMemo(() => new Set(watcherKey ? watcherKey.split("\n") : []), [watcherKey]);
@@ -387,7 +407,12 @@ function ChatScreen({ host, composerState, position, navigation, onDraftsChange 
   const sendPending = (id: string, again = false) => {
     sentFrom.current.set(id, viewRef.current);
     return composerState.send(id, async (entry, attachments) => {
-      const input = { text: entry.text, context: entry.context, attachments };
+      const input = {
+        text: entry.text,
+        context: entry.context,
+        attachments,
+        ...(host.conversationMentions && entry.references.length > 0 ? { references: entry.references } : {}),
+      };
       if (entry.correctionOf) await editMessage.mutateAsync({ ...input, id: entry.correctionOf, newId: entry.id });
       else await send.mutateAsync({ ...input, id: entry.id, ...(entry.teachingId ? { teachingId: entry.teachingId, teachingStepId: entry.teachingStepId } : {}) });
       void queryClient.invalidateQueries({ queryKey: workbotFilesKey });
@@ -415,7 +440,7 @@ function ChatScreen({ host, composerState, position, navigation, onDraftsChange 
     if (!trimmed && turn.attachments.length === 0) return;
     const context = shares(turn.context) ? turn.context : undefined;
     const correctionReference = { messageId: `wb_${turn.id}`, quote: readWorkbotCorrectionPrompt(turn.text).text.slice(0, 1000), sentAt: turn.sentAt };
-    const id = composerState.enqueue({ id: newMessageId(), text: trimmed, context, correctionOf: turn.id, correctionReference, attachments: turn.attachments });
+    const id = composerState.enqueue({ id: newMessageId(), text: trimmed, context, references: turn.references, correctionOf: turn.id, correctionReference, attachments: turn.attachments });
     sendPending(id);
   };
 
@@ -449,8 +474,9 @@ function ChatScreen({ host, composerState, position, navigation, onDraftsChange 
       requestAnimationFrame(() => requestAnimationFrame(focusComposer));
     } : null;
     const attached = askContext && !browserPreview?.visible ? <AttachedContext context={askContext} onRemove={() => setAskContext(null)} /> : null;
-    const composer = <DraftComposer state={composerState} teaching={teaching} name={name} busy={busy} stopping={stop.isPending} filesEnabled={filesEnabled}
-      onSend={text => submit(text)} onStop={() => stop.mutate()} autoFocus={false} disabled={!data && !loading} />;
+    const composer = <>{approvalCards}<DraftComposer state={composerState} teaching={teaching} name={name} busy={busy} stopping={stop.isPending} filesEnabled={filesEnabled}
+      conversationMentions={host.conversationMentions === true}
+      onSend={text => submit(text)} onStop={() => stop.mutate()} autoFocus={false} disabled={!data && !loading} /></>;
     const firstName = user?.name?.trim().split(/\s+/)[0] ?? null;
     const home = !data && !loading ? <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center text-[13px] text-[var(--wb-muted)]" role="status"><p>Couldn't load your conversation.</p><button type="button" className="rounded-lg px-3 py-2 underline focus-visible:shadow-[var(--wb-focus)]" onClick={() => void thread.refetch()}>Try again</button></div>
       : welcome === "showing" ? <Welcome name={name} firstName={firstName} onBegin={() => { if (start.isIdle) { setGreetingAwaited(true); start.mutate(); } }} onDone={() => setWelcome("done")} />
@@ -562,17 +588,19 @@ function ChatScreen({ host, composerState, position, navigation, onDraftsChange 
     );
   }
   const starting = empty && (start.isPending || (greetingAwaited && start.data?.started === true));
-  const composer = (
+  const composer = (<>
+    {approvalCards}
     <DraftComposer
       state={composerState}
       name={shown.name}
       busy={busy}
       stopping={stop.isPending}
       filesEnabled={filesEnabled}
+      conversationMentions={host.conversationMentions === true}
       onSend={(text) => submit(text)}
       onStop={() => stop.mutate()}
     />
-  );
+  </>);
 
   const chatId = navigation?.chat ?? null;
   const floating = !(empty && (side || !starting));
@@ -1231,6 +1259,7 @@ function OwnMessage(props: {
   return (
     <div className="flex flex-col items-end gap-1">
       <SentContext context={turn.context} />
+      <SentConversationReferences references={turn.references} />
       <UserBubble text={turn.text} reaction={turn.reaction} muted={props.failed} action={props.failed ? undefined : <EditButton disabled={!props.canChange} onClick={() => setMode("editing")} />} />
       {error ? <ErrorLine align="end">{error}</ErrorLine> : null}
     </div>
@@ -1321,6 +1350,7 @@ function pendingTurn(entry: Pending): WorkbotTurn {
     id: entry.id,
     text: entry.correctionReference ? workbotCorrectionPrompt(readBrowserSkillRunPrompt(entry.text), entry.correctionReference) : readBrowserSkillRunPrompt(entry.text),
     context: entry.context,
+    references: entry.references,
     navigation: [],
     sentAt: entry.sentAt,
     finishedAt: null,
@@ -1916,9 +1946,22 @@ function TaskCards({ tasks, onRetry, canRetry }: { tasks: WorkbotTask[]; onRetry
   );
 }
 
-function DraftComposer({ state, ...props }: { state: ComposerState } & Omit<Parameters<typeof WorkbotComposer>[0], "text" | "onText" | "uploads" | "onFiles" | "onRemoveUpload" | "onRetryUpload">) {
+function DraftComposer({ state, ...props }: { state: ComposerState } & Omit<Parameters<typeof WorkbotComposer>[0], "text" | "onText" | "uploads" | "references" | "onAddReference" | "onRemoveReference" | "onFiles" | "onRemoveUpload" | "onRetryUpload">) {
   const draft = useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot);
-  return <WorkbotComposer {...props} text={draft.text} onText={state.setText} uploads={draft.uploads} onFiles={state.add} onRemoveUpload={state.removeUpload} onRetryUpload={state.retryUpload} />;
+  return (
+    <WorkbotComposer
+      {...props}
+      text={draft.text}
+      onText={state.setText}
+      uploads={draft.uploads}
+      references={draft.references}
+      onAddReference={state.addReference}
+      onRemoveReference={state.removeReference}
+      onFiles={state.add}
+      onRemoveUpload={state.removeUpload}
+      onRetryUpload={state.retryUpload}
+    />
+  );
 }
 
 export function WorkbotComposer(props: {
@@ -1931,7 +1974,11 @@ export function WorkbotComposer(props: {
   busy: boolean;
   stopping: boolean;
   filesEnabled: boolean;
+  conversationMentions?: boolean;
   uploads: Upload[];
+  references?: readonly ConversationReference[];
+  onAddReference?: (reference: ConversationReference) => void;
+  onRemoveReference?: (key: string) => void;
   onFiles: (files: FileList | File[]) => void;
   onRemoveUpload: (key: string) => void;
   onRetryUpload: (key: string) => void;
@@ -1939,13 +1986,52 @@ export function WorkbotComposer(props: {
   onStop: () => void;
 }) {
   const { text } = props;
+  const references = props.references ?? [];
+  const mentionsEnabled = props.conversationMentions === true && !props.disabled;
   const browserPreview = useBrowserPreview();
   const input = useRef<HTMLTextAreaElement>(null);
   const touch = useTouchKeyboard();
   const dictation = useNativeDictation({ enabled: !props.disabled, text, onText: props.onText,
     selection: () => ({ start: input.current?.selectionStart ?? text.length, end: input.current?.selectionEnd ?? text.length }),
     focusInput: () => input.current?.focus() });
+  const [mentionTrigger, setMentionTrigger] = useState<ConversationMentionTrigger | null>(null);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [highlighted, setHighlighted] = useState(0);
+  const mentionOpen = mentionsEnabled && mentionTrigger !== null && dismissedAt !== mentionTrigger.start;
+  const sessionsQuery = useWorkbotSessions(mentionOpen);
+  const selectedKeys = useMemo(() => new Set(references.map((item) => item.key)), [references]);
+  const matchedSessions = useMemo(
+    () => (mentionOpen && sessionsQuery.data ? filterMemberSessions(sessionsQuery.data.sessions, mentionTrigger.query, { excludeKeys: selectedKeys }) : []),
+    [mentionOpen, sessionsQuery.data, mentionTrigger?.query, selectedKeys],
+  );
+  const activeHighlighted = highlighted < matchedSessions.length ? highlighted : 0;
+  const syncMention = useCallback((value: string, caret: number | null | undefined) => {
+    if (!mentionsEnabled) {
+      setMentionTrigger(null);
+      return;
+    }
+    const next = conversationMentionAtCaret(value, caret ?? value.length);
+    setMentionTrigger(next);
+    setHighlighted(0);
+    if (!next || (dismissedAt !== null && next.start !== dismissedAt)) setDismissedAt(null);
+  }, [mentionsEnabled, dismissedAt]);
+  const selectConversation = useCallback((session: MemberSession) => {
+    const reference = memberSessionToConversationReference(session);
+    if (!reference || !mentionTrigger) return;
+    props.onAddReference?.(reference);
+    const updated = replaceConversationMention(text, mentionTrigger, reference.title);
+    props.onText(updated.text);
+    setMentionTrigger(null);
+    setDismissedAt(null);
+    requestAnimationFrame(() => {
+      const node = input.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(updated.caret, updated.caret);
+    });
+  }, [mentionTrigger, props, text]);
   const hasFiles = props.uploads.length > 0;
+  const hasReferences = references.length > 0;
   const canSend = text.trim().length > 0 || (hasFiles && props.uploads.every((upload) => upload.status !== "failed"));
 
   useLayoutEffect(() => {
@@ -1966,10 +2052,37 @@ export function WorkbotComposer(props: {
 
   const sendNow = () => {
     if (!canSend || props.disabled) return;
+    setMentionTrigger(null);
+    setDismissedAt(null);
     props.onSend(dictation.commit());
     input.current?.focus();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionOpen) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissedAt(mentionTrigger.start);
+        return;
+      }
+      if (matchedSessions.length > 0) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setHighlighted((activeHighlighted + 1) % matchedSessions.length);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setHighlighted((activeHighlighted - 1 + matchedSessions.length) % matchedSessions.length);
+          return;
+        }
+        if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          const chosen = matchedSessions[activeHighlighted] ?? matchedSessions[0];
+          if (chosen) selectConversation(chosen);
+          return;
+        }
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && !touch) {
       event.preventDefault();
       sendNow();
@@ -1983,12 +2096,25 @@ export function WorkbotComposer(props: {
     props.onFiles(event.clipboardData.files);
   };
   const showStop = props.busy && !canSend;
-  const multiline = hasFiles || text.includes("\n") || text.length > 70;
-  const stacked = hasFiles || props.teaching !== undefined;
+  const multiline = hasFiles || hasReferences || text.includes("\n") || text.length > 70;
+  const stacked = hasFiles || hasReferences || props.teaching !== undefined;
   const teachingPhase = props.teaching?.phase === "recording" ? `Teaching ${props.name}` : props.teaching?.phase === "paused" ? "Recording paused · Still teaching" : "Reviewing the skill";
 
   return <>
     {browserPreview?.visible && browserPreview.context ? <button type="button" aria-pressed={browserPreview.includeContext} onClick={() => browserPreview.setIncludeContext(!browserPreview.includeContext)} title={browserPreview.includeContext ? "Exclude this tab from your next message" : "Tell Workbot which tab you're on"} className={`mb-2 max-w-full truncate rounded-full px-2.5 py-1 text-[12px] text-[var(--wb-muted)] hover:bg-[var(--wb-chip)] focus-visible:outline-none focus-visible:shadow-[var(--wb-focus)] ${browserPreview.includeContext ? "" : "line-through"}`} data-workbot-preview-context>{workbotContextLabel(browserPreview.context)}{browserPreview.includeContext ? " · This tab" : " · Not shared"}</button> : null}
+    {mentionOpen ? (
+      <ConversationMentionMenu
+        sessions={matchedSessions}
+        data={sessionsQuery.data}
+        query={mentionTrigger.query}
+        loading={sessionsQuery.isPending}
+        error={sessionsQuery.isError}
+        highlighted={activeHighlighted}
+        onHighlight={setHighlighted}
+        onSelect={selectConversation}
+        onRetry={() => void sessionsQuery.refetch()}
+      />
+    ) : null}
     <div
       data-workbot-composer
       className={`flex bg-[var(--wb-surface)] shadow-[var(--wb-composer-shadow)] transition-[border-radius] duration-150 ${
@@ -2002,6 +2128,7 @@ export function WorkbotComposer(props: {
         <span className="min-w-0 truncate">{props.teaching.label}</span>
       </div>}
       {hasFiles ? <UploadTray uploads={props.uploads} onRemove={props.onRemoveUpload} onRetry={props.onRetryUpload} /> : null}
+      {hasReferences && props.onRemoveReference ? <ConversationReferenceChips references={references} onRemove={props.onRemoveReference} /> : null}
       <div className={stacked ? "flex w-full min-w-0 flex-1 items-end gap-1" : "contents"}>
         <AttachButton enabled={props.filesEnabled} onFiles={props.onFiles} />
         <textarea
@@ -2010,7 +2137,12 @@ export function WorkbotComposer(props: {
           rows={1}
           autoFocus={props.autoFocus ?? true}
           disabled={props.disabled}
-          onChange={(event) => dictation.edit(event.target.value)}
+          onChange={(event) => {
+            dictation.edit(event.target.value);
+            syncMention(event.target.value, event.target.selectionStart);
+          }}
+          onSelect={(event) => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+          onBlur={() => setMentionTrigger(null)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           enterKeyHint={touch ? "enter" : "send"}

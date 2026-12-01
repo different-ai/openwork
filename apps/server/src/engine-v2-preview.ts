@@ -21,6 +21,7 @@ import { MCP_READINESS_RPC_ID } from "./opencode-v2-mcp-readiness.js";
 import { captureServerException } from "./telemetry.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -33,6 +34,7 @@ import {
   installOpencodeV2Binary,
   type ManagedOpencodeV2Server,
   type OpencodeV2ProviderSpec,
+  UNSET_API_KEY,
 } from "./managed-opencode-v2.js";
 import { resolveOpencodeModelsUrl } from "./opencode-models-url.js";
 import { runtimeStorageDir } from "./runtime-db.js";
@@ -76,7 +78,6 @@ export type { EngineV2SkippedProvider, EngineV2SkippedProviderReason } from "./o
 
 const OPENCODE_V2_VERSION = constants.opencodeV2Version;
 const PREVIEW_STATE_FILE = "engine-v2-preview.json";
-const UNSET_API_KEY = "openwork-engine-v2-preview-unset";
 const CATALOG_MIRROR_TIMEOUT_MS = 60_000;
 export const ENGINE_V2_UPKEEP_WAITS: Readonly<Record<"providerPushJoinMs" | "workspaceProviderReadyMs" | "mcpRetryMs" | "mcpHealthMs" | "engineRestartMs" | "engineRestartMaxMs", number>> = Object.freeze({
   providerPushJoinMs: 10_000,
@@ -596,7 +597,7 @@ export function mapRuntimeMcpToV2(value: unknown, name?: string): Record<string,
   } : value.oauth === false ? false : undefined;
   const headers = strings(value.headers);
   return { type: "remote", url: value.url,
-    headers: name === "openwork-cloud" ? withClientCapability(headers, CONNECT_NATIVE_SKILLS_CAPABILITY) : headers,
+    headers: name === "openwork-cloud" ? withCloudCodingWorkerProof(withClientCapability(headers, CONNECT_NATIVE_SKILLS_CAPABILITY)) : headers,
     ...(name === "openwork-cloud" ? { protocol: "auto" } : {}),
     ...(oauth === undefined ? {} : { oauth }), ...shared };
 }

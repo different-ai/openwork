@@ -456,10 +456,11 @@ Each data store sits next to the service that owns it. Dashed links are optional
 | Inference usage | Den MySQL (Gateway request log) | Identity, model, token counts, cost and status. No prompt or response bodies in the normal request log. |
 | Audit records | Den MySQL | Structured actions and outcomes. Coverage depends on the operation and organization settings. |
 | Session index | Den MySQL | Metadata, including the plaintext chat title. Not the full transcript. |
+| Remote task transcript tails | Den MySQL (`remote_session_tail`), optionally cached in Redis when configured | Short-lived recent tail (last 20 messages, 32 KB write cap) for fast opens across restarts and devices. Expires 24 hours after the last update (enforced on read and purged by a 15-minute batch sweep) and is deleted immediately on computer disconnect, session detach, and organization or member removal. Retained when a single device signs out so the user's other devices keep fast opens. |
 | Automation results | Den MySQL | Run status, a result summary, and an encrypted validated result. |
 | Cached session data | Redis (optional) | `rediss://` (TLS) required for non-local Redis unless explicitly overridden for a trusted private network. |
 | Computer files | Daytona or Freestyle | Third-party environment per conversation; separate from the authoritative chat history but may contain conversation-derived files. |
-| Error reports and analytics | Sentry (optional, per service) and PostHog (optional desktop analytics) | Each service's reporting is configured separately. OpenWork Enterprise desktop builds send neither. Error reports may contain sensitive text. Turning off desktop analytics does not stop all first-party usage reporting to Den. |
+| Error reports and analytics | Sentry (optional, per service) and PostHog (optional desktop analytics; optional Den product events) | Each service's reporting is configured separately. Den product events carry ids and categories only, never emails, names or content, and are sent only when a PostHog key is configured. OpenWork Enterprise desktop builds send neither. Error reports may contain sensitive text. Turning off desktop analytics does not stop all first-party usage reporting to Den. |
 | Prompts sent for inference or tools | Model providers and called services | Governed by each provider's own terms, retention and region. |
 
 ## Trust boundaries in one list

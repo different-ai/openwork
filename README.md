@@ -20,7 +20,7 @@ The desktop app is there when you want a dedicated workspace, but it is not requ
 
 - **Free and open source.** The desktop app is MIT-licensed; no OpenWork account is required to use it locally.
 - **Any model.** Bring your own API key, sign in with ChatGPT, or run local models through Ollama or any OpenAI-compatible server. See [Add a custom LLM](https://openworklabs.com/docs/start-here/connect-your-stack/add-a-custom-llm).
-- **Runs on macOS, Windows, and Linux** as a desktop app — not a CLI.
+- **Runs on macOS, Windows, and Linux** as a desktop app. Organization admins can also manage their teams from a terminal with the [OpenWork CLI](./packages/docs/cloud/cli.mdx).
 - **Your files stay local.** Cloud is optional.
 - **Share skills and MCP servers with your team.** See [Share skills with your team](https://openworklabs.com/docs/start-here/do-work-with-it/share-your-setup) and [Shared MCP connections](https://openworklabs.com/docs/cloud/share-with-your-team/shared-mcp-connections).
 - **Self-host** the team control plane on your own infrastructure. See [Self-host](https://openworklabs.com/docs/start-here/self-host).

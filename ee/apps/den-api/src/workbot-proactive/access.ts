@@ -55,7 +55,7 @@ export async function listAgentCandidates(): Promise<{ organizationId: DenTypeId
     const members = await db
       .select({ id: MemberTable.id })
       .from(MemberTable)
-      .where(and(eq(MemberTable.organizationId, organization.id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false)))
+      .where(and(eq(MemberTable.organizationId, organization.id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false), isNull(MemberTable.sponsorMemberId)))
     candidates.push({ organizationId: organization.id, memberIds: members.map((member) => member.id) })
   }
   return candidates

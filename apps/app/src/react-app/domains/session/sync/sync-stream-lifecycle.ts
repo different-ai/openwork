@@ -35,6 +35,15 @@ export type SyncStreamLifecycle = {
   dispose: () => void;
 };
 
+let checkRetiredErrorFence: (() => boolean) | undefined;
+
+export function registerRetiredErrorFence(check: () => boolean): () => void {
+  checkRetiredErrorFence = check;
+  return () => {
+    if (checkRetiredErrorFence === check) checkRetiredErrorFence = undefined;
+  };
+}
+
 export function startSyncStreamLifecycle(options: SyncStreamLifecycleOptions): SyncStreamLifecycle {
   const retryInitialDelayMs = options.retryInitialDelayMs ?? 1_000;
   const retryMaxDelayMs = options.retryMaxDelayMs ?? 10_000;
@@ -104,6 +113,7 @@ export function startSyncStreamLifecycle(options: SyncStreamLifecycleOptions): S
       }
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (activeConnectionController !== connectionController && checkRetiredErrorFence?.()) return;
       if (connectionController.signal.aborted || !isAuthError(error)) {
         scheduleRetry("reconnecting");
       } else if (generation !== connectGeneration) {

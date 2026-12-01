@@ -18,12 +18,28 @@ import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { z } from "zod"
 import { browserTeachingPrompt, compileBrowserDemonstration, demonstrationCommandSchema } from "@openwork/types/browser-demonstration"
+import { conversationReferencesPrompt, conversationReferencesSchema } from "@openwork/types/conversation-references"
 import { workbotContextPrompt, workbotViewContextSchema, WORKBOT_MAX_MESSAGE_CHARS, type WorkbotViewContext } from "@openwork/types/workbot-context"
 import { activationEventRequestSchema } from "@openwork/types/den/activation"
 import { mcpAppIdSchema } from "@openwork/types/mcp-app"
 import type { AppEnv, Member } from "./auth.js"
 import type { Config } from "./config.js"
-import { DenAppError, type Den } from "./den.js"
+import { DenAppError, workbotApprovalPath, type Den } from "./den.js"
+import { cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushDecisionInputSchema } from "@openwork/types/den/cloud-coding"
+
+const approvalErrorSchema = z.object({ error: z.string(), message: z.string().optional(), feature: z.literal("cloudCoding").optional() })
+
+function approvalResponse(result: { status: number; payload: unknown }, schema: z.ZodType) {
+  const headers = { "Cache-Control": "no-store" }
+  if (result.status === 200) {
+    const parsed = schema.safeParse(result.payload)
+    if (parsed.success) return Response.json(parsed.data, { headers })
+  } else if (result.status === 403 || result.status === 404 || result.status === 409) {
+    const parsed = approvalErrorSchema.safeParse(result.payload)
+    if (parsed.success) return Response.json(parsed.data, { status: result.status, headers })
+  }
+  return Response.json({ error: "approval_unavailable", message: "Workbot couldn’t reach the push approvals. Try again." }, { status: 502, headers })
+}
 import { COMPUTER_ACTION_EVENTS, createComputerReporter } from "./device-reports.js"
 import { observedRunnerFetch, reportError } from "./error-reporting.js"
 
@@ -36,6 +52,7 @@ const sendSchema = z
     timeZone: z.string().max(64).optional(),
     attachments: z.array(fileIdSchema).max(20).optional(),
     context: workbotViewContextSchema.optional(),
+    references: conversationReferencesSchema.optional(),
     teachingId: z.string().uuid().optional(),
     teachingStepId: z.number().int().positive().optional(),
   })
@@ -48,6 +65,7 @@ const editSchema = z
     timeZone: z.string().max(64).optional(),
     attachments: z.array(fileIdSchema).max(20).optional(),
     context: workbotViewContextSchema.optional(),
+    references: conversationReferencesSchema.optional(),
   })
   .strict()
 const messageTooLong = { error: "message_too_long", message: "That's too long for one message. Send it as a file instead." } as const
@@ -148,6 +166,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       workspaceAssistant: async () => member.den.workspaceAssistant,
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
       teachingNavigation: async () => member.den.browser === true && member.den.browserDemonstrations === true,
+      conversationMentions: member.den.conversationMentions === true,
       connectors: () => connectors(`${member.den.organization.id}:${member.den.memberId}`, member.accessToken),
       browserRecovery: member.den.browserRecovery,
       stepTurns: member.den.stepTurns,
@@ -182,6 +201,22 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
 
   app.use("/v1/workbot/*", input.sameOrigin, input.member, phoneAllowed)
   app.use("/v1/workbot", input.sameOrigin, input.member, phoneAllowed)
+
+  app.get(workbotApprovalPath, async c => {
+    const member = c.get("member")
+    return approvalResponse(await den.cloudCodingApprovals(member.accessToken), cloudCodingPushApprovalListSchema)
+  })
+  app.get(`${workbotApprovalPath}/:id`, async c => {
+    const member = c.get("member")
+    return approvalResponse(await den.cloudCodingApproval(member.accessToken, c.req.param("id")), cloudCodingPushApprovalSchema)
+  })
+  app.post(`${workbotApprovalPath}/:id/decision`, bodyLimit({ maxSize: 1024 }), async c => {
+    c.header("Cache-Control", "no-store")
+    const member = c.get("member")
+    const body = cloudCodingPushDecisionInputSchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: "invalid_request" }, 400)
+    return approvalResponse(await den.decideCloudCodingApproval(member.accessToken, c.req.param("id"), body.data), cloudCodingPushApprovalSchema)
+  })
   const teachingSaves = new Map<string, { markdown: string; name: string; saving: ReturnType<Den["saveBrowserSkill"]> }>()
   app.post("/v1/workbot/teaching", bodyLimit({ maxSize: 8192 }), async c => {
     c.header("Cache-Control", "no-store")
@@ -268,6 +303,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       deviceActivity: who.enabled,
       calmChat: who.enabled && who.calmChat,
       devices: who.enabled,
+      conversationMentions: who.enabled && who.conversationMentions,
       commandPalette: true,
       mobile: who.enabled && who.mobile,
       denUrl: config.denWebUrl ?? (await den.webUrl().catch(() => null)),
@@ -404,6 +440,13 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     const member = c.get("member")
     if (!member.den.enabled) return c.json({ error: "feature_disabled" }, 403)
     const result = await den.devices(member.accessToken)
+    return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
+  })
+  app.get("/v1/workbot/sessions", async (c) => {
+    c.header("Cache-Control", "no-store")
+    const member = c.get("member")
+    if (!member.den.enabled || !member.den.conversationMentions) return c.json({ error: "feature_disabled" }, 404)
+    const result = await den.sessions(member.accessToken)
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
   })
   app.post("/v1/workbot/activation/events", bodyLimit({ maxSize: 1024 }), async (c) => {
@@ -636,7 +679,8 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (scope.refused) return scope.refused
     const member = c.get("member")
     if (body.data.context && !sharesContext(member.den, body.data.context)) return c.json({ error: "feature_disabled", message: "Contextual chat is off for this workspace." }, 403)
-    if (workbotContextPrompt(body.data.text, body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
+    const references = member.den.conversationMentions ? body.data.references : undefined
+    if (workbotContextPrompt(conversationReferencesPrompt(body.data.text, references), body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
     const retryAfter = rateLimited(member.den.memberId)
     if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
     try {
@@ -661,7 +705,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         text = browserTeachingPrompt(text, annotated.value.demonstration.steps, { phase: annotated.value.demonstration.phase, stepId: focused?.id ?? annotated.value.demonstration.steps.at(-1)?.id })
         if (text.length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
       }
-      const result = await workbotFor(member).send(actorOf(member), { ...body.data, text, chat: scope.chat })
+      const result = await workbotFor(member).send(actorOf(member), { ...body.data, text, references, chat: scope.chat })
       if (!result.ok && result.code === "message_too_long") return c.json(messageTooLong, 400)
       if (!result.ok) return c.json({ error: result.code }, result.code === "unknown_file" ? 400 : 429)
       return c.json({ ok: true as const }, 202)
@@ -727,11 +771,12 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (scope.refused) return scope.refused
     const member = c.get("member")
     if (body.data.context && !sharesContext(member.den, body.data.context)) return c.json({ error: "feature_disabled", message: "Contextual chat is off for this workspace." }, 403)
-    if (workbotContextPrompt(body.data.text, body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
+    const references = member.den.conversationMentions ? body.data.references : undefined
+    if (workbotContextPrompt(conversationReferencesPrompt(body.data.text, references), body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
     const retryAfter = rateLimited(member.den.memberId)
     if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
     try {
-      const result = await workbotFor(member).editMessage(actorOf(member), { id: c.req.param("id"), ...body.data, chat: scope.chat })
+      const result = await workbotFor(member).editMessage(actorOf(member), { id: c.req.param("id"), ...body.data, references, chat: scope.chat })
       if (!result.ok && result.code === "message_too_long") return c.json(messageTooLong, 400)
       if (!result.ok) {
         const status = result.code === "unknown_message" ? 404 : result.code === "unknown_file" ? 400 : 429

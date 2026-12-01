@@ -1,8 +1,10 @@
 /** @jsxImportSource react */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
-import { Cloud, Monitor, Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
 import fuzzysort from "fuzzysort";
 import { toast } from "@/components/ui/sonner";
@@ -27,7 +29,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
-import { COMPUTER_MENTIONS } from "./computer-mentions";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
   connectSkillSlashCommandOptions,
@@ -61,6 +62,7 @@ import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { markFeatureUsed } from "@/app/lib/den";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { NativeDictationControl } from "./native-dictation-control";
+import { APP_ACTION_EVENT, appActionFromEvent } from "@/react-app/kernel/app-actions";
 import { useSessionReferencesMaybe, type SessionReferenceCandidate } from "@/components/chat/session-reference-context";
 import { formatRelativeTime, isMacPlatform } from "@/app/utils";
 import { filterSessionReferenceCandidates } from "./session-reference-search";
@@ -260,6 +262,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     mcps: false,
   });
   const [commandsLoaded, setCommandsLoaded] = useState(false);
+  const extensionPlaceholder = useSessionExtensions().composerPlaceholders.get(props.sessionId ?? "");
   const [skillsLoaded, setSkillsLoaded] = useState(Boolean(props.skills?.length));
   const [pluginsLoaded, setPluginsLoaded] = useState(Boolean(props.importedPlugins?.length));
   const [mcpLoaded, setMcpLoaded] = useState(Boolean(props.mcpServers?.length));
@@ -584,7 +587,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   useEffect(() => {
     if (!mentionSearchActive) return;
     let cancelled = false;
-    setMentionItems(COMPUTER_MENTIONS);
+    setMentionItems([]);
     void Promise.all([
       props.listAgents().catch(() => []),
       props.searchFiles(mentionQuery).catch(() => []),
@@ -592,14 +595,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       if (cancelled) return;
       const recent = props.recentFiles.slice(0, 8);
       const next: MentionItem[] = [
-        ...COMPUTER_MENTIONS,
         ...agentList.map((agent) => ({ id: `agent:${agent.name}`, kind: "agent" as const, value: agent.name, label: agent.name })),
         ...recent.map((file) => ({ id: `file:${file}`, kind: "file" as const, value: file, label: file })),
         ...files.filter((file) => !recent.includes(file)).map((file) => ({ id: `file:${file}`, kind: "file" as const, value: file, label: file })),
       ];
       setMentionItems(next);
     }).catch(() => {
-      if (!cancelled) setMentionItems(COMPUTER_MENTIONS);
+      if (!cancelled) setMentionItems([]);
     });
     return () => {
       cancelled = true;
@@ -754,10 +756,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return fuzzysort.go(slashQuery, slashItems, { keys: ["name", "description"], limit: 8 }).map((entry) => entry.obj);
   }, [inlineSuggestions, slashItems, legacySlashOpen, slashQuery, slashTrigger]);
   const mentionFiltered = useMemo<MentionSuggestion[]>(() => {
-    if (inlineSuggestions) return mentionTrigger
+    if (inlineSuggestions && !mentionTrigger || !inlineSuggestions && !mentionOpen) return [];
+    return inlineSuggestions && mentionTrigger
       ? inlineMentionSuggestions(mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query, props.sessionId)
-      : [];
-    return mentionOpen ? filterMentionItems(mentionItems, mentionQuery) : [];
+      : filterMentionItems(mentionItems, mentionQuery);
   }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, mentionOpen, mentionQuery]);
   const sessionFiltered = useMemo(() => {
     if (!sessionMenuOpen || !sessionReferences) return [];
@@ -1131,6 +1133,24 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return () => cancelAnimationFrame(frame);
   }, [focusRequested, props.disabled, props.sessionId]);
 
+  const runComposerAppAction = useEffectEvent((event: Event) => {
+    const target = appActionFromEvent(event);
+    if (!target || props.disabled) return false;
+    if (target.type === "skill") {
+      const editor = editorRef.current;
+      if (editor) {
+        editor.insertSkillAtSelection(target.name);
+        return false;
+      }
+      const draft = draftRef.current;
+      const separator = draft.length > 0 && !/\s$/.test(draft) ? " " : "";
+      props.onDraftChange(`${draft}${separator}[skill ${target.name}] `);
+      return true;
+    }
+    if (target.actionId !== "dictation.toggle" || !dictation.available) return false;
+    void dictation.toggle();
+    return true;
+  });
   useEffect(() => {
     const handleFocus = () => {
       const root = rootRef.current;
@@ -1142,13 +1162,20 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     const handleFlush = () => {
       props.onDraftChange(draftRef.current);
     };
+    const handleAppAction = (event: Event) => {
+      const root = rootRef.current;
+      if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return;
+      if (runComposerAppAction(event)) handleFocus();
+    };
     window.addEventListener(FOCUS_PROMPT_EVENT, handleFocus);
     window.addEventListener(FLUSH_PROMPT_EVENT, handleFlush);
+    window.addEventListener(APP_ACTION_EVENT, handleAppAction);
     window.addEventListener("beforeunload", handleFlush);
     window.addEventListener("pagehide", handleFlush);
     return () => {
       window.removeEventListener(FOCUS_PROMPT_EVENT, handleFocus);
       window.removeEventListener(FLUSH_PROMPT_EVENT, handleFlush);
+      window.removeEventListener(APP_ACTION_EVENT, handleAppAction);
       window.removeEventListener("beforeunload", handleFlush);
       window.removeEventListener("pagehide", handleFlush);
     };
@@ -1371,9 +1398,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               applyMentionSuggestion(item);
             }}
           >
-            {item.kind === "computer" ? (
-              item.value === "cloud" ? <Cloud size={14} className="mt-0.5 shrink-0 text-gray-9" /> : <Monitor size={14} className="mt-0.5 shrink-0 text-gray-9" />
-            ) : item.kind === "agent" ? (
+            {item.kind === "agent" ? (
               <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
             ) : (
               <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
@@ -1467,12 +1492,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }}
     >
       <div className={props.flush ? "" : "max-w-[800px] mx-auto"}>
-        <div
-          ref={panelRef}
-          className="@container/composer relative overflow-visible rounded-[18px] border border-dls-border bg-dls-surface transition-all"
-        >
-          {props.topAccessory ? <div className="relative z-10">{props.topAccessory}</div> : null}
-
+        <ComposerFrame panelRef={panelRef} topAccessory={props.topAccessory}>
           {renderMentionMenu()}
           {renderSlashMenu()}
           {renderSessionMenu()}
@@ -1494,7 +1514,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={followUpSuggestion ?? t("composer.placeholder")}
+              placeholder={followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={dictation.edit}
               onInlineMentionChange={inlineSuggestions ? handleInlineMentionChange : undefined}
@@ -1723,7 +1743,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               </div>
             </div>
           </div>
-        </div>
+        </ComposerFrame>
 
       </div>
     </div>

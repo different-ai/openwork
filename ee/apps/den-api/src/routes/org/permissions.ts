@@ -460,6 +460,7 @@ const activeMemberConditions = (organizationId: OrganizationId) => and(
   eq(MemberTable.organizationId, organizationId),
   isNull(MemberTable.removedAt),
   eq(MemberTable.isSetupAgent, false),
+  isNull(MemberTable.sponsorMemberId),
 )
 
 type OrganizationPerson = { memberId: MemberId; name: string; email: string; role: string }
@@ -912,7 +913,7 @@ export async function createPermissionSetAction(c: PermissionActionContext, payl
           if (teams.length !== teamIds.length) return { ok: false as const, error: "team_not_found" as const }
           const people = memberIds.length > 0
             ? await tx.select({ id: MemberTable.id }).from(MemberTable)
-              .where(and(eq(MemberTable.organizationId, organizationId), inArray(MemberTable.id, memberIds), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false)))
+              .where(and(eq(MemberTable.organizationId, organizationId), inArray(MemberTable.id, memberIds), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false), isNull(MemberTable.sponsorMemberId)))
               .for("update")
             : []
           if (people.length !== memberIds.length) return { ok: false as const, error: "member_not_found" as const }
@@ -1188,7 +1189,7 @@ export async function setMemberPermissionSetAction(c: PermissionActionContext, p
 
       const result = await withOrganizationTeamMutation(organizationId, async (tx) => {
         const [target] = await tx.select({ id: MemberTable.id, role: MemberTable.role }).from(MemberTable)
-          .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false)))
+          .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false), isNull(MemberTable.sponsorMemberId)))
           .limit(1)
           .for("update")
         if (!target) return { ok: false as const, error: "member_not_found" as const }

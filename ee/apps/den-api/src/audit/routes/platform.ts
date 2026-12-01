@@ -1,4 +1,4 @@
-import { MCP_CONSUMPTION_EXCLUSIONS, OPERATIONAL_EXCLUSIONS, type AuditRouteClass, type AuditRouteDeclaration, type AuditRouteMethod } from "./types.js"
+import { HIGH_VOLUME_EXCLUSIONS, MCP_CONSUMPTION_EXCLUSIONS, OPERATIONAL_EXCLUSIONS, type AuditRouteClass, type AuditRouteDeclaration, type AuditRouteMethod } from "./types.js"
 
 function route(
   method: AuditRouteMethod, path: string, auditClass: AuditRouteClass, action: string, kind: string,
@@ -34,6 +34,11 @@ function mcp(method: AuditRouteMethod, path: string, action: string): AuditRoute
   return route(method, path, "mcp_consumption", action, "mcp.transport", "mcp_transport", null, exclusion?.reason ?? "MCP consumption transport.")
 }
 
+function highVolume(path: string, action: string, kind: string, type: string): AuditRouteDeclaration {
+  const exclusion = HIGH_VOLUME_EXCLUSIONS.find((entry) => entry.method === "GET" && entry.path === path)
+  return route("GET", path, "excluded_high_volume", action, kind, type, null, exclusion?.reason ?? "High-volume read excluded from audit logs.")
+}
+
 function operational(path: string, action: string): AuditRouteDeclaration {
   const exclusion = OPERATIONAL_EXCLUSIONS.find((entry) => entry.method === "GET" && entry.path === path)
   return route("GET", path, "excluded_operational", action, "platform.operational", "service", null, exclusion?.reason ?? "Operational probe.")
@@ -42,13 +47,6 @@ function operational(path: string, action: string): AuditRouteDeclaration {
 const ADMIN = "adminRoute(): platform admin acting across tenants; no single tenant."
 
 export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
-  readOnly("/v1/admin/managed-releases", "admin.managed_releases.read", "managed_installer.settings", "managed_installer", null, ADMIN),
-  readOnly("/v1/admin/managed-releases/latest", "admin.managed_releases.latest", "managed_installer.settings", "managed_installer", null, ADMIN),
-  platform("PUT", "/v1/admin/managed-releases/:provider/approval", "admin.managed_releases.approval", "managed_installer.settings", "managed_installer", "provider", "Platform admin only. Explicit approval policy change, actor and before/after committed in managed_installer_change with setting CAS. Defaults to independent platform-admin approval; no GitHub identity configuration."),
-  platform("PUT", "/v1/admin/managed-releases/:provider/source", "admin.managed_releases.source", "managed_installer.settings", "managed_installer", "provider", "Platform admin only. Canonical before/after and actor committed in managed_installer_change with setting CAS."),
-  platform("POST", "/v1/admin/managed-releases/validate", "admin.managed_releases.validate", "managed_installer.settings", "managed_installer", null, "Platform admin only. Immutable candidate, actor, source revision and expiry recorded in managed_installer_validation; no external writes."),
-  platform("POST", "/v1/admin/managed-releases/pin", "admin.managed_releases.pin", "managed_installer.settings", "managed_installer", null, "Platform admin only. Canonical before/after, actor, manifest hash and operator-attested evidence URLs committed in managed_installer_change with setting CAS."),
-  platform("POST", "/v1/admin/managed-releases/reset", "admin.managed_releases.reset", "managed_installer.settings", "managed_installer", null, "Platform admin only. Explicit restore of environment configuration; before/after and actor committed in managed_installer_change with setting CAS."),
   support("ALL", "/*", "request.pipeline", "Global middleware stack (observability, request id, headers, access log, CORS, sessionMiddleware, audit request capture, config token confinement)."),
   support("ALL", "/v1/*", "request.preclaim_scope", "preclaimScopeMiddleware: denies provisional agent users outside their bootstrap scope."),
   support("ALL", "/api/auth/scim/v2/*", "scim.diagnostics", "SCIM diagnostics middleware (timing logs only); concrete SCIM v2 routes are declared in ./org.ts."),
@@ -62,6 +60,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
 
   mcp("ALL", "/mcp", "mcp.transport"),
   mcp("ALL", "/mcp/agent", "mcp_agent.transport"),
+  mcp("ALL", "/mcp/agent-chat", "mcp_agent_chat.transport"),
   mcp("ALL", "/mcp/agent/connections/:connectionId", "mcp_agent.connection.proxy"),
   mcp("ALL", "/mcp/admin", "mcp_admin.transport"),
   mcp("ALL", "/mcp/public/apps/:appIdOrName", "mcp_public.app.server"),
@@ -88,9 +87,10 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   readOnly("/openapi.json", "api_docs.openapi.read", "platform.discovery", "api_document", null),
   readOnly("/v1/config-blobs/schema/:formatVersion", "config_blob.schema.read", "platform.discovery", "api_document", null, "Public JSON Schema of the config blob format (envelope and area spec schemas); no organization, no flag, side-effect free."),
   readOnly("/v1/app-version", "app_version.read", "platform.discovery", "app_version", null),
+  readOnly("/v1/cloud-coding/gateway/helper.mjs", "cloud_coding.helper.download", "platform.discovery", "cloud_coding_helper", null, "Public static JavaScript with no credentials or organization data."),
   readOnly("/v1/orgs/sso/singleton", "auth.sso_singleton.read", "platform.discovery", "deployment", null),
   readOnly("/v1/auth/bootstrap/status", "auth.bootstrap.status.read", "platform.discovery", "deployment", null),
-  readOnly("/v1/features", "feature.deployment.list", "platform.discovery", "feature", null, "Public deployment-wide feature state (kill switch and operator locks, never organization overrides) for people without an organization; side-effect free."),
+  highVolume("/v1/features", "feature.deployment.list", "platform.discovery", "feature"),
   readOnly("/v1/install-config", "install_config.public.read", "install.distribution", "install_config", null, "Public deployment setup for desktop builds resolving pasted install links; any token is ignored and no organization is identified. Side-effect free."),
   readOnly("/v1/install/:platform", "install_page.redirect", "install.distribution", "install_artifact", "platform", "Redirects older token download links to the normal install page; side-effect free."),
 

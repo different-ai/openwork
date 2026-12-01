@@ -4,6 +4,7 @@ import type { SSEStreamingApi } from "hono/streaming"
 export async function streamMcpDiscovery<Result>(input: {
   stream: SSEStreamingApi
   signal: AbortSignal
+  cancelStreamOnRequestAbort: boolean
   discover: (signal: AbortSignal, onCheck: (check: EnterpriseMcpDiscoveryCheck) => void) => Promise<Result>
 }): Promise<void> {
   const controller = new AbortController()
@@ -12,9 +13,13 @@ export async function streamMcpDiscovery<Result>(input: {
     closed = true
     controller.abort()
   }
+  const onRequestAbort = () => {
+    close()
+    if (input.cancelStreamOnRequestAbort) input.stream.abort()
+  }
   input.stream.onAbort(close)
-  input.signal.addEventListener("abort", close, { once: true })
-  if (input.signal.aborted) close()
+  input.signal.addEventListener("abort", onRequestAbort, { once: true })
+  if (input.signal.aborted) onRequestAbort()
   let pending = Promise.resolve()
   const enqueue = (event: string, data: unknown) => {
     pending = pending.then(async () => {
@@ -30,6 +35,6 @@ export async function streamMcpDiscovery<Result>(input: {
   } finally {
     await pending
     close()
-    input.signal.removeEventListener("abort", close)
+    input.signal.removeEventListener("abort", onRequestAbort)
   }
 }

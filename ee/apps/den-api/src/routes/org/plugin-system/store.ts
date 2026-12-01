@@ -124,6 +124,7 @@ import {
   upsertPluginMcpRequirementBinding,
   type PluginMcpRequirementBindingRow,
 } from "../../../mcp/plugin-mcp-requirement-bindings.js"
+import { deleteMcpAppStorage } from "../../../mcp-app-storage/lifecycle.js"
 import { openworkYourConnectionsUrl } from "../../../mcp/connection-navigation.js"
 import {
   declaredPluginMcpAuthType,
@@ -136,6 +137,7 @@ import { resolveImportedConnectorTarget } from "../../../capability-sources/clau
 import { NATIVE_OAUTH_PROVIDERS } from "../../../capability-sources/provider-registry.js"
 import type { MemberUsableConnectionFacts } from "../mcp-connections.js"
 import { getOrganizationFeatures } from "../../../features.js"
+import { captureConnectorAdded, captureProductEvent } from "../../../product-analytics.js"
 
 type OrganizationId = PluginArchActorContext["organizationContext"]["organization"]["id"]
 const logger = appLogger.child({ component: "plugin_system_store" })
@@ -1637,6 +1639,7 @@ export async function getConfigObjectDetail(context: PluginArchActorContext, con
 
 export async function createConfigObject(input: {
   context: PluginArchActorContext
+  configImportOwnerId?: MemberId
   externalKey?: string
   id?: ConfigObjectId
   objectType: ConfigObjectRow["objectType"]
@@ -1657,7 +1660,7 @@ export async function createConfigObject(input: {
   const now = new Date()
   const projection = deriveProjection({ objectType: input.objectType, value: input.value })
   const organizationId = input.context.organizationContext.organization.id
-  const createdByOrgMembershipId = input.context.organizationContext.currentMember.id
+  const createdByOrgMembershipId = input.configImportOwnerId ?? input.context.organizationContext.currentMember.id
   const configObjectId = input.id ?? createDenTypeId("configObject")
   const versionId = createDenTypeId("configObjectVersion")
   const normalizedPayloadJson = input.objectType === "skill"
@@ -1736,6 +1739,15 @@ export async function createConfigObject(input: {
   })
 
   await firstExternalKey({ kind: "config_object", organizationId, id: configObjectId }, projection.title, input.externalKey)
+
+  if (input.objectType === "skill") {
+    captureProductEvent({
+      event: "den_skill_created",
+      organizationId,
+      actor: { userId: input.context.organizationContext.currentMember.userId },
+      properties: { source: input.sourceMode },
+    })
+  }
   return getConfigObjectDetail(input.context, configObjectId)
 }
 
@@ -1877,6 +1889,9 @@ export async function setConfigObjectLifecycle(input: { context: PluginArchActor
       : { deletedAt: null, status: "active" as const, updatedAt: now }
 
   await db.update(ConfigObjectTable).set(patch).where(eq(ConfigObjectTable.id, row.id))
+  if (input.action === "delete" && row.objectType === "app") {
+    await deleteMcpAppStorage({ organizationId: row.organizationId, appId: row.id })
+  }
   await syncPluginMcpRequirementAccessForResource({
     context: input.context,
     resourceId: row.id,
@@ -2756,6 +2771,7 @@ export async function getPluginDetail(context: PluginArchActorContext, pluginId:
 
 export async function createPlugin(input: {
   context: PluginArchActorContext
+  configImportOwnerId?: MemberId
   description?: string | null
   externalKey?: string
   id?: PluginId
@@ -2764,6 +2780,7 @@ export async function createPlugin(input: {
   sourceRepositoryUrl?: string | null
   sourceSchemaVersion?: string | null
 }) {
+  const createdByOrgMembershipId = input.configImportOwnerId ?? input.context.organizationContext.currentMember.id
   const now = new Date()
   const name = input.name.trim()
   const existing = await db
@@ -2771,7 +2788,7 @@ export async function createPlugin(input: {
     .from(PluginTable)
     .where(and(
       eq(PluginTable.organizationId, input.context.organizationContext.organization.id),
-      eq(PluginTable.createdByOrgMembershipId, input.context.organizationContext.currentMember.id),
+      eq(PluginTable.createdByOrgMembershipId, createdByOrgMembershipId),
       eq(PluginTable.name, name),
       eq(PluginTable.status, "active"),
       isNull(PluginTable.deletedAt),
@@ -2785,7 +2802,7 @@ export async function createPlugin(input: {
 
   const row = {
     createdAt: now,
-    createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+    createdByOrgMembershipId,
     deletedAt: null,
     description: normalizeOptionalString(input.description ?? undefined),
     externalKey: null,
@@ -2803,10 +2820,10 @@ export async function createPlugin(input: {
     await tx.insert(PluginTable).values(row)
     await tx.insert(PluginAccessGrantTable).values({
       createdAt: now,
-      createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+      createdByOrgMembershipId,
       id: createDenTypeId("pluginAccessGrant"),
       organizationId: input.context.organizationContext.organization.id,
-      orgMembershipId: input.context.organizationContext.currentMember.id,
+      orgMembershipId: createdByOrgMembershipId,
       orgWide: false,
       pluginId: row.id,
       role: "manager",
@@ -3797,7 +3814,7 @@ export async function disconnectConnectorAccount(input: { connectorAccountId: Co
   const configObjectRows = instanceIds.length === 0
     ? []
     : await db
-      .select({ id: ConfigObjectTable.id })
+      .select({ id: ConfigObjectTable.id, objectType: ConfigObjectTable.objectType })
       .from(ConfigObjectTable)
       .where(inArray(ConfigObjectTable.connectorInstanceId, instanceIds))
   const configObjectIds = configObjectRows.map((entry) => entry.id)
@@ -3851,6 +3868,10 @@ export async function disconnectConnectorAccount(input: { connectorAccountId: Co
 
     await tx.delete(ConnectorAccountTable).where(eq(ConnectorAccountTable.id, row.id))
   })
+
+  for (const row of configObjectRows) {
+    if (row.objectType === "app") await deleteMcpAppStorage({ organizationId, appId: row.id })
+  }
 
   return {
     deletedConfigObjectCount: configObjectIds.length,
@@ -4284,7 +4305,7 @@ export async function removeConnectorInstance(input: { connectorInstanceId: Conn
   const pluginIds = [...new Set(mappingRows.map((entry) => entry.pluginId).filter((value): value is PluginId => Boolean(value)))]
 
   const configObjectRows = await db
-    .select({ id: ConfigObjectTable.id })
+    .select({ id: ConfigObjectTable.id, objectType: ConfigObjectTable.objectType })
     .from(ConfigObjectTable)
     .where(eq(ConfigObjectTable.connectorInstanceId, instance.id))
   const configObjectIds = configObjectRows.map((entry) => entry.id)
@@ -4332,6 +4353,10 @@ export async function removeConnectorInstance(input: { connectorInstanceId: Conn
 
     await deleteConnectorImportedResources({ organizationId: instance.organizationId, plan: importedResourceCleanupPlan, tx })
   })
+
+  for (const row of configObjectRows) {
+    if (row.objectType === "app") await deleteMcpAppStorage({ organizationId: instance.organizationId, appId: row.id })
+  }
 
   return {
     deletedConfigObjectCount: configObjectIds.length,
@@ -5621,6 +5646,7 @@ async function createOrReusePluginMcpRequirementConnection(input: {
     organizationId,
     url: input.server.url,
   })
+  captureConnectorAdded({ connection: created, userId: input.context.organizationContext.currentMember.userId, source: "plugin" })
   return { connection: created, created: true }
 }
 
@@ -5762,6 +5788,7 @@ async function ensureImportedExternalMcpConnection(input: {
       throw error
     }
   }
+  captureConnectorAdded({ connection: created, userId: input.context.organizationContext.currentMember.userId, source: "plugin" })
   return { connection: created, ownedByImportedPlugin: true }
 }
 

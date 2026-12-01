@@ -1,3 +1,5 @@
+import { readLandingAttribution } from "./attribution";
+
 type PosthogClient = {
   capture?: (event: string, properties?: Record<string, unknown>) => void;
 };
@@ -16,7 +18,9 @@ export function capturePosthogEvent(event: string, properties?: Record<string, u
   }
 
   try {
-    window.posthog?.capture?.(event, properties);
+    const attribution = readLandingAttribution();
+    const payload = { ...attribution, ...(properties ?? {}) };
+    window.posthog?.capture?.(event, payload);
   } catch {
   }
 }

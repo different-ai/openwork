@@ -61,6 +61,7 @@ import { resolveDefaultNativeProviderCredentialId, resolveManageableNativeProvid
 import { listTeamsForMember } from "../../orgs.js"
 import type { MemberTeamSummary } from "../../orgs.js"
 import { ensureFreshPrivilegedSession } from "../../privileged-session.js"
+import { captureProductEvent, type ProductEvents } from "../../product-analytics.js"
 import { checkGoogleConnectorApis, requiredGoogleApis } from "./google-api-check.js"
 import { CONNECTIONS_READ_SESSION_MAX_AGE_MS, orgAccessFailureStatus } from "./shared.js"
 import type { OrgRouteVariables } from "./shared.js"
@@ -704,8 +705,16 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
       }
       const auditBlocked = await attributeOAuthCallbackMember(c, { organizationId: statePayload.organizationId, memberId: starter.memberId, userId: starter.userId })
       if (auditBlocked) return auditBlocked
+      const connectActor = starter.userId ? { userId: starter.userId } : { memberId: starter.memberId }
+      const reportConnectFailed = (reason: ProductEvents["den_connector_account_connect_failed"]["reason"]) => captureProductEvent({
+        event: "den_connector_account_connect_failed",
+        organizationId: statePayload.organizationId,
+        actor: connectActor,
+        properties: { connector: provider.providerId, method: "oauth", reason },
+      })
 
       if (url.searchParams.has("error") || !code) {
+        reportConnectFailed("authorization_denied")
         return c.html(completionPage({ ok: false, name: provider.displayName, message: "The account was not connected. Try Connect again and approve the requested access." }), 400)
       }
 
@@ -747,6 +756,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
             providerId,
             code: "connection_request_superseded",
           })
+          reportConnectFailed("request_superseded")
           return c.html(completionPage({
             ok: false,
             name: provider.displayName,
@@ -764,6 +774,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
             code: error.code,
             ...error.details,
           })
+          reportConnectFailed("token_exchange_failed")
           return c.html(completionPage({
             ok: false,
             name: provider.displayName,
@@ -780,6 +791,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
           code: "oauth_callback_failed",
           errorName: error instanceof Error ? error.name : "UnknownError",
         })
+        reportConnectFailed("callback_failed")
         return c.html(completionPage({
           ok: false,
           name: provider.displayName,
@@ -797,6 +809,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
           providerId,
           missingScopes,
         })
+        reportConnectFailed("scopes_incomplete")
         return c.html(completionPage({
           ok: false,
           name: provider.displayName,
@@ -807,6 +820,12 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
 
       void recordWorkbotConnection({ organizationId: statePayload.organizationId, memberId: statePayload.orgMembershipId }, {
         attemptId: statePayload.nonce, connectionId: credentialProviderId, appId: provider.providerId,
+      })
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: statePayload.organizationId,
+        actor: connectActor,
+        properties: { connector: provider.providerId, method: "oauth" },
       })
       return c.html(completionPage({ ok: true, name: provider.displayName }))
     },

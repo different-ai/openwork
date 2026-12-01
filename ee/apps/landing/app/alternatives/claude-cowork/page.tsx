@@ -8,9 +8,9 @@ import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
 export const metadata = withSocialMetadata({
-  title: "Free, open-source Claude Cowork alternative — OpenWork",
+  title: "Claude Cowork alternatives: OpenWork and 7 others compared",
   description:
-    "OpenWork is the free, open-source Claude Cowork alternative for macOS, Windows, and Linux. Any model, local models, your own API keys.",
+    "OpenWork is the free, open-source Claude Cowork alternative for macOS, Windows, and Linux. Compare features and price, and see seven other alternatives.",
   alternates: {
     canonical: "/alternatives/claude-cowork"
   },

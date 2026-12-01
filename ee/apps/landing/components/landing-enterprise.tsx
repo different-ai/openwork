@@ -294,6 +294,8 @@ export function LandingEnterprise(props: Props) {
                 Visit the Trust Center
               </LpArrowLink>
               <LpArrowLink href="/ai-governance">Read the AI governance guide</LpArrowLink>
+              <LpArrowLink href="/guides/control-ai-costs">Keep AI costs under control</LpArrowLink>
+              <LpArrowLink href="/guides/reduce-llm-costs">Reduce LLM costs</LpArrowLink>
               <LpArrowLink href="https://github.com/different-ai/openwork" external>
                 Inspect the source
               </LpArrowLink>

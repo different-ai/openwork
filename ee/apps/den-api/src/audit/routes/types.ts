@@ -46,6 +46,7 @@ export type AuditExclusion = Readonly<{ method: AuditRouteMethod; path: string; 
 
 export const MCP_CONSUMPTION_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "ALL", path: "/mcp", reason: "Streamable HTTP MCP transport for desktop agents; tool calls re-enter covered REST routes with origin mcp." },
+  { method: "ALL", path: "/mcp/agent-chat", reason: "Restricted standing-chat transport; tool calls are recorded at the connector service layer." },
   { method: "ALL", path: "/mcp/agent", reason: "Agent MCP transport (search_capabilities/execute_capability) for desktop, external OAuth MCP clients and headless runs; direct service mutations are audited at the service layer." },
   { method: "ALL", path: "/mcp/agent/connections/:connectionId", reason: "Per-connection MCP proxy through which agents consume an external MCP server or an authored App's MCP server." },
   { method: "ALL", path: "/mcp/admin", reason: "Platform-admin MCP transport consumed by agents; its org-mutating tools are audited at the service layer." },
@@ -67,4 +68,5 @@ export const HIGH_VOLUME_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "GET", path: "/v1/plugins/:pluginId/resolved", reason: "Not audited (ENG-683). Den web (usePlugins, dashboard activity) and the desktop Connect inventory request it once per plugin, in parallel, on every load and sync: about 90 calls per load for a 90-plugin organization, 15.4k calls from five users in 3.5 hours. Recording an intent and an outcome for each filled the shared PlanetScale transaction pool. Read-only; returns a plugin's active items with their latest config object versions, the same content GET /v1/plugins/:pluginId/config-objects (audited, tenant_access) returns." },
   { method: "GET", path: "/v1/resolved-plugins", reason: "Not audited, like GET /v1/plugins/:pluginId/resolved, which it batches: Den web and the desktop Connect inventory request every plugin's contents on each load and sync, now up to 100 plugins per call instead of one call per plugin. Read-only; returns the same body per plugin as the single-plugin route, after the same viewer check." },
   { method: "GET", path: "/v1/org/inventory-revision", reason: "Not audited. Every desktop asks for it when the app regains focus and on a timer, before deciding whether to reload its Cloud inventory, so it is the most frequent org read once deployed. Read-only; returns an opaque counter digest and no organization data." },
+  { method: "GET", path: "/v1/features", reason: "Not audited. Every desktop reads it on a timer, signed in or not, which made it about a quarter of all requests and most platform audit rows. Public and read-only; returns the deployment-wide feature state with no organization, member or caller data, and identifies no one." },
 ]

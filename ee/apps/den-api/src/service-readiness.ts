@@ -199,6 +199,7 @@ function emailNotes(source: Environment): ServiceNote[] {
   if (source.SMTP_HOST?.trim()) return ["email_smtp"]
   return source.RESEND_API_KEY?.trim() ? ["email_resend"] : []
 }
+const SMTP_CREDENTIAL_SETTINGS = ["SMTP_USER", "SMTP_PASS"]
 export function emailReadiness(source: Environment): Fact {
   const present = (name: string) => Boolean(source[name]?.trim())
   const notes = emailNotes(source)
@@ -210,7 +211,7 @@ export function emailReadiness(source: Environment): Fact {
     return fact("unknown", "not_checked", true, [], notes)
   }
   if (present("RESEND_API_KEY")) return present("EMAIL_FROM") ? fact("unknown", "not_checked", true, [], notes) : fact("misconfigured", "missing_configuration", false, ["EMAIL_FROM"], notes)
-  if (["SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_SECURE"].some(present)) return fact("misconfigured", "missing_configuration", false, ["SMTP_HOST"])
+  if (SMTP_CREDENTIAL_SETTINGS.some(present)) return fact("misconfigured", "missing_configuration", false, ["SMTP_HOST"])
   if (source.OPENWORK_DEV_MODE === "1") return fact("not_configured", "not_configured", false)
   if (present("EMAIL_FROM")) return fact("misconfigured", "missing_configuration", false, ["SMTP_HOST", "RESEND_API_KEY"])
   return fact("not_configured", "not_configured", false)

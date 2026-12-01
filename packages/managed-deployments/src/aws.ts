@@ -121,6 +121,7 @@ function networkParameters(network: AwsTarget["network"]) {
 function launchParameters(input: AwsLaunch) {
   const gateway = input.target.runtimeProfile === "gateway"
   const assistants = gateway ? gatewayAssistants(input.target.assistants) : input.target.assistants
+  const email = input.target.email
   return {
     DeploymentId: input.deploymentId, RunId: input.runId, Challenge: input.challenge,
     ExpectedAccountId: input.target.accountId, ControlPlaneOrigin: input.release.apiOrigin,
@@ -139,13 +140,22 @@ function launchParameters(input: AwsLaunch) {
       HeadlessComputerProvider: assistants.computerProvider,
       HeadlessComputerSecretArn: assistants.computerProvider === "off" ? "" : assistants.computerSecretArn ?? "",
       HeadlessComputerSnapshot: assistants.computerProvider === "daytona" ? assistants.computerSnapshot ?? "" : "",
-      DaytonaApiUrl: assistants.daytonaApiUrl ?? "https://app.daytona.io/api",
-      DaytonaTarget: assistants.daytonaTarget ?? "us",
+      ...(assistants.computerProvider === "daytona" ? {
+        DaytonaApiUrl: assistants.daytonaApiUrl ?? "https://app.daytona.io/api",
+        DaytonaTarget: assistants.daytonaTarget ?? "us",
+      } : {}),
+    } : {}),
+    ...(email ? {
+      EmailFrom: email.from, SmtpHost: email.smtpHost, SmtpPort: String(email.smtpPort), SmtpSecure: String(email.smtpSecure),
+      SmtpCredentialsSecretArn: email.smtpCredentialsSecretArn ?? "",
     } : {}),
   }
 }
 
-/** Defaults unchanged since each parameter's first installer template release. */
+/**
+ * The installer template's defaults. A parameter whose default changed between
+ * releases (the Daytona pair) is always sent explicitly when it is used.
+ */
 export const quickCreateDefaults: ReadonlyMap<string, string> = new Map([
   ["Size", "small"], ["NetworkMode", "dedicated"], ["VpcId", ""],
   ["ServiceSubnetIds", ""], ["LoadBalancerSubnetIds", ""], ["EcsClusterArn", ""],
@@ -154,7 +164,8 @@ export const quickCreateDefaults: ReadonlyMap<string, string> = new Map([
   ["HeadlessModelProtocol", "anthropic"], ["HeadlessModelBaseUrl", "https://api.anthropic.com/v1"],
   ["HeadlessModel", ""], ["HeadlessModelSecretArn", ""], ["HeadlessComputerProvider", "off"],
   ["HeadlessComputerSecretArn", ""], ["HeadlessComputerSnapshot", ""],
-  ["DaytonaApiUrl", "https://app.daytona.io/api"], ["DaytonaTarget", "us"],
+  ["DaytonaApiUrl", ""], ["DaytonaTarget", ""],
+  ["EmailFrom", ""], ["SmtpHost", ""], ["SmtpPort", "587"], ["SmtpSecure", "false"], ["SmtpCredentialsSecretArn", ""],
 ])
 
 /** Opens CloudFormation quick-create, prefilled; the customer reviews and approves. */

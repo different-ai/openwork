@@ -8,13 +8,19 @@ import {
   type Checkpoint,
 } from "./run.js"
 import { z } from "zod"
+import { isDenTypeId } from "@openwork-ee/utils/typeid"
+import { organizationFeatureEnabled } from "../features.js"
+import { getCloudCodingApproval, getCloudCodingPullRequest } from "../cloud-coding/gateway/approvals.js"
+import { markFeaturesUsed } from "../feature-usage.js"
 import { appLogger } from "../observability/logger.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
+import { settleSlackChoice } from "./choice.js"
 import {
   buildSlackEnvelope,
   buildSlackPrompt,
   isInvocation,
   slackWorkbotInstructions,
+  SLACK_CHOICE_PRESSED,
   SlackApiError,
   slackClient,
   slackEventSchema,
@@ -29,6 +35,7 @@ import {
   type SlackSessionSettings,
 } from "./headless.js"
 import { createLiveFeeds, type LiveFeedSource } from "./live.js"
+import { slackComposeDefaults, slackRichEnabled } from "./rich-delivery.js"
 import { createSlackEventLoop } from "./queue.js"
 import {
   admitSlackRun,
@@ -54,6 +61,8 @@ import { pruneSlackEvents, renewSlackLease, SlackLeaseLostError } from "./reposi
 
 type WorkerDeps = {
   model?: typeof slackTurnModel
+  rich?: (actor: SlackActor) => Promise<boolean>
+  choice?: typeof settleSlackChoice
   slack: typeof slackClient
   runner: (actor: SlackActor) => SlackRunner
   live: LiveFeedSource
@@ -65,10 +74,10 @@ const defaultWorkerDeps: WorkerDeps = {
   live: createLiveFeeds({ open: (sessionId, signal) => openSlackRunnerEvents(sessionId, signal) }),
 }
 
-function slackSessionSettings(workbot: boolean, driveFiles: boolean, answerReply: boolean): SlackSessionSettings {
+function slackSessionSettings(workbot: boolean, driveFiles: boolean, answerReply: boolean, rich: boolean, computer: boolean): SlackSessionSettings {
   return workbot
-    ? { instructions: slackWorkbotInstructions({ driveFiles, answerReply }), reactions: true, tasks: true }
-    : { instructions: "", reactions: false, tasks: false }
+    ? { instructions: slackWorkbotInstructions({ driveFiles, answerReply, rich }), reactions: true, tasks: true, computer }
+    : { instructions: "", reactions: false, tasks: false, computer }
 }
 
 function leasedRunner(runner: SlackRunner, event: EventRow): SlackRunner {
@@ -142,7 +151,9 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       }, event)
     },
     live: suppliedDeps.live,
+    rich: suppliedDeps.rich ?? ((actor) => slackRichEnabled(actor.organizationId, actor.userId)),
   }
+  const richNow = async (actor: SlackActor) => (await deps.rich?.(actor)) === true
   const installation = await getInstallation(event.connectionId)
   const payload = slackEventSchema.parse(JSON.parse(event.payload))
   if (!installation?.botToken) {
@@ -150,6 +161,11 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     return checkpointEvent(event, { status: "done" })
   }
   const slack = deps.slack(installation.botToken)
+  if (payload.type === SLACK_CHOICE_PRESSED) {
+    const outcome = await (suppliedDeps.choice ?? settleSlackChoice)(installation, payload)
+    appLogger.info("slack_choice_settled", { event_id: event.id, outcome })
+    return checkpointEvent(event, { status: "done" })
+  }
   if (payload.type === "app_uninstalled") {
     await revokeSlackInstallation(event.connectionId)
     return checkpointEvent(event, { status: "done" })
@@ -206,9 +222,15 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   if (payload.type === "app_context_changed") return checkpointEvent(event, { status: "context" })
   if (payload.type === "agent_session_title_changed") return checkpointEvent(event, { status: "done" })
   const cp = checkpointSchema.parse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
-  if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp)
+  if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp, richNow)
   if (!slackRunnerAvailable()) return answerWithoutRunner(event, slack, isInvocation(payload), cp)
-  let actor = await resolveSlackActor(installation, event.slackUserId)
+  const continuation = cp.cloudCodingContinuation
+  const actorForContinuation = continuation ? await resolveSlackActor(installation, event.slackUserId) : null
+  if (continuation && (!actorForContinuation || actorForContinuation.memberId !== continuation.memberId)) {
+    await releaseSlackThread(event)
+    return checkpointEvent(event, { status: "done" })
+  }
+  let actor = actorForContinuation ?? await resolveSlackActor(installation, event.slackUserId)
   if (!actor && event.status !== "running" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
     actor = await resolveSlackActor(installation, event.slackUserId)
   if (!actor) {
@@ -252,7 +274,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   }
   const { thread, busy } = await lockSlackThread(event, actor)
   if (!thread) {
-    if (busy && !cp.queuedNoticeShown) {
+    if (busy && !continuation && !cp.queuedNoticeShown) {
       const notice = { channel: event.channelId, thread_ts: event.threadTs, text: QUEUED_LINE }
       const privateReply = installation.shadowMode || /(^|\s)--private(?=\s|$)/.test(payload.text ?? "")
       if (privateReply && payload.channel_type !== "im")
@@ -288,6 +310,8 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     cp.workbot = true
     cp.driveFiles = true
     cp.answerReply = true
+    cp.rich = await richNow(actor)
+    if (cp.rich) markFeaturesUsed({ organizationId: actor.organizationId, memberId: actor.memberId, keys: ["slackRichMessages"] })
     cp.recipientUserId = event.slackUserId
     cp.recipientTeamId = event.teamId
     cp.privateReply =
@@ -340,6 +364,16 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     return
   }
   cp.sessionId ??= thread.sessionId ?? undefined
+  const computer = await organizationFeatureEnabled(actor.organizationId, "cloudCoding", { userId: actor.userId })
+  if (continuation && cp.phase === "send") {
+    const approvalId = continuation.approvalId
+    const approval = isDenTypeId("cloudCodingPushApproval", approvalId)
+      ? await getCloudCodingApproval({ organizationId: actor.organizationId, memberId: actor.memberId }, approvalId) : null
+    if (!computer || !cp.sessionId || cp.sessionId !== thread.sessionId || approval?.status !== "approved" || await getCloudCodingPullRequest(approval.id)) {
+      await releaseSlackThread(event)
+      return checkpointEvent(event, { status: "done" })
+    }
+  }
   const result = await advanceSlackRun({
     checkpoint: cp,
     slack,
@@ -355,8 +389,9 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     },
     persist: (checkpoint) => persistSlackCheckpoint(event, checkpoint),
     title: `${event.channelId} · ${(payload.text ?? "Task").slice(0, 85)}`,
-    settings: slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply),
+    settings: slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply, cp.rich, computer),
     ...(cp.workbot ? { live: deps.live } : {}),
+    ...(cp.rich && cp.phase === "finish" && (await richNow(actor)) ? { richOptions: slackComposeDefaults() } : {}),
     renew: () => renewSlackLease(event),
     log: (message, fields) => appLogger.warn(message, { event_id: event.id, ...fields }),
   })
@@ -376,7 +411,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     })
 }
 
-async function watchSlackEvent(event: EventRow, installation: InstallationRow, slack: SlackCall, deps: WorkerDeps, cp: Checkpoint) {
+async function watchSlackEvent(event: EventRow, installation: InstallationRow, slack: SlackCall, deps: WorkerDeps, cp: Checkpoint, richNow: (actor: SlackActor) => Promise<boolean>) {
   const stop = () => checkpointEvent(event, { status: "done" })
   if (event.cancelled || !installation.enabled || !slackRunnerAvailable()) return stop()
   const actor = await resolveSlackActor(installation, event.slackUserId)
@@ -387,6 +422,8 @@ async function watchSlackEvent(event: EventRow, installation: InstallationRow, s
     slack,
     messageId: `msg_${event.id}`,
     persist: (checkpoint) => persistSlackCheckpoint(event, checkpoint),
+    ...(cp.rich && (await richNow(actor)) ? { richOptions: slackComposeDefaults() } : {}),
+    log: (message, fields) => appLogger.warn(message, { event_id: event.id, ...fields }),
   })
   await checkpointEvent(
     event,

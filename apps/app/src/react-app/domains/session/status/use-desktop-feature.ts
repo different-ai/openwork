@@ -8,7 +8,7 @@ import { useAutomationsDenContext } from "@/react-app/domains/automations/use-au
 
 const FEATURE_STALE_MS = 30_000
 
-type DesktopFeatureKey = "browserAddressSearch" | "remoteComputers" | "questionMinimize" | "questionInThread" | "importOpencodeConnections" | "lowStorageWarning" | "sessionTree" | "sideChatFromSelection" | "sideQuestions" | "providerFilterSyncFix" | "browserSecretHandles" | "officeOutlinePreview" | "composerInlineSuggestions" | "followUpDelivery"
+type DesktopFeatureKey = "browserAddressSearch" | "remoteComputers" | "remoteSessionLiveSync" | "questionMinimize" | "questionInThread" | "importOpencodeConnections" | "lowStorageWarning" | "sessionTree" | "sideChatFromSelection" | "sideQuestions" | "providerFilterSyncFix" | "providerOauthPollSingleFlight" | "browserSecretHandles" | "officeOutlinePreview" | "composerInlineSuggestions" | "conversationMentions" | "followUpDelivery" | "flatSessionPanes" | "workspaceSyncRetiredErrorFence"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   const denAuth = useDenAuth()

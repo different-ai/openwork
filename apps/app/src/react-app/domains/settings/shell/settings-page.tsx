@@ -44,7 +44,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "../../../../i18n";
-import { isSettingsTabAllowed } from "../../../../app/cloud/desktop-app-restrictions";
+import { isSettingsTabAllowed, type DesktopAppRestrictionChecker } from "../../../../app/cloud/desktop-app-restrictions";
 import type { PlatformCapabilities } from "../../../../app/lib/platform-capabilities";
 import type { SettingsTab } from "../../../../app/types";
 import { isElectronRuntime } from "../../../../app/utils";
@@ -222,7 +222,7 @@ export function getGlobalSettingsTabs(
   capabilities: Pick<PlatformCapabilities, "autoUpdate">,
   options: { desktop?: boolean } = {},
 ): SettingsTab[] {
-  const tabs: SettingsTab[] = ["ai", "appearance", "shortcuts", "environment"];
+  const tabs: SettingsTab[] = ["ai", "ollama", "appearance", "shortcuts", "environment"];
   if (options.desktop) tabs.push("computer");
   if (capabilities.autoUpdate) tabs.push("updates");
   if (developerMode) tabs.push("debug");
@@ -239,7 +239,6 @@ export function isSettingsTabBeta(_tab: SettingsTab) {
 }
 
 export function isSettingsTabActive(activeTab: SettingsTab, tab: SettingsTab) {
-  if (activeTab === "ollama") return tab === "ai";
   return activeTab === tab;
 }
 
@@ -272,17 +271,25 @@ export type SettingsNavGroups = {
   cloud: SettingsTab[];
 };
 
-export function useSettingsNavGroups(developerMode: boolean): SettingsNavGroups {
-  const platform = usePlatform();
-  const checkRestriction = useCheckDesktopRestriction();
+export function getSettingsNavGroups(input: {
+  developerMode: boolean;
+  capabilities: Pick<PlatformCapabilities, "autoUpdate">;
+  checkRestriction: DesktopAppRestrictionChecker;
+}): SettingsNavGroups {
   const allowed = (tabs: SettingsTab[]) =>
-    tabs.filter((tab) => isSettingsTabAllowed({ tab, checkRestriction }));
+    tabs.filter((tab) => isSettingsTabAllowed({ tab, checkRestriction: input.checkRestriction }));
   return {
     hub: allowed(["general"]),
     workspace: allowed(getWorkspaceSettingsTabs()),
-    global: allowed(getGlobalSettingsTabs(developerMode, platform.capabilities, { desktop: isElectronRuntime() })),
+    global: allowed(getGlobalSettingsTabs(input.developerMode, input.capabilities, { desktop: isElectronRuntime() })),
     cloud: allowed([...CLOUD_SETTINGS_TABS, "devices"]),
   };
+}
+
+export function useSettingsNavGroups(developerMode: boolean): SettingsNavGroups {
+  const platform = usePlatform();
+  const checkRestriction = useCheckDesktopRestriction();
+  return getSettingsNavGroups({ developerMode, capabilities: platform.capabilities, checkRestriction });
 }
 
 type SettingsPageProps = {

@@ -49,7 +49,7 @@ test("the form opens with the current values and shows what can never change, wi
   for (const [label, value] of [["Address", "openwork.example.com"], ["AWS account", "123456789012"], ["Region", "us-east-1"], ["Hosted zone", "ZTEST"], ["Network", "Dedicated VPC"], ["Size", "Small"]]) {
     assert.match(html, new RegExp(`<dt[^>]*>${label}</dt><dd[^>]*>${value}<svg`), `${label} is a locked row`);
   }
-  assert.equal((html.match(/<input/g) ?? []).length, 2, "only the name and the first administrator email are inputs");
+  assert.equal((html.match(/<input[^>]*h-\[42px\]/g) ?? []).length, 6, "the name, the first administrator email and the four outbound email fields are the text inputs");
   assert.ok(!html.includes('role="alert"'));
   assert.match(tag(html, "deployment-configuration-review"), / disabled=""/, "nothing to review until something changed");
 });
@@ -175,4 +175,25 @@ test("a requested change on the deployment says what is true and offers only the
   assert.ok(!awaiting.includes("managed-deployment-configuration-change-lock"));
   assert.ok(!summary("applying", { canManage: false }).includes("managed-deployment-configuration-change-lock"), "nothing to lock while AWS applies it");
   assert.equal(renderToStaticMarkup(createElement(ManagedDeploymentConfigurationSummary, { deployment: item, canManage: true, commandShown: false, controls })), "");
+});
+
+test("outbound email is empty until set, says where its password lives, and is locked until the installer knows it", () => {
+  const html = form(deployment());
+  const section = html.slice(html.indexOf('data-testid="deployment-configuration-email"'), html.indexOf('data-testid="deployment-configuration-fixed"'));
+  assert.ok(section.includes("Outbound email"));
+  assert.ok(section.includes("Leave empty to keep email off."));
+  for (const label of ["Sender address", "SMTP host", "Port", "Credentials secret ARN (optional)"]) assert.ok(section.includes(`>${label}</span>`), label);
+  assert.ok(section.includes('value="587"') && section.includes("<code>username</code> and <code>password</code>"));
+  assert.ok(!/type="password"/.test(html), "a password is never typed here, only a secret's ARN");
+  assert.ok(!section.includes(' disabled=""'), "nothing is locked on the published installer");
+
+  const item = deployment({ target: { email: { from: "openwork@example.com", smtpHost: "smtp.example.com", smtpPort: 465, smtpSecure: true, smtpCredentialsSecretArn: SECRET_ARN } } });
+  const set = form(item);
+  for (const value of ["openwork@example.com", "smtp.example.com", "465", SECRET_ARN]) assert.ok(set.includes(`value="${value}"`), value);
+  assert.match(tag(set, "deployment-configuration-review"), / disabled=""/, "the recorded email is no change");
+
+  const older = form(deployment({ configuration: { gatewayAvailable: false }, view: { availableVersion: "1.2.3", updateAvailable: true } }));
+  assert.ok(older.includes("Outbound email can be set after Update to 1.2.3."));
+  const locked = older.slice(older.indexOf('data-testid="deployment-configuration-email"'), older.indexOf('data-testid="deployment-configuration-fixed"'));
+  assert.equal((locked.match(/<input[^>]* disabled=""/g) ?? []).length, 5, "the four fields and the TLS choice are locked with that reason");
 });

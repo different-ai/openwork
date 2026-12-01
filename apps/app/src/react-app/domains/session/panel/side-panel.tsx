@@ -23,6 +23,7 @@ import { AGENT_VIEWPORTS, DEFAULT_AGENT_VIEWPORT, type AgentViewportKey } from "
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import {
   InputGroup,
@@ -44,8 +45,12 @@ import {
   useSessionPanelState,
 } from "./panel-tab-store";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
-import type { OpenTarget } from "../artifacts/open-target";
+import { openTargetFromWorkspaceFile, type OpenTarget } from "../artifacts/open-target";
 import type { OpenTargetOptions } from "@/lib/target-provider";
+
+const WorkspaceFileTree = React.lazy(() =>
+  import("../artifacts/workspace-file-tree").then((module) => ({ default: module.WorkspaceFileTree })),
+);
 import { useSidePanelTabs } from "./use-side-panel-tabs";
 import { handlePanelEscape, PanelEmpty } from "./panel-empty";
 import type { EmptyPanelView } from "./files-rail";
@@ -54,8 +59,7 @@ import {
   getNativeMenuPoint,
   hasNativeBrowserOccluder,
 } from "./utils";
-import { computeBrowserBounds, createBrowserBoundsSync } from "./browser-bounds-sync";
-import { browserOperationLabels } from "./browser-status";
+import { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } from "./browser-bounds-sync";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
 import { isBrowserSecretsDialogTarget } from "./browser-secrets";
@@ -82,9 +86,15 @@ type SidePanelProps = {
   emptyView: EmptyPanelView;
   onShowEmptyChooser: () => void;
   onOpenFiles: () => void;
+  compactChrome?: boolean;
+  titlebar?: boolean;
+  files?: OpenTarget[];
+  onOpenFile?: (target: OpenTarget) => void;
+  onOpenBrowser?: () => void;
   browserPresentation?: BrowserPresentationControls;
   browserShownElsewhere?: boolean;
   sideChat?: { content: React.ReactNode; onOpen: () => void };
+  onOpenRemoteTask?: (threadKey: string) => void;
 };
 
 if (import.meta.hot) {
@@ -322,27 +332,18 @@ export function BrowserPanelContent({
     const view = content.ownerDocument.defaultView ?? window;
     let disposed = false;
     let ready = false;
-    let boundsFrame: number | null = null;
-    const boundsSync = createBrowserBoundsSync(browser, sessionId, (error) => {
-      reportFailure("Could not show the browser. Try reopening this tab.", error);
-    }, view === window ? undefined : "window");
-
-    const scheduleBounds = () => {
-      if (!disposed && ready && boundsFrame === null) {
-        boundsFrame = view.requestAnimationFrame(watchBounds);
-      }
-    };
-
-    const resetNativeView = async () => {
-      await browser.hide?.({ preserveShortcutFocus: true });
-
-      if (disposed) {
-        return;
-      }
-
-      ready = true;
-      scheduleBounds();
-    };
+    let watcher: ReturnType<typeof observeBrowserBounds> | null = null;
+    const boundsSync = createBrowserBoundsSync(
+      browser,
+      sessionId,
+      (error) => {
+        reportFailure("Could not show the browser. Try reopening this tab.", error);
+      },
+      view === window ? undefined : "window",
+      () => {
+        if (ready && !disposed) watcher?.schedule();
+      },
+    );
 
     const syncBounds = () => {
       if (!ready || disposed) return;
@@ -353,34 +354,30 @@ export function BrowserPanelContent({
       boundsSync.sync(bounds, view.devicePixelRatio, occluded);
     };
 
-    const invalidateBounds = () => {
-      boundsSync.invalidate();
-      scheduleBounds();
-    };
+    watcher = observeBrowserBounds({
+      content,
+      view,
+      extendedOccluders,
+      onSync: syncBounds,
+      onInvalidate: () => boundsSync.invalidate(),
+    });
 
-    const watchBounds = () => {
-      boundsFrame = null;
-      syncBounds();
-      scheduleBounds();
+    const resetNativeView = async () => {
+      await browser.hide?.({ preserveShortcutFocus: true });
+
+      if (disposed) {
+        return;
+      }
+
+      ready = true;
+      watcher?.schedule();
     };
 
     void resetNativeView();
 
-    const observer = new ResizeObserver(syncBounds);
-    observer.observe(content);
-    view.addEventListener("resize", invalidateBounds);
-    window.addEventListener("openwork:browser:bounds-invalidated", invalidateBounds);
-
     return () => {
       disposed = true;
-      observer.disconnect();
-      view.removeEventListener("resize", invalidateBounds);
-      window.removeEventListener("openwork:browser:bounds-invalidated", invalidateBounds);
-
-      if (boundsFrame !== null) {
-        view.cancelAnimationFrame(boundsFrame);
-      }
-
+      watcher?.dispose();
       boundsSync.dispose();
     };
   }, [isAvailable, sessionId, reportFailure, extendedOccluders]);
@@ -389,19 +386,7 @@ export function BrowserPanelContent({
     <>
       {failure?.owner === failureOwner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
         actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
-      {isAvailable && tab.browserTask ? (
-        <div data-browser-shortcut-tab={tab.id} className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
-          <span className="shrink-0 font-medium">Built-in browser</span>
-          <span role="status" className="min-w-0 flex-1 truncate text-muted-foreground">
-            {tab.browserTask?.status === "paused" ? "You have control · your next message hands it back" : tab.browserTask?.status === "running" ? browserOperationLabels[tab.browserTask.operation ?? ""] ?? "Working on this page" : tab.browserTask?.status === "needs_attention" ? browserOperationLabels[tab.browserTask.operation ?? ""] ?? "Review this page" : "This conversation's tab"}
-          </span>
-          <Button variant="outline" size="sm" className="h-6 px-2 text-xs"
-            onClick={() => { void window.__OPENWORK_ELECTRON__?.browser?.taskControl?.(tab.id, tab.browserTask?.status === "paused" ? "resume" : "pause"); }}>
-            {tab.browserTask?.status === "paused" ? "Resume browser" : "Take over"}
-          </Button>
-        </div>
-      ) : null}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+      <div data-browser-toolbar className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
         {isAvailable ? (
           <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
             <Tooltip>
@@ -591,7 +576,7 @@ export function BrowserPanelContent({
           {tab.loadError.message}
         </div>
       ) : null}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div data-browser-page className="relative min-h-0 flex-1 overflow-hidden">
         {isAvailable ? (
           <div ref={contentRef} data-browser-shortcut-tab={tab.id} className={`h-full overflow-hidden${tab.agentViewport ? " bg-muted" : ""}`}>
             {blockedSite && !suspended ? (
@@ -635,6 +620,12 @@ export function SidePanel({
   browserPresentation,
   browserShownElsewhere = false,
   sideChat,
+  onOpenRemoteTask,
+  compactChrome = false,
+  titlebar = false,
+  files,
+  onOpenFile,
+  onOpenBrowser,
 }: SidePanelProps) {
   const { tabs } = useSessionPanelState(sessionId);
   const activeTab = useActivePanelTab(sessionId);
@@ -829,9 +820,10 @@ export function SidePanel({
           event.stopPropagation();
         }}
       >
-        {!(tabs.length === 1 && activeTab?.type === "mcp-app") ? <div className="shrink-0 border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
-          <div className="flex h-10 items-center gap-1 border-b border-border/60 px-2">
-            <div className="no-scrollbar min-w-0 flex-1 overflow-x-auto">
+        {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <div data-panel-titlebar-row={titlebar ? "" : undefined} className={cn("shrink-0", titlebar ? null : "border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150")}>
+          <div data-panel-titlebar={titlebar ? "" : undefined} className={cn("flex items-center gap-1", titlebar ? "window-titlebar pe-2 electron:titlebar-drag [&_[data-panel-tab-active=true]]:bg-dls-surface [&_[data-panel-tab-active=true]]:shadow-sm" : "h-10 border-b border-border/60 px-2")}>
+            {titlebar ? <span data-panel-titlebar-separator aria-hidden="true" className="me-1 h-4 w-px shrink-0 bg-foreground/20" /> : null}
+            <div className={cn("no-scrollbar min-w-0 overflow-x-auto", titlebar ? "titlebar-no-drag" : "flex-1")}>
               <PanelTabList
                 values={tabs.map((tab) => tab.id)}
                 onReorder={reorderTabs}
@@ -848,23 +840,26 @@ export function SidePanel({
               </PanelTabList>
             </div>
             {!activeTab ? <span className="sr-only">Panel destinations</span> : null}
-            {activeTab && isBrowserAvailable ? (
+            {activeTab && (isBrowserAvailable || compactChrome) ? (
               <Tooltip>
                 <TooltipTrigger
                   render={(
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      onClick={() => createTab()}
-                      aria-label="New tab"
+                      onClick={() => {
+                        if (compactChrome) usePanelTabStore.getState().selectTab(sessionId, null);
+                        else void createTab();
+                      }}
+                      aria-label={compactChrome ? "Choose panel destination" : "New tab"}
                     >
                       <Plus />
                     </Button>
                   )}
                 />
-                <TooltipContent>New tab</TooltipContent>
+                <TooltipContent>{compactChrome ? "Choose panel destination" : "New tab"}</TooltipContent>
               </Tooltip>
-            ) : !activeTab ? (
+            ) : !activeTab && !titlebar ? (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -874,14 +869,45 @@ export function SidePanel({
                 <X />
               </Button>
             ) : null}
+            {titlebar ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="ms-auto rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag"
+                onClick={onClose}
+                aria-label="Close side panel"
+                title="Close side panel"
+              >
+                <PanelRight />
+              </Button>
+            ) : null}
           </div>
         </div> : null}
+        <div data-panel-card={titlebar ? "" : undefined} className={titlebar ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-r-[14px] border border-border bg-dls-surface [&_[data-browser-toolbar]]:!bg-transparent [&_[data-browser-toolbar]]:[backdrop-filter:none]! [&_[data-browser-page]]:mx-1.5 [&_[data-browser-page]]:mb-1.5" : "contents"}>
         {!activeTab ? (
           <PanelEmpty
             view={emptyView}
             onShowChooser={onShowEmptyChooser}
             onOpenFiles={onOpenFiles}
-            onOpenBrowser={isBrowserAvailable ? createTab : undefined}
+            compact={compactChrome}
+            files={files}
+            onOpenFile={onOpenFile}
+            workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
+              <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
+                <WorkspaceFileTree
+                  client={client}
+                  workspaceId={workspaceId}
+                  workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
+                  selectedPath=""
+                  className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
+                  onOpenFile={(entry) => {
+                    const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
+                    if (target) onOpenFile(target);
+                  }}
+                />
+              </React.Suspense>
+            ) : undefined}
+            onOpenBrowser={isBrowserAvailable ? onOpenBrowser ?? createTab : undefined}
             onOpenExtensions={onOpenExtensions}
             onOpenSideChat={sideChat?.onOpen}
           />
@@ -900,7 +926,17 @@ export function SidePanel({
         ) : activeTab?.type === "side-chat" ? (
           <div className="min-h-0 flex-1 overflow-hidden">{sideChat?.content}</div>
         ) : activeTab?.type === "remote-thread" ? (
-          <div className="min-h-0 flex-1 overflow-hidden"><RemoteThreadPanel key={activeTab.id} tab={activeTab} /></div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <RemoteThreadPanel
+              key={activeTab.id}
+              tab={activeTab}
+              onClose={onClose}
+              onExpand={onOpenRemoteTask ? () => {
+                onClose();
+                onOpenRemoteTask(activeTab.threadKey);
+              } : undefined}
+            />
+          </div>
         ) : activeTab?.type === "app" ? (
           <div className="min-h-0 flex-1 overflow-hidden"><AppArtifact key={activeTab.id} appId={activeTab.appId} revisionId={activeTab.revisionId} receiptId={activeTab.receiptId} onClose={onClose} /></div>
         ) : activeTab?.type === "artifact" ? (
@@ -917,6 +953,7 @@ export function SidePanel({
             />
           </div>
         ) : null}
+        </div>
       </div>
     </TooltipProvider>
   );
