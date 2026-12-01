@@ -16,7 +16,8 @@ import type { OrganizationContext } from "../orgs.js"
 import { readInternalMcpPrincipalCredentialId, type AuthContextVariables } from "../session.js"
 import { readEffectiveAuditPolicy, recheckAuditEntitlement } from "./capture.js"
 import { withAuditRetry } from "./retry.js"
-import { BETTER_AUTH_BASE_PATH, findAuditRouteDeclaration, findBetterAuthDeclaration, type AuditRouteClass, type AuditRouteDeclaration } from "./routes/index.js"
+import { BETTER_AUTH_BASE_PATH, findAuditRouteDeclaration, findBetterAuthDeclaration, shouldSkipUnauthenticatedTenantPlatformAudit, type AuditRouteClass, type AuditRouteDeclaration } from "./routes/index.js"
+export { shouldSkipUnauthenticatedTenantPlatformAudit } from "./routes/index.js"
 
 export type TenantAuditClass = Extract<AuditRouteClass, "tenant_read" | "tenant_access" | "tenant_change" | "tenant_external" | "tenant_job" | "tenant_signal">
 export type AuditChangeCapture = Readonly<{ context: AuditContext; policy: AuditPolicy }>
@@ -575,7 +576,10 @@ async function finishAuditRequest(c: Context, state: AuditRequestState) {
     const status = c.res.status
     if (declaration.class === "platform") return await recordPlatform(c, state, resolved, "platform", status)
     if (!isTenantAuditClass(declaration.class)) return
-    if (!state.tenant) return await recordPlatform(c, state, resolved, declaration.class, status)
+    if (!state.tenant) {
+      if (shouldSkipUnauthenticatedTenantPlatformAudit(declaration.class, status, Boolean(c.get("user")))) return
+      return await recordPlatform(c, state, resolved, declaration.class, status)
+    }
     if (state.capture) await recordTenantOutcome(c, state, resolved, declaration.class, state.capture, status)
   } catch (error) {
     logAuditOutcomeLost({ requestId: state.requestId, organizationId: state.tenant?.organizationId ?? "none", action: resolved?.declaration.action ?? "unresolved", route: resolved?.declaration.path, method: c.req.method, error })
