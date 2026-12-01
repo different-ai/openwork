@@ -67,13 +67,20 @@ export const McpNativeSubscriptionTable = mysqlTable("mcp_native_subscription", 
   verificationToken: varchar("verification_token", { length: 48 }),
   verificationUntil: timestamp("verification_until", { fsp: 3 }),
   threadWatchId: varchar("thread_watch_id", { length: 64 }),
+  connectionId: denTypeIdColumn("externalMcpConnection", "connection_id"),
+  upstreamName: varchar("upstream_name", { length: 256 }),
+  upstreamId: varchar("upstream_id", { length: 64 }),
+  upstreamSecret: encryptedTextColumn("upstream_secret"),
+  upstreamRemoteId: varchar("upstream_remote_id", { length: 512 }),
+  upstreamExpiresAt: timestamp("upstream_expires_at", { fsp: 3 }),
+  scopes: compatJsonColumn<string[]>("scopes"),
   observation: varchar("observation", { length: 64 }).notNull(),
   sequence: int("sequence").notNull().default(0),
   status: varchar("status", { length: 16 }).notNull(),
   expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
   availableAt: timestamp("available_at", { fsp: 3 }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
-}, (t) => [uniqueIndex("mcp_native_subscription_identity").on(t.identity), index("mcp_native_subscription_queue").on(t.status, t.availableAt)])
+}, (t) => [uniqueIndex("mcp_native_subscription_identity").on(t.identity), uniqueIndex("mcp_native_subscription_upstream").on(t.upstreamId), index("mcp_native_subscription_queue").on(t.status, t.availableAt)])
 
 export const McpNativeDeliveryTable = mysqlTable("mcp_native_delivery", {
   id: varchar("id", { length: 64 }).notNull().primaryKey(),
