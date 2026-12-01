@@ -645,6 +645,7 @@ export default {
   "settings.update_last_checked": "最終確認 {time}",
   "settings.update_published": "公開日 {date}",
   "settings.update_ready_version": "インストール準備完了: v{version}",
+  "settings.update_unsupported_os": "このバージョンの macOS は、新しい OpenWork アップデートではサポートされなくなりました。",
   "settings.update_uptodate": "最新です",
   "settings.updates_desktop_only": "アップデートはデスクトップアプリでのみ利用可能です。",
   "settings.updates_not_supported": "この環境ではアップデートはサポートされていません。",
