@@ -13,23 +13,32 @@ Don't run `npx openwork` or `npm install -g openwork`. The npm package named `op
 
 ## Install
 
-Requires Git and **Node.js 24.x (`24.22.1` or newer in 24.x)**. Check your version first with `node --version`.
-
 <Tabs>
-  <Tab title="macOS & Linux">
-    Clone the CLI into `~/.openwork/cli` and link `openwork` into `~/.local/bin` so it is available in every terminal session:
+  <Tab title="macOS & Linux (recommended)">
+    Install `openwork` into `~/.local/bin` with one command. No admin privileges, npm, or Git required — if your machine does not already have Node.js 24.22.1+, the installer downloads a private checksum-verified copy into `~/.openwork/cli/node`.
 
     ```sh
-    git clone --depth 1 --branch dev https://github.com/different-ai/openwork.git ~/.openwork/cli
-    mkdir -p ~/.local/bin
-    ln -sf ~/.openwork/cli/packages/cli/bin/openwork.mjs ~/.local/bin/openwork
+    curl -fsSL https://openworklabs.com/cli/install.sh | sh
+    ```
+
+    To inspect the script before running it:
+
+    ```sh
+    curl -fsSLo /tmp/openwork-cli-install.sh https://openworklabs.com/cli/install.sh
+    less /tmp/openwork-cli-install.sh
+    sh /tmp/openwork-cli-install.sh
+    ```
+
+    Verify the install:
+
+    ```sh
     openwork --help
     ```
 
-    If your shell says `command not found: openwork`, add `~/.local/bin` to your `PATH` (for Zsh: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`).
+    If your shell says `command not found: openwork` (or another `openwork` binary appears earlier on your `PATH`), put `~/.local/bin` first on your `PATH` (for Zsh: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`).
   </Tab>
-  <Tab title="Existing repo checkout">
-    If you already have a checkout of the `dev` branch, link it directly from the repository root:
+  <Tab title="From a repo checkout">
+    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. If you already have a checkout of `dev`, link it from the repository root:
 
     ```sh
     mkdir -p ~/.local/bin
@@ -44,7 +53,7 @@ Requires Git and **Node.js 24.x (`24.22.1` or newer in 24.x)**. Check your versi
     ```
   </Tab>
   <Tab title="Windows & CI">
-    Clone the repository and run the entry point with Node.js directly (no build step or `npm install` needed):
+    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. Clone the repository and run the entry point directly (no build step or `npm install` needed):
 
     ```sh
     git clone --depth 1 --branch dev https://github.com/different-ai/openwork.git
@@ -218,11 +227,11 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
     If a command uses an unexpected account, check whether `OPENWORK_API_KEY` or `OPENWORK_API_TOKEN` is set in your shell and unset it to return to `openwork auth login`.
   </Accordion>
   <Accordion title="Update or uninstall">
-    If you installed into `~/.openwork/cli`:
+    Re-run the installer to update to the latest CLI release:
 
     ```sh
     # Update
-    git -C ~/.openwork/cli pull --ff-only
+    curl -fsSL https://openworklabs.com/cli/install.sh | sh
 
     # Uninstall
     rm -f ~/.local/bin/openwork
