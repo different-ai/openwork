@@ -59,7 +59,7 @@ import {
   getNativeMenuPoint,
   hasNativeBrowserOccluder,
 } from "./utils";
-import { computeBrowserBounds, createBrowserBoundsSync } from "./browser-bounds-sync";
+import { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } from "./browser-bounds-sync";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
 import { isBrowserSecretsDialogTarget } from "./browser-secrets";
@@ -319,27 +319,18 @@ export function BrowserPanelContent({
     const view = content.ownerDocument.defaultView ?? window;
     let disposed = false;
     let ready = false;
-    let boundsFrame: number | null = null;
-    const boundsSync = createBrowserBoundsSync(browser, sessionId, (error) => {
-      reportFailure("Could not show the browser. Try reopening this tab.", error);
-    }, view === window ? undefined : "window");
-
-    const scheduleBounds = () => {
-      if (!disposed && ready && boundsFrame === null) {
-        boundsFrame = view.requestAnimationFrame(watchBounds);
-      }
-    };
-
-    const resetNativeView = async () => {
-      await browser.hide?.({ preserveShortcutFocus: true });
-
-      if (disposed) {
-        return;
-      }
-
-      ready = true;
-      scheduleBounds();
-    };
+    let watcher: ReturnType<typeof observeBrowserBounds> | null = null;
+    const boundsSync = createBrowserBoundsSync(
+      browser,
+      sessionId,
+      (error) => {
+        reportFailure("Could not show the browser. Try reopening this tab.", error);
+      },
+      view === window ? undefined : "window",
+      () => {
+        if (ready && !disposed) watcher?.schedule();
+      },
+    );
 
     const syncBounds = () => {
       if (!ready || disposed) return;
@@ -350,34 +341,30 @@ export function BrowserPanelContent({
       boundsSync.sync(bounds, view.devicePixelRatio, occluded);
     };
 
-    const invalidateBounds = () => {
-      boundsSync.invalidate();
-      scheduleBounds();
-    };
+    watcher = observeBrowserBounds({
+      content,
+      view,
+      extendedOccluders,
+      onSync: syncBounds,
+      onInvalidate: () => boundsSync.invalidate(),
+    });
 
-    const watchBounds = () => {
-      boundsFrame = null;
-      syncBounds();
-      scheduleBounds();
+    const resetNativeView = async () => {
+      await browser.hide?.({ preserveShortcutFocus: true });
+
+      if (disposed) {
+        return;
+      }
+
+      ready = true;
+      watcher?.schedule();
     };
 
     void resetNativeView();
 
-    const observer = new ResizeObserver(syncBounds);
-    observer.observe(content);
-    view.addEventListener("resize", invalidateBounds);
-    window.addEventListener("openwork:browser:bounds-invalidated", invalidateBounds);
-
     return () => {
       disposed = true;
-      observer.disconnect();
-      view.removeEventListener("resize", invalidateBounds);
-      window.removeEventListener("openwork:browser:bounds-invalidated", invalidateBounds);
-
-      if (boundsFrame !== null) {
-        view.cancelAnimationFrame(boundsFrame);
-      }
-
+      watcher?.dispose();
       boundsSync.dispose();
     };
   }, [isAvailable, sessionId, reportFailure, extendedOccluders]);
@@ -882,7 +869,7 @@ export function SidePanel({
             ) : null}
           </div>
         </div> : null}
-        <div data-panel-card={titlebar ? "" : undefined} className={titlebar ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-r-[14px] border border-border bg-dls-surface [&_[data-browser-toolbar]]:!bg-transparent [&_[data-browser-toolbar]]:!backdrop-filter-none [&_[data-browser-page]]:mx-1.5 [&_[data-browser-page]]:mb-1.5" : "contents"}>
+        <div data-panel-card={titlebar ? "" : undefined} className={titlebar ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-r-[14px] border border-border bg-dls-surface [&_[data-browser-toolbar]]:!bg-transparent [&_[data-browser-toolbar]]:[backdrop-filter:none]! [&_[data-browser-page]]:mx-1.5 [&_[data-browser-page]]:mb-1.5" : "contents"}>
         {!activeTab ? (
           <PanelEmpty
             view={emptyView}
