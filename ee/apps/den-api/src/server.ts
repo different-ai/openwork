@@ -13,6 +13,7 @@ import { startHarnessFeedbackNotifier } from "./harness-feedback/notifier.js"
 import { startHarnessFeedbackWorker } from "./harness-feedback/worker.js"
 import { startSupportTriageWorker } from "./support-triage/worker.js"
 import { env } from "./env.js"
+import { describeRedisCacheConfig } from "./cache.js"
 import { appLogger } from "./observability/logger.js"
 import { shutdownObservability } from "./observability/runtime.js"
 import { startScimMaintenanceLoop } from "./scim-maintenance.js"
@@ -79,6 +80,18 @@ const toolCacheMaintenance = setInterval(() => {
 toolCacheMaintenance.unref()
 
 appLogger.info("external mcp implementation selected", { component: "server", runtime: externalMcpClientRuntimeName })
+
+const redisCacheConfig = describeRedisCacheConfig(env.databaseRedisUrl)
+appLogger.info("redis cache configured", {
+  component: "server",
+  redis_cache: redisCacheConfig.enabled ? "enabled" : "disabled",
+  ...(redisCacheConfig.enabled ? {
+    scheme: redisCacheConfig.scheme,
+    host: redisCacheConfig.host,
+    port: redisCacheConfig.port,
+    tls: redisCacheConfig.tls,
+  } : {}),
+})
 
 const bindHost = process.env.DEN_BIND_HOST?.trim()
 const server = serveDenHttp({ fetch: trackEventStreams(app.fetch), port: env.port, ...(bindHost ? { hostname: bindHost } : {}) }, (info) => {
