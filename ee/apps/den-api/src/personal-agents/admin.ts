@@ -283,11 +283,13 @@ export async function setAdminPersonalAgentPolicy({ organizationId, memberId }: 
       monthly_budget_micros: change.monthlyBudgetMicros ?? null,
       share_mode: change.shareMode,
       shared_logins: change.sharedLogins,
+      max_agents_per_member: change.maxAgentsPerMember ?? null,
       updated_by_member_id: updatedBy,
     }).onDuplicateKeyUpdate({ set: {
       monthly_budget_micros: change.monthlyBudgetMicros,
       share_mode: change.shareMode,
       shared_logins: change.sharedLogins,
+      max_agents_per_member: change.maxAgentsPerMember,
       updated_by_member_id: updatedBy,
       updated_at: new Date(),
     } })
@@ -310,6 +312,9 @@ export async function setAdminPersonalAgentPolicy({ organizationId, memberId }: 
   })
   if (change.monthlyBudgetMicros !== undefined) await recordPersonalAgentEvent({
     ...event, action: "organization.budget_set", detail: { monthlyBudgetMicros: change.monthlyBudgetMicros },
+  })
+  if (change.maxAgentsPerMember !== undefined) await recordPersonalAgentEvent({
+    ...event, action: "organization.agent_limit_set", detail: { maxAgentsPerMember: change.maxAgentsPerMember },
   })
   return getAdminPersonalAgentPolicy(organizationId)
 }

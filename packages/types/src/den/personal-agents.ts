@@ -525,6 +525,11 @@ export type PersonalAgentEventList = z.infer<typeof personalAgentEventListSchema
 
 export const PERSONAL_AGENT_ORG_RULES_MAX_LENGTH = 4_000
 
+export const PERSONAL_AGENT_MAX_PER_MEMBER_LIMIT = 1_000
+
+/** How many active agents one member may own. */
+export const personalAgentMaxPerMemberSchema = z.number().int().min(1).max(PERSONAL_AGENT_MAX_PER_MEMBER_LIMIT)
+
 export const personalAgentShareModeSchema = z.enum(["everyone", "admins"]).meta({ ref: "PersonalAgentShareMode" })
 export type PersonalAgentShareMode = z.infer<typeof personalAgentShareModeSchema>
 
@@ -544,6 +549,8 @@ export const personalAgentOrgPolicySchema = z.object({
     .describe("Whether an owner or manager may lend their own account on a connection to an agent so everyone who runs it acts through that account."),
   rules: z.string().max(PERSONAL_AGENT_ORG_RULES_MAX_LENGTH).default("")
     .describe("Rules every run of every agent is told to follow, in the admin's words."),
+  maxAgentsPerMember: personalAgentMaxPerMemberSchema.nullable().default(null)
+    .describe("The most active agents one member may own, or null for no limit. A member at the limit cannot create or duplicate another until they archive one. Agents they already have are kept when the limit is lowered, and an admin can still transfer an agent to them."),
 }).meta({ ref: "PersonalAgentOrgPolicy" })
 export type PersonalAgentOrgPolicy = z.infer<typeof personalAgentOrgPolicySchema>
 
@@ -553,6 +560,7 @@ export const setPersonalAgentOrgPolicySchema = z.object({
   shareMode: personalAgentShareModeSchema.optional(),
   sharedLogins: z.boolean().optional(),
   rules: z.string().max(PERSONAL_AGENT_ORG_RULES_MAX_LENGTH).optional(),
+  maxAgentsPerMember: personalAgentMaxPerMemberSchema.nullable().optional(),
 }).strict().refine((input) => Object.keys(input).length > 0, "At least one field is required")
   .meta({ ref: "SetPersonalAgentOrgPolicy" })
 export type SetPersonalAgentOrgPolicy = z.infer<typeof setPersonalAgentOrgPolicySchema>
