@@ -13,6 +13,7 @@ import { organizationFeatureEnabled } from "../features.js"
 import { getCloudCodingApproval, getCloudCodingPullRequest } from "../cloud-coding/gateway/approvals.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { appLogger } from "../observability/logger.js"
+import { claimAgentSlackMention } from "../personal-agents/slack-channels.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
 import { settleSlackChoice } from "./choice.js"
 import {
@@ -223,6 +224,29 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   if (payload.type === "agent_session_title_changed") return checkpointEvent(event, { status: "done" })
   const cp = checkpointSchema.parse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
   if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp, richNow)
+  if ((event.status === "pending" || event.status === "awaiting_link") && payload.type === "app_mention" && installation.teamId && isInvocation(payload)
+    && await organizationFeatureEnabled(installation.organizationId, "agentSlackChannels")) {
+    const speaker = {
+      organizationId: installation.organizationId,
+      connectionId: installation.connectionId,
+      teamId: installation.teamId,
+      channelId: event.channelId,
+      slackUserId: event.slackUserId,
+    }
+    let mention = await claimAgentSlackMention(speaker)
+    if (mention.claimed && mention.outcome === "unknown_speaker" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
+      mention = await claimAgentSlackMention(speaker)
+    if (mention.claimed) {
+      if (installation.enabled) {
+        try {
+          await slack("chat.postEphemeral", { channel: event.channelId, user: event.slackUserId, thread_ts: event.threadTs, text: mention.text })
+        } catch {
+        }
+      }
+      await releaseSlackThread(event)
+      return checkpointEvent(event, { status: "done" })
+    }
+  }
   if (!slackRunnerAvailable()) return answerWithoutRunner(event, slack, isInvocation(payload), cp)
   const continuation = cp.cloudCodingContinuation
   const actorForContinuation = continuation ? await resolveSlackActor(installation, event.slackUserId) : null

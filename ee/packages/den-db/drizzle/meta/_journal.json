@@ -1632,6 +1632,13 @@
       "when": 1796103243911,
       "tag": "0233_cloud_computer_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 234,
+      "version": "5",
+      "when": 1796103408972,
+      "tag": "0234_personal_agent_slack_channel",
+      "breakpoints": true
     }
   ]
 }

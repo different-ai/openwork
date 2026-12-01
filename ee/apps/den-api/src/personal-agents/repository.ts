@@ -21,6 +21,7 @@ import { readSubjectToolPolicies, readSubjectToolPolicy, replaceSubjectToolPolic
 import { peopleMemberCondition } from "../setup-agent-members.js"
 import { canManagePersonalAgent, organizationAllowsPersonalAgentSharing, personalAgentAccessRows, personalAgentPeople, personOrUnknown, PERSONAL_AGENT_SHARING_ADMINS_ONLY, type PersonalAgentAccess, type PersonalAgentCaller, type PersonalAgentTransaction } from "./access.js"
 import { EMPTY_PERSONAL_AGENT_AUDIENCE, personalAgentAudiences } from "./audience.js"
+import { removeArchivedAgentSlackChannels } from "./slack-channels.js"
 import { archiveAgentMember, ensurePersonalAgentMember, insertAgentMemberRow, syncAgentMemberConnectionGrantsInTransaction } from "./agent-member.js"
 import { deletePersonalAgentLoans } from "./share-cleanup.js"
 import { recordPersonalAgentEvent } from "./events.js"
@@ -383,6 +384,7 @@ export const personalAgentRepository = {
         .where(eq(PersonalAgentTable.id, agent.id))
       await archiveAgentMember(tx, input.organizationId, agent.id, now)
       await archiveAgentRoutines(tx, { agentId: agent.id, now: input.now })
+      await removeArchivedAgentSlackChannels(tx, input.organizationId, agent.id)
       return true
     })
     if (found === null) return null

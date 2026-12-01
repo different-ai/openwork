@@ -791,3 +791,80 @@ test("the shared computer commands pass on that the feature is off", async () =>
     assert.deepEqual([cli.lastError().error, cli.lastError().message], ["feature_disabled", GRANTS_OFF.message], args.join(" "))
   }
 })
+
+function agentSlack(options: { channels?: string[]; conflict?: string } = {}): Route {
+  const inside = [...(options.channels ?? [])]
+  const listed = () => ({ channels: inside.map((channelId) => ({ channelId, addedByMemberId: "member_1", addedAt: "2026-11-30T09:00:00.000Z" })) })
+  const all = agents()
+  return (call) => {
+    if (call.path === "/v1/personal-agents/agent_1/slack-channels" && call.method === "GET") return { body: listed() }
+    if (call.path === "/v1/personal-agents/agent_1/slack-channels" && call.method === "POST") {
+      if (options.conflict) return { status: 409, body: { error: options.conflict, message: "This Slack channel already has an agent." } }
+      const { channelId } = call.body as { channelId: string }
+      inside.push(channelId)
+      return { body: { channelId, addedByMemberId: "member_1", addedAt: "2026-11-30T09:00:00.000Z" } }
+    }
+    if (call.path.startsWith("/v1/personal-agents/agent_1/slack-channels/") && call.method === "DELETE") {
+      const channelId = call.path.split("/").at(-1) ?? ""
+      if (!inside.includes(channelId)) return { status: 404, body: { error: "slack_channel_not_found", message: "This agent is not in that Slack channel." } }
+      inside.splice(inside.indexOf(channelId), 1)
+      return { body: listed() }
+    }
+    return all(call)
+  }
+}
+
+test("agents slack list shows the channels an agent is in, and says to invite the bot when there are none", async () => {
+  const cli = setUp(agentSlack({ channels: ["C0123ABCD"] }), { interactive: true })
+  assert.equal(await cli.run("agents", "slack", "list", "Accounting Bot"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^CHANNEL\s+ADDED\nC0123ABCD\s+2026-11-30$/)
+  assert.equal(await cli.run("agents", "slack", "list", "agent_1", "--json"), 0)
+  assert.deepEqual(cli.lastJson(), { agent: { id: "agent_1", name: "Accounting Bot" }, channels: [{ channelId: "C0123ABCD", addedByMemberId: "member_1", addedAt: "2026-11-30T09:00:00.000Z" }] })
+  const empty = setUp(agentSlack(), { interactive: true })
+  assert.equal(await empty.run("agents", "slack", "list", "Accounting Bot"), 0)
+  assert.match(empty.out.at(-1) ?? "", /is in no Slack channel.*\/invite @openwork/)
+})
+
+test("agents slack add binds by channel id only, and prints the request with --dry-run", async () => {
+  const cli = setUp(agentSlack(), { interactive: true })
+  assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", "C0123ABCD", "--dry-run"), 0)
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels").length, 0)
+  assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", "C0123ABCD"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels")[0]?.body, { channelId: "C0123ABCD" })
+  assert.match(cli.out.at(-1) ?? "", /C0123ABCD now go to Accounting Bot.*do not answer in channels yet.*\/invite @openwork/)
+  for (const channel of ["#general", "general", "c0123abcd", "D0123ABCD"]) {
+    assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", channel, "--json"), 1)
+    assert.equal(cli.lastError().error, "usage")
+  }
+  assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--json"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/slack-channels").length, 1)
+})
+
+test("agents slack add reports a channel that already has an agent", async () => {
+  const cli = setUp(agentSlack({ conflict: "slack_channel_taken" }))
+  assert.equal(await cli.run("agents", "slack", "add", "Accounting Bot", "--channel", "C0123ABCD"), 1)
+  assert.match(cli.lastError().message, /already has an agent/)
+})
+
+test("agents slack remove asks first, then takes the agent out of the channel", async () => {
+  const cli = setUp(agentSlack({ channels: ["C0123ABCD", "C0456EFGH"] }))
+  assert.equal(await cli.run("agents", "slack", "remove", "Accounting Bot", "--channel", "C0123ABCD"), 1)
+  assert.equal(cli.lastError().error, "confirmation_required")
+  assert.equal(cli.calls.filter((call) => call.method === "DELETE").length, 0)
+  assert.equal(await cli.run("agents", "slack", "remove", "Accounting Bot", "--channel", "C0123ABCD", "--force"), 0)
+  assert.equal(cli.sent("DELETE", "/v1/personal-agents/agent_1/slack-channels/C0123ABCD").length, 1)
+  assert.deepEqual(cli.lastJson().channels.map((channel: { channelId: string }) => channel.channelId), ["C0456EFGH"])
+  assert.equal(await cli.run("agents", "slack", "remove", "Accounting Bot", "--channel", "C0999ZZZZ", "--force"), 1)
+  assert.match(cli.lastError().message, /not in that Slack channel/)
+})
+
+test("agents slack refuses an unknown subcommand and options it does not take, and help says to invite the bot", async () => {
+  const cli = setUp(agentSlack())
+  assert.equal(await cli.run("agents", "slack"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("agents", "slack", "list", "Accounting Bot", "--channel", "C0123ABCD"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("help", "agents"), 0)
+  assert.match(cli.out.at(-1) ?? "", /agents slack add <id-or-name> --channel <channel-id>\n\s+Put an agent in a Slack channel \(invite the bot there first: \/invite @openwork\)/)
+})
