@@ -148,6 +148,10 @@ const EnvSchema = z.object({
   DEN_AUDIT_CAPTURE_ENABLED: z.enum(["true", "false"]).default("true"),
   DEN_AUDIT_VISIBILITY_ENABLED: z.enum(["true", "false"]).default("true"),
   DEN_AUDIT_SELF_HOSTED_ENABLED: z.enum(["true", "false"]).default("false"),
+  DEN_PLATFORM_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  DEN_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  DEN_OAUTH_TOKEN_RETENTION_GRACE_DAYS: z.coerce.number().int().min(1).max(365).default(7),
+  DEN_AUDIT_PRUNE_BATCH_LIMIT: z.coerce.number().int().min(0).max(500).default(0),
   DEN_OPENWORK_WEB_ENABLED: z.string().optional(),
   DEN_AUTOMATIONS_RUNTIME_ENABLED: z.string().optional(),
   DEN_AUTOMATIONS_POLL_INTERVAL_MS: z.string().optional(),
@@ -889,6 +893,12 @@ export const env = {
   auditCaptureEnabled: parsed.DEN_AUDIT_CAPTURE_ENABLED === "true",
   auditVisibilityEnabled: parsed.DEN_AUDIT_VISIBILITY_ENABLED === "true",
   auditSelfHostedEnabled: parsed.DEN_AUDIT_SELF_HOSTED_ENABLED === "true",
+  auditRetention: {
+    platformDays: parsed.DEN_PLATFORM_AUDIT_RETENTION_DAYS,
+    organizationDays: parsed.DEN_AUDIT_RETENTION_DAYS,
+    oauthTokenGraceDays: parsed.DEN_OAUTH_TOKEN_RETENTION_GRACE_DAYS,
+    usageRefreshBatchLimit: parsed.DEN_AUDIT_PRUNE_BATCH_LIMIT,
+  },
   corsHandledByEdge,
   openworkWebEnabled,
   workspaceCreateLimit: {

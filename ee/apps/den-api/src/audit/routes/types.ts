@@ -3,6 +3,18 @@ export const AUDIT_ROUTE_CLASSES = [
   "domain_provider", "domain_audit", "platform", "excluded_operational", "excluded_high_volume", "proxy", "support", "mcp_consumption",
 ] as const
 export type AuditRouteClass = typeof AUDIT_ROUTE_CLASSES[number]
+
+const TENANT_AUDIT_CLASSES: readonly AuditRouteClass[] = [
+  "tenant_read", "tenant_access", "tenant_change", "tenant_external", "tenant_job", "tenant_signal",
+]
+
+export function shouldSkipUnauthenticatedTenantPlatformAudit(
+  auditClass: AuditRouteClass,
+  status: number,
+  hasAuthenticatedUser: boolean,
+): boolean {
+  return TENANT_AUDIT_CLASSES.includes(auditClass) && status === 401 && !hasAuthenticatedUser
+}
 export type AuditRouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "ALL" | "OPTIONS" | "HEAD"
 export type AuditRouteAttribution = "org_context" | "handler" | `path:${string}` | "user_memberships" | "none"
 
@@ -69,4 +81,20 @@ export const HIGH_VOLUME_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "GET", path: "/v1/resolved-plugins", reason: "Not audited, like GET /v1/plugins/:pluginId/resolved, which it batches: Den web and the desktop Connect inventory request every plugin's contents on each load and sync, now up to 100 plugins per call instead of one call per plugin. Read-only; returns the same body per plugin as the single-plugin route, after the same viewer check." },
   { method: "GET", path: "/v1/org/inventory-revision", reason: "Not audited. Every desktop asks for it when the app regains focus and on a timer, before deciding whether to reload its Cloud inventory, so it is the most frequent org read once deployed. Read-only; returns an opaque counter digest and no organization data." },
   { method: "GET", path: "/v1/features", reason: "Not audited. Every desktop reads it on a timer, signed in or not, which made it about a quarter of all requests and most platform audit rows. Public and read-only; returns the deployment-wide feature state with no organization, member or caller data, and identifies no one." },
+  { method: "GET", path: "/v1/app-version", reason: "Not audited. Every desktop polls it to check for updates; public and read-only, returns a static version document and identifies no caller or organization." },
+  { method: "GET", path: "/.well-known/oauth-authorization-server", reason: "Not audited. Public static RFC 8414 OAuth discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-authorization-server/api/auth", reason: "Not audited. Public static RFC 8414 OAuth discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/api/auth/.well-known/oauth-authorization-server", reason: "Not audited. Public static RFC 8414 OAuth discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/.well-known/openid-configuration", reason: "Not audited. Public static OpenID Connect discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/.well-known/openid-configuration/api/auth", reason: "Not audited. Public static OpenID Connect discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/api/auth/.well-known/openid-configuration", reason: "Not audited. Public static OpenID Connect discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-protected-resource", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-protected-resource/mcp", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/agent", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/admin", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
+  { method: "GET", path: "/oauth/client-metadata.json", reason: "Not audited. Public static OAuth client metadata document." },
+  { method: "GET", path: "/docs", reason: "Not audited. Public static API documentation page." },
+  { method: "GET", path: "/openapi.json", reason: "Not audited. Public static OpenAPI specification document." },
+  { method: "GET", path: "/v1/me", reason: "Not audited. High-volume read-only caller profile poll invoked by desktop and web clients on startup, focus and refresh." },
+  { method: "GET", path: "/v1/me/orgs", reason: "Not audited. High-volume read-only organization membership list polled by desktop and web clients on startup, focus and refresh; explicit org switches are audited on POST /v1/me/active-organization." },
 ]
