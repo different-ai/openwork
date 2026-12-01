@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mapFeatures } from "@openwork/features";
+import { parseDeploymentCapabilities } from "@openwork/types/den/deployment-capabilities";
+import type { PermissionKey } from "@openwork/types/den/permissions";
 import type { DenOrgContext } from "../../_lib/den-org";
 import { AuditReadError, isAuditAccessError } from "./audit-logs-data";
 import { getAuditAccess } from "./audit-logs-screen";
@@ -8,7 +11,7 @@ function makeOrgContext(overrides: {
   auditCapability?: boolean;
   auditEntitlement?: boolean;
   isOwner?: boolean;
-  permissions?: string[];
+  permissions?: PermissionKey[];
 } = {}): DenOrgContext {
   return {
     organization: {
@@ -19,6 +22,7 @@ function makeOrgContext(overrides: {
       allowedEmailDomains: [],
       metadata: null,
       createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
       owner: null,
     },
     currentMember: {
@@ -30,23 +34,13 @@ function makeOrgContext(overrides: {
       createdAt: "2026-01-01T00:00:00.000Z",
       isOwner: overrides.isOwner ?? true,
       permissions: overrides.permissions ?? (overrides.isOwner === false ? [] : ["audit.view", "audit.manage"]),
-      openworkWeb: false,
     },
     currentMemberTeams: [],
     members: [],
     invitations: [],
     teams: [],
     canManageDeploymentServices: false,
-    deploymentCapabilities: {
-      llmProviders: true,
-      managedDeployments: false,
-      workbot: false,
-      freeAuto: false,
-      cloud: false,
-      openworkWeb: false,
-      appMcpServers: false,
-    },
-    plan: { tier: overrides.auditEntitlement ? "enterprise" : "free", source: "default" },
+    deploymentCapabilities: parseDeploymentCapabilities(undefined),
     entitlements: {
       sso: false,
       desktopPolicies: false,
@@ -55,7 +49,7 @@ function makeOrgContext(overrides: {
       auditLogs: overrides.auditEntitlement ?? false,
       scim: false,
     },
-    features: {},
+    features: mapFeatures(() => false),
     capabilities: {
       auditLogs: overrides.auditCapability ?? true,
       installLinks: true,
