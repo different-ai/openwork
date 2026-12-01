@@ -4,7 +4,6 @@ import { McpNativeSubscriptionTable as Subscription, McpNativeDeliveryTable as D
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import { db } from "../db.js"
-import { organizationFeatureEnabled } from "../features.js"
 import { requestExternalMcpEvents } from "../capability-sources/enterprise-mcp-client-adapter.js"
 import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
 import { listUsableExternalMcpConnections, readyExternalMcpConnectionsForMember, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
@@ -234,7 +233,7 @@ export async function unsubscribeForwardedEvent(actor: NativeActor, input: z.inf
 }
 
 async function forwardingAvailable(row: NativeSubscription) {
-  if (!row.connectionId || !await organizationFeatureEnabled(row.organizationId, "mcpEventsForwarding", { userId: row.userId })) throw denied()
+  if (!row.connectionId) throw denied()
   await connectionFor(row, row.scopes ?? [], row.connectionId)
 }
 

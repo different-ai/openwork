@@ -128,16 +128,6 @@ function remoteFor(board: string, key = OWNER_KEY) {
   return found[0]
 }
 
-test("flag off: Connect lists only its own events and refuses forwarded names", async () => {
-  const listed = await rpc("events/list")
-  assert.equal(listed.error, undefined, summary(listed))
-  assert.ok(list(field(listed.result, "events")).every(entry => !String(entry.name).startsWith("mcp:")))
-  assert.equal(field((await rpc("events/subscribe", subscribeInput("general"))).error, "code"), -32023)
-  assert.equal(field((await rpc("events/poll", { name: NAME, arguments: { board: "general" } })).error, "code"), -32023)
-  assert.equal(upstreamCalls.length, 0)
-  assert.equal((await den.setFeature(org.orgId, "mcpEventsForwarding", true)).status, 200)
-})
-
 test("events/list merges Connect's catalog with each usable connection's webhook and poll events", async () => {
   const listed = await rpc("events/list")
   const events = list(field(listed.result, "events"))
