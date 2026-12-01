@@ -204,6 +204,10 @@ export const GatewayProviderCredentialTable = mysqlTable(
       table.subject,
     ),
     index("gateway_provider_credentials_provider_id").on(table.gateway_provider_id),
+    index("gateway_provider_credentials_provider_subject").on(
+      table.gateway_provider_id,
+      table.subject,
+    ),
     index("gateway_provider_credentials_org_membership_id").on(table.org_membership_id),
     index("gateway_provider_credentials_organization_id").on(table.organization_id),
   ],
