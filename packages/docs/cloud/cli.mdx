@@ -70,6 +70,16 @@ A new API key is shown once. Store it when you create it. Run `openwork help mem
 
 Commands that give something out take `--everyone`, `--teams`, or `--members`. Add `--dry-run` to see the request without sending it. `members add` only sends invitations: nobody joins until they accept. Spending limits need the organization's model gateway, and agent commands need agents turned on for the organization. Run `openwork help connectors`, `openwork help models`, `openwork help limits`, or `openwork help agents` for the other commands.
 
+## Preview commands
+
+Some commands are in preview and available to customers on request. Each is off until OpenWork turns it on for your organization. To try one, ask your OpenWork contact.
+
+| Area | Commands | Guide |
+| --- | --- | --- |
+| Computers | `computers stop`, `computers sizes`, `computers create --size`, `computers create --name`, `computers grant`, `computers revoke`, `computers grants` | [Computers](/cloud/cli/computers) |
+| Agents | `agents connectors add\|remove\|list`, `agents slack add\|remove\|list` | [Agents](/cloud/cli/agents) |
+| Organization map | `/graph` in OpenCode | [Organization map](/cloud/cli/organization-map) |
+
 ## Export audit history
 
 With **View audit history** permission and auditing enabled, you can list recent operations or download the individual events.
