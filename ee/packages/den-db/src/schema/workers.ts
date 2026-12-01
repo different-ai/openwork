@@ -1,6 +1,7 @@
 import { bigint, char, index, json, mysqlEnum, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { compatJsonColumn, denTypeIdColumn, timestamps } from "../columns"
 import type { AuditEventEnvelope } from "../audit-log"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 
 export const WorkerDestination = ["local", "cloud"] as const
 export const WorkerStatus = ["provisioning", "healthy", "failed", "stopped"] as const
@@ -17,6 +18,7 @@ export const WorkerTable = mysqlTable(
     destination: mysqlEnum("destination", WorkerDestination).notNull(),
     status: mysqlEnum("status", WorkerStatus).notNull(),
     image_version: varchar("image_version", { length: 128 }),
+    size: varchar("size", { length: 16 }).$type<ComputerSize>(),
     workspace_path: varchar("workspace_path", { length: 1024 }),
     sandbox_backend: varchar("sandbox_backend", { length: 64 }),
     cloud_failure_code: varchar("cloud_failure_code", { length: 64 }),

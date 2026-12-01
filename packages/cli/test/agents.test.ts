@@ -256,6 +256,7 @@ test("agents commands say when agents are not turned on", async () => {
 const DESKTOP = { id: "device_1", kind: "desktop", provider: "local", label: "Sam's MacBook", availability: "online", lastSeenAt: "2026-11-30T10:00:00.000Z", owner: { memberId: "member_2", name: "Sam", email: "sam@acme.test", former: false }, shared: false, canRemove: false, canDisconnect: true }
 const OLD = { ...DESKTOP, id: "device_2", label: "Old iMac", availability: "disconnected", canRemove: true, canDisconnect: false }
 const CLOUD = { id: "worker_1", name: "Cloud", destination: "cloud", status: "healthy", owner: { memberId: "member_1", name: "Owner", email: "owner@acme.test" }, provider: "daytona", lastSeenAt: null }
+const SAMS_CLOUD = { ...CLOUD, id: "worker_2", owner: { memberId: "member_2", name: "Sam", email: "sam@acme.test" } }
 
 const computers: Route = (call) => {
   if (call.path === "/v1/org/computers") return { body: { devices: [DESKTOP, OLD], total: 2, instances: [CLOUD, { ...CLOUD, id: "install_1", destination: "local" }] } }
@@ -337,6 +338,109 @@ test("computers create says when admin computer setup is off", async () => {
   assert.equal(cli.lastError().error, "feature_disabled")
 })
 
+function sizedSetup(have: Map<string, string | null>, available: string[]): Route {
+  return (call) => {
+    if (call.path === "/v1/org/computers" && call.method === "POST") {
+      const body = call.body as { memberIds: string[]; size?: string }
+      if (body.size && !available.includes(body.size)) {
+        return { status: 409, body: { error: "size_unavailable", message: `This deployment has not set up the ${body.size} size. No computer was created.` } }
+      }
+      return { body: { results: body.memberIds.map((memberId) => {
+        const person = { memberId, name: memberId, email: TEAM_OF_TEN.find((member) => member.id === memberId)?.user.email }
+        const existing = have.get(memberId)
+        if (existing !== undefined) return { ...person, result: "exists", computerId: `worker_${memberId}`, status: "healthy", size: existing }
+        have.set(memberId, body.size ?? null)
+        return { ...person, result: "created", computerId: `worker_${memberId}`, status: "provisioning", size: body.size ?? null }
+      }) } }
+    }
+    return computerSetup(new Set())(call)
+  }
+}
+
+test("computers create --size sends the size with every batch and shows the size each computer has", async () => {
+  const cli = setUp(sizedSetup(new Map([["member_1", null]]), ["small", "large"]))
+  assert.equal(await cli.run("computers", "create", "--everyone", "--size", "huge"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(cli.calls.length, 0, "an unknown size is refused before anything is sent")
+
+  assert.equal(await cli.run("computers", "create", "--everyone", "--size", "Large", "--dry-run"), 0)
+  assert.deepEqual((cli.lastJson() as { requests: { body: { memberIds: string[]; size: string } }[] }).requests.map((request) => [request.body.memberIds.length, request.body.size]), [[8, "large"], [2, "large"]])
+  assert.equal(cli.calls.filter((call) => call.method === "POST").length, 0)
+
+  assert.equal(await cli.run("computers", "create", "--everyone", "--size", "large"), 0)
+  const answer = cli.lastJson() as { created: number; existing: number; results: { memberId: string; result: string; size: string | null }[] }
+  assert.deepEqual([answer.created, answer.existing], [9, 1])
+  assert.deepEqual(answer.results.slice(0, 2).map((entry) => [entry.memberId, entry.result, entry.size]), [["member_1", "exists", null], ["member_2", "created", "large"]])
+  assert.deepEqual(cli.calls.filter((call) => call.method === "POST").map((call) => (call.body as { size?: string }).size), ["large", "large"])
+})
+
+test("computers create --size reads plainly in a terminal and says which computers kept another size", async () => {
+  const cli = setUp(sizedSetup(new Map<string, string | null>([["member_2", null], ["member_3", "small"]]), ["small", "large"]), { interactive: true })
+  assert.equal(await cli.run("computers", "create", "--members", "person2@acme.test,person3@acme.test,person4@acme.test", "--size", "small"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^MEMBER\s+COMPUTER\s+SIZE\s+RESULT\nperson2@acme\.test\s+worker_member_2\s+default\s+already has one\nperson3@acme\.test\s+worker_member_3\s+small\s+already has one\nperson4@acme\.test\s+worker_member_4\s+small\s+being set up\n1 set up, 2 already had one\.\n1 already had a computer of another size, which was not changed\.$/)
+})
+
+test("computers create --size says when the size is not set up or sizes are off, and creates nothing", async () => {
+  const have = new Map<string, string | null>()
+  const cli = setUp(sizedSetup(have, ["small"]))
+  assert.equal(await cli.run("computers", "create", "--members", "person1@acme.test", "--size", "medium"), 1)
+  assert.equal(cli.lastError().error, "size_unavailable")
+  assert.equal(have.size, 0)
+
+  const off = { error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }
+  const without = setUp((call) => call.method === "POST" ? { status: 404, body: off } : computerSetup(new Set())(call))
+  assert.equal(await without.run("computers", "create", "--members", "person1@acme.test", "--size", "small"), 1)
+  assert.deepEqual([without.lastError().error, without.lastError().message], ["feature_disabled", off.message])
+})
+
+test("computers create without --size sends no size", async () => {
+  const cli = setUp(computerSetup(new Set()))
+  assert.equal(await cli.run("computers", "create", "--members", "person1@acme.test"), 0)
+  assert.deepEqual(cli.calls.filter((call) => call.method === "POST").map((call) => call.body), [{ memberIds: ["member_1"] }])
+  assert.deepEqual(Object.keys((cli.lastJson() as { results: object[] }).results[0] ?? {}).sort(), ["computerId", "email", "memberId", "reason", "result", "status"])
+})
+
+const SIZE_LIST = { sizes: [
+  { size: "small", available: true, cpu: 1, memoryGb: 2, diskGb: 4 },
+  { size: "medium", available: false, cpu: null, memoryGb: null, diskGb: null },
+  { size: "large", available: true, cpu: null, memoryGb: null, diskGb: null },
+] }
+
+test("computers sizes lists each size and whether the deployment has set it up", async () => {
+  const cli = setUp((call) => call.path === "/v1/org/computers/sizes" ? { body: SIZE_LIST } : undefined)
+  assert.equal(await cli.run("computers", "sizes"), 0)
+  assert.deepEqual(cli.lastJson(), SIZE_LIST)
+
+  const terminal = setUp((call) => call.path === "/v1/org/computers/sizes" ? { body: SIZE_LIST } : undefined, { interactive: true })
+  assert.equal(await terminal.run("computers", "sizes"), 0)
+  assert.match(terminal.out.at(-1) ?? "", /^SIZE\s+AVAILABLE\s+CPU\s+MEMORY\s+DISK\nsmall\s+yes\s+1\s+2 GB\s+4 GB\nmedium\s+no\s+-\s+-\s+-\nlarge\s+yes\s+-\s+-\s+-\nChoose one with `openwork computers create --size <size>`\. A size marked no has not been set up on this deployment\.$/)
+
+  const none = setUp((call) => call.path === "/v1/org/computers/sizes"
+    ? { body: { sizes: SIZE_LIST.sizes.map((entry) => ({ ...entry, available: false, cpu: null, memoryGb: null, diskGb: null })) } }
+    : undefined, { interactive: true })
+  assert.equal(await none.run("computers", "sizes"), 0)
+  assert.match(none.out.at(-1) ?? "", /This deployment has not set up any size\. Cloud computers are created with its default\.$/)
+
+  const off = setUp(() => ({ status: 404, body: { error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." } }))
+  assert.equal(await off.run("computers", "sizes"), 1)
+  assert.deepEqual([off.lastError().error, off.lastError().message], ["feature_disabled", "Computer sizes are not turned on for this organization."])
+})
+
+test("computers list shows a size column only when the API reports sizes", async () => {
+  const sized: Route = (call) => call.path === "/v1/org/computers"
+    ? { body: { devices: [DESKTOP], total: 1, instances: [{ ...CLOUD, size: "large" }, { ...SAMS_CLOUD, size: null }] } }
+    : undefined
+  const cli = setUp(sized, { interactive: true })
+  assert.equal(await cli.run("computers", "list"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+KIND\s+OWNER\s+STATUS\s+SIZE\s+LAST SEEN\ndevice_1\s+Sam's MacBook\s+desktop\s+sam@acme\.test\s+online\s+-\s+2026-11-30T10:00:00\.000Z\nworker_1\s+Cloud\s+cloud\s+owner@acme\.test\s+healthy\s+large\s+-\nworker_2\s+Cloud\s+cloud\s+sam@acme\.test\s+healthy\s+default\s+-$/)
+  const piped = setUp(sized)
+  assert.equal(await piped.run("computers", "list"), 0)
+  assert.deepEqual((piped.lastJson() as { cloud: { id: string; size?: string | null }[] }).cloud.map((computer) => [computer.id, computer.size]), [["worker_1", "large"], ["worker_2", null]])
+  const plain = setUp(computers)
+  assert.equal(await plain.run("computers", "list"), 0)
+  assert.equal("size" in ((plain.lastJson() as { cloud: object[] }).cloud[0] ?? {}), false)
+})
+
 test("computers disconnect and remove ask first and only act on what the API allows", async () => {
   const cli = setUp(computers)
   assert.equal(await cli.run("computers", "disconnect", "device_1"), 1)
@@ -353,7 +457,6 @@ test("computers disconnect and remove ask first and only act on what the API all
   assert.deepEqual(cli.calls.filter((call) => call.method !== "GET").map((call) => `${call.method} ${call.path}`), ["POST /v1/org/computers/device_1/disconnect", "DELETE /v1/org/computers/device_2"])
 })
 
-const SAMS_CLOUD = { ...CLOUD, id: "worker_2", owner: { memberId: "member_2", name: "Sam", email: "sam@acme.test" } }
 const PRIYAS_CLOUD = { ...CLOUD, id: "worker_3", status: "stopped", owner: { memberId: "member_3", name: "Priya", email: "priya@acme.test" } }
 
 function cloudFleet(stop: (id: string) => { status?: number; body: unknown }): Route {

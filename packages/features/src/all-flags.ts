@@ -19,6 +19,7 @@ export { default as browserSecretHandles } from "@openwork/features/flags/browse
 export { default as chatSkillCardShare } from "@openwork/features/flags/chat-skill-card-share"
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
 export { default as composerInlineSuggestions } from "@openwork/features/flags/composer-inline-suggestions"
+export { default as computerSizes } from "@openwork/features/flags/computer-sizes"
 export { default as computers } from "@openwork/features/flags/computers"
 export { default as connectionSelectedScopesOnly } from "@openwork/features/flags/connection-selected-scopes-only"
 export { default as conversationMentions } from "@openwork/features/flags/conversation-mentions"
