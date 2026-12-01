@@ -1,3 +1,4 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies";
 import type { BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { parseDeploymentCapabilities, type DeploymentCapabilities } from "@openwork/types/den/deployment-capabilities";
 import { mapFeatures, type FeatureMap } from "@openwork/features";
@@ -323,6 +324,7 @@ export type DenOrgCapabilities = {
 };
 
 export type DenOrganizationMetadata = {
+  desktopUpdateMode?: DesktopUpdateMode;
   allowedDesktopVersions?: string[];
   requireSso?: boolean;
   restrictDomainToSso?: boolean;

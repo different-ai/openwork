@@ -1,3 +1,4 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies"
 import { deleteCloudCodingMemberData, revokeCloudCodingTokens } from "./cloud-coding/links.js"
 import { removeMemberPersonalAgentShares } from "./personal-agents/share-cleanup.js"
 import { recordFreeAutoFounder } from "@openwork-ee/den-db"
@@ -1297,7 +1298,7 @@ export async function updateOrganizationSettings(input: {
   organizationId: OrgId
   name?: string
   allowedEmailDomains?: readonly string[] | null
-  desktopUpdateMode?: import("@openwork/types/den/desktop-policies").DesktopUpdateMode
+  desktopUpdateMode?: DesktopUpdateMode
   allowedDesktopVersions?: readonly string[] | null
   requireSso?: boolean
   restrictDomainToSso?: boolean

@@ -1,3 +1,4 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies"
 import { and, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { MemberTable, OrganizationTable, WorkerTable } from "@openwork-ee/den-db/schema"
 import { ManagedModelsPolicyError, readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
@@ -35,7 +36,7 @@ type OrganizationId = typeof OrganizationTable.$inferSelect.id
 export type OrganizationMetadata = {
   limits: OrganizationLimits
   seatsFreeAdditional?: number
-  desktopUpdateMode?: import("@openwork/types/den/desktop-policies").DesktopUpdateMode
+  desktopUpdateMode?: DesktopUpdateMode
   allowedDesktopVersions?: string[]
   requireSso?: boolean
   restrictDomainToSso?: boolean

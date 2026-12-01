@@ -197,7 +197,7 @@ export function OrgSettingsScreen() {
     orgContext?.currentMember.permissions,
   );
   const canManageSettings = access.canManageSettings;
-  const canManageDesktopUpdates = canManageSettings && (orgContext?.currentMember.isOwner || orgContext?.currentMember.role === "admin");
+  const canManageDesktopUpdates = canManageSettings && access.isAdmin;
   const savedManagedUpdates = parseOrganizationMetadata(orgContext?.organization.metadata ?? null)?.desktopUpdateMode === "managed";
 
   const canManageDesktopVersions = access.canManageSettings;
@@ -630,12 +630,12 @@ export function OrgSettingsScreen() {
 
                   <OrgAutomationSettingsSection canManage={canManageSettings} />
 
-        <section aria-label="Allowed desktop versions">
+        <section aria-label="Desktop app">
           <ItemSection variant="rule" title="Desktop app">
           <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <div>
               <div className="font-medium text-[var(--dls-text-primary)]">IT-managed updates</div>
-              <p className="text-[13px] text-[var(--dls-text-secondary)]">Turn off in-app updates when IT distributes new versions.</p>
+              <p className="text-[13px] text-[var(--dls-text-secondary)]">{access.isAdmin ? "Members’ apps stop updating themselves when this is on. Make sure IT distributes new versions." : "Only organization admins can change this."}</p>
             </div>
             <DenSwitch aria-label="IT-managed updates" checked={managedUpdatesDraft}
               disabled={!canManageDesktopUpdates} onChange={setManagedUpdatesDraft} />

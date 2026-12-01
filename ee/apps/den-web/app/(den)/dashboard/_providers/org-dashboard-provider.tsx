@@ -1,5 +1,6 @@
 "use client";
 
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies"
 import {
   createContext,
   useContext,
@@ -41,7 +42,7 @@ import { SsoRequiredError, readSsoRequiredSignInPath, redirectToOrganizationSso 
 export type OrganizationSettingsUpdate = {
   name?: string;
   allowedEmailDomains?: string[] | null;
-  desktopUpdateMode?: import("@openwork/types/den/desktop-policies").DesktopUpdateMode;
+  desktopUpdateMode?: DesktopUpdateMode;
   allowedDesktopVersions?: string[] | null;
   requireSso?: boolean;
   restrictDomainToSso?: boolean;
