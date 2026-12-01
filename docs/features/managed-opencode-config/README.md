@@ -86,6 +86,30 @@ Removing the assignment, or turning the feature off, gives the member's desktop 
 
 Status is kept per member, not per computer. With two desktops, it shows the one that asked last.
 
+### Putting back local edits (`managedOpencodeConfigLock`)
+
+This is a second flag, off by default, and it needs `managedOpencodeConfig`.
+
+An admin can lock an assignment: `openwork opencode-config assign <name> ... --lock`, or `openwork policies publish <file> --team <team> --lock`. `--unlock` takes the lock off. Leaving both out keeps what the assignment had.
+
+For a member a locked assignment reaches, the desktop app:
+
+- stores a fingerprint of the engine config it wrote in `opencode.json.managed`, next to the file;
+- compares the file with that fingerprint every 30 seconds, and whenever it writes the config;
+- when the file differs or is gone, writes the managed version again and tells Den on its next settings request.
+
+Den counts the report only when it names the version the member currently has and the assignment is locked. Status then shows, per member, how many times the file was put back and when it last happened.
+
+What this is not:
+
+- **Not a lock on the file.** The member can still edit it. The edit is noticed and undone, not prevented.
+- **Not immediate.** An edit can be in effect for up to 30 seconds, and longer while the desktop app is closed.
+- **Not proof against a determined member.** Someone who edits the fingerprint file as well, or stops the desktop app, is not detected.
+- **Not a guarantee the running engine follows.** Whether the engine re-reads an edited or a restored file while it runs was not verified.
+- **Not an exact count.** A report whose answer is lost on the way can be counted twice.
+
+While `managedOpencodeConfigLock` is off, asking for a lock answers 404 `feature_disabled` and assigns nothing, lists and status show every assignment as not locked, desktops are not told about a lock, and reports are ignored. A lock stored earlier is kept and applies again when the flag is turned back on.
+
 ## Who can use it
 
 - Publishing, assigning, unassigning and removing need the **Manage agent permissions** permission (`agent_permissions.manage`) and a recent sign-in.
@@ -106,7 +130,7 @@ While the feature is off, the seven routes answer 404 `feature_disabled`, no des
 - **A page in Den or the desktop app.** This ships as the API and the CLI commands. Nothing tells a member that a file governs their engine.
 - **A marker on the Agent permissions page** for members whose five engine permissions are replaced.
 - **Status per computer.** It is per member.
-- **Locking.** A member who edits the engine config on their own computer is overwritten the next time the desktop writes it, but nothing detects or reports the edit.
+- **A real lock.** With `managedOpencodeConfigLock` an edit is put back and reported, as described above. Nothing stops the member from making it.
 - **Checking the file against OpenCode's schema.** Den checks the shape described above. A key OpenCode does not understand, or a value of the wrong type, is delivered as written, and the engine decides what to do with it.
 - **Secrets.** The file is stored and delivered as written. Do not put keys or tokens in it.
 - **JSONC.** Comments and trailing commas are refused.
@@ -118,5 +142,6 @@ While the feature is off, the seven routes answer 404 `feature_disabled`, no des
 - `packages/types/test/managed-opencode-config.test.ts` covers the file check.
 - `apps/server/test/managed-opencode-config.test.ts` covers the order the desktop writes the engine config in.
 - `packages/cli/test/opencode-config.test.ts` covers the commands.
+- The lock: the same API test covers the lock flag being off (refused, masked, reports ignored), locking and unlocking without changing the config, the desktop being told, and a report counted only for the locked version the member holds. `apps/server/test/managed-opencode-lock.test.ts` covers noticing an edit or a deletion. The 30-second check and the report were not run on a real desktop app.
 - The desktop path was not run on a real desktop app against a real Den. It was verified through the function that writes the engine config and through the Den route a desktop calls.
 - A request with a sign-in that is not recent was not tested for these routes; they use the same permission check as Agent permissions.

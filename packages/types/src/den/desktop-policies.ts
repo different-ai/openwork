@@ -415,6 +415,7 @@ export const desktopManagedOpencodeConfigSchema = z.object({
   version: z.number().int().min(1),
   source: z.string().min(1).max(255),
   config: z.record(z.string(), z.unknown()),
+  locked: z.boolean().optional(),
 }).meta({ ref: "DenDesktopManagedOpencodeConfig" });
 
 export type DesktopManagedOpencodeConfig = z.infer<typeof desktopManagedOpencodeConfigSchema>;

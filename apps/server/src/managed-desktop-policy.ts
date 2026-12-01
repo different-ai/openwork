@@ -13,7 +13,7 @@ import { ApiError } from "./errors.js";
 import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy, runtimeProviderMap } from "./runtime-opencode-config-store.js";
 import { policyDenial, policyRequestActions, type ManagedPolicyAction } from "./managed-policy-rules.js";
 import { agentPermissionDenial, agentPermissionRulesOf } from "./agent-permission-engine.js";
-import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER } from "@openwork/types/den/managed-opencode-config";
+import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config";
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, resolveSandboxRequirement, type AgentPermissionAction, type AgentPermissionRule } from "@openwork/types/den/agent-permissions-runtime";
 import { readSandboxSettings, readAppliedSandboxSettings, readSandboxRequirement, sandboxSettingsRevision, writeSandboxRequirement, type SandboxSettings } from "./sandbox-settings-store.js";
 import { readActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
@@ -106,6 +106,8 @@ class ManagedDesktopPolicy {
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
   private appliedManagedOpencodeConfig: string | null = null;
   managedOpencodeConfigApplied(hash: string | null): void { this.appliedManagedOpencodeConfig = hash; }
+  private restoredManagedOpencodeConfig: string | null = null;
+  managedOpencodeConfigRestored(hash: string): void { this.restoredManagedOpencodeConfig = hash; }
   private fetching: { generation: number; promise: Promise<DesktopConfig | null> } | undefined;
   private lastKnown: { key: string; policy: DesktopConfig } | undefined;
   onChange: (() => void) | undefined;
@@ -180,9 +182,10 @@ class ManagedDesktopPolicy {
       if (remainingMs <= 0) throw new Error("Den read deadline exceeded");
       try {
         onSend?.();
+        const restored = path === "/v1/me/desktop-config" ? this.restoredManagedOpencodeConfig : null;
         const response = await externalFetch(`${session.baseUrl}${path}`, {
           headers: { Accept: "application/json", Authorization: `Bearer ${session.token}`, "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId,
-            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1", [MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER]: "1", ...(this.appliedManagedOpencodeConfig ? { [MANAGED_OPENCODE_CONFIG_APPLIED_HEADER]: this.appliedManagedOpencodeConfig } : {}) } : {}),
+            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1", [MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER]: "1", ...(this.appliedManagedOpencodeConfig ? { [MANAGED_OPENCODE_CONFIG_APPLIED_HEADER]: this.appliedManagedOpencodeConfig } : {}), ...(restored ? { [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: restored } : {}) } : {}),
           },
           redirect: "error",
           signal: AbortSignal.timeout(Math.min(DEN_READ_ATTEMPT_TIMEOUT_MS, remainingMs)),
@@ -200,6 +203,7 @@ class ManagedDesktopPolicy {
           throw new Error("Den request failed");
         }
         const payload: unknown = await response.json();
+        if (restored !== null && this.restoredManagedOpencodeConfig === restored) this.restoredManagedOpencodeConfig = null;
         this.identityChanged(generation);
         return payload;
       } catch (error) {

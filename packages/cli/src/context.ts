@@ -63,6 +63,8 @@ export type Flags = {
   storage?: string
   input?: string
   workflow?: string
+  lock: boolean
+  unlock: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

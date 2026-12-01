@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
 import { resolveOpencodeHistoryDatabase } from "./opencode-history.js";
 import { providerCredentialBrokerSource } from "./opencode-v2-provider-channel.js";
+import { MANAGED_OPENCODE_LOCK_CHECK_MS, managedOpencodeLock } from "./managed-opencode-lock.js";
 
 export { installOpencodeV2Binary } from "./opencode-v2-binary.js";
 
@@ -61,8 +62,9 @@ export interface ManagedOpencodeV2ServerOptions {
   privateValues?: { url: string; token: string };
   permissions?: () => Promise<EnginePermissionRule[]>;
   skills?: string[];
-  agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers; managedConfig?: { hash: string; config: Record<string, unknown> } }>;
+  agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers; managedConfig?: { hash: string; config: Record<string, unknown>; locked?: boolean } }>;
   onManagedConfigApplied?: (hash: string | null) => void;
+  onManagedConfigRestored?: (hash: string) => void;
   onExit?: (error: Error) => void;
 }
 
@@ -452,6 +454,10 @@ async function createManagedOpencodeV2ServerInner(
   let writes: Promise<void> = Promise.resolve();
   let agentPermissionsPluginWritten = false;
   let appliedManagedConfig: string | null = null;
+  let managedConfigLocked = false;
+  let lockStopped = false;
+  let lockTimer: ReturnType<typeof setInterval> | undefined;
+  const lock = managedOpencodeLock(join(configDir, "opencode.json"));
   const opencodeModelsUrl = (options.env?.OPENCODE_MODELS_URL ?? process.env.OPENCODE_MODELS_URL)?.replace(/\/+$/, "");
   const inherited = inheritedEngineEnv(options.env);
   if (options.env?.OPENCODE_CONFIG) inherited.OPENCODE_CONFIG = options.env.OPENCODE_CONFIG;
@@ -591,6 +597,7 @@ async function createManagedOpencodeV2ServerInner(
   async function agentPermissionsConfig(read: NonNullable<ManagedOpencodeV2ServerOptions["agentPermissions"]>) {
     const { rules, organizationMcp, managedConfig } = await read();
     appliedManagedConfig = managedConfig?.hash ?? null;
+    managedConfigLocked = managedConfig?.locked === true;
     const managed = managedConfig ? { managedConfig: managedConfig.config } : {};
     if (rules.length === 0) return managed;
     if (!agentPermissionsPluginWritten) {
@@ -627,17 +634,37 @@ async function createManagedOpencodeV2ServerInner(
       ...(options.agentPermissions ? await agentPermissionsConfig(options.agentPermissions) : {}),
       skills,
     }), null, 2)}\n`;
+    const restored = managedConfigLocked && await lock.changed();
     const current = await readFile(target, "utf8").catch(() => null);
     if (current !== next) {
       const temporary = `${target}.tmp-${randomBytes(8).toString("hex")}`;
       await writeFile(temporary, next, { mode: 0o600 });
       await rename(temporary, target);
     }
+    if (managedConfigLocked) await lock.record(next);
+    else await lock.clear();
+    watchLock(managedConfigLocked && !lockStopped);
+    if (restored && appliedManagedConfig !== null) options.onManagedConfigRestored?.(appliedManagedConfig);
     options.onManagedConfigApplied?.(appliedManagedConfig);
+  }
+
+  function watchLock(on: boolean): void {
+    if (!on) {
+      clearInterval(lockTimer);
+      lockTimer = undefined;
+      return;
+    }
+    if (lockTimer) return;
+    lockTimer = setInterval(() => {
+      void lock.changed().then((changed) => changed && !lockStopped ? writeConfig() : undefined).catch(() => undefined);
+    }, MANAGED_OPENCODE_LOCK_CHECK_MS);
+    lockTimer.unref();
   }
 
   async function close(): Promise<void> {
     closing = true;
+    lockStopped = true;
+    watchLock(false);
     lines.stop();
     if (child.connected) child.disconnect();
     if (closed || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {

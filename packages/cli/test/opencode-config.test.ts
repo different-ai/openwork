@@ -144,3 +144,82 @@ test("opencode-config remove passes on that a config is still assigned, and the 
   assert.equal(await cli.run("opencode-config", "remove", "secops", "--force", "--json"), 0)
   assert.deepEqual(cli.lastJson(), { name: "secops", removed: false })
 })
+
+test("policies publish stores the file and assigns it to one team, locked", async () => {
+  const cli = setUp((call) => {
+    if (call.method === "PUT") return { body: { result: "created", config: RECORD } }
+    if (call.method === "POST") return { body: { result: "assigned", replaced: null, assignment: { locked: true } } }
+    return undefined
+  }, { interactive: true })
+  assert.equal(await cli.run("policies", "publish", file(JSON.stringify(DOCUMENT)), "--team", "SecOps Pilot", "--lock"), 0)
+  assert.deepEqual(cli.sent("PUT", "/v1/org/opencode-configs/secops-pilot")[0]?.body, { config: DOCUMENT })
+  assert.deepEqual(cli.sent("POST", "/v1/org/opencode-config-assignments")[0]?.body, { config: "secops-pilot", target: { teamId: "team_1" }, lock: true })
+  assert.equal(cli.out.at(-1), [
+    "Published secops-pilot (version 1).",
+    "Assigned secops-pilot to team SecOps Pilot.",
+    "It replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions for the people it is assigned to. Their desktop apps pick it up the next time they check in; see `openwork opencode-config status secops-pilot`.",
+    "Locked: each desktop app checks the file every 30 seconds and puts this version back when it was edited. An edit can be in effect until the next check.",
+  ].join("\n"))
+})
+
+test("policies publish needs a team, takes --name, sends nothing on --dry-run, and says the file was stored when locking is off", async () => {
+  let assignReply: { status?: number; body: unknown } = { status: 404, body: { error: "feature_disabled", feature: "managedOpencodeConfigLock", message: "Locking a managed OpenCode config is not turned on for this organization. Nothing was assigned." } }
+  const cli = setUp((call) => {
+    if (call.method === "PUT") return { body: { result: "created", config: RECORD } }
+    if (call.method === "POST") return assignReply
+    return undefined
+  })
+  const path = file(JSON.stringify(DOCUMENT))
+  assert.equal(await cli.run("policies", "publish", path), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("policies", "publish", path, "--team", "SecOps Pilot", "--lock", "--unlock"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("policies", "publish", path, "--team", "Nobody"), 1)
+  assert.equal(cli.lastError().error, "unknown_team")
+  assert.equal(await cli.run("policies", "publish", path, "--team", "team_1", "--name", "secops", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson(), { dryRun: true, requests: [
+    { method: "PUT", path: "/v1/org/opencode-configs/secops", keys: ["permissions"] },
+    { method: "POST", path: "/v1/org/opencode-config-assignments", body: { config: "secops", target: { teamId: "team_1" } } },
+  ] })
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+  assert.equal(await cli.run("policies", "publish", path, "--team", "team_1", "--name", "secops", "--lock"), 1)
+  assert.equal(cli.lastError().error, "feature_disabled")
+  assert.equal(cli.lastError().message, "Published secops (version 1). It was not assigned to team SecOps Pilot: Locking a managed OpenCode config is not turned on for this organization. Nothing was assigned.")
+  assignReply = { body: { result: "exists", replaced: null, assignment: { locked: false } } }
+  assert.equal(await cli.run("policies", "publish", path, "--team", "team_1", "--name", "secops"), 0)
+  assert.equal(cli.lastJson().changed, true)
+  assert.equal(cli.lastJson().results[0].result, "exists")
+})
+
+test("opencode-config assign --lock and --unlock change only the lock", async () => {
+  let locked = true
+  const cli = setUp((call) => call.method === "POST" ? { body: { result: "updated", replaced: null, assignment: { locked } } } : undefined, { interactive: true })
+  assert.equal(await cli.run("opencode-config", "assign", "secops", "--teams", "SecOps Pilot", "--lock"), 0)
+  assert.equal(cli.out.at(-1), [
+    "Locked secops for team SecOps Pilot.",
+    "Locked: each desktop app checks the file every 30 seconds and puts this version back when it was edited. An edit can be in effect until the next check.",
+  ].join("\n"))
+  locked = false
+  assert.equal(await cli.run("opencode-config", "assign", "secops", "--teams", "SecOps Pilot", "--unlock"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/opencode-config-assignments").map((call) => call.body), [
+    { config: "secops", target: { teamId: "team_1" }, lock: true },
+    { config: "secops", target: { teamId: "team_1" }, lock: false },
+  ])
+  assert.equal(cli.out.at(-1), "Unlocked secops for team SecOps Pilot. Local edits are no longer put back.")
+  assert.equal(await cli.run("opencode-config", "publish", "secops", file("{}"), "--lock"), 1)
+  assert.match(cli.err.at(-1) ?? "", /--lock is not an option of this command/)
+})
+
+test("policies status --team keeps the members of that team and shows local edits of a locked config", async () => {
+  const row = { name: "Sam", config: "secops", via: "team SecOps Pilot", state: "applied", version: 1, deliveredVersion: 1, deliveredAt: "2026-11-30T10:06:00.000Z", appliedAt: "2026-11-30T10:07:00.000Z", locked: true }
+  const members = [
+    { ...row, memberId: "member_2", email: "sam@acme.test", changedLocallyAt: "2026-11-30T11:00:00.000Z", localChanges: 2 },
+    { ...row, memberId: "member_9", email: "kim@acme.test", changedLocallyAt: null, localChanges: 0 },
+  ]
+  const cli = setUp((call) => call.path === "/v1/org/opencode-config-status" ? { body: { members } } : undefined, { interactive: true })
+  assert.equal(await cli.run("policies", "status", "--team", "SecOps Pilot"), 0)
+  assert.match(cli.out.at(-1) ?? "", /^MEMBER\s+CONFIG\s+VIA\s+STATE\s+VERSION\s+LAST CHECK-IN\s+LOCKED\s+LOCAL EDITS\s+LAST EDIT\nsam@acme\.test\s+secops\s+team SecOps Pilot\s+applied\s+1\s+2026-11-30T10:07:00\.000Z\s+yes\s+2\s+2026-11-30T11:00:00\.000Z\napplied: [^\n]+\nlocal edits: /)
+  assert.doesNotMatch(cli.out.at(-1) ?? "", /kim@acme\.test/)
+  assert.equal(await cli.run("policies", "status", "--json"), 0)
+  assert.equal(cli.lastJson().members.length, 2)
+})
