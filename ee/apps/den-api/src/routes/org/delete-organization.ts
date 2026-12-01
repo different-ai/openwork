@@ -102,6 +102,7 @@ import {
   TelemetryEventTable,
   TelemetrySessionDimensionTable,
   WorkerBundleTable,
+  CloudComputerGrantTable,
   WorkerInstanceTable,
   WorkerTable,
   WorkerTokenTable,
@@ -530,6 +531,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(CloudRuntimeInstanceTable).where(inArray(CloudRuntimeInstanceTable.worker_id, workerIds))
           await tx.delete(DaytonaSandboxTable).where(inArray(DaytonaSandboxTable.worker_id, workerIds))
           await tx.delete(WorkerTokenTable).where(inArray(WorkerTokenTable.worker_id, workerIds))
+          await tx.delete(CloudComputerGrantTable).where(inArray(CloudComputerGrantTable.worker_id, workerIds))
           await tx.delete(WorkerBundleTable).where(inArray(WorkerBundleTable.worker_id, workerIds))
         }
 

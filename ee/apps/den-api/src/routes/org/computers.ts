@@ -18,6 +18,15 @@ import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { signInSessionOf } from "../../computer-disconnect.js"
 import { MAX_COMPUTER_SETUP_MEMBERS, setUpMemberCloudComputers } from "../../organization-computer-setup.js"
 import { stopOrganizationCloudComputer } from "../../organization-computer-stop.js"
+import {
+  SHARED_COMPUTER_NAME,
+  createSharedCloudComputer,
+  grantSharedCloudComputer,
+  listGrantedSharedCloudComputers,
+  listSharedCloudComputerGrants,
+  listSharedCloudComputers,
+  revokeSharedCloudComputer,
+} from "../../organization-shared-computers.js"
 import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import { disconnectOrganizationComputer, listOrganizationComputerRecords, readOrganizationComputerRecord, removeOrganizationComputer } from "../../remote-devices.js"
@@ -79,7 +88,210 @@ const stopRefusals = {
   not_found: { status: 404, error: "not_found", message: "Cloud computer not found." },
 } as const
 
+const GRANTS_OFF = "Shared computer grants are not turned on for this organization."
+const sharedStatusSchema = z.enum(["provisioning", "healthy", "failed", "stopped"])
+const sharedComputerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: sharedStatusSchema,
+  grants: z.number().int(),
+  createdAt: z.string().datetime(),
+  size: computerSizeSchema.nullable().optional(),
+}).meta({ ref: "OrganizationSharedComputer" })
+const sharedGrantSchema = z.object({
+  memberId: z.string(),
+  kind: z.enum(["member", "agent"]),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+  agentId: z.string().nullable(),
+  grantedAt: z.string().datetime(),
+  grantedByMemberId: z.string(),
+}).meta({ ref: "OrganizationSharedComputerGrant" })
+const sharedCreateBodySchema = z.strictObject({
+  name: z.string().regex(SHARED_COMPUTER_NAME),
+  size: computerSizeSchema.optional(),
+}).meta({ ref: "OrganizationSharedComputerCreateRequest" })
+const sharedCreateResponseSchema = z.object({ result: z.enum(["created", "exists"]), computer: sharedComputerSchema }).meta({ ref: "OrganizationSharedComputerCreateResponse" })
+const sharedListResponseSchema = z.object({ computers: z.array(sharedComputerSchema) }).meta({ ref: "OrganizationSharedComputerListResponse" })
+const sharedGrantedResponseSchema = z.object({
+  computers: z.array(z.object({ id: z.string(), name: z.string(), status: sharedStatusSchema })),
+}).meta({ ref: "OrganizationSharedComputerGrantedResponse" })
+const sharedParamsSchema = z.object({ computerId: denTypeIdSchema("worker") })
+const sharedGrantParamsSchema = z.object({ computerId: denTypeIdSchema("worker"), memberId: denTypeIdSchema("member") })
+const sharedGrantBodySchema = z.union([
+  z.strictObject({ memberId: denTypeIdSchema("member") }),
+  z.strictObject({ agentId: denTypeIdSchema("personalAgent") }),
+]).meta({ ref: "OrganizationSharedComputerGrantRequest" })
+const sharedGrantsResponseSchema = z.object({ computer: sharedComputerSchema, grants: z.array(sharedGrantSchema) }).meta({ ref: "OrganizationSharedComputerGrantsResponse" })
+const sharedGrantResponseSchema = z.object({ result: z.enum(["granted", "exists"]), computer: sharedComputerSchema, grant: sharedGrantSchema }).meta({ ref: "OrganizationSharedComputerGrantResponse" })
+const sharedRevokeResponseSchema = z.object({ result: z.enum(["revoked", "not_granted"]), computer: sharedComputerSchema, memberId: z.string() }).meta({ ref: "OrganizationSharedComputerRevokeResponse" })
+const sharedRefusals = {
+  computer_not_found: { status: 404, error: "computer_not_found", message: "Shared computer not found." },
+  not_shared: { status: 409, error: "not_shared", message: "This is a member's own computer. A member's own computer can never be granted; only a shared computer that belongs to the organization can." },
+  member_not_found: { status: 404, error: "member_not_found", message: "Member not found in this organization." },
+  agent_not_found: { status: 404, error: "agent_not_found", message: "Agent not found in this organization." },
+  member_not_joined: { status: 409, error: "member_not_joined", message: "This person has not accepted their invitation yet. Grant the computer after they join." },
+} as const
+const sharedReadErrors = {
+  401: jsonResponse("Sign in required.", unauthorizedSchema),
+  403: jsonResponse("View team computers permission required.", forbiddenSchema),
+  404: jsonResponse("Shared computer grants is off, or the computer is not in this organization.", notFoundSchema),
+}
+const sharedChangeErrors = {
+  400: jsonResponse("Invalid request.", invalidRequestSchema),
+  401: jsonResponse("Sign in required.", unauthorizedSchema),
+  403: jsonResponse("Set up cloud computers permission and a recent sign-in required.", errorSchema),
+  404: jsonResponse("Shared computer grants is off, or the computer, member or agent is not in this organization.", notFoundSchema),
+}
+
 export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
+  app.post(`${base}/shared`, describeRoute({
+    tags: ["Devices"], operationId: "createOrganizationSharedComputer",
+    summary: "Create a shared cloud computer",
+    description: "Records a named cloud computer that belongs to the organization rather than to a member. The name is lowercase letters, digits and hyphens, up to 48 characters, and is unique in the organization; asking for a name that exists answers exists and changes nothing. No machine is started and no member can open a shared computer yet: this stores the computer so it can be granted. With Computer sizes on, `size` records small, medium or large; a size this deployment has not set up is refused with 409 size_unavailable. Requires Shared computer grants and computers.create with a recent sign-in.",
+    responses: {
+      200: jsonResponse("The shared computer, created or already there.", sharedCreateResponseSchema),
+      ...sharedChangeErrors,
+      403: jsonResponse("Set up cloud computers permission and a recent sign-in required, or the organization has no OpenWork Web.", errorSchema),
+      404: jsonResponse("Shared computer grants is off, a size was sent while Computer sizes is off, or this deployment has no cloud computers.", notFoundSchema),
+      409: jsonResponse("The name is reserved, or this deployment has not set up the requested size. Nothing was created.", errorSchema),
+    },
+  }), orgMemberRoute(), requireFeature("computerGrants", GRANTS_OFF), requireOrgPermission("computers.create"), jsonValidator(sharedCreateBodySchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    const body = c.req.valid("json")
+    const sizesEnabled = await organizationFeatureEnabled(context.organization.id, "computerSizes")
+    if (body.size && !sizesEnabled) {
+      return c.json({ error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }, 404)
+    }
+    const outcome = await createSharedCloudComputer({
+      organizationId: context.organization.id,
+      name: body.name,
+      ...(sizesEnabled ? { size: body.size ?? null } : {}),
+    })
+    if (!outcome.ok) {
+      if (outcome.reason === "size_unavailable") {
+        return c.json({ error: "size_unavailable", message: `This deployment has not set up the ${outcome.size} size. No computer was created.` }, 409)
+      }
+      if (outcome.reason === "name_reserved") {
+        return c.json({ error: "name_reserved", message: "That name is used for members' own cloud computers. Choose another name." }, 409)
+      }
+      return outcome.reason === "cloud_unavailable"
+        ? c.json({ error: "cloud_not_found", message: "This deployment has no cloud computers." }, 404)
+        : c.json(openWorkWebAccessRequiredPayload(), 403)
+    }
+    addAuditRequestResource(c, { type: "worker", id: outcome.computer.id, relationship: "target" })
+    return c.json({ result: outcome.result, computer: outcome.computer })
+  })
+  app.get(`${base}/shared`, describeRoute({
+    tags: ["Devices"], operationId: "listOrganizationSharedComputers",
+    summary: "List shared cloud computers",
+    description: "The shared cloud computers that belong to the organization, each with how many current members and agents it is granted to. Members' own computers are never listed here. Requires Shared computer grants and computers.view.",
+    responses: { 200: jsonResponse("Shared computers returned.", sharedListResponseSchema), ...sharedReadErrors },
+  }), orgMemberRoute(), requireFeature("computerGrants", GRANTS_OFF), requireOrgPermission("computers.view"), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    return c.json({
+      computers: await listSharedCloudComputers(context.organization.id, {
+        includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      }),
+    })
+  })
+  app.get(`${base}/shared/granted`, describeRoute({
+    tags: ["Devices"], operationId: "listGrantedOrganizationSharedComputers",
+    summary: "List the shared computers granted to you",
+    description: "The shared cloud computers the caller is granted, by the same check that decides access. A grant that was revoked, or one on a computer that is not shared, is not listed. Requires Shared computer grants.",
+    responses: {
+      200: jsonResponse("The caller's granted shared computers.", sharedGrantedResponseSchema),
+      401: jsonResponse("Sign in required.", unauthorizedSchema),
+      404: jsonResponse("Shared computer grants is off.", notFoundSchema),
+    },
+  }), orgMemberRoute(), requireFeature("computerGrants", GRANTS_OFF), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    return c.json({ computers: await listGrantedSharedCloudComputers(context.organization.id, context.currentMember.id) })
+  })
+  app.get(`${base}/shared/:computerId/grants`, describeRoute({
+    tags: ["Devices"], operationId: "listOrganizationSharedComputerGrants",
+    summary: "List who a shared computer is granted to",
+    description: "The current members and agents a shared computer is granted to, with who granted each and when. Someone who has left the organization and an archived agent are not listed, because their grant ended with them. Requires Shared computer grants and computers.view.",
+    responses: {
+      200: jsonResponse("The shared computer and its grants.", sharedGrantsResponseSchema),
+      ...sharedReadErrors,
+      409: jsonResponse("This is a member's own computer, which is never granted.", errorSchema),
+    },
+  }), orgMemberRoute(), requireFeature("computerGrants", GRANTS_OFF), requireOrgPermission("computers.view"), paramValidator(sharedParamsSchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    const outcome = await listSharedCloudComputerGrants({
+      organizationId: context.organization.id,
+      computerId: c.req.valid("param").computerId,
+      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+    })
+    if (!outcome.ok) {
+      const refusal = sharedRefusals[outcome.reason]
+      return c.json({ error: refusal.error, message: refusal.message }, refusal.status)
+    }
+    return c.json({ computer: outcome.computer, grants: outcome.grants })
+  })
+  app.post(`${base}/shared/:computerId/grants`, describeRoute({
+    tags: ["Devices"], operationId: "grantOrganizationSharedComputer",
+    summary: "Grant a shared computer to a member or an agent",
+    description: "Grants one shared cloud computer to one current member (`memberId`) or one active agent (`agentId`) of the organization. Only a shared computer that belongs to the organization can be granted: a member's own computer is refused with 409 not_shared. A person who has not accepted their invitation is refused with 409 member_not_joined. Granting twice answers exists. Teams cannot be granted. Requires Shared computer grants and computers.create with a recent sign-in.",
+    responses: {
+      200: jsonResponse("The grant, new or already there.", sharedGrantResponseSchema),
+      ...sharedChangeErrors,
+      409: jsonResponse("This is a member's own computer, or the person has not joined yet. Nothing was granted.", errorSchema),
+    },
+  }), orgMemberRoute(), requireFeature("computerGrants", GRANTS_OFF), requireOrgPermission("computers.create"), paramValidator(sharedParamsSchema), jsonValidator(sharedGrantBodySchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    const outcome = await grantSharedCloudComputer({
+      organizationId: context.organization.id,
+      computerId: c.req.valid("param").computerId,
+      target: c.req.valid("json"),
+      actorMemberId: context.currentMember.id,
+      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+    })
+    if (!outcome.ok) {
+      const refusal = sharedRefusals[outcome.reason]
+      return c.json({ error: refusal.error, message: refusal.message }, refusal.status)
+    }
+    addAuditRequestResource(c, { type: "member", id: outcome.grant.memberId })
+    return c.json({ result: outcome.result, computer: outcome.computer, grant: outcome.grant })
+  })
+  app.delete(`${base}/shared/:computerId/grants/:memberId`, describeRoute({
+    tags: ["Devices"], operationId: "revokeOrganizationSharedComputerGrant",
+    summary: "Revoke a shared computer from a member or an agent",
+    description: "Ends one member's or agent's grant on a shared cloud computer. The next access check for that member finds no grant. Revoking a grant that is not there answers not_granted. Requires Shared computer grants and computers.create with a recent sign-in.",
+    responses: {
+      200: jsonResponse("The grant is gone, or was not there.", sharedRevokeResponseSchema),
+      ...sharedChangeErrors,
+      409: jsonResponse("This is a member's own computer, which is never granted.", errorSchema),
+    },
+  }), orgMemberRoute(), requireFeature("computerGrants", GRANTS_OFF), requireOrgPermission("computers.create"), paramValidator(sharedGrantParamsSchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    const params = c.req.valid("param")
+    const outcome = await revokeSharedCloudComputer({
+      organizationId: context.organization.id,
+      computerId: params.computerId,
+      memberId: params.memberId,
+      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+    })
+    if (!outcome.ok) {
+      const refusal = sharedRefusals[outcome.reason]
+      return c.json({ error: refusal.error, message: refusal.message }, refusal.status)
+    }
+    if (outcome.result === "revoked") addAuditRequestResource(c, { type: "member", id: outcome.memberId })
+    return c.json({ result: outcome.result, computer: outcome.computer, memberId: outcome.memberId })
+  })
   app.post(base, describeRoute({
     tags: ["Devices"], operationId: "setUpOrganizationComputers",
     summary: "Set up cloud computers for members",

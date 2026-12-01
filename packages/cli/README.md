@@ -109,6 +109,11 @@ openwork computers create --everyone
 openwork computers create --members sam@example.com --size large
 openwork computers sizes
 openwork computers stop sam@example.com
+openwork computers create --name build-box
+openwork computers grant build-box sam@example.com
+openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grants build-box
+openwork computers revoke build-box sam@example.com
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
@@ -160,12 +165,27 @@ stops, so a change never reaches more people than you asked for.
   stopped. The command asks first unless you pass `--force`. It needs admin
   computer stop turned on for the organization and the **Disconnect team
   computers** permission.
+- **`computers create --name`** records a shared computer that belongs to the
+  organization instead of to a person. The name is lowercase letters, digits
+  and hyphens and is unique in the organization; asking for a name that exists
+  changes nothing. It does not take `--everyone`, `--teams` or `--members`.
+  No machine is started, and nobody can open a shared computer yet: the
+  command stores the computer so that it can be granted.
+- **`computers grant`** grants one shared computer to one member, named by
+  email, or to one agent with `--agent`. **`computers revoke`** ends that
+  grant and asks first unless you pass `--force`. **`computers grants`** lists
+  the shared computers, or with a name who that computer is granted to. A
+  member's own computer can never be granted, and teams cannot be granted.
+  These need shared computer grants turned on for the organization; creating,
+  granting and revoking need the **Set up cloud computers** permission, and
+  listing needs **View team computers**.
 
 ## Agents
 
 ```bash
 openwork agents create "Accounting Bot" --brief "Close the books each month." --connectors erp --budget 80
 openwork agents computer "Accounting Bot" on
+openwork agents connectors add "Accounting Bot" "Acme Tracker"
 openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri
 openwork agents run "Accounting Bot"
 openwork agents list --all
@@ -183,6 +203,15 @@ Agents need to be on for the organization.
   computer, never a member's, and it needs computers for agents turned on for
   the organization. The change applies from the agent's next run; on an agent
   shared with you it waits for its owner's approval.
+- **`agents connectors add`** lets an agent use one more connector, and
+  **`remove`** stops it, without touching the agent's other tool settings.
+  Name the connector by its name or its id. The agent's owner must be able to
+  use the connector and have it connected, and a connector your organization
+  blocks for agents is refused. The change applies from the agent's next run;
+  on an agent shared with you it waits for its owner's approval. Both need
+  connector changes for agents turned on for the organization.
+  **`agents connectors list`** shows each connector and whether the agent can
+  use it.
 - **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
   `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
   is in `--timezone`, or this computer's zone. On an agent shared with you, the

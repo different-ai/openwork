@@ -19,6 +19,7 @@ export const WorkerTable = mysqlTable(
     status: mysqlEnum("status", WorkerStatus).notNull(),
     image_version: varchar("image_version", { length: 128 }),
     size: varchar("size", { length: 16 }).$type<ComputerSize>(),
+    shared_name: varchar("shared_name", { length: 64 }),
     workspace_path: varchar("workspace_path", { length: 1024 }),
     sandbox_backend: varchar("sandbox_backend", { length: 64 }),
     cloud_failure_code: varchar("cloud_failure_code", { length: 64 }),
@@ -36,6 +37,23 @@ export const WorkerTable = mysqlTable(
     index("worker_last_heartbeat_at").on(table.last_heartbeat_at),
     index("worker_last_active_at").on(table.last_active_at),
     index("worker_claimable_updated").on(table.destination, table.sandbox_backend, table.status, table.updated_at),
+    uniqueIndex("worker_org_shared_name").on(table.org_id, table.shared_name),
+  ],
+)
+
+export const CloudComputerGrantTable = mysqlTable(
+  "cloud_computer_grant",
+  {
+    id: denTypeIdColumn("cloudComputerGrant", "id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    worker_id: denTypeIdColumn("worker", "worker_id").notNull(),
+    member_id: denTypeIdColumn("member", "member_id").notNull(),
+    created_by_member_id: denTypeIdColumn("member", "created_by_member_id").notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("cloud_computer_grant_worker_member").on(table.worker_id, table.member_id),
+    index("cloud_computer_grant_organization_member").on(table.organization_id, table.member_id),
   ],
 )
 
