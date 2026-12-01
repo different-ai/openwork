@@ -49,6 +49,8 @@ const snapshot = shape({
   models: list(shared),
   computers: list(shape({ id: text, name: text, ownerMemberId: nullableText, kind: text, state: text, idle: flag })),
   limits: list(shared),
+  routines: list(shape({ id: text, name: text, ownerMemberId: nullableText, agentId: nullableText, paused: flag, facts }, ["facts"])),
+  permissionSets: list(shared),
 })
 
 const empty = shape({})

@@ -36,6 +36,21 @@ function ready(cols = 120, rowCount = 36): GraphView {
   return view
 }
 
+function emptyCell(view: GraphView): { x: number; y: number } {
+  for (let y = 3; y < view.rows - 6; y++) {
+    for (let x = 1; x < view.cols - 12; x++) {
+      view.pointer({ type: "move", x, y })
+      const free = view.hover === null
+      view.pointer({ type: "move", x: x + 10, y: y + 4 })
+      if (free && view.hover === null) {
+        view.pointer({ type: "out", x: 0, y: 0 })
+        return { x, y }
+      }
+    }
+  }
+  throw new Error("no empty cell")
+}
+
 function cellOf(view: GraphView, id: string): { x: number; y: number } {
   const body = view.sim.body(id)
   assert.ok(body)
@@ -92,7 +107,7 @@ test("the first frame shows the organization, its counts, the legend and the key
   const view = ready()
   const surface = view.paint()
   const lines = rows(surface)
-  assert.match(lines[0] ?? "", /◆ Acme Corp\s+16 nodes · \d+ links/)
+  assert.match(lines[0] ?? "", /◆ Acme Corp\s+20 nodes · \d+ links/)
   const text = lines.join("\n")
   assert.match(text, /1 Teams 2/)
   assert.match(text, /2 People 4/)
@@ -145,24 +160,23 @@ test("arrow keys move to a linked or nearby node", () => {
   assert.ok(start)
 })
 
-test("number keys and legend chips hide and bring back a kind", () => {
+test("number keys hide and bring back a kind", () => {
   const view = ready()
-  assert.equal(view.visible.nodes.length, 16)
+  assert.equal(view.visible.nodes.length, 20)
   assert.equal(view.key("2"), "handled")
   assert.equal(view.hidden.has("member"), true)
-  assert.equal(view.visible.nodes.length, 12)
-  assert.ok(view.visible.edges.every((edge) => !edge.from.startsWith("member:") && !edge.to.startsWith("member:")))
-  assert.match(rows(view.paint())[0] ?? "", /12 nodes/)
-  assert.equal(view.key("2"), "handled")
   assert.equal(view.visible.nodes.length, 16)
+  assert.ok(view.visible.edges.every((edge) => !edge.from.startsWith("member:") && !edge.to.startsWith("member:")))
+  assert.match(rows(view.paint())[0] ?? "", /16 nodes/)
+  assert.equal(view.key("2"), "handled")
+  assert.equal(view.visible.nodes.length, 20)
 
-  const chip = view.chips.find((entry) => entry.kind === "agent")
-  assert.ok(chip)
-  view.pointer({ type: "down", x: chip.col + 1, y: chip.row })
-  view.pointer({ type: "up", x: chip.col + 1, y: chip.row })
-  assert.equal(view.hidden.has("agent"), true)
-  assert.equal(view.visible.nodes.length, 14)
-  assert.equal(view.key("9"), "ignored")
+  assert.equal(view.key("9"), "handled")
+  assert.equal(view.hidden.has("routine"), true)
+  assert.equal(view.key("0"), "handled")
+  assert.equal(view.hidden.has("permission"), true)
+  assert.equal(view.visible.nodes.length, 16)
+  assert.match(rows(view.paint()).join("\n"), /9 Scheduled tasks 2[\s\S]*0 Permission sets 2/)
 })
 
 test("the pointer hovers, selects, drags a node, pans and zooms", () => {
@@ -199,7 +213,7 @@ test("the pointer hovers, selects, drags a node, pans and zooms", () => {
   for (let index = 0; index < 160; index++) view.pointer({ type: "scroll", x: 60, y: 18, delta: -1 })
   assert.ok(view.camera.zoom <= 4)
 
-  const empty = { x: 1, y: 3 }
+  const empty = emptyCell(view)
   const camera = { ...view.camera }
   view.pointer({ type: "down", x: empty.x, y: empty.y })
   view.pointer({ type: "drag", x: empty.x + 10, y: empty.y + 4 })
@@ -223,9 +237,9 @@ test("a live update adds the newcomer without rebuilding the map", () => {
   })
   view.setGraph(next, "Acme Corp")
   assert.deepEqual({ x: sam.x, y: sam.y }, at)
-  assert.equal(view.visible.nodes.length, 17)
+  assert.equal(view.visible.nodes.length, 21)
   assert.equal(view.animating, true)
-  assert.match(rows(view.paint())[0] ?? "", /17 nodes/)
+  assert.match(rows(view.paint())[0] ?? "", /21 nodes/)
   settle(view)
   assert.equal(view.animating, false)
 })
@@ -311,4 +325,134 @@ test("the palette follows the host: its background, and readable text in light m
   const titleCell = rows(light)[0]?.indexOf("Acme") ?? -1
   assert.ok(titleCell > 0)
   assert.ok(luminance(light.bg[titleCell] ?? 0) - luminance(light.fg[titleCell] ?? 0) > 120)
+})
+
+test("enter opens the selected node as a page, and going back returns to the map with it selected", () => {
+  const view = ready()
+  assert.equal(view.key("return"), "ignored")
+  const sam = nodeId("member", "m_sam")
+  view.selected = sam
+  assert.equal(view.key("return"), "handled")
+  assert.equal(view.browsing, true)
+  assert.equal(view.advance(33), false)
+  const lines = rows(view.paint())
+  assert.match(lines[1] ?? "", /Map\s+›\s+Sam Okafor/)
+  const text = lines.join("\n")
+  assert.match(text, /● Sam Okafor\s+PERSON/)
+  assert.match(text, /AGENTS 2[\s\S]*Bug triage\s+through Engineering[\s\S]*SCHEDULED TASKS 1[\s\S]*Inbox sweep/)
+  assert.match(lines.at(-1) ?? "", /enter open[\s\S]*back[\s\S]*m map/)
+  assert.equal(view.key("escape"), "handled")
+  assert.equal(view.browsing, false)
+  assert.equal(view.selected, sam)
+})
+
+test("browsing follows links from a person to their task to its agent, and back again", () => {
+  const view = ready()
+  assert.equal(view.key("b"), "handled")
+  assert.equal(view.key("2"), "handled")
+  assert.deepEqual(view.browser.current?.page, { type: "list", kind: "member" })
+  assert.equal(view.key("down"), "handled")
+  assert.equal(view.key("up"), "handled")
+  assert.equal(view.key("enter"), "handled")
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("member", "m_dana") })
+  assert.equal(view.key("end"), "handled")
+  assert.equal(view.key("k"), "handled")
+  assert.equal(view.key("right"), "handled")
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("routine", "au_digest") })
+  assert.equal(view.key("l"), "handled")
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("agent", "a_bugs") })
+  assert.match(rows(view.paint())[1] ?? "", /Map\s+›\s+Everything\s+›\s+People\s+›\s+Dana Reyes \(you\)\s+›\s+Morning bug digest\s+›\s+Bug triage/)
+
+  assert.equal(view.key("left"), "handled")
+  assert.equal(view.key("backspace"), "handled")
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("member", "m_dana") })
+  assert.equal(view.key("]"), "handled")
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("routine", "au_digest") })
+  assert.equal(view.key("["), "handled")
+  assert.equal(view.key("z"), "ignored")
+  assert.equal(view.key("m"), "handled")
+  assert.equal(view.browsing, false)
+  assert.equal(view.selected, nodeId("member", "m_dana"))
+  assert.equal(view.key("q"), "close")
+})
+
+test("a click on a node opens it, a drag does not, and a legend chip opens that list", () => {
+  const view = ready()
+  const target = nodeId("team", "t_eng")
+  const at = cellOf(view, target)
+  view.pointer({ type: "down", x: at.x, y: at.y })
+  view.pointer({ type: "drag", x: at.x, y: at.y })
+  view.pointer({ type: "up", x: at.x, y: at.y })
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: target })
+  view.key("m")
+
+  const chip = view.chips.find((entry) => entry.kind === "agent")
+  assert.ok(chip)
+  view.pointer({ type: "down", x: chip.col + 1, y: chip.row })
+  view.pointer({ type: "up", x: chip.col + 1, y: chip.row })
+  assert.deepEqual(view.browser.current?.page, { type: "list", kind: "agent" })
+  assert.equal(view.hidden.has("agent"), false)
+})
+
+test("rows and breadcrumbs answer to the pointer", () => {
+  const view = ready()
+  view.key("b")
+  const layout = view.browse()
+  assert.ok(layout)
+  const people = layout.rows.findIndex((row) => row.type === "link" && row.label === "People")
+  view.pointer({ type: "move", x: 8, y: layout.top + people })
+  assert.equal(view.browse()?.hoverRow, people)
+  view.pointer({ type: "down", x: 8, y: layout.top + people })
+  assert.deepEqual(view.browser.current?.page, { type: "list", kind: "member" })
+  const list = view.browse()
+  assert.ok(list)
+  const sam = list.rows.findIndex((row) => row.type === "link" && row.label === "Sam Okafor")
+  view.pointer({ type: "down", x: 8, y: list.top + sam })
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("member", "m_sam") })
+
+  const crumbs = view.browse()?.crumbs ?? []
+  assert.deepEqual(crumbs.map((crumb) => crumb.text), ["Map", "Everything", "People", "Sam Okafor"])
+  const everything = crumbs[1]
+  assert.ok(everything)
+  view.pointer({ type: "down", x: everything.col, y: 1 })
+  assert.deepEqual(view.browser.current?.page, { type: "home" })
+  assert.equal(view.browser.canGoForward, true)
+  view.pointer({ type: "down", x: 1, y: 1 })
+  assert.equal(view.browsing, false)
+})
+
+test("a long page scrolls with the wheel and keeps the cursor in sight with the keys", () => {
+  const view = new GraphView({ mode: "dark" })
+  view.resize(80, 14)
+  view.setGraph(graph, "Acme Corp")
+  view.selected = nodeId("member", "m_dana")
+  view.key("return")
+  const first = view.browse()
+  assert.ok(first)
+  assert.ok(first.rows.length > first.height)
+  assert.equal(first.scroll, 0)
+  view.pointer({ type: "scroll", x: 10, y: 6, delta: 1 })
+  assert.equal(view.browse()?.scroll, 3)
+  for (let step = 0; step < 100; step++) view.pointer({ type: "scroll", x: 10, y: 6, delta: 1 })
+  assert.equal(view.browse()?.scroll, first.rows.length - first.height)
+  view.key("home")
+  assert.equal(view.browse()?.scroll, 0)
+  view.key("end")
+  const last = view.browse()
+  assert.ok(last)
+  assert.ok(last.cursorRow >= last.scroll && last.cursorRow < last.scroll + last.height)
+  assert.match(rows(view.paint()).join("\n"), /▲/)
+})
+
+test("a page whose item disappears in a live update steps back to what is still there", () => {
+  const view = ready()
+  view.key("9")
+  view.key("9")
+  view.key("b")
+  view.key("9")
+  view.key("enter")
+  assert.deepEqual(view.browser.current?.page, { type: "item", id: nodeId("routine", "au_inbox") })
+  view.setGraph(buildOrgGraph({ ...ACME, routines: ACME.routines.filter((routine) => routine.id !== "au_inbox") }), "Acme Corp")
+  assert.deepEqual(view.browser.current?.page, { type: "list", kind: "routine" })
+  assert.match(rows(view.paint()).join("\n"), /SCHEDULED TASKS|Scheduled tasks\s+1/)
 })

@@ -1,4 +1,4 @@
-export const NODE_KINDS = ["org", "team", "member", "invite", "agent", "connector", "model", "computer", "limit"] as const
+export const NODE_KINDS = ["org", "team", "member", "invite", "agent", "connector", "model", "computer", "limit", "routine", "permission"] as const
 export type NodeKind = (typeof NODE_KINDS)[number]
 
 export interface Audience {
@@ -20,9 +20,11 @@ export interface OrgSnapshot {
   readonly models: readonly { readonly id: string; readonly name: string; readonly audience: Audience; readonly facts?: Facts }[]
   readonly computers: readonly { readonly id: string; readonly name: string; readonly ownerMemberId: string | null; readonly kind: string; readonly state: string; readonly idle: boolean }[]
   readonly limits: readonly { readonly id: string; readonly name: string; readonly audience: Audience; readonly facts?: Facts }[]
+  readonly routines: readonly { readonly id: string; readonly name: string; readonly ownerMemberId: string | null; readonly agentId: string | null; readonly paused: boolean; readonly facts?: Facts }[]
+  readonly permissionSets: readonly { readonly id: string; readonly name: string; readonly audience: Audience; readonly facts?: Facts }[]
 }
 
-const SNAPSHOT_LISTS = ["members", "teams", "invitations", "agents", "connectors", "models", "computers", "limits"] as const
+const SNAPSHOT_LISTS = ["members", "teams", "invitations", "agents", "connectors", "models", "computers", "limits", "routines", "permissionSets"] as const
 
 function hasId(value: unknown): boolean {
   return typeof value === "object" && value !== null && "id" in value && typeof value.id === "string"
@@ -44,6 +46,7 @@ export interface GraphNode {
   readonly label: string
   readonly facts: Facts
   readonly muted: boolean
+  readonly everyone: boolean
 }
 
 export interface GraphEdge {
@@ -66,6 +69,8 @@ export const KIND_LABELS: Record<NodeKind, { readonly one: string; readonly many
   model: { one: "Models", many: "Models" },
   computer: { one: "Computer", many: "Computers" },
   limit: { one: "Limit", many: "Limits" },
+  routine: { one: "Scheduled task", many: "Scheduled tasks" },
+  permission: { one: "Permission set", many: "Permission sets" },
 }
 
 const MAX_NODES = 600
@@ -77,10 +82,10 @@ export function nodeId(kind: NodeKind, id: string): string {
 export function buildOrgGraph(snapshot: OrgSnapshot): OrgGraph {
   const nodes = new Map<string, GraphNode>()
   const edges = new Map<string, GraphEdge>()
-  const add = (kind: NodeKind, id: string, label: string, facts: Facts, muted = false) => {
+  const add = (kind: NodeKind, id: string, label: string, facts: Facts, muted = false, everyone = false) => {
     const key = nodeId(kind, id)
     if (nodes.has(key) || nodes.size >= MAX_NODES) return key
-    nodes.set(key, { id: key, kind, label: label.trim() || KIND_LABELS[kind].one, facts, muted })
+    nodes.set(key, { id: key, kind, label: label.trim() || KIND_LABELS[kind].one, facts, muted, everyone })
     return key
   }
   const link = (from: string, to: string) => {
@@ -132,22 +137,29 @@ export function buildOrgGraph(snapshot: OrgSnapshot): OrgGraph {
       ? "Everyone"
       : [audience.teamIds.length ? `${audience.teamIds.length} ${audience.teamIds.length === 1 ? "team" : "teams"}` : "", audience.memberIds.length ? `${audience.memberIds.length} ${audience.memberIds.length === 1 ? "person" : "people"}` : ""].filter(Boolean).join(", ") || "Nobody yet",
   ]
-  for (const connector of snapshot.connectors) reach(add("connector", connector.id, connector.name, [audienceFact(connector.audience), ...(connector.facts ?? [])]), connector.audience)
-  for (const model of snapshot.models) reach(add("model", model.id, model.name, [audienceFact(model.audience), ...(model.facts ?? [])]), model.audience)
-  for (const limit of snapshot.limits) reach(add("limit", limit.id, limit.name, [["Applies to", audienceFact(limit.audience)[1]], ...(limit.facts ?? [])]), limit.audience)
+  for (const connector of snapshot.connectors) reach(add("connector", connector.id, connector.name, [audienceFact(connector.audience), ...(connector.facts ?? [])], false, connector.audience.everyone), connector.audience)
+  for (const model of snapshot.models) reach(add("model", model.id, model.name, [audienceFact(model.audience), ...(model.facts ?? [])], false, model.audience.everyone), model.audience)
+  for (const limit of snapshot.limits) reach(add("limit", limit.id, limit.name, [["Applies to", audienceFact(limit.audience)[1]], ...(limit.facts ?? [])], false, limit.audience.everyone), limit.audience)
+  for (const set of snapshot.permissionSets) reach(add("permission", set.id, set.name, set.facts ?? [], false, set.audience.everyone), set.audience)
   for (const computer of snapshot.computers) {
     const key = add("computer", computer.id, computer.name, [["Type", computer.kind], ["State", computer.state]], computer.idle)
     const owner = computer.ownerMemberId ? nodeId("member", computer.ownerMemberId) : ""
     link(nodes.has(owner) ? owner : org, key)
   }
   for (const agent of snapshot.agents) {
-    const key = add("agent", agent.id, agent.name, [["State", agent.paused ? "Paused" : "Active"], ...(agent.facts ?? [])], agent.paused)
+    const key = add("agent", agent.id, agent.name, [["State", agent.paused ? "Paused" : "Active"], ...(agent.facts ?? [])], agent.paused, agent.audience.everyone)
     const owner = agent.ownerMemberId ? nodeId("member", agent.ownerMemberId) : ""
     link(nodes.has(owner) ? owner : org, key)
     if (agent.audience.everyone) link(org, key)
     for (const id of agent.audience.teamIds) link(nodeId("team", id), key)
     for (const id of agent.audience.memberIds) link(nodeId("member", id), key)
     for (const id of agent.connectorIds) link(key, nodeId("connector", id))
+  }
+  for (const routine of snapshot.routines) {
+    const key = add("routine", routine.id, routine.name, [["State", routine.paused ? "Paused" : "Active"], ...(routine.facts ?? [])], routine.paused)
+    const agent = routine.agentId ? nodeId("agent", routine.agentId) : ""
+    const owner = routine.ownerMemberId ? nodeId("member", routine.ownerMemberId) : ""
+    link(nodes.has(agent) ? agent : nodes.has(owner) ? owner : org, key)
   }
   return { nodes: [...nodes.values()], edges: [...edges.values()] }
 }
@@ -163,7 +175,7 @@ export function neighbours(graph: OrgGraph): Map<string, Set<string>> {
 }
 
 export function countByKind(graph: OrgGraph): Record<NodeKind, number> {
-  const counts: Record<NodeKind, number> = { org: 0, team: 0, member: 0, invite: 0, agent: 0, connector: 0, model: 0, computer: 0, limit: 0 }
+  const counts: Record<NodeKind, number> = { org: 0, team: 0, member: 0, invite: 0, agent: 0, connector: 0, model: 0, computer: 0, limit: 0, routine: 0, permission: 0 }
   for (const node of graph.nodes) counts[node.kind]++
   return counts
 }

@@ -9,7 +9,7 @@ const linked = (from: string, to: string) => links.get(from)?.has(to) === true
 const node = (id: string) => graph.nodes.find((entry) => entry.id === id)
 
 test("every part of the organization becomes one node", () => {
-  assert.deepEqual(countByKind(graph), { org: 1, team: 2, member: 4, invite: 1, agent: 2, connector: 2, model: 1, computer: 2, limit: 1 })
+  assert.deepEqual(countByKind(graph), { org: 1, team: 2, member: 4, invite: 1, agent: 2, connector: 2, model: 1, computer: 2, limit: 1, routine: 2, permission: 2 })
   assert.equal(new Set(graph.nodes.map((entry) => entry.id)).size, graph.nodes.length)
 })
 
@@ -76,4 +76,23 @@ test("only a whole snapshot is accepted from the other half of the plugin", () =
   assert.equal(isOrgSnapshot({ ...ACME, org: { id: "org_acme" } }), false)
   assert.equal(isOrgSnapshot({ ...ACME, teams: undefined }), false)
   assert.equal(isOrgSnapshot({ ...ACME, agents: [{ name: "No id" }] }), false)
+})
+
+test("a scheduled task hangs off its agent, or its owner when no agent runs it", () => {
+  assert.ok(linked(nodeId("routine", "au_digest"), nodeId("agent", "a_bugs")))
+  assert.ok(!linked(nodeId("routine", "au_digest"), nodeId("member", "m_dana")))
+  assert.ok(linked(nodeId("routine", "au_inbox"), nodeId("member", "m_sam")))
+  assert.equal(node(nodeId("routine", "au_inbox"))?.muted, true)
+  assert.deepEqual(node(nodeId("routine", "au_digest"))?.facts, [["State", "Active"], ["Runs", "Weekdays at 9:00"]])
+  const stray = buildOrgGraph({ ...ACME, routines: [{ id: "au_x", name: "Stray", ownerMemberId: "m_gone", agentId: "a_gone", paused: false }] })
+  assert.ok(neighbours(stray).get(nodeId("routine", "au_x"))?.has(nodeId("org", "org_acme")))
+})
+
+test("permission sets link to who they apply to, and what everyone gets is marked", () => {
+  assert.ok(linked(nodeId("permission", "ps_sales"), nodeId("team", "t_sales")))
+  assert.ok(linked(nodeId("permission", "ps_member"), nodeId("org", "org_acme")))
+  assert.equal(node(nodeId("permission", "ps_member"))?.everyone, true)
+  assert.equal(node(nodeId("permission", "ps_sales"))?.everyone, false)
+  assert.equal(node(nodeId("connector", "c_slack"))?.everyone, true)
+  assert.equal(isOrgSnapshot({ ...ACME, routines: undefined }), false)
 })

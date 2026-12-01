@@ -33,10 +33,21 @@ const HINTS: readonly (readonly [string, string])[] = [
   ["drag", "move"],
   ["scroll", "zoom"],
   ["tab", "next"],
-  ["1-8", "filter"],
+  ["enter", "open"],
+  ["b", "browse"],
+  ["1-0", "filter"],
   ["f", "fit"],
   ["r", "shuffle"],
   ["esc", "close"],
+]
+const BROWSE_HINTS: readonly (readonly [string, string])[] = [
+  ["↑↓", "move"],
+  ["enter", "open"],
+  ["←", "back"],
+  ["]", "forward"],
+  ["1-0", "jump"],
+  ["m", "map"],
+  ["q", "close"],
 ]
 const DUST_SPACING = 24
 const PULSE_MS = 1300
@@ -58,7 +69,8 @@ export function drawScene(surface: Surface, view: GraphView): void {
     surface.compose(palette.background, palette.glow)
     return
   }
-  if (view.status.kind === "ready") drawGraph(surface, view)
+  if (view.browsing) drawBrowse(surface, view)
+  else if (view.status.kind === "ready") drawGraph(surface, view)
   else if (view.status.kind === "loading") drawLoading(surface, view)
   else drawMessage(surface, view, view.status.title, view.status.lines)
   drawHeader(surface, view)
@@ -300,7 +312,7 @@ function drawLegend(surface: Surface, view: GraphView): void {
   if (!first) return
   surface.fill(0, first.row, view.cols, view.legendRows, palette.background)
   for (const chip of view.chips) {
-    const hidden = view.hidden.has(chip.kind)
+    const hidden = !view.browsing && view.hidden.has(chip.kind)
     const parts = chip.text.split(" ")
     const key = parts[0] ?? ""
     const count = parts.length > 2 ? (parts[parts.length - 1] ?? "") : ""
@@ -317,7 +329,7 @@ function drawFooter(surface: Surface, view: GraphView): void {
   const palette = view.palette
   const row = view.rows - 1
   surface.fill(0, row, view.cols, 1, palette.background)
-  const hints = view.status.kind === "ready" ? [...HINTS] : HINTS.slice(-1)
+  const hints = view.browsing ? [...BROWSE_HINTS] : view.status.kind === "ready" ? [...HINTS] : HINTS.slice(-1)
   const width = () => hints.reduce((total, [key, action]) => total + textWidth(key) + textWidth(action) + 4, 0)
   while (hints.length > 1 && width() > view.cols - 2) hints.splice(hints.length - 2, 1)
   let col = 1
@@ -325,6 +337,55 @@ function drawFooter(surface: Surface, view: GraphView): void {
     col += surface.text(col, row, `${key} `, palette.text)
     col += surface.text(col, row, `${action}   `, palette.faint)
   }
+}
+
+function drawBrowse(surface: Surface, view: GraphView): void {
+  const layout = view.browse()
+  if (!layout) return
+  const palette = view.palette
+  const last = layout.crumbs[layout.crumbs.length - 1]
+  for (const crumb of layout.crumbs) {
+    if (crumb.depth > 0) surface.text(crumb.col - 2, 1, "›", palette.faint)
+    surface.text(crumb.col, 1, crumb.text, crumb === last ? palette.text : palette.muted, { bold: crumb === last })
+  }
+  const left = 2
+  const right = view.cols - 2
+  const links = layout.rows.filter((row) => row.type === "link")
+  const labelWidth = Math.min(Math.max(12, Math.floor((right - left) * 0.5)), Math.max(0, ...links.map((row) => (row.type === "link" ? textWidth(row.label) : 0))) + 2)
+  const keyWidth = Math.min(18, Math.max(0, ...layout.rows.map((row) => (row.type === "fact" ? textWidth(row.key) : 0))) + 2)
+  for (let line = 0; line < layout.height; line++) {
+    const position = layout.scroll + line
+    const row = layout.rows[position]
+    if (!row) break
+    const y = layout.top + line
+    if (row.type === "title") {
+      let col = left
+      col += surface.text(col, y, "● ", palette.kinds[row.kind])
+      col += surface.text(col, y, clipText(row.text, Math.max(8, right - col - textWidth(row.tag) - 3)), palette.bright, { bold: true })
+      if (row.tag) surface.text(col + 3, y, row.tag.toUpperCase(), mix(palette.kinds[row.kind], palette.text, 0.15))
+    } else if (row.type === "fact") {
+      surface.text(left + 2, y, clipText(row.key, keyWidth - 1), palette.muted)
+      surface.text(left + 2 + keyWidth, y, clipText(row.value, Math.max(4, right - left - 2 - keyWidth)), palette.text)
+    } else if (row.type === "heading") {
+      const col = left + surface.text(left, y, row.text.toUpperCase(), palette.muted)
+      surface.text(col + 1, y, String(row.count), palette.faint)
+    } else if (row.type === "note") {
+      surface.text(left + 2, y, clipText(row.text, right - left - 2), palette.faint)
+    } else if (row.type === "link") {
+      const current = position === layout.cursorRow
+      const hovered = position === layout.hoverRow
+      if (current || hovered) surface.fill(left - 1, y, right - left + 2, 1, current ? palette.raised : mix(palette.background, palette.raised, 0.5))
+      surface.text(left, y, current ? "›" : " ", palette.bright, { bold: true })
+      const kind = palette.kinds[row.kind]
+      surface.text(left + 2, y, row.muted ? "○ " : "● ", row.muted ? mix(kind, palette.faint, 0.5) : kind)
+      const label = clipText(row.label, Math.max(4, Math.min(labelWidth, right - left - 4)))
+      surface.text(left + 4, y, label, current ? palette.bright : row.muted ? palette.muted : palette.text, { bold: current })
+      const detailCol = left + 4 + labelWidth + 1
+      if (row.detail && right - detailCol >= 6) surface.text(detailCol, y, clipText(row.detail, right - detailCol), current ? palette.text : palette.muted)
+    }
+  }
+  if (layout.scroll > 0) surface.text(view.cols - 2, layout.top, "▲", palette.faint)
+  if (layout.scroll + layout.height < layout.rows.length) surface.text(view.cols - 2, layout.top + layout.height - 1, "▼", palette.faint)
 }
 
 function drawLoading(surface: Surface, view: GraphView): void {

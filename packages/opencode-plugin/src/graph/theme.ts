@@ -24,6 +24,8 @@ const DARK: Record<NodeKind, Rgb> = {
   model: hex("#f7768e"),
   computer: hex("#2ac3de"),
   limit: hex("#e0af68"),
+  routine: hex("#73daca"),
+  permission: hex("#c0a36e"),
 }
 
 const LIGHT: Record<NodeKind, Rgb> = {
@@ -36,6 +38,8 @@ const LIGHT: Record<NodeKind, Rgb> = {
   model: hex("#c0294a"),
   computer: hex("#0f7b93"),
   limit: hex("#8f5e15"),
+  routine: hex("#16806b"),
+  permission: hex("#6f5a1e"),
 }
 
 export function palette(mode: "dark" | "light", background?: Rgb): Palette {
