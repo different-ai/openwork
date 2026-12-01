@@ -8,6 +8,7 @@ import { createHash } from "node:crypto"
 import Redis from "ioredis"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { createBoundedTtlCache } from "./feature-cache.js"
 import { bumpGeneration, readManyThroughGeneration, readThroughGeneration, type GenerationCacheEntry } from "./generation-cache.js"
 import { roleIncludesOwner } from "./organization-member-guards.js"
 import { deploymentServiceReadinessSchema, type DeploymentServiceReadiness } from "@openwork/types/den/service-readiness"
@@ -29,6 +30,8 @@ type CacheKeyInput = {
 }
 
 type CacheRedisClient = {
+  status?: string
+  connect?(): Promise<unknown>
   get(key: string): Promise<string | null>
   set(key: string, value: string, mode: "EX", ttl: number): Promise<unknown>
   del(...keys: string[]): Promise<unknown>
@@ -117,7 +120,7 @@ async function getMemberTeams(input: {
   enabled: () => Promise<boolean>
   load: () => Promise<CachedMemberTeam[]>
 }) {
-  if (!activeRedisClient || !await input.enabled()) return input.load()
+  if (!readyRedisForRead() || !await input.enabled()) return input.load()
   const revision = await input.revision()
   if (revision === null) return []
   return getOrSet({
@@ -133,13 +136,17 @@ async function getMemberTeams(input: {
 const DEFAULT_CACHE_TTL_SECONDS = 60
 const ORG_CACHE_TTL_SECONDS = 5 * 60
 const AUTH_SESSION_MAX_TTL_SECONDS = 60 * 60
+export const LOCAL_FEATURE_CACHE_TTL_MS = 10_000
+export const LOCAL_FEATURE_CACHE_MAX_ENTRIES = 2_048
+export const CACHE_REDIS_OPTIONS = {
+  lazyConnect: true,
+  enableOfflineQueue: true,
+  maxRetriesPerRequest: 2,
+  connectTimeout: 2_000,
+  commandTimeout: 2_000,
+} as const
 const redisClient = env.databaseRedisUrl
-  ? new Redis(env.databaseRedisUrl, {
-      lazyConnect: true,
-      maxRetriesPerRequest: 2,
-      connectTimeout: 2_000,
-      commandTimeout: 2_000,
-    })
+  ? new Redis(env.databaseRedisUrl, CACHE_REDIS_OPTIONS)
   : null
 
 redisClient?.on("error", (error) => {
@@ -147,11 +154,28 @@ redisClient?.on("error", (error) => {
 })
 
 let activeRedisClient: CacheRedisClient | null = redisClient
+let activeCacheNow = Date.now
 let activeOrgMembersLoader = loadOrgMembers
 let activeOrgMembershipLoader = loadOrgMembership
 let activeAuthSessionLoader = loadAuthSession
 let activeAuthSessionIdLoader = loadActiveSessionId
 let activeAuthGrantLoader = loadActiveGrant
+let activeFeatureRolloutsLoader = () => readCachedFeatures(readFeatureRollouts)
+let activeOrganizationFeatureOverridesLoader = (organizationId: OrgId) =>
+  readCachedFeatures((database) => readOrganizationFeatureOverrides(database, organizationId))
+let activeMembersWithFeatureOverridesLoader = () => readCachedFeatures(readMembersWithFeatureOverrides)
+let activeMemberFeatureOverridesLoader = (organizationId: OrgId, userId: UserId) =>
+  readCachedFeatures((database) => readMemberFeatureOverrides(database, organizationId, userId))
+
+function readyRedisForRead(): CacheRedisClient | null {
+  const redis = activeRedisClient
+  if (!redis) return null
+  if (redis.status === undefined || redis.status === "ready") return redis
+  if (redis.status === "wait" && redis.connect) {
+    void redis.connect().catch(() => {})
+  }
+  return null
+}
 
 function cachedLoaderDb() {
   return activeRedisClient ? db.$primary : db
@@ -485,7 +509,7 @@ async function getOrSet<T>(input: {
   parse: (raw: string | null) => T | null
   load: () => Promise<T>
 }) {
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (!redis) {
     return input.load()
   }
@@ -695,6 +719,37 @@ async function loadOrgMembership(input: { organizationId: OrgId; userId: UserId 
 
 const FEATURES_GENERATION_KEY = cacheKey({ parent: "features", child: "generation", id: "deployment" })
 
+const localFeatureRolloutsCache = createBoundedTtlCache<string, FeatureRollouts>({
+  maxEntries: 1,
+  ttlMs: LOCAL_FEATURE_CACHE_TTL_MS,
+  now: () => activeCacheNow(),
+})
+
+const localFeatureOverridesCache = createBoundedTtlCache<OrgId, FeatureOverrides>({
+  maxEntries: LOCAL_FEATURE_CACHE_MAX_ENTRIES,
+  ttlMs: LOCAL_FEATURE_CACHE_TTL_MS,
+  now: () => activeCacheNow(),
+})
+
+const localMembersWithFeatureOverridesCache = createBoundedTtlCache<string, string[]>({
+  maxEntries: 1,
+  ttlMs: LOCAL_FEATURE_CACHE_TTL_MS,
+  now: () => activeCacheNow(),
+})
+
+const localMemberFeatureOverridesCache = createBoundedTtlCache<string, FeatureOverrides>({
+  maxEntries: LOCAL_FEATURE_CACHE_MAX_ENTRIES,
+  ttlMs: LOCAL_FEATURE_CACHE_TTL_MS,
+  now: () => activeCacheNow(),
+})
+
+function invalidateLocalFeatureCaches() {
+  localFeatureRolloutsCache.invalidate()
+  localFeatureOverridesCache.invalidate()
+  localMembersWithFeatureOverridesCache.invalidate()
+  localMemberFeatureOverridesCache.invalidate()
+}
+
 function logFeatureCacheError(stage: "get" | "set", child: CacheChild, id: string, error: unknown) {
   console.error(`openwork_cache_${stage}_failed`, { cacheParent: "features", cacheChild: child, id, error })
 }
@@ -702,26 +757,29 @@ function logFeatureCacheError(stage: "get" | "set", child: CacheChild, id: strin
 const featureRolloutsEntry: GenerationCacheEntry<FeatureRollouts> = {
   entryKey: (generation) => cacheKey({ parent: "features", child: "rollouts", id: generation }),
   parse: parseCachedFeatureRollouts,
-  load: () => readCachedFeatures(readFeatureRollouts),
+  load: () => activeFeatureRolloutsLoader(),
 }
 
 function featureOverridesEntry(organizationId: OrgId): GenerationCacheEntry<FeatureOverrides> {
   return {
     entryKey: (generation) => cacheKey({ parent: "features", child: "overrides", id: `${generation}:${organizationId}` }),
     parse: parseCachedFeatureOverrides,
-    load: () => readCachedFeatures((database) => readOrganizationFeatureOverrides(database, organizationId)),
+    load: () => activeOrganizationFeatureOverridesLoader(organizationId),
   }
 }
 
 const membersWithFeatureOverridesEntry: GenerationCacheEntry<string[]> = {
   entryKey: (generation) => cacheKey({ parent: "features", child: "member-overrides", id: generation }),
   parse: parseCachedStringList,
-  load: () => readCachedFeatures(readMembersWithFeatureOverrides),
+  load: () => activeMembersWithFeatureOverridesLoader(),
 }
 
 function getFeatureRollouts(): Promise<FeatureRollouts> {
+  if (!activeRedisClient) {
+    return localFeatureRolloutsCache.getOrLoad("deployment", () => activeFeatureRolloutsLoader())
+  }
   return readThroughGeneration({
-    redis: activeRedisClient,
+    redis: readyRedisForRead(),
     generationKey: FEATURES_GENERATION_KEY,
     ttlSeconds: DEFAULT_CACHE_TTL_SECONDS,
     ...featureRolloutsEntry,
@@ -730,8 +788,11 @@ function getFeatureRollouts(): Promise<FeatureRollouts> {
 }
 
 function getOrganizationFeatureOverrides(organizationId: OrgId): Promise<FeatureOverrides> {
+  if (!activeRedisClient) {
+    return localFeatureOverridesCache.getOrLoad(organizationId, () => activeOrganizationFeatureOverridesLoader(organizationId))
+  }
   return readThroughGeneration({
-    redis: activeRedisClient,
+    redis: readyRedisForRead(),
     generationKey: FEATURES_GENERATION_KEY,
     ttlSeconds: DEFAULT_CACHE_TTL_SECONDS,
     ...featureOverridesEntry(organizationId),
@@ -740,8 +801,28 @@ function getOrganizationFeatureOverrides(organizationId: OrgId): Promise<Feature
 }
 
 async function getOrganizationFeatureState(organizationId: OrgId, userId?: UserId): Promise<{ rollouts: FeatureRollouts; overrides: FeatureOverrides; memberOverrides: FeatureOverrides }> {
+  if (!activeRedisClient) {
+    if (!userId) {
+      const [rollouts, overrides] = await Promise.all([
+        getFeatureRollouts(),
+        getOrganizationFeatureOverrides(organizationId),
+      ])
+      return { rollouts, overrides, memberOverrides: {} }
+    }
+    const [rollouts, overrides, membersWithOverrides] = await Promise.all([
+      getFeatureRollouts(),
+      getOrganizationFeatureOverrides(organizationId),
+      localMembersWithFeatureOverridesCache.getOrLoad("deployment", () => activeMembersWithFeatureOverridesLoader()),
+    ])
+    const memberKey = `${organizationId}:${userId}`
+    const memberOverrides = membersWithOverrides.includes(memberKey)
+      ? await localMemberFeatureOverridesCache.getOrLoad(memberKey, () => activeMemberFeatureOverridesLoader(organizationId, userId))
+      : {}
+    return { rollouts, overrides, memberOverrides }
+  }
+  const redis = readyRedisForRead()
   const read = <T extends unknown[]>(entries: { [K in keyof T]: GenerationCacheEntry<T[K]> }) => readManyThroughGeneration<T>({
-    redis: activeRedisClient,
+    redis,
     generationKey: FEATURES_GENERATION_KEY,
     entries,
     ttlSeconds: DEFAULT_CACHE_TTL_SECONDS,
@@ -754,11 +835,14 @@ async function getOrganizationFeatureState(organizationId: OrgId, userId?: UserI
   const [rollouts, overrides, membersWithOverrides] = await read<[FeatureRollouts, FeatureOverrides, string[]]>([
     featureRolloutsEntry, featureOverridesEntry(organizationId), membersWithFeatureOverridesEntry,
   ])
-  const memberOverrides = membersWithOverrides.includes(`${organizationId}:${userId}`) ? await readMemberFeatureOverrides(db, organizationId, userId) : {}
+  const memberOverrides = membersWithOverrides.includes(`${organizationId}:${userId}`)
+    ? await activeMemberFeatureOverridesLoader(organizationId, userId)
+    : {}
   return { rollouts, overrides, memberOverrides }
 }
 
 async function invalidateFeatures() {
+  invalidateLocalFeatureCaches()
   const redis = activeRedisClient
   if (!redis) {
     return
@@ -777,7 +861,7 @@ async function getAuthSessionResult(token: string): Promise<CacheResult<CachedAu
   const revokedKeyInput = { parent: "auth", child: "session-revoked", id: digest } as const
   const key = cacheKey(keyInput)
   const revokedKey = cacheKey(revokedKeyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       if (await redis.get(revokedKey)) {
@@ -819,7 +903,7 @@ async function getActiveSessionId(sessionId: DenTypeId<"session">) {
   const revokedKeyInput = { parent: "auth", child: "session-id-revoked", id: sessionId } as const
   const key = cacheKey(keyInput)
   const revokedKey = cacheKey(revokedKeyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       if (await redis.get(revokedKey)) {
@@ -855,7 +939,7 @@ async function getActiveGrant(grantId: OAuthConsentId) {
   const revokedKeyInput: CacheKeyInput = { parent: "auth", child: "grant-revoked", id: grantId }
   const key = cacheKey(keyInput)
   const revokedKey = cacheKey(revokedKeyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       if (await redis.get(revokedKey)) {
@@ -1010,7 +1094,7 @@ async function getOrgMembership(input: { organizationId: OrgId; userId: UserId }
   const id = `${input.organizationId}:${input.userId}`
   const keyInput = { parent: "org", child: "member", id } as const
   const key = cacheKey(keyInput)
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (redis) {
     try {
       const cached = parseCachedOrgMembership(await redis.get(key))
@@ -1054,7 +1138,7 @@ function inventoryGenerationKey(organizationId: string) {
 }
 
 async function getInventoryRevision(organizationId: OrgId): Promise<string | null> {
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (!redis) return null
   try {
     const keys = [inventoryGenerationKey(organizationId), FEATURES_GENERATION_KEY]
@@ -1070,8 +1154,39 @@ function providerInventoryGenerationKey(organizationId: string) {
   return cacheKey({ parent: "org", child: "provider-inventory-generation", id: organizationId })
 }
 
+const providerInventoryListeners = new Map<string, Set<() => void>>()
+
+function subscribeProviderInventory(organizationId: string, listener: () => void): () => void {
+  let listeners = providerInventoryListeners.get(organizationId)
+  if (!listeners) {
+    listeners = new Set()
+    providerInventoryListeners.set(organizationId, listeners)
+  }
+  listeners.add(listener)
+  return () => {
+    const current = providerInventoryListeners.get(organizationId)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) providerInventoryListeners.delete(organizationId)
+  }
+}
+
+function notifyProviderInventoryListeners(organizationIds: readonly string[]) {
+  for (const organizationId of organizationIds) {
+    const listeners = providerInventoryListeners.get(organizationId)
+    if (!listeners) continue
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        console.error("openwork_provider_inventory_listener_failed", { organizationId, error })
+      }
+    }
+  }
+}
+
 async function getProviderInventoryState(input: { organizationId: OrgId; sessionId: DenTypeId<"session">; sessionToken: string }) {
-  const redis = activeRedisClient
+  const redis = readyRedisForRead()
   if (!redis) return null
   try {
     const keys = [
@@ -1088,8 +1203,12 @@ async function getProviderInventoryState(input: { organizationId: OrgId; session
 }
 
 async function bumpInventoryRevisions(organizationIds: string[], options: { providerInventory?: boolean } = {}) {
+  if (organizationIds.length === 0) return
+  if (options.providerInventory) {
+    notifyProviderInventoryListeners(organizationIds)
+  }
   const redis = activeRedisClient
-  if (!redis || organizationIds.length === 0) return
+  if (!redis) return
   const bump = async (key: string, cacheChild: CacheChild, organizationId: string) => {
     try {
       await bumpGeneration(redis, key)
@@ -1109,9 +1228,10 @@ const MAX_MCP_APP_LAUNCH_DATA_BYTES = 256 * 1024
 export const cache = {
   mcpAppLaunchData: {
     async load(key: string): Promise<unknown> {
-      if (!activeRedisClient || !/^[a-f0-9]{64}$/.test(key)) return null
+      const redis = readyRedisForRead()
+      if (!redis || !/^[a-f0-9]{64}$/.test(key)) return null
       try {
-        const raw = await activeRedisClient.get(`cache:mcp-app-launch-data:v1:${key}`)
+        const raw = await redis.get(`cache:mcp-app-launch-data:v1:${key}`)
         return raw && raw.length <= MAX_MCP_APP_LAUNCH_DATA_BYTES ? JSON.parse(raw) : null
       } catch { return null }
     },
@@ -1127,9 +1247,10 @@ export const cache = {
   },
   serviceReadiness: {
     async load(configurationFingerprint: string): Promise<DeploymentServiceReadiness | null> {
-      if (!activeRedisClient || !/^[a-f0-9]{64}$/.test(configurationFingerprint)) return null
+      const redis = readyRedisForRead()
+      if (!redis || !/^[a-f0-9]{64}$/.test(configurationFingerprint)) return null
       try {
-        const raw = await activeRedisClient.get(`cache:service-readiness:v2:${configurationFingerprint}`)
+        const raw = await redis.get(`cache:service-readiness:v2:${configurationFingerprint}`)
         if (!raw || raw.length > 32_768) return null
         const parsed = deploymentServiceReadinessSchema.safeParse(JSON.parse(raw))
         return parsed.success ? { ...parsed.data, server: null } : null
@@ -1180,19 +1301,34 @@ export const cache = {
     revision: getInventoryRevision,
     bump: bumpInventoryRevisions,
     providerState: getProviderInventoryState,
+    subscribeProvider: subscribeProviderInventory,
   },
 }
 
 export function setCacheDependenciesForTest(input: {
   redis?: CacheRedisClient | null
+  now?: () => number
   authSessionLoader?: (token: string, now: Date) => Promise<CachedAuthSession | null>
   orgMembershipLoader?: (input: { organizationId: OrgId; userId: UserId }) => Promise<CachedOrgMembership | null>
+  featureRolloutsLoader?: () => Promise<FeatureRollouts>
+  organizationFeatureOverridesLoader?: (organizationId: OrgId) => Promise<FeatureOverrides>
+  membersWithFeatureOverridesLoader?: () => Promise<string[]>
+  memberFeatureOverridesLoader?: (organizationId: OrgId, userId: UserId) => Promise<FeatureOverrides>
 }) {
   const previousRedis = activeRedisClient
+  const previousCacheNow = activeCacheNow
   const previousAuthSessionLoader = activeAuthSessionLoader
   const previousOrgMembershipLoader = activeOrgMembershipLoader
+  const previousFeatureRolloutsLoader = activeFeatureRolloutsLoader
+  const previousOrganizationFeatureOverridesLoader = activeOrganizationFeatureOverridesLoader
+  const previousMembersWithFeatureOverridesLoader = activeMembersWithFeatureOverridesLoader
+  const previousMemberFeatureOverridesLoader = activeMemberFeatureOverridesLoader
+  invalidateLocalFeatureCaches()
   if ("redis" in input) {
     activeRedisClient = input.redis ?? null
+  }
+  if (input.now) {
+    activeCacheNow = input.now
   }
   if (input.authSessionLoader) {
     activeAuthSessionLoader = input.authSessionLoader
@@ -1200,10 +1336,28 @@ export function setCacheDependenciesForTest(input: {
   if (input.orgMembershipLoader) {
     activeOrgMembershipLoader = input.orgMembershipLoader
   }
+  if (input.featureRolloutsLoader) {
+    activeFeatureRolloutsLoader = input.featureRolloutsLoader
+  }
+  if (input.organizationFeatureOverridesLoader) {
+    activeOrganizationFeatureOverridesLoader = input.organizationFeatureOverridesLoader
+  }
+  if (input.membersWithFeatureOverridesLoader) {
+    activeMembersWithFeatureOverridesLoader = input.membersWithFeatureOverridesLoader
+  }
+  if (input.memberFeatureOverridesLoader) {
+    activeMemberFeatureOverridesLoader = input.memberFeatureOverridesLoader
+  }
   return () => {
+    invalidateLocalFeatureCaches()
     activeRedisClient = previousRedis
+    activeCacheNow = previousCacheNow
     activeAuthSessionLoader = previousAuthSessionLoader
     activeOrgMembershipLoader = previousOrgMembershipLoader
+    activeFeatureRolloutsLoader = previousFeatureRolloutsLoader
+    activeOrganizationFeatureOverridesLoader = previousOrganizationFeatureOverridesLoader
+    activeMembersWithFeatureOverridesLoader = previousMembersWithFeatureOverridesLoader
+    activeMemberFeatureOverridesLoader = previousMemberFeatureOverridesLoader
   }
 }
 
