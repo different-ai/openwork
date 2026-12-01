@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
 import { after, test, type TestContext } from "node:test"
 import { AUTOMATION_FREE_MODEL, automationDetailSchema, automationRunSchema } from "@openwork/types/automations"
+import { onRunnerNotification } from "../../src/remote-sessions/work-signal.js"
 import { bootDen, field, isRecord, summary } from "./harness.js"
 
 const den = await bootDen()
@@ -94,6 +95,8 @@ test("cancelling a queued run immediately retires it", async () => {
 
 test("cancellation racing desktop dispatch preserves its lease and notifies the runner", async (t) => {
   await configureCancellation()
+  let wakeups = 0
+  t.after(onRunnerNotification(scope.organizationId, scope.ownerMemberId, () => { wakeups++ }))
   const { runId, at } = await queueRun()
   const leaseOwner = "desktop:test-runner"
   const assertInjected = beforeCancellationWrite(t, async () => {
@@ -106,7 +109,8 @@ test("cancellation racing desktop dispatch preserves its lease and notifies the 
   assert.equal(result.attemptCount, 1)
   const heartbeat = await repository.heartbeatDesktop({ runId, leaseOwner, attempt: 1, leaseMs: 60_000, now: at + 1 })
   assert.equal(heartbeat?.cancelRequested, true)
-  const notifications = await repository.listRunnerNotifications({ ...scope, after: 0, limit: 100 })
+  assert.equal(wakeups, 2, "one committed work notification and one cancellation")
+  const notifications = await repository.listRunnerNotifications({ ...scope, after: 0, limit: 100, fromPrimary: true })
   assert.ok(notifications.some((row) => row.run_id === runId && row.event_type === "cancellation"))
 })
 

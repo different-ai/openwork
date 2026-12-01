@@ -850,8 +850,8 @@ export class AutomationService {
     return completed
   }
 
-  runnerNotifications(scope: DesktopRunnerScope, after: number) {
-    return automationRepository.listRunnerNotifications({ ...scope, after, limit: 100 })
+  runnerNotifications(scope: DesktopRunnerScope, after: number, fromPrimary = false) {
+    return automationRepository.listRunnerNotifications({ ...scope, after, limit: 100, fromPrimary })
   }
 
   private async requireNewModel(scope: OwnerScope, model: ModelSelection, target: "desktop" | "cloud") {

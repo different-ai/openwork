@@ -3,7 +3,7 @@ import Redis from "ioredis"
 import { appLogger } from "../observability/logger.js"
 
 type Listener = () => void
-type ChannelName = "work" | "request_done" | "command_updated" | "user_update" | "computer_command_updated" | "computer_command_available"
+type ChannelName = "work" | "runner_notification" | "request_done" | "command_updated" | "user_update" | "computer_command_updated" | "computer_command_available"
 
 const REDIS_CHANNEL = "openwork:remote-session-signal:v1"
 const INSTANCE_ID = randomUUID()
@@ -38,6 +38,7 @@ function createSignalHub(channel: ChannelName) {
 
 const hubs: Record<ChannelName, ReturnType<typeof createSignalHub>> = {
   work: createSignalHub("work"),
+  runner_notification: createSignalHub("runner_notification"),
   request_done: createSignalHub("request_done"),
   command_updated: createSignalHub("command_updated"),
   user_update: createSignalHub("user_update"),
@@ -67,7 +68,7 @@ function parseSignalPayload(raw: string): { channel: ChannelName; key: string; o
     const key = parsed.key
     const origin = parsed.origin
     if (
-      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available")
+      (channel === "runner_notification" || channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available")
       && typeof key === "string"
       && typeof origin === "string"
     ) {
@@ -142,6 +143,14 @@ function emit(channel: ChannelName, key: string): void {
 
 function pairKey(left: string, right: string): string {
   return `${left}\0${right}`
+}
+
+export function onRunnerNotification(organizationId: string, ownerMemberId: string, listener: Listener): () => void {
+  return hubs.runner_notification.on(pairKey(organizationId, ownerMemberId), listener)
+}
+
+export function signalRunnerNotification(organizationId: string, ownerMemberId: string): void {
+  emit("runner_notification", pairKey(organizationId, ownerMemberId))
 }
 
 export function onRemoteSessionWork(organizationId: string, ownerMemberId: string, listener: Listener): () => void {
