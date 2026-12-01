@@ -32,7 +32,7 @@ export function connectorLogoUrl(serviceUrl: string | null | undefined): string 
 function statusIcon(glyph: string, serviceUrl: string | null | undefined): string {
   const logo = connectorLogoUrl(serviceUrl)
   return logo
-    ? `<span class="status-icon has-logo" aria-hidden="true"><span class="glyph">${glyph}</span><img src="${escapeHtml(logo)}" alt="" width="24" height="24" decoding="async" referrerpolicy="no-referrer" onerror="this.parentElement.classList.remove('has-logo'); this.remove()"></span>`
+    ? `<span class="status-icon has-logo" aria-hidden="true"><span class="glyph">${glyph}</span><img src="${escapeHtml(logo)}" alt="" width="32" height="32" decoding="async" referrerpolicy="no-referrer" onerror="this.parentElement.classList.remove('has-logo'); this.remove()"></span>`
     : `<span class="status-icon" aria-hidden="true"><span class="glyph">${glyph}</span></span>`
 }
 
@@ -132,8 +132,8 @@ function callbackPageShell(page: { title: string; brand: string; workbot: boolea
       .status-row strong { font-size: 15px; font-weight: 500; line-height: 22px; overflow-wrap: anywhere; }
       .status-row small { color: var(--dls-text-secondary); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
       .status-icon { flex: 0 0 auto; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: var(--dls-text-secondary); background: var(--dls-hover); font-size: 17px; }
-      .status-row .status-icon.has-logo { position: relative; width: 40px; height: 40px; border: 1px solid var(--dls-border); border-radius: 10px; background: var(--dls-surface); }
-      .has-logo img { width: 24px; height: 24px; border-radius: 5px; object-fit: contain; }
+      .status-row .status-icon.has-logo { position: relative; background: transparent; }
+      .has-logo img { width: 32px; height: 32px; border-radius: 8px; object-fit: contain; }
       .has-logo .glyph { position: absolute; right: -6px; bottom: -6px; width: 18px; height: 18px; display: grid; place-items: center; border: 2px solid var(--dls-surface); border-radius: 999px; color: #ffffff; background: #011627; font-size: 10px; font-weight: 600; line-height: 1; }
       .failure .has-logo .glyph { border-color: #fef2f2; background: #b42318; }
       .failure { border-color: #fecaca; background: #fef2f2; }
