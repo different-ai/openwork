@@ -15,6 +15,7 @@ import { organizationCloudModelSelection } from "../workbot/model.js"
 import type { PersonalAgentAccess, PersonalAgentCaller } from "./access.js"
 import { personalAgentComputerOn } from "./connector-access.js"
 import { PERSONAL_AGENT_CHAT_TIMEOUT_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
+import { standingChatOutputs } from "./standing-chat-outputs.js"
 import { standingChatParts } from "./standing-chat-parts.js"
 
 const conversations = PersonalAgentConversationTable
@@ -90,6 +91,29 @@ async function refreshActive(actor: Actor, agent: PersonalAgentAccess) {
   if (active) await refresh(actor, active.turn)
 }
 
+export async function standingChatSession(actor: Actor, agent: PersonalAgentAccess) {
+  const [conversation] = await db.$primary.select({ id: conversations.id }).from(conversations).where(conversationScope(actor, agent)).limit(1)
+  return conversation ? sessionId(conversation.id) : null
+}
+
+export async function downloadStandingChatFile(actor: Actor, agent: PersonalAgentAccess, fileId: string) {
+  const session = await standingChatSession(actor, agent)
+  if (!session) return null
+  return runner(actor)?.downloadFile(session, fileId) ?? null
+}
+
+export async function readStandingChatFilePreview(actor: Actor, agent: PersonalAgentAccess, fileId: string) {
+  const session = await standingChatSession(actor, agent)
+  if (!session) return null
+  return runner(actor)?.previewManifest(session, fileId) ?? null
+}
+
+export async function downloadStandingChatFilePreviewPage(actor: Actor, agent: PersonalAgentAccess, fileId: string, page: number) {
+  const session = await standingChatSession(actor, agent)
+  if (!session) return null
+  return runner(actor)?.previewPage(session, fileId, page) ?? null
+}
+
 export async function listStandingChat(actor: Actor, agent: PersonalAgentAccess) {
   await refreshActive(actor, agent)
   const rows = await db.$primary.select({ turn: turns }).from(conversations)
@@ -97,16 +121,42 @@ export async function listStandingChat(actor: Actor, agent: PersonalAgentAccess)
     .where(conversationScope(actor, agent)).orderBy(desc(turns.created_at), desc(turns.id)).limit(HISTORY_LIMIT)
   const latest = rows[0]?.turn
   if (!latest) return { turns: [] }
-  const snapshot = await runner(actor)?.readSession(sessionId(latest.conversation_id), {
-    turns: HISTORY_LIMIT, limit: 500, outputs: "none", expectedOwner: runnerOwner(actor),
-  }).catch(() => null)
-  const parts = snapshot?.ok ? standingChatParts(new Set(rows.map(({ turn }) => turn.id)), snapshot.value.messages) : null
-  return { turns: rows.reverse().map(({ turn }) => ({ ...view(turn), parts: parts?.get(turn.id) })) }
+  const artifactsEnabled = await organizationFeatureEnabled(actor.organizationId, "agentChatArtifacts", { userId: actor.userId })
+  const client = runner(actor)
+  const session = sessionId(latest.conversation_id)
+  const [snapshot, savedFiles] = await Promise.all([
+    client?.readSession(session, {
+      turns: HISTORY_LIMIT, limit: 500, outputs: "none", expectedOwner: runnerOwner(actor),
+    }).catch(() => null),
+    artifactsEnabled ? client?.listFiles(session).catch(() => null) : Promise.resolve(null),
+  ])
+  const turnIds = new Set(rows.map(({ turn }) => turn.id))
+  const parts = snapshot?.ok ? standingChatParts(turnIds, snapshot.value.messages) : null
+  const outputs = artifactsEnabled
+    ? standingChatOutputs(
+      rows.map(({ turn }) => ({ id: turn.id, status: turn.status, createdAt: turn.created_at, finishedAt: turn.finished_at })),
+      snapshot?.ok ? snapshot.value.messages : [],
+      savedFiles?.ok ? savedFiles.value : [],
+    )
+    : null
+  return {
+    turns: rows.reverse().map(({ turn }) => {
+      const turnOutputs = outputs?.get(turn.id)
+      return {
+        ...view(turn),
+        parts: parts?.get(turn.id),
+        ...(turnOutputs && turnOutputs.length > 0 ? { outputs: turnOutputs } : {}),
+      }
+    }),
+  }
 }
 
 export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess, input: SendPersonalAgentChatMessage) {
   await refreshActive(actor, agent)
-  const conversationMentionsEnabled = await organizationFeatureEnabled(actor.organizationId, "conversationMentions", { userId: actor.userId })
+  const [conversationMentionsEnabled, artifactsEnabled] = await Promise.all([
+    organizationFeatureEnabled(actor.organizationId, "conversationMentions", { userId: actor.userId }),
+    organizationFeatureEnabled(actor.organizationId, "agentChatArtifacts", { userId: actor.userId }),
+  ])
   const references = conversationMentionsEnabled && input.references?.length ? input.references : []
   const storedMessage = conversationReferencesPrompt(input.message, references)
   const admitted = await db.transaction(async (tx) => {
@@ -151,10 +201,14 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     ])
     if (!definition || !model) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
     const mentionGuidance = conversationMentionsEnabled ? `\n\n${conversationReferenceInstructions({ personalAgent: true })}` : ""
+    const artifactGuidance = artifactsEnabled
+      ? "\n\nFiles and interactive artifacts: to hand the person a file (report, CSV, Markdown note, standalone HTML page), write it with write_file and call save_file, or write files to /workspace/out when Computer is on. To build or update a reusable interactive OpenWork artifact, use prepare_app, create_app, read_app, and update_app (or open an existing artifact found via search_capabilities). Files and artifacts appear as preview cards directly under your reply and open beside the chat."
+      : ""
     const prepared = await client.putSession(session, {
       title: definition.name,
-      instructions: `You are ${definition.name}. You are speaking privately with the current member. Follow the organization rules and then the agent brief below. Never claim a connector action completed unless the tool confirms it. Speak in plain words: name apps, tools and skills by their human titles (for example "List issues" in Linear or "Sales overview"), never raw identifiers like linear_list_issues, plugin:..., or skill:.... If a tool or skill needs approval, say in one short sentence what you asked to use; OpenWork continues automatically as soon as the person approves.\n\nYour agent id is ${agent.agentId}. Your routines, memory and requests are OpenWork tools that take it as the path id: a routine is what you do on a schedule, so when the member asks you to do something regularly, add or change a routine with those tools rather than describing one. You can have several routines. Before you add one, list the routines you already have so you do not repeat one, and search for the connected apps it needs; ask for access to any that are off, so the routine can do its work. Skills are granted one by one under Skills: when a skill fits, search for it, and if it appears in offTools under Skills, ask for that exact skill with request_agent_connector_access. Your name and brief are yours to keep current: when the member tells you what you are for, or your brief says you have no job yet, update your own name and brief with those tools so later chats and runs start from it. You do not need a routine to help: answer and do one-off work in this chat. Computer is a connector too: a Linux computer of your own for work that needs real programs, files or code. When it is on you have the bash and look tools; when it is off, ask for it like any other connector.${mentionGuidance}\n\nOrganization rules:\n${organizationRules}\n\nAgent brief:\n${definition.brief}`,
+      instructions: `You are ${definition.name}. You are speaking privately with the current member. Follow the organization rules and then the agent brief below. Never claim a connector action completed unless the tool confirms it. Speak in plain words: name apps, tools and skills by their human titles (for example "List issues" in Linear or "Sales overview"), never raw identifiers like linear_list_issues, plugin:..., or skill:.... If a tool or skill needs approval, say in one short sentence what you asked to use; OpenWork continues automatically as soon as the person approves.\n\nYour agent id is ${agent.agentId}. Your routines, memory and requests are OpenWork tools that take it as the path id: a routine is what you do on a schedule, so when the member asks you to do something regularly, add or change a routine with those tools rather than describing one. You can have several routines. Before you add one, list the routines you already have so you do not repeat one, and search for the connected apps it needs; ask for access to any that are off, so the routine can do its work. Skills are granted one by one under Skills: when a skill fits, search for it, and if it appears in offTools under Skills, ask for that exact skill with request_agent_connector_access. Your name and brief are yours to keep current: when the member tells you what you are for, or your brief says you have no job yet, update your own name and brief with those tools so later chats and runs start from it. You do not need a routine to help: answer and do one-off work in this chat. Computer is a connector too: a Linux computer of your own for work that needs real programs, files or code. When it is on you have the bash and look tools; when it is off, ask for it like any other connector.${artifactGuidance}${mentionGuidance}\n\nOrganization rules:\n${organizationRules}\n\nAgent brief:\n${definition.brief}`,
       profile: "agent_chat",
+      ...(artifactsEnabled ? { files: true } : {}),
       computer: await personalAgentComputerOn({ scopes: new Set([personalAgentChatTurnScope(turn.id)]), organizationId: actor.organizationId, memberId: actor.memberId }),
       owner: runnerOwner(actor),
       strict: true,

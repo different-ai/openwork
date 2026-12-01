@@ -1,0 +1,170 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { ArtifactCards, OPENWORK_APP_MEDIA_TYPE } from "@openwork/artifacts";
+import type { PersonalAgentChatTurn } from "@openwork/types/den/personal-agents";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+
+import { AgentArtifactSurface } from "../src/react-app/domains/agents/agent-artifacts";
+import { agentThreadTimeline } from "../src/react-app/domains/agents/agent-thread-messages";
+import type { AgentsRuntime } from "../src/react-app/domains/agents/agents-runtime";
+
+let ownsDom = false;
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+beforeAll(() => {
+  ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
+  if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+});
+
+afterAll(async () => {
+  if (ownsDom) await GlobalRegistrator.unregister();
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  container?.remove();
+  container = null;
+});
+
+function makeTurn(overrides: Partial<PersonalAgentChatTurn> = {}): PersonalAgentChatTurn {
+  return {
+    id: "turn-1",
+    clientMessageId: "client-1",
+    message: "Prepare a weekly sales recap",
+    reply: "Here is your recap and interactive dashboard.",
+    error: null,
+    status: "succeeded",
+    createdAt: "2026-12-01T18:00:00.000Z",
+    finishedAt: "2026-12-01T18:00:05.000Z",
+    ...overrides,
+  };
+}
+
+function makeRuntime(overrides: Partial<AgentsRuntime["client"]> = {}): AgentsRuntime {
+  const client = {
+    getPersonalAgentThreadFile: async () => new Response("# Weekly Recap\n\nPipeline grew 20%.", {
+      status: 200,
+      headers: { "content-type": "text/markdown" },
+    }),
+    getPersonalAgentThreadFilePreview: async () => null,
+    getPersonalAgentThreadFilePreviewPage: async () => new Response(new Uint8Array(), { status: 404 }),
+    openPersonalAgentThreadApp: async () => ({
+      html: "<!doctype html><html><body><h1>Sales Pipeline App</h1></body></html>",
+      result: { content: [{ type: "text", text: "Ready" }] },
+    }),
+    callPersonalAgentThreadApp: async () => ({ result: { content: [{ type: "text", text: "ok" }] } }),
+    ...overrides,
+  } as unknown as AgentsRuntime["client"];
+  return {
+    denBaseUrl: "https://den.example.test",
+    organizationId: "org_1",
+    principal: "member_1",
+    client,
+  };
+}
+
+describe("personal agent standing-chat artifacts", () => {
+  test("agentThreadTimeline splits chat groups at turns with outputs so cards sit under the reply that made them", () => {
+    const first = makeTurn({
+      id: "turn-1",
+      clientMessageId: "c1",
+      createdAt: "2026-12-01T18:00:00.000Z",
+      outputs: [{ id: "fl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Weekly Recap.md", mediaType: "text/markdown", size: 42 }],
+    });
+    const second = makeTurn({
+      id: "turn-2",
+      clientMessageId: "c2",
+      createdAt: "2026-12-01T18:05:00.000Z",
+      message: "Thanks!",
+      reply: "You're welcome.",
+    });
+    const items = agentThreadTimeline([first, second], [], null);
+    expect(items).toHaveLength(2);
+    expect(items[0]?.kind).toBe("chat");
+    expect(items[1]?.kind).toBe("chat");
+    if (items[0]?.kind === "chat" && items[1]?.kind === "chat") {
+      expect(items[0].outputs?.map((file) => file.name)).toEqual(["Weekly Recap.md"]);
+      expect(items[1].outputs).toBeUndefined();
+    }
+  });
+
+  test("renders Workbot-parity ArtifactCards, opens ArtifactView beside the chat, and supports both files and OpenWork Apps", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let openedAppId: string | null = null;
+    const runtime = makeRuntime({
+      openPersonalAgentThreadApp: async (_orgId, _agentId, appId) => {
+        openedAppId = appId;
+        return {
+          html: "<!doctype html><html><body><h1>Sales Pipeline App</h1></body></html>",
+          result: { content: [{ type: "text", text: "Ready" }] },
+        };
+      },
+    });
+    const outputs = [
+      { id: "fl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Weekly Recap.md", mediaType: "text/markdown", size: 42, updatedAt: 1000 },
+      { id: "app:cob_01m8fqg1weebrbv3qjxzrhvc0e", name: "Sales Pipeline", mediaType: OPENWORK_APP_MEDIA_TYPE, size: 0, updatedAt: 1001 },
+    ];
+    const turns = [makeTurn({ outputs })];
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <AgentArtifactSurface runtime={runtime} agentId="pga_sales" turns={turns} enabled>
+            <ArtifactCards files={outputs} />
+          </AgentArtifactSurface>
+        </QueryClientProvider>,
+      );
+    });
+
+    const cards = container.querySelectorAll("[data-artifact-card]");
+    expect(cards.length).toBe(2);
+    expect(container.textContent).toContain("Weekly Recap");
+    expect(container.textContent).toContain("Note");
+    expect(container.textContent).toContain("Sales Pipeline");
+    expect(container.textContent).toContain("Artifact");
+    expect(container.querySelector("[data-agent-artifact-panel]")).toBeNull();
+
+    const recapButton = container.querySelector<HTMLButtonElement>('button[aria-label="Weekly Recap, Note"]');
+    expect(recapButton).not.toBeNull();
+    await act(async () => {
+      recapButton?.click();
+    });
+
+    const panel = container.querySelector("[data-agent-artifact-panel]");
+    expect(panel).not.toBeNull();
+    expect(panel?.querySelector("[data-artifact-header]")?.textContent).toContain("Weekly Recap");
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(panel?.textContent).toContain("Pipeline grew 20%.");
+
+    const appButton = container.querySelector<HTMLButtonElement>('button[aria-label="Sales Pipeline, Artifact"]');
+    expect(appButton).not.toBeNull();
+    await act(async () => {
+      appButton?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(openedAppId).toBe("cob_01m8fqg1weebrbv3qjxzrhvc0e");
+    const appFrame = container.querySelector<HTMLIFrameElement>("[data-artifact-app-frame]");
+    expect(appFrame).not.toBeNull();
+    expect(appFrame?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+
+    const closeButton = container.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    expect(closeButton).not.toBeNull();
+    await act(async () => {
+      closeButton?.click();
+    });
+    expect(container.querySelector("[data-agent-artifact-panel]")).toBeNull();
+  });
+});

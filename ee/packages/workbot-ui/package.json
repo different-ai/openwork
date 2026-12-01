@@ -20,6 +20,7 @@
   "dependencies": {
     "@base-ui/react": "^1.4.1",
     "@novnc/novnc": "1.7.0",
+    "@openwork/artifacts": "workspace:*",
     "@openwork/calendar": "workspace:*",
     "@openwork/documents": "workspace:*",
     "@openwork/types": "workspace:*",

@@ -7,16 +7,20 @@ import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from ".
 const restoreCatalog = stubPublicModelCatalog()
 const owners = new Map<string, string>()
 const computers: unknown[] = []
+const filesFlags: unknown[] = []
+const savedFilesBySession = new Map<string, Array<{ id: string; name: string; mediaType: string; size: number; source: "agent" | "user"; createdAt: number; content: string }>>()
 const sent: { session: string; id: string; token: string; status: "running" | "completed" }[] = []
 const runner = await startFakeHttpServer((request, raw, response) => {
   const url = new URL(request.url ?? "/", "http://runner")
-  const session = url.pathname.split("/")[3] ?? ""
+  const parts = url.pathname.split("/")
+  const session = parts[3] ?? ""
   response.setHeader("content-type", "application/json")
   if (request.method === "PUT") {
     const body: unknown = JSON.parse(raw)
     assert.equal(field(body, "profile"), "agent_chat")
     owners.set(session, text(field(body, "owner"), "chat owner"))
     computers.push(field(body, "computer"))
+    filesFlags.push(field(body, "files"))
     response.writeHead(201).end(JSON.stringify({ id: session, profile: "agent_chat" }))
     return
   }
@@ -26,6 +30,36 @@ const runner = await startFakeHttpServer((request, raw, response) => {
     assert.equal(field(body, "credentials", "resumeGrant"), undefined)
     sent.push({ session, id: text(field(body, "messageId"), "turn id"), token: text(field(body, "credentials", "agentChatToken"), "chat token"), status: "running" })
     response.writeHead(202).end(JSON.stringify({ state: "accepted", turn: { profile: "agent_chat" } }))
+    return
+  }
+  if (parts[4] === "saved-files") {
+    const list = savedFilesBySession.get(session) ?? []
+    const fileId = parts[5]
+    if (!fileId) {
+      response.end(JSON.stringify({ files: list.map(({ content: _content, ...meta }) => meta) }))
+      return
+    }
+    const found = list.find((entry) => entry.id === fileId)
+    if (!found) {
+      response.writeHead(404).end(JSON.stringify({ error: "unknown_file" }))
+      return
+    }
+    if (parts[6] === "preview") {
+      if (parts[7] === "1") {
+        response.setHeader("content-type", "image/png")
+        response.end(Buffer.from("png-bytes"))
+        return
+      }
+      if (!parts[7]) {
+        response.end(JSON.stringify({ pages: 1, width: 800, height: 1000 }))
+        return
+      }
+      response.writeHead(404).end(JSON.stringify({ error: "unknown_page" }))
+      return
+    }
+    response.setHeader("content-type", found.mediaType)
+    response.setHeader("x-file-name", encodeURIComponent(found.name))
+    response.end(found.content)
     return
   }
   if (owners.has(session)) assert.equal(url.searchParams.get("expectedOwner"), owners.get(session))
@@ -410,4 +444,57 @@ test("an agent's computer is a connector: offered only where the organization ha
   assert.equal(blocked.computer, false)
   assert.ok(!(await off(blocked.entry.token)).includes("Computer"))
   assert.equal(field(result(await ask(blocked.entry.token)), "structuredContent", "status"), "unavailable")
+})
+
+test("standing chat artifacts enable runner files, expose turn outputs, and gate artifact routes behind agentChatArtifacts", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Artifact Owner", "artifacts@acme.test"), "Agent artifacts fixture")
+  const asOwner = den.as(owner, orgId)
+  await grantGatewayModels(den, owner, orgId, [owner])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "Sales Coach", brief: "Prepare recaps and interactive summaries." })
+  assert.equal(created.status, 201, summary(created))
+  const agentId = personalAgentDetailSchema.parse(created.body).agent.id
+  const chat = `/v1/personal-agents/${agentId}/standing-chat`
+  const fileId = `fl_${"a".repeat(32)}`
+
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}/preview`)).status, 404)
+
+  assert.equal((await den.setFeature(orgId, "agentChatArtifacts", true)).status, 200)
+  const before = sent.length
+  const sentTurn = await asOwner("POST", chat, { clientMessageId: "artifact-turn", message: "Create a sales recap." })
+  assert.equal(sentTurn.status, 202, summary(sentTurn))
+  assert.equal(filesFlags.at(-1), true)
+  const entry = sent[before]
+  assert.ok(entry)
+  savedFilesBySession.set(entry.session, [{
+    id: fileId,
+    name: "Weekly Recap.md",
+    mediaType: "text/markdown",
+    size: 27,
+    source: "agent",
+    createdAt: Date.now(),
+    content: "# Weekly Recap\n\nDeals won.",
+  }])
+  entry.status = "completed"
+
+  const thread = personalAgentStandingChatSchema.parse((await asOwner("GET", chat)).body)
+  assert.equal(thread.turns.at(-1)?.outputs?.[0]?.id, fileId)
+  assert.equal(thread.turns.at(-1)?.outputs?.[0]?.name, "Weekly Recap.md")
+
+  const fileRes = await asOwner("GET", `${chat}/files/${fileId}`)
+  assert.equal(fileRes.status, 200, summary(fileRes))
+  assert.equal(fileRes.text, "# Weekly Recap\n\nDeals won.")
+
+  const previewRes = await asOwner("GET", `${chat}/files/${fileId}/preview`)
+  assert.equal(previewRes.status, 200, summary(previewRes))
+  assert.equal(field(previewRes.body, "pages"), 1)
+
+  const pageRes = await asOwner("GET", `${chat}/files/${fileId}/preview/1`)
+  assert.equal(pageRes.status, 200)
+
+  assert.equal((await den.setFeature(orgId, "agentChatArtifacts", false)).status, 200)
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
+  const disabledThread = personalAgentStandingChatSchema.parse((await asOwner("GET", chat)).body)
+  assert.equal(disabledThread.turns.at(-1)?.outputs, undefined)
 })

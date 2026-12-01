@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole } from "lucide-react";
+import { ArtifactCards } from "@openwork/artifacts";
 import { CONVERSATION_REFERENCES_MAX, type ConversationReference } from "@openwork/types/conversation-references";
 import type { PersonalAgentStandingChat, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
 
@@ -13,6 +14,7 @@ import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcr
 import { useLocal } from "@/react-app/kernel/local-provider";
 import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
+import { AgentArtifactSurface } from "./agent-artifacts";
 import { AgentChatDock } from "./agent-chat-dock";
 import { AgentStarterChoices } from "./agent-greeting";
 import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
@@ -65,6 +67,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     retry: false,
   });
   const conversationMentionsEnabled = features.data?.conversationMentions === true;
+  const artifactsEnabled = features.data?.agentChatArtifacts === true;
   const sessionsQuery = useQuery({
     queryKey: [...agentsQueryRoot(runtime), "member-sessions"],
     queryFn: ({ signal }) => runtime.client.listMemberSessions(runtime.organizationId, signal),
@@ -229,56 +232,65 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     send.mutate({ input: { message, clientMessageId }, createdAt: Date.now() });
   }
 
-  return <div data-agent-thread className="flex h-full min-h-0 flex-col">
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div
-        ref={scroll.containerRef}
-        role="log"
-        aria-label={t("agents.chat_transcript")}
-        className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
-        onScroll={scroll.onScroll}
-        onWheel={scroll.onWheel}
-        onTouchMove={scroll.onTouchMove}
-        onPointerDown={scroll.onPointerDown}
-        onKeyDown={scroll.onKeyDown}
-      >
-        <div ref={scroll.contentRef} className="flex w-full flex-col gap-5 py-4">
-        {thread.isPending ? <div role="status" aria-label={t("agents.chat_loading")} className={`${AGENT_ROW_INSET} flex flex-col gap-4`}>
-          <Skeleton className="h-9 w-40 self-end rounded-2xl" />
-          <Skeleton className="h-4 w-56 max-w-full" />
-        </div> : !thread.isError && timeline.length === 0 ?
-          <div className={`${AGENT_ROW_INSET} flex flex-col gap-3`}>
-            <p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p>
-            {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && <AgentStarterChoices onSelect={setText} />}
-          </div> : null}
-        {timeline.map((item, index) => item.kind === "request"
-          ? agent && <div key={item.key} className={AGENT_ROW_INSET}>
-            {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < timeline.length - 1} />
-              : <AgentChangeRequest runtime={runtime} agent={agent} request={item.request} />}
+  return <AgentArtifactSurface runtime={runtime} agentId={agentId} turns={thread.data?.turns ?? []} enabled={artifactsEnabled}>
+    <div data-agent-thread className="flex h-full min-h-0 flex-col">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={scroll.containerRef}
+          role="log"
+          aria-label={t("agents.chat_transcript")}
+          className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
+          onScroll={scroll.onScroll}
+          onWheel={scroll.onWheel}
+          onTouchMove={scroll.onTouchMove}
+          onPointerDown={scroll.onPointerDown}
+          onKeyDown={scroll.onKeyDown}
+        >
+          <div ref={scroll.contentRef} className="flex w-full flex-col gap-5 py-4">
+          {thread.isPending ? <div role="status" aria-label={t("agents.chat_loading")} className={`${AGENT_ROW_INSET} flex flex-col gap-4`}>
+            <Skeleton className="h-9 w-40 self-end rounded-2xl" />
+            <Skeleton className="h-4 w-56 max-w-full" />
+          </div> : !thread.isError && timeline.length === 0 ?
+            <div className={`${AGENT_ROW_INSET} flex flex-col gap-3`}>
+              <p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p>
+              {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && <AgentStarterChoices onSelect={setText} />}
+            </div> : null}
+          {timeline.map((item, index) => item.kind === "request"
+            ? agent && <div key={item.key} className={AGENT_ROW_INSET}>
+              {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < timeline.length - 1} />
+                : <AgentChangeRequest runtime={runtime} agent={agent} request={item.request} />}
+            </div>
+            : item.kind === "chat"
+            ? <Fragment key={item.key}>
+              <RemoteTranscriptView threadKey={`${threadKey}:${item.key}`} messages={item.messages}
+                running={item === lastChat && (running || Boolean(pending))} showThinking={local.prefs.showThinking} developerMode={false} assistantBubbles connectorIdentities={connectorIdentities} />
+              {artifactsEnabled && item.outputs && item.outputs.length > 0 ? (
+                <div className={AGENT_ROW_INSET}>
+                  <ArtifactCards files={item.outputs} />
+                </div>
+              ) : null}
+            </Fragment>
+            : agent && <AgentRunEntry key={item.key} runtime={runtime} agentId={agentId} role={agent.role} run={item.run}
+              routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />)}
+          {requests.isError && <p className={`${AGENT_ROW_INSET} text-xs text-dls-secondary`}>{t("agents.requests_unavailable")}</p>}
           </div>
-          : item.kind === "chat"
-          ? <RemoteTranscriptView key={item.key} threadKey={`${threadKey}:${item.key}`} messages={item.messages}
-            running={item === lastChat && (running || Boolean(pending))} showThinking={local.prefs.showThinking} developerMode={false} assistantBubbles connectorIdentities={connectorIdentities} />
-          : agent && <AgentRunEntry key={item.key} runtime={runtime} agentId={agentId} role={agent.role} run={item.run}
-            routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />)}
-        {requests.isError && <p className={`${AGENT_ROW_INSET} text-xs text-dls-secondary`}>{t("agents.requests_unavailable")}</p>}
         </div>
+        <JumpToLatestOverlay visible={scroll.showJumpToLatest} onJumpToLatest={scroll.jumpToLatest} />
       </div>
-      <JumpToLatestOverlay visible={scroll.showJumpToLatest} onJumpToLatest={scroll.jumpToLatest} />
+      <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText}
+        onSend={submit} disabled={disabled} sending={false}
+        onApprovalAllowed={continueAfterApproval}
+        conversationMentions={conversationMentions}
+        notice={<>
+          {thread.isError && <div role="alert" className="mb-2 flex items-center justify-between gap-3 px-2 text-sm text-dls-secondary">
+            {t("agents.chat_load_failed")}
+            <Button variant="ghost" size="sm" type="button" onClick={() => void thread.refetch()}>{t("common.retry")}</Button>
+          </div>}
+          {uncertain && <p role="alert" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_send_failed")}</p>}
+          {queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) && <p role="status" data-agent-queued className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_queued", { name: displayName })}</p>}
+          {paused && <p role="status" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.panel_admin_paused")}</p>}
+        </>}
+      />
     </div>
-    <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText}
-      onSend={submit} disabled={disabled} sending={false}
-      onApprovalAllowed={continueAfterApproval}
-      conversationMentions={conversationMentions}
-      notice={<>
-        {thread.isError && <div role="alert" className="mb-2 flex items-center justify-between gap-3 px-2 text-sm text-dls-secondary">
-          {t("agents.chat_load_failed")}
-          <Button variant="ghost" size="sm" type="button" onClick={() => void thread.refetch()}>{t("common.retry")}</Button>
-        </div>}
-        {uncertain && <p role="alert" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_send_failed")}</p>}
-        {queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) && <p role="status" data-agent-queued className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_queued", { name: displayName })}</p>}
-        {paused && <p role="status" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.panel_admin_paused")}</p>}
-      </>}
-    />
-  </div>;
+  </AgentArtifactSurface>;
 }

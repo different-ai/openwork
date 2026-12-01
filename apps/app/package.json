@@ -44,6 +44,7 @@
     "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opencode-ai/sdk": "^1.18.15",
+    "@openwork/artifacts": "workspace:*",
     "@openwork/browser-tabs": "workspace:*",
     "@openwork/computers": "workspace:*",
     "@openwork/product-analytics": "workspace:*",
