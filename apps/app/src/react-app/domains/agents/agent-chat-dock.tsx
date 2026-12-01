@@ -2,7 +2,7 @@ import type { PersonalAgentDetail, PersonalAgentRequest } from "@openwork/types/
 import { useContext, type ReactNode } from "react";
 
 import { t } from "@/i18n";
-import { TextComposerSlot, type ComposerQuestion } from "@/react-app/kernel/text-composer-slot";
+import { TextComposerSlot, type ComposerQuestion, type TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
 import { agentChatFor, agentChatKey, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import { AgentToolDecision, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
@@ -21,11 +21,12 @@ export type AgentChatDockProps = {
   notice?: ReactNode;
   onStop?: () => void | Promise<void>;
   onApprovalAllowed?: (requestId: string) => void;
+  conversationMentions?: TextComposerConversationMentions;
 };
 
 const MESSAGE_LIMIT = 16_000;
 
-export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed }: AgentChatDockProps) {
+export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
   const TextComposer = useContext(TextComposerSlot);
   const tooLong = draft.trim().length > MESSAGE_LIMIT;
   return (
@@ -43,6 +44,7 @@ export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, d
         onStop={onStop}
         status={tooLong ? t("agents.chat_message_too_long") : undefined}
         topAccessory={<AgentDockApproval sessionId={sessionId} onApprovalAllowed={onApprovalAllowed} />}
+        conversationMentions={conversationMentions}
       />}
     </div>
   );

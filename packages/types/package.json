@@ -28,6 +28,16 @@
       "development": "./src/workbot-context.ts",
       "default": "./src/workbot-context.ts"
     },
+    "./conversation-references": {
+      "types": {
+        "openwork-build": "./dist/types/src/conversation-references.d.ts",
+        "default": "./src/conversation-references.ts"
+      },
+      "development": "./src/conversation-references.ts",
+      "bun": "./src/conversation-references.ts",
+      "browser": "./src/conversation-references.ts",
+      "default": "./dist/conversation-references.js"
+    },
     "./google-drive-upload": {
       "types": {
         "openwork-build": "./dist/types/src/google-drive-upload.d.ts",

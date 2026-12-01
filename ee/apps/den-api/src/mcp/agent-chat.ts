@@ -72,7 +72,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       organizationToolPermissions,
       audit: mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) }),
       usageSource: "agent",
-      sourceKinds: AGENT_CHAT_SOURCES,
+      sourceKinds: organizationFeatures.conversationMentions ? [...AGENT_CHAT_SOURCES, "remoteSession"] : AGENT_CHAT_SOURCES,
     })
     const server = new McpServer({ name: "openwork-agent-chat", version: "1.0.0" })
     const loadSkills = async () => {
