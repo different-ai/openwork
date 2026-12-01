@@ -375,7 +375,8 @@
                 "pages": [
                   "cloud/cli/computers",
                   "cloud/cli/agents",
-                  "cloud/cli/organization-map"
+                  "cloud/cli/organization-map",
+                  "cloud/cli/opencode-config"
                 ]
               }
             ]

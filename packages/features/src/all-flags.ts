@@ -39,6 +39,7 @@ export { default as managedDeploymentAwsSignIn } from "@openwork/features/flags/
 export { default as managedDeploymentConfigUpdates } from "@openwork/features/flags/managed-deployment-config-updates"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedGoogleCloudDeployments } from "@openwork/features/flags/managed-google-cloud-deployments"
+export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
 export { default as mcpDiscoveryCancelStream } from "@openwork/features/flags/mcp-discovery-cancel-stream"
 export { default as mcpThreads } from "@openwork/features/flags/mcp-threads"
 export { default as microsoft365CollaborationTools } from "@openwork/features/flags/microsoft365-collaboration-tools"

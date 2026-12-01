@@ -114,12 +114,16 @@ openwork computers grant build-box sam@example.com
 openwork computers grant build-box --agent "Accounting Bot"
 openwork computers grants build-box
 openwork computers revoke build-box sam@example.com
+openwork opencode-config publish secops ./opencode.json
+openwork opencode-config assign secops --teams "SecOps Pilot"
+openwork opencode-config status secops
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
 `--teams <ids-or-names>` or `--members <emails>`. With none of them the command
 stops, so a change never reaches more people than you asked for.
 
+- **`opencode-config`** publishes an OpenCode config file for the organization and assigns it to everyone, teams or people. For the people it reaches it replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions; the other Agent permissions still apply. `opencode-config status` shows, for each person, whether their desktop app has applied it. A file can add plugins and MCP servers, which run code on those people's computers. Preview: off until it is turned on for the organization.
 - **`members add`** invites many people at once: addresses on the command line,
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only
