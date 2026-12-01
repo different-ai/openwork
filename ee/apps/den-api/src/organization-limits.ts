@@ -35,6 +35,7 @@ type OrganizationId = typeof OrganizationTable.$inferSelect.id
 export type OrganizationMetadata = {
   limits: OrganizationLimits
   seatsFreeAdditional?: number
+  desktopUpdateMode?: import("@openwork/types/den/desktop-policies").DesktopUpdateMode
   allowedDesktopVersions?: string[]
   requireSso?: boolean
   restrictDomainToSso?: boolean

@@ -420,8 +420,12 @@ export const desktopManagedOpencodeConfigSchema = z.object({
 
 export type DesktopManagedOpencodeConfig = z.infer<typeof desktopManagedOpencodeConfigSchema>;
 
+export const desktopUpdateModeSchema = z.enum(["in_app", "managed"]);
+export type DesktopUpdateMode = z.infer<typeof desktopUpdateModeSchema>;
+
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
+    desktopUpdateMode: desktopUpdateModeSchema.optional(),
     execution: effectiveDesktopExecutionPolicySchema.optional(),
     allowedDesktopVersions: z
       .array(z.string().trim().min(1).max(32))
@@ -849,6 +853,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   return {
     ...policy,
     ...(execution !== undefined ? { execution } : {}),
+    ...(raw?.desktopUpdateMode === "managed" || raw?.desktopUpdateMode === "in_app" ? { desktopUpdateMode: raw.desktopUpdateMode } : {}),
     ...(allowedDesktopVersions !== undefined ? { allowedDesktopVersions } : {}),
     ...(brandAppName !== undefined ? { brandAppName } : {}),
     ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),

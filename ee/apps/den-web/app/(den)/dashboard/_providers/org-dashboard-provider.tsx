@@ -41,6 +41,7 @@ import { SsoRequiredError, readSsoRequiredSignInPath, redirectToOrganizationSso 
 export type OrganizationSettingsUpdate = {
   name?: string;
   allowedEmailDomains?: string[] | null;
+  desktopUpdateMode?: import("@openwork/types/den/desktop-policies").DesktopUpdateMode;
   allowedDesktopVersions?: string[] | null;
   requireSso?: boolean;
   restrictDomainToSso?: boolean;
@@ -736,6 +737,7 @@ export function OrgDashboardProvider({
     if (input.allowedEmailDomains !== undefined) {
       body.allowedEmailDomains = input.allowedEmailDomains;
     }
+    if (input.desktopUpdateMode !== undefined) body.desktopUpdateMode = input.desktopUpdateMode;
     if (input.allowedDesktopVersions !== undefined) {
       body.allowedDesktopVersions = input.allowedDesktopVersions;
     }

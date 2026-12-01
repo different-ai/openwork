@@ -6,6 +6,7 @@ import { normalizeAllowedEmailDomainsInput, refreshedDraft, sameStringSet, setti
 import { getErrorMessage, requestJson } from "../../_lib/den-flow";
 import {
   getAllowedDesktopVersionsFromMetadata,
+  parseOrganizationMetadata,
   getOrgAccessFlags,
   orgFeatureEnabled,
   permissionLockReason,
@@ -159,6 +160,7 @@ export function OrgSettingsScreen() {
     deleteOrganization,
     refreshOrgData,
   } = useOrgDashboard();
+  const [managedUpdatesDraft, setManagedUpdatesDraft] = useState(false);
   const [orgNameDraft, setOrgNameDraft] = useState("");
   const [allowedDomainsDraft, setAllowedDomainsDraft] = useState("");
   const [domainRestrictionsEnabled, setDomainRestrictionsEnabled] =
@@ -187,7 +189,7 @@ export function OrgSettingsScreen() {
 
   const currentAllowedDomains =
     orgContext?.organization.allowedEmailDomains ?? null;
-  const previousSettings = useRef<{ orgId: string; name: string; domains: string; restricted: boolean } | null>(null);
+  const previousSettings = useRef<{ orgId: string; name: string; domains: string; restricted: boolean; managedUpdates: boolean } | null>(null);
   const previousVersions = useRef<{ orgId: string; versions: string[] } | null>(null);
   const access = getOrgAccessFlags(
     orgContext?.currentMember.role ?? "member",
@@ -195,6 +197,8 @@ export function OrgSettingsScreen() {
     orgContext?.currentMember.permissions,
   );
   const canManageSettings = access.canManageSettings;
+  const canManageDesktopUpdates = canManageSettings && (orgContext?.currentMember.isOwner || orgContext?.currentMember.role === "admin");
+  const savedManagedUpdates = parseOrganizationMetadata(orgContext?.organization.metadata ?? null)?.desktopUpdateMode === "managed";
 
   const canManageDesktopVersions = access.canManageSettings;
   const canDeleteOrganization = access.canDeleteOrganization;
@@ -226,7 +230,7 @@ export function OrgSettingsScreen() {
   const savedDesktopVersions = useMemo(() => orgContext && supportedDesktopVersionOptions.length > 0
     ? initialAllowedDesktopVersions(getAllowedDesktopVersionsFromMetadata(orgContext.organization.metadata), supportedDesktopVersionOptions).filter((version) => supportedDesktopVersionOptions.includes(version))
     : [], [orgContext, supportedDesktopVersionOptions]);
-  const dirty = Boolean(orgContext) && settingsDraftChanged({
+  const dirty = Boolean(orgContext) && ((canManageDesktopUpdates && managedUpdatesDraft !== savedManagedUpdates) || settingsDraftChanged({
     name: orgContext?.organization.name ?? "", domains: savedDomains, domainRestrictionsEnabled: savedDomains.length > 0,
     desktopVersions: savedDesktopVersions,
   }, {
@@ -234,10 +238,11 @@ export function OrgSettingsScreen() {
     desktopVersions: allowedDesktopVersionsDraft,
   }, {
     compareVersions: supportedDesktopVersionOptions.length > 0,
-  });
+  }));
   function discardChanges() {
     if (!orgContext || !canManageSettings || !dirty || mutationBusy === "update-organization-settings") return;
     clearOrgSettingsCompletion();
+    setManagedUpdatesDraft(savedManagedUpdates);
     setOrgNameDraft(orgContext.organization.name);
     setAllowedDomainsDraft(savedDomains.join("\n"));
     setDomainRestrictionsEnabled(savedDomains.length > 0);
@@ -272,10 +277,12 @@ export function OrgSettingsScreen() {
       orgId: orgContext.organization.id,
       name: orgContext.organization.name,
       domains: (orgContext.organization.allowedEmailDomains ?? []).join("\n"),
+      managedUpdates: savedManagedUpdates,
       restricted: (orgContext.organization.allowedEmailDomains?.length ?? 0) > 0,
     };
     const previous = previousSettings.current;
     const sameOrganization = previous?.orgId === next.orgId;
+    setManagedUpdatesDraft((current) => refreshedDraft(current, previous?.managedUpdates, next.managedUpdates, sameOrganization));
     setOrgNameDraft((current) => refreshedDraft(current, previous?.name, next.name, sameOrganization));
     setAllowedDomainsDraft((current) => refreshedDraft(current, previous?.domains, next.domains, sameOrganization,
       (left, right) => sameStringSet(normalizeAllowedEmailDomainsInput(left) ?? [], normalizeAllowedEmailDomainsInput(right) ?? [])));
@@ -285,7 +292,7 @@ export function OrgSettingsScreen() {
       setPageError(null);
     }
     previousSettings.current = next;
-  }, [orgContext]);
+  }, [orgContext, savedManagedUpdates]);
 
   useEffect(() => {
     let cancelled = false;
@@ -437,6 +444,8 @@ export function OrgSettingsScreen() {
     try {
       await updateOrganizationSettings({
         name: orgNameDraft,
+        ...(canManageDesktopUpdates && managedUpdatesDraft !== savedManagedUpdates
+          ? { desktopUpdateMode: managedUpdatesDraft ? "managed" : "in_app" } : {}),
         allowedEmailDomains: domainRestrictionsEnabled
           ? draftAllowedDomains
           : null,
@@ -623,6 +632,14 @@ export function OrgSettingsScreen() {
 
         <section aria-label="Allowed desktop versions">
           <ItemSection variant="rule" title="Desktop app">
+          <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
+            <div>
+              <div className="font-medium text-[var(--dls-text-primary)]">IT-managed updates</div>
+              <p className="text-[13px] text-[var(--dls-text-secondary)]">Turn off in-app updates when IT distributes new versions.</p>
+            </div>
+            <DenSwitch aria-label="IT-managed updates" checked={managedUpdatesDraft}
+              disabled={!canManageDesktopUpdates} onChange={setManagedUpdatesDraft} />
+          </div>
           {desktopVersionOptionsError ? <p role="alert" className="border-b border-[var(--den-list-line)] py-3 text-[13px] text-[var(--ow-danger)]">{desktopVersionOptionsError}</p> : null}
           <details className="group border-b border-[var(--den-list-line)]" data-testid="desktop-version-disclosure">
             <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dls-text-secondary)] [&::-webkit-details-marker]:hidden">
