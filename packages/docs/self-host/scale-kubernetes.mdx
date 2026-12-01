@@ -72,7 +72,7 @@ Adding Redis enables Den API's shared session, membership, feature-flag, and inv
 
 ### Verify Step 1
 
-- Confirm `den-api` logs show zero `openwork_cache_redis_error` or `openwork_cache_get_failed` lines and the pod stays Ready.
+- Confirm `den-api` startup logs report `"redis cache configured"` with `redis_cache: "enabled"` (and `"redis cache connected"` once the first cache call runs), show zero `openwork_cache_redis_error` or `openwork_cache_get_failed` lines, and that the pod stays Ready.
 - On Redis (`INFO stats`), confirm `keyspace_hits` is rising and `evicted_keys` stays `0`.
 - Re-run `kubectl --namespace "$NAMESPACE" top pods` and the MySQL `Questions` check to compare database query rate and CPU against your baseline before deciding whether to scale replicas.
 

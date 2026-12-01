@@ -37,6 +37,7 @@ import { registerPersonalAgentMemoryRoutes } from "./memory.js"
 import { registerPersonalAgentPermissionsRoutes } from "./permissions.js"
 import { registerPersonalAgentStandingChatRoutes } from "./standing-chat.js"
 import { personalAgentCaller, personalAgentForbidden, registerPersonalAgentSharingRoutes } from "./sharing.js"
+import { registerPersonalAgentSlackChannelRoutes } from "./slack-channels.js"
 
 const idParamsSchema = z.object({ id: z.string().min(1).max(160) })
 const paginationSchema = z.object({
@@ -380,4 +381,5 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
   registerPersonalAgentAudienceRoutes(app, gate)
   registerPersonalAgentPermissionsRoutes(app, gate)
   registerPersonalAgentAdminRoutes(app, gate)
+  registerPersonalAgentSlackChannelRoutes(app, gate)
 }

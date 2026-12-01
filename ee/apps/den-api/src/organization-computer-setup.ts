@@ -31,6 +31,10 @@ export function setCloudComputersAvailableForTest(available: (() => boolean) | n
   availabilityOverride = available
 }
 
+export function cloudComputersAvailable(): boolean {
+  return (availabilityOverride ?? memberCloudComputersAvailable)()
+}
+
 let provisionerOverride: typeof provisionWorker | null = null
 
 export function setCloudComputerProvisionerForTest(provision: typeof provisionWorker | null) {
@@ -42,7 +46,7 @@ export async function setUpMemberCloudComputers(input: {
   memberIds: readonly MemberId[]
   size?: ComputerSize | null
 }): Promise<ComputerSetupOutcome> {
-  if (!(availabilityOverride ?? memberCloudComputersAvailable)()) return { ok: false, reason: "cloud_unavailable" }
+  if (!cloudComputersAvailable()) return { ok: false, reason: "cloud_unavailable" }
   const access = await getOpenWorkWebRuntimeAccess(input.organizationId)
   if (!access.hasAccess) return { ok: false, reason: "openwork_web_access_required" }
   if (input.size && !cloudComputerSizeMachines()[input.size]) return { ok: false, reason: "size_unavailable", size: input.size }

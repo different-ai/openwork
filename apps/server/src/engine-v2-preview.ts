@@ -1232,11 +1232,15 @@ export function createEngineV2Preview(options: {
       },
       skills: [globalSkills.openwork, globalSkills.agentLegacy],
       agentPermissions: async () => {
-        const rules = agentPermissionRulesOf((await readGlobalRuntimeOpencodeConfig(config)).managedPolicy);
-        if (rules.length === 0) return { rules, organizationMcp: {} };
+        const policy = (await readGlobalRuntimeOpencodeConfig(config)).managedPolicy;
+        const rules = agentPermissionRulesOf(policy);
+        const managed = policy?.managedOpencodeConfig;
+        const managedConfig = managed ? { managedConfig: { hash: managed.hash, config: managed.config } } : {};
+        if (rules.length === 0) return { rules, organizationMcp: {}, ...managedConfig };
         const workspaceIds = (await listRuntimeOpencodeConfigRows(config)).map((row) => row.workspaceId);
-        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds) };
+        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds), ...managedConfig };
       },
+      onManagedConfigApplied: (hash) => managedDesktopPolicy(config).managedOpencodeConfigApplied(hash),
       onExit: (error) => engineExited(managed, error),
     });
     sidecar = managed;

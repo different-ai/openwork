@@ -13,6 +13,7 @@ import { ApiError } from "./errors.js";
 import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy, runtimeProviderMap } from "./runtime-opencode-config-store.js";
 import { policyDenial, policyRequestActions, type ManagedPolicyAction } from "./managed-policy-rules.js";
 import { agentPermissionDenial, agentPermissionRulesOf } from "./agent-permission-engine.js";
+import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER } from "@openwork/types/den/managed-opencode-config";
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, resolveSandboxRequirement, type AgentPermissionAction, type AgentPermissionRule } from "@openwork/types/den/agent-permissions-runtime";
 import { readSandboxSettings, readAppliedSandboxSettings, readSandboxRequirement, sandboxSettingsRevision, writeSandboxRequirement, type SandboxSettings } from "./sandbox-settings-store.js";
 import { readActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
@@ -103,6 +104,8 @@ class ManagedDesktopPolicy {
   private generation = 0;
   private readonly lookupPersonalAgentsFeature = createPersonalAgentsFeatureLookup(externalFetch);
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
+  private appliedManagedOpencodeConfig: string | null = null;
+  managedOpencodeConfigApplied(hash: string | null): void { this.appliedManagedOpencodeConfig = hash; }
   private fetching: { generation: number; promise: Promise<DesktopConfig | null> } | undefined;
   private lastKnown: { key: string; policy: DesktopConfig } | undefined;
   onChange: (() => void) | undefined;
@@ -179,7 +182,7 @@ class ManagedDesktopPolicy {
         onSend?.();
         const response = await externalFetch(`${session.baseUrl}${path}`, {
           headers: { Accept: "application/json", Authorization: `Bearer ${session.token}`, "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId,
-            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1" } : {}),
+            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1", [MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER]: "1", ...(this.appliedManagedOpencodeConfig ? { [MANAGED_OPENCODE_CONFIG_APPLIED_HEADER]: this.appliedManagedOpencodeConfig } : {}) } : {}),
           },
           redirect: "error",
           signal: AbortSignal.timeout(Math.min(DEN_READ_ATTEMPT_TIMEOUT_MS, remainingMs)),
@@ -236,7 +239,7 @@ class ManagedDesktopPolicy {
     }
     if (generation !== this.generation) throw new ApiError(409, "policy_identity_changed", "The signed-in account changed. Retry the action.");
     const restrictsModelAccess = policy.allowCustomProviders === false || !localModelsAllowed(policy);
-    const hasAgentPermissions = (policy.agentPermissions?.rules.length ?? 0) > 0;
+    const hasAgentPermissions = (policy.agentPermissions?.rules.length ?? 0) > 0 || policy.managedOpencodeConfig !== undefined;
     const result = DESKTOP_POLICY_ENFORCEMENT_ENABLED || restrictsModelAccess || hasAgentPermissions
       ? await writeManagedDesktopPolicy(this.config, policy)
       : await clearManagedDesktopPolicy(this.config);
@@ -256,6 +259,12 @@ class ManagedDesktopPolicy {
     const generation = this.generation;
     const rules = await this.agentPermissionRulesFor(["external_directory"], true);
     this.identityChanged(generation);
+    const managed = (this.knownPolicy() ?? (await readGlobalRuntimeOpencodeConfig(this.config)).managedPolicy)?.managedOpencodeConfig;
+    this.identityChanged(generation);
+    if (managed) {
+      throw new ApiError(403, "organization_policy_denied",
+        `Your organization manages OpenCode with the "${managed.name}" config. OpenCode v1 cannot apply it. Use the default OpenCode v2 engine to continue.`);
+    }
     const restrictive = rules.find((rule) => rule.effect !== "allow");
     if (!restrictive) return;
     throw new ApiError(403, "organization_policy_denied",

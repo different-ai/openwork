@@ -4,7 +4,7 @@ import type { OrgSnapshot } from "./model.ts"
 export const API = "https://api.example.test"
 export const SESSION: DenSession = { apiBaseUrl: API, token: "den_session_token_1", orgId: "org_acme" }
 
-export const ALL_PERMISSIONS = ["computers.view", "gateway_providers.view", "gateway_limits.view", "connections.view"]
+export const ALL_PERMISSIONS = ["computers.view", "gateway_providers.view", "gateway_limits.view", "connections.view", "permissions.view"]
 
 export function orgBody(input: { readonly enabled?: boolean; readonly permissions?: readonly string[]; readonly role?: string } = {}) {
   return {
@@ -79,9 +79,39 @@ export const ROUTES: Record<string, unknown> = {
   "/v1/org/personal-agents": {
     items: [
       { agent: { id: "a_bugs", name: "Bug triage", ownerMemberId: "m_dana", state: "active" } },
-      { agent: { id: "a_sales", name: "Pipeline digest", ownerMemberId: "m_priya", state: "active" }, audience: { organization: true } },
+      { agent: { id: "a_sales", name: "Pipeline digest", ownerMemberId: "m_priya", state: "active" }, audience: { organization: true }, routineCount: 1 },
     ],
   },
+}
+
+ROUTES["/v1/automations?limit=100"] = {
+  items: [
+    {
+      automation: { id: "au_digest", name: "Morning bug digest", ownerMemberId: "m_dana", agentId: "a_bugs", state: "active", nextDueAt: Date.UTC(2026, 11, 1, 17, 0), latestRunAt: null, archivedAt: null },
+      revision: { instructions: "PRIVATE INSTRUCTIONS", executionTarget: "cloud", schedule: { kind: "weekly", timezone: "America/Los_Angeles", daysOfWeek: [1, 2, 3, 4, 5], hour: 9, minute: 0 } },
+    },
+    {
+      automation: { id: "au_inbox", name: "Inbox sweep", ownerMemberId: "m_dana", state: "inactive", nextDueAt: null, latestRunAt: null, archivedAt: null },
+      revision: { instructions: "PRIVATE INSTRUCTIONS", schedule: { kind: "interval", timezone: "UTC", everyHours: 3, daysOfWeek: [0, 1, 2, 3, 4, 5, 6], startHour: 9, endHour: 18 } },
+    },
+    { automation: { id: "au_old", name: "Retired", ownerMemberId: "m_dana", state: "archived", archivedAt: 1 }, revision: {} },
+  ],
+  nextCursor: null,
+}
+ROUTES["/v1/personal-agents/a_sales/routines"] = {
+  items: [
+    {
+      automation: { id: "au_pipeline", name: "Friday pipeline", ownerMemberId: "m_priya", agentId: "a_sales", state: "needs_attention", nextDueAt: null, latestRunAt: null, archivedAt: null },
+      revision: { instructions: "PRIVATE INSTRUCTIONS", executionTarget: "cloud", schedule: { kind: "daily", timezone: "UTC", hour: 8, minute: 30 } },
+    },
+  ],
+}
+ROUTES["/v1/permissions/sets"] = {
+  sets: [
+    { id: "ps_member", name: "Member permissions", kind: "member_default", teams: [], directMemberIds: [], allowedCount: 12, appliesTo: { kind: "everyone", memberCount: 3 } },
+    { id: "ps_admin", name: "Admin permissions", kind: "admin_default", teams: [], directMemberIds: [], allowedCount: 40, appliesTo: { kind: "admins", directAdminCount: 1, adminTeams: [{ id: "t_eng", name: "Engineering", memberCount: 2 }] } },
+    { id: "ps_sales", name: "Sales permissions", kind: "team", teams: [{ id: "t_sales", name: "Sales" }], directMemberIds: ["m_sam"], allowedCount: 7, appliesTo: { kind: "team", team: null, teams: [], memberCount: 1 } },
+  ],
 }
 
 export interface FakeOrg {
@@ -147,4 +177,12 @@ export const ACME: OrgSnapshot = {
     { id: "d_box", name: "build-box", ownerMemberId: null, kind: "Shared", state: "Paused", idle: true },
   ],
   limits: [{ id: "p_all", name: "Everyone, $50 a week", audience: { everyone: true, teamIds: [], memberIds: [] } }],
+  routines: [
+    { id: "au_digest", name: "Morning bug digest", ownerMemberId: "m_dana", agentId: "a_bugs", paused: false, facts: [["Runs", "Weekdays at 9:00"]] },
+    { id: "au_inbox", name: "Inbox sweep", ownerMemberId: "m_sam", agentId: null, paused: true },
+  ],
+  permissionSets: [
+    { id: "ps_member", name: "Member permissions", audience: { everyone: true, teamIds: [], memberIds: [] }, facts: [["Applies to", "Everyone"]] },
+    { id: "ps_sales", name: "Sales permissions", audience: { everyone: false, teamIds: ["t_sales"], memberIds: [] }, facts: [["Applies to", "1 person"]] },
+  ],
 }

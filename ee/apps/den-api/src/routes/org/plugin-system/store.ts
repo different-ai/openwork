@@ -81,6 +81,7 @@ import { withPrimaryReads } from "../../../read-routing.js"
 import { requestReadFor } from "../../../request-reads.js"
 import { latestConfigObjectVersions } from "../../../config-object-versions.js"
 import {
+  checkSkillFileEntries,
   checkSkillFiles,
   isSkillFileText,
   sameSkillFiles,
@@ -91,7 +92,7 @@ import {
   type SkillFileBody,
   type SkillFileEntry,
 } from "../../../skill-files.js"
-import { storeInlineSkillFiles, storeSkillFileBodies } from "../../../skill-file-blobs.js"
+import { storeInlineSkillFiles, storeSkillFileBodies, verifyStoredSkillFiles } from "../../../skill-file-blobs.js"
 import { keysetAfter, keysetPage, type KeysetCursor } from "../../../list-pagination.js"
 import { resolveOrganizationMemberAuthority } from "../../../organization-team-roles.js"
 import { resolveMemberPermissions, resolvePermissionsForMember } from "../../../permissions/resolve.js"
@@ -649,7 +650,7 @@ async function getPublicGithubDiscoveryFileTexts(snapshot: PublicGithubTreeSnaps
   return Object.fromEntries(paths.map((path, index) => [path, texts[index] ?? null]))
 }
 
-async function skillVersionPayload(input: { organizationId: string; previousPayload?: unknown; value: ConfigObjectInput }): Promise<Record<string, unknown> | null> {
+async function skillVersionPayload(input: { organizationId: string; previousPayload?: unknown; value: ConfigObjectInput; allowStoredFileRefs?: boolean }): Promise<Record<string, unknown> | null> {
   const payload = input.value.normalizedPayloadJson
   if (payload === undefined) {
     const kept = await storeInlineSkillFiles(input.organizationId, skillFilesFromPayload(input.previousPayload))
@@ -657,7 +658,7 @@ async function skillVersionPayload(input: { organizationId: string; previousPayl
   }
   const { files: rawFiles, ...rest } = payload
   if (rawFiles === undefined) return Object.keys(rest).length > 0 ? rest : null
-  const checked = checkSkillFiles(rawFiles)
+  const checked = checkSkillFileEntries(rawFiles, { allowRefs: input.allowStoredFileRefs === true })
   if ("problem" in checked) {
     throw new PluginArchRouteFailure(
       400,
@@ -665,8 +666,21 @@ async function skillVersionPayload(input: { organizationId: string; previousPayl
       checked.problem.path ? `${checked.problem.message} (${checked.problem.path})` : checked.problem.message,
     )
   }
-  const stored = await storeSkillFileBodies(input.organizationId, checked.files)
-  const next = stored.length > 0 ? { ...rest, files: storedSkillFileList(stored) } : rest
+  if (checked.refs.length > 0) {
+    const verified = await verifyStoredSkillFiles(input.organizationId, checked.refs)
+    if (!verified.ok) {
+      const sample = verified.missing.slice(0, 3).map((entry) => entry.path ?? entry.sha256.slice(0, 12)).join(", ")
+      throw new PluginArchRouteFailure(
+        400,
+        "missing_skill_files",
+        `Missing or damaged skill supporting file(s): ${sample}${verified.missing.length > 3 ? ` (+${verified.missing.length - 3} more)` : ""}.`,
+      )
+    }
+  }
+  if (checked.inline.length > 0) {
+    await storeSkillFileBodies(input.organizationId, checked.inline)
+  }
+  const next = checked.entries.length > 0 ? { ...rest, files: storedSkillFileList(checked.entries) } : rest
   return Object.keys(next).length > 0 ? next : null
 }
 
@@ -1640,6 +1654,7 @@ export async function getConfigObjectDetail(context: PluginArchActorContext, con
 export async function createConfigObject(input: {
   context: PluginArchActorContext
   configImportOwnerId?: MemberId
+  allowStoredFileRefs?: boolean
   externalKey?: string
   id?: ConfigObjectId
   objectType: ConfigObjectRow["objectType"]
@@ -1664,7 +1679,7 @@ export async function createConfigObject(input: {
   const configObjectId = input.id ?? createDenTypeId("configObject")
   const versionId = createDenTypeId("configObjectVersion")
   const normalizedPayloadJson = input.objectType === "skill"
-    ? await skillVersionPayload({ organizationId, value: input.value })
+    ? await skillVersionPayload({ organizationId, value: input.value, allowStoredFileRefs: input.allowStoredFileRefs })
     : input.value.normalizedPayloadJson ?? null
 
   await db.transaction(async (tx) => {
@@ -1796,6 +1811,7 @@ export async function getLatestConfigObjectVersion(input: { context: PluginArchA
 export async function createConfigObjectVersion(input: {
   context: PluginArchActorContext
   configObjectId: ConfigObjectId
+  allowStoredFileRefs?: boolean
   reason?: string
   value: ConfigObjectInput
 }) {
@@ -1819,6 +1835,7 @@ export async function createConfigObjectVersion(input: {
         ? (await getLatestVersions([row.id])).get(row.id)?.normalizedPayloadJson
         : undefined,
       value: input.value,
+      allowStoredFileRefs: input.allowStoredFileRefs,
     })
     : input.value.normalizedPayloadJson ?? null
   await db.transaction(async (tx) => {

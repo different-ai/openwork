@@ -1,12 +1,15 @@
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
-import { createPersonalAgentChangeRequestSchema, decidePersonalAgentRequestSchema, personalAgentRequestListSchema, personalAgentRequestSchema, personalAgentToolCatalogSchema, setPersonalAgentSharedLoginSchema, setPersonalAgentSkillSchema } from "@openwork/types/den/personal-agents"
+import { addPersonalAgentConnectorSchema, createPersonalAgentChangeRequestSchema, decidePersonalAgentRequestSchema, personalAgentConnectorChangeSchema, personalAgentPendingChangeSchema, personalAgentRequestListSchema, personalAgentRequestSchema, personalAgentToolCatalogSchema, setPersonalAgentSharedLoginSchema, setPersonalAgentSkillSchema } from "@openwork/types/den/personal-agents"
+import { addAuditRequestResource } from "../../audit/request-capture.js"
+import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { getCatalog } from "../../mcp/index.js"
 import { jsonResponse, notFoundSchema } from "../../openapi.js"
-import { personalAgentAccess, personalAgentOwnerScope } from "../../personal-agents/access.js"
+import { canManagePersonalAgent, personalAgentAccess, personalAgentOwnerScope, type PersonalAgentAccess } from "../../personal-agents/access.js"
 import { setPersonalAgentSkillGrant } from "../../personal-agents/agent-member.js"
+import { addPersonalAgentConnector, personalAgentConnectorError, removePersonalAgentConnector, type PersonalAgentConnectorChangeResult } from "../../personal-agents/connector-changes.js"
 import { PERSONAL_AGENT_MEMORY_ERRORS } from "../../personal-agents/memory.js"
 import { personalAgentToolCatalog } from "../../personal-agents/permissions-catalog.js"
 import { personalAgentRepository } from "../../personal-agents/repository.js"
@@ -14,6 +17,7 @@ import { createPersonalAgentChangeRequest, decidePersonalAgentRequest, listPerso
 import { setPersonalAgentSharedLogin } from "../../personal-agents/shared-logins.js"
 import type { AuthContextVariables } from "../../session.js"
 import { automationRouteFailure } from "../automations/index.js"
+import { personalAgentCaller, personalAgentForbidden } from "./sharing.js"
 
 type RouteVariables = Partial<OrganizationContextVariables> & Partial<Pick<AuthContextVariables, "session" | "signInSessionId">>
 const idSchema = z.string().min(1).max(160)
@@ -21,6 +25,7 @@ const agent = z.object({ id: idSchema })
 const request = agent.extend({ requestId: idSchema })
 const sharedLogin = agent.extend({ connectionId: idSchema })
 const skillParam = agent.extend({ skillId: idSchema })
+const connectorParam = agent.extend({ connectionId: idSchema })
 const errorSchema = z.object({ error: z.string(), message: z.string().optional() })
 const notFound = { error: "personal_agent_not_found" }
 const requestNotFound = { error: "personal_agent_request_not_found" }
@@ -160,5 +165,54 @@ export function registerPersonalAgentPermissionsRoutes<T extends { Variables: Ro
       if (!refused) throw error
       return c.json(refused.body, refused.status)
     }
+  })
+  const connectorChanges = requireFeature("agentConnectorChanges", "Adding or removing one connector on an agent is not turned on for this organization.")
+  const connectorResponses = {
+    200: jsonResponse("The connector was added or removed, or nothing needed to change.", personalAgentConnectorChangeSchema),
+    202: jsonResponse("Change requested and waiting for the owner.", personalAgentPendingChangeSchema),
+    403: jsonResponse("You cannot make this change.", errorSchema),
+    404: jsonResponse("Agent or connector not found, or this is not turned on.", notFoundSchema),
+    409: jsonResponse("The connector cannot be added right now.", errorSchema),
+  }
+  const changeConnector = async (
+    member: ReturnType<typeof personalAgentCaller>,
+    agentId: string,
+    audit: (agentId: string) => void,
+    change: (access: PersonalAgentAccess, member: ReturnType<typeof personalAgentCaller>) => Promise<PersonalAgentConnectorChangeResult>,
+  ) => {
+    const access = await personalAgentAccess(member, agentId)
+    if (!access) return { status: 404, body: notFound } as const
+    if (!canManagePersonalAgent(access.role)) return { status: 403, body: personalAgentForbidden("Only the owner or a manager can change this agent.") } as const
+    audit(access.agentId)
+    try {
+      const result = await change(access, member)
+      if (!result) return { status: 404, body: notFound } as const
+      if (result.kind === "requested") return { status: 202, body: { request: result.request } } as const
+      return { status: 200, body: result.change } as const
+    } catch (error) {
+      const refused = personalAgentConnectorError(error) ?? failure(error)
+      if (!refused) throw error
+      return refused
+    }
+  }
+
+  app.post("/v1/personal-agents/:id/connectors", describe({
+    operationId: "addPersonalAgentConnector", summary: "Add one connector to an agent",
+    description: "Lets the agent use one more connector without resending its whole tool policy. The connector has to be one the caller and the agent's owner can both use, connected for the owner, and not blocked for agents by the organization. The owner's change applies at once; a manager's answers 202 and waits for the owner. Adding a connector the agent already has answers 200 with changed false.",
+    responses: { ...connectorResponses, 400: jsonResponse("Invalid request.", errorSchema) },
+  }), orgMemberRoute(), gate, connectorChanges, paramValidator(agent), jsonValidator(addPersonalAgentConnectorSchema), async (c) => {
+    const input = c.req.valid("json")
+    const answer = await changeConnector(personalAgentCaller(c), c.req.valid("param").id, (agentId) => addAuditRequestResource(c, { type: "personal_agent", id: agentId }), (access, member) => addPersonalAgentConnector(access, member, input))
+    return c.json(answer.body, answer.status)
+  })
+
+  app.delete("/v1/personal-agents/:id/connectors/:connectionId", describe({
+    operationId: "removePersonalAgentConnector", summary: "Remove one connector from an agent",
+    description: "Stops the agent from using one connector and leaves its other tool settings alone. The owner's change applies at once; a manager's answers 202 and waits for the owner. Removing a connector the agent does not have answers 200 with changed false.",
+    responses: connectorResponses,
+  }), orgMemberRoute(), gate, connectorChanges, paramValidator(connectorParam), async (c) => {
+    const { id, connectionId } = c.req.valid("param")
+    const answer = await changeConnector(personalAgentCaller(c), id, (agentId) => addAuditRequestResource(c, { type: "personal_agent", id: agentId }), (access, member) => removePersonalAgentConnector(access, member, connectionId))
+    return c.json(answer.body, answer.status)
   })
 }

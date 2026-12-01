@@ -1618,6 +1618,34 @@
       "when": 1796091332034,
       "tag": "0231_worker_size",
       "breakpoints": true
+    },
+    {
+      "idx": 232,
+      "version": "5",
+      "when": 1796101692370,
+      "tag": "0232_gateway_provider_credentials_provider_subject",
+      "breakpoints": true
+    },
+    {
+      "idx": 233,
+      "version": "5",
+      "when": 1796103243911,
+      "tag": "0233_cloud_computer_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 234,
+      "version": "5",
+      "when": 1796103408972,
+      "tag": "0234_personal_agent_slack_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 235,
+      "version": "5",
+      "when": 1796107266480,
+      "tag": "0235_managed_opencode_config",
+      "breakpoints": true
     }
   ]
 }

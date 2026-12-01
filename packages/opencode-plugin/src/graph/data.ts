@@ -12,7 +12,11 @@ export interface OrgGraphLoad {
 const COMPUTER_PAGES = 4
 const AGENT_PAGES = 5
 const AGENT_PAGE_SIZE = 100
+const ROUTINE_AGENTS = 20
+const ROUTINE_PAGE_SIZE = 100
 const ADMIN_ROLES = new Set(["owner", "admin"])
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
 
 const AVAILABILITY: Record<string, string> = {
   online: "Online",
@@ -55,6 +59,109 @@ function unique(values: readonly string[]): string[] {
 function dollars(microUsd: unknown): string {
   const amount = typeof microUsd === "number" && Number.isFinite(microUsd) ? microUsd / 1_000_000 : 0
   return amount.toLocaleString("en-US", { style: "currency", currency: "USD" })
+}
+
+function count(value: unknown, key: string): number {
+  const found = isRecord(value) ? value[key] : undefined
+  return typeof found === "number" && Number.isFinite(found) ? found : 0
+}
+
+function clock(hour: number, minute: number): string {
+  return `${hour}:${String(minute).padStart(2, "0")}`
+}
+
+function days(schedule: unknown): string {
+  const listed = items(schedule, "daysOfWeek").filter((day): day is number => typeof day === "number" && day >= 0 && day <= 6)
+  if (listed.length === 0 || listed.length === 7) return "Every day"
+  if (listed.join() === "1,2,3,4,5") return "Weekdays"
+  return listed.map((day) => DAYS[day]).join(", ")
+}
+
+export function describeSchedule(schedule: unknown): string {
+  const kind = text(schedule, "kind")
+  if (kind === "daily") return `Every day at ${clock(count(schedule, "hour"), count(schedule, "minute"))}`
+  if (kind === "weekly") return `${days(schedule)} at ${clock(count(schedule, "hour"), count(schedule, "minute"))}`
+  if (kind === "interval") {
+    const every = count(schedule, "everyHours")
+    return `${days(schedule)}, every ${every === 1 ? "hour" : `${every} hours`} from ${clock(count(schedule, "startHour"), 0)} to ${clock(count(schedule, "endHour"), 0)}`
+  }
+  if (kind === "calendar") return text(schedule, "edge") === "start" ? "Around the start of each meeting" : "Around the end of each meeting"
+  if (kind === "once") return "Once"
+  return ""
+}
+
+function moment(value: unknown, timezone: string): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return ""
+  const options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+  try {
+    return new Date(value).toLocaleString("en-US", { ...options, timeZone: timezone || undefined })
+  } catch {
+    return new Date(value).toLocaleString("en-US", options)
+  }
+}
+
+function readRoutine(entry: unknown): Item<"routines"> | null {
+  const automation = record(entry, "automation")
+  const id = text(automation, "id")
+  const state = text(automation, "state")
+  if (!id || state === "archived" || text(automation, "archivedAt") || count(automation, "archivedAt") > 0) return null
+  const revision = record(entry, "revision")
+  const schedule = record(revision, "schedule")
+  const timezone = text(schedule, "timezone")
+  const when = describeSchedule(schedule)
+  const next = moment(automation.nextDueAt, timezone)
+  const last = moment(automation.latestRunAt, timezone)
+  const target = text(revision, "executionTarget")
+  return {
+    id,
+    name: text(automation, "name"),
+    ownerMemberId: text(automation, "ownerMemberId") || null,
+    agentId: text(automation, "agentId") || null,
+    paused: state !== "active",
+    facts: [
+      ...(state === "needs_attention" ? [["Status", "Needs attention"] as const] : []),
+      ...(when ? [["Runs", when] as const] : []),
+      ...(timezone ? [["Time zone", timezone] as const] : []),
+      ...(next ? [["Next run", next] as const] : []),
+      ...(last ? [["Last run", last] as const] : []),
+      ["Runs on", target === "cloud" ? "OpenWork Cloud" : "Desktop"],
+    ],
+  }
+}
+
+function headcount(amount: number): string {
+  return `${amount} ${amount === 1 ? "person" : "people"}`
+}
+
+function readPermissionSets(body: unknown, members: readonly Item<"members">[]): Item<"permissionSets">[] {
+  const sets: Item<"permissionSets">[] = []
+  for (const set of items(body, "sets")) {
+    const id = text(set, "id")
+    if (!id) continue
+    const kind = text(set, "kind")
+    const applies = record(set, "appliesTo")
+    const teamIds = unique(items(set, "teams").map((team) => text(team, "id")))
+    const direct = unique(strings(set, "directMemberIds"))
+    const adminTeamIds = unique(items(applies, "adminTeams").map((team) => text(team, "id")))
+    const admins = members.filter((member) => member.role === "admin").map((member) => member.id)
+    const audience: Audience = kind === "member_default"
+      ? { everyone: true, teamIds: [], memberIds: [] }
+      : kind === "admin_default"
+        ? { everyone: false, teamIds: adminTeamIds, memberIds: admins }
+        : { everyone: false, teamIds: kind === "team" ? teamIds : [], memberIds: direct }
+    const appliesTo = kind === "member_default" ? "Everyone"
+      : kind === "admin_default" ? `Admins (${headcount(count(applies, "directAdminCount"))})`
+        : kind === "super_admin_default" ? `Super admins (${headcount(count(applies, "superAdminCount"))})`
+          : kind === "billing_manager_default" ? `Billing managers (${headcount(direct.length)})`
+            : headcount(count(applies, "memberCount") + direct.length)
+    sets.push({
+      id,
+      name: text(set, "name"),
+      audience,
+      facts: [["Applies to", appliesTo], ["Allows", `${count(set, "allowedCount")} permissions`]],
+    })
+  }
+  return sets
 }
 
 export const GRAPH_FEATURE = "orgGraph"
@@ -283,6 +390,10 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
     }))
   })
 
+  const withRoutines = new Set<string>()
+  const noteRoutines = (entry: unknown, agent: Item<"agents">) => {
+    if (count(entry, "routineCount") > 0) withRoutines.add(agent.id)
+  }
   const agents = attempt<Item<"agents">[]>("agents", [], async () => {
     const found = new Map<string, Item<"agents">>()
     let cursor = ""
@@ -290,7 +401,9 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
       const body = await get(`/v1/personal-agents?limit=${AGENT_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)
       for (const entry of items(body, "items")) {
         const agent = readAgent(entry)
-        if (agent) found.set(agent.id, agent)
+        if (!agent) continue
+        found.set(agent.id, agent)
+        noteRoutines(entry, agent)
       }
       cursor = text(body, "nextCursor")
       if (!cursor) break
@@ -302,14 +415,39 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
       })
       for (const entry of items(everyone, "items")) {
         const agent = readAgent(entry)
-        if (agent && !found.has(agent.id)) found.set(agent.id, agent)
+        if (!agent || found.has(agent.id)) continue
+        found.set(agent.id, agent)
+        noteRoutines(entry, agent)
       }
     }
     return [...found.values()]
   })
 
   const people = readPeople(org)
-  const [computerList, modelList, limitList, connectorList, agentList] = await Promise.all([computers, models, limits, connectors, agents])
+
+  const routines = attempt<Item<"routines">[]>("scheduled tasks", [], async () => {
+    const found = new Map<string, Item<"routines">>()
+    const keep = (body: unknown) => {
+      for (const entry of items(body, "items")) {
+        const routine = readRoutine(entry)
+        if (routine && !found.has(routine.id)) found.set(routine.id, routine)
+      }
+    }
+    keep(await get(`/v1/automations?limit=${ROUTINE_PAGE_SIZE}`))
+    const owned = new Set([...found.values()].map((routine) => routine.agentId))
+    const others = (await agents).filter((agent) => withRoutines.has(agent.id) && !owned.has(agent.id)).slice(0, ROUTINE_AGENTS)
+    const bodies = await Promise.all(others.map((agent) => get(`/v1/personal-agents/${encodeURIComponent(agent.id)}/routines`).catch((error: unknown) => {
+      if (error instanceof DenRequestError && (error.status === 403 || error.status === 404)) return null
+      throw error
+    })))
+    for (const body of bodies) keep(body)
+    return [...found.values()]
+  })
+
+  const permissionSets = !permissions.has("permissions.view") ? Promise.resolve<Item<"permissionSets">[]>([])
+    : attempt("permission sets", [], async () => readPermissionSets(await get("/v1/permissions/sets"), people.members))
+
+  const [computerList, modelList, limitList, connectorList, agentList, routineList, permissionSetList] = await Promise.all([computers, models, limits, connectors, agents, routines, permissionSets])
   return {
     enabled: true,
     partial,
@@ -324,6 +462,8 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
       models: modelList,
       computers: computerList,
       limits: limitList,
+      routines: routineList,
+      permissionSets: permissionSetList,
     },
   }
 }

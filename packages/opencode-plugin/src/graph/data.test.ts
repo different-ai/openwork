@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { DenAuthError } from "../den.ts"
-import { graphEnabled, loadOrgGraph } from "./data.ts"
+import { describeSchedule, graphEnabled, loadOrgGraph } from "./data.ts"
 import { fakeOrg, orgBody, SESSION } from "./test-org.ts"
 
 test("the map is off unless the organization has it turned on", async () => {
@@ -71,7 +71,7 @@ test("what an agent was told to do never leaves the server", async () => {
 test("a member without admin permissions is never asked for what they cannot see", async () => {
   const den = fakeOrg(orgBody({ permissions: [], role: "member" }))
   const loaded = await loadOrgGraph(den.fetch, SESSION)
-  assert.deepEqual([...den.calls].sort(), ["GET /v1/mcp-connections", "GET /v1/org", "GET /v1/personal-agents?limit=100", "GET /v1/personal-agents?limit=100&cursor=page2"])
+  assert.deepEqual([...den.calls].sort(), ["GET /v1/automations?limit=100", "GET /v1/mcp-connections", "GET /v1/org", "GET /v1/personal-agents?limit=100", "GET /v1/personal-agents?limit=100&cursor=page2"])
   assert.deepEqual(loaded.partial, [])
   assert.deepEqual(loaded.snapshot?.computers, [])
   assert.deepEqual(loaded.snapshot?.models, [])
@@ -114,4 +114,77 @@ test("an expired sign-in stops the load instead of showing a partial map", async
   const later = fakeOrg()
   later.overrides = { "/v1/personal-agents?limit=100": 401 }
   await assert.rejects(loadOrgGraph(later.fetch, SESSION), DenAuthError)
+})
+
+test("scheduled tasks load with their schedule, including those of agents shared with the viewer", async () => {
+  const den = fakeOrg()
+  const loaded = await loadOrgGraph(den.fetch, SESSION)
+  assert.deepEqual(loaded.partial, [])
+  assert.deepEqual(loaded.snapshot?.routines, [
+    {
+      id: "au_digest",
+      name: "Morning bug digest",
+      ownerMemberId: "m_dana",
+      agentId: "a_bugs",
+      paused: false,
+      facts: [["Runs", "Weekdays at 9:00"], ["Time zone", "America/Los_Angeles"], ["Next run", "Dec 1, 9:00 AM"], ["Runs on", "OpenWork Cloud"]],
+    },
+    {
+      id: "au_inbox",
+      name: "Inbox sweep",
+      ownerMemberId: "m_dana",
+      agentId: null,
+      paused: true,
+      facts: [["Runs", "Every day, every 3 hours from 9:00 to 18:00"], ["Time zone", "UTC"], ["Runs on", "Desktop"]],
+    },
+    {
+      id: "au_pipeline",
+      name: "Friday pipeline",
+      ownerMemberId: "m_priya",
+      agentId: "a_sales",
+      paused: true,
+      facts: [["Status", "Needs attention"], ["Runs", "Every day at 8:30"], ["Time zone", "UTC"], ["Runs on", "OpenWork Cloud"]],
+    },
+  ])
+  assert.ok(den.calls.includes("GET /v1/personal-agents/a_sales/routines"))
+  assert.ok(!den.calls.includes("GET /v1/personal-agents/a_bugs/routines"))
+  assert.equal(JSON.stringify(loaded).includes("PRIVATE INSTRUCTIONS"), false)
+})
+
+test("a schedule reads the way a person would say it", () => {
+  assert.equal(describeSchedule({ kind: "weekly", daysOfWeek: [1, 3], hour: 14, minute: 5 }), "Mon, Wed at 14:05")
+  assert.equal(describeSchedule({ kind: "interval", everyHours: 1, daysOfWeek: [1, 2, 3, 4, 5], startHour: 0, endHour: 24 }), "Weekdays, every hour from 0:00 to 24:00")
+  assert.equal(describeSchedule({ kind: "calendar", edge: "start" }), "Around the start of each meeting")
+  assert.equal(describeSchedule({ kind: "once" }), "Once")
+  assert.equal(describeSchedule({ kind: "later" }), "")
+})
+
+test("permission sets load with who they apply to, only for someone allowed to see them", async () => {
+  const den = fakeOrg()
+  const loaded = await loadOrgGraph(den.fetch, SESSION)
+  assert.deepEqual(loaded.snapshot?.permissionSets, [
+    { id: "ps_member", name: "Member permissions", audience: { everyone: true, teamIds: [], memberIds: [] }, facts: [["Applies to", "Everyone"], ["Allows", "12 permissions"]] },
+    { id: "ps_admin", name: "Admin permissions", audience: { everyone: false, teamIds: ["t_eng"], memberIds: ["m_dana"] }, facts: [["Applies to", "Admins (1 person)"], ["Allows", "40 permissions"]] },
+    { id: "ps_sales", name: "Sales permissions", audience: { everyone: false, teamIds: ["t_sales"], memberIds: ["m_sam"] }, facts: [["Applies to", "2 people"], ["Allows", "7 permissions"]] },
+  ])
+
+  const member = fakeOrg(orgBody({ permissions: [], role: "member" }))
+  const limited = await loadOrgGraph(member.fetch, SESSION)
+  assert.ok(!member.calls.includes("GET /v1/permissions/sets"))
+  assert.deepEqual(limited.snapshot?.permissionSets, [])
+})
+
+test("scheduled tasks and permission sets that are refused stay empty, and a failure is named", async () => {
+  const refused = fakeOrg()
+  refused.overrides = { "/v1/automations?limit=100": 403, "/v1/permissions/sets": 404, "/v1/personal-agents/a_sales/routines": 403 }
+  const quiet = await loadOrgGraph(refused.fetch, SESSION)
+  assert.deepEqual(quiet.partial, [])
+  assert.deepEqual(quiet.snapshot?.routines, [])
+  assert.deepEqual(quiet.snapshot?.permissionSets, [])
+
+  const broken = fakeOrg()
+  broken.overrides = { "/v1/automations?limit=100": 500, "/v1/permissions/sets": 502 }
+  const loaded = await loadOrgGraph(broken.fetch, SESSION)
+  assert.deepEqual([...loaded.partial].sort(), ["permission sets", "scheduled tasks"])
+  assert.equal(loaded.snapshot?.agents.length, 3)
 })

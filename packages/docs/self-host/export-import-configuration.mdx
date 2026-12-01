@@ -58,7 +58,7 @@ review configuration changes as a diff, or to move between deployments.
   skills always carry a `key`: see [Keys of plugins and skills](#keys-of-plugins-and-skills).
 - **References** to other items are `{ "$ref": "members.teams/tem_…", "name": "Platform" }`.
   People are referenced by email: `{ "$ref": "people/ada@example.com" }`.
-- Files are limited to 5 MB.
+- Inline JSON files are limited to 5 MB. When exported skill supporting files exceed 5 MB (skills can carry up to 30 MB total and 10 MB per file), export automatically switches to a single `.zip` archive (`blob.json` + deduplicated `assets/<sha256>`). Settings › Config and `openwork config` both download and upload `.json` and `.zip` files as one step, verifying every supporting file by SHA-256 before review. If an archive upload is abandoned, cancelled, or fails before apply, any uploaded attachment bytes stay encrypted inside the destination organization's content-addressed `skill_file_blob` store, are reused on retry, are unreachable by members or agents until an applied change request references them, and are deleted if the organization is deleted.
 
 The JSON Schema for editors and CI is public, needs no authentication and is not
 behind the feature flag:
@@ -416,7 +416,9 @@ All routes take the token in `x-api-key`; the organization comes from the token.
 | --- | --- | --- |
 | `GET /v1/config-blobs/schema/{formatVersion}` | public | JSON Schema |
 | `GET /v1/config-blobs/areas` | any | Areas on this server and what you may do |
-| `GET /v1/config-blobs/export?areas=a,b` | `config:export` | Download a file (all areas you can view by default) |
+| `GET /v1/config-blobs/export?areas=a,b` | `config:export` | Download a `.json` file, or a `.zip` archive (`blob.json` + `assets/<sha256>`) when skill supporting files exceed 5 MB or `format=zip` |
+| `POST /v1/config-blobs/skill-files/check` | `config:submit` | `{ files: [{ sha256, size }] }` → `{ present, missing }` in the target organization |
+| `PUT /v1/config-blobs/skill-files/{sha256}` | `config:submit` | Upload one raw skill supporting file (up to 10 MiB, `application/octet-stream`), verified against `{sha256}` |
 | `POST /v1/config-blobs/change-requests` | `config:submit` | `{ blob, mode?, title?, autoApply? }` → `202 { changeRequest }` |
 | `POST /v1/config-blobs/change-requests?dryRun=true` | `config:submit` | Same body → `200 { dryRun, plan, errors }`; stores nothing |
 | `GET /v1/config-blobs/change-requests?state=open\|closed` | `config:submit` | The queue |

@@ -246,6 +246,14 @@
       "development": "./src/den/computers.ts",
       "default": "./src/den/computers.ts"
     },
+    "./den/managed-opencode-config": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/managed-opencode-config.d.ts",
+        "default": "./src/den/managed-opencode-config.ts"
+      },
+      "development": "./src/den/managed-opencode-config.ts",
+      "default": "./src/den/managed-opencode-config.ts"
+    },
     "./den/computer-sizes": {
       "types": {
         "openwork-build": "./dist/types/src/den/computer-sizes.d.ts",

@@ -409,6 +409,16 @@ export const desktopBrowserUploadPermissionsSchema = z.object({
   memberId: z.string().min(1).max(255),
 }).meta({ ref: "DenDesktopBrowserUploadPermissions" });
 
+export const desktopManagedOpencodeConfigSchema = z.object({
+  name: z.string().min(1).max(64),
+  hash: z.string().regex(/^[a-f0-9]{64}$/),
+  version: z.number().int().min(1),
+  source: z.string().min(1).max(255),
+  config: z.record(z.string(), z.unknown()),
+}).meta({ ref: "DenDesktopManagedOpencodeConfig" });
+
+export type DesktopManagedOpencodeConfig = z.infer<typeof desktopManagedOpencodeConfigSchema>;
+
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
     execution: effectiveDesktopExecutionPolicySchema.optional(),
@@ -432,6 +442,7 @@ export const desktopConfigSchema = desktopPolicyValueSchema
     agentPermissions: desktopAgentPermissionsSchema.optional(),
     browserUploadPermissions: desktopBrowserUploadPermissionsSchema.optional(),
     fileSendPermissions: desktopBrowserUploadPermissionsSchema.optional(),
+    managedOpencodeConfig: desktopManagedOpencodeConfigSchema.optional(),
     defaultModel: desktopConfigDefaultModelSchema.optional(),
   })
   .meta({ ref: "DenDesktopConfig" });
@@ -832,6 +843,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   const browserUploadPermissions = desktopBrowserUploadPermissionsSchema.safeParse(raw?.browserUploadPermissions);
   const fileSendPermissions = desktopBrowserUploadPermissionsSchema.safeParse(raw?.fileSendPermissions);
   const defaultModel = desktopConfigDefaultModelSchema.safeParse(raw?.defaultModel);
+  const managedOpencodeConfig = desktopManagedOpencodeConfigSchema.safeParse(raw?.managedOpencodeConfig);
 
   return {
     ...policy,
@@ -854,6 +866,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
     ...(browserUploadPermissions.success ? { browserUploadPermissions: browserUploadPermissions.data } : {}),
     ...(fileSendPermissions.success ? { fileSendPermissions: fileSendPermissions.data } : {}),
     ...(defaultModel.success ? { defaultModel: defaultModel.data } : {}),
+    ...(managedOpencodeConfig.success ? { managedOpencodeConfig: managedOpencodeConfig.data } : {}),
   };
 }
 

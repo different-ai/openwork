@@ -362,9 +362,23 @@
           {
             "group": "Organization settings",
             "pages": [
-              "cloud/cli",
               "cloud/billing",
               "cloud/api-keys"
+            ]
+          },
+          {
+            "group": "CLI",
+            "pages": [
+              "cloud/cli",
+              {
+                "group": "Preview commands",
+                "pages": [
+                  "cloud/cli/computers",
+                  "cloud/cli/agents",
+                  "cloud/cli/organization-map",
+                  "cloud/cli/opencode-config"
+                ]
+              }
             ]
           }
         ]

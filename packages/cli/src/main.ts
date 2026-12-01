@@ -5,6 +5,7 @@ import * as audit from "./commands/audit.ts"
 import * as auth from "./commands/auth.ts"
 import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
+import * as opencodeConfig from "./commands/opencode-config.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import * as limits from "./commands/limits.ts"
@@ -76,6 +77,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     create: { usage: "agents create <name> --brief <text> | --brief-file <file> [--connectors <a,b>] [--budget <usd-per-month>]", summary: "Create an agent you own", run: agents.create },
     get: { usage: "agents get <id-or-name>", summary: "Show an agent, its routines and what it spent", run: agents.get },
     computer: { usage: "agents computer <id-or-name> on|off", summary: "Give an agent a computer of its own, or take it away", run: agents.computer },
+    connectors: { usage: "agents connectors add|remove|list <id-or-name> [<connector-id-or-name>]", summary: "Add or remove one connector on an agent, or list what it can use", run: agents.connectors },
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> --at <HH:MM> [--on <days>] [--timezone <zone>]", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
@@ -84,11 +86,17 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },
     resume: { usage: "agents resume <id-or-name>", summary: "Let a paused agent run again", run: agents.resume },
     archive: { usage: "agents archive <id-or-name> [--force]", summary: "Archive an agent and its routines", run: agents.archive },
+    "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
+    "slack add": { usage: "agents slack add <id-or-name> --channel <channel-id>", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
+    "slack remove": { usage: "agents slack remove <id-or-name> --channel <channel-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
-    create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>]`, summary: "Set up a cloud computer for everyone, teams or people who have none", run: computers.create },
+    create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
     sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
+    grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name>", summary: "Grant a shared computer to one member or one agent", run: computers.grant },
+    revoke: { usage: "computers revoke <id-or-name> <email> [--force] | computers revoke <id-or-name> --agent <id-or-name> [--force]", summary: "End a member's or an agent's grant on a shared computer", run: computers.revoke },
+    grants: { usage: "computers grants [<id-or-name>]", summary: "List the shared computers, or who one is granted to", run: computers.grants },
     stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
     remove: { usage: "computers remove <id> [--force]", summary: "Take a disconnected computer off the list", run: computers.remove },
@@ -101,6 +109,15 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   audit: {
     list: { usage: "audit list [--from <date>] [--to <date>] [--action <name>] [--actor <user-id>] [--outcome <outcome>] [--limit <n>] [--cursor <cursor>]", summary: "List recorded operations, newest first", run: audit.list },
     export: { usage: "audit export [--format ndjson|csv] [--out <file>] [--from <date>] [--to <date>] [--action <name>] [--actor <user-id>] [--outcome <outcome>]", summary: "Download every recorded event", run: audit.exportEvents },
+  },
+  "opencode-config": {
+    publish: { usage: "opencode-config publish <name> <file>", summary: "Store an OpenCode config file for the organization, or replace the one under this name", run: opencodeConfig.publish },
+    list: { usage: "opencode-config list", summary: "List the managed OpenCode configs and who has each", run: opencodeConfig.list },
+    show: { usage: "opencode-config show <name>", summary: "Print a managed OpenCode config", run: opencodeConfig.show },
+    assign: { usage: `opencode-config assign <name> ${AUDIENCE_USAGE}`, summary: "Give a config to everyone, teams or people; it replaces their engine rules from Agent permissions", run: opencodeConfig.assign },
+    unassign: { usage: `opencode-config unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
+    status: { usage: "opencode-config status [<name>]", summary: "Show whose desktop app has applied a managed config", run: opencodeConfig.status },
+    remove: { usage: "opencode-config remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -165,7 +182,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine", "size",
+  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -218,7 +235,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       io.out(VERSION)
       return 0
     }
-    const [resource, verb, ...args] = positionals
+    const [resource, verb, ...rest] = positionals
     if (values.help || !resource || resource === "help") {
       io.out(helpText(resource === "help" ? verb : resource))
       return 0
@@ -229,7 +246,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       io.out(helpText(resource))
       return 0
     }
-    const command = verbs[verb]
+    const nested = rest[0] === undefined ? undefined : verbs[`${verb} ${rest[0]}`]
+    const command = nested ?? verbs[verb]
+    const args = nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
     const flags: Flags = {
@@ -280,6 +299,8 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       auth: textOption(values, "auth"),
       routine: textOption(values, "routine"),
       size: textOption(values, "size"),
+      agent: textOption(values, "agent"),
+      channel: textOption(values, "channel"),
     }
     await command.run({ io, flags, json, args })
     return 0

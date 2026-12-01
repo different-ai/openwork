@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
+import { deflateRawSync } from "node:zlib"
 import { harness, type Call, type Reply, type Route } from "./harness.ts"
 
 const BLOB = { format: "openwork.config-blob", formatVersion: 1, scope: ["connectors.mcp", "members.teams"], areas: {}, omitted: [{ area: "settings.audit", reason: "missing_permission" }] }
@@ -218,4 +220,173 @@ test("status and requests show an uploaded change request", async () => {
   assert.equal(cli.sent("GET", "/v1/config-blobs/change-requests")[0]?.query, "?state=open")
   assert.equal(await cli.run("config", "status", "ccr_1"), 0)
   assert.match(cli.out.at(-1) ?? "", /^Change request ccr_1: analyzing \(Rotate\)\nPlan \(merge\): 1 to create, 1 to update \(3 unchanged\)\nApprovals: 0$/)
+})
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, index) => {
+  let value = index
+  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+  return value >>> 0
+})
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff
+  for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8)
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+function buildTestZip(entries: ReadonlyArray<{ name: string; bytes: Uint8Array; deflate?: boolean }>): Buffer {
+  const locals: Buffer[] = []
+  const centrals: Buffer[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, "utf8")
+    const data = entry.deflate ? deflateRawSync(entry.bytes) : Buffer.from(entry.bytes)
+    const method = entry.deflate ? 8 : 0
+    const checksum = crc32(entry.bytes)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(1 << 11, 6)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(checksum, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(entry.bytes.byteLength, 22)
+    local.writeUInt16LE(name.length, 26)
+    locals.push(local, name, data)
+
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE((3 << 8) | 20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(1 << 11, 8)
+    central.writeUInt16LE(method, 10)
+    central.writeUInt32LE(checksum, 16)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(entry.bytes.byteLength, 24)
+    central.writeUInt16LE(name.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(central, name)
+    offset += local.length + name.length + data.length
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
+}
+
+test("pull, diff, push, and deploy support .zip config archives with SHA-256 skill files", async () => {
+  const fileA = new Uint8Array(Buffer.from("synthetic-asset-alpha\n", "utf8"))
+  const fileB = new Uint8Array([0x00, 0x01, 0x02, 0xff, 0x10, 0x20])
+  const hashA = createHash("sha256").update(fileA).digest("hex")
+  const hashB = createHash("sha256").update(fileB).digest("hex")
+  const archiveBlob = {
+    format: "openwork.config-blob",
+    formatVersion: 1,
+    scope: ["plugins.skills"],
+    areas: {
+      plugins: {
+        skills: {
+          specVersion: 1,
+          items: [{
+            id: "cob_1",
+            name: "archive-skill",
+            spec: {
+              type: "skill",
+              content: {
+                rawSourceText: "---\nname: archive-skill\ndescription: Synthetic.\n---\n\nBody.",
+                payload: {
+                  files: [
+                    { path: "references/a.txt", sha256: hashA, size: fileA.byteLength },
+                    { path: "assets/b.bin", sha256: hashB, size: fileB.byteLength },
+                  ],
+                },
+              },
+            },
+          }],
+        },
+      },
+    },
+    omitted: [{ area: "settings.audit", reason: "missing_permission" }],
+  }
+  const archiveBytes = buildTestZip([
+    { name: "blob.json", bytes: new Uint8Array(Buffer.from(JSON.stringify(archiveBlob), "utf8")), deflate: true },
+    { name: `assets/${hashA}`, bytes: fileA, deflate: true },
+    { name: `assets/${hashB}`, bytes: fileB },
+  ])
+
+  const uploadedAssets = new Map<string, Uint8Array>()
+  const base = configApi()
+  const routes: Route = (call) => {
+    if (call.path === "/v1/config-blobs/export" && call.method === "GET") {
+      return { bytes: new Uint8Array(archiveBytes), headers: { "content-type": "application/zip", "content-disposition": 'attachment; filename="openwork-config-acme.zip"' } }
+    }
+    if (call.path === "/v1/config-blobs/skill-files/check" && call.method === "POST") {
+      const files = (call.body as { files: Array<{ sha256: string }> }).files
+      const present = files.map((f) => f.sha256).filter((h) => h === hashA || uploadedAssets.has(h))
+      const missing = files.map((f) => f.sha256).filter((h) => !present.includes(h))
+      return { body: { present, missing } }
+    }
+    if (call.path.startsWith("/v1/config-blobs/skill-files/") && call.method === "PUT") {
+      const hash = call.path.slice("/v1/config-blobs/skill-files/".length)
+      assert.ok(call.rawBody instanceof Uint8Array)
+      uploadedAssets.set(hash, call.rawBody)
+      return { body: { sha256: hash, size: call.rawBody.byteLength } }
+    }
+    return base(call)
+  }
+
+  const cli = harness({ env: { OPENWORK_API_KEY: "den_config_token" }, routes })
+
+  // pull without --out refuses dumping binary ZIP to stdout.
+  assert.equal(await cli.run("config", "pull"), 1)
+  assert.equal(JSON.parse(cli.err.at(-1) ?? "null").error, "archive_requires_out")
+
+  // pull with --out saves the .zip and reports areas + skill file count.
+  const pulledZip = join(cli.configDir, "pulled.zip")
+  assert.equal(await cli.run("config", "pull", "--out", pulledZip), 0)
+  assert.deepEqual(readFileSync(pulledZip), archiveBytes)
+  assert.deepEqual(JSON.parse(cli.out.at(-1) ?? "null"), {
+    file: pulledZip,
+    format: "zip",
+    areas: ["plugins.skills"],
+    skillFiles: 2,
+    omitted: ["settings.audit (missing_permission)"],
+  })
+
+  // diff validates the archive locally and previews without uploading any assets.
+  assert.equal(await cli.run("config", "diff", pulledZip), 0)
+  assert.equal(cli.sent("POST", "/v1/config-blobs/skill-files/check").length, 0)
+  assert.equal(cli.calls.filter((c) => c.method === "PUT").length, 0)
+  assert.deepEqual(cli.sent("POST", "/v1/config-blobs/change-requests")[0]?.body, { blob: archiveBlob, mode: "merge" })
+
+  // push checks presence, uploads ONLY the missing file (hashB), and submits blob.json.
+  assert.equal(await cli.run("config", "push", pulledZip, "--title", "Archive push"), 0)
+  assert.equal(cli.sent("POST", "/v1/config-blobs/skill-files/check").length, 1)
+  assert.deepEqual([...uploadedAssets.keys()], [hashB])
+  assert.deepEqual(uploadedAssets.get(hashB), fileB)
+  const submitted = cli.sent("POST", "/v1/config-blobs/change-requests").filter((c) => c.query === "")
+  assert.equal(submitted.length, 1)
+  assert.deepEqual(submitted[0]?.body, { blob: archiveBlob, mode: "merge", title: "Archive push" })
+
+  // deploy works end-to-end with a .zip archive.
+  assert.equal(await cli.run("config", "deploy", pulledZip, "--force"), 0)
+  assert.equal(JSON.parse(cli.out.at(-1) ?? "null").deployed, true)
+
+  // A corrupted archive fails locally before any API call is made.
+  const corruptedZip = join(cli.configDir, "corrupted.zip")
+  const badBytes = buildTestZip([
+    { name: "blob.json", bytes: new Uint8Array(Buffer.from(JSON.stringify(archiveBlob), "utf8")) },
+    { name: `assets/${hashA}`, bytes: fileA },
+    { name: `assets/${hashB}`, bytes: new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]) }, // wrong content, same size
+  ])
+  writeFileSync(corruptedZip, badBytes)
+  const callsBefore = cli.calls.length
+  assert.equal(await cli.run("config", "push", corruptedZip), 1)
+  assert.equal(JSON.parse(cli.err.at(-1) ?? "null").error, "invalid_config_file")
+  assert.match(JSON.parse(cli.err.at(-1) ?? "null").message, /SHA-256 verification/)
+  assert.equal(cli.calls.length, callsBefore)
 })

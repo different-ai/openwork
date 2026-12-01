@@ -56,7 +56,7 @@ async function anyAgent(context: Context, session: Session, wanted: string): Pro
   return agent
 }
 
-async function mineOrAnyAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
+export async function mineOrAnyAgent(context: Context, session: Session, wanted: string): Promise<Agent> {
   const mine = only(matching(await myAgents(context, session), wanted), wanted)
   if (mine) return mine
   try {
@@ -323,6 +323,83 @@ export async function computer(context: Context): Promise<void> {
     : `${agent.name} no longer has a computer, from its next run.`)
 }
 
+type AgentConnector = { id: string; name: string; on: boolean; locked: boolean; onlyChosenTools: boolean }
+
+const CONNECTOR_ID = /^emc_[0-9a-z]{26}$/
+
+function sameConnectorName(one: string, other: string): boolean {
+  const plain = (name: string) => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase()
+  return plain(one) === plain(other)
+}
+
+async function agentConnectors(context: Context, session: Session, agent: Agent): Promise<AgentConnector[]> {
+  return items(await api(context.io, session, "GET", minePath(agent, "/tools")), "connections").map((connection) => ({
+    id: text(connection, "connectionId"),
+    name: text(connection, "name"),
+    on: field(connection, "blocked") !== true,
+    locked: field(connection, "lockedByOrganization") === true,
+    onlyChosenTools: field(connection, "onlyChosenTools") === true,
+  }))
+}
+
+function connectorUse(connector: AgentConnector): string {
+  if (connector.locked) return "blocked by your organization"
+  if (!connector.on) return "no"
+  return connector.onlyChosenTools ? "chosen tools only" : "yes"
+}
+
+async function connectorToRemove(context: Context, session: Session, agent: Agent, wanted: string): Promise<{ id: string; name: string }> {
+  if (CONNECTOR_ID.test(wanted)) return { id: wanted, name: wanted }
+  const found = (await agentConnectors(context, session, agent)).filter((connector) => sameConnectorName(connector.name, wanted))
+  if (found.length === 1 && found[0]) return found[0]
+  throw new CliError(found.length ? "ambiguous_connector" : "unknown_connector", found.length
+    ? `${found.length} connectors are named "${wanted}". Use the id from \`openwork agents connectors list ${JSON.stringify(agent.name)}\`.`
+    : `No connector named "${wanted}" for ${agent.name}. Run \`openwork agents connectors list ${JSON.stringify(agent.name)}\`, or use the connector's id.`)
+}
+
+export async function connectors(context: Context): Promise<void> {
+  const [verb, wanted, connector, ...rest] = context.args
+  if (verb !== "add" && verb !== "remove" && verb !== "list") throw new CliError("usage", "Expected `add`, `remove` or `list`.")
+  if (!wanted) throw new CliError("usage", "Expected an agent id or name.")
+  if (verb === "list") {
+    if (connector !== undefined) throw new CliError("usage", `Unexpected argument "${connector}".`)
+    const session = await openSession(context)
+    const agent = await myAgent(context, session, wanted)
+    const listed = await agentConnectors(context, session, agent)
+    emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, connectors: listed }, listed.length
+      ? table(["ID", "NAME", "AGENT CAN USE"], listed.map((entry) => [entry.id, entry.name, connectorUse(entry)]))
+      : `${agent.name} has no connectors to use. See yours with \`openwork connectors list\`.`)
+    return
+  }
+  if (!connector || rest.length) throw new CliError("usage", "Expected an agent id or name and a connector id or name.")
+  const adding = verb === "add"
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const target = adding ? { id: connector, name: connector } : await connectorToRemove(context, session, agent, connector)
+  const [method, path, body] = adding
+    ? ["POST", minePath(agent, "/connectors"), CONNECTOR_ID.test(connector) ? { connectionId: connector } : { name: connector }] as const
+    : ["DELETE", minePath(agent, `/connectors/${encodeURIComponent(target.id)}`), undefined] as const
+  if (dryRun(context, method, path, body)) return
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, method, path, body))
+  const summary = { id: agent.id, name: agent.name }
+  const request = field(answer, "request")
+  if (isRecord(request)) {
+    emit(context.io, context.json, { agent: summary, connector: { id: adding ? null : target.id, name: target.name }, enabled: adding, changed: false, waitingForOwner: true, request },
+      `Asked ${agent.owner ?? "the owner"} to ${adding ? "add" : "remove"} ${target.name} ${adding ? "to" : "from"} ${agent.name}. It changes once they approve.`)
+    return
+  }
+  const changed = field(answer, "changed") === true
+  const name = optionalText(answer, "name") ?? target.name
+  const result = { agent: summary, connector: { id: optionalText(answer, "connectionId") ?? target.id, name }, enabled: adding, changed, waitingForOwner: false }
+  if (!changed) {
+    emit(context.io, context.json, result, `${agent.name} ${adding ? "can already use" : "does not use"} ${name}. Nothing changed.`)
+    return
+  }
+  emit(context.io, context.json, result, adding
+    ? `${agent.name} can use ${name} from its next run. A tool that changes something still asks first.`
+    : `${agent.name} can no longer use ${name}, from its next run.`)
+}
+
 const DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
 const DAY_GROUPS: Record<string, number[]> = { weekdays: [1, 2, 3, 4, 5], weekends: [0, 6] }
 
@@ -368,4 +445,53 @@ export async function schedule(context: Context): Promise<void> {
   }
   const routine = parseCreatedRoutine(answer)
   emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, waitingForOwner: false, routine }, `${agent.name} runs "${routine.name}" ${routine.schedule}${routine.nextDueAt ? `. Next run: ${routine.nextDueAt}` : ""}.`)
+}
+
+const SLACK_CHANNEL = /^[CG][A-Z0-9]{1,63}$/
+const INVITE_FIRST = "Invite the bot to the channel in Slack first: /invite @openwork"
+
+function slackChannelFromFlags(context: Context): string {
+  const channel = context.flags.channel?.trim() ?? ""
+  if (!SLACK_CHANNEL.test(channel)) throw new CliError("usage", "Give the Slack channel by its id: --channel C0123ABCD. Open the channel in Slack, then View channel details; the id is at the bottom.")
+  return channel
+}
+
+function slackChannelIds(listed: unknown): string[] {
+  return items(listed, "channels").map((channel) => text(channel, "channelId"))
+}
+
+export async function slackList(context: Context): Promise<void> {
+  const wanted = oneArg(context, "agent id or name")
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const listed = await api(context.io, session, "GET", minePath(agent, "/slack-channels"))
+  const channels = items(listed, "channels")
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channels }, channels.length
+    ? table(["CHANNEL", "ADDED"], channels.map((channel) => [text(channel, "channelId"), text(channel, "addedAt").slice(0, 10)]))
+    : `${agent.name} is in no Slack channel. Add one with \`openwork agents slack add ${JSON.stringify(agent.name)} --channel C0123ABCD\`. ${INVITE_FIRST}`)
+}
+
+export async function slackAdd(context: Context): Promise<void> {
+  const wanted = oneArg(context, "agent id or name")
+  const channelId = slackChannelFromFlags(context)
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const path = minePath(agent, "/slack-channels")
+  if (dryRun(context, "POST", path, { channelId })) return
+  const added = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path, { channelId }))
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channel: added },
+    `Mentions of the bot in ${channelId} now go to ${agent.name}. Only people who can use the agent are let through, and agents do not answer in channels yet. ${INVITE_FIRST}`)
+}
+
+export async function slackRemove(context: Context): Promise<void> {
+  const wanted = oneArg(context, "agent id or name")
+  const channelId = slackChannelFromFlags(context)
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const path = minePath(agent, `/slack-channels/${encodeURIComponent(channelId)}`)
+  if (dryRun(context, "DELETE", path)) return
+  await confirmDestructive(context, `Take ${agent.name} out of the Slack channel ${channelId}? Mentions there stop going to this agent.`)
+  const left = await withRecentSignIn(context, session, (current) => api(context.io, current, "DELETE", path))
+  emit(context.io, context.json, { agent: { id: agent.id, name: agent.name }, channels: items(left, "channels") },
+    `Took ${agent.name} out of ${channelId}. It is in ${slackChannelIds(left).length} Slack channels now.`)
 }

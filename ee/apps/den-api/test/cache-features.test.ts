@@ -17,6 +17,7 @@ const {
   CACHE_REDIS_OPTIONS,
   LOCAL_FEATURE_CACHE_TTL_MS,
   cache,
+  describeRedisCacheConfig,
   setCacheDependenciesForTest,
 } = await import("../src/cache.js")
 
@@ -363,4 +364,39 @@ test("cache.inventory.bump notifies same-process provider-inventory subscribers 
     unsubB()
     restore()
   }
+})
+
+test("describeRedisCacheConfig reports disabled/enabled state without exposing credentials or query params", () => {
+  assert.deepEqual(describeRedisCacheConfig(null), { enabled: false })
+  assert.deepEqual(describeRedisCacheConfig(undefined), { enabled: false })
+  assert.deepEqual(describeRedisCacheConfig("   "), { enabled: false })
+
+  const tlsSummary = describeRedisCacheConfig("rediss://redis-user:super-secret-pass@redis.internal.example:6380/2?family=6")
+  assert.deepEqual(tlsSummary, {
+    enabled: true,
+    scheme: "rediss",
+    host: "redis.internal.example",
+    port: 6380,
+    tls: true,
+  })
+  const serialized = JSON.stringify(tlsSummary)
+  assert.doesNotMatch(serialized, /redis-user|super-secret-pass|family=6/)
+
+  assert.deepEqual(describeRedisCacheConfig("redis://127.0.0.1"), {
+    enabled: true,
+    scheme: "redis",
+    host: "127.0.0.1",
+    port: 6379,
+    tls: false,
+  })
+
+  const malformed = describeRedisCacheConfig("not-a-valid-url-with-secret-token")
+  assert.deepEqual(malformed, {
+    enabled: true,
+    scheme: null,
+    host: null,
+    port: null,
+    tls: false,
+  })
+  assert.doesNotMatch(JSON.stringify(malformed), /secret-token/)
 })

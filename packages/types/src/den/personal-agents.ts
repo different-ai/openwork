@@ -609,6 +609,21 @@ export const personalAgentPendingChangeSchema = z.object({
 }).meta({ ref: "PersonalAgentPendingChange" })
 export type PersonalAgentPendingChange = z.infer<typeof personalAgentPendingChangeSchema>
 
+export const addPersonalAgentConnectorSchema = z.object({
+  connectionId: connectionIdSchema.optional().describe("The connector's id. Send this or name, not both."),
+  name: z.string().trim().min(1).max(160).optional().describe("The connector's name, matched without regard to case or extra spaces. It has to match exactly one connector the caller can use."),
+}).strict().refine((body) => (body.connectionId === undefined) !== (body.name === undefined), "Send connectionId or name, not both.")
+  .meta({ ref: "AddPersonalAgentConnector" })
+export type AddPersonalAgentConnector = z.infer<typeof addPersonalAgentConnectorSchema>
+
+export const personalAgentConnectorChangeSchema = z.object({
+  changed: z.boolean().describe("False when the agent already had the connector, or already did not: nothing was written."),
+  connectionId: idSchema,
+  name: z.string().max(160),
+  enabled: z.boolean().describe("Whether the agent may use the connector after this call."),
+}).meta({ ref: "PersonalAgentConnectorChange" })
+export type PersonalAgentConnectorChange = z.infer<typeof personalAgentConnectorChangeSchema>
+
 /**
  * What an agent keeps between runs. `notes` is the agent's memory: the owner
  * and managers can read and edit it, the agent adds to it while it runs for

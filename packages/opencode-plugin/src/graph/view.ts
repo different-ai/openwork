@@ -1,6 +1,7 @@
+import { Browser, indexOrg, pageRows, pageTitle, type OrgIndex, type Page, type Row } from "./browse.ts"
 import { Simulation, seedOf, unit, type Body } from "./layout.ts"
 import { countByKind, KIND_LABELS, neighbours, NODE_KINDS, type GraphNode, type NodeKind, type OrgGraph } from "./model.ts"
-import { Surface, textWidth, type Rgb } from "./paint.ts"
+import { Surface, clipText, textWidth, type Rgb } from "./paint.ts"
 import { drawScene } from "./scene.ts"
 import { palette, type Palette } from "./theme.ts"
 
@@ -26,6 +27,32 @@ export interface Chip {
   readonly text: string
 }
 
+export interface Crumb {
+  readonly depth: number
+  readonly col: number
+  readonly width: number
+  readonly text: string
+}
+
+export interface BrowseLayout {
+  readonly rows: readonly Row[]
+  readonly top: number
+  readonly height: number
+  readonly scroll: number
+  readonly cursorRow: number
+  readonly hoverRow: number
+  readonly crumbs: readonly Crumb[]
+}
+
+export function legendKey(kind: NodeKind): string {
+  const position = LEGEND_KINDS.indexOf(kind) + 1
+  return position >= 1 && position <= 10 ? String(position % 10) : ""
+}
+
+const CRUMB_GAP = 3
+const BROWSE_TOP = 3
+const OPEN_KEYS = new Set(["return", "enter", "linefeed"])
+
 const EMPTY: OrgGraph = { nodes: [], edges: [] }
 const MIN_ZOOM = 0.12
 const MAX_ZOOM = 4
@@ -34,7 +61,7 @@ const BLOOM_MS = 420
 const RIPPLE_MS = 900
 
 type Drag =
-  | { readonly kind: "node"; readonly id: string; moved: boolean }
+  | { readonly kind: "node"; readonly id: string; moved: boolean; readonly x: number; readonly y: number }
   | { readonly kind: "pan"; x: number; y: number; moved: boolean }
 
 function approach(current: number, target: number, rate: number): number {
@@ -68,6 +95,10 @@ export class GraphView {
   rows = 0
   chips: Chip[] = []
   animating = true
+  readonly browser = new Browser()
+  index: OrgIndex = indexOrg(EMPTY)
+  private follow = true
+  private browseHover = -1
   private graph: OrgGraph = EMPTY
   private auto = true
   private drag: Drag | null = null
@@ -96,6 +127,7 @@ export class GraphView {
       this.note = ""
       this.selected = null
       this.hover = null
+      this.browser.close()
     }
     this.layoutChips()
     this.animating = true
@@ -105,6 +137,8 @@ export class GraphView {
     this.graph = graph
     this.title = title
     this.counts = countByKind(graph)
+    this.index = indexOrg(graph)
+    this.browser.prune(this.index)
     this.status = { kind: "ready" }
     this.refresh()
   }
@@ -141,6 +175,10 @@ export class GraphView {
   advance(elapsedMs: number): boolean {
     const elapsed = Math.max(0, Math.min(100, elapsedMs))
     this.clock += elapsed
+    if (this.browsing) {
+      this.animating = false
+      return false
+    }
     let active = this.sim.advance(elapsed) || !this.sim.asleep
     if (this.auto && this.status.kind === "ready") {
       const target = this.fit()
@@ -184,6 +222,10 @@ export class GraphView {
   pointer(input: PointerInput): void {
     this.animating = true
     if (this.status.kind !== "ready") return
+    if (this.browser.open) {
+      this.browsePointer(input)
+      return
+    }
     const dotX = input.x * 2 + 1
     const dotY = input.y * 4 + 2
     if (input.type === "out") {
@@ -201,14 +243,14 @@ export class GraphView {
     if (input.type === "down") {
       const chip = this.chipAt(input.x, input.y)
       if (chip) {
-        this.toggle(chip.kind)
+        this.show({ type: "list", kind: chip.kind })
         return
       }
       const id = this.nodeAt(dotX, dotY)
       if (id) {
         this.selected = id
         this.hover = id
-        this.drag = { kind: "node", id, moved: false }
+        this.drag = { kind: "node", id, moved: false, x: input.x, y: input.y }
         return
       }
       this.drag = { kind: "pan", x: dotX, y: dotY, moved: false }
@@ -218,6 +260,7 @@ export class GraphView {
       if (this.drag.kind === "node") {
         const body = this.sim.body(this.drag.id)
         if (!body) return
+        if (!this.drag.moved && input.x === this.drag.x && input.y === this.drag.y) return
         if (!this.drag.moved) {
           this.drag.moved = true
           body.pinned = true
@@ -247,6 +290,10 @@ export class GraphView {
         const body = this.sim.body(drag.id)
         if (body) body.pinned = false
         this.sim.hold(false)
+        if (!drag.moved) {
+          this.hover = null
+          this.show({ type: "item", id: drag.id })
+        }
         return
       }
       if (!drag.moved) this.selected = null
@@ -255,6 +302,8 @@ export class GraphView {
 
   key(name: string): "handled" | "close" | "ignored" {
     this.animating = true
+    if (name === "q") return "close"
+    if (this.browsing) return this.browseKey(name)
     if (name === "escape") {
       if (this.selected || this.hover) {
         this.selected = null
@@ -263,8 +312,16 @@ export class GraphView {
       }
       return "close"
     }
-    if (name === "q") return "close"
     if (this.status.kind !== "ready") return "ignored"
+    if (OPEN_KEYS.has(name)) {
+      if (!this.selected) return "ignored"
+      this.show({ type: "item", id: this.selected })
+      return "handled"
+    }
+    if (name === "b") {
+      this.show({ type: "home" })
+      return "handled"
+    }
     if (name === "tab" || name === "shift+tab") {
       this.step(name === "tab" ? 1 : -1)
       return "handled"
@@ -283,7 +340,7 @@ export class GraphView {
       this.zoomAt(centre.x, centre.y, 0.8)
       return "handled"
     }
-    if (name === "f" || name === "0") {
+    if (name === "f") {
       this.auto = true
       return "handled"
     }
@@ -291,13 +348,192 @@ export class GraphView {
       this.sim.reheat(0.9)
       return "handled"
     }
-    const index = Number.parseInt(name, 10)
-    if (name.length === 1 && index >= 1 && index <= LEGEND_KINDS.length) {
-      const kind = LEGEND_KINDS[index - 1]
-      if (kind) this.toggle(kind)
+    const kind = this.kindForKey(name)
+    if (kind) {
+      this.toggle(kind)
       return "handled"
     }
     return "ignored"
+  }
+
+  get browsing(): boolean {
+    return this.status.kind === "ready" && this.browser.open
+  }
+
+  show(page: Page): void {
+    if (this.status.kind !== "ready") return
+    this.browser.visit(page)
+    this.follow = true
+    this.browseHover = -1
+    this.hover = null
+    this.animating = true
+  }
+
+  browse(): BrowseLayout | null {
+    const visit = this.browser.current
+    if (!visit || this.status.kind !== "ready") return null
+    const rows = pageRows(this.index, visit.page)
+    const links = rows.flatMap((row, position) => (row.type === "link" ? [position] : []))
+    const top = BROWSE_TOP
+    const height = Math.max(1, this.rows - 1 - this.legendRows - top)
+    visit.cursor = Math.max(0, Math.min(links.length - 1, visit.cursor))
+    const cursorRow = links[visit.cursor] ?? -1
+    if (this.follow && cursorRow >= 0) {
+      if (visit.cursor === 0) visit.scroll = 0
+      else if (cursorRow < visit.scroll) visit.scroll = cursorRow
+      else if (cursorRow >= visit.scroll + height) visit.scroll = cursorRow - height + 1
+    }
+    visit.scroll = Math.max(0, Math.min(Math.max(0, rows.length - height), visit.scroll))
+    return { rows, top, height, scroll: visit.scroll, cursorRow, hoverRow: this.browseHover, crumbs: this.crumbs() }
+  }
+
+  private crumbs(): Crumb[] {
+    const names = ["Map", ...this.browser.pages.map((page) => pageTitle(this.index, page))]
+    const room = Math.max(8, this.cols - 2)
+    let first = 1
+    const width = () => textWidth("Map") + (first > 1 ? CRUMB_GAP + 1 : 0) + names.slice(first).reduce((total, name) => total + CRUMB_GAP + Math.min(28, textWidth(name)), 0)
+    while (first < names.length - 1 && width() > room) first++
+    const crumbs: Crumb[] = [{ depth: 0, col: 1, width: textWidth("Map"), text: "Map" }]
+    let col = 1 + textWidth("Map")
+    if (first > 1) {
+      crumbs.push({ depth: first - 1, col: col + CRUMB_GAP, width: 1, text: "…" })
+      col += CRUMB_GAP + 1
+    }
+    for (let depth = first; depth < names.length; depth++) {
+      const text = clipText(names[depth] ?? "", Math.min(28, Math.max(4, room - col - CRUMB_GAP)))
+      crumbs.push({ depth, col: col + CRUMB_GAP, width: textWidth(text), text })
+      col += CRUMB_GAP + textWidth(text)
+    }
+    return crumbs
+  }
+
+  private kindForKey(name: string): NodeKind | undefined {
+    return name.length === 1 ? LEGEND_KINDS.find((kind) => legendKey(kind) === name) : undefined
+  }
+
+  private leave(): void {
+    const visit = this.browser.current
+    const id = visit?.page.type === "item" ? visit.page.id : null
+    this.browser.close()
+    this.browseHover = -1
+    const node = id ? this.index.nodes.get(id) : undefined
+    if (!node) return
+    if (this.hidden.delete(node.kind)) this.refresh()
+    this.select(node.id)
+  }
+
+  private stepBack(): void {
+    const visit = this.browser.current
+    const id = visit?.page.type === "item" ? visit.page.id : null
+    this.follow = true
+    this.browseHover = -1
+    if (this.browser.back()) return
+    if (id && this.nodes.has(id)) this.select(id)
+  }
+
+  private moveCursor(delta: number): void {
+    const visit = this.browser.current
+    if (!visit) return
+    visit.cursor = Math.max(0, visit.cursor + delta)
+    this.follow = true
+    this.browseHover = -1
+  }
+
+  private openCursor(): void {
+    const layout = this.browse()
+    const row = layout?.rows[layout.cursorRow]
+    if (row?.type === "link") this.show(row.page)
+  }
+
+  private browseKey(name: string): "handled" | "close" | "ignored" {
+    const layout = this.browse()
+    if (name === "escape" || name === "backspace" || name === "left" || name === "h") {
+      this.stepBack()
+      return "handled"
+    }
+    if (name === "]") {
+      if (this.browser.forward()) this.follow = true
+      return "handled"
+    }
+    if (name === "[") {
+      this.stepBack()
+      return "handled"
+    }
+    if (name === "m") {
+      this.leave()
+      return "handled"
+    }
+    if (name === "b") {
+      this.show({ type: "home" })
+      return "handled"
+    }
+    if (name === "up" || name === "k" || name === "shift+tab") {
+      this.moveCursor(-1)
+      return "handled"
+    }
+    if (name === "down" || name === "j" || name === "tab") {
+      this.moveCursor(1)
+      return "handled"
+    }
+    if (name === "pageup" || name === "pagedown") {
+      this.moveCursor((name === "pageup" ? -1 : 1) * Math.max(1, (layout?.height ?? 10) - 2))
+      return "handled"
+    }
+    if (name === "home" || name === "end") {
+      this.moveCursor(name === "home" ? -Infinity : 1e6)
+      return "handled"
+    }
+    if (OPEN_KEYS.has(name) || name === "right" || name === "l") {
+      this.openCursor()
+      return "handled"
+    }
+    const kind = this.kindForKey(name)
+    if (kind && this.counts[kind] > 0) {
+      this.show({ type: "list", kind })
+      return "handled"
+    }
+    return "ignored"
+  }
+
+  private browsePointer(input: PointerInput): void {
+    const layout = this.browse()
+    const visit = this.browser.current
+    if (!layout || !visit) return
+    const position = input.y - layout.top + layout.scroll
+    const inside = input.y >= layout.top && input.y < layout.top + layout.height
+    const row = inside ? layout.rows[position] : undefined
+    if (input.type === "out") {
+      this.browseHover = -1
+      return
+    }
+    if (input.type === "move") {
+      this.browseHover = row?.type === "link" ? position : -1
+      return
+    }
+    if (input.type === "scroll") {
+      this.follow = false
+      visit.scroll += (input.delta ?? 0) < 0 ? -3 : 3
+      return
+    }
+    if (input.type !== "down") return
+    const chip = this.chipAt(input.x, input.y)
+    if (chip) {
+      this.show({ type: "list", kind: chip.kind })
+      return
+    }
+    if (input.y === 1) {
+      const crumb = layout.crumbs.find((entry) => input.x >= entry.col && input.x < entry.col + entry.width)
+      if (!crumb) return
+      if (crumb.depth === 0) this.leave()
+      else {
+        this.browser.rewind(crumb.depth)
+        this.follow = true
+      }
+      return
+    }
+    if (row?.type !== "link") return
+    visit.cursor = layout.rows.slice(0, position).filter((entry) => entry.type === "link").length
+    this.show(row.page)
   }
 
   toggle(kind: NodeKind): void {
@@ -349,7 +585,7 @@ export class GraphView {
   private layoutChips(): void {
     const texts = LEGEND_KINDS.filter((kind) => this.counts[kind] > 0).map((kind, index) => ({
       kind,
-      text: `${LEGEND_KINDS.indexOf(kind) + 1} ${KIND_LABELS[kind].many} ${this.counts[kind]}`,
+      text: `${legendKey(kind)} ${KIND_LABELS[kind].many} ${this.counts[kind]}`,
       index,
     }))
     const placed: { kind: NodeKind; col: number; line: number; width: number; text: string }[] = []

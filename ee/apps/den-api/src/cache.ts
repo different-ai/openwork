@@ -8,6 +8,7 @@ import { createHash } from "node:crypto"
 import Redis from "ioredis"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { appLogger } from "./observability/logger.js"
 import { createBoundedTtlCache } from "./feature-cache.js"
 import { bumpGeneration, readManyThroughGeneration, readThroughGeneration, type GenerationCacheEntry } from "./generation-cache.js"
 import { roleIncludesOwner } from "./organization-member-guards.js"
@@ -145,9 +146,60 @@ export const CACHE_REDIS_OPTIONS = {
   connectTimeout: 2_000,
   commandTimeout: 2_000,
 } as const
+export type RedisCacheConfigSummary =
+  | {
+      enabled: false
+    }
+  | {
+      enabled: true
+      scheme: "redis" | "rediss" | null
+      host: string | null
+      port: number | null
+      tls: boolean
+    }
+
+export function describeRedisCacheConfig(redisUrl: string | null | undefined): RedisCacheConfigSummary {
+  const trimmed = redisUrl?.trim()
+  if (!trimmed) return { enabled: false }
+  try {
+    const parsed = new URL(trimmed)
+    const scheme = parsed.protocol === "rediss:" ? "rediss" : parsed.protocol === "redis:" ? "redis" : null
+    const parsedPort = parsed.port ? Number(parsed.port) : scheme ? 6379 : null
+    return {
+      enabled: true,
+      scheme,
+      host: parsed.hostname || null,
+      port: parsedPort !== null && Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : null,
+      tls: scheme === "rediss",
+    }
+  } catch {
+    return {
+      enabled: true,
+      scheme: null,
+      host: null,
+      port: null,
+      tls: false,
+    }
+  }
+}
+
 const redisClient = env.databaseRedisUrl
   ? new Redis(env.databaseRedisUrl, CACHE_REDIS_OPTIONS)
   : null
+
+const redisConfigSummary = describeRedisCacheConfig(env.databaseRedisUrl)
+
+redisClient?.once("ready", () => {
+  appLogger.info("redis cache connected", {
+    component: "cache",
+    ...(redisConfigSummary.enabled ? {
+      scheme: redisConfigSummary.scheme,
+      host: redisConfigSummary.host,
+      port: redisConfigSummary.port,
+      tls: redisConfigSummary.tls,
+    } : {}),
+  })
+})
 
 redisClient?.on("error", (error) => {
   console.error("openwork_cache_redis_error", error)

@@ -109,12 +109,21 @@ openwork computers create --everyone
 openwork computers create --members sam@example.com --size large
 openwork computers sizes
 openwork computers stop sam@example.com
+openwork computers create --name build-box
+openwork computers grant build-box sam@example.com
+openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grants build-box
+openwork computers revoke build-box sam@example.com
+openwork opencode-config publish secops ./opencode.json
+openwork opencode-config assign secops --teams "SecOps Pilot"
+openwork opencode-config status secops
 ```
 
 Commands that give something to people say who it is for: `--everyone`,
 `--teams <ids-or-names>` or `--members <emails>`. With none of them the command
 stops, so a change never reaches more people than you asked for.
 
+- **`opencode-config`** publishes an OpenCode config file for the organization and assigns it to everyone, teams or people. For the people it reaches it replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions; the other Agent permissions still apply. `opencode-config status` shows, for each person, whether their desktop app has applied it. A file can add plugins and MCP servers, which run code on those people's computers. Preview: off until it is turned on for the organization.
 - **`members add`** invites many people at once: addresses on the command line,
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only
@@ -160,12 +169,27 @@ stops, so a change never reaches more people than you asked for.
   stopped. The command asks first unless you pass `--force`. It needs admin
   computer stop turned on for the organization and the **Disconnect team
   computers** permission.
+- **`computers create --name`** records a shared computer that belongs to the
+  organization instead of to a person. The name is lowercase letters, digits
+  and hyphens and is unique in the organization; asking for a name that exists
+  changes nothing. It does not take `--everyone`, `--teams` or `--members`.
+  No machine is started, and nobody can open a shared computer yet: the
+  command stores the computer so that it can be granted.
+- **`computers grant`** grants one shared computer to one member, named by
+  email, or to one agent with `--agent`. **`computers revoke`** ends that
+  grant and asks first unless you pass `--force`. **`computers grants`** lists
+  the shared computers, or with a name who that computer is granted to. A
+  member's own computer can never be granted, and teams cannot be granted.
+  These need shared computer grants turned on for the organization; creating,
+  granting and revoking need the **Set up cloud computers** permission, and
+  listing needs **View team computers**.
 
 ## Agents
 
 ```bash
 openwork agents create "Accounting Bot" --brief "Close the books each month." --connectors erp --budget 80
 openwork agents computer "Accounting Bot" on
+openwork agents connectors add "Accounting Bot" "Acme Tracker"
 openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri
 openwork agents run "Accounting Bot"
 openwork agents list --all
@@ -183,6 +207,15 @@ Agents need to be on for the organization.
   computer, never a member's, and it needs computers for agents turned on for
   the organization. The change applies from the agent's next run; on an agent
   shared with you it waits for its owner's approval.
+- **`agents connectors add`** lets an agent use one more connector, and
+  **`remove`** stops it, without touching the agent's other tool settings.
+  Name the connector by its name or its id. The agent's owner must be able to
+  use the connector and have it connected, and a connector your organization
+  blocks for agents is refused. The change applies from the agent's next run;
+  on an agent shared with you it waits for its owner's approval. Both need
+  connector changes for agents turned on for the organization.
+  **`agents connectors list`** shows each connector and whether the agent can
+  use it.
 - **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
   `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
   is in `--timezone`, or this computer's zone. On an agent shared with you, the
@@ -195,6 +228,33 @@ Agents need to be on for the organization.
   someone at the limit archives one before making another, and the agents
   people already have are kept when the limit is lowered.
 - **`agents list --all`**, **`limit`**, **`pause`** and **`resume`** are for admins.
+
+### An agent in a Slack channel
+
+```bash
+openwork agents slack add "Accounting Bot" --channel C0123ABCD
+openwork agents slack list "Accounting Bot"
+openwork agents slack remove "Accounting Bot" --channel C0123ABCD
+```
+
+Agents in Slack channels need to be on for the organization, and the
+organization needs Slack connected.
+
+- **`agents slack add`** sends mentions of the bot in one channel to this
+  agent. Give the channel by its id (`C0123ABCD`), found at the bottom of the
+  channel's details in Slack; names are not accepted. Invite the bot to the
+  channel in Slack first: `/invite @openwork`. A channel has one agent; an
+  agent can be in several channels.
+- Someone who mentions the bot in that channel is let through only when they
+  can already use the agent: its owner, a person it is shared with, or a
+  member of a team or organization it is shared with. Everyone else gets one
+  private line saying they have no access, and nothing runs.
+- Agents do not answer in channels yet. A person who is let through is told so
+  privately, and nothing runs for their message either.
+- **`agents slack remove`** asks before it stops sending the channel's mentions
+  to the agent; pass `--force` to skip the question.
+- You need to be the agent's owner or a manager, hold the Manage connections
+  permission and have signed in recently to add or remove a channel.
 
 ## Configuration as a file
 
