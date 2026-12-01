@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED, desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
-import { PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
+import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import type { ServerConfig } from "./types.js";
 import { isRecord } from "./workspace-kv-store.js";
@@ -601,16 +601,27 @@ class ManagedDesktopPolicy {
     return this.organizationFeatureEnabled("privateValues");
   }
 
-  async privateValuePolicy(): Promise<{ enabled: boolean; rules: AgentPermissionRule[] }> {
+  async privateValuePolicy(): Promise<{ enabled: boolean; scope: { baseUrl: string; organizationId: string; memberId: string } | null; rules: AgentPermissionRule[] }> {
     const session = this.session;
     const generation = this.generation;
-    if (!session || !await this.privateValuesEnabled()) return { enabled: false, rules: [] };
+    if (!session || !await this.privateValuesEnabled()) return { enabled: false, scope: null, rules: [] };
     const policy = desktopConfigSchema.parse(await this.readDenJson(session, "/v1/me/desktop-config", generation));
     this.identityChanged(generation);
-    return { enabled: true, rules: agentPermissionRulesForActions(agentPermissionRulesOf(policy), AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS) };
+    const member = policy.browserUploadPermissions;
+    const scope = member?.enabled && member.organizationId === session.orgId && member.memberId
+      ? { baseUrl: session.baseUrl, organizationId: member.organizationId, memberId: member.memberId } : null;
+    return { enabled: true, scope, rules: agentPermissionRulesForActions(agentPermissionRulesOf(policy), AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS) };
   }
 
-  async recordPrivateValueFill(report: PrivateValueFillReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
+  recordPrivateValueFill(report: PrivateValueFillReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
+    return this.reportPrivateValues(PRIVATE_VALUE_FILLS_ROUTE, report);
+  }
+
+  recordPrivateValueEvent(report: PrivateValueEventReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
+    return this.reportPrivateValues(PRIVATE_VALUE_EVENTS_ROUTE, report);
+  }
+
+  private async reportPrivateValues(route: string, report: PrivateValueFillReport | PrivateValueEventReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return { ok: false, code: "not_signed_in" };
@@ -618,7 +629,7 @@ class ManagedDesktopPolicy {
       if (attempt > 0) await delay(100 * attempt);
       if (generation !== this.generation) return { ok: false, code: "policy_identity_changed" };
       try {
-        const response = await externalFetch(`${session.baseUrl}${PRIVATE_VALUE_FILLS_ROUTE}`, {
+        const response = await externalFetch(`${session.baseUrl}${route}`, {
           method: "POST",
           headers: {
             Accept: "application/json", "Content-Type": "application/json",

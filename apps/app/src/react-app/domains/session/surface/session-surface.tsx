@@ -133,7 +133,7 @@ import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
-import { useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
+import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
 import { ComposerSubagentTracker, useComposerRemoteTasks, useComposerSubagentParts } from "@/react-app/domains/session/surface/composer/composer-subagent-tracker";
@@ -2681,6 +2681,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const handleSteer = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
+    clearPrivateInput(props.sessionId);
     setSteering(true);
     const phase = getQueuedDrainState(props.sessionId).phase;
     if (phase.kind === "sending" || autoSending) {
@@ -2716,6 +2717,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const drain = getQueuedDrainState(props.sessionId);
     if (drain.phase.kind !== "ready" && drain.phase.kind !== "halted" && drain.phase.itemId === id) return;
     const steer = item.steer ?? { owner: sessionOwner, generation, agent: getSessionAgentSelection(props.sessionId, props.selectedAgent) };
+    clearPrivateInput(props.sessionId);
     useComposerStateStore.getState().requestQueuedDraftSend(props.sessionId, id, steer);
     if (canAdmitNextQueuedItem(drain, true) || (drain.phase.kind !== "ready" && drain.phase.kind !== "halted")) return;
     if (!claimQueuedSend(props.sessionId, item.id, true)) return;

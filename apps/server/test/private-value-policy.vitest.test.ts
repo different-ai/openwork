@@ -19,7 +19,7 @@ const OTHER_RULES = [
   { action: "webfetch", resource: "*.example.com", effect: "allow", source: "Everyone" },
 ];
 const said: (string | null)[] = [];
-const den: { features: { privateValues: boolean }; rules: unknown; status: number } = { features: { privateValues: true }, rules: [...OTHER_RULES, ...VALUE_RULES], status: 200 };
+const den: { features: { privateValues: boolean }; rules: unknown; status: number; member: unknown } = { features: { privateValues: true }, rules: [...OTHER_RULES, ...VALUE_RULES], status: 200, member: undefined };
 const cleanup: (() => unknown)[] = [];
 let temp = "";
 let base = "";
@@ -33,7 +33,7 @@ beforeAll(async () => {
     if (path === "/v1/org") return Response.json({ features: den.features });
     if (path !== "/v1/me/desktop-config") return new Response(null, { status: 404 });
     said.push(request.headers.get(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER));
-    return den.status === 200 ? Response.json({ agentPermissions: { rules: den.rules } }) : new Response(null, { status: den.status });
+    return den.status === 200 ? Response.json({ agentPermissions: { rules: den.rules }, ...(den.member ? { browserUploadPermissions: den.member } : {}) }) : new Response(null, { status: den.status });
   } });
   cleanup.push(() => organization.stop());
   denUrl = `http://127.0.0.1:${organization.port}`;
@@ -60,24 +60,24 @@ async function read(headers: Record<string, string> = { authorization: `Bearer $
 
 test("signed out, private values are off and the organization is never asked", async () => {
   expect((await read({})).status).toBe(401);
-  expect(await read()).toEqual({ status: 200, json: { enabled: false, rules: [] } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [] } });
   expect(said).toEqual([]);
 });
 
 test("with the rollout on, the answer is the organization's private-value rules alone, read as a desktop that understands them", async () => {
   await managedDesktopPolicy(config).setSession({ baseUrl: denUrl, orgId: "org_fixture", token: "fixture-den-token" });
   said.length = 0;
-  expect(await read()).toEqual({ status: 200, json: { enabled: true, rules: VALUE_RULES } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES } });
   expect(said.at(-1)).toBe("1");
   den.rules = OTHER_RULES;
-  expect(await read()).toEqual({ status: 200, json: { enabled: true, rules: [] } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: [] } });
 });
 
 test("with the rollout off, nothing is on and no rule is returned", async () => {
   den.rules = [...OTHER_RULES, ...VALUE_RULES];
   den.features.privateValues = false;
   try {
-    expect(await read()).toEqual({ status: 200, json: { enabled: false, rules: [] } });
+    expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [] } });
   } finally { den.features.privateValues = true; }
 });
 
@@ -89,5 +89,17 @@ test("rules that could not be read or understood are never an answer of on with 
     expect(JSON.stringify(answer.json)).not.toContain('"enabled":true');
   }
   Object.assign(den, { status: 200, rules: VALUE_RULES });
-  expect(await read()).toEqual({ status: 200, json: { enabled: true, rules: VALUE_RULES } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES } });
+});
+
+test("the member a kept choice belongs to is named only as the organization verified it for this sign-in", async () => {
+  try {
+    den.member = { enabled: true, organizationId: "org_fixture", memberId: "member_fixture" };
+    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: { baseUrl: denUrl, organizationId: "org_fixture", memberId: "member_fixture" }, rules: VALUE_RULES } });
+    den.member = { enabled: true, organizationId: "org_other", memberId: "member_fixture" };
+    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES } });
+    den.features.privateValues = false;
+    den.member = { enabled: true, organizationId: "org_fixture", memberId: "member_fixture" };
+    expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [] } });
+  } finally { den.member = undefined; den.features.privateValues = true; }
 });

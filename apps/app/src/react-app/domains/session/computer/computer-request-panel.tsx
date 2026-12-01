@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { settingsNavigationFromPathname } from "@/react-app/shell/workspace-routes"
 
 import { browserSecretKindLabel } from "../panel/browser-secrets"
+import { usePrivateInputCleared } from "./computer-store"
 
 function appLabel(appId: string | undefined) {
   const name = appId?.split(".").filter(Boolean).at(-1)
@@ -260,11 +261,12 @@ function valuePlace(field: string) {
 }
 
 function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: string; request: ComputerRequest; site: string | undefined; use: PrivateValueUse | undefined; fills: PrivateValueFill[] }) {
-  const [busy, setBusy] = useState<"allow" | "always" | "dismiss" | null>(null)
+  const [busy, setBusy] = useState<"allow" | "always" | "always_everywhere" | "dismiss" | null>(null)
   const [error, setError] = useState("")
   const [switched, setSwitched] = useState<boolean[]>(() => fills.map(() => false))
   const [filled, setFilled] = useState<boolean[]>(() => fills.map(() => false))
   const [keep, setKeep] = useState<boolean[]>(() => fills.map(() => false))
+  const [remember, setRemember] = useState<boolean[]>(() => fills.map(() => false))
   const handles = useRef<Array<SecretFieldHandle | null>>([])
   const formId = useId()
   const at = (index: number, value: boolean) => (current: boolean[]) => current.map((item, position) => position === index ? value : item)
@@ -275,7 +277,10 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
   const pasting = typed.some(Boolean)
   const ready = typed.every((needed, index) => !needed || filled[index] === true)
 
-  async function answer(next: "allow" | "always" | "dismiss") {
+  const canRemember = request.credential?.remember === true
+  const remembering = fills.map((fill, index) => canRemember && remember[index] === true && fill.command !== undefined && fill.remembered !== true && !typed[index])
+
+  async function answer(next: "allow" | "always" | "always_everywhere" | "dismiss") {
     if (busy || (next !== "dismiss" && !ready)) return
     setBusy(next)
     setError("")
@@ -283,7 +288,8 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
       const given = next !== "dismiss" && pasting
         ? { values: typed.map((needed, index) => needed ? handles.current[index]?.take() ?? null : null), keep: typed.map((needed, index) => needed && keep[index] === true && fills[index]?.ask !== undefined) }
         : {}
-      await desktopBridge.computerAnswerRequest({ sessionId, answer: next, id: request.id, ...given })
+      const remembered = next !== "dismiss" && remembering.some(Boolean) ? { remember: remembering } : {}
+      await desktopBridge.computerAnswerRequest({ sessionId, answer: next, id: request.id, ...given, ...remembered })
     } catch (cause) {
       setError(`That wasn't saved. ${cause instanceof Error ? cause.message : String(cause)}`)
     } finally {
@@ -318,7 +324,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
     : `OpenWork types what you kept for this chat into the page. Check the address is the site you meant.`
   const keptUse = use !== undefined && fills.some((fill) => fill.unlock === undefined && fill.ask !== undefined && fill.kept === true)
   const always = where !== null && request.standing !== false && !pasting
-  const covered = !use || !keptUse ? null : revealHidden(use.kind === "run" ? use.command[0]?.split(/[\\/]/).pop() ?? "" : use.origin.replace(/^https:\/\//, ""))
+  const everywhere = always && request.credential?.everywhere === true
   return (
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential" data-credential="values">
       <div className="flex flex-col gap-3 px-4 py-3">
@@ -370,6 +376,15 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
                         handleRef={(handle) => { handles.current[index] = handle }}
                         onValueChange={(has) => setFilled(at(index, has))} onSubmit={() => void answer("allow")} />
                     ) : null}
+                    {!asked && !key && fill.remembered === true && !typed[index] ? (
+                      <div className="text-[12px] leading-5 text-dls-secondary" data-testid="session-computer-credential-remembered">You asked OpenWork to remember this command. You are still asked before each use.</div>
+                    ) : null}
+                    {where && canRemember && !asked && !key && fill.remembered !== true && !typed[index] ? (
+                      <label className="flex items-center gap-2 text-[12px] leading-5 text-dls-secondary">
+                        <Checkbox checked={remember[index] === true} disabled={busy !== null} data-testid="session-computer-credential-remember" onCheckedChange={(checked) => setRemember(at(index, checked === true))} />
+                        Remember this command for other chats. It is listed in Settings, and you are still asked each time.
+                      </label>
+                    ) : null}
                     {where && typed[index] && asked && canKeep ? (
                       <label className="flex items-center gap-2 text-[12px] leading-5 text-dls-secondary">
                         <Checkbox checked={keep[index] === true} disabled={busy !== null} data-testid="session-computer-credential-keep" onCheckedChange={(checked) => setKeep(at(index, checked === true))} />
@@ -393,7 +408,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
                 <EyeOff size={14} strokeWidth={1.9} className="mt-[3px] shrink-0" aria-hidden="true" />
                 <span>
                   The model never sees {fills.length === 1 ? "this value" : "these values"}.
-                  {always && covered ? <> Always covers any {sent ? "request to" : "command that starts with"} <span dir="ltr" style={{ unicodeBidi: "bidi-override" }} className="wrap-anywhere font-mono" data-testid="session-computer-credential-covered">{covered.parts}</span> with {fields === 1 ? "this value" : "these values"} in this chat.</> : null}
+                  {always ? <span data-testid="session-computer-credential-covered"> Always covers exactly {use ? (sent ? "this request" : "this command") : one ? "this source into this field on this site" : "these sources into these fields on this site"}{keptUse ? (fields === 1 ? " with the value you kept" : " with the values you kept") : ""}, and nothing else.{everywhere ? " In every chat, it is kept on this computer until you remove it in Settings." : ""}</span> : null}
                 </span>
               </div>
             ) : null}
@@ -403,7 +418,8 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button type="button" variant="ghost" size="sm" disabled={busy !== null} aria-busy={busy === "dismiss"} data-testid="session-computer-credential-dismiss" onClick={() => void answer("dismiss")}>{use ? (sent ? "Don't send" : "Don't run") : running > 0 && !pastingField ? "Don't run" : "Don't fill"}</Button>
-          {always ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} aria-busy={busy === "always"} data-testid="session-computer-credential-always" onClick={() => void answer("always")}>{!use || (keptUse && sent) ? "Always for this site in this chat" : keptUse ? "Always for this program in this chat" : sent ? "Always for this request in this chat" : "Always for this command in this chat"}</Button> : null}
+          {everywhere ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} aria-busy={busy === "always_everywhere"} data-testid="session-computer-credential-always-everywhere" onClick={() => void answer("always_everywhere")}>Always, in every chat</Button> : null}
+          {always ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} aria-busy={busy === "always"} data-testid="session-computer-credential-always" onClick={() => void answer("always")}>{!use ? "Always for this site in this chat" : sent ? "Always for this request in this chat" : "Always for this command in this chat"}</Button> : null}
           {where ? <Button type="button" size="sm" disabled={busy !== null || !ready} aria-busy={busy === "allow"} data-testid="session-computer-credential-allow" onClick={() => void answer("allow")}>{use ? (sent ? "Send" : "Run") : running > 0 ? "Run and fill" : "Fill"}</Button> : null}
         </div>
       </div>
@@ -412,9 +428,10 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
 }
 
 export function ComputerRequestPanel({ sessionId, request }: { sessionId: string; request: ComputerRequest }) {
+  const cleared = usePrivateInputCleared(sessionId)
   if (request.reason === "script" && request.script) return <ScriptRequest sessionId={sessionId} request={request} script={request.script} />
   if (request.reason === "files" && request.files) return <FilesRequest sessionId={sessionId} request={request} files={request.files} />
-  if (request.reason === "credential" && request.credential?.fills) return <ValuesRequest sessionId={sessionId} request={request} site={request.credential.site} use={request.credential.use} fills={request.credential.fills} />
+  if (request.reason === "credential" && request.credential?.fills) return <ValuesRequest key={`${sessionId}\n${request.id}\n${cleared}`} sessionId={sessionId} request={request} site={request.credential.site} use={request.credential.use} fills={request.credential.fills} />
   if (request.reason === "credential" && request.credential?.secret) return <SecretRequest sessionId={sessionId} request={request} site={request.credential.site} secret={request.credential.secret} />
   if (request.reason === "credential" && request.credential) return <CredentialRequest sessionId={sessionId} request={request} credential={request.credential} />
   return <SetupRequest sessionId={sessionId} request={request} />

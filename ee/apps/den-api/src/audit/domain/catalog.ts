@@ -32,6 +32,9 @@ export const domainChangeEmitters: Readonly<Record<string, string>> = {
   "web_origin.approved": "audit/domain/web-origins.ts", "web_origin.removed": "audit/domain/web-origins.ts",
   "private_value.filled": "audit/domain/private-values.ts", "private_value.fill_declined": "audit/domain/private-values.ts",
   "private_value.fill_refused": "audit/domain/private-values.ts",
+  "private_value.always_granted": "audit/domain/private-values.ts", "private_value.always_revoked": "audit/domain/private-values.ts",
+  "private_value.command_remembered": "audit/domain/private-values.ts", "private_value.command_forgotten": "audit/domain/private-values.ts",
+  "private_value.terminal_source_removed": "audit/domain/private-values.ts",
   "permission_set.created": "audit/domain/permissions.ts", "permission_set.permissions_changed": "audit/domain/permissions.ts", "permission_set.archived": "audit/domain/permissions.ts",
   "permission_set.renamed": "audit/domain/permissions.ts", "permission_set.teams_changed": "audit/domain/permissions.ts",
   "permission_set.members_changed": "audit/domain/permissions.ts",
@@ -52,6 +55,8 @@ export const domainChangeEmitters: Readonly<Record<string, string>> = {
 export const domainEventCategories: Readonly<Record<string, "security" | "access">> = {
   "session.sign_in_failed": "security", "account.provider_token.accessed": "access",
   "private_value.filled": "access", "private_value.fill_declined": "access", "private_value.fill_refused": "security",
+  "private_value.always_granted": "access", "private_value.always_revoked": "access",
+  "private_value.command_remembered": "access", "private_value.command_forgotten": "access", "private_value.terminal_source_removed": "security",
 }
 
 export const domainChangeEventTypes: readonly string[] = Object.keys(domainChangeEmitters).sort()
