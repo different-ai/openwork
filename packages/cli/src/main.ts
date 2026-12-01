@@ -87,6 +87,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
+    create: { usage: `computers create ${AUDIENCE_USAGE}`, summary: "Set up a cloud computer for everyone, teams or people who have none", run: computers.create },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
     remove: { usage: "computers remove <id> [--force]", summary: "Take a disconnected computer off the list", run: computers.remove },
   },
