@@ -59,12 +59,17 @@ openwork computers create --name build-box
 openwork computers create --name render-box --size large
 openwork computers grant build-box priya@acme.test
 openwork computers grant build-box --agent "Build helper"
+openwork computers grant build-box --team Data
+openwork computers create --name data-box --team Data
 openwork computers grants
 openwork computers grants build-box
 openwork computers revoke build-box priya@acme.test
+openwork computers revoke build-box --team Data
 ```
 
-`computers create --name` does not take `--everyone`, `--teams` or `--members`. `computers revoke` asks first unless `--force` is passed, and sends nothing when the grant is not there.
+`computers create --name` does not take `--everyone`, `--teams` or `--members`. `computers create --name <name> --team <team>` creates the computer and then grants it to that team; a team that does not exist stops the command before anything is sent. `computers revoke` asks first unless `--force` is passed, and sends nothing when the grant is not there.
+
+A team grant covers whoever is in the team at the time of the access check. Someone who joins the team later is covered, and someone who leaves the team or the organization is not. A team grant and a member's own grant are separate: revoking one leaves the other in place. Deleting a team removes its grants.
 
 ## Who can use it
 
@@ -73,21 +78,21 @@ openwork computers revoke build-box priya@acme.test
 - Any member can list the shared computers granted to themselves, and sees only those.
 - Creating a shared computer needs OpenWork Web for the organization and a deployment with cloud computers.
 - Computers, members and agents are looked up inside the caller's organization only.
-- Grants are made to one member or one agent at a time. An agent is granted through its own membership, so it is checked the same way a person is.
+- Grants are made to one member, one agent or one team at a time. An agent is granted through its own membership, so it is checked the same way a person is.
 - Agents are not offered these actions.
 
 ## Turn it on
 
 Turn on `computerGrants` for the organization in the feature settings. A `size` on a shared computer also needs `computerSizes`.
 
-While the feature is off, the six routes answer 404 `feature_disabled`, the access check lets nobody in through a grant, and every other answer is what it was before.
+While the feature is off, the eight routes answer 404 `feature_disabled`, the access check lets nobody in through a grant, and every other answer is what it was before.
 
 ## Not built
 
 - **Reaching a shared computer.** No route starts one, makes its access tokens or opens a session on it. The places a member reaches a cloud computer today (opening it, remote sessions, routines, cloud coding) all look up the caller's own computer and cannot name another one. The new form of the access check has no caller in the product.
 - **Keeping people apart on one computer.** A cloud computer is prepared with its owner's model credentials, connector sign-ins and files. A shared computer has no owner, and nothing yet decides whose credentials it runs with or keeps several members' work separate. This has to be designed before anyone is connected.
 - **Stopping an idle shared computer.** The idle check asks whether the owner has work running. It has no answer for a computer with several users.
-- **Team grants.** A grant names one member or one agent. A team cannot be granted.
+- **Agents in a granted team.** The team path checks that the member is current and is not the setup agent. Whether an agent that is a member of a granted team should be covered has not been decided.
 - **Checking OpenWork Web for the person granted.** It is checked for the organization when the computer is created, not for each member at grant time.
 - **Deleting or renaming a shared computer.**
 - **A shared marker in the computer list.** In `GET /v1/org/computers` a shared computer appears under its name with no owner.

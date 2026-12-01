@@ -95,10 +95,10 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
-    create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
+    create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
     sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
-    grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name>", summary: "Grant a shared computer to one member or one agent", run: computers.grant },
-    revoke: { usage: "computers revoke <id-or-name> <email> [--force] | computers revoke <id-or-name> --agent <id-or-name> [--force]", summary: "End a member's or an agent's grant on a shared computer", run: computers.revoke },
+    grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name> | computers grant <id-or-name> --team <id-or-name>", summary: "Grant a shared computer to one member, one agent or one team", run: computers.grant },
+    revoke: { usage: "computers revoke <id-or-name> <email> [--force] | computers revoke <id-or-name> --agent <id-or-name> [--force] | computers revoke <id-or-name> --team <id-or-name> [--force]", summary: "End a member's, an agent's or a team's grant on a shared computer", run: computers.revoke },
     grants: { usage: "computers grants [<id-or-name>]", summary: "List the shared computers, or who one is granted to", run: computers.grants },
     stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
