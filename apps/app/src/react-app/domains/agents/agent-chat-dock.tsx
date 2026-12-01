@@ -1,5 +1,5 @@
 import type { PersonalAgentDetail, PersonalAgentRequest } from "@openwork/types/den/personal-agents";
-import { useContext, type ReactNode } from "react";
+import { useContext, useRef, type ReactNode } from "react";
 
 import { t } from "@/i18n";
 import { TextComposerSlot, type ComposerQuestion } from "@/react-app/kernel/text-composer-slot";
@@ -63,6 +63,7 @@ function AgentDockApproval({ sessionId, onApprovalAllowed }: { sessionId: string
   const runs = useAgentRunsQuery(runtime, agentId, active);
   const actions = useAgentActions(runtime);
   const panel = useAgentChatStore((state) => state.panel);
+  const allowedInBatch = useRef<{ chatRequestId: string | null; runId: string | null }>({ chatRequestId: null, runId: null });
   if (!runtime || !chat || !agent || !agentId) return null;
   const choosing = panel?.view === "settings" && panel.chatKey === agentChatKey(chat, chat.sessionId);
   const request = (requests.data ?? []).filter((entry) => canDecideAgentToolRequest(entry) && isVisibleAgentRequest(agent, entry) && !isBeingChosen(agent, entry, choosing))
@@ -72,19 +73,31 @@ function AgentDockApproval({ sessionId, onApprovalAllowed }: { sessionId: string
     {request && <div data-composer-interaction="permission" className="px-4">
       <AgentToolDecision key={agentChatKey(runtime, request.id)} runtime={runtime} agent={agent} request={request}
         onChooseTools={() => useAgentChatStore.getState().setPanel(agentChatKey(chat, chat.sessionId), "settings")}
-        onAllowed={() => {
-        if (!request.requestedByCaller) return;
-        if (!request.runId) {
+        onDecided={(allowed) => {
+          if (!request.requestedByCaller) return;
+          if (!request.runId) {
+            if (allowed) allowedInBatch.current.chatRequestId = request.id;
+            const morePending = (requests.data ?? []).some((entry) =>
+              entry.id !== request.id && !entry.runId && entry.requestedByCaller && canDecideAgentToolRequest(entry) && isVisibleAgentRequest(agent, entry) && !isBeingChosen(agent, entry, choosing));
+            const toContinue = allowedInBatch.current.chatRequestId;
+            if (!morePending && toContinue) {
+              allowedInBatch.current.chatRequestId = null;
+              onApprovalAllowed?.(toContinue);
+            }
+            return;
+          }
+          if (allowed) allowedInBatch.current.runId = request.runId;
           const morePending = (requests.data ?? []).some((entry) =>
-            entry.id !== request.id && entry.requestedByCaller && canDecideAgentToolRequest(entry) && isVisibleAgentRequest(agent, entry) && !isBeingChosen(agent, entry, choosing));
-          if (!morePending) onApprovalAllowed?.(request.id);
-          return;
-        }
-        const previousRun = runs.data?.find((run) => run.id === request.runId);
-        const firstRoutine = agent.routines.find((routine) => routine.state !== "archived");
-        const routineId = previousRun?.automationId ?? (request.runId === chat.firstRunId ? chat.routineId : null) ?? firstRoutine?.id;
-        actions.runNow.mutate({ agentId, routineId });
-      }} />
+            entry.id !== request.id && entry.runId === request.runId && entry.requestedByCaller && canDecideAgentToolRequest(entry) && isVisibleAgentRequest(agent, entry) && !isBeingChosen(agent, entry, choosing));
+          const runIdToRerun = allowedInBatch.current.runId;
+          if (!morePending && runIdToRerun) {
+            allowedInBatch.current.runId = null;
+            const previousRun = runs.data?.find((run) => run.id === runIdToRerun);
+            const firstRoutine = agent.routines.find((routine) => routine.state !== "archived");
+            const routineId = previousRun?.automationId ?? (runIdToRerun === chat.firstRunId ? chat.routineId : null) ?? firstRoutine?.id;
+            actions.runNow.mutate({ agentId, routineId });
+          }
+        }} />
     </div>}
     {runQueueMessage && <p role="status" className="px-4 pt-2 text-xs text-dls-secondary">{runQueueMessage}</p>}
   </>;

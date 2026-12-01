@@ -2638,6 +2638,24 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     void handleSend();
   }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, sessionModelUnavailable, sessionModelPending, props.sessionId, sessionOwner]);
 
+  const continueAfterChatApproval = useCallback(() => {
+    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
+    const message = "Approved — continue with the previous request.";
+    const syntheticComposer: ComposerSessionState = {
+      draft: message,
+      attachments: [],
+      mentions: {},
+      pasteParts: [],
+      revertMessageId: null,
+    };
+    if (chatStreaming || sending) {
+      const queuedDraft = withoutRevertTarget(buildDraft(message, [], syntheticComposer));
+      if (queuedDraft) appendQueuedDraft(props.sessionId, queuedDraft);
+      return;
+    }
+    void handleSend(syntheticComposer);
+  }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, props.opencodeBaseUrl, props.sessionId, sending]);
+
   const handleQueue = useCallback((steer = false) => {
     if (getComposerRevertMessageId(useComposerStateStore.getState(), props.sessionId)) {
       void handleSend();
@@ -4174,7 +4192,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   />
                   </div>
                 ) : null}
-                {approvalsEnabled && !archived && extensions.renderChatApprovalDock?.(completedAt, props.isControlTarget)}
+                {approvalsEnabled && !archived && extensions.renderChatApprovalDock?.(completedAt, props.isControlTarget, continueAfterChatApproval)}
               </div>
             ) : null
           }

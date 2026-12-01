@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole } from "lucide-react";
 import type { PersonalAgentStandingChat, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
 
+import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
@@ -59,9 +60,22 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     mutationFn: ({ input }: ThreadSend) => runtime.client.sendPersonalAgentThreadMessage(runtime.organizationId, agentId, input),
     retry: false,
     onMutate: () => queryClient.cancelQueries({ queryKey }),
-    onError: (_error, { input }) => setText((current) => current.trim() ? current : input.message),
+    onError: (error, { input }) => {
+      const isApprovalContinue = input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX);
+      if (isApprovalContinue && error instanceof DenApiError && error.status === 409 && error.code === "personal_agent_chat_busy") {
+        if (!held.current || held.current.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+          hold({ input, createdAt: Date.now() });
+        }
+        return;
+      }
+      if (!isApprovalContinue) {
+        setText((current) => current.trim() ? current : input.message);
+      }
+    },
     onSuccess: ({ turn }) => {
-      setText((current) => current.trim() === turn.message ? "" : current);
+      if (!turn.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+        setText((current) => current.trim() === turn.message ? "" : current);
+      }
       queryClient.setQueryData<PersonalAgentStandingChat>(queryKey, (data) => {
         if (data?.turns.some((entry) => entry.clientMessageId === turn.clientMessageId)) return data;
         return { turns: [...(data?.turns ?? []), turn] };
@@ -90,13 +104,19 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       return data;
     },
     retry: false,
-    refetchInterval: (query) => query.state.data?.turns.some((turn) => turn.status === "running") ? 1_500 : 15_000,
+    refetchInterval: (query) => (
+      query.state.data?.turns.some((turn) => turn.status === "running") || held.current !== null ? 1_500 : 15_000
+    ),
   });
   const running = thread.data?.turns.some((turn) => turn.status === "running") ?? false;
   const submitted = send.variables?.input;
   const confirmed = submitted && thread.data?.turns.some((turn) => turn.clientMessageId === submitted.clientMessageId);
   const pending = send.isPending && !confirmed ? send.variables : queued ?? undefined;
-  const uncertain = send.isError && !confirmed;
+  const retryingApprovalBusy = Boolean(
+    submitted?.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)
+    && queued?.input.clientMessageId === submitted.clientMessageId,
+  );
+  const uncertain = send.isError && !confirmed && !retryingApprovalBusy;
   const runsActive = agent?.routines.some((routine) => isActiveRun(routine.latestRun)) ?? false;
   const runs = useAgentRunsQuery(runtime, agent ? agentId : null, runsActive);
   const recentRuns = useMemo(() => [...runs.data ?? []].sort((a, b) => a.createdAt - b.createdAt).slice(-5), [runs.data]);
@@ -124,9 +144,10 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     if (disabled || !message) return;
     pinned.current = true;
     if (busy || queued) {
-      const joined = queued ? `${queued.input.message}\n\n${message}` : message;
+      const queuedUserMessage = queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) ? queued : null;
+      const joined = queuedUserMessage ? `${queuedUserMessage.input.message}\n\n${message}` : message;
       if (joined.length > 16_000) return;
-      hold({ input: { message: joined, clientMessageId: queued?.input.clientMessageId ?? crypto.randomUUID() }, createdAt: queued?.createdAt ?? Date.now() });
+      hold({ input: { message: joined, clientMessageId: queuedUserMessage?.input.clientMessageId ?? crypto.randomUUID() }, createdAt: queuedUserMessage?.createdAt ?? Date.now() });
       setText("");
       return;
     }
@@ -143,11 +164,12 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     pinned.current = true;
     const clientMessageId = `${APPROVAL_CONTINUE_PREFIX}${requestId.replace(/[^A-Za-z0-9_-]/g, "_").toLowerCase()}`;
     const message = "Approved — continue with the previous request.";
-    if (busy || queued) {
-      if (!queued) hold({ input: { message, clientMessageId }, createdAt: Date.now() });
+    if (busy || queued || sendInProgress.current) {
+      if (!queued || queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
+        hold({ input: { message, clientMessageId }, createdAt: Date.now() });
+      }
       return;
     }
-    if (sendInProgress.current) return;
     sendInProgress.current = true;
     send.mutate({ input: { message, clientMessageId }, createdAt: Date.now() });
   }
@@ -189,7 +211,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
           <Button variant="ghost" size="sm" type="button" onClick={() => void thread.refetch()}>{t("common.retry")}</Button>
         </div>}
         {uncertain && <p role="alert" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_send_failed")}</p>}
-        {queued && <p role="status" data-agent-queued className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_queued", { name: displayName })}</p>}
+        {queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) && <p role="status" data-agent-queued className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_queued", { name: displayName })}</p>}
         {paused && <p role="status" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.panel_admin_paused")}</p>}
       </>}
     />

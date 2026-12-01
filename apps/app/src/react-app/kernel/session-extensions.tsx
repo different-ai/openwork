@@ -29,7 +29,7 @@ export type SessionExtensions = {
   ProposalCard: ComponentType<SessionProposalCardProps>;
   TranscriptFooter: ComponentType<{ sessionId: string }>;
   renderStandingChat?: (sessionId: string) => ReactNode;
-  renderChatApprovalDock?: (completedAt: number, active: boolean) => ReactNode;
+  renderChatApprovalDock?: (completedAt: number, active: boolean, onContinue?: () => void | Promise<void>) => ReactNode;
   connectionAuthentication?: ReadonlyMap<string, ConnectionAuthentication>;
   Panel: ComponentType<{ sessionId: string | null; compact?: boolean }>;
   proposalCards: boolean;
