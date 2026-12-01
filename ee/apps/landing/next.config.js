@@ -18,6 +18,7 @@ const ALIAS_HOSTS = [
 
 const nextConfig = {
   reactStrictMode: true,
+  skipTrailingSlashRedirect: true,
   transpilePackages: ["@openwork/ui"],
   // Lets evals build/serve a production instance beside next dev without clobbering .next.
   distDir: process.env.LANDING_DIST_DIR || ".next",
@@ -47,6 +48,18 @@ const nextConfig = {
   },
   async rewrites() {
     return [
+      {
+        source: "/ow/static/:path*",
+        destination: "https://us-assets.i.posthog.com/static/:path*",
+      },
+      {
+        source: "/ow/array/:path*",
+        destination: "https://us-assets.i.posthog.com/array/:path*",
+      },
+      {
+        source: "/ow/:path*",
+        destination: "https://us.i.posthog.com/:path*",
+      },
       {
         source: "/docs",
         destination: `${mintlifyOrigin}/docs`,
