@@ -235,8 +235,15 @@ const DEPLOYMENT_LABELS: Record<ConfigBlobSource["deployment"], string> = {
   self_hosted: "self-hosted OpenWork",
 };
 
+export function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
+
 export function importFileSummary(
-  file: { source: ConfigBlobSource | null; exportedAt: string | null; areaCount: number },
+  file: { source: ConfigBlobSource | null; exportedAt: string | null; areaCount: number; assetCount?: number; assetBytes?: number },
   currentOrganizationId: string | null,
   locale?: string,
 ): string {
@@ -251,7 +258,10 @@ export function importFileSummary(
     origin = `Exported${on}`;
   }
   const areas = `${file.areaCount} ${file.areaCount === 1 ? "area" : "areas"}`;
-  return origin ? `${origin}. ${areas}.` : `${areas}.`;
+  const assets = file.assetCount && file.assetCount > 0
+    ? `, ${file.assetCount} skill ${file.assetCount === 1 ? "file" : "files"}${file.assetBytes !== undefined ? ` (${formatByteSize(file.assetBytes)})` : ""}`
+    : "";
+  return origin ? `${origin}. ${areas}${assets}.` : `${areas}${assets}.`;
 }
 
 export type ConfigStep = "match" | "references" | "secrets" | "people" | "review";
