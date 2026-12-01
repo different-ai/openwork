@@ -20,6 +20,7 @@ for (const npm of ["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic", "@ai-
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-6",
     "global.anthropic.claude-opus-5-5", "us.anthropic.claude-fable-5-2",
     "claude-fable-5-2@20261101", "anthropic/CLAUDE-MYTHOS-5.1:0",
+    "claude-opus-5-1-20260724", "global.anthropic.claude-opus-5-5-20260901-v1:0",
   ]) {
     test(`opaque Gateway ${upstream} on ${npm} enables thinking block binding`, () => {
       const model = gatewayModelInfo(npm, upstream, { id: "gwm_binding" })
@@ -27,7 +28,10 @@ for (const npm of ["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic", "@ai-
       assert.equal(model.modelID, "gwm_binding")
     })
   }
-  for (const upstream of ["claude-opus-5", "claude-opus-5-0", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-6", "gemini-3.5-flash", "not-claude-opus-5-5", "claude-opus-5-123"]) {
+  for (const upstream of [
+    "claude-opus-5", "claude-opus-5-0", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-6", "gemini-3.5-flash",
+    "not-claude-opus-5-5", "claude-opus-5-123", "claude-opus-5-20260724", "anthropic.claude-opus-5-20260724-v1:0",
+  ]) {
     test(`${upstream} on ${npm} does not infer thinking block binding`, () => {
       assert.equal(gatewayModelInfo(npm, upstream).compatibility, undefined)
     })

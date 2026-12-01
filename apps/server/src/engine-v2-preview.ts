@@ -32,7 +32,6 @@ import {
   createManagedOpencodeV2Server,
   engineListsModel,
   installOpencodeV2Binary,
-  OPENCODE_V2_PROVIDER_PACKAGES,
   type ManagedOpencodeV2Server,
   type OpencodeV2ProviderSpec,
   UNSET_API_KEY,
@@ -349,7 +348,13 @@ export function mapRuntimeProvidersToV2Specs(
       skip(id, "metadata");
       continue;
     }
-    const packages = OPENCODE_V2_PROVIDER_PACKAGES;
+    const packages: Record<string, string> = {
+      "@ai-sdk/openai": "@opencode/ai/providers/openai",
+      "@ai-sdk/anthropic": "@opencode/ai/providers/anthropic",
+      "@openrouter/ai-sdk-provider": "@opencode/ai/providers/openrouter",
+      "@ai-sdk/openai-compatible": "@opencode/ai/providers/openai-compatible",
+      "@ai-sdk/azure": "@opencode/ai/providers/azure/responses",
+    };
     const options = isRecord(value.options) ? value.options : {};
     const isConfigured = configuredProviderIds.has(id);
     const explicitBaseUrl = typeof options.baseURL === "string" && options.baseURL.trim()
@@ -381,7 +386,9 @@ export function mapRuntimeProvidersToV2Specs(
       } catch {}
       if (!trusted && !isConfigured) { skip(id, "unsupported"); continue; }
     }
-    const packageName = typeof value.npm === "string" && Object.hasOwn(packages, value.npm) ? packages[value.npm] : undefined;
+    const packageName = value.npm === "@ai-sdk/amazon-bedrock" && /^ipr_/.test(id) && explicitBaseUrl
+      ? "@opencode/ai/providers/amazon-bedrock"
+      : typeof value.npm === "string" && Object.hasOwn(packages, value.npm) ? packages[value.npm] : undefined;
     if ((value.npm !== undefined && !packageName)
       || (!baseUrl && (!packageName || value.npm === "@ai-sdk/openai-compatible"))) {
       skip(id, "unsupported");

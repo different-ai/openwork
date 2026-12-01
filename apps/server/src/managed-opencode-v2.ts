@@ -191,16 +191,6 @@ export function engineListsModel(provider: OpencodeV2ProviderSpec, model: Openco
 
 const OPENAI_COMPATIBLE_PACKAGE = "@opencode/ai/providers/openai-compatible";
 
-export const OPENCODE_V2_PROVIDER_PACKAGES: Readonly<Record<string, string>> = {
-  "@ai-sdk/openai": "@opencode/ai/providers/openai",
-  "@ai-sdk/anthropic": "@opencode/ai/providers/anthropic",
-  "@ai-sdk/google-vertex/anthropic": "@opencode/ai/providers/google-vertex/messages",
-  "@ai-sdk/amazon-bedrock": "@opencode/ai/providers/amazon-bedrock",
-  "@openrouter/ai-sdk-provider": "@opencode/ai/providers/openrouter",
-  "@ai-sdk/openai-compatible": OPENAI_COMPATIBLE_PACKAGE,
-  "@ai-sdk/azure": "@opencode/ai/providers/azure/responses",
-};
-
 const THINKING_BLOCK_BINDING_PACKAGES = new Set([
   "@opencode/ai/providers/anthropic",
   "@opencode/ai/providers/google-vertex/messages",
@@ -269,13 +259,9 @@ export function renderOpencodeV2Config(input: {
       if (!passesModelFilters(provider, model)) continue;
       const config = model.config ?? {};
       const modalities = isRecord(config.modalities) ? config.modalities : {};
-      const modelProvider = isRecord(config.provider) ? config.provider : {};
-      const modelNpm = typeof modelProvider.npm === "string" && modelProvider.npm.trim() ? modelProvider.npm.trim() : undefined;
-      const modelPackage = modelNpm ? OPENCODE_V2_PROVIDER_PACKAGES[modelNpm] ?? `aisdk:${modelNpm}` : providerPackage;
-      const compatibility = modelCompatibility(config, model.id, modelPackage);
+      const compatibility = modelCompatibility(config, model.id, providerPackage);
       models[model.id] = {
         name: model.name,
-        ...(modelPackage !== providerPackage ? { package: modelPackage } : {}),
         ...(typeof config.id === "string" ? { modelID: config.id } : {}),
         capabilities: {
           tools: typeof config.tool_call === "boolean" ? config.tool_call : true,
@@ -288,7 +274,7 @@ export function renderOpencodeV2Config(input: {
         ...(typeof config.family === "string" ? { family: config.family } : {}),
         ...(isRecord(config.options) ? { settings: config.options } : {}),
         ...(isRecord(config.variants) || config.reasoning === false ? {
-          variants: nativeModelVariants(config.variants, modelPackage),
+          variants: nativeModelVariants(config.variants, providerPackage),
         } : {}),
         ...(isRecord(config.headers) ? { headers: config.headers } : {}),
         ...(compatibility ? { compatibility } : {}),
