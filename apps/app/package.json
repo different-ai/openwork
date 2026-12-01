@@ -77,7 +77,7 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-resizable-panels": "^4.11.0",
-    "react-router": "8.3.0",
+    "react-router": "8.5.1",
     "shadcn": "^4.6.0",
     "shiki": "^4.0.2",
     "sonner": "^2.0.7",
