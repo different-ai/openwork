@@ -42,6 +42,7 @@ import { registerComputerInventoryRoutes } from "./computer-inventory.js"
 import { registerOrgComputerRulesRoutes } from "./computer-rules.js"
 import { registerComputerSourceRoutes } from "./computer-sources.js"
 import { registerOrgComputerRoutes } from "./computers.js"
+import { registerOrgOpencodeConfigRoutes } from "./opencode-configs.js"
 import { registerOrgMemberComputerRoutes } from "./member-computers.js"
 import { registerOrgRemoteDeviceRoutes } from "./remote-devices.js"
 import { registerOrgLlmProviderRoutes } from "./llm-providers.js"
@@ -121,6 +122,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgComputerRulesRoutes(app)
   registerComputerSourceRoutes(app)
   registerOrgComputerRoutes(app)
+  registerOrgOpencodeConfigRoutes(app)
   registerOrgMemberComputerRoutes(app)
   registerOrgRemoteDeviceRoutes(app)
   registerOrgScimRoutes(app)

@@ -39,6 +39,7 @@ import { appendDomainChanges } from "./audit/domain/legacy.js"
 import { memberOwnershipTransferredEvent, memberRemovedEvent, memberRoleUpdatedEvent } from "./audit/domain/members.js"
 import { currentAuditChangeCapture } from "./audit/request-capture.js"
 import { cache } from "./cache.js"
+import { deleteMemberManagedOpencodeConfig } from "./managed-opencode-configs.js"
 import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
@@ -2173,6 +2174,8 @@ export async function removeOrganizationMember(input: {
         eq(CloudComputerGrantTable.organization_id, input.organizationId),
         eq(CloudComputerGrantTable.member_id, member.id),
       ))
+
+    await deleteMemberManagedOpencodeConfig(tx, input.organizationId, member.id)
 
     await tx
       .update(MarketplaceAccessGrantTable)

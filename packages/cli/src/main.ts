@@ -5,6 +5,7 @@ import * as audit from "./commands/audit.ts"
 import * as auth from "./commands/auth.ts"
 import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
+import * as opencodeConfig from "./commands/opencode-config.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import * as limits from "./commands/limits.ts"
@@ -108,6 +109,15 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   audit: {
     list: { usage: "audit list [--from <date>] [--to <date>] [--action <name>] [--actor <user-id>] [--outcome <outcome>] [--limit <n>] [--cursor <cursor>]", summary: "List recorded operations, newest first", run: audit.list },
     export: { usage: "audit export [--format ndjson|csv] [--out <file>] [--from <date>] [--to <date>] [--action <name>] [--actor <user-id>] [--outcome <outcome>]", summary: "Download every recorded event", run: audit.exportEvents },
+  },
+  "opencode-config": {
+    publish: { usage: "opencode-config publish <name> <file>", summary: "Store an OpenCode config file for the organization, or replace the one under this name", run: opencodeConfig.publish },
+    list: { usage: "opencode-config list", summary: "List the managed OpenCode configs and who has each", run: opencodeConfig.list },
+    show: { usage: "opencode-config show <name>", summary: "Print a managed OpenCode config", run: opencodeConfig.show },
+    assign: { usage: `opencode-config assign <name> ${AUDIENCE_USAGE}`, summary: "Give a config to everyone, teams or people; it replaces their engine rules from Agent permissions", run: opencodeConfig.assign },
+    unassign: { usage: `opencode-config unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
+    status: { usage: "opencode-config status [<name>]", summary: "Show whose desktop app has applied a managed config", run: opencodeConfig.status },
+    remove: { usage: "opencode-config remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
