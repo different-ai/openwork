@@ -24,3 +24,48 @@ Keep these only for a deliberate split-origin/migration topology. For the
 single-origin recommended deployment, clear them so Den derives the values from
 config.public.webOrigin.
 {{- end }}
+{{- if gt (int .Values.denApi.replicaCount) 1 }}
+{{- if .Values.secret.create }}
+{{- if not (trim (toString .Values.secret.values.databaseRedisUrl)) }}
+
+WARNING: denApi.replicaCount is {{ .Values.denApi.replicaCount }} with secret.values.databaseRedisUrl empty.
+Configure DATABASE_REDIS_URL before running more than one den-api replica;
+otherwise cross-pod workflow authoring receipts fail and caches fall back to MySQL.
+{{- end }}
+{{- else }}
+
+NOTE: denApi.replicaCount is {{ .Values.denApi.replicaCount }} with secret.create=false (existingSecret={{ .Values.secret.existingSecret | default "<unset>" }}).
+Ensure that Secret defines the literal key DATABASE_REDIS_URL, and run
+  kubectl --namespace {{ .Release.Namespace }} rollout restart deployment -l "app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=den-api"
+after editing the external Secret.
+{{- end }}
+{{- end }}
+{{- if not .Values.secret.create }}
+{{- $defaultSecretValues := dict
+  "databaseUrl" "mysql://openwork:change-me@mysql:3306/openwork_den"
+  "betterAuthSecret" "CHANGE_ME_32_CHARS_MINIMUM_BETTER_AUTH"
+  "denDbEncryptionKey" "CHANGE_ME_32_CHARS_MINIMUM_DB_ENCRYPTION"
+  "smtpPort" "587"
+  "smtpSecure" "false"
+-}}
+{{- $ignoredSecretKeys := list -}}
+{{- range $key := (keys .Values.secret.values | sortAlpha) }}
+  {{- $val := toString (get $.Values.secret.values $key) -}}
+  {{- $default := "" -}}
+  {{- if hasKey $defaultSecretValues $key -}}
+    {{- $default = get $defaultSecretValues $key -}}
+  {{- end -}}
+  {{- if and (ne $val "") (ne $val $default) }}
+    {{- $ignoredSecretKeys = append $ignoredSecretKeys $key -}}
+  {{- end }}
+{{- end }}
+{{- if gt (len $ignoredSecretKeys) 0 }}
+
+WARNING: secret.create is false, so secret.values.* overrides are ignored and
+values are read only from secret.existingSecret ({{ .Values.secret.existingSecret | default "<unset>" }}).
+Ignored non-default secret.values keys:
+{{- range $ignoredSecretKeys }}
+  - {{ . }}
+{{- end }}
+{{- end }}
+{{- end }}
