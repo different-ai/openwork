@@ -71,7 +71,7 @@ export const automationCalendarScheduleSchema = z.object({
   }).strict().default({ withExternalAttendees: false }),
 }).describe("Runs offsetMinutes (negative is before) from the start or end of each meeting on the owner's primary Google Calendar: timed meetings they accepted or organize, with someone else invited. Cloud Automations only; needs Google Calendar connected and the organization's before-and-after-meeting Automations.")
 
-export const automationScheduleSchema = z.discriminatedUnion("kind", [
+export const scheduledAutomationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("once"), timezone: timezoneSchema, at: timestampSchema }),
   z.object({
     kind: z.literal("daily"),
@@ -88,6 +88,11 @@ export const automationScheduleSchema = z.discriminatedUnion("kind", [
   }),
   automationIntervalScheduleSchema,
   automationCalendarScheduleSchema,
+])
+
+export const automationScheduleSchema = z.discriminatedUnion("kind", [
+  ...scheduledAutomationSchema.options,
+  z.object({ kind: z.literal("event") }).strict(),
 ])
 /**
  * Why a run starts: a clock schedule or, for `calendar`, a moment around each
@@ -116,7 +121,7 @@ export const AUTOMATION_LEGACY_SCHEDULE_KINDS = ["once", "daily", "weekly"] as c
 export const AUTOMATION_SCHEDULE_KINDS_HEADER = "x-openwork-automation-schedule-kinds" as const
 
 function isAutomationScheduleKind(value: string): value is AutomationScheduleKind {
-  return AUTOMATION_SCHEDULE_KINDS.some((kind) => kind === value)
+  return value === "event" || AUTOMATION_SCHEDULE_KINDS.some((kind) => kind === value)
 }
 
 /**

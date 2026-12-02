@@ -645,6 +645,7 @@ export default {
   "settings.update_last_checked": "上次检查{time}",
   "settings.update_published": "发布时间{date}",
   "settings.update_ready_version": "准备安装：v{version}",
+  "settings.update_unsupported_os": "此版本的 macOS 不再受新版 OpenWork 更新支持。",
   "settings.update_uptodate": "已是最新",
   "settings.updates_desktop_only": "更新仅在桌面应用中可用。",
   "settings.updates_not_supported": "此环境不支持更新。",

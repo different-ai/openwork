@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Lock } from "lucide-react";
+import { gatewayMemberSignInMethod } from "@openwork/types/den/inference";
 import type { ModelOption, ModelRef } from "@/app/types";
+import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -9,6 +11,19 @@ import { beginPendingGatewayModelSelection } from "./pending-gateway-model-selec
 import { markDisabledModelOptions } from "./assigned-model-options";
 
 const noDisabledProviders: readonly string[] = [];
+
+export function gatewaySignInLabel(provider: Pick<GatewayConnectProvider, "sourceProviderId">) {
+  switch (provider.sourceProviderId ? gatewayMemberSignInMethod(provider.sourceProviderId) : null) {
+    case "google": return "Sign in with Google";
+    case "microsoft": return "Sign in with Microsoft";
+    case "aws_sso": return "Sign in with AWS";
+    default: return "Sign in";
+  }
+}
+
+export function gatewayProviderDisplayName(provider: Pick<GatewayConnectProvider, "name">) {
+  return provider.name.split(" / ")[0]?.trim() || provider.name;
+}
 
 export type GatewayModelLogin = (provider: GatewayConnectProvider, signal: AbortSignal, model: ModelRef) => Promise<boolean>;
 
@@ -122,10 +137,10 @@ export function GatewayModelAccessProvider(props: {
         cancel();
         pending.commit();
       } else {
-        setError("Sign-in has not been confirmed. Retry Login or Cancel.");
+        setError("Sign-in wasn't confirmed. Sign in again, or cancel.");
       }
     } catch {
-      if (!pending.controller.signal.aborted && pending.isCurrent()) setError("Sign-in failed. Retry Login or Cancel.");
+      if (!pending.controller.signal.aborted && pending.isCurrent()) setError("Sign-in failed. Sign in again, or cancel.");
     } finally {
       if (selectionRef.current === pending) setBusy(false);
     }
@@ -136,18 +151,35 @@ export function GatewayModelAccessProvider(props: {
       {props.children}
       <Dialog open={selection !== null} onOpenChange={(open) => { if (!open) cancel(); }}>
         <DialogContent className="lg:max-w-sm" showCloseButton={false}>
-          <DialogHeader><DialogTitle>Log in to this provider to use the models</DialogTitle></DialogHeader>
-          {busy ? (
-            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 aria-hidden className="size-4 animate-spin" />
-              Finish signing in in your browser…
-            </p>
+          {selection ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2.5">
+                  <ProviderIcon providerId={selection.provider.sourceProviderId ?? selection.provider.providerId} providerName={selection.provider.name} size={20} />
+                  <span className="min-w-0 truncate">Sign in to {gatewayProviderDisplayName(selection.provider)}</span>
+                </DialogTitle>
+              </DialogHeader>
+              <div className="flex min-h-10 items-center justify-between gap-3 border-y border-border text-sm">
+                <span className="min-w-0 truncate font-medium text-foreground">{selection.option.title}</span>
+                {busy ? (
+                  <span role="status" className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                    <Loader2 aria-hidden className="size-3.5 animate-spin" />
+                    Waiting for your browser
+                  </span>
+                ) : error ? null : (
+                  <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                    <Lock aria-hidden className="size-3.5" strokeWidth={1.5} />
+                    Sign-in required
+                  </span>
+                )}
+              </div>
+              {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+              <DialogFooter>
+                <Button variant="outline" onClick={cancel}>Cancel</Button>
+                <Button disabled={busy} onClick={() => void login()}>{gatewaySignInLabel(selection.provider)}</Button>
+              </DialogFooter>
+            </>
           ) : null}
-          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-          <DialogFooter>
-            <Button variant="outline" onClick={cancel}>Cancel</Button>
-            <Button disabled={busy} onClick={() => void login()}>Login</Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
     </GatewayModelAccessContext>

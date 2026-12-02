@@ -59,16 +59,25 @@ import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-s
 import { useNativeDictation } from "@openwork/ui/react";
 import { startNativeDictation } from "./start-native-dictation";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
-import { markFeatureUsed } from "@/app/lib/den";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { NativeDictationControl } from "./native-dictation-control";
 import { APP_ACTION_EVENT, appActionFromEvent } from "@/react-app/kernel/app-actions";
 import { useSessionReferencesMaybe, type SessionReferenceCandidate } from "@/components/chat/session-reference-context";
 import { formatRelativeTime, isMacPlatform } from "@/app/utils";
 import { filterSessionReferenceCandidates } from "./session-reference-search";
+import { AgentFace } from "@/react-app/design-system/agent-face";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
 
-import { filterMentionItems, inlineMentionSuggestions, isSingleWordMentionQuery, type MentionItem, type MentionSuggestion, type MentionTrigger } from "./mention-suggestions";
+import {
+  filterMentionItems,
+  filterPersonalAgentCandidates,
+  inlineMentionSuggestions,
+  isSingleWordMentionQuery,
+  type MentionItem,
+  type MentionSuggestion,
+  type MentionTrigger,
+  type PersonalAgentMentionCandidate,
+} from "./mention-suggestions";
 
 type ComposerProps = {
   draft: string;
@@ -262,7 +271,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     mcps: false,
   });
   const [commandsLoaded, setCommandsLoaded] = useState(false);
-  const extensionPlaceholder = useSessionExtensions().composerPlaceholders.get(props.sessionId ?? "");
+  const sessionExtensions = useSessionExtensions();
+  const extensionPlaceholder = sessionExtensions.composerPlaceholders.get(props.sessionId ?? "");
+  const personalAgentMentions = sessionExtensions.mentionableAgents ?? [];
+  const sessionAgents = sessionExtensions.sessionAgents;
   const [skillsLoaded, setSkillsLoaded] = useState(Boolean(props.skills?.length));
   const [pluginsLoaded, setPluginsLoaded] = useState(Boolean(props.importedPlugins?.length));
   const [mcpLoaded, setMcpLoaded] = useState(Boolean(props.mcpServers?.length));
@@ -757,10 +769,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   }, [inlineSuggestions, slashItems, legacySlashOpen, slashQuery, slashTrigger]);
   const mentionFiltered = useMemo<MentionSuggestion[]>(() => {
     if (inlineSuggestions && !mentionTrigger || !inlineSuggestions && !mentionOpen) return [];
-    return inlineSuggestions && mentionTrigger
-      ? inlineMentionSuggestions(mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query, props.sessionId)
-      : filterMentionItems(mentionItems, mentionQuery);
-  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, mentionOpen, mentionQuery]);
+    if (inlineSuggestions && mentionTrigger) {
+      return inlineMentionSuggestions(mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query, props.sessionId, personalAgentMentions, sessionAgents);
+    }
+    return [
+      ...filterPersonalAgentCandidates(personalAgentMentions, mentionQuery, 4)
+        .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
+      ...filterMentionItems(mentionItems, mentionQuery),
+    ];
+  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery]);
   const sessionFiltered = useMemo(() => {
     if (!sessionMenuOpen || !sessionReferences) return [];
     return filterSessionReferenceCandidates(sessionReferences.candidates(), sessionQuery, { excludeSessionId: props.sessionId });
@@ -931,7 +948,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     }
     if (!applied) return false;
     setToolMenuOpen(false);
-    markFeatureUsed("composerInlineSuggestions");
     return true;
   };
 
@@ -1077,7 +1093,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     const draft = editorRef.current?.insertMentionAtSelection(item.kind, item.value, inlineSuggestions);
     if (draft == null) return false;
     props.onInsertMention(item.kind, item.value, draft);
-    if (inlineSuggestions) markFeatureUsed("composerInlineSuggestions");
     setMentionOpen(false);
     return true;
   };
@@ -1091,13 +1106,25 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (draft == null) return false;
     props.onDraftChange(draft);
     setActiveSessionTrigger(null);
-    if (inlineSuggestions) markFeatureUsed("composerInlineSuggestions");
+    return true;
+  };
+
+  const applyPersonalAgentSelection = (agent: PersonalAgentMentionCandidate) => {
+    const draft = editorRef.current?.insertPersonalAgentAtSelection({
+      agentId: agent.id,
+      name: agent.name,
+    }, inlineSuggestions);
+    if (draft == null) return false;
+    props.onDraftChange(draft);
+    setMentionOpen(false);
     return true;
   };
 
   const applyMentionSuggestion = (item: MentionSuggestion) => item.kind === "task"
     ? applySessionReferenceSelection(item.candidate)
-    : applyMentionSelection(item);
+    : item.kind === "personal-agent"
+      ? applyPersonalAgentSelection(item.agent)
+      : applyMentionSelection(item);
 
   const acceptActiveItem = () => {
     if (!activeItems.length) return false;
@@ -1374,6 +1401,38 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </ComposerSuggestionMenu>
   );
 
+  const renderPersonalAgentOption = (agent: PersonalAgentMentionCandidate, index: number) => (
+    <button
+      key={`personal-agent:${agent.id}`}
+      ref={(element) => {
+        menuItemRefs.current[index] = element;
+      }}
+      type="button"
+      role="option"
+      aria-selected={index === menuIndex}
+      tabIndex={-1}
+      title={agent.name}
+      className={composerSuggestionRowClass(index === menuIndex)}
+      onMouseMove={() => setMenuIndex(index)}
+      onMouseDown={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        applyPersonalAgentSelection(agent);
+      }}
+      onClick={(event) => {
+        if (event.detail === 0) applyPersonalAgentSelection(agent);
+      }}
+    >
+      <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4 text-[9px]" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-semibold">{agent.name}</span>
+        <span className="block truncate text-xs text-gray-10">
+          {agent.paused ? t("agents.panel_admin_paused") : t("composer.agent_label")}
+        </span>
+      </span>
+    </button>
+  );
+
   const renderMentionMenu = () => (
     <ComposerSuggestionMenu
       open={activeMenu === "mention" && mentionFiltered.length > 0}
@@ -1382,7 +1441,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       onDismiss={dismissMentionMenu}
     >
       <div role="listbox" aria-label={t("composer.mentions_label")} className="flex flex-col gap-0.5">
-        {mentionFiltered.map((item, index) => item.kind === "task" ? renderTaskOption(item.candidate, index) : (
+        {mentionFiltered.map((item, index) => item.kind === "task"
+          ? renderTaskOption(item.candidate, index)
+          : item.kind === "personal-agent"
+            ? renderPersonalAgentOption(item.agent, index)
+            : (
           <button
             key={item.id}
             ref={(element) => {
@@ -1417,7 +1480,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </ComposerSuggestionMenu>
   );
 
-  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => (
+  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => {
+    const owner = sessionAgents?.get(candidate.sessionId);
+    return (
       <button
         key={`${candidate.workspaceId}:${candidate.sessionId}`}
         ref={(element) => {
@@ -1439,7 +1504,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
           if (event.detail === 0) applySessionReferenceSelection(candidate);
         }}
       >
-        <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
+        {owner ? (
+          <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4 text-[9px]" />
+        ) : (
+          <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
+        )}
         <span className="min-w-0 flex-1">
           <span className="flex items-center justify-between gap-3">
             <span className="truncate text-xs font-semibold">{candidate.title}</span>
@@ -1448,14 +1517,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             ) : null}
           </span>
           <span className="flex items-center gap-2 text-xs text-gray-10">
-            <span className="min-w-0 truncate">{candidate.workspaceTitle}</span>
+            <span className="min-w-0 truncate">{owner ? (owner.name === candidate.title ? t("composer.agent_label") : owner.name) : candidate.workspaceTitle}</span>
             {candidate.archived ? (
               <span className="shrink-0 rounded-sm bg-gray-3 px-1 text-[11px] text-gray-11">{t("composer.session_reference_archived")}</span>
             ) : null}
           </span>
         </span>
       </button>
-  );
+    );
+  };
 
   const renderSessionMenu = () => (
     <ComposerSuggestionMenu

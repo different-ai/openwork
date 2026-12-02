@@ -127,7 +127,7 @@ function SchedulesList() {
       : !schedules.data.items.length ? <p className="text-[13px] text-[var(--wb-muted)]">No schedules yet. Ask Workbot to set one up.</p>
       : <ul>{schedules.data.items.map(({ automation, revision }) => <li key={automation.id} className={`${row} flex-col !items-start gap-0.5`}>
         <span className="font-medium">{automation.name}</span>
-        <span className="text-[12px] text-[var(--wb-muted)]">{describeSchedule(revision.schedule, revision.schedule.timezone, "en-US")} · {automation.state === "inactive" ? "Paused" : automation.state === "needs_attention" ? "Needs attention" : "Active"}</span>
+        <span className="text-[12px] text-[var(--wb-muted)]">{describeSchedule(revision.schedule, "timezone" in revision.schedule ? revision.schedule.timezone : "", "en-US")} · {automation.state === "inactive" ? "Paused" : automation.state === "needs_attention" ? "Needs attention" : "Active"}</span>
       </li>)}</ul>}
   </div>;
 }

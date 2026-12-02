@@ -1,0 +1,130 @@
+/**
+ * agentSlackDm: an agent run may DM the person it runs for through slack_send_as_bot, under the agent's
+ * own tool permissions. Channel posts stay refused. With the flag off, the tool is neither listed nor usable.
+ */
+import assert from "node:assert/strict"
+import { after, test } from "node:test"
+import { automationRunReceiptSchema } from "@openwork/types/automations"
+import { personalAgentDetailSchema, personalAgentRequestListSchema, personalAgentRunResponseSchema, personalAgentToolCatalogSchema } from "@openwork/types/den/personal-agents"
+import { bootDen, field, list, startFakeHttpServer, summary, text } from "./harness.js"
+import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
+
+const restoreCatalog = stubPublicModelCatalog()
+const turns: { sessionId: string; messageId: string; token: string; model: string }[] = []
+let holdRun = false
+const runner = await startFakeHttpServer((request, raw, response) => {
+  const url = new URL(request.url ?? "/", "http://runner")
+  response.setHeader("content-type", "application/json")
+  if (request.method === "POST" && url.pathname === "/v1/sessions") {
+    response.writeHead(201).end(JSON.stringify({ id: `fixture-session-${turns.length + 1}` })); return
+  }
+  const sessionId = decodeURIComponent(url.pathname.split("/")[3] ?? "")
+  if (request.method === "POST" && url.pathname.endsWith("/turns")) {
+    const body: unknown = JSON.parse(raw)
+    turns.push({ sessionId, messageId: text(field(body, "messageId"), "message id"), token: text(field(body, "credentials", "mcpToken"), "run token"), model: text(field(body, "model"), "model") })
+    response.writeHead(202).end(JSON.stringify({ state: "queued" })); return
+  }
+  const turn = turns.find((entry) => entry.sessionId === sessionId)
+  response.end(JSON.stringify({
+    turns: turn ? [{ messageId: turn.messageId, status: holdRun ? "running" : "completed", model: turn.model, error: null, usage: { inputTokens: 120, cachedInputTokens: 0, outputTokens: 30 } }] : [],
+    messages: [], finalAssistantText: "Checked the tracker.", status: holdRun ? "running" : "idle",
+  }))
+})
+const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters" } })
+after(async () => { holdRun = false; await runner.close(); await den.close(); restoreCatalog() })
+const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana@acme.test"), "Acme Corp")
+await grantGatewayModels(den, dana, orgId, [dana])
+const asDana = den.as(dana, orgId)
+assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+const created = await asDana("POST", "/v1/personal-agents", { name: "Release watcher", brief: "Tell me what changed." })
+assert.equal(created.status, 201, summary(created))
+const path = `/v1/personal-agents/${personalAgentDetailSchema.parse(created.body).agent.id}`
+const routine = await asDana("POST", `${path}/routines`, { name: "Morning", instructions: "Send me the release notes.", schedule: { kind: "daily", hour: 8, minute: 0, timezone: "UTC" } })
+assert.equal(routine.status, 201, summary(routine))
+const OPENWORK = "openwork"
+const SLACK_TOOL = "slack_send_as_bot"
+
+async function runToken() {
+  const before = turns.length
+  holdRun = true
+  const started = await asDana("POST", `${path}/run`, {})
+  assert.equal(started.status, 202, summary(started))
+  const receiptPath = `${path}/runs/${personalAgentRunResponseSchema.parse(started.body).run.id}`
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const read = await asDana("GET", receiptPath)
+    const receipt = automationRunReceiptSchema.parse(read.body)
+    if (receipt.run.status === "running" && turns[before]) {
+      return { token: turns[before].token, finish: async () => {
+        holdRun = false
+        for (let wait = 0; wait < 100; wait += 1) {
+          if (automationRunReceiptSchema.parse((await asDana("GET", receiptPath)).body).run.finishedAt !== null) return
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      } }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error("Run did not start")
+}
+
+async function slackTool() {
+  const catalog = personalAgentToolCatalogSchema.parse((await asDana("GET", `${path}/tools`)).body)
+  return catalog.connections.find((entry) => entry.connectionId === OPENWORK)?.tools.find((tool) => tool.name === SLACK_TOOL)
+}
+
+function send(token: string, body: Record<string, unknown>) {
+  return den.callMcpTool(token, "execute_capability", { name: SLACK_TOOL, body })
+}
+
+async function discovered(token: string) {
+  const found = await den.callMcpTool(token, "search_capabilities", { query: SLACK_TOOL, limit: 5 })
+  return list(field(found.body, "matches")).some((row) => row.name === SLACK_TOOL)
+}
+
+async function setPolicy(access: "allow" | "ask" | "block") {
+  const changed = await asDana("PATCH", path, { toolPolicy: { connections: { [OPENWORK]: "allow" }, tools: { [OPENWORK]: { [SLACK_TOOL]: access } } } })
+  assert.equal(changed.status, 200, summary(changed))
+}
+
+test("with agentSlackDm off, an agent can't find or use the Slack DM tool", async () => {
+  assert.equal((await asDana("PATCH", path, { toolPolicy: { connections: { [OPENWORK]: "allow" } } })).status, 200)
+  assert.equal(await slackTool(), undefined)
+  const { token, finish } = await runToken()
+  assert.equal(await discovered(token), false)
+  const refused = await send(token, { target: "me", text: "Release notes are ready." })
+  assert.equal(field(refused.body, "error"), "policy_blocked", refused.raw)
+  await finish()
+})
+
+test("with agentSlackDm on, the tool is listed under OpenWork and asks first by default", async () => {
+  assert.equal((await den.setFeature(orgId, "agentSlackDm", true)).status, 200)
+  assert.deepEqual(await slackTool(), { name: SLACK_TOOL, title: "Send you a Slack message", write: true, access: "ask", chosen: null, lockedByOrganization: false, organizationRule: null })
+  const { token, finish } = await runToken()
+  assert.equal(await discovered(token), true)
+  const asked = await send(token, { target: "me", text: "Release notes are ready." })
+  assert.equal(field(asked.body, "error"), "needs_approval", asked.raw)
+  const requests = personalAgentRequestListSchema.parse((await asDana("GET", `${path}/requests`)).body).items
+  assert.ok(requests.some((row) => row.toolName === SLACK_TOOL && row.connectionId === OPENWORK && row.status === "pending"), JSON.stringify(requests))
+  await finish()
+})
+
+test("allowed, the agent reaches Slack delivery for its owner, never a channel", async () => {
+  await setPolicy("allow")
+  const { token, finish } = await runToken()
+  const sent = await send(token, { target: "me", text: "Release notes are ready." })
+  const error = field(sent.body, "error")
+  assert.ok(error !== "policy_blocked" && error !== "needs_approval", sent.raw)
+  const channel = await send(token, { target: "channel", channelId: "C0FIXTURE1", text: "Release notes are ready." })
+  assert.equal(field(channel.body, "error"), "policy_blocked", channel.raw)
+  assert.match(text(field(channel.body, "message"), "message"), /only send a Slack DM to the person it runs for/)
+  await finish()
+})
+
+test("blocked, the tool is hidden from the run and refused", async () => {
+  await setPolicy("block")
+  const { token, finish } = await runToken()
+  assert.equal(await discovered(token), false)
+  const refused = await send(token, { target: "me", text: "Release notes are ready." })
+  assert.equal(field(refused.body, "error"), "policy_blocked", refused.raw)
+  await finish()
+})

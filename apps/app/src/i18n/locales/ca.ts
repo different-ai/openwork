@@ -644,6 +644,7 @@ export default {
   "settings.update_last_checked": "Darrera comprovació {time}",
   "settings.update_published": "Publicat {date}",
   "settings.update_ready_version": "A punt per instal·lar: v{version}",
+  "settings.update_unsupported_os": "Aquesta versió de macOS ja no és compatible amb les noves actualitzacions d'OpenWork.",
   "settings.update_uptodate": "Al dia",
   "settings.updates_desktop_only": "Les actualitzacions només estan disponibles a l'app d'escriptori.",
   "settings.updates_not_supported": "Les actualitzacions no són compatibles amb aquest entorn.",

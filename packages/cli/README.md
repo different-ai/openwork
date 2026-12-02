@@ -112,10 +112,14 @@ openwork computers stop sam@example.com
 openwork computers create --name build-box
 openwork computers grant build-box sam@example.com
 openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grant build-box --team Data
+openwork computers create --name data-box --team Data
 openwork computers grants build-box
 openwork computers revoke build-box sam@example.com
 openwork opencode-config publish secops ./opencode.json
 openwork opencode-config assign secops --teams "SecOps Pilot"
+openwork secrets add bastion-ssh --type ssh-key --host bastion.example.com --file ./bastion_ed25519 --teams Ops
+openwork secrets allow bastion-ssh --agent "Accounting Bot"
 openwork opencode-config status secops
 openwork artifacts list
 openwork artifacts deploy ./tracker.tsx --name "Request tracker"
@@ -185,12 +189,15 @@ stops, so a change never reaches more people than you asked for.
   and hyphens and is unique in the organization; asking for a name that exists
   changes nothing. It does not take `--everyone`, `--teams` or `--members`.
   No machine is started, and nobody can open a shared computer yet: the
-  command stores the computer so that it can be granted.
+  command stores the computer so that it can be granted. Add `--team <id-or-name>`
+  to grant it to a team in the same command.
 - **`computers grant`** grants one shared computer to one member, named by
-  email, or to one agent with `--agent`. **`computers revoke`** ends that
+  email, to one agent with `--agent`, or to one team with `--team`. A team
+  grant covers whoever is in the team now, for as long as they are in it. **`computers revoke`** ends that
   grant and asks first unless you pass `--force`. **`computers grants`** lists
   the shared computers, or with a name who that computer is granted to. A
-  member's own computer can never be granted, and teams cannot be granted.
+  member's own computer can never be granted. Revoking a team's grant leaves a
+  member's own grant in place.
   These need shared computer grants turned on for the organization; creating,
   granting and revoking need the **Set up cloud computers** permission, and
   listing needs **View team computers**.
@@ -230,7 +237,10 @@ Agents need to be on for the organization.
 - **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
   `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
   is in `--timezone`, or this computer's zone. On an agent shared with you, the
-  routine waits for its owner's approval.
+  routine waits for its owner's approval. With event-only routines enabled, an
+  owner can use `--event-only` instead of the time and days. Use `openwork agents
+  routines <id-or-name>` to get its ID, then target it with `--run automation:<id>`
+  in `openwork listeners create`.
 - **`agents budget`** caps what an agent may spend each month, in dollars. On
   your own agent it is your limit; on someone else's it is the admin's, and the
   lower one applies. An agent at its budget starts no new runs until next month.

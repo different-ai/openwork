@@ -25,7 +25,6 @@ assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
 const other = await den.createOrg(await den.signUp("Noor Haddad", "noor@northstar.test"), "Northstar")
 const asNoor = den.as(other.owner, other.orgId)
 assert.equal((await den.setFeature(other.orgId, "personalAgents", true)).status, 200)
-assert.equal((await den.setFeature(other.orgId, "agentConnectorChanges", true)).status, 200)
 
 async function connector(as: typeof asDana, name: string, access: { orgWide: boolean; memberIds: string[] } = { orgWide: true, memberIds: [] }) {
   const connected = await as("POST", "/v1/mcp-connections", { name, url: `${server.url}/mcp`, authType: "none", credentialMode: "shared", access: { ...access, teamIds: [] } })
@@ -83,19 +82,20 @@ function refusal(call: { status: number; body: unknown }) {
   return [call.status, field(call.body, "error")]
 }
 
-test("with the flag off both calls answer 404 feature_disabled and change nothing", async () => {
+test("with personalAgents off both calls answer 404 feature_disabled and change nothing", async () => {
   const before = await policy()
+  assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
   const add = await asPriya("POST", `${path}/connectors`, { connectionId: tracker })
   assert.deepEqual(refusal(add), [404, "feature_disabled"], summary(add))
-  assert.equal(field(add.body, "feature"), "agentConnectorChanges")
+  assert.equal(field(add.body, "feature"), "personalAgents")
   assert.equal(typeof field(add.body, "message"), "string")
   const remove = await asPriya("DELETE", `${path}/connectors/${tracker}`)
   assert.deepEqual(refusal(remove), [404, "feature_disabled"], summary(remove))
   assert.deepEqual(refusal(await asSam("POST", `${path}/connectors`, { name: "Acme Tracker" })), [404, "feature_disabled"])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
   assert.deepEqual(await policy(), before)
   assert.deepEqual(await connectorEvents(), [])
   assert.deepEqual(await pending(), [])
-  assert.equal((await den.setFeature(orgId, "agentConnectorChanges", true)).status, 200)
 })
 
 test("the owner adds and removes one connector, and a repeat changes nothing", async () => {

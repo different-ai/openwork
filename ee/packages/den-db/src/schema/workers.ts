@@ -57,6 +57,22 @@ export const CloudComputerGrantTable = mysqlTable(
   ],
 )
 
+export const CloudComputerTeamGrantTable = mysqlTable(
+  "cloud_computer_team_grant",
+  {
+    id: denTypeIdColumn("cloudComputerTeamGrant", "id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    worker_id: denTypeIdColumn("worker", "worker_id").notNull(),
+    team_id: denTypeIdColumn("team", "team_id").notNull(),
+    created_by_member_id: denTypeIdColumn("member", "created_by_member_id").notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("cloud_computer_team_grant_worker_team").on(table.worker_id, table.team_id),
+    index("cloud_computer_team_grant_organization_team").on(table.organization_id, table.team_id),
+  ],
+)
+
 export const WorkerInstanceTable = mysqlTable(
   "worker_instance",
   {

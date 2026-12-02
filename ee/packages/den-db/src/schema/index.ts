@@ -61,3 +61,4 @@ export * from "./computers"
 
 export * from "./mcp-thread-events"
 export * from "./cloud-coding"
+export * from "./org-secrets"

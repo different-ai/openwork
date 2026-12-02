@@ -243,6 +243,21 @@ async function ensureSessionSsoProofSchema(executor: Executor) {
   }
 }
 
+async function ensureCloudCodingStagedChangeSchema(executor: Executor) {
+  if (await tableExists(executor, "cloud_coding_push_approval") && !(await columnExists(executor, "cloud_coding_push_approval", "agent_id"))) {
+    await runDdl(executor, "ALTER TABLE `cloud_coding_push_approval` ADD `agent_id` varchar(64)")
+  }
+  if (await tableExists(executor, "cloud_coding_task") && !(await columnExists(executor, "cloud_coding_task", "agent_id"))) {
+    await runDdl(executor, "ALTER TABLE `cloud_coding_task` ADD `agent_id` varchar(64)")
+  }
+  if (await tableExists(executor, "cloud_coding_staged_change") && !(await indexExists(executor, "cloud_coding_staged_change", "cloud_coding_staged_change_expires"))) {
+    await runDdl(executor, "CREATE INDEX `cloud_coding_staged_change_expires` ON `cloud_coding_staged_change` (`expires_at`)")
+  }
+  if (await tableExists(executor, "cloud_coding_push_approval") && !(await indexExists(executor, "cloud_coding_push_approval", "cloud_coding_push_approval_agent"))) {
+    await runDdl(executor, "CREATE INDEX `cloud_coding_push_approval_agent` ON `cloud_coding_push_approval` (`organization_id`,`org_membership_id`,`agent_id`)")
+  }
+}
+
 export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
   for (const repair of ORGANIZATION_REPAIRS) {
     if (!(await tableExists(executor, repair.table))) {
@@ -262,4 +277,5 @@ export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
   await ensureInferenceOrgLimitAmountNullable(executor)
   await ensureOrgDefaultModelTeamIndex(executor)
   await ensureSessionSsoProofSchema(executor)
+  await ensureCloudCodingStagedChangeSchema(executor)
 }

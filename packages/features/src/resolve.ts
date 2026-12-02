@@ -103,6 +103,16 @@ export const RETIRED_FEATURE_KEYS = [
   "managedDeploymentAssistants", "managedDeploymentConfigUpdates", "automationSharing",
   "chatSkillCardShare", "managedDeploymentAwsSignIn", "desktopSystemProxy",
   "officeOutlinePreview", "automationArchiveRestore",
+  "agentChatArtifacts", "agentChatDesktop", "agentConnectorChanges",
+  "agentSlackChannels", "agentCloudCoding", "eventOnlyAgentRoutines",
+  "cloudCodingSyncApprove", "managedOpencodeConfigLock",
+  "managedGoogleCloudDeployments", "computerSizes", "portableWorkbotWorkspaces",
+  "artifactFastOpen", "artifactShareLinks",
+  "microsoft365ReadResources", "microsoft365CollaborationTools", "teamsMeetingTranscripts",
+  "flatSessionPanes", "composerInlineSuggestions", "followUpDelivery",
+  "questionInThread", "sessionTree", "sideChatFromSelection",
+  "automationAtomicCancellation", "mcpDiscoveryCancelStream",
+  "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
 ] as const
 
 export function isFeatureKey(value: string): value is FeatureKey {

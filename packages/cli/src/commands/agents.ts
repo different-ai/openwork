@@ -326,7 +326,7 @@ export async function computer(context: Context): Promise<void> {
 type AgentToolRow = { name: string; title: string; write: boolean; access: string; chosen: string | null; lockedByOrganization: boolean }
 type AgentConnector = { id: string; name: string; on: boolean; locked: boolean; onlyChosenTools: boolean; tools: AgentToolRow[] }
 
-const CONNECTOR_ID = /^emc_[0-9a-z]{26}$/
+const CONNECTOR_ID = /^(emc_[0-9a-z]{26}|computer|github-cloud-coding)$/
 
 function sameConnectorName(one: string, other: string): boolean {
   const plain = (name: string) => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase()
@@ -540,14 +540,17 @@ function timeOfDay(value: string | undefined): { hour: number; minute: number } 
 export async function schedule(context: Context): Promise<void> {
   const [wanted, name] = twoArgs(context, "an agent id or name", "a name for the routine")
   if (!context.flags.instructions) throw new CliError("usage", "Say what the routine does each time: --instructions <text>.")
-  const timezone = context.flags.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
-  const time = timeOfDay(context.flags.at)
-  const days = context.flags.on && context.flags.on.toLowerCase() !== "daily" ? daysOfWeek(context.flags.on) : []
-  const body = {
-    name,
-    instructions: context.flags.instructions,
-    schedule: days.length ? { kind: "weekly", timezone, daysOfWeek: days, ...time } : { kind: "daily", timezone, ...time },
+  const schedule = () => {
+    if (context.flags.eventOnly) {
+      if ([context.flags.at, context.flags.on, context.flags.timezone].some((value) => value !== undefined)) throw new CliError("usage", "--event-only does not take --at, --on or --timezone.")
+      return { kind: "event" }
+    }
+    const timezone = context.flags.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const time = timeOfDay(context.flags.at)
+    const days = context.flags.on && context.flags.on.toLowerCase() !== "daily" ? daysOfWeek(context.flags.on) : []
+    return days.length ? { kind: "weekly", timezone, daysOfWeek: days, ...time } : { kind: "daily", timezone, ...time }
   }
+  const body = { name, instructions: context.flags.instructions, schedule: schedule() }
   const session = await openSession(context)
   const agent = await myAgent(context, session, wanted)
   if (dryRun(context, "POST", minePath(agent, "/routines"), body)) return

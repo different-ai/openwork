@@ -2688,12 +2688,10 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       const discoveryHeaders = validateExternalMcpRequestHeaders(requestHeaders ?? [], "discover")
       if (!discoveryHeaders.ok) return c.json({ error: "invalid_request", message: discoveryHeaders.message }, 400)
       const canViewSettings = await hasPermission(c, "connections.view")
-      const { organization, currentMember } = c.get("organizationContext")
-      const cancelStreamOnRequestAbort = await organizationFeatureEnabled(organization.id, "mcpDiscoveryCancelStream", { userId: currentMember.userId })
       const response = streamSSE(c, (stream) => streamMcpDiscovery({
         stream,
         signal: c.req.raw.signal,
-        cancelStreamOnRequestAbort,
+        cancelStreamOnRequestAbort: true,
         discover: async (signal, onCheck) => requirementsForCaller(await discoverConnectionRequirements({
           serverUrl: url,
           fetch: withExternalMcpRequestHeaders(externalMcpDiscoveryFetch, url, discoveryHeaders.headers),

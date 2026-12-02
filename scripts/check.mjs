@@ -27,6 +27,20 @@ export const CHECKS = [
     fix: "Build the embedded server's runtime dependencies before staging them for packaging.",
   },
   {
+    name: "desktop-electron",
+    command: [
+      "node",
+      "--test",
+      "apps/desktop/electron/updater.test.mjs",
+      "apps/desktop/electron/media-permissions.test.mjs",
+      "apps/desktop/electron/floating-view-window.test.mjs",
+      "apps/desktop/electron/context-menu.test.mjs",
+      "apps/desktop/electron/client-certificates.test.mjs",
+      "scripts/release/verify-macos-manifest-min-os.test.mjs",
+    ],
+    fix: "Fix the Electron main-process updater, permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+  },
+  {
     name: "demo-desktops-types",
     command: ["pnpm", "exec", "tsc", "-p", "scripts/demo/tsconfig.json"],
     fix: "Fix the demo launcher type errors; do not silence or cast them away.",

@@ -460,6 +460,7 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "Diagnostics", description: "Settings › Diagnostics: desktop app startups, model providers, connectors and installation services." },
       { name: "Telemetry", description: "Telemetry event ingestion and adoption analytics." },
       { name: "Listeners", description: "Member-owned signed webhooks that run a Cloud Automation." },
+      { name: "Secrets", description: "Write-only organization secrets locked to a type, target, and execution boundary, plus blind-use permissions and rules." },
       { name: "Webhooks", description: "Signed inbound webhooks from third-party providers." },
       { name: "Admin", description: "Platform administration routes for allowlisted OpenWork administrators." },
       { name: "Deprecated", description: "Removed features that answer with 410 or an empty result for old clients." },

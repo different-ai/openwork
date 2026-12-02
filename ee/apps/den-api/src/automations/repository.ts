@@ -387,7 +387,7 @@ export class DenAutomationRepository implements AutomationRepository {
         instructions: definition.instructions,
         schedule_kind: definition.schedule.kind,
         schedule_config: definition.schedule,
-        timezone: definition.schedule.timezone,
+        timezone: definition.schedule.kind === "event" ? null : definition.schedule.timezone,
         provider_id: definition.model.providerId,
         model_id: definition.model.modelId,
         model_variant: definition.model.variant ?? null,
@@ -501,7 +501,7 @@ export class DenAutomationRepository implements AutomationRepository {
         instructions,
         schedule_kind: schedule.kind,
         schedule_config: schedule,
-        timezone: schedule.timezone,
+        timezone: schedule.kind === "event" ? null : schedule.timezone,
         provider_id: model.providerId,
         model_id: model.modelId,
         model_variant: model.variant ?? null,
@@ -622,6 +622,7 @@ export class DenAutomationRepository implements AutomationRepository {
             .where(eq(AutomationRevisionTable.id, locked[0].current_revision_id)).limit(1)
         : []
       const revision = repinned[0] ? mapRevision(repinned[0]) : input.revision
+      if (revision.schedule.kind === "event" && (input.trigger !== "manual" || currentState !== "active" || current.owner_member_id !== input.actingMemberId || current.organization_id !== input.automation.organizationId)) throw new Error("automation_not_active")
       const identity = automationOccurrenceIdentity({
         automationId: input.automation.id,
         scheduledFor: input.scheduledFor,

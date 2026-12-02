@@ -30,7 +30,7 @@ function toLocalDateTime(value: number) {
   return `${date.getFullYear()}-${component(date.getMonth() + 1)}-${component(date.getDate())}T${component(date.getHours())}:${component(date.getMinutes())}`
 }
 
-function timeForSchedule(schedule: AutomationSchedule) {
+function timeForSchedule(schedule: Exclude<AutomationSchedule, { kind: "event" }>) {
   if (schedule.kind === "once" || schedule.kind === "calendar") return { hour: 9, minute: 0 }
   if (schedule.kind === "interval") return { hour: schedule.startHour, minute: 0 }
   return { hour: schedule.hour, minute: schedule.minute }
@@ -78,11 +78,12 @@ export function AutomationScheduleFields(props: {
 }) {
   const id = (name: string) => `${props.idPrefix ?? "automation"}-${name}`
   const schedule = props.schedule
+  if (schedule.kind === "event") return null
   const time = timeForSchedule(schedule)
   const intervalOffered = true
   const meetingsOffered = true
 
-  const changeScheduleKind = (kind: AutomationSchedule["kind"]) => {
+  const changeScheduleKind = (kind: typeof schedule.kind) => {
     const timezone = schedule.timezone
     const days = schedule.kind === "weekly" || schedule.kind === "interval" ? schedule.daysOfWeek : [1, 2, 3, 4, 5]
     if (kind === "once") return props.onChange({ kind, timezone, at: tomorrowAtNine() })

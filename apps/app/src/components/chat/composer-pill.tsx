@@ -11,6 +11,7 @@ import {
   COMPOSER_BADGE_CLASS,
   COMPOSER_BADGE_LABEL_CLASS,
   COMPOSER_BADGE_META_CLASS,
+  COMPOSER_BADGE_SLOT_CLASS,
   attachmentChipIcon,
   attachmentChipMeta,
   composerBadgeLogoClass,
@@ -49,7 +50,12 @@ function BadgeSlot(props: { badge: ComposerBadge }) {
   const logoUrls = "logoUrls" in slot ? slot.logoUrls : []
   const [failed, setFailed] = React.useState(0)
   const logo = logoUrls[failed]
-  if ("initial" in slot) return <span className={composerBadgeSlotClass(props.badge, false)}>{slot.initial}</span>
+  if ("initial" in slot) {
+    const className = slot.faceClassName
+      ? cn(COMPOSER_BADGE_SLOT_CLASS, "rounded-full text-white", slot.faceClassName)
+      : composerBadgeSlotClass(props.badge, false)
+    return <span className={className}>{slot.initial}</span>
+  }
   if (logo) {
     return (
       <span className={composerBadgeSlotClass(props.badge, true)}>

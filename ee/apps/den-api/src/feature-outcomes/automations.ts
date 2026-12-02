@@ -23,7 +23,7 @@ function reasonOf(status: RunStatus, code: string | null): string | null {
   return null
 }
 
-export function automationRunOutcomes(kind: Extract<AutomationScheduleKind, "interval" | "calendar"> | "personal_agent", unit: FeatureOutcomeUnit): FeatureOutcomeReader {
+export function automationRunOutcomes(kind: Extract<AutomationScheduleKind, "interval" | "calendar" | "event"> | "personal_agent", unit: FeatureOutcomeUnit): FeatureOutcomeReader {
   return async (range) => {
     const day = sql<string>`date_format(${AutomationRunTable.created_at}, '%Y-%m-%d')`
     const code = sql<string | null>`json_unquote(json_extract(${AutomationRunTable.error}, '$.code'))`

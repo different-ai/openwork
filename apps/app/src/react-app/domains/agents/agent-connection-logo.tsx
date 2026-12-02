@@ -6,6 +6,7 @@ import { OpenWorkMark } from "@/components/chat/capability-call-line";
 import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
 
 const SIZES = {
+  xs: { tile: "size-[18px] rounded-[5px]", mark: "size-3" },
   sm: { tile: "size-7 rounded-lg", mark: "size-4" },
   md: { tile: "size-10 rounded-xl", mark: "size-5" },
 };

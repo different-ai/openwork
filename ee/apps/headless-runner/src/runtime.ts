@@ -8,6 +8,8 @@ import { createErrorReporter } from "./error-reporting.js"
 import { REACTION_TOOL_NAMES } from "./reactions.js"
 import { TASK_TOOL_NAMES } from "./tasks.js"
 import { mediaTypeFor, SavedFiles, SAVED_FILE_TOOL_NAMES } from "./saved-files.js"
+import { differentlyWorkspaces, type WorkbotMetadata } from "./differently-workspace.js"
+import { DifferentlyComputerError, differentlyPolicy, routeWorkbotComputers } from "./workbot-computers.js"
 import type { Config } from "./config.js"
 import { FILE_TOOL_NAMES } from "./files.js"
 import { agentChatMcpConnector, remoteMcpConnector } from "./mcp.js"
@@ -69,16 +71,69 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
   const storage = new SessionStorage(store, blobs, { ...config.storage, contextCharBudget: config.limits.contextCharBudget }, errors)
   for (const job of storage.jobs()) background.register(job)
   let computer: SessionComputer | undefined
-  if (config.computer) {
-    const { Computers, createComputerProvider } = await import("@openwork-ee/headless-computer")
-    const computers = new Computers({
+  if (config.computer || config.differently) {
+    const { Computers, createComputerProvider, createDifferentlyProvider, verifyDifferentlyTemplate } = await import("@openwork-ee/headless-computer")
+    const deps = {
+      files,
+      readFile: (file: { name: string; bytes: Uint8Array }, counts: Parameters<typeof readToolFile>[1]) =>
+        readToolFile({ name: file.name, mimeType: mediaTypeFor(file.name), data: Buffer.from(file.bytes).toString("base64") }, counts),
+    }
+    const legacy = config.computer ? new Computers({
       ...config.computer, provider: await createComputerProvider(config.computer),
       pauses: { set: (sessionId, dueAt) => store.setComputerPause(sessionId, dueAt), clear: (sessionId) => store.clearComputerPause(sessionId) },
-    }, {
-      files,
-      readFile: (file, counts) => readToolFile({ name: file.name, mimeType: mediaTypeFor(file.name), data: Buffer.from(file.bytes).toString("base64") }, counts),
+    }, deps) : undefined
+    const onboarding = config.differently
+    const pilot = onboarding && differentlyPolicy(onboarding)
+    const workspaces = onboarding && differentlyWorkspaces(onboarding)
+    const metadataOf = (sessionId: string): WorkbotMetadata => {
+      const session = store.getSession(sessionId)
+      return { openwork: { orgId: session?.differentlyOrganizationId, userId: session?.differentlyUserId, conversationId: sessionId } }
+    }
+    const computers = routeWorkbotComputers({
+      store, legacy,
+      pilot: onboarding && pilot && workspaces ? {
+        ...pilot,
+        organizationId: onboarding.organizationId,
+        verifyTemplate: () => verifyDifferentlyTemplate({ ...onboarding, requiredCapabilities: pilot.requiredCapabilities }),
+        computer: new Computers({
+          provider: createDifferentlyProvider({
+            url: onboarding.url, apiKey: onboarding.apiKey, template: onboarding.template,
+            requiredCapabilities: pilot.requiredCapabilities,
+            ...(onboarding.gateway ? { portMode: "gateway" } : {}),
+          }),
+          desktop: true, providerManagedLifecycle: true,
+          idlePauseMs: onboarding.idlePauseMs, keepDays: onboarding.keepDays,
+          beforeCreate: async sessionId => {
+            await pilot.allowCreate()
+            const workspace = store.differentlyWorkspace(sessionId)
+            if (workspace.id || workspace.creating) throw new DifferentlyComputerError("differently_disabled", "Open the original workspace to recover this computer.")
+          },
+          launchMetadata: async sessionId => await workspaces.supportsMetadata() ? metadataOf(sessionId) : undefined,
+          openWorkspace: async sessionId => {
+            const read = () => store.differentlyWorkspace(sessionId)
+            const state = read()
+            if (!state.id && !state.creating) {
+              if (store.workbotSandboxId(sessionId) || !await pilot.portable().catch(() => false)) return null
+              if (!await workspaces.verifyPortable().catch(() => {
+                throw new DifferentlyComputerError("differently_connection", "Ask your admin to check the Differently workspace storage and published seed.")
+              })) {
+                store.saveDifferentlyWorkspace(sessionId, { legacyContract: true })
+                return null
+              }
+              await verifyDifferentlyTemplate({ ...onboarding, requiredCapabilities: [...pilot.requiredCapabilities, "workspace.restore"] }).catch(() => {
+                throw new DifferentlyComputerError("differently_connection", "Ask your admin to check workspace restore support on the selected template's pools.")
+              })
+            } else if (!await workspaces.supportsMetadata()) {
+              throw new DifferentlyComputerError("differently_connection", "Ask your workspace admin to verify the deployed Differently revision.")
+            }
+            return workspaces.open({ ids: metadataOf(sessionId), read, save: value => store.saveDifferentlyWorkspace(sessionId, value), allowNew: pilot.portable })
+          },
+          boundSandboxId: sessionId => store.differentlyWorkspace(sessionId).result?.sandboxId ?? store.workbotSandboxId(sessionId),
+          onResolved: (sessionId, box) => store.recordWorkbotSandbox(sessionId, box.ref.ref.sandboxId),
+        }, deps),
+      } : undefined,
     })
-    background.register({
+    if (legacy) background.register({
       name: "computer-pause",
       nextAt: () => store.nextComputerPauseAt(),
       run: async () => {

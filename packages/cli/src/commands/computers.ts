@@ -2,7 +2,7 @@ import { api } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { parseComputers, parseOrgDetails, type CloudComputer, type Computer, type Computers } from "../den.ts"
-import { audienceFromFlags, describeAudience, membersByIdOrEmail, type Audience } from "../directory.ts"
+import { audienceFromFlags, describeAudience, membersByIdOrEmail, teamByIdOrName, type Audience } from "../directory.ts"
 import { CliError } from "../io.ts"
 import { count, field, items, optionalText, text } from "../json.ts"
 import { emit, table } from "../output.ts"
@@ -136,8 +136,9 @@ export async function sizes(context: Context): Promise<void> {
 const SHARED = `${COMPUTERS}/shared`
 const SHARED_NAME = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/
 
-type SharedComputer = { id: string; name: string; status: string; grants: number; size?: string | null }
+type SharedComputer = { id: string; name: string; status: string; grants: number; teamGrants: number; size?: string | null }
 type SharedGrant = { memberId: string; kind: string; name: string | null; email: string | null; agentId: string | null; grantedAt: string | null }
+type SharedTeamGrant = { teamId: string; name: string; members: number; grantedAt: string | null }
 type Grantee = { body: { memberId: string } | { agentId: string }; label: string }
 
 function parseShared(value: unknown): SharedComputer {
@@ -146,6 +147,7 @@ function parseShared(value: unknown): SharedComputer {
     name: text(value, "name"),
     status: text(value, "status"),
     grants: count(value, "grants"),
+    teamGrants: field(value, "teamGrants") === undefined ? 0 : count(value, "teamGrants"),
     ...(field(value, "size") === undefined ? {} : { size: optionalText(value, "size") }),
   }
 }
@@ -161,6 +163,15 @@ function parseGrant(value: unknown): SharedGrant {
   }
 }
 
+function parseTeamGrant(value: unknown): SharedTeamGrant {
+  return {
+    teamId: text(value, "teamId"),
+    name: text(value, "name"),
+    members: count(value, "members"),
+    grantedAt: optionalText(value, "grantedAt"),
+  }
+}
+
 function grantLabel(grant: SharedGrant): string {
   return grant.kind === "agent" ? `the agent ${grant.name ?? grant.agentId ?? grant.memberId}` : grant.email ?? grant.name ?? grant.memberId
 }
@@ -172,18 +183,36 @@ async function createShared(context: Context, given: string, size: string | unde
   }
   if (!SHARED_NAME.test(name)) throw new CliError("usage", "--name must be lowercase letters, digits and hyphens, up to 48 characters, and must start and end with a letter or a digit.")
   const body = { name, ...(size ? { size } : {}) }
-  const session = await openSession(context)
+  let session = await openSession(context)
+  const wantedTeam = context.flags.team?.trim()
+  if (wantedTeam === "") throw new CliError("usage", "--team needs a team id or name.")
+  const team = wantedTeam === undefined ? null : teamByIdOrName(parseOrgDetails(await api(context.io, session, "GET", "/v1/org")), wantedTeam)
+  if (team && context.flags.dryRun) {
+    emit(context.io, context.json, {
+      dryRun: true,
+      requests: [{ method: "POST", path: SHARED, body }, { method: "POST", path: `${SHARED}/<computer-id>/team-grants`, body: { teamId: team.id } }],
+    }, `Would create the shared computer ${name} and grant it to the team ${team.name}.`)
+    return
+  }
   if (dryRun(context, "POST", SHARED, body)) return
-  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", SHARED, body))
-  const computer = parseShared(field(answer, "computer"))
+  const answer = await withRecentSignIn(context, session, (current) => {
+    session = current
+    return api(context.io, current, "POST", SHARED, body)
+  })
+  const stored = parseShared(field(answer, "computer"))
   const created = text(answer, "result") === "created"
-  const kept = !created && size !== undefined && computer.size !== undefined && (computer.size ?? null) !== size
-  emit(context.io, context.json, { created, computer }, [
+  const kept = !created && size !== undefined && stored.size !== undefined && (stored.size ?? null) !== size
+  const teamAnswer = team
+    ? await api(context.io, session, "POST", `${SHARED}/${encodeURIComponent(stored.id)}/team-grants`, { teamId: team.id })
+    : null
+  const computer = teamAnswer ? parseShared(field(teamAnswer, "computer")) : stored
+  const teamChanged = teamAnswer !== null && text(teamAnswer, "result") === "granted"
+  emit(context.io, context.json, { created, computer, ...(teamAnswer ? { teamGrant: parseTeamGrant(field(teamAnswer, "grant")), teamChanged } : {}) }, [
     created
       ? `Created the shared computer ${computer.name}. It is not started, and nobody can open a shared computer yet.`
       : `A shared computer named ${computer.name} already exists. Nothing changed.`,
     ...(kept ? ["It has another size, which was not changed."] : []),
-    `Grant it with \`openwork computers grant ${computer.name} <email>\`.`,
+    ...(team ? [teamChanged ? `Granted it to the team ${team.name}.` : `It was already granted to the team ${team.name}.`] : [`Grant it with \`openwork computers grant ${computer.name} <email>\`.`]),
   ].join("\n"))
 }
 
@@ -197,19 +226,33 @@ function sharedByIdOrName(found: SharedComputer[], wanted: string): SharedComput
   throw new CliError("unknown_computer", `No shared computer with the id or name "${wanted}". A member's own computer can never be granted. Run \`openwork computers grants\` to see the shared ones.`)
 }
 
-function computerAndTarget(context: Context): { wanted: string; email: string | null; agent: string | null } {
+function computerAndTarget(context: Context): { wanted: string; email: string | null; agent: string | null; team: string | null } {
   const agent = context.flags.agent?.trim()
+  const team = context.flags.team?.trim()
   const [wanted, email, ...rest] = context.args
-  if (!wanted || rest.length || (agent === undefined ? !email : email !== undefined || agent === "")) {
-    throw new CliError("usage", "Expected a shared computer and either one member's email or --agent <id-or-name>.")
+  const named = [agent, team].filter((entry) => entry !== undefined)
+  if (!wanted || rest.length || named.length > 1 || named[0] === "" || (named.length ? email !== undefined : !email)) {
+    throw new CliError("usage", "Expected a shared computer and one of: a member's email, --agent <id-or-name> or --team <id-or-name>.")
   }
-  return { wanted, email: email ?? null, agent: agent ?? null }
+  return { wanted, email: email ?? null, agent: agent ?? null, team: team ?? null }
 }
 
 export async function grant(context: Context): Promise<void> {
-  const { wanted, email, agent } = computerAndTarget(context)
+  const { wanted, email, agent, team } = computerAndTarget(context)
   const session = await openSession(context)
   const computer = sharedByIdOrName(await sharedComputers(context, session), wanted)
+  if (team !== null) {
+    const found = teamByIdOrName(parseOrgDetails(await api(context.io, session, "GET", "/v1/org")), team)
+    const teamPath = `${SHARED}/${encodeURIComponent(computer.id)}/team-grants`
+    if (dryRun(context, "POST", teamPath, { teamId: found.id })) return
+    const teamAnswer = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", teamPath, { teamId: found.id }))
+    const granted = text(teamAnswer, "result") === "granted"
+    emit(context.io, context.json, { computer: parseShared(field(teamAnswer, "computer")), grant: parseTeamGrant(field(teamAnswer, "grant")), changed: granted },
+      granted
+        ? `Granted ${computer.name} to the team ${found.name}. Whoever is in the team is covered, for as long as they are in it. Nobody can open a shared computer yet; the grant is recorded for when they can.`
+        : `${computer.name} was already granted to the team ${found.name}. Nothing changed.`)
+    return
+  }
   const grantee = await granteeOf(context, session, email, agent)
   const path = `${SHARED}/${encodeURIComponent(computer.id)}/grants`
   if (dryRun(context, "POST", path, grantee.body)) return
@@ -249,9 +292,10 @@ function grantOf(found: SharedGrant[], email: string | null, agent: string | nul
 }
 
 export async function revoke(context: Context): Promise<void> {
-  const { wanted, email, agent } = computerAndTarget(context)
+  const { wanted, email, agent, team } = computerAndTarget(context)
   const session = await openSession(context)
   const computer = sharedByIdOrName(await sharedComputers(context, session), wanted)
+  if (team !== null) return revokeTeam(context, session, computer, team)
   const found = grantOf(await sharedGrants(context, session, computer), email, agent)
   if (!found) {
     emit(context.io, context.json, { id: computer.id, name: computer.name, revoked: true, changed: false },
@@ -267,6 +311,33 @@ export async function revoke(context: Context): Promise<void> {
     changed ? `Revoked ${computer.name} from ${grantLabel(found)}.` : `${computer.name} was no longer granted to ${grantLabel(found)}. Nothing changed.`)
 }
 
+async function sharedTeamGrants(context: Context, session: Session, computer: SharedComputer): Promise<SharedTeamGrant[]> {
+  const answer = await api(context.io, session, "GET", `${SHARED}/${encodeURIComponent(computer.id)}/grants`)
+  return field(answer, "teams") === undefined ? [] : items(answer, "teams").map(parseTeamGrant)
+}
+
+async function revokeTeam(context: Context, session: Session, computer: SharedComputer, wanted: string): Promise<void> {
+  const granted = await sharedTeamGrants(context, session, computer)
+  const byId = granted.filter((entry) => entry.teamId === wanted)
+  const matches = byId.length ? byId : granted.filter((entry) => entry.name.toLowerCase() === wanted.toLowerCase())
+  if (matches.length > 1) throw new CliError("ambiguous_team", `${matches.length} granted teams are named "${wanted}". Use the team id from \`openwork computers grants ${computer.name}\`.`)
+  const [found] = matches
+  if (!found) {
+    emit(context.io, context.json, { id: computer.id, name: computer.name, revoked: true, changed: false },
+      `${computer.name} is not granted to the team ${wanted}. Nothing changed.`)
+    return
+  }
+  const path = `${SHARED}/${encodeURIComponent(computer.id)}/team-grants/${encodeURIComponent(found.teamId)}`
+  if (dryRun(context, "DELETE", path)) return
+  await confirmDestructive(context, `Revoke ${computer.name} from the team ${found.name}?`)
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "DELETE", path))
+  const changed = text(answer, "result") === "revoked"
+  emit(context.io, context.json, { id: computer.id, name: computer.name, teamId: found.teamId, revoked: true, changed },
+    changed
+      ? `Revoked ${computer.name} from the team ${found.name}. Someone granted it directly keeps that grant.`
+      : `${computer.name} was no longer granted to the team ${found.name}. Nothing changed.`)
+}
+
 export async function grants(context: Context): Promise<void> {
   const [wanted, ...rest] = context.args
   if (rest.length) throw new CliError("usage", "Expected at most one shared computer.")
@@ -275,15 +346,20 @@ export async function grants(context: Context): Promise<void> {
   if (!wanted) {
     const sized = found.some((entry) => entry.size !== undefined)
     emit(context.io, context.json, { computers: found }, found.length
-      ? table(["ID", "NAME", ...(sized ? ["SIZE"] : []), "STATUS", "GRANTED TO"], found.map((entry) => [entry.id, entry.name, ...(sized ? [entry.size ?? "default"] : []), entry.status, String(entry.grants)]))
+      ? table(["ID", "NAME", ...(sized ? ["SIZE"] : []), "STATUS", "GRANTED TO", "TEAMS"], found.map((entry) => [entry.id, entry.name, ...(sized ? [entry.size ?? "default"] : []), entry.status, String(entry.grants), String(entry.teamGrants)]))
       : "No shared computers. Create one with `openwork computers create --name <name>`.")
     return
   }
   const computer = sharedByIdOrName(found, wanted)
-  const granted = await sharedGrants(context, session, computer)
-  emit(context.io, context.json, { computer, grants: granted }, granted.length
-    ? table(["GRANTED TO", "KIND", "ID", "SINCE"], granted.map((entry) => [entry.email ?? entry.name ?? entry.memberId, entry.kind, entry.agentId ?? entry.memberId, entry.grantedAt]))
-    : `${computer.name} is granted to nobody. Grant it with \`openwork computers grant ${computer.name} <email>\`.`)
+  const answer = await api(context.io, session, "GET", `${SHARED}/${encodeURIComponent(computer.id)}/grants`)
+  const granted = items(answer, "grants").map(parseGrant)
+  const teams = field(answer, "teams") === undefined ? [] : items(answer, "teams").map(parseTeamGrant)
+  emit(context.io, context.json, { computer, grants: granted, teams }, granted.length || teams.length
+    ? table(["GRANTED TO", "KIND", "ID", "SINCE"], [
+      ...teams.map((entry) => [`${entry.name} (${entry.members} ${entry.members === 1 ? "member" : "members"})`, "team", entry.teamId, entry.grantedAt]),
+      ...granted.map((entry) => [entry.email ?? entry.name ?? entry.memberId, entry.kind, entry.agentId ?? entry.memberId, entry.grantedAt]),
+    ])
+    : `${computer.name} is granted to nobody. Grant it with \`openwork computers grant ${computer.name} <email>\` or \`--team <id-or-name>\`.`)
 }
 
 function numberOrNull(value: unknown): number | null {

@@ -25,6 +25,7 @@ import { openExternalUrl } from "./open-external.mjs";
 import { BrowserTaskError, createBrowserTaskHost } from "@openwork/computer-use/browser-task";
 import { agentPermissionDenialMessage, decideAgentPermission, stricterAgentPermissionDecision } from "@openwork/types/den/agent-permissions-runtime";
 import { createSecretInterception } from "./browser-secret-interception.mjs";
+import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
 
@@ -373,6 +374,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function ensureBrowserSession() {
     if (!browserSession) {
       browserSession = session.fromPartition(BROWSER_SESSION_PARTITION);
+      installBrowserPartitionPermissionHandlers(browserSession);
       // Capture the first response, before a view can load any document.
       webMcpFramePolicy = createWebMcpFramePolicy(browserSession);
       webMcpFramePolicy.install();
@@ -718,6 +720,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     });
   }
 
+  async function writeClipboardText(text, label) {
+    try {
+      await clipboard.writeText(text);
+    } catch (error) {
+      console.warn(`[browser] Could not copy ${label}`, error);
+    }
+  }
+
   async function showPageContextMenu(tab, params) {
     if (!browserTabVisible(tab.tabId)) return;
     const contents = tab.view.webContents;
@@ -730,12 +740,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     const separator = () => { if (items.length) items.push({ type: "separator" }); };
     if (params.linkURL) {
       add("open-new-tab", "Open Link in New Tab", null, isHttpUrl(params.linkURL));
-      add("copy-link", "Copy Link Address", () => clipboard.writeText(params.linkURL));
+      add("copy-link", "Copy Link Address", () => writeClipboardText(params.linkURL, "link address"));
     }
     if (params.mediaType === "image") {
       separator();
       add("copy-image", "Copy Image", () => contents.copyImageAt(params.x, params.y), params.hasImageContents === true);
-      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => clipboard.writeText(params.srcURL));
+      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => writeClipboardText(params.srcURL, "image address"));
     }
     if (params.isEditable || params.selectionText) {
       separator();
@@ -845,13 +855,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     }
 
     if (request.source === "page") {
-      request.actions.get(itemId)?.();
+      await request.actions.get(itemId)?.();
       return;
     }
 
     switch (itemId) {
       case "copy-url":
-        if (request.url) clipboard.writeText(request.url);
+        if (request.url) await writeClipboardText(request.url, "link address");
         break;
       case "open-external":
         if (request.url && isHttpUrl(request.url)) {

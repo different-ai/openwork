@@ -39,7 +39,7 @@ const instructionMetadata = z.object({
 }).passthrough();
 
 function removeHostCatalog(event: SandboxInferenceEvent) {
-  const worktreeGuidance = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session_move` and make the worktree the session's working directory.";
+  const worktreeGuidance = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.";
   for (let index = event.system.length - 1; index >= 0; index--) {
     const part = event.system[index]!;
     if (part.text === worktreeGuidance && part.metadata === undefined) {

@@ -4,6 +4,7 @@ import type { ComposerMentionKind } from "./mention-encoding";
 import { encodeComposerMentionValue } from "./mention-encoding";
 import { connectSkillPrompt } from "./connect-skill-token";
 import { CONNECTOR_PROMPT_HISTORY } from "./connector-token";
+import { personalAgentMentionPrompt } from "./personal-agent-token";
 import { sessionReferencePrompt } from "./session-reference-token";
 import { createPastedTextChip, type PastedTextChip } from "./pasted-text";
 import {
@@ -87,6 +88,13 @@ function instructionMatchers(): InstructionMatcher[] {
         return parsed ? pill(parsed) : null;
       },
     })),
+    {
+      re: templateRegExp(["name", "agentId"], (slots) => personalAgentMentionPrompt({ agentId: slots.agentId ?? "", name: slots.name ?? "" })),
+      toToken: (groups) => {
+        const parsed = readComposerPill({ kind: "personal-agent", agentId: groups.agentId, name: groups.name });
+        return parsed ? pill(parsed) : null;
+      },
+    },
     { re: templateRegExp(["name"], (slots) => agentMentionInstruction(slots.name!)), toToken: (groups) => groups.name ? { kind: "agent", name: groups.name } : null },
     { re: templateRegExp(["path"], (slots) => fileMentionInstruction(slots.path!)), toToken: (groups) => groups.path ? { kind: "file", path: groups.path } : null },
   ];

@@ -2200,11 +2200,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
   const runningShells = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]?.running);
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
-  const inlineSuggestions = useDesktopFeature("composerInlineSuggestions");
-  const followUpDeliveryEnabled = useDesktopFeature("followUpDelivery");
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
-    (followUpDeliveryEnabled ? state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] : undefined) ?? NO_WAITING_FOLLOW_UPS);
-  const questionInThreadEnabled = useDesktopFeature("questionInThread");
+    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const dismissThreadQuestionBeforeSendRef = useRef(false);
   const followUpSuggestion = useFollowUpSuggestion({
     enabled: !archived && !snapshot?.session.parentID,
@@ -2271,6 +2268,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (pill?.kind === "skill") return [{ type: "skill", name: pill.name } satisfies ComposerDraft["parts"][number]];
       if (pill?.kind === "session") {
         return [{ type: "session", workspaceId: pill.workspaceId, sessionId: pill.sessionId, title: pill.title } satisfies ComposerDraft["parts"][number]];
+      }
+      if (pill?.kind === "personal-agent") {
+        return [{ type: "personal-agent", agentId: pill.agentId, name: pill.name } satisfies ComposerDraft["parts"][number]];
       }
       const attachmentMatch = segment.match(/^\[attachment (.+)\]$/);
       if (attachmentMatch) {
@@ -3607,9 +3607,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       },
     };
   }, [props.sessionId, sessionOwner, props.activeQuestion, props.respondQuestion, baseRenderedMessages, props.isControlTarget, props.draftScope, archived, archiveStateKnown, archiveHeld]);
-  const composerQuestion = composerQuestionForConnectionDecision(props.activeQuestion, nativeConnectionRequest);
-  const threadQuestion = questionInThreadEnabled ? composerQuestion : null;
-  const dockedQuestion = questionInThreadEnabled ? null : composerQuestion;
+  const threadQuestion = composerQuestionForConnectionDecision(props.activeQuestion, nativeConnectionRequest);
   dismissThreadQuestionBeforeSendRef.current = threadQuestion?.sessionID === props.sessionId;
   const threadQuestionCard = threadQuestion ? (
     <div data-composer-interaction="question" className="mx-auto w-full max-w-3xl px-2 md:px-10">
@@ -4045,7 +4043,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
         <ReactSessionComposer
-          inlineSuggestions={inlineSuggestions}
+          inlineSuggestions={true}
           sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
           runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion)} />}
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
@@ -4061,7 +4059,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         stopping={stopping}
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
-        followUpChords={followUpDeliveryEnabled}
+        followUpChords={true}
         submissionPreparing={preparingCloudTools || sending || autoSending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
@@ -4125,9 +4123,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         pastedText={pasteParts}
         onExpandPastedText={handleExpandPastedText}
         onRemovePastedText={handleRemovePastedText}
-          compactTopSpacing={Boolean(dockedQuestion || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown)}
+          compactTopSpacing={Boolean((props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown)}
           topAccessory={
-            (approvalsEnabled && !archived) || dockedQuestion || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown ? (
+            (approvalsEnabled && !archived) || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown ? (
               <div>
                 {queuedItems.length > 0 ? (
                   <QueuedMessagesPanel
@@ -4165,24 +4163,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onStop={snapshotEngine === "v2" ? handleStopBackgroundTask : undefined}
                   />
                 ) : null}
-                {dockedQuestion ? (
-                  <div data-composer-interaction="question">
-                  <QuestionPanel
-                    key={dockedQuestion.id}
-                    questions={dockedQuestion.questions}
-                    busy={props.questionReplyBusy ?? false}
-                    collapsible
-                    requestId={dockedQuestion.id}
-                    shortcutActive={props.isControlTarget}
-                    onReply={(answers) => Promise.resolve(props.respondQuestion?.(dockedQuestion.id, answers)).catch(() => {})}
-                    onDismiss={props.respondQuestion ? () => {
-                      if (dockedQuestion) {
-                        void Promise.resolve(props.respondQuestion?.(dockedQuestion.id, null)).catch(() => {});
-                      }
-                    } : undefined}
-                  />
-                  </div>
-                ) : (props.todos ?? []).some((todo) => todo.content.trim()) ? (
+                {(props.todos ?? []).some((todo) => todo.content.trim()) ? (
                   <TodoPanel todos={props.todos ?? []} />
                 ) : null}
                 {computerRequest ? <ComputerRequestPanel sessionId={props.sessionId} request={computerRequest} /> : null}

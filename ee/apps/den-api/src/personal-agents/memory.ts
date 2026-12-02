@@ -58,6 +58,11 @@ export async function readPersonalAgentMemory(access: PersonalAgentAccess): Prom
   }
 }
 
+export async function readPersonalAgentNotes(input: AgentScope) {
+  const [memory] = await db.$primary.select({ notes: PersonalAgentMemoryTable.notes }).from(PersonalAgentMemoryTable).where(notesOfAgent(agentScope(input))).limit(1)
+  return memory?.notes ?? ""
+}
+
 export async function readPersonalAgentRunMemory(input: AgentScope & { routineId: string; memberId: string }) {
   const scope = agentScope(input)
   const [[memory], [routine]] = await Promise.all([

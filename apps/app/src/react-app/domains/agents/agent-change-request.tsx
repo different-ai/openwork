@@ -23,7 +23,7 @@ export function changeRequestLine(request: Pick<PersonalAgentRequest, "status" |
   return t("agents.change_waiting", { name: firstName(ownerName) || t("agents.panel_agent_owner"), summary });
 }
 
-function changeScheduleWords(schedule: AutomationSchedule): string {
+function changeScheduleWords(schedule: Exclude<AutomationSchedule, { kind: "event" }>): string {
   const zone = schedule.timezone;
   if (schedule.kind === "calendar") {
     const { offsetMinutes, rule } = schedule;

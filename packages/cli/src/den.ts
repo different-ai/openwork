@@ -318,6 +318,7 @@ function clock(schedule: unknown): string {
 export function describeSchedule(schedule: unknown): string {
   const kind = text(schedule, "kind")
   const days = items(schedule, "daysOfWeek").map((day) => (typeof day === "number" ? DAY_NAMES[day] ?? String(day) : String(day))).join(",")
+  if (kind === "event") return "on listener events only"
   if (kind === "daily") return `daily ${clock(schedule)}`
   if (kind === "weekly") return `${days} ${clock(schedule)}`
   if (kind === "interval") return `every ${count(schedule, "everyHours")}h ${days}`.trim()
