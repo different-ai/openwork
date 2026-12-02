@@ -5,6 +5,7 @@ import type { ServerConfig } from "./types.js";
 
 const DEFAULT_ACTIVITY_WINDOW_MS = 5 * 60_000;
 const DEFAULT_ACTIVITY_HEARTBEAT_INTERVAL_MS = 5 * 60_000;
+export const ACTIVITY_HEARTBEAT_FIRST_RETRY_MS = 5_000;
 
 export type WorkerActivityHeartbeatConfig = {
   enabled: boolean;
@@ -168,6 +169,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function nextWorkerActivityHeartbeatDelay(input: {
+  complete: boolean;
+  previousRetryMs: number | null;
+  intervalMs: number;
+}): { delayMs: number; retryMs: number | null } {
+  if (input.complete) return { delayMs: input.intervalMs, retryMs: null };
+  const retryMs = input.previousRetryMs === null
+    ? ACTIVITY_HEARTBEAT_FIRST_RETRY_MS
+    : input.previousRetryMs * 2;
+  const delayMs = Math.min(retryMs, input.intervalMs);
+  return { delayMs, retryMs: delayMs };
+}
+
 export function startWorkerActivityHeartbeat(
   config: ServerConfig,
   logger: WorkerActivityHeartbeatLogger,
@@ -177,6 +191,7 @@ export function startWorkerActivityHeartbeat(
     listSessions?: () => Promise<readonly unknown[]>;
     now?: () => number;
     onEnginePolicy?: (policy: EngineForcePolicy) => void | Promise<void>;
+    schedule?: (run: () => void, delayMs: number) => () => void;
   },
 ): WorkerActivityHeartbeatHandle | null {
   const heartbeatConfig = resolveWorkerActivityHeartbeatConfig(options?.env);
@@ -188,27 +203,77 @@ export function startWorkerActivityHeartbeat(
     activeWindowMs: heartbeatConfig.activeWindowMs,
   });
 
-  const listSessions = options?.listSessions ?? (() => listOpenSessions(config));
-  let inFlight: Promise<void> | undefined;
-  const runHeartbeat = (): Promise<void> => {
-    if (inFlight) return inFlight;
-    inFlight = Promise.resolve().then(listSessions)
-      .then((sessions) => postWorkerActivityHeartbeat({
+  return runWorkerActivityHeartbeatLoop({
+    config: heartbeatConfig,
+    logger,
+    listSessions: options?.listSessions ?? (() => listOpenSessions(config)),
+    fetchImpl: options?.fetchImpl,
+    now: options?.now,
+    onEnginePolicy: options?.onEnginePolicy,
+    schedule: options?.schedule,
+  });
+}
+
+export function runWorkerActivityHeartbeatLoop(input: {
+  config: WorkerActivityHeartbeatConfig;
+  logger: WorkerActivityHeartbeatLogger;
+  listSessions: () => Promise<readonly unknown[]>;
+  fetchImpl?: HeartbeatFetch;
+  now?: () => number;
+  onEnginePolicy?: (policy: EngineForcePolicy) => void | Promise<void>;
+  schedule?: (run: () => void, delayMs: number) => () => void;
+}): WorkerActivityHeartbeatHandle {
+  const { config: heartbeatConfig, logger, listSessions } = input;
+  const schedule = input.schedule ?? ((run: () => void, delayMs: number) => {
+    const timer = setTimeout(run, delayMs);
+    return () => clearTimeout(timer);
+  });
+  let stopped = false;
+  let cancelNext: (() => void) | undefined;
+  let retryMs: number | null = null;
+
+  const runHeartbeat = async (): Promise<void> => {
+    let sessions: readonly unknown[] = [];
+    let sessionsListed = true;
+    try {
+      sessions = await listSessions();
+    } catch (error) {
+      sessionsListed = false;
+      logger.log("warn", "Worker activity heartbeat could not list sessions; reporting liveness only", { error: errorMessage(error) });
+    }
+
+    let delivered = false;
+    try {
+      await postWorkerActivityHeartbeat({
         config: heartbeatConfig,
         sessions,
-        fetchImpl: options?.fetchImpl,
-        now: options?.now,
-        onEnginePolicy: options?.onEnginePolicy,
-      }))
-      .then(() => undefined)
-      .catch((error) => {
-        logger.log("warn", "Worker activity heartbeat failed", { error: errorMessage(error) });
-      })
-      .finally(() => { inFlight = undefined; });
-    return inFlight;
+        fetchImpl: input.fetchImpl,
+        now: input.now,
+        onEnginePolicy: input.onEnginePolicy,
+      });
+      delivered = true;
+    } catch (error) {
+      logger.log("warn", "Worker activity heartbeat failed", { error: errorMessage(error) });
+    }
+
+    if (stopped) return;
+    const next = nextWorkerActivityHeartbeatDelay({
+      complete: delivered && sessionsListed,
+      previousRetryMs: retryMs,
+      intervalMs: heartbeatConfig.intervalMs,
+    });
+    retryMs = next.retryMs;
+    cancelNext = schedule(() => {
+      cancelNext = undefined;
+      void runHeartbeat();
+    }, next.delayMs);
   };
 
   void runHeartbeat();
-  const interval = setInterval(() => void runHeartbeat(), heartbeatConfig.intervalMs);
-  return { stop: () => clearInterval(interval) };
+  return {
+    stop: () => {
+      stopped = true;
+      cancelNext?.();
+    },
+  };
 }

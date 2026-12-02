@@ -29,12 +29,13 @@ type ResolvePayload = {
   clientToken: string | null
   hostToken: string | null
   expiresAt: string | null
+  reason?: string
   failure?: StartupFailure
 }
 
 type InstanceResolution =
   | { kind: "ready"; url: string; clientToken: string; hostToken: string; expiresAtMs: number }
-  | { kind: "not_ready"; status: NonReadyStatus; failure?: StartupFailure }
+  | { kind: "not_ready"; status: NonReadyStatus; reason?: string; failure?: StartupFailure }
   | { kind: "error"; statusCode: number; error: string }
 
 type ReadyCacheEntry = {
@@ -170,6 +171,10 @@ function readStartupFailure(value: unknown): StartupFailure | null {
   return { code, stage, reference, occurredAt }
 }
 
+function readNotReadyReason(value: unknown) {
+  return typeof value === "string" && /^[a-z_]{1,64}$/.test(value) ? value : null
+}
+
 function readResolvePayload(value: unknown): ResolvePayload | null {
   if (!isRecord(value)) {
     return null
@@ -185,7 +190,8 @@ function readResolvePayload(value: unknown): ResolvePayload | null {
   }
 
   const failure = readStartupFailure(value.failure)
-  return { status, url, clientToken, hostToken, expiresAt, ...(failure ? { failure } : {}) }
+  const reason = readNotReadyReason(value.reason)
+  return { status, url, clientToken, hostToken, expiresAt, ...(reason ? { reason } : {}), ...(failure ? { failure } : {}) }
 }
 
 function isUsableUpstreamUrl(value: string) {
@@ -199,7 +205,12 @@ function isUsableUpstreamUrl(value: string) {
 
 function parseResolvedInstance(payload: ResolvePayload, now: number): InstanceResolution {
   if (payload.status !== "ready") {
-    return { kind: "not_ready", status: payload.status, ...(payload.failure ? { failure: payload.failure } : {}) }
+    return {
+      kind: "not_ready",
+      status: payload.status,
+      ...(payload.reason ? { reason: payload.reason } : {}),
+      ...(payload.failure ? { failure: payload.failure } : {}),
+    }
   }
 
   const expiresAtMs = payload.expiresAt ? Date.parse(payload.expiresAt) : Number.NaN
@@ -663,6 +674,7 @@ async function handleProxy(input: {
     const response = jsonResponse({
       error: "workspace_not_ready",
       status: resolution.status,
+      ...(resolution.reason ? { reason: resolution.reason } : {}),
       ...(resolution.failure ? { failure: resolution.failure } : {}),
     }, 503)
     response.headers.set("Retry-After", "5")

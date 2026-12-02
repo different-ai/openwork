@@ -33,6 +33,7 @@ import {
   type ProbeCloudWorkerActivity,
 } from "../../workers/cloud-activity.js"
 import {
+  cloudRuntimeNotReadyReasons,
   probeCloudRuntimeSignedPreview,
   resolveCloudRuntimeAccess,
   resolveCloudRuntimeState,
@@ -101,6 +102,7 @@ type CloudInstanceMemberResponse = CloudInstanceResponse & {
   latestVersion?: string | null
 }
 type CloudGatewayInstanceResponse = CloudInstanceResponse & {
+  reason?: (typeof cloudRuntimeNotReadyReasons)[number]
   clientToken: string | null
   hostToken: string | null
   expiresAt: string | null
@@ -176,6 +178,7 @@ const cloudInstanceUpdateResponseSchema = z.union([
 
 const cloudGatewayInstanceResponseSchema = z.object({
   status: z.enum(["provisioning", "waking", "ready", "failed"]),
+  reason: z.enum(cloudRuntimeNotReadyReasons).optional(),
   url: z.string().url().nullable(),
   clientToken: z.string().nullable(),
   hostToken: z.string().nullable(),
@@ -712,6 +715,7 @@ async function resolveCloudInstanceForGateway(input: {
     const status = resolved.status === "missing" ? "failed" : resolved.status
     return {
       status,
+      ...("reason" in resolved && resolved.reason ? { reason: resolved.reason } : {}),
       url: null,
       clientToken: null,
       hostToken: null,

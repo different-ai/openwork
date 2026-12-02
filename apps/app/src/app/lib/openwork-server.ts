@@ -1373,13 +1373,24 @@ export class OpenworkServerError extends Error {
   status: number;
   code: string;
   details?: unknown;
+  retryAfterMs?: number;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
+  constructor(status: number, code: string, message: string, details?: unknown, retryAfterMs?: number) {
     super(message);
     this.status = status;
     this.code = code;
     this.details = details;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+export function parseRetryAfterMs(value: string | null, nowMs = Date.now()): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) return Number(raw) * 1000;
+  const at = Date.parse(raw);
+  if (!Number.isFinite(at)) return undefined;
+  return Math.max(0, at - nowMs);
 }
 
 function buildHeaders(
@@ -1498,7 +1509,7 @@ async function requestJson<T>(
     if (code === "insufficient_storage" && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(openworkDiskFullEvent));
     }
-    throw new OpenworkServerError(response.status, code, message, json?.details);
+    throw new OpenworkServerError(response.status, code, message, json?.details, parseRetryAfterMs(response.headers.get("retry-after")));
   }
 
   return json as T;

@@ -30,6 +30,7 @@ export { default as eventOnlyAgentRoutines } from "@openwork/features/flags/even
 export { default as flatSessionPanes } from "@openwork/features/flags/flat-session-panes"
 export { default as followUpDelivery } from "@openwork/features/flags/follow-up-delivery"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
+export { default as keepConnectedCloudWorkspacesAwake } from "@openwork/features/flags/keep-connected-cloud-workspaces-awake"
 export { default as landingDownloadLinkEmail } from "@openwork/features/flags/landing-download-link-email"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedGoogleCloudDeployments } from "@openwork/features/flags/managed-google-cloud-deployments"
