@@ -20,6 +20,7 @@ import {
   getOrgDashboardRoute,
   getPermissionsRoute,
   getPluginsRoute,
+  getSecretsRoute,
   getToolTesterRoute,
   getWorkbotSettingsRoute,
 } from "../../_lib/den-org";
@@ -82,6 +83,7 @@ const ADMIN_ROUTE_RULES: readonly AdminRouteRule[] = [
   { prefix: `${getPermissionsRoute()}/new`, allowed: (access) => access.canManagePermissions, needs: ["permissions.manage"] },
   { prefix: getMcpConnectionsRoute(), allowed: (access) => access.canViewAllConnections, needs: ["connections.view"] },
   { prefix: `${getMcpConnectionsRoute()}/new`, allowed: (access) => access.canManageConnections, needs: ["connections.manage"] },
+  { prefix: getSecretsRoute(), allowed: (access) => access.canViewAllConnections, needs: ["connections.view"] },
   {
     prefix: getPluginsRoute(),
     allowed: (access) => access.canManageAllShared || access.canManageSyncSources || access.canImportPlugins,

@@ -39,6 +39,7 @@ export { default as microsoft365CollaborationTools } from "@openwork/features/fl
 export { default as microsoft365ReadResources } from "@openwork/features/flags/microsoft365-read-resources"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"
 export { default as orgGraph } from "@openwork/features/flags/org-graph"
+export { default as orgSecrets } from "@openwork/features/flags/org-secrets"
 export { default as personalAgents } from "@openwork/features/flags/personal-agents"
 export { default as portableWorkbotWorkspaces } from "@openwork/features/flags/portable-workbot-workspaces"
 export { default as privateValues } from "@openwork/features/flags/private-values"
