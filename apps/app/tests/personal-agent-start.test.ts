@@ -62,20 +62,22 @@ test("saying yes creates the agent, then its routine, then starts the first run"
   ])
 })
 
-test("starting forwards the connections, never rules and proposal key, and links the chat before creating the routine", async () => {
+test("starting forwards the connections, never and allow rules and proposal key, and links the chat before creating the routine", async () => {
   const { api, calls } = fakeApi()
   const create = api.createAgent
   const never = [{ app: "Slack", action: "post message" }]
+  const allow = [{ app: "Linear", action: "create issues" }]
   const connectorNames = ["Slack", "Linear"]
   const idempotencyKey = "proposal-key"
   api.createAgent = (input) => {
     expect(input.connectorNames).toEqual(connectorNames)
     expect(input.never).toEqual(never)
+    expect(input.allow).toEqual(allow)
     expect(input.idempotencyKey).toBe(idempotencyKey)
     return create(input)
   }
   await startAgentFromProposal({
-    api, proposal: { ...proposal, never, connectorNames }, idempotencyKey, saved: nothing, save: () => undefined,
+    api, proposal: { ...proposal, never, allow, connectorNames }, idempotencyKey, saved: nothing, save: () => undefined,
     linkChat: async (agentId) => { calls.push(`chat:${agentId}`) },
   })
   expect(calls).toEqual(["agent:Bug watcher", "chat:pag_1", "routine:pag_1:Check #bugs", "run:pag_1:aut_1"])

@@ -8,6 +8,7 @@ import { currentLocale, t } from "@/i18n";
 
 import { agentChatFor, agentChatKey, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import { AgentChoices } from "./agent-choices";
+import { AgentConnectionLogo } from "./agent-connection-logo";
 import { AgentFace } from "./agent-face";
 import { AgentRunResult } from "./agent-run-result";
 import { agentProposalKey, startAgentFromProposal, startOnce } from "./agent-start";
@@ -109,6 +110,19 @@ export function AgentProposalCard(props: SessionProposalCardProps) {
             : t("agents.start_connections_none"),
         })}
       </p>
+      {proposal.allow?.length ? (
+        <div data-agent-proposal-allow className="flex flex-wrap items-center gap-1.5 text-xs text-dls-secondary">
+          <span>{t("agents.start_allow")}</span>
+          {proposal.allow.map((entry) => (
+            <span key={`${entry.app}\u0000${entry.action}`} data-agent-proposal-allow-item={entry.app}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-dls-border bg-dls-surface py-0.5 ps-0.5 pe-2 text-dls-text">
+              <AgentConnectionLogo connectionId={null} name={entry.app} size="xs" />
+              <span aria-hidden="true" className="truncate">{sentenceCase(entry.action)}</span>
+              <span className="sr-only">{t("agents.start_allow_item", { action: entry.action, app: entry.app })}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
       <AgentChoices
         title={t("agents.start_question")}
         description={failed ?? (runtime ? null : t("agents.start_sign_in"))}
@@ -125,4 +139,8 @@ export function AgentProposalCard(props: SessionProposalCardProps) {
       />
     </div>
   );
+}
+
+function sentenceCase(text: string): string {
+  return text.charAt(0).toLocaleUpperCase(currentLocale()) + text.slice(1);
 }

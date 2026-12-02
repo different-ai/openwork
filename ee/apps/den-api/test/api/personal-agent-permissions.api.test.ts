@@ -447,6 +447,28 @@ test("Priya's live run loses tool and discovery access after share removal or ar
 })
 
 
+test("allow turns on one exactly named connector and allows only the actions it names; never still wins", async () => {
+  const { matchPersonalAgentAllowTools } = await import("../../src/personal-agents/never.js")
+  assert.deepEqual(matchPersonalAgentAllowTools([{ name: "post_message", title: "Send note", write: true }], "archive everything"), [])
+  const policy = async (input: object) => {
+    const result = await asDana("POST", "/v1/personal-agents", { name: "Allow fixture", brief: "File new issues.", ...input })
+    assert.equal(result.status, 201, summary(result))
+    return personalAgentDetailSchema.parse(result.body).revision.toolPolicy
+  }
+  assert.deepEqual(await policy({ allow: [{ app: "  BUG   tracker ", action: "Create issue" }] }), {
+    connections: { [connectionId]: "allow" }, tools: { [connectionId]: { create_issue: "allow" } },
+  })
+  assert.deepEqual(await policy({ allow: [{ app: "tracker", action: "create issue" }] }), { connections: {}, tools: {} })
+  assert.deepEqual(await policy({ allow: [{ app: "Bug tracker", action: "archive everything" }] }), { connections: {}, tools: {} })
+  assert.deepEqual(await policy({
+    allow: [{ app: "Bug tracker", action: "create issue" }, { app: "Bug tracker", action: "delete issue" }],
+    never: [{ app: "Bug tracker", action: "delete" }],
+  }), { connections: { [connectionId]: "allow" }, tools: { [connectionId]: { create_issue: "allow", delete_issue: "block" } } })
+  assert.deepEqual(await policy({ allow: [{ app: "Bug tracker", action: "create issue" }], never: [{ app: "Bug tracker" }] }), {
+    connections: { [connectionId]: "block" }, tools: {},
+  })
+})
+
 test("connector enrollment defaults off; exact named connectors permit reads and still ask for writes", async () => {
   const catalog = async (agentPath: string) => {
     const result = await asDana("GET", `${agentPath}/tools`)

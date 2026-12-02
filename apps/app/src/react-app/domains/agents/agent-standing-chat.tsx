@@ -25,6 +25,8 @@ import { useAgentThreadScroll } from "./agent-thread-scroll";
 import { AgentChangeRequest } from "./agent-change-request";
 import { agentConnectorIdentities } from "./agent-connection-logo";
 import { AgentToolReceipt, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
+import { AgentToolReceipts } from "./agent-tool-receipts";
+import { groupToolReceipts, toolReceipt } from "./agent-tool-receipts-model";
 import { useAgentsRuntime, type AgentsRuntime } from "./agents-runtime";
 import { useAgentToolsQuery } from "./use-agent-permissions";
 import { agentsQueryRoot, isActiveRun, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
@@ -178,6 +180,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const timeline = useMemo(() => agentThreadTimeline(thread.data?.turns ?? [], recentRuns,
     pending ? { ...pending.input, createdAt: pending.createdAt } : null, answeredRequests), [thread.data?.turns, recentRuns, pending, answeredRequests]);
   const lastChat = timeline.findLast((item) => item.kind === "chat");
+  const rows = useMemo(() => groupToolReceipts(timeline,
+    (item) => agent && item.kind === "request" ? toolReceipt(agent, item.request) : null, (item) => item.key), [timeline, agent]);
   const scroll = useAgentThreadScroll();
   const draft = confirmed && send.isError && text.trim() === submitted?.message ? "" : text;
   const disabled = thread.isPending || thread.isError || paused;
@@ -266,9 +270,16 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
               <p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p>
               {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && <AgentStarterChoices onSelect={setText} />}
             </div> : null}
-          {timeline.map((item, index) => item.kind === "request"
+          {rows.map((row, index) => {
+            if (row.kind === "receipts") {
+              return agent && <div key={row.key} className={AGENT_ROW_INSET}>
+                <AgentToolReceipts agent={agent} receipts={row.receipts} answered={index < rows.length - 1} />
+              </div>;
+            }
+            const item = row.item;
+            return item.kind === "request"
             ? agent && <div key={item.key} className={AGENT_ROW_INSET}>
-              {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < timeline.length - 1} />
+              {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < rows.length - 1} />
                 : <AgentChangeRequest runtime={runtime} agent={agent} request={item.request} />}
             </div>
             : item.kind === "chat"
@@ -292,7 +303,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
               ) : null}
             </Fragment>
             : agent && <AgentRunEntry key={item.key} runtime={runtime} agentId={agentId} role={agent.role} run={item.run}
-              routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />)}
+              routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />;
+          })}
           {requests.isError && <p className={`${AGENT_ROW_INSET} text-xs text-dls-secondary`}>{t("agents.requests_unavailable")}</p>}
           </div>
         </div>

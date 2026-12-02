@@ -231,6 +231,21 @@ export const personalAgentNeverSchema = z.object({
 }).strict().meta({ ref: "PersonalAgentNever" })
 export type PersonalAgentNever = z.infer<typeof personalAgentNeverSchema>
 
+/**
+ * Something the person said the agent may do without asking, in their words:
+ * an existing connector's exact name ("Notion") and an action ("create
+ * pages"). Den turns on that connector and sets the tools the action names to
+ * Allow; an action it cannot match changes nothing, and a never always wins.
+ */
+export const personalAgentAllowSchema = z.object({
+  app: z.string().trim().min(1).max(255).describe("Exact name of an existing connector."),
+  action: z.string().trim().min(1).max(120).describe("What the agent may do there without asking, such as \"create pages\"."),
+}).strict().meta({ ref: "PersonalAgentAllow" })
+export type PersonalAgentAllow = z.infer<typeof personalAgentAllowSchema>
+
+const agentAllowSchema = z.array(personalAgentAllowSchema).max(20).optional()
+  .describe("Actions the person said the agent may take without asking first. Only include what they asked for.")
+
 const agentConnectorNamesSchema = z.array(z.string().trim().min(1).max(255)).max(50).optional()
   .describe("Exact names of existing connectors the agent needs for the requested job. Omit unrelated services.")
 
@@ -239,6 +254,7 @@ export const createPersonalAgentSchema = z.object({
   brief: personalAgentBriefSchema,
   toolPolicy: personalAgentToolPolicySchema.optional(),
   never: z.array(personalAgentNeverSchema).max(20).optional(),
+  allow: agentAllowSchema,
   connectorNames: agentConnectorNamesSchema,
   defaultExecutionTarget: automationExecutionTargetSchema.optional(),
   monthlyBudgetMicros: personalAgentMonthlyBudgetSchema.nullable().optional(),
@@ -290,6 +306,7 @@ export const personalAgentProposalSchema = z.object({
   name: z.string().trim().min(1).max(PERSONAL_AGENT_NAME_MAX_LENGTH),
   brief: personalAgentBriefSchema,
   never: z.array(personalAgentNeverSchema).max(20).optional(),
+  allow: agentAllowSchema,
   connectorNames: agentConnectorNamesSchema,
   routine: z.object({
     name: z.string().trim().min(1).max(120),
