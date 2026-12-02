@@ -101,6 +101,12 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      analytics?: {
+        launchId: string | null;
+        configure: (config: { host: string; key: string; distinctId: string } | null) => void;
+        enqueue: (event: string, properties: Record<string, string | number | boolean | null>) => Promise<boolean>;
+        flush: () => void;
+      };
       invokeDesktop?: <C extends DesktopCommandName>(
         command: C,
         ...args: DesktopCommandArgs<C>

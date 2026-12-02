@@ -159,6 +159,12 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },
+  analytics: {
+    launchId: ipcRenderer.sendSync("openwork:analytics:launch-id"),
+    configure(config) { ipcRenderer.sendSync("openwork:analytics:configure", config); },
+    enqueue(event, properties) { return ipcRenderer.invoke("openwork:analytics:enqueue", event, properties); },
+    flush() { ipcRenderer.send("openwork:analytics:flush"); },
+  },
   sessionPins: {
     read() { return ipcRenderer.sendSync("openwork:session-pins:read"); },
     update(change) { return ipcRenderer.sendSync("openwork:session-pins:update", change); },
@@ -264,6 +270,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   },
   recovery: {
     recordHealthy() {
+      ipcRenderer.send("openwork:analytics:ready");
       return ipcRenderer.invoke("openwork:recovery:recordHealthy");
     },
     list(policy) {

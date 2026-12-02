@@ -122,7 +122,7 @@ jobs:
           scripts/den-db-migrate-target.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
-      - name: Check desktop Electron updater, permissions, pop-outs, clipboard and client certificates
+      - name: Check desktop Electron updater, permissions, pop-outs, clipboard, client certificates and analytics
         run: >-
           node --test
           apps/desktop/electron/updater.test.mjs
@@ -130,6 +130,7 @@ jobs:
           apps/desktop/electron/floating-view-window.test.mjs
           apps/desktop/electron/context-menu.test.mjs
           apps/desktop/electron/client-certificates.test.mjs
+          apps/desktop/electron/desktop-analytics.test.mjs
       - name: Check browser secret isolation, approval and redaction
         run: >-
           node --test
