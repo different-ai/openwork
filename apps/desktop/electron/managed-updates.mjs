@@ -142,47 +142,46 @@ export async function readMacosManagedUpdatePolicy({
   return { managed: false, mode: "self", source: null };
 }
 
-/**
- * Parses `reg.exe query <key> /v <valueName>` output.
- * Only `REG_SZ` string values produce a non-null `value`.
- *
- * @param {string} stdout
- * @param {string} [valueName]
- * @returns {{ present: boolean, type: string | null, value: string | null }}
- */
-export function parseWindowsRegistryPolicyOutput(stdout, valueName = MANAGED_UPDATE_POLICY_KEY) {
-  const expectedName = valueName.toLowerCase();
-  for (const line of String(stdout ?? "").split(/\r?\n/)) {
-    const match = line.match(/^\s*([^\s]+)\s+(REG_[A-Z0-9_]+)(?:\s+(.*))?$/i);
-    if (!match) continue;
-    if (match[1].toLowerCase() !== expectedName) continue;
-    const type = match[2].toUpperCase();
-    const data = (match[3] ?? "").trim();
-    if (type !== "REG_SZ") {
-      return { present: true, type, value: null };
-    }
-    if (!data) {
-      return { present: false, type, value: null };
-    }
-    return { present: true, type, value: data };
-  }
-  return { present: false, type: null, value: null };
+// Read both hives in one process. reg.exe cannot distinguish absence from a read failure.
+function windowsRegistryProbeEntry(registryPath) {
+  const match = /^(HKLM|HKCU)\\([\w\\]+)$/.exec(registryPath);
+  if (!match) return null;
+  return `@{ Hive = '${match[1] === "HKLM" ? "LocalMachine" : "CurrentUser"}'; Path = '${match[2]}' }`;
 }
 
-// reg query returns 1 for both missing values and read failures. Confirm
-// absence through the Registry API, never through localized command output.
-async function confirmWindowsRegistryValueAbsent(systemRoot, registryPath, execRegistryProbe) {
-  const match = /^(HKLM|HKCU)\\([\w\\]+)$/.exec(registryPath);
-  if (!match) return false;
-  const hive = match[1] === "HKLM" ? "LocalMachine" : "CurrentUser";
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    `$key = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::${hive}, [Microsoft.Win32.RegistryView]::Registry64)`,
-    `try { foreach ($part in '${match[2]}'.Split('\\')) { $child = $key.OpenSubKey($part, $false); if ($null -eq $child) { if ($key.GetSubKeyNames() -inotcontains $part) { 'absent' }; return }; $key.Dispose(); $key = $child }; if ($key.GetValueNames() -inotcontains '${MANAGED_UPDATE_POLICY_KEY}') { 'absent' } } finally { $key.Dispose() }`,
-  ].join("; ");
-  const executable = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const { stdout } = await execRegistryProbe(executable, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 2_000, windowsHide: true });
-  return stdout.trim() === "absent";
+function windowsRegistryProbeScript(entries) {
+  return `
+$ErrorActionPreference = 'Stop'
+$entries = @(${entries.join(", ")})
+for ($i = 0; $i -lt $entries.Count; $i++) {
+  $entry = $entries[$i]
+  $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey($entry.Hive, [Microsoft.Win32.RegistryView]::Registry64)
+  try {
+    foreach ($part in $entry.Path.Split('\\')) {
+      $child = $key.OpenSubKey($part, $false)
+      if ($null -eq $child) {
+        if ($key.GetSubKeyNames() -icontains $part) { throw 'Registry subkey could not be opened' }
+        break
+      }
+      $key.Dispose()
+      $key = $child
+    }
+    if ($null -eq $child -or $key.GetValueNames() -inotcontains '${MANAGED_UPDATE_POLICY_KEY}') { continue }
+    $kind = $key.GetValueKind('${MANAGED_UPDATE_POLICY_KEY}')
+    $mode = 'self'
+    if ($kind -eq [Microsoft.Win32.RegistryValueKind]::String) {
+      $value = $key.GetValue('${MANAGED_UPDATE_POLICY_KEY}', $null)
+      if ($null -eq $value) { throw 'Registry value disappeared during the read' }
+      $value = $value.Trim().ToLowerInvariant()
+      if ($value.Length -eq 0) { continue }
+      if ($value -eq 'managed' -or $value -eq 'in_app') { $mode = $value }
+    }
+    Write-Output "$($i):$mode"
+    exit 0
+  } finally { $key.Dispose() }
+}
+Write-Output 'absent'
+`;
 }
 
 /**
@@ -193,7 +192,6 @@ async function confirmWindowsRegistryValueAbsent(systemRoot, registryPath, execR
  *   platform?: string,
  *   registryPaths?: readonly string[],
  *   env?: Record<string, string | undefined>,
- *   execReg?: CommandExec,
  *   execRegistryProbe?: CommandExec,
  *   warn?: (message: string) => void,
  * }} [options]
@@ -203,44 +201,36 @@ export async function readWindowsManagedUpdatePolicy({
   platform = process.platform,
   registryPaths = WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS,
   env = process.env,
-  execReg = run,
   execRegistryProbe = run,
   warn = console.warn,
 } = {}) {
-  if (platform !== "win32") {
-    return { managed: false, mode: "self", source: null };
-  }
+  const absent = /** @type {ManagedUpdatePolicy} */ ({ managed: false, mode: "self", source: null });
+  if (platform !== "win32") return absent;
 
-  const regExe = path.win32.join(env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
-
-  for (const registryPath of registryPaths) {
-    let stdout;
+  const entries = registryPaths.map(windowsRegistryProbeEntry);
+  const source = "Windows registry";
+  if (entries.some(entry => entry === null)) return policyReadBlocked(source, "invalid registry policy path", warn);
+  const executable = path.win32.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const args = ["-NoProfile", "-NonInteractive", "-Command", windowsRegistryProbeScript(entries)];
+  for (let attempt = 0; ; attempt++) {
     try {
-      const result = await execReg(
-        regExe,
-        ["query", registryPath, "/v", MANAGED_UPDATE_POLICY_KEY, "/reg:64"],
-        { timeout: 2_000, windowsHide: true },
-      );
-      stdout = result?.stdout ?? "";
+      const { stdout } = await execRegistryProbe(executable, args, { timeout: 3_000, windowsHide: true });
+      const result = stdout.trim();
+      if (result === "absent") return absent;
+      const match = /^(\d+):(managed|in_app|self)$/.exec(result);
+      const registryPath = match && registryPaths[Number(match[1])];
+      if (!match || !registryPath) return policyReadBlocked(source, "unexpected output from the Windows registry probe", warn);
+      const mode = match[2] === "managed" ? "managed" : match[2] === "in_app" ? "in_app" : "self";
+      return { managed: mode === "managed", mode, source: registryPath };
     } catch (error) {
-      if (error?.code === 1 && !error.killed && !error.signal) {
-        const absent = await confirmWindowsRegistryValueAbsent(env.SystemRoot || "C:\\Windows", registryPath, execRegistryProbe).catch(() => false);
-        if (absent) continue;
-      }
-      return policyReadBlocked(registryPath, "could not query the Windows update registry value", warn);
+      const timedOut = error?.killed === true && error?.signal === "SIGTERM";
+      if (timedOut && attempt === 0) continue;
+      const reason = timedOut ? "Windows registry probe timed out after retry"
+        : Number.isInteger(error?.code) ? `Windows registry probe failed (exit ${error.code})`
+        : "Windows registry probe could not run";
+      return policyReadBlocked(source, reason, warn);
     }
-
-    const parsed = parseWindowsRegistryPolicyOutput(stdout, MANAGED_UPDATE_POLICY_KEY);
-    if (parsed.type === null) return policyReadBlocked(registryPath, "unexpected output from the Windows update registry query", warn);
-    if (!parsed.present) continue;
-    if (parsed.value && parsed.value.toLowerCase() === MANAGED_UPDATE_MODE_MANAGED) {
-      return { managed: true, mode: "managed", source: registryPath };
-    }
-    if (parsed.value?.toLowerCase() === "in_app") return { managed: false, mode: "in_app", source: registryPath };
-    return { managed: false, mode: "self", source: registryPath };
   }
-
-  return { managed: false, mode: "self", source: null };
 }
 
 /**

@@ -12,7 +12,6 @@ import {
   MACOS_MANAGED_UPDATE_PREFERENCE_KEY,
   WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS,
   macosManagedPreferencePaths,
-  parseWindowsRegistryPolicyOutput,
   readLinuxManagedUpdatePolicy,
   readMacosManagedUpdatePolicy,
   readManagedUpdatePolicy,
@@ -208,195 +207,78 @@ describe("readMacosManagedUpdatePolicy", () => {
   });
 });
 
-describe("parseWindowsRegistryPolicyOutput", () => {
-  it("parses REG_SZ values across CRLF, LF, and case variants", () => {
-    const standard = [
-      "",
-      "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\OpenWork",
-      "    OpenWorkUpdateMode    REG_SZ    managed",
-      "",
-    ].join("\r\n");
-    assert.deepEqual(parseWindowsRegistryPolicyOutput(standard), {
-      present: true,
-      type: "REG_SZ",
-      value: "managed",
-    });
-
-    const uppercase = "    openworkupdatemode    REG_SZ    MANAGED   \n";
-    assert.deepEqual(parseWindowsRegistryPolicyOutput(uppercase), {
-      present: true,
-      type: "REG_SZ",
-      value: "MANAGED",
-    });
-  });
-
-  it("treats empty REG_SZ and missing values as absent, and rejects non-REG_SZ types", () => {
-    assert.deepEqual(
-      parseWindowsRegistryPolicyOutput("    OpenWorkUpdateMode    REG_SZ    \r\n"),
-      { present: false, type: "REG_SZ", value: null },
-    );
-    assert.deepEqual(
-      parseWindowsRegistryPolicyOutput("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\OpenWork\r\n    OtherKey    REG_SZ    managed\r\n"),
-      { present: false, type: null, value: null },
-    );
-    assert.deepEqual(
-      parseWindowsRegistryPolicyOutput("    OpenWorkUpdateMode    REG_DWORD    0x1\r\n"),
-      { present: true, type: "REG_DWORD", value: null },
-    );
-    assert.deepEqual(
-      parseWindowsRegistryPolicyOutput("    OpenWorkUpdateMode    REG_EXPAND_SZ    managed\r\n"),
-      { present: true, type: "REG_EXPAND_SZ", value: null },
-    );
-  });
-});
-
 describe("readWindowsManagedUpdatePolicy", () => {
-  it("returns unmanaged off Windows without invoking reg.exe", async () => {
-    let called = false;
+  it("does not start a registry probe off Windows", async () => {
     for (const platform of ["darwin", "linux"]) {
       const policy = await readWindowsManagedUpdatePolicy({
         platform,
-        execReg: async () => {
-          called = true;
-          return { stdout: "    OpenWorkUpdateMode    REG_SZ    managed\r\n" };
-        },
+        execRegistryProbe: async () => assert.fail("unexpected Windows registry probe"),
       });
       assert.deepEqual(policy, { managed: false, mode: "self", source: null });
     }
-    assert.equal(called, false);
   });
 
-  it("queries HKLM then HKCU using fixed reg.exe arguments with HKLM precedence", async () => {
-    const calls = [];
-    const responses = new Map([
-      [
-        WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0],
-        () => Promise.reject(Object.assign(new Error("registry query failed"), { code: 1, stderr: "ERROR: The system was unable to find the specified registry key or value." })),
-      ],
-      [
-        WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[1],
-        async () => ({
-          stdout: "\r\nHKEY_CURRENT_USER\\SOFTWARE\\Policies\\OpenWork\r\n    OpenWorkUpdateMode    REG_SZ    managed\r\n",
-        }),
-      ],
-    ]);
-
-    const policy = await readWindowsManagedUpdatePolicy({
-      platform: "win32",
-      env: { SystemRoot: "C:\\Windows" },
-      execRegistryProbe: async (file, args, options) => {
-        assert.equal(file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-        assert.deepEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
-        assert.match(args[3], /RegistryHive\]::LocalMachine.*RegistryView\]::Registry64/);
-        assert.ok(args[3].includes("'SOFTWARE\\Policies\\OpenWork'"));
-        assert.match(args[3], /GetSubKeyNames\(\).*GetValueNames\(\)/);
-        assert.deepEqual(options, { timeout: 2_000, windowsHide: true });
-        return { stdout: "absent\r\n" };
-      },
-      execReg: async (file, args, options) => {
-        calls.push({ file, args, options });
-        const handler = responses.get(args[1]);
-        if (!handler) throw new Error("not found");
-        return handler();
-      },
-    });
-
-    assert.deepEqual(policy, {
-      managed: true,
-      mode: "managed",
-      source: "HKCU\\SOFTWARE\\Policies\\OpenWork",
-    });
-    assert.deepEqual(calls, [
-      {
-        file: "C:\\Windows\\System32\\reg.exe",
-        args: ["query", "HKLM\\SOFTWARE\\Policies\\OpenWork", "/v", "OpenWorkUpdateMode", "/reg:64"],
-        options: { timeout: 2_000, windowsHide: true },
-      },
-      {
-        file: "C:\\Windows\\System32\\reg.exe",
-        args: ["query", "HKCU\\SOFTWARE\\Policies\\OpenWork", "/v", "OpenWorkUpdateMode", "/reg:64"],
-        options: { timeout: 2_000, windowsHide: true },
-      },
-    ]);
-  });
-
-  it("lets HKLM explicit self or non-string override HKCU managed without falling through", async () => {
-    for (const hklmLine of [
-      "    OpenWorkUpdateMode    REG_SZ    self\r\n",
-      "    OpenWorkUpdateMode    REG_DWORD    0x1\r\n",
-    ]) {
-      const queried = [];
-      const policy = await readWindowsManagedUpdatePolicy({
-        platform: "win32",
-        execReg: async (_file, args) => {
-          queried.push(args[1]);
-          if (args[1] === WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0]) {
-            return { stdout: hklmLine };
-          }
-          return { stdout: "    OpenWorkUpdateMode    REG_SZ    managed\r\n" };
-        },
-      });
-      assert.deepEqual(policy, {
-        managed: false,
-        mode: "self",
-        source: "HKLM\\SOFTWARE\\Policies\\OpenWork",
-      });
-      assert.deepEqual(queried, ["HKLM\\SOFTWARE\\Policies\\OpenWork"]);
-    }
-  });
-
-  for (const stderr of [
-    "Erreur : Le système n’a pas trouvé la clé ou la valeur de Registre spécifiée.",
-    "Fehler: Der angegebene Registrierungsschlüssel bzw. Wert wurde nicht gefunden.",
-    "エラー: 指定されたレジストリ キーまたは値が見つかりませんでした。",
+  for (const [stdout, expected] of [
+    ["absent\r\n", { managed: false, mode: "self", source: null }],
+    ["0:managed\r\n", { managed: true, mode: "managed", source: WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0] }],
+    ["0:in_app\r\n", { managed: false, mode: "in_app", source: WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0] }],
+    ["0:self\r\n", { managed: false, mode: "self", source: WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0] }],
+    ["1:managed\r\n", { managed: true, mode: "managed", source: WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[1] }],
   ]) {
-    it(`accepts confirmed absence with localized reg.exe stderr: ${stderr}`, async () => {
-      const probes = [];
+    it(`reads ${JSON.stringify(stdout.trim())} using one read-only 64-bit registry probe`, async () => {
+      let calls = 0;
       const policy = await readWindowsManagedUpdatePolicy({
-        platform: "win32",
-        execReg: async () => { throw Object.assign(new Error("registry query failed"), { code: 1, stdout: "", stderr }); },
-        execRegistryProbe: async (_file, args) => {
-          probes.push(args[3]);
-          return { stdout: "absent\r\n" };
+        platform: "win32", env: { SystemRoot: "C:\\Windows" },
+        execRegistryProbe: async (file, args, options) => {
+          calls++;
+          assert.equal(file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+          assert.deepEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+          assert.match(args[3], /LocalMachine.*CurrentUser/);
+          assert.match(args[3], /RegistryView\]::Registry64/);
+          assert.match(args[3], /OpenSubKey\(\$part, \$false\)/);
+          assert.deepEqual(options, { timeout: 3_000, windowsHide: true });
+          return { stdout };
         },
       });
-      assert.equal(probes.length, 2);
-      assert.match(probes[1], /RegistryHive\]::CurrentUser/);
-      assert.deepEqual(policy, { managed: false, mode: "self", source: null });
+      assert.equal(calls, 1);
+      assert.deepEqual(policy, expected);
     });
   }
 
-  it("blocks when reg.exe times out or returns unexpected success output", async () => {
-    for (const execReg of [
-      async () => { throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" }); },
-      async () => { throw Object.assign(new Error("unexpected exit"), { code: 2 }); },
-      async () => ({ stdout: "unrecognized output" }),
-    ]) {
-      let probed = false;
+  it("recovers from one probe timeout without falsely managing an absent or in-app policy", async () => {
+    for (const stdout of ["absent", "0:in_app"]) {
+      const warnings = [];
+      let attempts = 0;
       const policy = await readWindowsManagedUpdatePolicy({
-        platform: "win32", execReg, warn: () => {},
-        execRegistryProbe: async () => { probed = true; return { stdout: "absent" }; },
+        platform: "win32", warn: message => warnings.push(message),
+        execRegistryProbe: async () => {
+          if (++attempts === 1) throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" });
+          return { stdout };
+        },
       });
-      assert.equal(probed, false);
-      assert.equal(policy.managed, true);
+      assert.equal(attempts, 2);
+      assert.equal(policy.managed, false);
+      assert.deepEqual(warnings, []);
     }
   });
-});
 
-it("a Windows registry read error blocks rather than falling through to HKCU", async () => {
-  const warnings = [];
-  const sources = [];
-  const policy = await readWindowsManagedUpdatePolicy({
-    platform: "win32", warn: message => warnings.push(message),
-    execRegistryProbe: async () => { throw new Error("Registry access denied"); },
-    execReg: async (_file, args) => {
-      sources.push(args[1]);
-      throw Object.assign(new Error("access denied"), { code: 1, stderr: "ERROR: Access is denied." });
-    },
+  it("fails closed on a second timeout, permission failure, or malformed probe output", async () => {
+    for (const [exec, expectedAttempts, reason] of [
+      [async () => { throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" }); }, 2, /timed out after retry/],
+      [async () => { throw Object.assign(new Error("access denied"), { code: 1, stderr: "Accès refusé" }); }, 1, /probe failed/],
+      [async () => ({ stdout: "unrecognized output" }), 1, /unexpected output/],
+    ]) {
+      let attempts = 0;
+      const warnings = [];
+      const policy = await readWindowsManagedUpdatePolicy({
+        platform: "win32", warn: message => warnings.push(message),
+        execRegistryProbe: async () => { attempts++; return exec(); },
+      });
+      assert.equal(attempts, expectedAttempts);
+      assert.equal(policy.managed, true);
+      assert.match(warnings[0], reason);
+    }
   });
-  assert.deepEqual(sources, [WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0]]);
-  assert.equal(policy.managed, true);
-  assert.match(warnings[0], /blocking updates.*Windows/);
 });
 
 describe("readLinuxManagedUpdatePolicy", () => {
