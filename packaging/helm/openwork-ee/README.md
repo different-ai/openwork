@@ -5,6 +5,8 @@ Initial Helm chart for the OpenWork EE Den stack:
 - `den-api` control plane on port `8788`
 - `den-web` web app on port `3005`
 - optional OpenWork Gateway service on port `8791` (`gateway.enabled`)
+- optional private headless runner and Workbot, both default-off. See the
+  [staged companion lifecycle, secrets and retention guide](companions.md).
 
 Gateway retains the chart's legacy `inference.*` aliases, secret keys, image
 repository, resource names and selectors for upgrade safety. Only explicit
@@ -432,57 +434,82 @@ The publish workflow writes every key into `values.yaml` and
 
 ### Automations settings
 
-Automations are on by default. Organization admins choose in **Settings ›
-Automations** whether members can use Desktop Automations (run on a member's
-signed-in desktop) and Cloud Automations (run headlessly in OpenWork Cloud;
-these also need the headless runner, `DEN_HEADLESS_RUNNER_URL`). These settings
-are generally available on cloud and self-hosted deployments.
+Automations are on by default in the chart (`config.public.automationsEnabled:
+"true"` and `config.public.automationsRuntimeEnabled: "true"`). Organization
+admins choose in **Settings › General**, under **Where Automations can run**,
+whether members can use Desktop Automations (run on a member's signed-in
+desktop) and Cloud Automations. On a self-hosted deployment, Cloud Automations
+need a configured headless runner. See the [companion chart reference](companions.md)
+for managed runner setup and manual configuration.
 
-Availability and server shutdown remain separate so a Den upgrade cannot remove
-routes beneath an older published Desktop:
+Note that the shipped cloud starter values files under `examples/`
+(`values.aws-load-balancer.yaml`, `values.aws-load-balancer-http-smoke.yaml`,
+`values.azure-ingress.yaml`, and `values.gcp-ingress.yaml`) explicitly override
+both `config.public.automationsEnabled` and
+`config.public.automationsRuntimeEnabled` to `"false"`. If you base your values
+on one of those files, remove those overrides or set both keys to `"true"` to
+enable Automations.
+
+Desktop availability and server runtime shutdown remain separate so a Den
+upgrade cannot remove routes beneath an older published Desktop:
 
 | `automationsEnabled` | `automationsRuntimeEnabled` | Behavior |
 | --- | --- | --- |
-| `"true"` (default) | `"true"` (default) | Automations are available and execute normally. |
-| `"false"` | `"true"` | New Desktops hide Automations; legacy routes and scheduling remain available during the upgrade window. |
-| `"false"` | `"false"` | Automations are hard-disabled: routes, MCP resources, and scheduler startup are omitted. |
-| `"true"` | `"false"` | The runtime shutdown wins and Desktop receives `automationsEnabled: false`. |
+| `"true"` (default) | `"true"` (default) | Automations are available and execute normally, subject to organization settings and headless runner configuration for Cloud Automations. |
+| `"false"` | `"true"` | Desktop v0.18.35+ receives `automationsEnabled: false` and hides Automations (no desktop runner registration). Desktop Automations are disabled, while the Den Automations runtime (routes, MCP resources, personal agent routes, scheduler startup, legacy Desktop routes, and eligible Cloud Automation execution when the headless runner is configured) remains active. |
+| `"false"` | `"false"` | Automations are hard-disabled: Desktop receives `automationsEnabled: false`, Desktop and Cloud availability are both off, and routes, MCP resources, personal agent routes, and scheduler startup are omitted. |
+| `"true"` | `"false"` | Runtime shutdown wins. Den forces `automationsEnabled` to `false` as well, matching the `"false"` / `"false"` hard-disabled state. |
 
-To turn Automations off for the whole install:
+To turn Automations off for the whole install in Helm, set **both** values to
+`"false"` (setting only `automationsEnabled: "false"` leaves the chart's
+`"true"` default for `automationsRuntimeEnabled` active):
 
 ```yaml
 config:
   public:
     automationsEnabled: "false"
+    automationsRuntimeEnabled: "false"
 ```
 
-These render `DEN_AUTOMATIONS_ENABLED=true` and
-`DEN_AUTOMATIONS_RUNTIME_ENABLED=true` for Den. An entirely unconfigured Den
-keeps availability fail-closed while preserving the legacy runtime. When using
-raw environment variables, an explicit `DEN_AUTOMATIONS_ENABLED` value also
-becomes the runtime default: `false` is therefore a complete shutdown unless
-`DEN_AUTOMATIONS_RUNTIME_ENABLED=true` explicitly selects mixed-version
-compatibility. The chart always renders both values to make that choice
-unambiguous. Hosted OpenWork Cloud explicitly enables availability.
+The chart renders `config.public.automationsEnabled` as
+`DEN_AUTOMATIONS_ENABLED` and `config.public.automationsRuntimeEnabled` as
+`DEN_AUTOMATIONS_RUNTIME_ENABLED`, always emitting both keys so the mode is
+explicit. When running Den with raw environment variables outside the chart:
 
-Desktop v0.18.35 and newer consume the value from `/v1/me/desktop-config`, hide
-the Automation surface, and do not register a runner unless the value is
-explicitly true. Older clients predate that contract, so the runtime flag must
-remain true while they are in use even when availability is false.
+- Leaving both `DEN_AUTOMATIONS_ENABLED` and `DEN_AUTOMATIONS_RUNTIME_ENABLED`
+  unset defaults **both** to `true`.
+- Setting `DEN_AUTOMATIONS_ENABLED` while leaving
+  `DEN_AUTOMATIONS_RUNTIME_ENABLED` unset makes `DEN_AUTOMATIONS_ENABLED` the
+  default for the runtime flag as well. Raw `DEN_AUTOMATIONS_ENABLED=false`
+  alone therefore performs a complete shutdown unless
+  `DEN_AUTOMATIONS_RUNTIME_ENABLED=true` is also set.
+- Setting `DEN_AUTOMATIONS_RUNTIME_ENABLED=false` always wins over
+  `DEN_AUTOMATIONS_ENABLED` (whether `"true"` or unset) and disables both
+  availability and runtime.
 
-For an existing deployment, stage the upgrade so independently released Den
-and Desktop versions never observe an unintended flag state:
+Desktop v0.18.35 and newer read `automationsEnabled` from
+`/v1/me/desktop-config`, hide the Automation surface, and do not register a
+desktop runner unless the value is explicitly `true`. Older clients predate
+that contract, so `automationsRuntimeEnabled` must remain `"true"` while they
+are still in use even when `automationsEnabled` is `"false"`.
+
+For an existing deployment with older Desktop clients, stage a shutdown so
+independently released Den and Desktop versions never observe an unintended
+flag state:
 
 1. Keep `config.public.automationsRuntimeEnabled: "true"` while any connected
    Desktop is older than v0.18.35.
-2. Upgrade Den. Legacy Desktops retain their existing routes and scheduling;
-   compatible Desktops honor `automationsEnabled` from desktop config.
+2. Upgrade Den. Legacy Desktop routes and the scheduler stay available, but
+   Desktop runs are skipped when `automationsEnabled` is `"false"`. Compatible
+   Desktops also hide Automations in that state. Eligible Cloud Automations can
+   still run while `automationsRuntimeEnabled` is `"true"`.
 3. Roll out Desktop v0.18.35 or newer to the whole deployment.
-4. To keep Automations, set both values to true. To disable them, set both
-   values to false only after the Desktop rollout is complete.
+4. To keep Automations, set both values to `"true"`. To disable them
+   completely, set both values to `"false"` once the Desktop rollout is
+   complete.
 
 New installations with no legacy Desktop clients can hard-disable Automations
-immediately by setting both values to false.
+immediately by setting both values to `"false"`.
 
 ### Dashboards rollout
 
@@ -574,9 +601,13 @@ The existing Secret must contain the keys listed under `secret.keys`, especially
 - `BETTER_AUTH_SECRET`
 - `DEN_DB_ENCRYPTION_KEY`
 
-Set optional `DATABASE_REDIS_URL` to enable Den API Redis-backed session and query caching. Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
+Set `DATABASE_REDIS_URL` to enable Den API Redis-backed session, membership, feature, and inventory caching. Redis is required before raising `denApi.replicaCount` above `1` (without Redis, cross-pod workflow authoring receipts fail and cache lookups fall back to MySQL). Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
 
-Redis cache examples:
+Because `den-api` mounts the Secret with `envFrom`, keep the Secret key named literally `DATABASE_REDIS_URL` (do not remap it through `secret.keys.databaseRedisUrl`). When `secret.create: false` (`secret.existingSecret`), editing an external Secret does not trigger a rollout automatically, so run `kubectl -n <namespace> rollout restart deployment -l "app.kubernetes.io/instance=<release>,app.kubernetes.io/component=den-api"` afterward.
+
+Configure Redis with `AUTH`, `maxmemory-policy volatile-lru`, and enough memory to keep `evicted_keys` at `0` (persistence is optional). Auth, membership, and feature caches fail open to MySQL if Redis is unreachable, while workflow authoring receipts fail closed. See [Add Redis and scale Den API on Kubernetes](../../../packages/docs/self-host/scale-kubernetes.mdx) for the staged rollout and verification steps.
+
+Redis cache examples (`secret.create: true`):
 
 ```yaml
 secret:
@@ -1174,9 +1205,63 @@ config:
   denApiNodeOptions: "--max-old-space-size=4096"
 ```
 
+Leave `config.denApiNodeOptions` empty by default so Node.js sizes its heap automatically from the container memory limit. If you set `--max-old-space-size` explicitly, keep it roughly 25% below `denApi.resources.limits.memory` (for example `1536` for a `2Gi` limit, or at least a `6Gi` limit for `4096`) to leave headroom for non-heap memory and avoid OOMKills.
+
 `--use-openssl-ca` only changes how Node reads operating-system trust. It does
 not create or mount a private CA bundle into the container; use `customCa` for
 that.
+
+## MySQL Connection Pool
+
+When `config.databaseMode` is `mysql`, Den API and Gateway pods read optional
+pool settings from `config.database.pool` via the shared ConfigMap. Leave keys
+blank to keep the runtime defaults:
+
+| Value | Environment variable | Default | Valid range |
+| --- | --- | --- | --- |
+| `config.database.pool.connectionLimit` | `DATABASE_POOL_CONNECTION_LIMIT` | `10` | `1` to `1000` |
+| `config.database.pool.maxIdle` | `DATABASE_POOL_MAX_IDLE` | `connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2)))` | `0` to `1000` (clamped to `connectionLimit`) |
+| `config.database.pool.idleTimeoutMs` | `DATABASE_POOL_IDLE_TIMEOUT_MS` | `60000` | `1000` to `86400000` |
+| `config.database.pool.auxConnectionLimit` | `DATABASE_POOL_AUX_CONNECTION_LIMIT` | `min(5, connectionLimit)` | `1` to `1000` |
+
+```yaml
+config:
+  database:
+    pool:
+      connectionLimit: 15
+      maxIdle: 8
+      idleTimeoutMs: 60000
+      auxConnectionLimit: 5
+```
+
+Keep `maxIdle` strictly lower than `connectionLimit` if you rely on
+`idleTimeoutMs`. In `mysql2`, the idle-connection sweeper only runs when
+`maxIdle < connectionLimit`, so setting `maxIdle === connectionLimit` disables
+idle connection expiry.
+
+Set `denApi.env` or `gateway.env` if one workload needs different pool limits
+from the shared ConfigMap values. PlanetScale mode (`config.databaseMode: planetscale`)
+uses HTTP queries and ignores these pool settings.
+
+### Sizing against MySQL `max_connections`
+
+Before raising pool limits or replica counts, check your MySQL server budget
+with `SHOW VARIABLES LIKE 'max_connections';` (standard MySQL defaults to `151`).
+Compute worst-case steady-state connections across all replicas:
+
+- Each `den-api` pod opens up to `connectionLimit` connections (multiply by `2`
+  if a read replica user shares the same MySQL server).
+- Each `gateway` pod opens up to `connectionLimit` connections for its primary
+  pool plus up to `2 * auxConnectionLimit` connections for its lazy usage-write
+  and free-auto pools (multiply by `2` if a read replica user shares the same
+  MySQL server).
+- Keep headroom for migration jobs, administrative connections, and rolling
+  updates where old and new pods overlap briefly.
+
+For example, with default settings (`connectionLimit: 10`, `auxConnectionLimit: 5`),
+`2` Den API pods and `2` Gateway pods use at most `2 * 10 + 2 * (10 + 2 * 5) = 60`
+steady-state connections (up to `120` during a simultaneous full surge), leaving
+room inside the default `151` limit.
 
 ## Service Exposure
 
@@ -1636,4 +1721,6 @@ Readiness probes use dependency-aware endpoints:
 
 ## Worker Provisioning Recovery
 
-`den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` unless your worker provider operations are idempotent or you add external leader election.
+When cloud worker provisioning is enabled (`config.provisioner.mode` is not `stub`), `den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` when cloud worker provisioning is active unless your worker provider operations are idempotent or you add external leader election.
+
+For standard self-hosted Den, AI Gateway, and Workbot deployments without cloud worker provisioning (`config.provisioner.mode: stub`), `denApi.replicaCount` can be greater than `1` once `DATABASE_REDIS_URL` is configured and MySQL `max_connections` has headroom for all replicas plus rolling surge and migration jobs.

@@ -321,6 +321,7 @@ function sanitizeMarkdownHtml(value: string) {
       "data-openwork-shiki",
       "data-openwork-table",
       "data-openwork-table-expand",
+      "data-openwork-table-scroll",
       "decoding",
       "disabled",
       "hidden",
@@ -543,9 +544,9 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
         const header = token.header.map((cell) => this.tablecell({ ...cell, header: true })).join("");
         const body = token.rows.map((row) => this.tablerow({ text: row.map((cell) => this.tablecell(cell)).join("") })).join("");
 
-        const table = `<thead>${this.tablerow({ text: header })}</thead><tbody>${body}</tbody></table>`;
-        if (!profile.tableExpandButton) return `<table class="my-4 w-full border-collapse">${table}`;
-        return `<div data-openwork-table="" class="group/table relative my-4">${tableExpandButton(token.raw.trim())}<table class="w-full border-collapse">${table}</div>`;
+        const table = `<table class="w-full border-collapse"><thead>${this.tablerow({ text: header })}</thead><tbody>${body}</tbody></table>`;
+        if (!profile.tableExpandButton) return `<div data-openwork-table-scroll="" class="my-4 overflow-x-auto overscroll-x-contain">${table}</div>`;
+        return `<div data-openwork-table="" class="group/table relative my-4">${tableExpandButton(token.raw.trim())}<div data-openwork-table-scroll="" class="overflow-x-auto overscroll-x-contain">${table}</div></div>`;
       },
       tablerow({ text }) {
         return `<tr>${text}</tr>`;

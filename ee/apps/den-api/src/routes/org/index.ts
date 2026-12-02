@@ -16,10 +16,13 @@ import { registerOrgWorkflowRunRoutes } from "./codemode-runs.js"
 import { registerOrgWorkflowRoutes } from "./codemode-scripts.js"
 import { LEGACY_ORG_PROXY_HEADER } from "../../middleware/user-organizations.js"
 import type { OrgRouteVariables } from "./shared.js"
+import { registerCloudCodingRoutes } from "./cloud-coding.js"
+import { registerCloudCodingApprovalRoutes } from "./cloud-coding-approvals.js"
 import { registerOrgCoreRoutes } from "./core.js"
 import { registerOrgConfigBlobRoutes } from "./config-blobs.js"
 import { registerOrgServiceReadinessRoutes } from "./service-readiness.js"
 import { registerOrgMcpAppCatalogRoutes } from "./mcp-app-catalog.js"
+import { registerOrgMcpAppStorageRoutes } from "./mcp-app-storage.js"
 import { registerDeleteOrganizationRoutes } from "./delete-organization.js"
 import { registerOrgDiagnosticsRoutes } from "./diagnostics.js"
 import { registerOrgDesktopPolicyRoutes } from "./desktop-policies.js"
@@ -35,7 +38,12 @@ import { registerModelsAnalyticsRoutes } from "./models-analytics.js"
 import { registerLibraryUsageRoutes } from "./library-usage.js"
 import { registerOrgHeadlessSessionRoutes } from "./headless-sessions.js"
 import { registerOrgWorkbotUsageRoutes } from "./workbot-usage.js"
+import { registerComputerInventoryRoutes } from "./computer-inventory.js"
+import { registerOrgComputerRulesRoutes } from "./computer-rules.js"
+import { registerComputerSourceRoutes } from "./computer-sources.js"
 import { registerOrgComputerRoutes } from "./computers.js"
+import { registerOrgOpencodeConfigRoutes } from "./opencode-configs.js"
+import { registerOrgMemberComputerRoutes } from "./member-computers.js"
 import { registerOrgRemoteDeviceRoutes } from "./remote-devices.js"
 import { registerOrgLlmProviderRoutes } from "./llm-providers.js"
 import { registerOrgMemberRoutes } from "./members.js"
@@ -55,6 +63,7 @@ import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js
 import { registerOrgAutomationSettingsRoutes } from "./automation-settings.js"
 import { registerOrgRemoteSessionSettingsRoutes } from "./remote-session-settings.js"
 import { registerOrgGatewayApiKeyRoutes } from "./gateway-api-keys.js"
+import { registerOrgSecretRoutes } from "./secrets.js"
 
 const LEGACY_ORG_PATH_PREFIX = "/v1/orgs/"
 
@@ -84,6 +93,8 @@ function extractLegacyOrgProxyTarget(pathname: string) {
 
 export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & RequestIdVariables }>(app: Hono<T>) {
   registerOrgCoreRoutes(app)
+  registerCloudCodingRoutes(app)
+  registerCloudCodingApprovalRoutes(app)
   registerOrgServiceReadinessRoutes(app)
   registerOrgDiagnosticsRoutes(app)
   registerOrgActivityRoutes(app)
@@ -99,6 +110,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgWorkflowRunRoutes(app)
   registerOrgWorkflowRoutes(app)
   registerOrgMcpAppCatalogRoutes(app)
+  registerOrgMcpAppStorageRoutes(app)
   registerOrgDesktopPolicyRoutes(app)
   registerOrgConfigBlobRoutes(app)
   registerOrgAgentPermissionRoutes(app)
@@ -107,7 +119,12 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerLibraryUsageRoutes(app)
   registerOrgHeadlessSessionRoutes(app)
   registerOrgWorkbotUsageRoutes(app)
+  registerComputerInventoryRoutes(app)
+  registerOrgComputerRulesRoutes(app)
+  registerComputerSourceRoutes(app)
   registerOrgComputerRoutes(app)
+  registerOrgOpencodeConfigRoutes(app)
+  registerOrgMemberComputerRoutes(app)
   registerOrgRemoteDeviceRoutes(app)
   registerOrgScimRoutes(app)
   registerOrgSsoRoutes(app)
@@ -135,6 +152,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgDefaultModelRoutes(app)
   registerOrgAutoRouterRoutes(app)
   registerOrgPromptRoutes(app)
+  registerOrgSecretRoutes(app)
 
   app.all("/v1/orgs/:orgId/*", delegatedRoute, async (c) => {
     const url = new URL(c.req.raw.url)

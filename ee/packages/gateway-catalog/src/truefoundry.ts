@@ -34,6 +34,11 @@ export function isTrueFoundryProviderId(providerId: string): boolean {
   return providerId === TRUEFOUNDRY_PROVIDER_ID
 }
 
+export function splitTrueFoundryModelId(id: string): { account: string | null; model: string } {
+  const slash = id.indexOf("/")
+  return slash > 0 ? { account: id.slice(0, slash), model: id.slice(slash + 1) } : { account: null, model: id }
+}
+
 /**
  * "Track usage costs in OpenWork" on a TrueFoundry provider's settings
  * (settings.truefoundry.trackUsageCosts). Off unless explicitly on.

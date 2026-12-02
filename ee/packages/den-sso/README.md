@@ -7,7 +7,8 @@ and Den Web (`ee/apps/den-web`), which shows them:
   to our SSO"), login routing, which non-SSO sign-ins are refused, and verified-domain auto-join.
 - `last-sign-in.ts`: the last sign-in cookie. Den API decides when to remember or forget a method;
   Den Web reads it before the email step.
-- `domain-verification.ts`: the DNS name an organization publishes to verify an SSO domain.
+- `domain-verification.ts`: the DNS TXT record an organization publishes to verify an SSO domain: its
+  label, its Host in each zone the domain can be managed in, and which TXT values match.
 - `entra-domain.ts`: whether a SAML issuer is a Microsoft Entra tenant.
 - `readiness.ts`, `jit.ts`, `saml-policy.ts`, `state-identifier.ts`: when SSO is ready, the role
   just-in-time members get, the SAML settings every connection uses, and Better Auth's relay-state key.

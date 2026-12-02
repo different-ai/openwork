@@ -779,7 +779,7 @@ function buildFixtureOrganization(index: number, includeFeatures = false): Admin
     ended: false,
     paidBy: "none",
     features: includeFeatures ? mapFeatures((key) => {
-      const enabled = target && key === "workbotDocuments";
+      const enabled = target && key === "browserDemonstrations";
       return { enabled, source: "everyone", everyone: enabled, killed: false, override: null, overrideApplies: true };
     }) : null,
     openworkWebAccess: {

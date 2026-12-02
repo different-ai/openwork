@@ -37,6 +37,7 @@ import { forbiddenSchema, jsonResponse, notFoundSchema, unauthorizedSchema } fro
 import { getRequiredUserEmail } from "../../user.js"
 import { env } from "../../env.js"
 import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
+import { captureProductEvent } from "../../product-analytics.js"
 import type { OrgRouteVariables } from "./shared.js"
 import { orgAccessFailureStatus, permissionFailureHeaders, requirePermission } from "./shared.js"
 
@@ -300,6 +301,12 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
         if ("notConfigured" in result) {
           return c.json(billingNotConfiguredResponse(result.notConfigured), 503)
         }
+        captureProductEvent({
+          event: "den_checkout_started",
+          organizationId: payload.organization.id,
+          actor: { userId: payload.currentMember.userId },
+          properties: { type: "plan" },
+        })
         return c.json({ url: result.url })
       }
 
@@ -394,6 +401,12 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       if (!session.url) {
         throw new Error("stripe_checkout_url_missing")
       }
+      captureProductEvent({
+        event: "den_checkout_started",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { type: subscriptionType },
+      })
       return c.json({ url: session.url })
     },
   )

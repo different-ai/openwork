@@ -15,6 +15,9 @@ const LOCKED = { field: "password", command: ["/opt/homebrew/bin/bw", "get", "pa
 const KEY = { unlock: "BW_SESSION", program: "/opt/homebrew/bin/bw", ask: "Bitwarden session key" };
 const NO = { approved: false, values: [], keep: [] };
 const yes = (values = [null], keep = values.map(() => false)) => ({ approved: true, values, keep });
+/** A yes that holds for the chat: as the card was answered, and as a later use that raises no card reports it. */
+const forChat = (values = [null]) => ({ ...yes(values), scope: "chat" });
+const standing = (values = [null]) => ({ ...forChat(values), asked: false });
 
 function broker() {
   /** @type {Array<{ sessionId: string, request: import("./computer-control.mjs").ComputerRequest | null }>} */
@@ -62,11 +65,11 @@ test("always covers exactly the same command into the same kind of field on the 
   const { control, ask } = broker();
   const first = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD, CODE] });
   await control.answerRequest({ sessionId: "chat", answer: "always", id: first.request.id });
-  assert.deepEqual(await first.answer, yes([null, null]));
+  assert.deepEqual(await first.answer, forChat([null, null]));
   // The same commands, together or one at a time, raise no card.
   for (const fills of [[PASSWORD, CODE], [CODE], [PASSWORD]]) {
     const again = await ask({ sessionId: "chat", site: SITE, fills });
-    assert.deepEqual([again.raised, await again.answer], [false, yes(fills.map(() => null))]);
+    assert.deepEqual([again.raised, await again.answer], [false, standing(fills.map(() => null))]);
   }
   // Anything else about it does: another site, another field, another argument, another chat, or one new command.
   const others = [
@@ -95,7 +98,7 @@ test("a standing answer for commands and one for typed credentials never cover e
   const command = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD] });
   assert.equal(command.raised, true);
   await control.answerRequest({ sessionId: "chat", answer: "always", id: command.request.id });
-  assert.deepEqual(await command.answer, yes());
+  assert.deepEqual(await command.answer, forChat());
   const secret = await ask({ sessionId: "chat", site: SITE, secret: { label: "Billing sign-in", kind: "password", field: "password" } });
   assert.equal(secret.raised, true);
   await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: secret.request.id });
@@ -163,11 +166,15 @@ test("a value used outside a page shows the program or the request in place of a
   const first = await ask({ sessionId: "chat", use: run, fills: [token] });
   assert.deepEqual(first.request.credential, { use: run, fills: [token] });
   await control.answerRequest({ sessionId: "chat", answer: "always", id: first.request.id });
-  assert.deepEqual(await first.answer, yes([null]));
-  assert.deepEqual(await control.approveValues({ sessionId: "chat", use: run, fills: [token] }), yes([null]));
+  assert.deepEqual(await first.answer, forChat([null]));
+  assert.deepEqual(await control.approveValues({ sessionId: "chat", use: run, fills: [token] }), standing([null]));
   const other = await ask({ sessionId: "chat", use: { kind: "run", command: ["gh", "api", "orgs"] }, fills: [token] });
   assert.equal(other.raised, true, "another command asks again");
   await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: other.request.id });
+  // Arguments are compared one by one: two commands that read alike when joined are not the same command.
+  const joined = await ask({ sessionId: "chat", use: { kind: "run", command: ["gh", "api user"] }, fills: [token] });
+  assert.equal(joined.raised, true, "a command whose arguments only read alike asks again");
+  await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: joined.request.id });
   const request = { kind: "request", method: "POST", url: "https://api.example/v1/login", origin: "https://api.example" };
   const sent = await ask({ sessionId: "chat", use: request, fills: [{ field: "header Authorization", ask: "Example token" }] });
   assert.deepEqual(sent.request.credential.use, request);
@@ -182,6 +189,68 @@ test("a value used outside a page shows the program or the request in place of a
   for (const seal of [[{ name: "lower", from: "a", for: "https://api.example" }], [{ name: "A", from: "a", for: "http://api.example" }], [{ name: "A", from: "a" }]]) {
     assert.deepEqual(await control.approveValues({ sessionId: "chat", use: { ...request, seal }, fills: [{ field: "request body", command: PASSWORD.command }] }), NO, JSON.stringify(seal));
   }
+});
+
+test("a value kept for this chat can be made standing for exactly the command or the request it was approved for, and asks again once it has to be pasted", async () => {
+  const { control, ask } = broker();
+  const kept = { field: "$GEMINI_API_KEY", ask: "Gemini API key", kept: true };
+  const probe = { kind: "run", command: ["/usr/local/bin/node", "probe-history.mjs"] };
+  const first = await ask({ sessionId: "chat", use: probe, fills: [kept] });
+  assert.equal(first.request.standing, undefined);
+  await control.answerRequest({ sessionId: "chat", answer: "always", id: first.request.id });
+  assert.deepEqual(await first.answer, forChat([null]));
+  const reworded = { ...kept, ask: "Gemini API key (same as before)" };
+  assert.deepEqual(await control.approveValues({ sessionId: "chat", use: probe, fills: [reworded] }), standing([null]), "the same command does not ask, however the value is worded");
+  assert.deepEqual(control.listValueGrants().map(({ sessionId, site, field, command, kept: fromKept }) => [sessionId, site, field, command, fromKept]),
+    [["chat", "run /usr/local/bin/node probe-history.mjs", "$GEMINI_API_KEY", undefined, true]]);
+  for (const [why, input] of [
+    ["another script of the same program", { sessionId: "chat", use: { kind: "run", command: ["/usr/local/bin/node", "probe-signature.mjs"] }, fills: [kept] }],
+    ["the same program found another way", { sessionId: "chat", use: { kind: "run", command: ["node", "probe-history.mjs"] }, fills: [kept] }],
+    ["one more argument", { sessionId: "chat", use: { kind: "run", command: [...probe.command, "--upload"] }, fills: [kept] }],
+    ["another program", { sessionId: "chat", use: { kind: "run", command: ["python3", "probe.py"] }, fills: [kept] }],
+    ["another variable", { sessionId: "chat", use: probe, fills: [{ ...kept, field: "$OTHER_KEY" }] }],
+    ["another chat", { sessionId: "other", use: probe, fills: [kept] }],
+    ["a key to paste beside it", { sessionId: "chat", use: probe, fills: [kept, { field: "$SECOND", ask: "Second key" }] }],
+  ]) {
+    const card = await ask(input);
+    assert.equal(card.raised, true, why);
+    await control.answerRequest({ sessionId: input.sessionId, answer: "dismiss", id: card.request.id });
+  }
+  const pastedAgain = await ask({ sessionId: "chat", use: probe, fills: [{ field: "$GEMINI_API_KEY", ask: "Gemini API key" }] });
+  assert.equal(pastedAgain.request.standing, false);
+  await control.answerRequest({ sessionId: "chat", answer: "allow", id: pastedAgain.request.id, values: ["pasted-again"], keep: [true] });
+  await pastedAgain.answer;
+  const after = await ask({ sessionId: "chat", use: probe, fills: [kept] });
+  assert.equal(after.raised, true, "an Always ends when its value had to be pasted again");
+  await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: after.request.id });
+
+  const digest = "a".repeat(64);
+  const request = { kind: "request", method: "GET", url: "https://api.example/v1/models", origin: "https://api.example", digest };
+  const header = { field: "header Authorization", ask: "Example token", kept: true };
+  const sent = await ask({ sessionId: "chat", use: request, fills: [header] });
+  assert.deepEqual(sent.request.credential.use, request);
+  await control.answerRequest({ sessionId: "chat", answer: "always", id: sent.request.id });
+  await sent.answer;
+  assert.deepEqual(await control.approveValues({ sessionId: "chat", use: request, fills: [header] }), standing([null]), "the same request does not ask");
+  for (const [why, use] of [
+    ["another request to the same site", { ...request, method: "POST", url: "https://api.example/v1/chat" }],
+    ["the same address with another query, header or body", { ...request, digest: "b".repeat(64) }],
+    ["another site", { ...request, url: "https://other.example/v1/models", origin: "https://other.example" }],
+  ]) {
+    const card = await ask({ sessionId: "chat", use, fills: [header] });
+    assert.equal(card.raised, true, why);
+    await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: card.request.id });
+  }
+  for (const bad of ["A".repeat(64), "a".repeat(63), 7]) {
+    assert.deepEqual(await control.approveValues({ sessionId: "chat", use: { ...request, digest: bad }, fills: [header] }), NO, String(bad));
+  }
+  const everyTime = await ask({ sessionId: "chat", use: request, fills: [header], limits: { everyTime: true } });
+  assert.equal(everyTime.raised, true, "an organization that asks every time still does");
+  assert.equal(everyTime.request.standing, false);
+  await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: everyTime.request.id });
+  const page = await ask({ sessionId: "chat", site: SITE, fills: [{ ...ASKED, kept: true }] });
+  assert.equal(page.request.standing, false, "a kept value typed into a page still asks every time");
+  await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: page.request.id });
 });
 
 test("the typed-credential question takes no fills: a card of commands is only ever raised as one", async () => {
@@ -345,4 +414,61 @@ test("every Always is listed with its chat, site, field and command, and ends on
   const all = await ask({ sessionId: "other", site: SITE, fills: [PASSWORD] });
   assert.equal(all.raised, true);
   await control.answerRequest({ sessionId: "other", answer: "dismiss", id: all.request.id });
+});
+
+test("three answers to a card of commands: once, this chat, or always, which the host keeps and this broker never does", async () => {
+  const { control, ask } = broker();
+  const plain = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD] });
+  assert.equal(plain.request.credential.everywhere, undefined, "always in every chat is offered only where the host can keep it");
+  await assert.rejects(control.answerRequest({ sessionId: "chat", answer: "always_everywhere", id: plain.request.id }), /not available for this request/);
+  await control.answerRequest({ sessionId: "chat", answer: "allow", id: plain.request.id });
+  assert.deepEqual(await plain.answer, yes());
+
+  const offered = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD], limits: { everywhere: true } });
+  assert.equal(offered.request.credential.everywhere, true);
+  await control.answerRequest({ sessionId: "chat", answer: "always_everywhere", id: offered.request.id });
+  assert.deepEqual(await offered.answer, { ...yes(), scope: "always" });
+  // The broker holds nothing for it: the next card is raised again unless the host answers from what it kept.
+  const next = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD], limits: { everywhere: true } });
+  assert.equal(next.raised, true);
+  assert.deepEqual(control.listValueGrants(), []);
+  await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: next.request.id });
+
+  // Never with anything that lives in memory alone or that the organization asks about every time.
+  for (const [why, input] of [
+    ["a pasted value", { site: SITE, fills: [ASKED], limits: { everywhere: true } }],
+    ["a value kept for the chat", { use: { kind: "run", command: ["node", "probe.mjs"] }, fills: [{ field: "$KEY", ask: "Key", kept: true }], limits: { everywhere: true } }],
+    ["a key for a command", { site: SITE, fills: [LOCKED, KEY], limits: { everywhere: true } }],
+    ["an organization that asks every time", { site: SITE, fills: [PASSWORD], limits: { everywhere: true, everyTime: true } }],
+    ["a request that keeps a value", { use: { kind: "request", method: "POST", url: "https://api.example/token", origin: "https://api.example", seal: [{ name: "API_TOKEN", from: "access_token", for: "https://api.example" }] }, fills: [{ field: "request body", command: PASSWORD.command }], limits: { everywhere: true } }],
+  ]) {
+    const card = await ask({ sessionId: "chat", ...input });
+    assert.equal(card.request.credential.everywhere, undefined, why);
+    await assert.rejects(control.answerRequest({ sessionId: "chat", answer: "always_everywhere", id: card.request.id }), /not available for this request/, why);
+    await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: card.request.id });
+  }
+});
+
+test("a command is remembered only when the person ticks it, only where the host offers it, and never for a row they pasted over", async () => {
+  const { control, ask } = broker();
+  const remembered = { ...PASSWORD, remembered: true };
+  const card = await ask({ sessionId: "chat", site: SITE, fills: [remembered, CODE, ASKED], limits: { remember: true } });
+  assert.deepEqual(card.request.credential, { site: SITE, fills: [remembered, CODE, ASKED], remember: true });
+  await assert.rejects(control.answerRequest({ sessionId: "chat", answer: "allow", id: card.request.id, values: [null, null, "pasted-number"], remember: [true] }), /request changed/);
+  await control.answerRequest({ sessionId: "chat", answer: "allow", id: card.request.id, values: [null, "pasted-over-code", "pasted-number"], remember: [true, true, true] });
+  assert.deepEqual(await card.answer, { ...yes([null, "pasted-over-code", "pasted-number"]), remember: [true, false, false] });
+
+  const quiet = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD] });
+  assert.equal(quiet.request.credential.remember, undefined);
+  await control.answerRequest({ sessionId: "chat", answer: "allow", id: quiet.request.id, remember: [true] });
+  assert.deepEqual(await quiet.answer, yes(), "a tick the card never offered is not taken");
+
+  const both = await ask({ sessionId: "chat", site: SITE, fills: [CODE], limits: { remember: true, everywhere: true } });
+  await control.answerRequest({ sessionId: "chat", answer: "always", id: both.request.id, remember: [true] });
+  assert.deepEqual(await both.answer, { ...forChat(), remember: [true] }, "remembering a command and Always are two separate answers");
+  for (const fills of [[{ ...ASKED, remembered: true }], [{ ...PASSWORD, remembered: false }], [LOCKED, { ...KEY, remembered: true }]]) {
+    const refused = await ask({ sessionId: "other", site: SITE, fills });
+    if (refused.raised) await control.answerRequest({ sessionId: "other", answer: "dismiss", id: refused.request.id });
+    if (fills.length === 1) assert.equal(refused.raised, false, JSON.stringify(fills));
+  }
 });

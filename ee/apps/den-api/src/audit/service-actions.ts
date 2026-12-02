@@ -1,3 +1,4 @@
+import { COMPUTER_TOOL_NAMES, type ComputerToolName } from "@openwork/types/den/computers"
 import type { AuditOrigin } from "@openwork-ee/den-db/audit-log"
 import { AUDIT_ROUTE_EVENT_SUFFIXES, type AuditRouteClass } from "./routes/types.js"
 
@@ -17,6 +18,15 @@ export type AuditServiceActionDeclaration = Readonly<{
 }>
 
 const MCP_PRINCIPAL = "Tenant is the MCP token's organization claim; actor is the token user and its active member, credential the grant/client id."
+
+function computerToolAuditAction(tool: ComputerToolName): AuditServiceActionDeclaration & { action: `computers.${ComputerToolName}` } {
+  return {
+    action: `computers.${tool}`, kind: "computer.execution", class: "tenant_job", resource: { type: "remote_device", idFrom: "computerId argument" }, origin: "mcp",
+    tools: [`execute_capability computers:${tool}`], callSites: ["src/mcp/computer-capabilities.ts:computerSource.execute → runComputerTool"],
+    jobOutcome: "Runner callbacks POST /v1/computer-commands/:id/{claim,complete} (declared routes).",
+    notes: `Queues work in the sandbox of a computer that allows work from Workbot. Never snapshots command text, shared paths or output. ${MCP_PRINCIPAL}`,
+  }
+}
 
 export const auditServiceActionDeclarations = [
   {
@@ -93,6 +103,18 @@ export const auditServiceActionDeclarations = [
     external: "connected services (Workflow capability tool calls; live mode read-only)",
     notes: `Saved Workflow run and its workflow_run receipt; REST equivalent workflow.run. Route and Automation callers of executeMarketplaceCapability pass no audit hook (recorded by their route or not operation-audited). ${MCP_PRINCIPAL}`,
   },
+  ...COMPUTER_TOOL_NAMES.map(computerToolAuditAction),
+  {
+    action: "cloud_coding.task.start", kind: "cloud_coding.execution", class: "tenant_job", resource: { type: "cloud_coding_task", idFrom: null }, origin: "mcp",
+    tools: ["execute_capability cloud-coding:start"], callSites: ["src/cloud-coding/mcp/capabilities.ts:cloudCodingSource.execute"],
+    jobOutcome: "The member's existing computer can set up the task. The cloud_coding.task.started change records its task, repository, base branch, surface and conversation.",
+    notes: MCP_PRINCIPAL,
+  },
+  {
+    action: "cloud_coding.task.finish", kind: "cloud_coding.management", class: "tenant_change", resource: { type: "cloud_coding_task", idFrom: "taskId argument (validated typeid)" }, origin: "mcp",
+    tools: ["execute_capability cloud-coding:finish"], callSites: ["src/cloud-coding/mcp/capabilities.ts:cloudCodingSource.execute → finishCloudCodingTask"],
+    notes: `Closes the member's own created or running task that ended with nothing to push and ends its credentials; the cloud_coding.task.finished change records the status change. ${MCP_PRINCIPAL}`,
+  },
   {
     action: "remote_session.create", kind: "remote_session.execution", class: "tenant_job", resource: { type: "remote_session", idFrom: null }, origin: "mcp",
     tools: ["execute_capability remote-session:create"], callSites: ["src/mcp/capability-registry.ts:remoteSessionSource.execute → executeRemoteSessionCapability"],
@@ -126,7 +148,7 @@ export const auditServiceActionDeclarations = [
   {
     action: "slack_assistant.bot_message.send", kind: "slack_assistant.execution", class: "tenant_external", resource: { type: "slack_message", idFrom: null }, origin: "mcp",
     tools: ["execute_capability slack_send_as_bot", "openwork-bot.slack_send_as_bot (full tool view)"], callSites: ["src/mcp/capability-registry.ts:slackSendAsBotSource.execute → executeSlackSendAsBot"],
-    external: "Slack Web API with the OpenWork Slack app's bot token (conversations.open and chat.postMessage; chat.getPermalink) and, for a channel post, conversations.history with the member's own Slack token to confirm they can read the channel",
+    external: "Slack Web API with the OpenWork Slack app's bot token (conversations.open and chat.postMessage, as text or as blocks OpenWork composed from validated components; chat.getPermalink) and, for a channel post, conversations.history with the member's own Slack token to confirm they can read the channel",
     notes: `A DM to the caller or a channel post credited to them, from the OpenWork Slack app's bot (mcp:write). Refusals (limits, targets, no Slack app, unlinked member) are recorded as failed outcomes. Not callable from Code Mode scripts. ${MCP_PRINCIPAL}`,
   },
   {

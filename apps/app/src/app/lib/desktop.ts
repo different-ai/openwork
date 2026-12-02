@@ -184,6 +184,9 @@ declare global {
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
+          unsupportedOs?: boolean;
+          minimumSystemVersion?: string | null;
+          minimumMacOSVersion?: string | null;
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -194,8 +197,8 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; reason?: string }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string }>;
+        download?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
+        installAndRestart?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;
@@ -237,7 +240,6 @@ declare global {
         closeSessionTabs?: (sessionId: string) => Promise<string[]>;
         selectTab?: (tabId: string) => Promise<string>;
         reorderTabs?: (tabIds: string[]) => Promise<BrowserPanelTab[]>;
-        taskControl?: (tabId: string, action: "pause" | "resume") => Promise<void>;
         listTabs?: () => Promise<BrowserPanelTab[]>;
         setProxy?: (proxy?: string | null) => Promise<BrowserProxyState>;
         getProxy?: () => Promise<BrowserProxyState>;

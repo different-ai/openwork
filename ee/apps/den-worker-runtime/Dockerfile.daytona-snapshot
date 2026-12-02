@@ -20,12 +20,16 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml constants.json tsconfig.dec
 COPY patches/ patches/
 COPY apps/app/ apps/app/
 COPY apps/server/ apps/server/
+COPY packages/artifacts/ packages/artifacts/
+COPY packages/remote-desktop/ packages/remote-desktop/
 # Vite reads the shipped desktop version even for the browser app.
 COPY apps/desktop/package.json apps/desktop/package.json
+COPY packages/artifacts/ packages/artifacts/
 COPY packages/browser-tabs/ packages/browser-tabs/
 COPY packages/calendar/ packages/calendar/
 COPY packages/codemode/ packages/codemode/
 COPY packages/computer-use/ packages/computer-use/
+COPY packages/computers/ packages/computers/
 COPY packages/documents/ packages/documents/
 COPY packages/mcp-enterprise-client/ packages/mcp-enterprise-client/
 COPY packages/free-auto/ packages/free-auto/
@@ -34,6 +38,8 @@ COPY packages/managed-deployments/ packages/managed-deployments/
 COPY packages/paths/ packages/paths/
 COPY packages/product-analytics/ packages/product-analytics/
 COPY packages/sandbox/ packages/sandbox/
+COPY packages/sandbox-daytona/ packages/sandbox-daytona/
+COPY packages/sandbox-freestyle/ packages/sandbox-freestyle/
 COPY packages/sandbox-microsandbox/ packages/sandbox-microsandbox/
 COPY packages/types/ packages/types/
 COPY packages/ui/ packages/ui/
@@ -71,7 +77,7 @@ ARG OPENCODE_VERSION
 ARG OPENCODE_DOWNLOAD_URL=
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl tar unzip \
+  && apt-get install -y --no-install-recommends ca-certificates curl git tar unzip \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=openwork-builder /tmp/openwork-server /usr/local/bin/openwork-server
@@ -130,6 +136,7 @@ RUN if [ "$RUNTIME_ASSERTS" = "1" ]; then \
     && test -f /opt/openwork/opencode-plugins/openwork-office-attachments.js \
     && test -f /opt/openwork/opencode-plugins/openwork-anthropic-adaptive-thinking.js \
     && test -f /opt/openwork/opencode-plugins/openwork-anthropic-tool-schema.js \
+    && git --version \
     && test "$(openwork-server --version)" = "$OPENWORK_SERVER_VERSION" \
     && opencode --version \
     && "$OPENWORK_OPENCODE2_BIN" --version | node -e 'const fs=require("node:fs"); const expected=require("/tmp/openwork-constants.json").opencodeV2Version; const actual=fs.readFileSync(0,"utf8").trim().replace(/^opencode v?/, ""); if(actual!==expected) throw new Error(`OpenCode v2 version mismatch: ${actual}`)'; \

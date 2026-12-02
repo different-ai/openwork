@@ -10,6 +10,14 @@ export const CONFIG_BLOB_FORMAT = "openwork.config-blob" as const;
 export const CONFIG_BLOB_FORMAT_VERSION = 1 as const;
 /** Largest blob accepted inline, in bytes of JSON. */
 export const CONFIG_BLOB_MAX_BYTES = 5 * 1024 * 1024;
+/** Largest individual skill supporting file, aligned with skill file limits (10 MiB). */
+export const CONFIG_SKILL_FILE_MAX_BYTES = 10 * 1024 * 1024;
+/** Entry path of the ConfigBlob JSON inside a config `.zip` archive. */
+export const CONFIG_ARCHIVE_BLOB_ENTRY = "blob.json";
+/** Prefix of deduplicated skill supporting-file entries inside a config `.zip` archive (`assets/<sha256>`). */
+export const CONFIG_ARCHIVE_ASSETS_PREFIX = "assets/";
+/** Maximum number of file digests checked in one `/v1/config-blobs/skill-files/check` request. */
+export const CONFIG_SKILL_FILES_CHECK_MAX = 5_000;
 /** Most items one area of a blob may hold. */
 export const CONFIG_BLOB_MAX_ITEMS_PER_AREA = 2_000;
 /** Most items a whole blob may hold. */
@@ -555,5 +563,61 @@ export type ConfigChangeRequestListResponse = { changeRequests: ConfigChangeRequ
 /** `report` is the latest apply attempt; `runs` lists every attempt, newest first. */
 export type ConfigChangeRequestDetailResponse = { changeRequest: ConfigChangeRequestSummary; report: ConfigApplyReport | null; runs: ConfigApplyReport[] };
 export type ConfigApplyRunResponse = { run: ConfigApplyReport };
+export const configSkillFileRefSchema = z.object({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().min(0).max(CONFIG_SKILL_FILE_MAX_BYTES),
+}).strict();
+export type ConfigSkillFileRef = z.infer<typeof configSkillFileRefSchema>;
+
+export const configSkillFilesCheckRequestSchema = z.object({
+  files: z.array(configSkillFileRefSchema).max(CONFIG_SKILL_FILES_CHECK_MAX),
+}).strict();
+export type ConfigSkillFilesCheckRequest = z.infer<typeof configSkillFilesCheckRequestSchema>;
+
+export const configSkillFilesCheckResponseSchema = z.object({
+  present: z.array(z.string()),
+  missing: z.array(z.string()),
+}).strict();
+export type ConfigSkillFilesCheckResponse = z.infer<typeof configSkillFilesCheckResponseSchema>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Collects unique `{ sha256, size }` skill supporting-file references from a
+ * config blob's `plugins.skills` area. Returns `conflict` if two items declare
+ * the same digest with different byte sizes.
+ */
+export function collectConfigSkillFileRefs(blob: ConfigBlob): { refs: ConfigSkillFileRef[]; totalBytes: number; conflict: string | null } {
+  const flat = flattenConfigAreas(blob.areas);
+  const skills = flat.areas["plugins.skills"];
+  if (!skills) return { refs: [], totalBytes: 0, conflict: null };
+  const byHash = new Map<string, number>();
+  let totalBytes = 0;
+  for (const item of skills.items) {
+    if (item.spec.type !== "skill") continue;
+    const content = item.spec.content;
+    if (!isPlainRecord(content)) continue;
+    const payload = content.payload;
+    if (!isPlainRecord(payload) || !Array.isArray(payload.files)) continue;
+    for (const entry of payload.files) {
+      if (!isPlainRecord(entry)) continue;
+      const { sha256, size } = entry;
+      if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) continue;
+      const existing = byHash.get(sha256);
+      if (existing !== undefined && existing !== size) {
+        return { refs: [], totalBytes: 0, conflict: `Conflicting sizes for skill file ${sha256}: ${existing} vs ${size} bytes.` };
+      }
+      if (existing === undefined) byHash.set(sha256, size);
+      totalBytes += size;
+    }
+  }
+  const refs = [...byHash.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([sha256, size]) => ({ sha256, size }));
+  return { refs, totalBytes, conflict: null };
+}
+
 export type ConfigChangeRequestPlanResponse = { plan: ConfigPlan | null; decisions: ConfigDecisions };
 export type ConfigChangeRequestPlanUpdateResponse = { changeRequest: ConfigChangeRequestSummary; plan: ConfigPlan | null };

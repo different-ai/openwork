@@ -278,10 +278,10 @@ describe("minimizing a question from another computer (questionMinimize)", () =>
       await settle(250);
       expect(collapsed(container)).toBe("true");
       expect(container.textContent).toContain("Waiting for your answer");
-      expect(container.querySelector("[data-remote-answer-option]")).toBeNull();
+      expect(container.querySelector("button[aria-pressed]")).toBeNull();
 
       await click(button(container, "Show question"));
-      expect(container.querySelector('[data-remote-answer-option="Unit tests"]')?.getAttribute("aria-checked")).toBe("true");
+      expect(button(container, "Unit tests").getAttribute("aria-pressed")).toBe("true");
       expect(customInput(container).value).toBe("also lint");
       await click(button(container, "Send"));
       expect(sent).toEqual([{ kind: "question", requestId: "que_remote", answers: [["Unit tests", "also lint"]] }]);
@@ -289,7 +289,7 @@ describe("minimizing a question from another computer (questionMinimize)", () =>
   });
 });
 
-describe("a question in the conversation (questionInThread)", () => {
+describe("a question in the conversation", () => {
   beforeEach(() => clearQuestionDrafts());
 
   test("single choice waits for Submit instead of answering on click", async () => {
@@ -418,5 +418,19 @@ describe("several questions in a row", () => {
       await rerender(panel(twoQuestions.map((question) => ({ ...question }))));
       expect(container.textContent).toContain("Question 2 of 2");
     });
+  });
+});
+
+describe("question panel answer box", () => {
+  test("offers the typed answer as an alternative when there are options", () => {
+    const html = renderToStaticMarkup(<QuestionPanel questions={questions} busy={false} onReply={() => {}} />);
+    expect(html).toContain("Or type a custom answer");
+  });
+  test("asks for the answer directly when the question has no options", () => {
+    const textOnly: QuestionInfo[] = [{ header: "Failing check", question: "Which branch is this on?", options: [] }];
+    const html = renderToStaticMarkup(<QuestionPanel questions={textOnly} busy={false} onReply={() => {}} />);
+    expect(html).not.toContain("Or type a custom answer");
+    expect(html).toContain('aria-label="Which branch is this on?"');
+    expect(html).toContain("Send");
   });
 });

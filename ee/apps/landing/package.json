@@ -10,6 +10,7 @@
     "check:agent-links": "node scripts/check-agent-links.mjs",
     "check:shadow-ai": "node scripts/check-shadow-ai.mjs",
     "check:governance-browser": "node scripts/check-governance-browser.mjs",
+    "check:download-link-browser": "node scripts/check-download-link-browser.mjs",
     "check:sovereign-ai": "node --test lib/sovereign-ai.test.mjs",
     "check:sovereign-ai-browser": "node scripts/check-sovereign-ai-browser.mjs",
     "check:product-pages": "node scripts/check-product-pages.mjs",
@@ -18,6 +19,7 @@
     "plain:setup-fields": "node scripts/setup-plain-feedback-fields.mjs",
     "prebuild": "pnpm --dir ../../../packages/ui build && node ../../../scripts/check-connect-installer-parity.mjs && node scripts/copy-bootstrap-cli.mjs",
     "build": "next build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "next start --hostname 0.0.0.0",
     "lint": "next lint"
   },

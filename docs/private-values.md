@@ -70,12 +70,47 @@ person saves a value in OpenWork first. Both can be on at once.
    A held value is replaced with `[secret]` before the request leaves. See
    [Everything sent to the model](#everything-sent-to-the-model).
 
-"Always for this site in this chat" covers exactly what the card listed: the
-same command, into the same kind of field, on the same site, in this
-conversation. Any other command, field, site or conversation asks again. It is
-kept in memory and gone when OpenWork quits. It is offered only when every
-field on the card comes from a command and no command needs a key; a pasted
-value or key is used once.
+## Once, this chat, or always
+
+A card of commands has three answers. Each covers exactly what the card listed
+and nothing near it.
+
+| Answer | Covers | Kept |
+| --- | --- | --- |
+| Run and fill (or Run, Send, Fill) | this one use | nowhere |
+| Always for this site, command or request in this chat | the same source into the same place, in this conversation | in memory, until OpenWork quits |
+| Always, in every chat | the same source into the same place, in any conversation | on this computer, for your account, until you remove it |
+
+"The same" is exact: the same command with the same arguments, into the same
+kind of field on the same site; or given to the same program with the same
+arguments under the same variable; or sent in the same request (method, whole
+address with its query, every header and the body, with each value in the same
+place). A change to any of these asks again.
+
+"Always, in every chat" is offered only when all of this holds: every value on
+the card comes from a command, no command needs a key, the request keeps
+nothing from its answer, your organization does not ask before every fill, and
+OpenWork has confirmed which member is signed in. Nothing pasted can be made
+standing in every chat, because a pasted value is never written to disk.
+
+A kept Always skips the card, not the rules. Your organization's rules and your
+own switches are checked on every use: a blocked site, command or program is
+still refused, an organization that asks every time still gets its card, and
+turning off "Get values from commands" ends every Always. Another member who
+signs in on the same computer inherits none of yours.
+
+### Remembering a command
+
+Under a command on the card, "Remember this command for other chats" saves the
+command, with its arguments, as a named source for your account on this
+computer. In a new chat the agent is told the remembered commands exist, so
+you do not have to say again where a value lives.
+
+Remembering approves nothing. The card is shown for every use, and says "You
+asked OpenWork to remember this command" only when the command is exactly the
+one you remembered. Remembering a command and choosing Always are separate:
+either can be done without the other, and removing one does not remove the
+other. No value is remembered, only the command.
 
 ## Pasting a value
 
@@ -170,10 +205,28 @@ go:
 
 The same card asks first. It shows the exact command, or the method and the
 address, and one row per value with where it goes ("As $DEPLOY_TOKEN", "In the
-Authorization header"). Its buttons are Run or Send, Don't run or Don't send,
-and "Always for this command in this chat" or "Always for this request in this
-chat". "Always" covers only the same command, or the same method and address,
-with the same sources.
+Authorization header"). Under the rows it says "The model never sees this
+value." Its buttons are Run or Send, Don't run or Don't send, and "Always for
+this command in this chat" or "Always for this request in this chat", and
+"Always, in every chat" where it can be kept. Each covers only the same
+command, argument for argument, or the same request, with the same sources.
+
+A value pasted for a program or a request is kept under the NAME it is used as
+("GEMINI_API_KEY") and the program or site it goes to, when the person ticks
+"Keep for this chat". The next use of that NAME with that program or site
+finds it, however the agent words what it asks for. A card whose values are
+all kept, with nothing left to paste, offers "Always for this command in this
+chat" or "Always for this request in this chat". It covers exactly that
+command, argument for argument, or exactly that request, with the same kept
+values in the same places. Another script of the same program, or another
+request to the same site, asks again. The card says so: "Always covers exactly
+this command with the value you kept, and nothing else."
+
+It ends when the value has to be pasted again, when the person removes it in
+Settings, or when OpenWork quits. It is never offered for every chat, because
+the value it uses lives in memory. A request that seals a value, a card with a
+key for a command, and a website whose organization rule is Ask first never
+offer it.
 
 The agent gets back what the program printed (up to 32 KB) or the response
 (up to 64 KB), with every value replaced by `[secret]`, including its
@@ -187,8 +240,9 @@ again on every call.
 
 A request is ruled by its address like a page, by "Fill private values on
 websites". A program is ruled by "Give private values to programs". Both are
-in the member's "Recent fills" and the audit log as `run <command>` or
-`<METHOD> <address>`.
+in the member's "Recent fills" as `run <command>` or `<METHOD> <address>`.
+The audit log is told less: `run <program's file name>` or
+`<METHOD> <site>`, without arguments or a path.
 
 ### Sealing a secret the answer holds
 
@@ -249,7 +303,8 @@ Before that, requests are not touched.
 
 ## The person's own settings
 
-Settings › Computer use has a "Private values" section when the feature is on.
+Settings › Permissions has a "Private values" section when the feature is on.
+It is the only place these settings are shown.
 
 - **Get values from commands.** Off, a value that names a command is refused
   before any card, and the agent is told to ask for the value by name so the
@@ -262,19 +317,29 @@ Settings › Computer use has a "Private values" section when the feature is on.
 All three start on. They are saved on this computer and apply to every
 workspace and chat.
 
-Below the switches, three lists show what is in force. None of them holds a
-value.
+Below the switches, lists show what is in force. None of them holds a value.
 
-- **Always used without asking:** each site, program or request the person
-  chose Always for, with its command, and Remove to be asked again.
+- **Always used without asking, in every chat:** each exact source and place
+  the person chose "Always, in every chat" for, kept for their account on this
+  computer, with Remove to be asked again.
+- **Always used without asking, in one chat:** each one chosen for a single
+  chat, until OpenWork quits, with Remove.
+- **Remembered commands:** each command the person asked to remember as a
+  source, with what it was first used for, and Forget. It approves nothing.
 - **Kept for a chat:** each pasted value kept in memory, by its name and site,
   with Forget.
+- **Kept out of the agent's terminal:** what the agent's own terminal refuses;
+  see "Keeping private-value programs out of the agent's own terminal".
 - **Recent fills:** the last 50 requests since OpenWork started, with the
-  site, the kind of field, where the value came from, and how it ended:
-  Filled, You said no, Blocked by your organization, or Turned off here.
+  site, the kind of field, where the value came from, how the person's
+  approval held (once, for the chat, or always), and how it ended: Filled, You
+  said no, Blocked by your organization, or Turned off here.
 
-Where the organization has decided, the switch is locked and says "Set by your
-organization".
+A switch is locked, and says "Set by your organization", only where the
+organization decided that same thing: blocking commands locks "Get values from
+commands", and blocking pasting locks pasting and keeping. A block on websites
+or on programs is said in the section's note and locks no switch, because
+commands and pasting are still used for the other.
 
 ## What an admin controls
 
@@ -290,7 +355,7 @@ beats an allow of the same reach.
 | Get private values from commands | Allow, Block, and lists of commands | Block stops every command. With Block, "Always allow" lists the only commands that may run, for example `op read *`. A blocked command is refused even where the member had chosen Always. |
 | Paste private values in the chat | On or off | Off stops pasting a value and pasting a key for a command, and forgets every value kept so far. |
 | Let the agent run its private-value programs in its own terminal | On or off, starts off | Off refuses, in the agent's own terminal, every program the agent has named as the source of a private value. There is no list of names: any program named as a source counts. The same programs still work through the card. |
-| Give private values to programs | Allow, Block, and lists of commands | Programs the agent runs with a private value in their environment or a private file (`use_private_values`). Block stops every such run. With Block, "Always allow" lists the only programs that may get values, for example `deploy *`. The member still approves every run on a card. A request to a website is ruled by "Fill private values on websites" instead. |
+| Give private values to programs | Allow, Block, and lists of commands | Programs the agent runs with a private value in their environment or a private file (`use_private_values`). Block stops every such run. With Block, "Always allow" lists the only programs that may get values, for example `deploy *`. The member approves each run on a card, or chooses "Always" there for one chat. A request to a website is ruled by "Fill private values on websites" instead. |
 
 No setting lets a value be used without the member's card. An allowed website or
 command means the member decides there.
@@ -318,19 +383,52 @@ keys, tokens, account numbers, personal details, or anything the person would
 not want it to read. Its instructions say to get every such value with
 `fill_from`, never by running the command itself.
 
-Every program the agent names in a `fill_from` command, or as the program a
-pasted key unlocks, becomes fill-only. Naming it is enough, even when the
-person declines the card. With the feature on, the agent's own terminal then
-refuses that program unless an admin turns on "Let the agent run its
-private-value programs in its own terminal". OpenWork never checks a list of
-known names: a vault CLI with any name is covered once it has been used this
-way. The program is refused wherever it appears in the line, for example inside
-`$(...)`, after `&&` or behind `env` or `sh -c`, and with or without its
-folder. The agent is told which team's setting refused it and to use
-`fill_from` instead, where it never sees what the program prints.
+Every program the agent names in a `fill_from` or `use_private_values`
+command, or as the program a pasted key unlocks, becomes fill-only. Naming it
+is enough, even when the person declines the card. With the feature on, the
+agent's own terminal then refuses that program unless an admin turns on "Let
+the agent run its private-value programs in its own terminal". OpenWork never
+checks a list of known secret stores: a vault CLI with any name is covered
+once it has been used this way. The agent is told which team's setting refused
+it, to use `fill_from` or `use_private_values` instead, where it never sees
+what the program prints, and that the person can review the list in Settings.
 
-The desktop keeps the fill-only programs, by file name only, in its private app
-data, so a restart does not let one back in.
+**A general-purpose program is fill-only with its arguments, not whole.** A
+shell, a language runtime, a text or file utility, or a transport tool
+(`sh`, `bash`, `node`, `python3`, `cat`, `curl`, `ssh`, `openssl`,
+`git` and the like) prints a private value only because of the arguments it
+was given. Naming `cat ~/.config/tool/token` as a source keeps that command
+out of the terminal, with those arguments, and leaves every other use of
+`cat` alone. Refusing the whole program would take the agent's terminal
+away. Any program not on that short list is taken to hold private values
+itself and is refused whatever its arguments.
+
+**The line is read the way a shell reads it.** A program is refused where the
+line runs it: on its own, with or without its folder, inside `$(...)` or
+backticks, after `&&`, `;` or `|`, behind `env`, `sudo`, `xargs` or
+`timeout`, in the text handed to `sh -c` or `eval`, and in a here-document
+fed to a shell. Its name inside quoted text, a comment, or a here-document
+that is only data is not a command: `git commit -m "fix: cat and node"` and a
+script passed to another language's `-e` are not refused. A line whose
+program is computed, or that cannot be read to the end (an unclosed quote), is
+read loosely instead: a fill-only name anywhere in it refuses the line.
+
+The desktop keeps what is fill-only in its private app data, so a restart does
+not let one back in: programs by file name only, and for a general-purpose
+program the command with its arguments. It applies to every chat and
+workspace on this computer.
+
+An earlier version recorded every source as a program name alone. Those
+entries are kept as they were written. A general-purpose one among them, such
+as `cat` or `python3`, is no longer refused whole: only an exact command it
+is named with from now on is refused.
+
+Settings › Permissions lists all of it under "Kept out of the agent's
+terminal", and says who set the block and which entries are not refused.
+While the organization keeps these programs out, only a general-purpose
+program recorded whole can be removed there. Every other entry stays until an
+admin allows these programs in the terminal. Each removal is reported to the
+audit log.
 
 The switch alone decides: a Commands permission that allows a program does not
 lift the refusal, and turning the switch on removes only these refusals.
@@ -354,20 +452,47 @@ Limits:
   applies without a restart. If the desktop cannot confirm its organization's
   rules, the command runs: the block is part of this feature, and a feature the
   desktop cannot confirm is off.
-- Settings on the member's computer does not list the fill-only programs yet.
+- A general-purpose program is matched by the arguments it was named with. The
+  same file read another way, or the same script under another name, is not
+  recognized.
+- Which programs count as general-purpose is a fixed list in OpenWork. A
+  cloud or developer CLI that also prints credentials, such as `gh`, `aws`
+  or `kubectl`, is not on it and is refused whole once named.
+- An entry recorded by an earlier version is a program name alone. For a
+  general-purpose one the exact command is not known, so nothing of it is
+  refused until the agent names a command with it again.
 
 ### Audit
 
 Changes to these permissions are in the organization's audit log like every
 other agent permission.
 
-Each fill is reported to the organization's audit log as well: who, when, the
-website, the field, where the value came from (a command, a paste or a value
-kept for the chat), the program's name without its folder, and whether it was
-filled, declined by the member or refused by an organization rule. The value
-is never in the report. A fill the member's own switch turned off is not
-reported. The events are `private_value.filled`,
-`private_value.fill_declined` and `private_value.fill_refused`.
+Each fill is reported to the organization's audit log as well: who, when,
+where it went, the field, where the value came from (a command, a paste or a
+value kept for the chat), the program's name without its folder, how long the
+member's approval held (`once`, `chat` or `always`), and whether it was
+filled, declined by the member or refused by an organization rule. Where it
+went is a website's origin, `run` and a program's file name, or a method and
+a site: never a command's arguments or a request's path. The value is never
+in the report. A fill the member's own switch turned off is not reported. The
+events are `private_value.filled`, `private_value.fill_declined` and
+`private_value.fill_refused`.
+
+What a member keeps or ends on their computer is reported too, with the same
+limits on what is said:
+
+| Event | When |
+| --- | --- |
+| `private_value.always_granted` | the member chose "Always, in every chat" for one source and place |
+| `private_value.always_revoked` | they removed one, or turned off getting values from commands |
+| `private_value.command_remembered` | they asked to remember a source command |
+| `private_value.command_forgotten` | they forgot one |
+| `private_value.terminal_source_removed` | they let a program back into the agent's terminal |
+
+Each names the member, the kind, and a site or a program's file name. An
+"Always" for one chat is not reported as a grant; each fill under it says
+`chat`. Reading these events needs the same audit permission as every other
+audit event.
 
 Reporting is best effort. The desktop tries three times and then gives up; a
 fill is never held back because its report failed. A report retried after Den
@@ -418,7 +543,14 @@ card, not only the name of the value, before pasting.
    op://Private/Deploy/token". The card shows the exact command and "As
    $DEPLOY_TOKEN"; choose Run. Start a new chat first if the feature was
    turned on after this one began.
-8. To try a locked password manager, tell the agent which one it is, for
+8. To try a key you paste for several runs, ask the agent to test an API
+   with a key you will paste. Paste it, tick "Keep for this chat, in memory
+   only", and choose Run. The next card for that key has nothing to paste;
+   choose "Always for this command in this chat" and later runs of that same
+   command with the key show no card, while another script asks again.
+   Settings › Permissions lists it under "Always used without asking, in one
+   chat", with Remove.
+9. To try a locked password manager, tell the agent which one it is, for
    example "the password is in Bitwarden, item example.com". The card lists
    the command and a row for the session key; paste the key, tick "Keep for
    this chat, in memory only" if you expect more sign-ins, and choose Run and
@@ -439,8 +571,11 @@ effect within about a minute, without a restart:
 
 Values already typed stay in the page. Redaction material for every value a
 command printed or a person pasted stays in the main process until OpenWork
-quits, so a later observation cannot expose an earlier echo. Nothing is stored
-on disk, so there is nothing to migrate or clean up.
+quits, so a later observation cannot expose an earlier echo. No value is stored
+on disk. What a member kept (each "Always, in every chat", each remembered
+command, and what is kept out of the agent's terminal) stays on their computer
+and is neither used nor enforced while the feature is off; turning the feature
+back on finds it again.
 
 ## What to watch
 
@@ -473,17 +608,37 @@ on disk, so there is nothing to migrate or clean up.
   line break goes only into a multi-line field.
 - **A pasted value is not checked against the name.** OpenWork cannot tell
   whether what was pasted is the "Billing password" the card asked for.
-- **A kept value is tied to the name the agent used.** If the agent asks for
-  the same value under a different name, or on a different site, the person
-  pastes again.
+- **A value kept for a website field is tied to the name the agent used.** If
+  the agent asks for the same value under a different name, or on a different
+  site, the person pastes again. A value kept for a program or a request is
+  found by its NAME instead.
+- **"Always" trusts the command as written, not what its script does.** After
+  an Always for `node deploy.mjs`, the same command runs without a card even
+  if `deploy.mjs` was changed in between. Approve Always only for a command
+  whose files the agent cannot rewrite, or one you would approve again.
+- **"Always" for a request covers that one request.** A request with another
+  body, header or query asks again, so an API called with a different body
+  each time is not helped by it.
+- **The card shows a request's address without its query.** The query is part
+  of what an Always covers, but the person does not see it on the card.
 - **One command, one field.** A command runs once for each field it fills.
   One that makes a new value every time it runs, such as a password
   generator, gives "Password" and "Confirm password" two different values.
   When signing up, save the new password in the password manager first, then
   fill both fields by reading it.
-- **No other tool takes a value.** A connector (MCP) tool, a website's own
-  tool or the computer-use tools cannot be given a value by name. Use a
-  website field, a program or a request.
+- **No other tool takes a value.** A value can be put into a website field, a
+  program or one https request, because the desktop app itself does each of
+  those, so the value never leaves its process except to where it is going. A
+  connector (MCP) tool, a website's own tool, the computer-use tools and the
+  agent's own shell, edit and fetch tools cannot be given a value by name:
+  they run in the engine, which saves each tool call's input into the
+  conversation and hands it to other plugins and to permission checks, so a
+  value substituted there could reach the conversation or a log. Until one of
+  those can be run by the desktop app, the answer is to use a program
+  (`run`) or a request (`request`), which reach most of what such a tool
+  does. A task in the OpenWork Sandbox, on another computer or in the cloud
+  has no desktop app holding the values, and `use_private_values` answers
+  `values_unavailable` there.
 - **No list of values to pick from.** The agent has to know, or be told, which
   command prints a value; OpenWork does not keep a list of sources.
 - **No shell.** Pipes, variables and redirection do not work. Put them in a
@@ -512,9 +667,15 @@ on disk, so there is nothing to migrate or clean up.
   chat message before ever pasting it into a card. By default the agent's
   terminal refuses every program already named as a source; see "Keeping
   private-value programs out of the agent's own terminal".
-- **"Always" and the lists in Settings last until OpenWork quits.** Nothing
-  about a fill is written to disk except the three switches and the file names
-  of fill-only programs.
+- **Most of what Settings lists lasts until OpenWork quits.** What is written
+  to disk is the three switches, what is kept out of the agent's terminal
+  (program names, and commands of general-purpose programs), and, for the
+  signed-in member, each "Always, in every chat" and each remembered command.
+  Each of those is a command, a place and a field. No value is ever written.
+- **A remembered command is told to the model.** The agent is given the
+  remembered commands, with their arguments, in every new chat, so do not
+  remember a command whose arguments you would not want sent to your model
+  provider.
 - **A fill's report can be lost.** If the desktop cannot reach Den after
   three tries, the fill is only in the member's "Recent fills".
 - **Pictures and files are not read.** A screenshot or an attached file that

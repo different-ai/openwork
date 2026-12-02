@@ -64,7 +64,13 @@ export type SlackRunStep = { id: string; label: string; status: "running" | "com
 
 export type SlackBackgroundTurn = { id: string; title: string; status: string }
 
-export type SlackSessionSettings = { instructions: string; reactions: boolean; tasks: boolean }
+export type SlackSessionSettings = {
+  instructions: string
+  reactions: boolean
+  tasks: boolean
+  computer?: boolean
+  mcpScopes?: readonly string[]
+}
 
 export const TASK_STARTED_LINE = "I'm on it in the background and will post the result here."
 
@@ -151,7 +157,8 @@ export function createSlackRunner(
 
   const send: SlackRunner["send"] = async (input) => {
     if (input.settings) {
-      const saved = await client.putSession(input.sessionId, { ...input.settings, repeats: SLACK_REPEAT_LIMITS })
+      const { mcpScopes: _scopes, ...sessionSettings } = input.settings
+      const saved = await client.putSession(input.sessionId, { ...sessionSettings, repeats: SLACK_REPEAT_LIMITS })
       if (!saved.ok && (saved.status === 404 || saved.error === "invalid_session_id")) return unknownSession
       if (!saved.ok) return retryable(`headless_put_${saved.status}`)
     }
@@ -179,6 +186,7 @@ export function createSlackRunner(
         ...(model ? { model } : {}),
         ...(modelAccessRequired ? { modelAccessRequired: true } : {}),
         ...(execution ? { execution } : {}),
+        ...(input.settings?.mcpScopes?.length ? { mcpScopes: input.settings.mcpScopes } : {}),
       })
     } catch (error) {
       if (isModelAccessRefusal(error)) return { ok: false, error: "model_access_unavailable", retryable: false }
@@ -196,7 +204,8 @@ export function createSlackRunner(
 
   return {
     async create(input) {
-      const created = await client.createSession({ title: input.title, repeats: SLACK_REPEAT_LIMITS, ...input.settings })
+      const sessionSettings = input.settings ? (({ mcpScopes: _scopes, ...rest }) => rest)(input.settings) : undefined
+      const created = await client.createSession({ title: input.title, repeats: SLACK_REPEAT_LIMITS, ...sessionSettings })
       if (!created.ok) return retryable(`headless_create_${created.status}`)
       return { ok: true, sessionId: created.value.id }
     },

@@ -1,3 +1,4 @@
+import { splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import type { ModelsDevModel, ModelsDevProvider } from "./models-dev.js"
 
 type JsonRecord = Record<string, unknown>
@@ -40,11 +41,6 @@ function loose(value: string) {
 
 function withoutDate(value: string) {
   return value.replace(/[-_@](?:\d{4}-\d{2}-\d{2}|\d{8})$/, "")
-}
-
-export function splitTrueFoundryModelId(id: string): { account: string | null; model: string } {
-  const slash = id.indexOf("/")
-  return slash > 0 ? { account: id.slice(0, slash), model: id.slice(slash + 1) } : { account: null, model: id }
 }
 
 export function trueFoundrySearchOrder(account: string | null, providers: readonly Pick<ModelsDevProvider, "id">[]): string[] {

@@ -1,9 +1,12 @@
+import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { registerNativeMcpEvents } from "../native-mcp-events/mcp.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { registerMcpEventTools } from "../mcp-events/tools.js"
 import { createAgentMcpServer, WORKFLOW_SAVE_INSTRUCTIONS } from "./agent-server.js"
 export { createAgentMcpServer, AGENT_MCP_INSTRUCTIONS, LEGACY_AGENT_MCP_INSTRUCTIONS, AGENT_MCP_GUIDANCE_URI } from "./agent-server.js"
-import { appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
+import { APP_STARTER_RESOURCE_ROOT, appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
+import type { BuildAnAppSkillOptions } from "./build-an-app-skill.js"
+import type { McpAppStorage } from "@openwork/types/mcp-app"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing"
 import {
   McpServer,
@@ -28,6 +31,8 @@ import { getMcpResourceContext, isFirstPartyMcpPrincipal, mcpPrincipalCredential
 import { AUDIT_UNAVAILABLE_TOOL_MESSAGE, AuditUnavailableError, auditUnavailableToolResult, mcpAuditPrincipal, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus } from "../audit/mcp-service-audit.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { agentCheckRequestsAvailable, registerAgentCheckRequestTool } from "./agent-check-request.js"
+import { AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_UPDATE_SELF_TOOL_NAME, registerAgentMemoryTools } from "./agent-memory-tools.js"
+import { AGENT_CONNECTOR_REQUEST_TOOL_NAME, registerAgentConnectorRequestTool } from "./agent-connector-request.js"
 import { HARNESS_FEEDBACK_INSTRUCTIONS, harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getCatalog, protectedResourceMetadata, protectedResourceMetadataRoute } from "./index.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
@@ -49,9 +54,9 @@ import { readSkillFileBytes } from "../skill-file-blobs.js"
 import { skillFileMimeType, skillFileText } from "../skill-files.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { automationService } from "../automations/service.js"
-import { AGENT_AUTOMATION_INDEX_LIMIT, registerAgentAutomationResources } from "./automation-index.js"
+import { AGENT_AUTOMATION_INDEX_LIMIT, AGENT_AUTOMATION_INDEX_URI, registerAgentAutomationResources } from "./automation-index.js"
 import { env } from "../env.js"
-import { getOrganizationFeatures } from "../features.js"
+import { cachedOrganizationFeatureContext } from "../features.js"
 import { getOrganizationContextForUser } from "../orgs.js"
 import { executeLiveArtifactWorkflow, getWorkflowDetail, getWorkflowSnapshot } from "../workflows.js"
 import { artifactFreshness } from "../workflow-artifacts.js"
@@ -105,6 +110,7 @@ import {
 } from "../capability-sources/external-mcp-connections.js"
 import {
   CONNECT_MCP_APP_HOST_CAPABILITY_HEADER,
+  CONNECT_MCP_SERVER_INDEX_URI,
   connectMcpServerIndexAppCapacity,
   registerConnectMcpServerIndex,
   selectConnectMcpServerIndexConnections,
@@ -112,7 +118,12 @@ import {
   supportsConnectNativeSkills,
 } from "./connect-mcp-server-index.js"
 import { registerAgentSkillTools } from "./skill-created-app.js"
-import { registerAgentSkillCatalogTools, standardSkillMarkdown, type RemoteSkillSource } from "./skill-tools.js"
+import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, upsertAgentConfigObjectSkillGrant } from "../personal-agents/agent-member.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
+import { listTeamsForMember } from "../member-teams.js"
+import { personalAgentExecution, personalAgentRunId } from "./workbot-turn-limits.js"
+import { GET_SKILL_TOOL_NAME, LIST_SKILLS_TOOL_NAME, registerAgentSkillCatalogTools, standardSkillMarkdown, type RemoteSkillSource } from "./skill-tools.js"
 import { isSkillDocumentUri, isSkillFileUri, readCachedSkill, rememberSkillRead, skillReadResponse } from "./skill-read-cache.js"
 import {
   parseSkillSyncRequest,
@@ -130,6 +141,7 @@ import {
 import { needsGeneratedArtifactCatalog } from "./generated-artifact-catalog-request.js"
 import { AppBuilderError, mcpAppLaunchResult, registerAppBuilderTools, searchMcpApps } from "./app-builder-tools.js"
 import { resolveMcpAppTools } from "./app-tools.js"
+import { bindMcpAppStorage, registerAppStorageTools } from "./app-storage-tools.js"
 import { createMcpApp, isActiveMcpApp, listAccessibleMcpApps, loadMcpAppServerDefinition, McpAppError, readMcpApp, updateMcpApp, type McpAppEntry } from "../mcp-apps.js"
 import {
   createConfigObjectVersion,
@@ -246,6 +258,45 @@ async function mcpRequestInfo(request: Request): Promise<{
 export const AGENT_SKILL_INDEX_URI = "skill://index.json"
 export const AGENT_SKILL_INDEX_SCHEMA = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
 
+export type AgentResourceFamilies = {
+  connectMcpServerIndex: boolean
+  skills: boolean
+  appStarters: boolean
+  automations: boolean
+  generatedArtifactView: boolean
+}
+
+export function agentResourceFamiliesForRequest(
+  method: string | null,
+  resourceUri: string | null,
+): AgentResourceFamilies {
+  if (method === "resources/list") {
+    return {
+      connectMcpServerIndex: true,
+      skills: true,
+      appStarters: true,
+      automations: true,
+      generatedArtifactView: true,
+    }
+  }
+  if (method !== "resources/read" || !resourceUri) {
+    return {
+      connectMcpServerIndex: false,
+      skills: false,
+      appStarters: false,
+      automations: false,
+      generatedArtifactView: false,
+    }
+  }
+  return {
+    connectMcpServerIndex: resourceUri === CONNECT_MCP_SERVER_INDEX_URI,
+    skills: resourceUri === AGENT_SKILL_INDEX_URI || isSkillDocumentUri(resourceUri) || isSkillFileUri(resourceUri),
+    appStarters: resourceUri.startsWith(`${APP_STARTER_RESOURCE_ROOT}/`),
+    automations: resourceUri === AGENT_AUTOMATION_INDEX_URI,
+    generatedArtifactView: parseArtifactViewResourceUri(resourceUri) !== null,
+  }
+}
+
 export function buildAgentSkillIndex(skills: RemoteSkillDescriptor[], resolved?: ResolvedSkill[]) {
   const byCapability = new Map(resolved?.map((entry) => [entry.skill.capability, entry]))
   const listed = resolved ? skills.filter((skill) => byCapability.has(skill.capability)) : skills
@@ -276,11 +327,12 @@ export async function resolveAgentSkills(input: {
   skills: RemoteSkillDescriptor[]
   organizationId: string
   member: Awaited<ReturnType<typeof resolveMcpMemberIdentity>>
+  buildAnApp?: BuildAnAppSkillOptions
 }): Promise<ResolvedSkill[]> {
   const marketplace = await listAccessibleMarketplaceSkillSources({ organizationId: input.organizationId, member: input.member })
   const sources = new Map<string, RemoteSkillSource>(marketplace)
   for (const skill of input.skills) {
-    const builtin = await executeBuiltinSkillCapability(skill.capability, input.organizationId)
+    const builtin = await executeBuiltinSkillCapability(skill.capability, input.organizationId, input.buildAnApp)
     if (builtin) sources.set(skill.capability, { content: builtin.content, provenance: builtin.provenance })
   }
   return resolveSkills(input.skills, sources)
@@ -291,8 +343,9 @@ export async function readRemoteSkillSource(input: {
   organizationId: string
   member: Awaited<ReturnType<typeof resolveMcpMemberIdentity>>
   recordUse: boolean
+  buildAnApp?: BuildAnAppSkillOptions
 }): Promise<RemoteSkillSource> {
-  const builtinResult = await executeBuiltinSkillCapability(input.skill.capability, input.organizationId)
+  const builtinResult = await executeBuiltinSkillCapability(input.skill.capability, input.organizationId, input.buildAnApp)
   if (builtinResult) return { content: builtinResult.content, provenance: builtinResult.provenance }
   const marketplace = parseMarketplaceCapabilityName(input.skill.capability)
   if (!marketplace) return null
@@ -390,6 +443,7 @@ export function registerAgentSkillResources(input: {
   skills: RemoteSkillDescriptor[]
   organizationId: string
   member: Awaited<ReturnType<typeof resolveMcpMemberIdentity>>
+  buildAnApp?: BuildAnAppSkillOptions
   resolveSkills?: () => Promise<ResolvedSkill[]>
   onSkillRead?: (uri: string, text: string) => void
   indexSync?: { revision: string | null; known?: Record<string, string> }
@@ -438,6 +492,7 @@ export function registerAgentSkillResources(input: {
         organizationId: input.organizationId,
         member: input.member,
         recordUse: false,
+        buildAnApp: input.buildAnApp,
       })
       if (!source) {
         throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "Skill is no longer available")
@@ -494,6 +549,23 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       return new Response(null, { status: 202 })
     }
     const organizationId = normalizeDenTypeId("organization", principal.organizationId)
+    const personalRun = personalAgentRunId(principal.scopes)
+    if (personalRun !== undefined) {
+      const refusal = await personalAgentRunDispatchRefusal(principal.scopes, organizationId)
+      if (refusal && method !== "tools/call") {
+        return c.json({ jsonrpc: "2.0", id: requestInfo.id, error: { code: -32000, message: refusal.message } })
+      }
+      if (method === "tools/call") {
+        if (requestInfo.id === null) return new Response(null, { status: 202 })
+        const allowed = new Set<string | null>([SEARCH_CAPABILITIES_TOOL_NAME, EXECUTE_CAPABILITY_TOOL_NAME,
+          EXECUTE_CAPABILITY_SCRIPT_TOOL_NAME, LIST_SKILLS_TOOL_NAME, GET_SKILL_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_NOTE_PROGRESS_TOOL_NAME,
+          AGENT_UPDATE_SELF_TOOL_NAME, AGENT_CONNECTOR_REQUEST_TOOL_NAME])
+        const blocked = refusal ?? (allowed.has(requestInfo.toolName) ? null : personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE))
+        if (blocked) return c.json({ jsonrpc: "2.0", id: requestInfo.id, result: {
+          isError: true, content: textContent(JSON.stringify(blocked)), structuredContent: blocked,
+        } })
+      }
+    }
     const skillReadUri = method === "resources/read" && requestInfo.id !== null && isSkillDocumentUri(requestInfo.resourceUri)
       ? requestInfo.resourceUri
       : null
@@ -516,7 +588,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
 
     const finishIndexTiming = startMcpAppTiming("den.agent-index-read")
     const catalog = await getCatalog(app as unknown as Hono, c.env)
-    const organizationFeatures = await getOrganizationFeatures(organizationId, { userId: principal.userId })
+    const { features: organizationFeatures, organizationToolPermissions } = await cachedOrganizationFeatureContext(organizationId, principal.userId)
     const member = await resolveMcpMember({
       userId: principal.userId,
       organizationId: principal.organizationId,
@@ -534,6 +606,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       memberId: memberIdentity?.orgMembershipId,
       credentialId: mcpPrincipalCredentialId(principal),
     })
+    const cloudCodingCaller = organizationFeatures.cloudCoding && memberIdentity ? await resolveCloudCodingCaller(principal, c.req.raw.headers) : null
     const capabilityContext = createCapabilityRegistryContext({
       app: app as unknown as Hono,
       env: c.env,
@@ -541,22 +614,57 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       principal,
       organizationId,
       member: memberIdentity,
+      cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
       organizationFeatures,
+    organizationToolPermissions,
       audit: auditPrincipal,
       usageSource: "agent",
     })
     const appServersEnabled = env.appMcpServersEnabled
+    const agentExecution = personalAgentExecution(principal.scopes)
+    let skillReaderPromise: Promise<typeof memberIdentity> | null = null
+    const loadSkillReaderMember = (): Promise<typeof memberIdentity> => {
+      skillReaderPromise ??= (async () => {
+        if (!agentExecution || !memberIdentity) return memberIdentity
+        const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+        if (!execContext) return memberIdentity
+        const agentIdentity = await ensurePersonalAgentMember(organizationId, execContext.agentId)
+        if (!agentIdentity || agentIdentity.sponsorMemberId === memberIdentity.orgMembershipId) return memberIdentity
+        const sponsorTeams = await listTeamsForMember({ organizationId, memberId: agentIdentity.sponsorMemberId })
+        return { orgMembershipId: agentIdentity.sponsorMemberId, teamIds: sponsorTeams.map((team) => team.id) }
+      })()
+      return skillReaderPromise
+    }
     let remoteSkillsPromise: Promise<RemoteSkillDescriptor[]> | null = null
     const loadRemoteSkills = (): Promise<RemoteSkillDescriptor[]> => {
-      remoteSkillsPromise ??= (async () => [
-        ...listBuiltinSkillDescriptors(),
-        ...(await listAccessibleMarketplaceSkillDescriptors({
-          organizationId: principal.organizationId,
-          member: memberIdentity,
-        })),
-      ].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability)))()
+      remoteSkillsPromise ??= (async () => {
+        if (agentExecution && memberIdentity) {
+          const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+          if (!execContext || execContext.paused) return []
+          const approvedOnce = await approvedAgentConnectorTools({
+            organizationId,
+            memberId: memberIdentity.orgMembershipId,
+            connectionId: SKILLS_CONNECTION_ID,
+            context: agentApprovalContext(execContext, agentExecution),
+          })
+          const sponsored = await listSponsoredAgentSkills({
+            organizationId: principal.organizationId,
+            agentId: execContext.agentId,
+            callerMemberId: memberIdentity.orgMembershipId,
+            approvedOnce,
+          })
+          return [...sponsored.granted].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
+        }
+        return [
+          ...listBuiltinSkillDescriptors(),
+          ...(await listAccessibleMarketplaceSkillDescriptors({
+            organizationId: principal.organizationId,
+            member: memberIdentity,
+          })),
+        ].sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
+      })()
       return remoteSkillsPromise
     }
     let libraryContextPromise: Promise<PluginArchActorContext | null> | null = null
@@ -591,10 +699,12 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const nativeSkills = Boolean(memberIdentity)
     const skillsExtension = Boolean(memberIdentity)
     let resolvedSkillsPromise: Promise<ResolvedSkill[]> | null = null
+    const buildAnApp: BuildAnAppSkillOptions = { storage: organizationFeatures.artifactStorage }
     const loadResolvedSkills = (): Promise<ResolvedSkill[]> => resolvedSkillsPromise ??= (async () => resolveAgentSkills({
       skills: await loadRemoteSkills(),
       organizationId: principal.organizationId,
-      member: memberIdentity,
+      member: await loadSkillReaderMember(),
+      buildAnApp,
     }))()
     if (skillBatch && requestInfo.id !== null) {
       const skills = await loadRemoteSkills()
@@ -608,7 +718,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           contents.push({ uri, text: cached })
           continue
         }
-        const source = await readRemoteSkillSource({ skill, organizationId: principal.organizationId, member: memberIdentity, recordUse: skillBatch.use })
+        const source = await readRemoteSkillSource({ skill, organizationId: principal.organizationId, member: memberIdentity, recordUse: skillBatch.use, buildAnApp })
         if (!source || "blocked" in source) continue
         const text = standardSkillMarkdown(skill, source.content)
         if (key) rememberSkillRead(key, text)
@@ -617,14 +727,17 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       finishIndexTiming()
       return skillBatchResponse(requestInfo.id, contents)
     }
+    const storageStatusOf = (definition: { app: { appId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
+      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: memberIdentity.orgMembershipId, enabled: organizationFeatures.artifactStorage }).status
+      : undefined
     const executeCapabilityTool = async ({ name, arguments: args, schemaDigest, path, query, body }: CapabilityCall & { schemaDigest?: string }) => {
-      const plugin = appServersEnabled ? parseMarketplaceCapabilityName(name) : null
+      const plugin = appServersEnabled && !personalRun ? parseMarketplaceCapabilityName(name) : null
       const definition = plugin && await isActiveMcpApp({ organizationId: principal.organizationId, appId: plugin.configObjectId })
         ? await loadMcpAppServerDefinition({ ...appAccess, appId: plugin.configObjectId }).catch(() => null)
         : null
       if (definition) {
         const canOpen = (await loadOpenableApps()).some((app) => app.appId === definition.app.appId)
-        return mcpAppLaunchResult({ app: definition.app, publicOrigin: redirectUriBase, message: `Opened ${definition.app.title}.`, launchInput: args ?? body, canOpen })
+        return mcpAppLaunchResult({ app: definition.app, publicOrigin: redirectUriBase, message: `Opened ${definition.app.title}.`, launchInput: args ?? body, canOpen, storage: storageStatusOf(definition) })
       }
       const result = await executeCapabilityWithBudget({
         capability: name,
@@ -655,17 +768,24 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const server = createAgentMcpServer({
       harnessFeedbackInstructions: harnessFeedback ? HARNESS_FEEDBACK_INSTRUCTIONS : undefined,
       appServers: appServersEnabled,
+      cloudCoding: cloudCodingCaller !== null,
       remoteSessionStatus: Boolean(memberIdentity),
-      remoteSessionEvents: organizationFeatures.mcpThreads,
+      remoteSessionEvents: true,
       canSendSlackMessages: slackSendAsBotAvailable(capabilityContext),
+      slackRichMessages: organizationFeatures.slackRichMessages,
       myAgent: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE)),
+      personalAgents: Boolean(organizationFeatures.personalAgents && memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE) && !capabilityContext.limitedAgentRun),
       skillsExtension,
       nativeEvents: Boolean(auditPrincipal),
       skills: skillsExtension && advertisesInstructions && !listsSkillsNatively ? await loadRemoteSkills() : undefined,
     })
-    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: organizationFeatures.mcpThreads })
+    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: true, forward: { scopes: [...principal.scopes] } })
     if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     if (skillsExtension) registerSkillsExtension(server, loadResolvedSkills)
+    if (personalRun !== undefined && memberIdentity && organizationFeatures.personalAgents) {
+      registerAgentMemoryTools(server, { organizationId, execution: { kind: "run", id: personalRun }, memberId: memberIdentity.orgMembershipId })
+      registerAgentConnectorRequestTool(server, { execution: { kind: "run", id: personalRun }, member: memberIdentity, capabilityContext })
+    }
     if (memberIdentity && agentCheckRequestsAvailable({ scopes: principal.scopes, member: true })) {
       registerAgentCheckRequestTool(server, { organizationId, memberId: memberIdentity.orgMembershipId, userId: normalizeDenTypeId("user", principal.userId), audit: auditPrincipal })
     }
@@ -698,10 +818,27 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         }
       }
       const resolveTools = (tools: Parameters<typeof resolveMcpAppTools>[1]) => resolveMcpAppTools(capabilityContext, tools)
+      const storageEnabled = organizationFeatures.artifactStorage
+      if (storageEnabled && memberIdentity) {
+        const storageMember = memberIdentity
+        registerAppStorageTools({
+          server,
+          scopes: principal.scopes,
+          bind: async (appId) => {
+            const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
+            if (!definition?.storage) return null
+            return {
+              binding: bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: storageMember.orgMembershipId, enabled: true }),
+              usage: { organizationId, memberId: storageMember.orgMembershipId },
+            }
+          },
+        })
+      }
       registerAppBuilderTools({
         server,
         scopes: principal.scopes,
         publicOrigin: redirectUriBase,
+        storage: storageEnabled,
         service: {
           prepare: (request) => appOperation(async () => {
             await appActor()
@@ -711,15 +848,19 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           }),
           create: (request) => appOperation(async () => {
             const context = await appActor()
-            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...request, context, resolveTools }))
+            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...request, context, resolveTools, storageEnabled }))
           }),
           update: (request) => appOperation(async () => {
             const context = await appActor()
-            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...request, context, resolveTools }))
+            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...request, context, resolveTools, storageEnabled }))
           }),
-          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor() })),
+          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor(), storageEnabled })),
         },
         canOpen: async (appId) => (await loadOpenableApps()).some((app) => app.appId === appId),
+        storageStatus: async (appId) => {
+          const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
+          return definition ? storageStatusOf(definition) : undefined
+        },
         notifyCatalogChanged: () => {
           mcpAppsPromise = null
           openableAppsPromise = null
@@ -727,29 +868,31 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         },
       })
     }
-    if (method === "resources/list" || method === "resources/read") {
-      if (memberIdentity) {
-        const indexCandidates = selectConnectMcpServerIndexConnections({
-          appHostClient: connectMcpAppHostSupported,
-          connections: await listUsableExternalMcpConnections({
-            organizationId,
-            orgMembershipId: memberIdentity.orgMembershipId,
-            teamIds: memberIdentity.teamIds,
-            withheldConnectionIds: memberIdentity.withheldConnectionIds,
-          }),
-        })
-        registerConnectMcpServerIndex({
-          server,
-          ...(appServersEnabled && connectMcpAppHostSupported ? { apps: await loadMcpApps() } : {}),
-          connections: await readyExternalMcpConnectionsForMember(indexCandidates, memberIdentity.orgMembershipId),
-          publicOrigin: redirectUriBase,
-        })
-      }
+    const resourceFamilies = agentResourceFamiliesForRequest(method, requestInfo.resourceUri)
+    if (resourceFamilies.connectMcpServerIndex && memberIdentity) {
+      const indexCandidates = selectConnectMcpServerIndexConnections({
+        appHostClient: connectMcpAppHostSupported,
+        connections: await listUsableExternalMcpConnections({
+          organizationId,
+          orgMembershipId: memberIdentity.orgMembershipId,
+          teamIds: memberIdentity.teamIds,
+          withheldConnectionIds: memberIdentity.withheldConnectionIds,
+        }),
+      })
+      registerConnectMcpServerIndex({
+        server,
+        ...(appServersEnabled && connectMcpAppHostSupported ? { apps: await loadMcpApps() } : {}),
+        connections: await readyExternalMcpConnectionsForMember(indexCandidates, memberIdentity.orgMembershipId),
+        publicOrigin: redirectUriBase,
+      })
+    }
+    if (resourceFamilies.skills) {
       registerAgentSkillResources({
         server,
         skills: await loadRemoteSkills(),
         organizationId: principal.organizationId,
-        member: memberIdentity,
+        member: await loadSkillReaderMember(),
+        buildAnApp,
         ...(nativeSkills ? { resolveSkills: loadResolvedSkills } : {}),
         ...(indexSync ? { indexSync: { revision: inventoryRevision, known: indexSync.known } } : {}),
         ...(skillFileReadUri ? { fileRead: { uri: skillFileReadUri, resolveSkills: loadResolvedSkills } } : {}),
@@ -757,20 +900,22 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           if (uri === skillReadKey.uri) rememberSkillRead(skillReadKey, text)
         } } : {}),
       })
-      if (appServersEnabled) registerAppStarterResources(server)
-      if (env.automations.runtimeEnabled) {
-        const automations = memberIdentity
-          ? await automationService.list({
-            organizationId: principal.organizationId,
-            ownerMemberId: memberIdentity.orgMembershipId,
-          }, { limit: AGENT_AUTOMATION_INDEX_LIMIT }).catch(() => null)
-          : null
-        registerAgentAutomationResources({
-          server,
-          items: automations?.items ?? [],
-          fetchedAt: Date.now(),
-        })
-      }
+    }
+    if (resourceFamilies.appStarters && appServersEnabled) {
+      registerAppStarterResources(server, { storage: organizationFeatures.artifactStorage })
+    }
+    if (resourceFamilies.automations && env.automations.runtimeEnabled) {
+      const automations = memberIdentity
+        ? await automationService.list({
+          organizationId: principal.organizationId,
+          ownerMemberId: memberIdentity.orgMembershipId,
+        }, { limit: AGENT_AUTOMATION_INDEX_LIMIT }).catch(() => null)
+        : null
+      registerAgentAutomationResources({
+        server,
+        items: automations?.items ?? [],
+        fetchedAt: Date.now(),
+      })
     }
 
     finishIndexTiming()
@@ -840,7 +985,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       },
       executeCapabilityTool,
     )
-    if (organizationFeatures.mcpThreads && memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
+    if (memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
       registerConnectFullTools({
         server,
         tools: remoteSessionDirectTools({ answer: capabilityContext.remoteSessionAnswersAllowed, attach: capabilityContext.remoteSessionAttachAllowed }),
@@ -851,10 +996,11 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     registerAgentSkillCatalogTools({
       server,
       listSkills: loadRemoteSkills,
-      readSkill: (skill, read) => readRemoteSkillSource({
+      readSkill: async (skill, read) => readRemoteSkillSource({
         skill,
         organizationId: principal.organizationId,
-        member: memberIdentity,
+        member: await loadSkillReaderMember(),
+        buildAnApp,
         recordUse: read.file === undefined,
       }),
       readFile: (file) => readSkillFileBytes(principal.organizationId, file),
@@ -905,6 +1051,21 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
               ok: false,
               error: "skill_creation_incomplete",
               message: "The Plugin was created, but its skill could not be resolved.",
+            }
+          }
+          if (agentExecution && memberIdentity) {
+            const execContext = await personalAgentExecutionContext(agentExecution, organizationId, memberIdentity.orgMembershipId, principal.userId)
+            const agentIdentity = execContext ? await ensurePersonalAgentMember(organizationId, execContext.agentId) : null
+            if (agentIdentity) {
+              await db.transaction((tx) => upsertAgentConfigObjectSkillGrant(tx, {
+                organizationId,
+                agentMemberId: agentIdentity.memberId,
+                configObjectId: skill.id,
+                pluginId: plugin.id,
+                actorMemberId: memberIdentity.orgMembershipId,
+                granted: true,
+                role: "manager",
+              }))
             }
           }
           return {
@@ -1152,7 +1313,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     })
 
     const listsOrCallsGeneratedViews = method === "tools/list" || method === "tools/call"
-      || method === "resources/list" || method === "resources/read"
+      || resourceFamilies.generatedArtifactView
     const artifactContext = env.generatedArtifactViewsEnabled && auditPrincipal && listsOrCallsGeneratedViews
       ? await loadLibraryContext()
       : null

@@ -64,7 +64,7 @@ Optional Gateway, Workbot and runner services need separate sizing.
 | Google Cloud Run module | 1 vCPU / 2 GiB | 1 vCPU / 1 GiB | db-g1-small, 1.7 GB memory, 20 GB disk | 1 vCPU / 2 GiB |
 | Azure Container Apps module | 1 vCPU / 2 GiB | 0.5 vCPU / 1 GiB | B_Standard_B1ms, 2 GiB memory, 20 GB disk | 0.5 vCPU / 1 GiB |
 
-The Helm chart sets no default resource requests or limits; set them for your cluster.
+The Helm chart sets no default resource requests or limits. Set them for your cluster, and see [Add Redis and scale Den API on Kubernetes](/self-host/scale-kubernetes) for Redis caching, MySQL connection headroom, and multi-replica setup.
 
 Cloud modules start with one API and one web copy; use two API copies when you
 need service redundancy, with additional compute cost. This alone does not make

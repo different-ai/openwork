@@ -1,26 +1,39 @@
 import type { HarnessFeedbackGroupTable } from "@openwork-ee/den-db/schema"
 import { harnessFeedbackCategoryLabel } from "./classifier.js"
-import { harnessFeedbackSurfaceLabel } from "./grouping.js"
+import { HARNESS_FEEDBACK_THEME_LABELS } from "./themes.js"
 
-export type SlackFeedbackGroup = Pick<typeof HarnessFeedbackGroupTable.$inferSelect, "id" | "title" | "category" | "surface" | "tool">
+export type SlackFeedbackGroup = Pick<typeof HarnessFeedbackGroupTable.$inferSelect, "id" | "title" | "theme" | "category" | "tool">
 export type SlackDelivery = "delivered" | "permanent" | "transient" | "uncertain"
 export type HarnessFeedbackSender = (group: SlackFeedbackGroup) => Promise<SlackDelivery>
 
 const HEADING = "New harness issue"
 
-function escapeSlack(value: string) {
+export function escapeSlack(value: string) {
   return value.replace(/\s+/gu, " ").replace(/@(?=channel\b|here\b|everyone\b)/giu, "@\u200b")
     .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+}
+
+const WORD_JOINER = "\u2060"
+
+export function cleanHarnessFeedbackText(value: string) {
+  return value.replace(/\s+/gu, " ").replace(/\p{C}/gu, "").trim()
+}
+
+export function neutralizeHarnessFeedbackSlackText(value: string) {
+  return cleanHarnessFeedbackText(value)
+    .replace(/(?:[\w+.-]+:\/\/[^\s<>]+|[\p{L}\p{N}-]+(?:[.\u3002\uff0e\uff61][\p{L}\p{N}-]+)+)/gu,
+      (link) => link.replace("://", `:${WORD_JOINER}//`).replace(/[.\u3002\uff0e\uff61]/gu, (dot) => `${dot}${WORD_JOINER}`))
+    .replaceAll("@", "＠").replaceAll("<", "‹").replaceAll(">", "›")
 }
 
 function message(group: SlackFeedbackGroup, webUrl: string) {
   const link = new URL("/admin/harness-feedback", webUrl)
   link.searchParams.set("group", group.id)
   const details = [
-    escapeSlack(group.title),
+    escapeSlack(neutralizeHarnessFeedbackSlackText(group.title)),
+    `Theme: ${group.theme ? HARNESS_FEEDBACK_THEME_LABELS[group.theme] : "Unassigned"}`,
     `Category: ${escapeSlack(harnessFeedbackCategoryLabel(group.category) ?? "Uncategorized")}`,
-    `Surface: ${escapeSlack(harnessFeedbackSurfaceLabel(group.surface))}`,
-    ...(group.tool ? [`Tool: ${escapeSlack(group.tool)}`] : []),
+    ...(group.tool ? [`Tool: ${escapeSlack(neutralizeHarnessFeedbackSlackText(group.tool))}`] : []),
   ].join("\n")
   return {
     ...slackPayload(`${HEADING}\n${details}\n${escapeSlack(link.href)}`),
@@ -44,7 +57,7 @@ export function normalizeHarnessFeedbackWebhook(value: string) {
   return url.href
 }
 
-function slackPayload(text: string) {
+export function slackPayload(text: string) {
   return { text, mrkdwn: false, link_names: 0, parse: "none", unfurl_links: false, unfurl_media: false }
 }
 
@@ -58,7 +71,7 @@ export function createHarnessFeedbackSlackSender(options: SlackTransport & { web
   return (group) => postToSlack(options, message(group, options.webUrl))
 }
 
-async function postToSlack(options: SlackTransport, payload: ReturnType<typeof message> | ReturnType<typeof slackPayload>): Promise<SlackDelivery> {
+export async function postToSlack(options: SlackTransport, payload: ReturnType<typeof slackPayload> & { blocks?: ReturnType<typeof message>["blocks"] }): Promise<SlackDelivery> {
   const send = options.fetch ?? fetch
   const signal = AbortSignal.timeout(options.timeoutMs ?? 5_000)
   let response: Response

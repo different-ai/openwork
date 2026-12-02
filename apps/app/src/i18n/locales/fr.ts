@@ -2319,6 +2319,7 @@ export default {
   "settings.update_blocked_version": "Mise à jour disponible : v{version}",
   "settings.update_blocked_org": "OpenWork {version} est disponible, mais votre organisation ne l'a pas encore approuvé. Demandez à un administrateur de l'organisation d'activer cette version.",
   "settings.update_blocked_policy": "OpenWork {version} est disponible, mais cette installation n'y est pas encore éligible.",
+  "settings.update_unsupported_os": "Cette version de macOS n'est plus prise en charge par les nouvelles mises à jour d'OpenWork.",
   "settings.update_download_failed": "Impossible de télécharger la mise à jour",
   "settings.update_restart_button": "Redémarrer pour mettre à jour",
   "settings.update_on_quit_hint": "S'installe automatiquement quand vous quittez.",

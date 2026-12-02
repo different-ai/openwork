@@ -4,7 +4,9 @@ import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
 import { attributeAuditRequest, auditServiceAttribution } from "../audit/request-capture.js"
+import { db } from "../db.js"
 import { env } from "../env.js"
+import { getOrganizationFeatures } from "../features.js"
 import { tokenRoute } from "../middleware/index.js"
 import { appLogger } from "../observability/logger.js"
 import { jsonResponse } from "../openapi.js"
@@ -70,6 +72,37 @@ function callbackRefusal(header: string | undefined): { error: "not_found"; stat
 }
 
 export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
+  app.get(
+    "/v1/headless/workbot-differently/:organizationId",
+    describeHeadlessRoute({
+      tags: ["Internal"],
+      "x-mcp": false,
+      operationId: "getHeadlessWorkbotDifferentlyPolicy",
+      security: [{ headlessRunnerCallbackToken: [] }],
+      summary: "Check whether a pilot organization can create Workbot computers in Differently",
+      responses: {
+        200: jsonResponse("Current rollout policy.", z.object({ enabled: z.boolean(), portable: z.boolean() })),
+        400: jsonResponse("Invalid organization.", indexErrorSchema),
+        401: jsonResponse("Missing or wrong callback token.", indexErrorSchema),
+        404: jsonResponse("Runner callbacks are not configured.", indexErrorSchema),
+      },
+    }),
+    tokenRoute,
+    async (c) => {
+      const refused = callbackRefusal(c.req.header("authorization"))
+      if (refused) return c.json({ error: refused.error }, refused.status)
+      const organization = z.string().regex(/^org_[a-z0-9]+$/).max(64).safeParse(c.req.param("organizationId"))
+      if (!organization.success) return c.json({ error: "invalid_request" as const }, 400)
+      const audited = await attributeAuditRequest(c, {
+        organizationId: organization.data,
+        ...auditServiceAttribution("headless-runner", null),
+      })
+      if (!audited.ok) return audited.response
+      c.header("Cache-Control", "no-store")
+      const features = await getOrganizationFeatures(organization.data, { database: db.$primary })
+      return c.json({ enabled: features.workbotDifferently, portable: features.workbotDifferently })
+    },
+  )
   app.post(
     HEADLESS_INDEX_ROUTE,
     describeHeadlessRoute({

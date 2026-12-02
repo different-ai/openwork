@@ -1,6 +1,6 @@
 import { OUTGOING, STORED, createPrivateValueScrubber, plainCopy, redactThrough, scrubPrivateValues } from "./private-values-filter.js";
 import { refuseFillOnlyPrograms, terminalBlockReply, type TerminalBlockRequest } from "./private-values-terminal.js";
-import { USE_PRIVATE_VALUES, privateValueToolOn, usePrivateValues, usePrivateValuesArgs, usePrivateValuesDescription, type PrivateValuesAsk } from "./private-values-tool.js";
+import { USE_PRIVATE_VALUES, describeUsePrivateValues, privateValueToolState, usePrivateValues, usePrivateValuesArgs, type PrivateValuesAsk } from "./private-values-tool.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { approvalLoopbackFetch } from "./approval-loopback-fetch.js";
 import { z } from "zod";
@@ -44,10 +44,11 @@ export async function registerPrivateValues(context: PrivateValuesContext, scrub
       if (await scrub([copy], STORED).catch(() => 0)) event.result = copy;
     }),
   ];
-  if (ask && context.tool.transform && await privateValueToolOn(ask)) {
+  const state = ask && context.tool.transform ? await privateValueToolState(ask) : { on: false, sources: [] };
+  if (ask && context.tool.transform && state.on) {
     registrations.push(await context.tool.transform(editor => {
       addProviderSafeTool(editor, {
-        name: USE_PRIVATE_VALUES, description: usePrivateValuesDescription,
+        name: USE_PRIVATE_VALUES, description: describeUsePrivateValues(state.sources),
         input: z.toJSONSchema(z.object(usePrivateValuesArgs)),
         options: { codemode: false },
         execute: async (input, call) => ({ content: [{ type: "text" as const,

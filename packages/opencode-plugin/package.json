@@ -29,6 +29,11 @@
       "development": "./dist/server.js",
       "bun": "./dist/server.js",
       "default": "./dist/server.js"
+    },
+    "./tui": {
+      "development": "./dist/tui.js",
+      "bun": "./dist/tui.js",
+      "default": "./dist/tui.js"
     }
   },
   "files": [
@@ -40,7 +45,7 @@
   },
   "scripts": {
     "build": "tsup",
-    "test": "node --test src/*.test.ts",
+    "test": "node --test src/*.test.ts src/graph/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

@@ -5,6 +5,7 @@ import type { Context, Hono } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { streamMcpDiscovery } from "./mcp-discovery-stream.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import type { RequestIdVariables } from "hono/request-id"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
@@ -168,6 +169,7 @@ import {
   externalMcpToolCallInspectionForError,
 } from "../../capability-sources/external-mcp-tool-inspection.js"
 import { ensureFreshPrivilegedSession } from "../../privileged-session.js"
+import { captureConnectorAdded, captureProductEvent, connectorForAnalytics } from "../../product-analytics.js"
 import { resolvePluginArchPluginRoles, type PluginArchActorContext } from "./plugin-system/access.js"
 import {
   hasPermission,
@@ -525,6 +527,11 @@ const connectionResponseSchema = z.object({
   exposeDirectly: z.boolean(),
   connected: z.boolean(),
   connectedAt: z.string().datetime().nullable(),
+  connectedMemberIds: z.array(z.string()).optional(),
+  toolPolicySummary: z.object({
+    allDisabled: z.boolean(),
+    disabledToolCount: z.number().int().nonnegative(),
+  }).optional(),
   createdByName: z.string().nullable().optional(),
   createdByYou: z.boolean().optional(),
   createdByOrgMembershipId: z.string().nullable().optional(),
@@ -896,22 +903,36 @@ function isConnectionConnected(row: ExternalMcpConnectionRow): boolean {
 async function connectedAccountStatesForConnections(input: {
   organizationId: DenTypeId<"organization">
   providerIds: Array<DenTypeId<"externalMcpConnection">>
-}): Promise<Map<string, { connected: boolean; connectedAt: Date | null }>> {
-  const states = new Map<string, { connected: boolean; connectedAt: Date | null }>()
+}): Promise<Map<string, { connected: boolean; connectedAt: Date | null; connectedMemberIds: string[] }>> {
+  const states = new Map<string, { connected: boolean; connectedAt: Date | null; connectedMemberIds: string[] }>()
   if (input.providerIds.length === 0) return states
   const rows = await db
-    .select({ providerId: ConnectedAccountTable.providerId, hasAccessToken: sql<boolean>`${ConnectedAccountTable.accessToken} IS NOT NULL AND ${ConnectedAccountTable.accessToken} <> ''`, connectedAt: ConnectedAccountTable.connectedAt })
+    .select({
+      providerId: ConnectedAccountTable.providerId,
+      orgMembershipId: ConnectedAccountTable.orgMembershipId,
+      hasAccessToken: sql<boolean>`${ConnectedAccountTable.accessToken} IS NOT NULL AND ${ConnectedAccountTable.accessToken} <> ''`,
+      connectedAt: ConnectedAccountTable.connectedAt,
+    })
     .from(ConnectedAccountTable)
     .where(and(
       eq(ConnectedAccountTable.organizationId, input.organizationId),
       inArray(ConnectedAccountTable.providerId, input.providerIds),
     ))
-  for (const providerId of input.providerIds) states.set(providerId, { connected: false, connectedAt: null })
+  const membersByProvider = new Map<string, Set<string>>()
+  for (const providerId of input.providerIds) {
+    states.set(providerId, { connected: false, connectedAt: null, connectedMemberIds: [] })
+    membersByProvider.set(providerId, new Set())
+  }
   for (const row of rows) {
     const state = states.get(row.providerId)
     if (!state || !row.hasAccessToken) continue
     state.connected = true
+    if (row.orgMembershipId) membersByProvider.get(row.providerId)?.add(row.orgMembershipId)
     if (!state.connectedAt || row.connectedAt.getTime() > state.connectedAt.getTime()) state.connectedAt = row.connectedAt
+  }
+  for (const [providerId, members] of membersByProvider) {
+    const state = states.get(providerId)
+    if (state) state.connectedMemberIds = [...members].sort()
   }
   return states
 }
@@ -1277,7 +1298,7 @@ async function callbackRedirectUri(connection: ExternalMcpConnectionRow) {
 
 type ConnectionResponseReads = {
   accounts: ReadonlyMap<string, ConnectedAccountRow | null>
-  accountStates: ReadonlyMap<string, { connected: boolean; connectedAt: Date | null }>
+  accountStates: ReadonlyMap<string, { connected: boolean; connectedAt: Date | null; connectedMemberIds: string[] }>
   grants: ReadonlyMap<string, Awaited<ReturnType<typeof listDirectExternalMcpConnectionAccess>>>
   oauthClients: ReadonlyMap<string, OrgOAuthClientRow | null>
 }
@@ -1336,6 +1357,7 @@ async function toConnectionResponse(
   })
   let connected = isConnectionConnected(row)
   let connectedAt = row.connectedAt
+  let connectedMemberIds: string[] | undefined
   let connectedForMe = connected && row.credentialMode === "shared"
   let grantedScopes = row.scope?.split(/\s+/).filter(Boolean) ?? []
   let callerCredentialHealth = row.credentialHealth
@@ -1351,9 +1373,10 @@ async function toConnectionResponse(
     fingerprint = readinessFingerprint(row, account)
     grantedScopes = account?.scopes ?? []
     if (options.includeAccess) {
-      const accountState = reads.accountStates.get(row.id) ?? { connected: false, connectedAt: null }
+      const accountState = reads.accountStates.get(row.id) ?? { connected: false, connectedAt: null, connectedMemberIds: [] }
       connected = accountState.connected
       connectedAt = accountState.connectedAt
+      connectedMemberIds = accountState.connectedMemberIds
     } else {
       connected = connectedForMe
       connectedAt = account?.accessToken ? account.connectedAt : null
@@ -1413,7 +1436,12 @@ async function toConnectionResponse(
     externalAccountId: callerExternalAccountId,
     connected,
     connectedAt: connectedAt ? connectedAt.toISOString() : null,
+    ...(options.includeAccess && connectedMemberIds ? { connectedMemberIds } : {}),
     ...(options.includeAccess ? {
+      toolPolicySummary: {
+        allDisabled: Boolean(row.toolPolicy?.allDisabled),
+        disabledToolCount: row.toolPolicy?.disabledTools?.length ?? 0,
+      },
       createdByName: options.createdByName ?? null,
       createdByYou: row.createdByOrgMembershipId === options.callerOrgMembershipId,
       createdByOrgMembershipId: row.createdByOrgMembershipId ?? null,
@@ -1535,13 +1563,57 @@ function mcpOAuthCallbackHtml(html: string, status = 200): Response {
   })
 }
 
-async function handleExternalMcpOAuthCallback(input: {
+type ExternalMcpOAuthCallbackInput = {
   request: Request
   requestId: string
   scopedConnectionId?: string
   sessionUserId: string | null
   attribute?: (owner: { organizationId: string; memberId: string; userId: string | null }) => Promise<Response | null>
-}): Promise<Response> {
+}
+
+type AttributedOAuthCallback = {
+  organizationId: string
+  memberId: string
+  userId: string | null
+  connector: string
+}
+
+async function handleExternalMcpOAuthCallback(input: ExternalMcpOAuthCallbackInput): Promise<Response> {
+  const attributed: { callback: AttributedOAuthCallback | null } = { callback: null }
+  const report = (connected: boolean) => {
+    const callback = attributed.callback
+    if (!callback) return
+    const actor = callback.userId ? { userId: callback.userId } : { memberId: callback.memberId }
+    if (connected) {
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: callback.organizationId,
+        actor,
+        properties: { connector: callback.connector, method: "oauth" },
+      })
+      return
+    }
+    captureProductEvent({
+      event: "den_connector_account_connect_failed",
+      organizationId: callback.organizationId,
+      actor,
+      properties: { connector: callback.connector, method: "oauth", reason: "callback_failed" },
+    })
+  }
+  try {
+    const response = await completeExternalMcpOAuthCallback(input, (callback) => { attributed.callback = callback })
+    report(response.ok)
+    return response
+  } catch (error) {
+    report(false)
+    throw error
+  }
+}
+
+async function completeExternalMcpOAuthCallback(
+  input: ExternalMcpOAuthCallbackInput,
+  onAttributed: (callback: AttributedOAuthCallback) => void,
+): Promise<Response> {
   const url = new URL(input.request.url)
   const state = url.searchParams.get("state")
   if (!state) {
@@ -1553,7 +1625,6 @@ async function handleExternalMcpOAuthCallback(input: {
     return invalidMcpOAuthCallback("Invalid or expired state.")
   }
 
-  const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage(result, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
   const isScopedRoute = input.scopedConnectionId !== undefined
   const callbackMode = statePayload.version === 2 ? statePayload.callbackMode : "legacy-v1"
   if (!isScopedRoute && (statePayload.version !== 2 || callbackMode !== "shared-v1")) {
@@ -1585,6 +1656,7 @@ async function handleExternalMcpOAuthCallback(input: {
   if (connection.kind !== "external_mcp") {
     return invalidMcpOAuthCallback("Native provider connectors do not use the external MCP OAuth callback.")
   }
+  const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage({ ...result, serviceUrl: connection.url }, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
   const code = url.searchParams.get("code")
   const starterCheck = checkOAuthCallbackStarter({
     starterUserId: starter.userId,
@@ -1605,6 +1677,7 @@ async function handleExternalMcpOAuthCallback(input: {
     const responseIssuer = url.searchParams.get("iss")
     return oauthCallbackConfirmationResponse(connectConfirmationPage({
       name: connection.name,
+      serviceUrl: connection.url,
       accountEmail: starter.email,
       organizationName: starter.organizationName,
       fields: {
@@ -1617,6 +1690,12 @@ async function handleExternalMcpOAuthCallback(input: {
   }
   const auditBlocked = await input.attribute?.({ organizationId: statePayload.organizationId, memberId: starter.memberId, userId: starter.userId })
   if (auditBlocked) return auditBlocked
+  onAttributed({
+    organizationId: statePayload.organizationId,
+    memberId: starter.memberId,
+    userId: starter.userId,
+    connector: connectorForAnalytics(connection),
+  })
   const recordConnectFailure = async (diagnostic: ExternalMcpDiagnostic) => {
     try {
       const current = await getExternalMcpConnection({ organizationId: connection.organizationId, connectionId: connection.id }, db.$primary)
@@ -1926,9 +2005,6 @@ export async function createExternalConnectionResponse(
     authorizationServerIssuer: body.authorizationServerIssuer,
     requestedScopes: body.requestedScopes,
   })
-  if (body.requestSelectedScopesOnly === true && !payload.features.connectionSelectedScopesOnly) {
-    return c.json({ error: "feature_disabled", feature: "connectionSelectedScopesOnly" }, 404)
-  }
   if (body.requestSelectedScopesOnly === true && oauthConfiguration.requestedScopes.length === 0) {
     return c.json({ error: "invalid_request", message: REQUEST_SELECTED_SCOPES_ONLY_NEEDS_SCOPES }, 400)
   }
@@ -2028,6 +2104,7 @@ export async function createExternalConnectionResponse(
     links: memberConnectLinks(refreshed ?? created),
     ...(awaitingSharedKey ? credentialPromptResponseFields(mcpConnectionKeyPrompt(created)) : {}),
   }
+  captureConnectorAdded({ connection: created, userId: payload.currentMember.userId, source: "direct" })
   return responseStatus === 201 ? c.json(responseBody, 201) : c.json(responseBody)
 }
 
@@ -2063,9 +2140,6 @@ export async function replaceExternalConnectionResponse(
   const requestSelectedScopesOnly = body.authType === "oauth"
     && (body.requestSelectedScopesOnly
       ?? (!identityChanged && storedRequestSelectedScopesOnly && oauthConfigurationDefaults.requestedScopes.length > 0))
-  if (body.requestSelectedScopesOnly === true && !payload.features.connectionSelectedScopesOnly) {
-    return c.json({ error: "feature_disabled", feature: "connectionSelectedScopesOnly" }, 404)
-  }
   if (requestSelectedScopesOnly && oauthConfigurationDefaults.requestedScopes.length === 0) {
     return c.json({ error: "invalid_request", message: REQUEST_SELECTED_SCOPES_ONLY_NEEDS_SCOPES }, 400)
   }
@@ -2525,6 +2599,7 @@ export async function createNativeProviderConnectionResponse(
     identityManagedBy: [],
     requiredAuthTypes: new Set(),
   })
+  captureConnectorAdded({ connection: created, userId: payload.currentMember.userId, source: "direct" })
   return c.json({ ...response, links: memberConnectLinks(created) })
 }
 
@@ -2616,6 +2691,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       const response = streamSSE(c, (stream) => streamMcpDiscovery({
         stream,
         signal: c.req.raw.signal,
+        cancelStreamOnRequestAbort: true,
         discover: async (signal, onCheck) => requirementsForCaller(await discoverConnectionRequirements({
           serverUrl: url,
           fetch: withExternalMcpRequestHeaders(externalMcpDiscoveryFetch, url, discoveryHeaders.headers),
@@ -3846,6 +3922,12 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       })
       if (!saved) return c.json({ error: "conflict", message: "Connection settings changed. Reload and try again." }, 409)
       await checkConnectionReadiness(connection, payload.currentMember.id, c.get("requestId"))
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { connector: connectorForAnalytics(connection), method: "apikey" },
+      })
       return c.json({ ok: true })
     },
   )
@@ -3888,12 +3970,24 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
         logger.warn("external_mcp_shared_key_rejected", { connection_id: connectionId, request_id: requestId })
         const diagnostic = externalMcpDiagnosticForResponse(error, requestId, "MCP_INITIALIZE")
         const rejected = diagnostic.httpStatus === 401 || diagnostic.httpStatus === 403
+        captureProductEvent({
+          event: "den_connector_account_connect_failed",
+          organizationId: payload.organization.id,
+          actor: { userId: payload.currentMember.userId },
+          properties: { connector: connectorForAnalytics(saved.connection), method: "apikey", reason: rejected ? "key_rejected" : "unreachable" },
+        })
         return c.json({
           error: rejected ? "credential_rejected" : "connection_validation_failed",
           message: rejected ? `${saved.connection.name} did not accept this key.` : `Could not reach ${saved.connection.name} to check this key.`,
         }, rejected ? 400 : 502)
       }
       const readiness = await checkConnectionReadiness(saved.connection, payload.currentMember.id, requestId)
+      captureProductEvent({
+        event: "den_connector_account_connected",
+        organizationId: payload.organization.id,
+        actor: { userId: payload.currentMember.userId },
+        properties: { connector: connectorForAnalytics(saved.connection), method: "apikey" },
+      })
       return c.json({ ok: true, connectionId, readiness: { status: readiness.status, checkedAt: readiness.checkedAt } })
     },
   )

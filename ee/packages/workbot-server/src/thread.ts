@@ -1,4 +1,5 @@
 import { readBrowserTeachingPrompt, readBrowserSkillRunPrompt } from "@openwork/types/browser-demonstration"
+import { readConversationReferencesPrompt, type ConversationReference } from "@openwork/types/conversation-references"
 import type { RunnerMessage, RunnerSnapshot, RunnerTurn } from "@openwork-ee/headless-protocol"
 import { readWorkbotContextPrompt, workbotDocumentNavigationSchema, type WorkbotViewContext } from "@openwork/types/workbot-context"
 
@@ -121,6 +122,7 @@ export type WorkbotTurn = {
   id: string
   text: string
   context?: WorkbotViewContext
+  references?: ConversationReference[]
   navigation?: Array<{ id: string; fileId: string }>
   teaching?: { id: string }
   sentAt: number | null
@@ -672,10 +674,12 @@ export function buildWorkbotTurns(snapshot: RunnerSnapshot, files: FileNames = n
     const outputs = [...outputsOf(files, turn.createdAt ?? null, working ? null : (turn.updatedAt ?? null)), ...appsOf(messages)]
     const task = turn.kind === "report" ? snapshot.turns.find((entry) => entry.messageId === turn.parent) : undefined
     const visible = readWorkbotContextPrompt(readBrowserSkillRunPrompt(readBrowserTeachingPrompt(user.text)))
+    const referenced = readConversationReferencesPrompt(visible.text)
     turns.push({
       id: turn.messageId.slice(WORKBOT_MESSAGE_PREFIX.length),
-      text: turn.kind === "report" || greeting ? "" : visible.text,
+      text: turn.kind === "report" || greeting ? "" : referenced.text,
       ...(!greeting && turn.kind !== "report" && visible.context ? { context: visible.context } : {}),
+      ...(!greeting && turn.kind !== "report" && referenced.references.length > 0 ? { references: referenced.references } : {}),
       sentAt: turn.createdAt ?? null,
       finishedAt: working ? null : turn.updatedAt ?? null,
       status,

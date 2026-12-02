@@ -1,4 +1,3 @@
-import { registerAdminManagedReleaseRoutes } from "./managed-releases.js"
 import { registerAdminMcpRegistrationRoutes } from "./mcp-registration.js"
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { expireUsageRequestsForMembers } from "@openwork-ee/den-db/gateway-usage-limits"
@@ -50,10 +49,12 @@ import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/de
 import { adminRoute, jsonValidator, queryValidator } from "../../middleware/index.js"
 import { registerAdminFreeAutoConversionsRoutes } from "./free-auto-conversions.js"
 import { registerAdminSafetyCases } from "./free-auto-safety-cases.js"
+import { registerAdminWorkspaceCreateLimit } from "./workspace-create-limit.js"
 import { registerFundedModelSuspensions } from "./funded-model-suspensions.js"
 import { registerAdminFreeAutoUsageRoutes } from "./free-auto-usage.js"
 import { registerAdminSecurityRoutes } from "./security.js"
 import { registerAdminHarnessFeedbackRoutes } from "./harness-feedback.js"
+import { registerAdminSupportTriageRoutes } from "./support-triage.js"
 import { registerAdminDashboardRoute } from "./dashboard.js"
 import { registerAdminControlCenterRoutes } from "./control-center.js"
 import { registerAdminOpportunitiesRoute } from "./opportunities.js"
@@ -1393,13 +1394,14 @@ const adminRouteErrors = {
 }
 
 export function registerAdminRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  registerAdminManagedReleaseRoutes(app)
   registerAdminSafetyCases(app)
+  registerAdminWorkspaceCreateLimit(app)
   registerFundedModelSuspensions(app)
   registerAdminFreeAutoUsageRoutes(app)
   registerAdminFreeAutoConversionsRoutes(app)
   registerAdminSecurityRoutes(app)
   registerAdminHarnessFeedbackRoutes(app)
+  registerAdminSupportTriageRoutes(app)
   registerAdminMemberFeatureRoutes(app)
   registerAdminFeatureUsageRoutes(app)
   registerAdminMcpRegistrationRoutes(app)

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserSecrets } from "./browser-secrets.mjs";
 import { createPrivateValueUse } from "./private-value-use.mjs";
-import { requestWithValues, scrubValues } from "./value-use.mjs";
+import { requestDigest, requestWithValues, scrubValues } from "./value-use.mjs";
 
 const SESSION = "s1";
 // Made up for the test.
@@ -68,9 +68,10 @@ test("a program runs with a value from a command in its environment, after one c
 
 test("a request carries a pasted value at its header place, and the card names the method and the URL without its query", async () => {
   const { calls, asked, notes, use } = world({ approve: async () => ({ approved: true, values: [PASTED], keep: [false] }) });
-  const result = await use({ values: [{ name: "TOKEN", ask: "Example token" }], request: { method: "GET", url: "https://api.example.com/v1/me?x=1", headers: { Authorization: "Bearer {{TOKEN}}" } } });
+  const request = { method: "GET", url: "https://api.example.com/v1/me?x=1", headers: { Authorization: "Bearer {{TOKEN}}" } };
+  const result = await use({ values: [{ name: "TOKEN", ask: "Example token" }], request });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(asked[0].request, { use: { kind: "request", method: "GET", url: "https://api.example.com/v1/me", origin: "https://api.example.com" }, fills: [{ field: "header Authorization", ask: "Example token" }] });
+  assert.deepEqual(asked[0].request, { use: { kind: "request", method: "GET", url: "https://api.example.com/v1/me", origin: "https://api.example.com", digest: requestDigest(request) }, fills: [{ field: "header Authorization", ask: "Example token" }] });
   assert.deepEqual(calls[1][2], [{ name: "TOKEN", value: PASTED }]);
   assert.equal(notes[0].source, "paste");
   assert.equal(notes[0].site, "GET https://api.example.com/v1/me");
@@ -118,6 +119,19 @@ test("a command that needs a session key gets the one pasted on the card, and th
   assert.deepEqual(keyed.asked[0].request.fills, [{ field: "file in $PASS", command: BW, needs: "BW_SESSION" }, { unlock: "BW_SESSION", program: BW[0], ask: "Bitwarden session key" }]);
   assert.deepEqual(keyed.calls[2][2], [{ name: "PASS", as: "file", value: TOKEN }]);
   assert.equal(keyed.core.redactText(`k ${KEY} v ${TOKEN}`), "k [secret] v [secret]");
+});
+
+test("a pasted value kept for the chat is found again by its NAME and program, however the agent words what it asks for", async () => {
+  const kept = world({ approve: async (requested) => requested.fills[0].kept ? { approved: true, values: [null], keep: [false] } : { approved: true, values: [PASTED], keep: [true] } });
+  const probe = (ask, script, name = "API_KEY", program = "node") => kept.use({ values: [{ name, ask }], run: { command: [program, script] } });
+  assert.equal((await probe("Example API key", "first.mjs")).ok, true);
+  assert.equal((await probe("Example API key (same as before)", "second.mjs")).ok, true);
+  assert.equal((await probe("Example API key", "third.mjs", "OTHER_KEY")).ok, true);
+  assert.equal((await probe("Example API key", "fourth.py", "API_KEY", "python3")).ok, true);
+  assert.deepEqual(kept.asked.map((card) => card.request.fills[0].kept === true), [false, true, false, false]);
+  assert.deepEqual(kept.notes.map((note) => note.source), ["paste", "kept", "paste", "paste"]);
+  assert.deepEqual(kept.core.listKept(SESSION), [{ site: "run:node", label: "API_KEY" }, { site: "run:node", label: "OTHER_KEY" }, { site: "run:python3", label: "API_KEY" }]);
+  assert.deepEqual(kept.calls.filter((call) => call[0] === "run").map((call) => call[2][0].value), [PASTED, PASTED, PASTED, PASTED]);
 });
 
 test("a value too short to tell apart from ordinary text is never used", async () => {

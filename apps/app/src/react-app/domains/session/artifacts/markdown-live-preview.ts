@@ -340,7 +340,7 @@ const livePreviewTheme = EditorView.baseTheme({
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
   },
   ".cm-md-bullet": { paddingRight: "0.4em", color: "hsl(var(--muted-foreground))" },
-  ".cm-md-table": { cursor: "text", overflowX: "auto", contain: "inline-size", userSelect: "text" },
+  ".cm-md-table": { cursor: "text", display: "flow-root", contain: "inline-size", userSelect: "text" },
   ".cm-md-table table": { fontSize: "0.95em", width: "max-content", minWidth: "100%" },
 });
 

@@ -60,6 +60,7 @@ async function listAdminCapabilityMatches(query?: string): Promise<CapabilityMat
         pathParams: [],
         queryParams: [],
         hasBody,
+        ...(tool.annotations?.readOnlyHint !== undefined ? { readOnly: tool.annotations.readOnlyHint } : {}),
         ...(hasBody ? { argumentsSchema: tool.inputSchema, invocation: ADMIN_ARGUMENT_INVOCATION } : {}),
       }
     })

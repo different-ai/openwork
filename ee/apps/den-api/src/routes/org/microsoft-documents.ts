@@ -45,11 +45,6 @@ export function registerMicrosoftDocumentRoutes<T extends { Variables: OrgRouteV
   const defaultGraphRoot = rootOf(options.graphBaseUrl)
   const graphRootFor = (access: Granted) => access.graphBaseUrl ? rootOf(access.graphBaseUrl) : defaultGraphRoot
   const graphUrl = (access: Granted, path: string) => new URL(path.replace(/^\/+/, ""), graphRootFor(access))
-  const guard: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
-    const context = c.get("organizationContext")
-    if (!context?.features.workbotDocuments) return c.json({ error: "feature_disabled", message: "Documents is off for this workspace." }, 403)
-    await next()
-  }
   const description = (operationId: string, summary: string, schema: z.ZodType) => {
     const options: DescribeRouteOptions & { "x-mcp": false } = { operationId, tags: ["Documents"], "x-mcp": false, summary, description: "Requires organization membership and Documents, and the member's Microsoft 365 connection with OneDrive read access. Other people's drives and SharePoint need the read-all-files permission.", responses: { 200: jsonResponse("Document result.", schema), 400: jsonResponse("Unsupported file.", errorSchema), 409: jsonResponse("Connect Microsoft 365.", errorSchema) } }
     return describeRoute(options)
@@ -107,7 +102,7 @@ export function registerMicrosoftDocumentRoutes<T extends { Variables: OrgRouteV
     query: z.string().trim().max(500).optional(),
     cursor: z.string().max(4096).optional(),
   }).strict()
-  app.get(base, description("listMicrosoft365Documents", "Browse, search and list recent OneDrive files", listingResponseSchema), options.memberRoute, guard, queryValidator(listQuery), async c => {
+  app.get(base, description("listMicrosoft365Documents", "Browse, search and list recent OneDrive files", listingResponseSchema), options.memberRoute, queryValidator(listQuery), async c => {
     const access = await options.access(c); if (!access.ok) return access.reply
     const input = c.req.valid("query")
     let url: URL
@@ -146,8 +141,7 @@ export function registerMicrosoftDocumentRoutes<T extends { Variables: OrgRouteV
 
   const params = z.object({ fileId: documentIdSchema })
   const metadataSchema = z.object({ id: documentIdSchema, name: z.string(), mimeType: z.string(), modifiedTime: z.string().nullable(), size: z.number().nullable(), openUrl: z.string().nullable() })
-  app.get(`${base}/:fileId/metadata`, description("getMicrosoft365DocumentMetadata", "Read a OneDrive file's details without its content", metadataSchema), options.memberRoute, guard, paramValidator(params), queryValidator(z.object({}).strict()), async c => {
-    if (!c.get("organizationContext")?.features.workbotWorkspaceAssistant) return c.json({ error: "feature_disabled", message: "Opening document links is off for this workspace." }, 403)
+  app.get(`${base}/:fileId/metadata`, description("getMicrosoft365DocumentMetadata", "Read a OneDrive file's details without its content", metadataSchema), options.memberRoute, paramValidator(params), queryValidator(z.object({}).strict()), async c => {
     const access = await options.access(c); if (!access.ok) return access.reply
     const { fileId } = c.req.valid("param")
     const meta = await item(c, access, fileId); if (!meta.ok) return meta.reply
@@ -156,7 +150,7 @@ export function registerMicrosoftDocumentRoutes<T extends { Variables: OrgRouteV
   })
 
   const editorQuery = z.object({ sheetId: z.string().max(200).optional(), startRow: z.coerce.number().int().min(1).max(1_048_526).default(1), connectionId: z.literal("microsoft-365").optional() }).strict()
-  app.get(`${base}/:fileId/editor`, description("openMicrosoft365DocumentEditor", "Open a read-only view of a OneDrive file", editorDocumentSchema), options.memberRoute, guard, paramValidator(params), queryValidator(editorQuery), async c => {
+  app.get(`${base}/:fileId/editor`, description("openMicrosoft365DocumentEditor", "Open a read-only view of a OneDrive file", editorDocumentSchema), options.memberRoute, paramValidator(params), queryValidator(editorQuery), async c => {
     const access = await options.access(c); if (!access.ok) return access.reply
     const { fileId } = c.req.valid("param"); const input = c.req.valid("query")
     const meta = await item(c, access, fileId); if (!meta.ok) return meta.reply
@@ -174,7 +168,7 @@ export function registerMicrosoftDocumentRoutes<T extends { Variables: OrgRouteV
     } catch (error) { return failure(c, error instanceof Error ? error.message : "This file cannot be previewed.") }
   })
 
-  app.get(`${base}/:fileId/content`, description("readMicrosoft365DocumentContent", "Preview a OneDrive PDF or image, or play a video or audio file", z.unknown()), options.memberRoute, guard, paramValidator(params), queryValidator(z.object({ connectionId: z.literal("microsoft-365") }).strict()), async c => {
+  app.get(`${base}/:fileId/content`, description("readMicrosoft365DocumentContent", "Preview a OneDrive PDF or image, or play a video or audio file", z.unknown()), options.memberRoute, paramValidator(params), queryValidator(z.object({ connectionId: z.literal("microsoft-365") }).strict()), async c => {
     const access = await options.access(c); if (!access.ok) return access.reply
     const { fileId } = c.req.valid("param")
     const meta = await item(c, access, fileId); if (!meta.ok) return meta.reply

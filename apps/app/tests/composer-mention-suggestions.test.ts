@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
-  inlineMentionAtCaret, inlineMentionSuggestions, type MentionItem,
+  filterMentionItems,
+  filterPersonalAgentCandidates,
+  inlineMentionAtCaret,
+  inlineMentionSuggestions,
+  type MentionItem,
+  type PersonalAgentMentionCandidate,
 } from "../src/react-app/domains/session/surface/composer/mention-suggestions";
 import type { SessionReferenceCandidate } from "../src/components/chat/session-reference";
 
@@ -40,11 +45,53 @@ describe("inline mentions", () => {
     expect(inlineMentionSuggestions([notes], tasks, "zzqxxzzq")).toEqual([]);
   });
 
+  test("keeps files, agents, and task references in the mention menu", () => {
+    const agent: MentionItem = { id: "agent:review", kind: "agent", value: "review", label: "review" };
+    const available = [notes, agent];
+    expect(filterMentionItems(available, "")).toEqual([notes, agent]);
+    expect(inlineMentionSuggestions(available, [candidate("Weekly report")], "").map((item) => item.kind)).toEqual(["file", "agent", "task"]);
+    for (const query of ["cloud", "desktop"]) {
+      expect(filterMentionItems(available, query)).toEqual([]);
+      expect(inlineMentionSuggestions(available, [], query)).toEqual([]);
+    }
+  });
+
   test("reserves four rows for each group", () => {
     const files = Array.from({ length: 8 }, (_, index) => ({ ...notes, id: `file-${index}` }));
     const tasks = Array.from({ length: 8 }, (_, index) => candidate(`Weekly report ${index}`, `ses_report${index}`));
     expect(inlineMentionSuggestions(files, tasks, "weekly").map((item) => item.kind)).toEqual([
       "file", "file", "file", "file", "task", "task", "task", "task",
+    ]);
+  });
+
+  test("matches multi-word personal agents ahead of files and tasks", () => {
+    const personalAgents: PersonalAgentMentionCandidate[] = [
+      { id: "pga_sales", name: "Sales Coach", routineCount: 1, paused: false },
+      { id: "pga_videos", name: "Release videos", routineCount: 1, paused: false },
+    ];
+    expect(filterPersonalAgentCandidates(personalAgents, "sales coach").map((agent) => agent.id)).toEqual(["pga_sales"]);
+    expect(inlineMentionSuggestions([notes], [candidate("Weekly sales")], "sales", undefined, personalAgents).map((item) => item.kind)).toEqual([
+      "personal-agent", "task",
+    ]);
+    expect(inlineMentionSuggestions([notes], [candidate("Sales Coach notes")], "sales coach", undefined, personalAgents).map((item) => item.kind)).toEqual([
+      "personal-agent", "task",
+    ]);
+    expect(inlineMentionSuggestions([notes], [], "sales coach", undefined, personalAgents)).toEqual([
+      { id: "personal-agent:pga_sales", kind: "personal-agent", agent: personalAgents[0] },
+    ]);
+  });
+
+  test("drops an agent's own chat when the agent row already matches", () => {
+    const personalAgents: PersonalAgentMentionCandidate[] = [{ id: "pga_videos", name: "Release videos" }];
+    const tasks = [candidate("Release videos", "ses_agent_chat"), candidate("Release videos plan", "ses_plan")];
+    const sessionAgents = new Map([["ses_agent_chat", { agentId: "pga_videos" }]]);
+    expect(inlineMentionSuggestions([], tasks, "release", undefined, personalAgents, sessionAgents).map((item) => item.id)).toEqual([
+      "personal-agent:pga_videos",
+      "task:ws_reports:ses_plan",
+    ]);
+    expect(inlineMentionSuggestions([], tasks, "release", undefined, [], sessionAgents).map((item) => item.id)).toEqual([
+      "task:ws_reports:ses_agent_chat",
+      "task:ws_reports:ses_plan",
     ]);
   });
 });

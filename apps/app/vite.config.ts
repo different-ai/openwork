@@ -95,7 +95,7 @@ export default defineConfig(({ command, isPreview }) => {
       "import.meta.env.VITE_OPENWORK_BUILD_SHA": JSON.stringify(shortBuildSha),
       "import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION": JSON.stringify(MCP_APP_SANDBOX_PROXY_VERSION),
     },
-    optimizeDeps: { include: ["react/compiler-runtime"] },
+    optimizeDeps: { include: ["react/compiler-runtime"], esbuildOptions: { target: "esnext" } },
     plugins: [
       {
         name: "openwork-dev-server-id",

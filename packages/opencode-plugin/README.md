@@ -98,6 +98,12 @@ opencode auth logout openwork
 
 The plugin also ends the OpenWork session and removes the models and MCP servers it added. To use another organization, sign in again and pick it on the approval page.
 
+## Organization map
+
+When your organization has the organization map turned on, typing `/graph` in OpenCode opens a live map of the organization: teams, people, agents, connectors, model providers, computers, spending limits, scheduled tasks and permission sets, with a line wherever two of them are connected. It shows what you can already see in OpenWork and changes nothing.
+
+Hover or `tab` to a node to see what it is linked to, scroll to zoom, drag to move, and press a number to hide a kind. Click a node, or press `enter`, to open it as a page that lists everything it is linked to; each of those opens in turn, and `esc` goes back. Click a name in the legend, or press `b`, for a list. `/graph` is hidden while you are signed out or the map is off for your organization. It is off by default; an OpenWork admin turns it on. Details: [`docs/features/org-graph`](../../docs/features/org-graph/README.md).
+
 ## Options
 
 ```jsonc

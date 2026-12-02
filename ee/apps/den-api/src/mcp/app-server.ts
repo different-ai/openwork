@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import {
   CallToolRequestSchema,
@@ -20,6 +22,8 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   MCP_APP_INITIAL_RESULTS_META,
   MCP_APP_LAUNCH_TOOL_NAME,
+  MCP_APP_PARALLEL_RESOLVE_CAPABILITY,
+  MCP_APP_STORAGE_META,
   mcpAppIdSchema,
   parseMcpAppResourceUri,
   type McpAppToolBinding,
@@ -41,13 +45,15 @@ import { executeCapabilityWithBudget } from "./agent.js"
 import { runsWithoutClick } from "./app-tool-access.js"
 import { launchInitialResults, launchReadHandoff, requiredScope, type LaunchReadHandoff, type McpAppLaunchDataStore } from "./app-launch-data.js"
 import { APP_SITE_HEADER } from "./app-site.js"
+import { bindMcpAppStorage, callMcpAppStorageTool, MCP_APP_STORAGE_TOOL_NAMES, mcpAppStorageTools, type McpAppStorageBinding } from "./app-storage-tools.js"
 import { callMcpAppTool, mcpAppToolKeepable } from "./app-tools.js"
 import { mcpAuditPrincipal } from "../audit/mcp-service-audit.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
+import type { InternalApp } from "./catalog.js"
 import { createCapabilityRegistryContext, type ExecuteCapabilityToolResult } from "./capability-registry.js"
 import { resolveMcpMemberIdentity } from "./external-capabilities.js"
 import { getCatalog } from "./index.js"
-import { DEN_MCP_READ_SCOPE } from "./scopes.js"
+import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 
 export function isMcpAppServerId(value: string): boolean {
   return mcpAppIdSchema.safeParse(value).success
@@ -157,11 +163,17 @@ export function createMcpAppServer(input: {
   canKeep?: (binding: McpAppToolBinding) => boolean
   launchReads?: LaunchReadHandoff
   instructions?: string
+  storage?: McpAppStorageBinding
+  storageUsage?: { organizationId: string; memberId: string }
+  parallelResolve?: boolean
 }) {
   const { app, tools } = input.definition
+  const storage = input.storage
+  const storageTools = storage?.access ? mcpAppStorageTools(app.title, storage.storage) : []
   const server = new Server({ name: app.title, version: "1.0.0" }, {
     capabilities: {
       tools: { listChanged: false },
+      ...(input.parallelResolve ? { experimental: { [MCP_APP_PARALLEL_RESOLVE_CAPABILITY]: {} } } : {}),
       resources: { listChanged: false, subscribe: false },
       extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } },
     },
@@ -169,7 +181,7 @@ export function createMcpAppServer(input: {
   })
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [launchTool(input.definition), ...tools.map(boundTool)],
+    tools: [launchTool(input.definition), ...tools.map(boundTool), ...storageTools],
   }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const args = toolArguments(request.params.arguments)
@@ -182,8 +194,16 @@ export function createMcpAppServer(input: {
       return {
         content: [{ type: "text", text: app.textFallback }],
         structuredContent: { app, input: launchInput },
-        ...(initialResults.length > 0 ? { _meta: { [MCP_APP_INITIAL_RESULTS_META]: initialResults } } : {}),
+        ...(initialResults.length > 0 || storage ? {
+          _meta: {
+            ...(initialResults.length > 0 ? { [MCP_APP_INITIAL_RESULTS_META]: initialResults } : {}),
+            ...(storage ? { [MCP_APP_STORAGE_META]: storage.status } : {}),
+          },
+        } : {}),
       }
+    }
+    if (storage && MCP_APP_STORAGE_TOOL_NAMES.has(request.params.name)) {
+      return callMcpAppStorageTool({ binding: storage, name: request.params.name, args, scopes: input.scopes, usage: input.storageUsage })
     }
     const binding = tools.find((tool) => tool.name === request.params.name)
     if (!binding) throw new McpError(ErrorCode.InvalidParams, `Tool ${request.params.name} is not available on ${app.title}.`)
@@ -226,34 +246,37 @@ export function createMcpAppServer(input: {
   return server
 }
 
-async function handleMcpAppServerRequestUntimed(input: {
-  app: Hono
-  context: Context
+type ResolvedMcpAppServer =
+  | { ok: true; server: Server; definition: McpAppServerDefinition }
+  | { ok: false; reason: AppRefusal; organizationId: string; organizationName?: string }
+
+async function resolveMcpAppServer(input: {
+  app: InternalApp
+  env: unknown
+  request: Request
   principal: McpPrincipal
   appId: string
-}) {
-  const { context, principal } = input
-  if (context.req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } })
+  requireSite?: boolean
+}): Promise<ResolvedMcpAppServer> {
+  const { principal } = input
   const organizationId = normalizeDenTypeId("organization", principal.organizationId)
-  const refuse = (reason: AppRefusal, organizationName?: string) =>
-    refuseAppRequest(context.req.raw, { reason, organizationId, appId: input.appId, organizationName })
   const [member, home, organizationFeatures, catalog] = await Promise.all([
     resolveMcpMemberIdentity({ userId: principal.userId, organizationId }),
     appOrganizationForMember(input.appId, principal.userId),
     getOrganizationFeatures(organizationId, { userId: principal.userId }),
-    getCatalog(input.app, context.env),
+    getCatalog(input.app, input.env),
   ])
-  if (!member) return refuse("not_a_member")
-  if (home && home.id !== organizationId) return refuse("other_organization", home.name)
-  if (!env.appMcpServersEnabled) return refuse("apps_off")
+  if (!member) return { ok: false, reason: "not_a_member", organizationId }
+  if (home && home.id !== organizationId) return { ok: false, reason: "other_organization", organizationId, organizationName: home.name }
+  if (!env.appMcpServersEnabled) return { ok: false, reason: "apps_off", organizationId }
   const capabilityContext = createCapabilityRegistryContext({
     app: input.app,
-    env: context.env,
+    env: input.env,
     catalog,
     principal,
     organizationId,
     member,
-    redirectUriBase: resolvePublicOrigin(context.req.raw, env.apiPublicUrl),
+    redirectUriBase: resolvePublicOrigin(input.request, env.apiPublicUrl),
     generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
     organizationFeatures,
     audit: mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) }),
@@ -264,13 +287,23 @@ async function handleMcpAppServerRequestUntimed(input: {
   try {
     definition = await loadMcpAppServerDefinition({ ...access, appId: input.appId })
   } catch (error) {
-    if (error instanceof McpAppError) return refuse("not_found")
+    if (error instanceof McpAppError) return { ok: false, reason: "not_found", organizationId }
     throw error
   }
-  if (context.req.header(APP_SITE_HEADER) && !definition.site) return refuse("not_found")
   const server = createMcpAppServer({
     definition,
     scopes: principal.scopes,
+    parallelResolve: true,
+    ...(definition.storage ? {
+      storage: bindMcpAppStorage({
+        organizationId,
+        appId: definition.app.appId,
+        storage: definition.storage,
+        memberId: member.orgMembershipId,
+        enabled: organizationFeatures.artifactStorage,
+      }),
+      storageUsage: { organizationId, memberId: member.orgMembershipId },
+    } : {}),
     loadResource: (revision) => loadMcpAppResource({ ...access, ...revision }),
     callTool: (binding, args) => executeCapabilityWithBudget({
       capability: binding.capability,
@@ -296,8 +329,105 @@ async function handleMcpAppServerRequestUntimed(input: {
       },
     },
   })
+  return { ok: true, server, definition }
+}
+
+async function withInProcessAppClient<T>(
+  input: {
+    app: InternalApp
+    env: unknown
+    request: Request
+    userId: string
+    organizationId: string
+    appId: string
+  },
+  run: (client: Client, definition: McpAppServerDefinition) => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; reason: AppRefusal }> {
+  const principal: McpPrincipal = {
+    userId: input.userId,
+    organizationId: input.organizationId,
+    scopes: new Set([DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE]),
+    payload: {},
+  }
+  const resolved = await resolveMcpAppServer({
+    app: input.app,
+    env: input.env,
+    request: input.request,
+    principal,
+    appId: input.appId,
+  })
+  if (!resolved.ok) return { ok: false, reason: resolved.reason }
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "openwork-standing-chat", version: "1.0.0" })
+  await resolved.server.connect(serverTransport)
+  await client.connect(clientTransport)
+  try {
+    return { ok: true, value: await run(client, resolved.definition) }
+  } finally {
+    await client.close().catch(() => undefined)
+    await resolved.server.close().catch(() => undefined)
+  }
+}
+
+export async function openMcpAppInProcess(input: {
+  app: InternalApp
+  env: unknown
+  request: Request
+  userId: string
+  organizationId: string
+  appId: string
+}): Promise<{ ok: true; html: string; result: unknown } | { ok: false; reason: AppRefusal | "no_page" }> {
+  const opened = await withInProcessAppClient(input, async (client, definition) => {
+    const result = await client.callTool({ name: MCP_APP_LAUNCH_TOOL_NAME, arguments: { input: {} } })
+    const resource = await client.readResource({ uri: definition.app.resourceUri })
+    const page = resource.contents.flatMap((entry) => ("text" in entry && typeof entry.text === "string" ? [entry.text] : []))[0]
+    if (page === undefined || page.length > 2_000_000) return null
+    return { html: page, result }
+  })
+  if (!opened.ok) return opened
+  return opened.value ? { ok: true, ...opened.value } : { ok: false, reason: "no_page" }
+}
+
+export async function callMcpAppInProcess(input: {
+  app: InternalApp
+  env: unknown
+  request: Request
+  userId: string
+  organizationId: string
+  appId: string
+  name: string
+  arguments: Record<string, unknown>
+}): Promise<{ ok: true; result: unknown } | { ok: false; reason: AppRefusal }> {
+  const called = await withInProcessAppClient(input, (client) => client.callTool({ name: input.name, arguments: input.arguments }))
+  return called.ok ? { ok: true, result: called.value } : called
+}
+
+async function handleMcpAppServerRequestUntimed(input: {
+  app: Hono
+  context: Context
+  principal: McpPrincipal
+  appId: string
+}) {
+  const { context, principal } = input
+  if (context.req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } })
+  const resolved = await resolveMcpAppServer({
+    app: input.app,
+    env: context.env,
+    request: context.req.raw,
+    principal,
+    appId: input.appId,
+    requireSite: Boolean(context.req.header(APP_SITE_HEADER)),
+  })
+  if (!resolved.ok) {
+    return refuseAppRequest(context.req.raw, {
+      reason: resolved.reason,
+      organizationId: resolved.organizationId,
+      appId: input.appId,
+      organizationName: resolved.organizationName,
+    })
+  }
   const transport = new StreamableHTTPTransport()
-  await server.connect(transport)
+  await resolved.server.connect(transport)
   return await transport.handleRequest(context) ?? new Response(null, { status: 204 })
 }
 

@@ -1,0 +1,114 @@
+:root {
+  --oa-bg: #fbfcfd;
+  --oa-surface: #ffffff;
+  --oa-tray: #f6f8f9;
+  --oa-chip: #f1f3f5;
+  --oa-text: #11181c;
+  --oa-muted: #687076;
+  --oa-faint: #8b9196;
+  --oa-ink: #011627;
+  --oa-on-ink: #eef2f6;
+  --oa-disabled: #c1c8cd;
+  --oa-hairline: #0116270f;
+  --oa-row-line: #0116270d;
+  --oa-ring: #01162717;
+  --oa-open-ring: #01162759;
+  --oa-focus: 0 0 0 1px #01162733, 0 0 0 4px #01162712;
+  --oa-card-shadow: 0 0 0 1px #0116270f;
+  --oa-card-shadow-hover: 0 0 0 1px #0116271f;
+  --oa-panel-shadow: 0 0 0 1px #01162717;
+  --oa-page-shadow: 0 0 0 1px #0116270f;
+  --oa-type-pdf: #c4302b;
+  --oa-type-doc: #2b5797;
+  --oa-type-sheet: #1d7044;
+  --oa-type-slides: #c55a11;
+  --oa-type-image: #6e56cf;
+  --oa-type-app: #2589ed;
+}
+
+.dark,
+[data-theme="dark"] {
+  --oa-bg: var(--background, #141413);
+  --oa-surface: var(--dls-surface, #1c1c1a);
+  --oa-tray: var(--muted, #222220);
+  --oa-chip: var(--dls-hover, #2b2b28);
+  --oa-text: var(--foreground, #f2f4f5);
+  --oa-muted: var(--muted-foreground, #9ea4a9);
+  --oa-faint: var(--muted-foreground, #7c8287);
+  --oa-ink: var(--foreground, #f2f4f5);
+  --oa-on-ink: var(--background, #141413);
+  --oa-disabled: #ffffff29;
+  --oa-hairline: #ffffff14;
+  --oa-row-line: #ffffff0d;
+  --oa-ring: #ffffff1f;
+  --oa-open-ring: #ffffff66;
+  --oa-focus: 0 0 0 2px #68b7ff;
+  --oa-card-shadow: 0 0 0 1px #ffffff14;
+  --oa-card-shadow-hover: 0 0 0 1px #ffffff29;
+  --oa-panel-shadow: 0 0 0 1px #ffffff24;
+  --oa-page-shadow: 0 0 0 1px #ffffff14;
+  --oa-type-pdf: #f26d68;
+  --oa-type-doc: #6ea8fe;
+  --oa-type-sheet: #56c288;
+  --oa-type-slides: #f59b56;
+  --oa-type-image: #a58cf5;
+  --oa-type-app: #5eb1ef;
+}
+
+.workbot {
+  --oa-bg: var(--wb-bg);
+  --oa-surface: var(--wb-surface);
+  --oa-tray: var(--wb-tray);
+  --oa-chip: var(--wb-chip);
+  --oa-text: var(--wb-text);
+  --oa-muted: var(--wb-muted);
+  --oa-faint: var(--wb-faint);
+  --oa-ink: var(--wb-ink);
+  --oa-on-ink: var(--wb-on-ink);
+  --oa-disabled: var(--wb-disabled);
+  --oa-hairline: var(--wb-hairline);
+  --oa-row-line: var(--wb-row-line);
+  --oa-ring: var(--wb-ring);
+  --oa-open-ring: #01162759;
+  --oa-focus: var(--wb-focus);
+  --oa-card-shadow: var(--wb-card-shadow);
+  --oa-card-shadow-hover: var(--wb-card-shadow-hover);
+  --oa-panel-shadow: var(--wb-panel-shadow);
+  --oa-page-shadow: var(--wb-page-shadow);
+  --oa-type-pdf: var(--wb-type-pdf);
+  --oa-type-doc: var(--wb-type-doc);
+  --oa-type-sheet: var(--wb-type-sheet);
+  --oa-type-slides: var(--wb-type-slides);
+  --oa-type-image: var(--wb-type-image);
+  --oa-type-app: var(--wb-browser-working);
+}
+
+@keyframes oa-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes oa-row-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.oa-fade-in {
+  animation: oa-fade-in 180ms ease-out both;
+}
+
+.oa-row-enter {
+  animation: oa-row-enter 200ms ease-out both;
+}
+
+.oa-subtitle-enter {
+  animation: oa-fade-in 160ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oa-fade-in,
+  .oa-row-enter,
+  .oa-subtitle-enter {
+    animation: none;
+  }
+}

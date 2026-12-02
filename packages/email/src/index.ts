@@ -1,4 +1,5 @@
 export {
+  EMAIL_SEND_TIMEOUT_MS,
   EmailSendError,
   sendEmail,
   type EmailProvider,

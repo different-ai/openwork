@@ -22,6 +22,17 @@ const PAST_TENSE: Record<string, string> = {
   update: "Updated",
   delete: "Deleted",
   remove: "Removed",
+  archive: "Archived",
+  activate: "Activated",
+  deactivate: "Deactivated",
+  pause: "Paused",
+  resume: "Resumed",
+  cancel: "Cancelled",
+  share: "Shared",
+  unshare: "Unshared",
+  duplicate: "Duplicated",
+  remember: "Remembered",
+  request: "Requested",
   execute: "Ran",
   run: "Ran",
   open: "Opened",
@@ -43,6 +54,17 @@ const PRESENT_TENSE: Record<string, string> = {
   update: "Updating",
   delete: "Deleting",
   remove: "Removing",
+  archive: "Archiving",
+  activate: "Activating",
+  deactivate: "Deactivating",
+  pause: "Pausing",
+  resume: "Resuming",
+  cancel: "Cancelling",
+  share: "Sharing",
+  unshare: "Unsharing",
+  duplicate: "Duplicating",
+  remember: "Remembering",
+  request: "Requesting",
   execute: "Running",
   run: "Running",
   open: "Opening",
@@ -321,6 +343,16 @@ export function getCapabilityCallSentence(
       past: `Used ${target}`,
       failure: `Couldn't use ${target}`,
     }
+  }
+
+  if (toolName === "request_agent_connector_access") {
+    return { service: null, present: "Asking you for access…", past: "Asked you for access", failure: "Couldn't ask you for access" }
+  }
+  if (toolName === "bash") {
+    return { service: "Computer", present: "Running a command · Computer", past: "Ran a command · Computer", failure: "Couldn't run command · Computer" }
+  }
+  if (toolName === "look") {
+    return { service: "Computer", present: "Checking files · Computer", past: "Checked files · Computer", failure: "Couldn't check files · Computer" }
   }
 
   if (toolName.endsWith("_list_skills")) {

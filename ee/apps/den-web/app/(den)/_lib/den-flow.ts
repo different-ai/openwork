@@ -5,6 +5,7 @@ import { getAuthResumeUrl } from "./auth-resume";
 import { ORG_SCOPE_HEADER, getRequestOrgScope, shouldPinOrgScopePath } from "./org-scope";
 import { getRuntimeConfig } from "./runtime-config";
 import { getSafeMemberReturnTo } from "./member-auth-routing";
+import { captureWebAcquisition, readWebAcquisition } from "./acquisition";
 import { workbotAuthReturnTo } from "../dashboard/_lib/workbot-team-link";
 
 export type AuthMode = "sign-in" | "sign-up";
@@ -133,13 +134,23 @@ export function getEmailDomain(email: string): string {
   return email.slice(atIndex + 1).toLowerCase();
 }
 
+const ACQUISITION_EVENTS = new Set([
+  "den_auth_submitted",
+  "den_signup_completed",
+  "den_signup_verification_sent",
+  "den_email_verified",
+]);
+
 export function trackPosthogEvent(eventName: string, properties: Record<string, unknown> = {}) {
   if (typeof window === "undefined") {
     return;
   }
 
   try {
-    window.posthog?.capture?.(eventName, properties);
+    const acquisition = ACQUISITION_EVENTS.has(eventName)
+      ? { ...readWebAcquisition(), ...captureWebAcquisition() }
+      : {};
+    window.posthog?.capture?.(eventName, { ...acquisition, ...properties });
   } catch {
   }
 }
@@ -249,6 +260,12 @@ export function formatSubscriptionStatus(status: string): string {
     .split("_")
     .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
     .join(" ");
+}
+
+export function getWorkspaceLimitContact(payload: unknown): string | null {
+  if (!isRecord(payload) || payload.error !== "workspace_limit_reached") return null;
+  const contact = payload.contact;
+  return typeof contact === "string" && /^(mailto:|https:\/\/)/.test(contact) ? contact : null;
 }
 
 export function getErrorMessage(payload: unknown, fallback: string): string {

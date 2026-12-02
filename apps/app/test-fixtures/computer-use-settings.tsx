@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client"
 import type { ComputerPermission, ComputerStatus, PrivateValueSettings } from "@openwork/types/desktop-ipc"
-import { ComputerUseSettings } from "../src/react-app/domains/settings/pages/computer-use-view"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { ComputerUseSettings, PrivateValues, RememberedFileSharing } from "../src/react-app/domains/settings/pages/computer-use-view"
 import { SettingsContent, SettingsPanel, SettingsPanelDescription, SettingsPanelHeading, SettingsPanelTitle } from "../src/react-app/domains/settings/shell/panel"
 import { Button } from "../src/components/ui/button"
 import { TooltipProvider } from "../src/components/ui/tooltip"
@@ -22,11 +23,20 @@ const values = query.get("values")
 const privateValues: PrivateValueSettings = {
   enabled: values !== null && values !== "off",
   switches: { commands: true, paste: true, keep: true },
-  organization: values === "org" ? { fills: "ask", commands: "limited", paste: "blocked" } : values === "blocked" ? { fills: "blocked", commands: null, paste: null } : { fills: null, commands: null, paste: null },
+  organization: values === "org" ? { fills: "ask", commands: "limited", runs: null, paste: "blocked" } : values === "blocked" ? { fills: "blocked", commands: null, runs: null, paste: null } : { fills: null, commands: null, runs: null, paste: null },
   always: values === "some" || values === "org" ? [
-    { id: "bank", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false },
-    { id: "ops", sessionId: "chat-2", site: "https://ops.example.com", field: "password", command: "security find-generic-password -s ops -w", blocked: values === "org" },
+    { id: "bank", scope: "chat", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false },
+    { id: "ops", scope: "chat", sessionId: "chat-2", site: "https://ops.example.com", field: "password", command: "security find-generic-password -s ops -w", blocked: values === "org" },
+    { id: "standing:deploy", scope: "always", sessionId: "", site: "run node deploy.mjs --env staging", field: "$DEPLOY_TOKEN", command: "op read op://Private/Deploy/token", at: Date.UTC(2026, 0, 4, 9, 30), blocked: false },
   ] : [],
+  remembered: values === "some" ? [
+    { id: "deploy-token", label: "$DEPLOY_TOKEN · run node", command: "op read op://Private/Deploy/token", at: Date.UTC(2026, 0, 4, 9, 30), blocked: false },
+  ] : [],
+  terminal: values === "some" || values === "org" ? {
+    kept: true, setBy: "Everyone",
+    programs: [{ id: "program:bw", program: "bw", removable: false }, { id: "program:cat", program: "cat", general: true, removable: true }],
+    commands: [{ id: "command:node", command: "node print-token.mjs", removable: false }],
+  } : { kept: false, programs: [], commands: [] },
   kept: values === "some" ? [
     { id: "code", sessionId: "chat-1", site: "https://bank.example.com", label: "Sign-in code" },
     { id: "key", sessionId: "chat-1", program: "bw", label: "Bitwarden session key" },
@@ -81,6 +91,8 @@ async function invoke(command: string, ...args: unknown[]) {
       return { ok: true }
     case "computerRemovePrivateValue":
       if (args[0] === "always") privateValues.always = privateValues.always.filter((entry) => entry.id !== args[1])
+      else if (args[0] === "remembered") privateValues.remembered = privateValues.remembered.filter((entry) => entry.id !== args[1])
+      else if (args[0] === "source") privateValues.terminal = { ...privateValues.terminal, programs: privateValues.terminal.programs.filter((entry) => entry.id !== args[1]), commands: privateValues.terminal.commands.filter((entry) => entry.id !== args[1]) }
       else privateValues.kept = privateValues.kept.filter((entry) => entry.id !== args[1])
       return { ok: true }
     case "computerRemoveFileGrant":
@@ -118,6 +130,8 @@ createRoot(root).render(
           </SettingsPanelHeading>
         </SettingsPanel>
         <ComputerUseSettings enabled={state !== "off"} />
+        <RememberedFileSharing />
+        <QueryClientProvider client={new QueryClient()}><PrivateValues /></QueryClientProvider>
       </SettingsContent>
     </div>
   </TooltipProvider>,

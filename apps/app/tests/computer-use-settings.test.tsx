@@ -105,7 +105,8 @@ test("turned off, the page says so and asks the helper nothing", async () => {
   expect(calls).not.toContain("computerStatus")
 })
 
-const NOTHING_SET: PrivateValueSettings = { enabled: true, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, paste: null }, always: [], kept: [], recent: [] }
+const NOTHING_SET: PrivateValueSettings = { enabled: true, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
+  terminal: { kept: false, programs: [], commands: [] }, recent: [] }
 
 /** The list is read through the query cache, which tells React on a later tick than the click that caused it. */
 async function settled(action: () => void) {
@@ -120,7 +121,9 @@ async function renderValues(initial: PrivateValueSettings | Error) {
     calls.push([command, ...args])
     if (current instanceof Error) throw current
     if (command === "computerSetPrivateValueSwitch") current = { ...current, switches: { ...current.switches, [String(args[0])]: args[1] === true } }
-    if (command === "computerRemovePrivateValue") current = { ...current, always: current.always.filter((entry) => entry.id !== args[1]), kept: current.kept.filter((entry) => entry.id !== args[1]) }
+    if (command === "computerRemovePrivateValue") current = { ...current, always: current.always.filter((entry) => entry.id !== args[1]), kept: current.kept.filter((entry) => entry.id !== args[1]),
+      remembered: current.remembered.filter((entry) => entry.id !== args[1]),
+      terminal: { ...current.terminal, programs: current.terminal.programs.filter((entry) => entry.id !== args[1]), commands: current.terminal.commands.filter((entry) => entry.id !== args[1]) } }
     return command === "computerListPrivateValues" ? current : { ok: true }
   } })
   const element = document.createElement("div")
@@ -144,7 +147,7 @@ test("private values are not shown until the app is told they are on, or when it
 
 test("the three switches show what is on, and turning one off tells the app and reads the answer back", async () => {
   const { element, calls, toggle, locked } = await renderValues(NOTHING_SET)
-  expect(element.textContent).toContain("You approve every fill on a card in the chat.")
+  expect(element.textContent).toContain("You approve each use on a card in the chat: once, for that chat, or always.")
   expect(["commands", "paste", "keep"].map((name) => toggle(name)?.getAttribute("aria-checked"))).toEqual(["true", "true", "true"])
   expect(element.querySelector('[data-testid="settings-private-values-organization"]')).toBeNull()
   expect(element.textContent).not.toContain("Set by your organization")
@@ -157,8 +160,8 @@ test("the three switches show what is on, and turning one off tells the app and 
 })
 
 test("what the organization set is locked and says so, and what it blocks reads as off", async () => {
-  const { element, toggle, locked, row, calls } = await renderValues({ ...NOTHING_SET, organization: { fills: "ask", commands: "limited", paste: "blocked" },
-    always: [{ id: "g1", sessionId: "chat-1", site: "https://ops.example.com", field: "password", command: "security find-generic-password -s ops -w", blocked: true }] })
+  const { element, toggle, locked, row, calls } = await renderValues({ ...NOTHING_SET, organization: { fills: "ask", commands: "limited", runs: null, paste: "blocked" },
+    always: [{ id: "g1", scope: "chat", sessionId: "chat-1", site: "https://ops.example.com", field: "password", command: "security find-generic-password -s ops -w", blocked: true }] })
   expect(element.querySelector('[data-testid="settings-private-values-organization"]')?.textContent).toBe("Your organization asks you before every fill, so Always isn't offered.")
   expect([locked("commands"), locked("paste"), locked("keep")]).toEqual([false, true, true])
   expect(["paste", "keep"].map((name) => toggle(name)?.getAttribute("aria-checked"))).toEqual(["false", "false"])
@@ -169,24 +172,80 @@ test("what the organization set is locked and says so, and what it blocks reads 
   expect(calls.filter(([command]) => command === "computerSetPrivateValueSwitch")).toEqual([])
 })
 
-test("with fills blocked by the organization, every switch is off and locked", async () => {
-  const { element, toggle, locked } = await renderValues({ ...NOTHING_SET, organization: { fills: "blocked", commands: null, paste: null } })
+test("a website block says so and locks no switch: commands and pasting are still used for programs, so they stay the person's to turn off", async () => {
+  const { element, toggle, locked, calls } = await renderValues({ ...NOTHING_SET, organization: { fills: "blocked", commands: null, runs: null, paste: null } })
   expect(element.querySelector('[data-testid="settings-private-values-organization"]')?.textContent).toBe("Your organization blocks filling private values on websites.")
-  expect(["commands", "paste", "keep"].map((name) => [toggle(name)?.getAttribute("aria-checked"), locked(name)])).toEqual([["false", true], ["false", true], ["false", true]])
+  expect(["commands", "paste", "keep"].map((name) => [toggle(name)?.getAttribute("aria-checked"), locked(name)])).toEqual([["true", false], ["true", false], ["true", false]])
+  await settled(() => toggle("commands")?.click())
+  expect(calls).toContainEqual(["computerSetPrivateValueSwitch", "commands", false])
+  expect(toggle("commands")?.getAttribute("aria-checked")).toBe("false")
+})
+
+test("each switch is locked only by the rule that decides the same thing, and a block on programs is said", async () => {
+  const blockedCommands = await renderValues({ ...NOTHING_SET, organization: { fills: null, commands: "blocked", runs: "blocked", paste: null } })
+  expect([blockedCommands.locked("commands"), blockedCommands.locked("paste"), blockedCommands.locked("keep")]).toEqual([true, false, false])
+  expect(blockedCommands.element.querySelector('[data-testid="settings-private-values-organization"]')?.textContent).toBe("Your organization blocks giving private values to programs.")
+  await act(async () => root?.unmount())
+  const both = await renderValues({ ...NOTHING_SET, organization: { fills: "limited", commands: null, runs: "limited", paste: null } })
+  expect(both.element.querySelector('[data-testid="settings-private-values-organization"]')?.textContent)
+    .toBe("Your organization limits the websites private values can be filled on. Your organization limits the programs private values can be given to.")
+})
+
+test("every Always says how far it reaches, a remembered command says it approves nothing, and each can be removed", async () => {
+  const { element, calls } = await renderValues({ ...NOTHING_SET,
+    always: [{ id: "g1", scope: "chat", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false },
+      { id: "standing:s1", scope: "always", sessionId: "", site: "run node deploy.mjs --env staging", field: "$DEPLOY_TOKEN", command: "op read op://Private/Deploy/token", at: 0, blocked: false }],
+    remembered: [{ id: "r1", label: "$DEPLOY_TOKEN · run node", command: "op read op://Private/Deploy/token", at: 0, blocked: false }] })
+  const all = (name: string) => [...element.querySelectorAll<HTMLElement>(`[data-testid="settings-private-values-${name}"]`)]
+  expect(all("always").map((row) => [row.getAttribute("data-scope"), row.textContent])).toEqual([
+    ["always", "run node deploy.mjs --env stagingThe $DEPLOY_TOKEN field, from op read op://Private/Deploy/tokenRemove"],
+    ["chat", "https://bank.example.comThe password field, from bw get password bank.example.comRemove"],
+  ])
+  expect(element.textContent).toContain("Always used without asking, in every chat")
+  expect(element.textContent).toContain("Each covers exactly the command and the place shown, and nothing else. No value is kept.")
+  expect(element.textContent).toContain("Always used without asking, in one chat")
+  expect(all("remembered").map((row) => row.textContent)).toEqual(["op read op://Private/Deploy/tokenFirst used for $DEPLOY_TOKEN · run nodeForget"])
+  expect(element.textContent).toContain("Remembering approves nothing: you are still asked before each use.")
+  await settled(() => all("remembered")[0]?.querySelector("button")?.click())
+  expect(calls).toContainEqual(["computerRemovePrivateValue", "remembered", "r1"])
+  expect(all("remembered")).toEqual([])
+  expect(all("always")).toHaveLength(2)
+  await settled(() => all("always")[0]?.querySelector("button")?.click())
+  expect(calls).toContainEqual(["computerRemovePrivateValue", "always", "standing:s1"])
+  expect(all("always").map((row) => row.getAttribute("data-scope"))).toEqual(["chat"])
+})
+
+test("what the agent's terminal refuses is listed, and only an entry this computer may let back can be removed", async () => {
+  const { element, calls } = await renderValues({ ...NOTHING_SET, terminal: { kept: true, setBy: "Everyone",
+    programs: [{ id: "p-bw", program: "bw", removable: false }, { id: "p-node", program: "node", general: true, removable: true }],
+    commands: [{ id: "c-cat", command: "cat /Users/example/.config/tool/token", removable: false }] } })
+  const rows = () => [...element.querySelectorAll<HTMLElement>('[data-testid="settings-private-values-terminal"]')]
+  expect(rows().map((row) => [row.getAttribute("data-kind"), row.querySelector("button")?.textContent ?? null])).toEqual([["program", null], ["program", "Remove"], ["command", null]])
+  expect(rows()[0]?.textContent).toBe("bwEvery use of this program is refused.Set by your organization")
+  expect(rows()[1]?.textContent).toBe("nodeNot refused. An earlier version recorded this general-purpose program whole. Only an exact command it is named with from now on is refused.Remove")
+  expect(rows()[2]?.textContent).toBe("cat /Users/example/.config/tool/tokenOnly this command, with these arguments, is refused. Other uses of the program are not.Set by your organization")
+  expect(element.querySelector('[data-testid="settings-private-values-terminal-set"]')?.textContent).toBe("Set by your organization (Everyone).")
+  await settled(() => rows()[1]?.querySelector("button")?.click())
+  expect(calls).toContainEqual(["computerRemovePrivateValue", "source", "p-node"])
+  expect(rows().map((row) => row.getAttribute("data-kind"))).toEqual(["program", "command"])
+  await act(async () => root?.unmount())
+  const allowed = await renderValues({ ...NOTHING_SET, terminal: { kept: false, programs: [{ id: "p-bw", program: "bw", removable: true }], commands: [] } })
+  expect(allowed.element.textContent).toContain("Your organization lets the agent run them in its own terminal, so none is refused now.")
+  expect(allowed.element.querySelector('[data-testid="settings-private-values-terminal-remove"]')).not.toBeNull()
 })
 
 test("every Always, kept value and recent fill is listed without a value, and one can be removed", async () => {
   const { element, calls } = await renderValues({ ...NOTHING_SET,
-    always: [{ id: "g1", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false }],
+    always: [{ id: "g1", scope: "chat", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false }],
     kept: [{ id: "k1", sessionId: "chat-1", site: "https://bank.example.com", label: "Sign-in code" }, { id: "k2", sessionId: "chat-1", program: "bw", label: "Bitwarden session key" }],
-    recent: [{ at: Date.UTC(2026, 0, 5, 17, 4), sessionId: "chat-1", site: "https://bank.example.com", field: "password", source: "command", program: "bw", result: "filled" },
+    recent: [{ at: Date.UTC(2026, 0, 5, 17, 4), sessionId: "chat-1", site: "https://bank.example.com", field: "password", source: "command", program: "bw", result: "filled", approval: "always" },
       { at: Date.UTC(2026, 0, 5, 17, 2), sessionId: "chat-1", site: "https://bank.example.com", field: "text", source: "paste", result: "value_mismatch" },
       { at: Date.UTC(2026, 0, 5, 17, 1), sessionId: "chat-2", site: "https://ops.example.com", field: "password", source: "command", program: "op", result: "blocked" }] })
   const all = (name: string) => [...element.querySelectorAll<HTMLElement>(`[data-testid="settings-private-values-${name}"]`)]
   expect(all("always").map((row) => row.textContent)).toEqual(["https://bank.example.comThe password field, from bw get password bank.example.comRemove"])
   expect(all("kept").map((row) => row.textContent)).toEqual(["Sign-in codehttps://bank.example.comForget", "Bitwarden session keyA key for bwForget"])
   expect(all("recent").map((row) => row.getAttribute("data-result"))).toEqual(["filled", "value_mismatch", "blocked"])
-  expect(all("recent")[0]?.textContent).toContain("The password field, from a command (bw)")
+  expect(all("recent")[0]?.textContent).toContain("The password field, from a command (bw), Always, in every chat")
   expect(all("recent")[0]?.textContent).toContain("Filled")
   expect(all("recent")[1]?.textContent).toContain("Not filled")
   expect(all("recent")[2]?.textContent).toContain("Blocked by your organization")

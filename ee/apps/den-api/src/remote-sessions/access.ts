@@ -1,5 +1,3 @@
-import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { MemberTable } from "@openwork-ee/den-db/schema/org"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   DEFAULT_REMOTE_SESSION_ACCESS_MODE,
@@ -13,13 +11,11 @@ import {
 import type { RemoteDeviceAccess } from "@openwork/types/den/remote-devices"
 import { readOrganizationRemoteSessionSettings } from "@openwork/types/den/remote-sessions"
 import type { StoredRunnerSessionReport } from "../automations/repository.js"
-import { db } from "../db.js"
-import { getOrganizationFeatures, getOrganizationFeaturesByMember, type FeatureMap } from "../features.js"
 import { readOrganizationMetadataColumn } from "../organization-metadata.js"
 
 export type RemoteSessionAccessPolicy = {
   enabled: true
-  optIn: boolean
+  optIn: true
   devices: true
   ceiling: RemoteSessionAccessMode
 }
@@ -33,11 +29,11 @@ export const COMPUTER_REMOTE_ACCESS_OFF_MESSAGE =
 export const COMPUTER_REMOTE_ACCESS_UPDATE_MESSAGE =
   "Update OpenWork on that computer, then allow tasks from other devices in Settings > Devices on it."
 
-export function remoteSessionAccessPolicy(input: { features: Pick<FeatureMap, "remoteTasksOptIn">; metadata: unknown }): RemoteSessionAccessPolicy {
+export function remoteSessionAccessPolicy(input: { metadata: unknown }): RemoteSessionAccessPolicy {
   const stored = readOrganizationRemoteSessionSettings(input.metadata).access
   return {
     enabled: true,
-    optIn: input.features.remoteTasksOptIn,
+    optIn: true,
     devices: true,
     ceiling: stored,
   }
@@ -45,31 +41,16 @@ export function remoteSessionAccessPolicy(input: { features: Pick<FeatureMap, "r
 
 export type RemoteSessionAccessSubject = { userId: string } | { memberId: string }
 
-async function subjectUserId(organizationId: string, subject: RemoteSessionAccessSubject): Promise<string | null> {
-  if ("userId" in subject) return subject.userId
-  const members = await db.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
-    eq(MemberTable.organizationId, normalizeDenTypeId("organization", organizationId)),
-    eq(MemberTable.id, normalizeDenTypeId("member", subject.memberId)),
-  )).limit(1)
-  return members[0]?.userId ?? null
-}
-
-export async function readRemoteSessionAccessPolicy(organizationId: string, subject: RemoteSessionAccessSubject): Promise<RemoteSessionAccessPolicy> {
-  const userId = await subjectUserId(organizationId, subject)
-  const [features, organization] = await Promise.all([
-    getOrganizationFeatures(organizationId, userId ? { userId } : {}),
-    readOrganizationMetadataColumn(normalizeDenTypeId("organization", organizationId)),
-  ])
-  return remoteSessionAccessPolicy({ features, metadata: organization?.metadata ?? null })
+export async function readRemoteSessionAccessPolicy(organizationId: string, _subject?: RemoteSessionAccessSubject): Promise<RemoteSessionAccessPolicy> {
+  const organization = await readOrganizationMetadataColumn(normalizeDenTypeId("organization", organizationId))
+  return remoteSessionAccessPolicy({ metadata: organization?.metadata ?? null })
 }
 
 export async function readRemoteSessionAccessPolicies(organizationId: string, memberIds: readonly string[]): Promise<Map<string, RemoteSessionAccessPolicy>> {
   if (memberIds.length === 0) return new Map()
-  const [features, organization] = await Promise.all([
-    getOrganizationFeaturesByMember(organizationId),
-    readOrganizationMetadataColumn(normalizeDenTypeId("organization", organizationId)),
-  ])
-  return new Map([...new Set(memberIds)].map((memberId) => [memberId, remoteSessionAccessPolicy({ features: features.forMember(memberId), metadata: organization?.metadata ?? null })]))
+  const organization = await readOrganizationMetadataColumn(normalizeDenTypeId("organization", organizationId))
+  const policy = remoteSessionAccessPolicy({ metadata: organization?.metadata ?? null })
+  return new Map([...new Set(memberIds)].map((memberId) => [memberId, policy]))
 }
 
 export type RunnerAccessCapabilities = {

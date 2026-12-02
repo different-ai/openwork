@@ -75,6 +75,17 @@ export const MICROSOFT_365_PERMISSION_GROUPS: readonly Microsoft365PermissionGro
     ],
   },
   {
+    name: "People",
+    permissions: [
+      {
+        key: "directoryRead",
+        label: "Look up people in your organization",
+        scope: "User.ReadBasic.All",
+        detail: "Finds colleagues by name and returns their name and email address.",
+      },
+    ],
+  },
+  {
     name: "Teams",
     permissions: [
       { key: "teamsChatRead", label: "Read Teams chats", scope: "Chat.Read" },
@@ -83,6 +94,30 @@ export const MICROSOFT_365_PERMISSION_GROUPS: readonly Microsoft365PermissionGro
         label: "Send Teams chat messages",
         scope: "Chat.Read + ChatMessage.Send",
         detail: "Includes chat read access so OpenWork can find an existing chat; it cannot create a new chat.",
+      },
+      {
+        key: "teamsTranscriptRead",
+        label: "Read Teams meeting transcripts",
+        scope: "OnlineMeetings.Read + OnlineMeetingTranscript.Read.All",
+        detail: "Reads the transcript of a Teams meeting on the member's calendar. Also needs calendar read. Needs admin consent.",
+      },
+      {
+        key: "teamsChannelList",
+        label: "List teams and channels",
+        scope: "Team.ReadBasic.All + Channel.ReadBasic.All",
+        detail: "Lists the teams the member belongs to and their channel names. It does not read channel messages.",
+      },
+      {
+        key: "teamsChannelRead",
+        label: "Read Teams channel messages",
+        scope: "Team.ReadBasic.All + Channel.ReadBasic.All + ChannelMessage.Read.All",
+        detail: "Reads posts and thread replies in Teams channels the member can open. Needs admin consent.",
+      },
+      {
+        key: "teamsChannelSend",
+        label: "Send Teams channel messages",
+        scope: "Team.ReadBasic.All + Channel.ReadBasic.All + ChannelMessage.Send",
+        detail: "Posts messages and thread replies in Teams channels after explicit confirmation.",
       },
     ],
   },

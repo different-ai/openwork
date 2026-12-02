@@ -2,11 +2,11 @@
 
 import { useState } from "react"
 import type { DynamicToolUIPart } from "ai"
-import { ChevronRight, ExternalLink, LoaderCircle, Lock, RefreshCcw } from "lucide-react"
+import { ChevronRight, ExternalLink, LoaderCircle, Lock, Monitor, RefreshCcw } from "lucide-react"
 
 import { useCreatedSkills } from "@/components/chat/created-skill-card"
 import { useOptionalMessageList } from "@/components/chat/message-list-provider"
-import { describeChatToolFailure } from "@/components/tools/error-attribution"
+import { describeChatToolFailure, toolErrorMessage } from "@/components/tools/error-attribution"
 import {
   useChatToolReconnect,
   type ChatToolReconnectCallbacks,
@@ -52,6 +52,15 @@ export const OPENWORK_IDENTITY: ConnectorToolIdentity = {
   connectionId: null,
 }
 
+export const COMPUTER_IDENTITY: ConnectorToolIdentity = {
+  id: "computer",
+  name: "Computer",
+  iconUrl: null,
+  serviceUrl: null,
+  toolNamespace: null,
+  connectionId: "computer",
+}
+
 const OPENWORK_MARK_SRC = resolveExtensionIconSrc("/openwork-sidebar-mark.svg")
 
 export function isOpenWorkIdentity(connector: ConnectorToolIdentity): boolean {
@@ -85,6 +94,13 @@ export function ConnectorMark({ connector }: { connector: ConnectorToolIdentity 
     return (
       <span data-connector-icon={connector.id} data-connector-name={connector.name} title={connector.name} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
         <OpenWorkMark className="size-3.5 text-foreground" />
+      </span>
+    )
+  }
+  if (connector.id === COMPUTER_IDENTITY.id) {
+    return (
+      <span data-connector-icon={connector.id} data-connector-name={connector.name} title={connector.name} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
+        <Monitor className="size-3.5 text-foreground" strokeWidth={1.8} />
       </span>
     )
   }
@@ -195,7 +211,7 @@ export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: 
 
 export function isOpenWorkActivity(part: DynamicToolUIPart): boolean {
   if (OPENWORK_NATIVE_TOOL.test(part.toolName)) return true
-  if (!/^(?:openwork|openwork-cloud)_/.test(part.toolName)) return false
+  if (!/^(?:(?:openwork|openwork-cloud)_|(?:execute_capability|search_capabilities|request_agent_connector_access)$)/.test(part.toolName)) return false
   const input = part.input
   const name = typeof input === "object" && input !== null && "name" in input && typeof input.name === "string" ? input.name : ""
   return !/^(?:mcp|native|plugin):/.test(name)
@@ -231,7 +247,12 @@ export function CapabilityCallLine({
   const shareRequest = skillShareRequest(part)
   const skillSentence = savedSkillSentence(part)
     ?? (shareRequest ? skillShareSentence(shareLabels.get(part.toolCallId) ?? null) : null)
-  const mark = connector ?? (isOpenWorkSkillCall(part) || isOpenWorkActivity(part) ? OPENWORK_IDENTITY : null)
+  const mark = connector
+    ?? (part.toolName === "bash" || part.toolName === "look"
+      ? COMPUTER_IDENTITY
+      : isOpenWorkSkillCall(part) || isOpenWorkActivity(part)
+        ? OPENWORK_IDENTITY
+        : null)
   const nativeSentence = openWorkNativeSentence(part)
   const sentenceFor = (includeQuery: boolean): CapabilityCallSentence => skillSentence
     ? { service: null, ...skillSentence }
@@ -287,7 +308,7 @@ export function CapabilityCallLine({
     const reason = reconnectState === "connected"
       ? "Connection restored. Check whether the action finished before retrying."
       : reconnectAction ? failureInstruction(part, reconnectAction.connectionName)
-        : shortFailureText(part.state === "output-error" ? part.errorText : reportedFailure)
+        : shortFailureText(toolErrorMessage((part.state === "output-error" ? part.errorText : reportedFailure) ?? "").message)
     return (
       <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
         <div className="flex min-h-6.5 min-w-0 items-center gap-2 text-sm">

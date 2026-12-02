@@ -25,6 +25,7 @@ import { openExternalUrl } from "./open-external.mjs";
 import { BrowserTaskError, createBrowserTaskHost } from "@openwork/computer-use/browser-task";
 import { agentPermissionDenialMessage, decideAgentPermission, stricterAgentPermissionDecision } from "@openwork/types/den/agent-permissions-runtime";
 import { createSecretInterception } from "./browser-secret-interception.mjs";
+import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
 
@@ -107,8 +108,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     }
     return websiteRulesArrival.arrived;
   }
-  /** The address website rules judge: a WebSocket connects to its site over http or https. */
+  /** Judge local object URLs by their web origin and WebSockets by their HTTP counterpart. */
   function websiteAddress(url) {
+    if (String(url).startsWith("blob:")) return URL.parse(url)?.origin ?? url;
     return String(url).replace(/^ws(s?):/i, "http$1:");
   }
   /** What the rules decide for an address; while new rules load, nothing opens. */
@@ -370,6 +372,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function ensureBrowserSession() {
     if (!browserSession) {
       browserSession = session.fromPartition(BROWSER_SESSION_PARTITION);
+      installBrowserPartitionPermissionHandlers(browserSession);
       // Capture the first response, before a view can load any document.
       webMcpFramePolicy = createWebMcpFramePolicy(browserSession);
       webMcpFramePolicy.install();
@@ -715,6 +718,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     });
   }
 
+  async function writeClipboardText(text, label) {
+    try {
+      await clipboard.writeText(text);
+    } catch (error) {
+      console.warn(`[browser] Could not copy ${label}`, error);
+    }
+  }
+
   async function showPageContextMenu(tab, params) {
     if (!browserTabVisible(tab.tabId)) return;
     const contents = tab.view.webContents;
@@ -727,12 +738,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     const separator = () => { if (items.length) items.push({ type: "separator" }); };
     if (params.linkURL) {
       add("open-new-tab", "Open Link in New Tab", null, isHttpUrl(params.linkURL));
-      add("copy-link", "Copy Link Address", () => clipboard.writeText(params.linkURL));
+      add("copy-link", "Copy Link Address", () => writeClipboardText(params.linkURL, "link address"));
     }
     if (params.mediaType === "image") {
       separator();
       add("copy-image", "Copy Image", () => contents.copyImageAt(params.x, params.y), params.hasImageContents === true);
-      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => clipboard.writeText(params.srcURL));
+      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => writeClipboardText(params.srcURL, "image address"));
     }
     if (params.isEditable || params.selectionText) {
       separator();
@@ -842,13 +853,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     }
 
     if (request.source === "page") {
-      request.actions.get(itemId)?.();
+      await request.actions.get(itemId)?.();
       return;
     }
 
     switch (itemId) {
       case "copy-url":
-        if (request.url) clipboard.writeText(request.url);
+        if (request.url) await writeClipboardText(request.url, "link address");
         break;
       case "open-external":
         if (request.url && isHttpUrl(request.url)) {
@@ -1165,7 +1176,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       runDetachedTask("initialize browser tab", () => view.webContents.loadURL("about:blank"));
     }
     view.webContents.setWindowOpenHandler(({ url: targetUrl, disposition }) => {
-      if (!/^https?:\/\//i.test(targetUrl)) return { action: "deny" };
+      if (!isHttpUrl(targetUrl)) {
+        // Let Chromium resolve a generated file with the opener's blob token.
+        const origin = URL.parse(targetUrl)?.origin;
+        if (!targetUrl.startsWith("blob:") || !origin || !isHttpUrl(origin)
+          || origin !== view.webContents.mainFrame.origin) return { action: "deny" };
+        const decision = websiteDecision(targetUrl);
+        if (decision.effect === "deny" || (decision.effect === "ask" && !websiteApproved(targetUrl))) return { action: "deny" };
+      }
       // The shared all-request policy hook checks popup requests too. Never
       // fall back to an external browser when that policy denies a request.
       return { action: "allow", overrideBrowserWindowOptions: { webPreferences: BROWSER_SECURITY_PREFERENCES }, createWindow: (options) => {
@@ -2348,12 +2366,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       return tab.tabId;
     });
     ipcMain.handle("openwork:browser:reorderTabs", (_event, tabIds) => reorderBrowserTabs(tabIds));
-    ipcMain.handle("openwork:browser:taskControl", (event, tabId, action) => {
-      if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame || !getBrowserTab(tabId) || registry.ownerOf(tabId) !== registry.visibleSessionId()) throw new Error("Select this conversation first.");
-      if (action === "resume") taskHost.resume(tabId);
-      else if (action === "pause") taskHost.pause(tabId);
-      else throw new Error("Unsupported browser control.");
-    });
     ipcMain.handle("openwork:webmcp:frame-policy", (event) => {
       const tab = [...browserTabs.values()].find((candidate) => candidate.view.webContents === event.sender);
       if (!tab || !event.senderFrame) {
@@ -2399,8 +2411,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       await setTabPageSize(tab, key, "person");
       return true;
     });
-    // The person took over, then wrote to the agent again: that message
-    // hands the conversation's tabs back, so the new turn can use them.
+    // The agent stepped back for the person, who then wrote to it again: that
+    // message hands the conversation's tabs back, so the new turn can use them.
     ipcMain.handle("openwork:browser:startAgentTurn", (event, sessionId) => {
       const owner = normalizeSessionId(sessionId);
       if (!isMainRenderer(event) || !owner || !browserControlEnabled) return false;

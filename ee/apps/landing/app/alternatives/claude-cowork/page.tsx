@@ -4,13 +4,14 @@ import {
   CLAUDE_COWORK_ALTERNATIVE_URL,
   claudeCoworkAlternativeFaq
 } from "../../../lib/claude-cowork-alternative";
+import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
 import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
 export const metadata = withSocialMetadata({
-  title: "Free, open-source Claude Cowork alternative — OpenWork",
+  title: "Claude Cowork alternatives: OpenWork and 7 others compared",
   description:
-    "OpenWork is the free, open-source Claude Cowork alternative for macOS, Windows, and Linux. Any model, local models, your own API keys.",
+    "OpenWork is the free, open-source Claude Cowork alternative for macOS, Windows, and Linux. Compare features and price, and see seven other alternatives.",
   alternates: {
     canonical: "/alternatives/claude-cowork"
   },
@@ -73,14 +74,14 @@ const breadcrumbSchema = {
 };
 
 export default async function ClaudeCoworkAlternative() {
-  const github = await getGithubData();
+  const [github, emailDownloadLink] = await Promise.all([getGithubData(), downloadLinkEmailEnabled()]);
 
   return (
     <>
       <StructuredData data={softwareApplicationSchema} />
       <StructuredData data={faqSchema} />
       <StructuredData data={breadcrumbSchema} />
-      <ClaudeCoworkAlternativePage stars={github.stars} />
+      <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />
     </>
   );
 }

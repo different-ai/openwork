@@ -1,12 +1,14 @@
 "use client";
 
-import { CheckCircle2, Copy, KeyRound, LoaderCircle, RefreshCw, Shield, ShieldAlert, Trash2, X } from "lucide-react";
+import { CheckCircle2, Copy, LoaderCircle, RefreshCw, Shield, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
 import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenNotice } from "../../_components/ui/notice";
 import { getRequestError, isReauthRequiredError, requestJson } from "../../_lib/den-flow";
 import { getOrgAccessFlags, parseOrgSsoPayload, type DenOrgSsoConnection } from "../../_lib/den-org";
+import { parseSsoDomainChallenge, parseSsoDomainVerificationFailure, type SsoDomainChallenge, type SsoDomainVerificationFailure } from "../../_lib/sso-domain-verification";
+import { SsoDomainVerification } from "./sso-domain-verification";
 import { issuerProblemFromSave, manualIssuerProblem, OidcIssuerField, parseOidcIssuerCheck, type OidcIssuerCheck } from "./sso-oidc-issuer-field";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
@@ -56,13 +58,13 @@ export function SsoConnectionPanel({
 }: SsoConnectionPanelProps) {
   const { orgId, orgContext, runReauthableAction } = useOrgDashboard();
   const [connection, setConnectionState] = useState<DenOrgSsoConnection | null>(null);
-  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
-  const [domainVerificationToken, setDomainVerificationToken] = useState<string | null>(initialDomainVerificationToken);
+  const [domainChallenge, setDomainChallenge] = useState<SsoDomainChallenge | null>(initialDomainVerificationToken ? { token: initialDomainVerificationToken, expiresAt: null } : null);
+  const [domainFailure, setDomainFailure] = useState<SsoDomainVerificationFailure | null>(null);
   const [requestingDomainToken, setRequestingDomainToken] = useState(false);
   const [verifyingDomain, setVerifyingDomain] = useState(false);
   const [testDialogOpen, setTestDialogOpen] = useState(false);
@@ -142,7 +144,6 @@ export function SsoConnectionPanel({
     if (!orgId || !access.canViewSso || !endpoints.load) {
       if (isCurrent()) {
         setConnection(null);
-        setLoaded(true);
       }
       return;
     }
@@ -161,7 +162,6 @@ export function SsoConnectionPanel({
       const parsed = parseOrgSsoPayload(payload);
       if (isCurrent()) {
         setConnection(parsed.connection);
-        setLoaded(true);
         if (!quiet) {
           syncFormFromConnection(parsed.connection);
           setEditing(false);
@@ -348,7 +348,8 @@ export function SsoConnectionPanel({
           }
           setConnection(parsed.connection);
           syncFormFromConnection(parsed.connection);
-          setDomainVerificationToken(parsed.domainVerificationToken);
+          setDomainChallenge(parsed.domainVerificationToken ? { token: parsed.domainVerificationToken, expiresAt: parsed.domainVerificationExpiresAt } : null);
+          setDomainFailure(null);
           setEditing(false);
         } finally {
           setSaving(false);
@@ -411,13 +412,11 @@ export function SsoConnectionPanel({
             throw getRequestError(payload, response, `Failed to request domain verification (${response.status}).`);
           }
 
-          const token = typeof (payload as { domainVerificationToken?: unknown } | null)?.domainVerificationToken === "string"
-            ? (payload as { domainVerificationToken: string }).domainVerificationToken
-            : "";
-          if (!token) {
-            throw new Error("SSO domain verification token was missing from the response.");
+          const challenge = parseSsoDomainChallenge(payload);
+          if (!challenge) {
+            throw new Error("The TXT value was missing from the response. Try again.");
           }
-          setDomainVerificationToken(token);
+          setDomainChallenge(challenge);
         } finally {
           setRequestingDomainToken(false);
         }
@@ -434,15 +433,23 @@ export function SsoConnectionPanel({
     }
     if (!orgId || !connection || !endpoints.base) return;
     setError(null);
+    setDomainFailure(null);
     try {
       await runReauthableAction("verify-sso-domain", async () => {
         setVerifyingDomain(true);
         try {
           const { response, payload } = await requestJson(`${endpoints.base}/verify-domain`, { method: "POST", headers: getOrgScopedHeaders(), body: JSON.stringify({}) }, 12000);
           if (response.status !== 204 && !response.ok) {
-            throw getRequestError(payload, response, `Failed to verify domain (${response.status}).`);
+            const failure = response.status === 409 ? parseSsoDomainVerificationFailure(payload) : null;
+            if (!failure) {
+              throw getRequestError(payload, response, `Failed to verify domain (${response.status}).`);
+            }
+            setDomainFailure(failure);
+            if (failure.challenge) setDomainChallenge(failure.challenge);
+            return;
           }
-          setDomainVerificationToken(null);
+          setDomainChallenge(null);
+          setDomainFailure(null);
           await loadSsoConfig();
         } finally {
           setVerifyingDomain(false);
@@ -700,7 +707,7 @@ export function SsoConnectionPanel({
           ) : null}
 
           {!connection ? null : (
-          <div id="sso-connection" className="scroll-mt-6 rounded-[30px] border border-gray-200 bg-white p-6 shadow-[0_18px_48px_-34px_rgba(15,23,42,0.22)]">
+          <div className="rounded-[30px] border border-gray-200 bg-white p-6 shadow-[0_18px_48px_-34px_rgba(15,23,42,0.22)]">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-[16px] font-semibold tracking-[-0.03em] text-gray-900">{connection.displayName}</p>
@@ -725,58 +732,18 @@ export function SsoConnectionPanel({
             {connection ? (
               <div className="mt-5 space-y-4">
                 {!connection.domainVerified ? (
-                  <section id="sso-domain-verification" data-testid="sso-domain-verification" className="scroll-mt-6 overflow-hidden rounded-[24px] border border-[var(--dls-border)] bg-[var(--dls-surface)] text-[14px] text-[var(--dls-text-primary)]">
-                    <div className="flex flex-col gap-4 border-b border-[var(--dls-border)] bg-[var(--dls-hover)] px-5 py-5 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="flex items-start gap-3">
-                        <span className="mt-0.5 rounded-full bg-amber-900 p-2 text-amber-50"><ShieldAlert size={18} aria-hidden="true" /></span>
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-[16px] font-semibold tracking-[-0.02em]">Verify your domain first</p>
-                            <span className="rounded-full border border-amber-300 bg-white/80 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-800">Pending verification</span>
-                          </div>
-                          <p className="mt-1 max-w-2xl leading-6 text-[var(--dls-text-secondary)]">
-                            This connection stays off until this DNS check proves that your workspace controls <strong>{connection.domains.join(", ") || connection.domain}</strong>.{connection.domains.length > 1 ? " Add the same TXT value at each domain's record name." : ""}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 flex-wrap gap-2">
-                        <DenButton variant="secondary" icon={KeyRound} onClick={() => void handleRequestDomainToken()} disabled={requestingDomainToken || !access.canManageSso}>
-                          {requestingDomainToken ? "Requesting..." : "Request token"}
-                        </DenButton>
-                        <DenButton variant="primary" icon={RefreshCw} onClick={() => void handleVerifyDomain()} disabled={verifyingDomain || !access.canManageSso || !domainVerificationToken}>
-                          {verifyingDomain ? "Verifying..." : "Verify domain"}
-                        </DenButton>
-                      </div>
-                    </div>
-
-                    <div className="grid gap-px bg-[var(--dls-border)] md:grid-cols-2">
-                      {[
-                        { label: "Record type", value: "TXT", key: "domain-record-type" },
-                        { label: "Host / name", value: connection.domainVerificationHost, key: "domain-record-host" },
-                        ...(connection.domainVerificationDnsNames.length > 1
-                          ? connection.domainVerificationDnsNames.map((record) => ({ label: `Full DNS name for ${record.domain}`, value: record.dnsName, key: `domain-record-name-${record.domain}` }))
-                          : [{ label: "Full DNS name", value: connection.domainVerificationDnsName, key: "domain-record-name" }]),
-                        { label: "Value", value: domainVerificationToken, key: "domain-token" },
-                      ].map((record) => (
-                        <div key={record.key} className="bg-[var(--dls-surface)] px-5 py-4">
-                          <div className="mb-2 flex items-center justify-between gap-3">
-                            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--dls-text-secondary)]">{record.label}</p>
-                            {record.value ? (
-                              <button type="button" className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-[var(--dls-text-primary)] transition hover:bg-[var(--dls-active)]" onClick={() => void copyValue(record.value, record.key)}>
-                                <Copy size={13} aria-hidden="true" /> {copiedValue === record.key ? "Copied" : "Copy"}
-                              </button>
-                            ) : null}
-                          </div>
-                          <code className="block break-all text-[13px] leading-6 text-gray-800">{record.value ?? "Request a token to reveal the TXT value"}</code>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="grid gap-3 px-5 py-4 text-[13px] leading-5 text-[var(--dls-text-secondary)] sm:grid-cols-2">
-                      <p><strong className="text-[var(--dls-text-primary)]">DNS providers differ:</strong> use the host value when your provider appends the domain automatically; otherwise use the full DNS name.</p>
-                      <p><strong className="text-[var(--dls-text-primary)]">One-time proof:</strong> tokens expire after seven days. After verification succeeds, you may remove the TXT record. Changing the domain requires verification again.</p>
-                    </div>
-                  </section>
+                  <SsoDomainVerification
+                    records={connection.domainVerificationRecords}
+                    challenge={domainChallenge}
+                    failure={domainFailure}
+                    canManage={access.canManageSso}
+                    requesting={requestingDomainToken}
+                    verifying={verifyingDomain}
+                    copiedKey={copiedValue}
+                    onCopy={(value, key) => void copyValue(value, key)}
+                    onRequest={() => void handleRequestDomainToken()}
+                    onVerify={() => void handleVerifyDomain()}
+                  />
                 ) : (
                   <div className="flex items-start gap-3 rounded-[20px] border border-emerald-200 bg-emerald-50 px-5 py-4 text-[14px] text-emerald-900">
                     <CheckCircle2 className="mt-0.5 shrink-0" size={18} aria-hidden="true" />

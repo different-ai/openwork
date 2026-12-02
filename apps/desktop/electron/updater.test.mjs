@@ -8,6 +8,16 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  compareOsVersions,
+  darwinKernelToMacOSMajor,
+  evaluateUpdateOsSupport,
+  macOSVersionToDarwinMinimum,
+  parseManifestMinimumOs,
+  resolveCompatibleArchitectureDownloadUrl,
+  UNSUPPORTED_OS_UPDATE_REASON,
+} from "./os-version-gate.mjs";
+import {
+  enableSquirrelDirectContentsWrite,
   evalUpdaterFeedUrl,
   preventPendingUpdaterInstall,
   registerUpdaterIpc,
@@ -83,13 +93,36 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string }} options
  */
-async function registerFakeUpdaterIpc({ version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation }, { arch = process.arch, runningUnderARM64Translation = false } = {}) {
+async function registerFakeUpdaterIpc(
+  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "" },
+  { arch = process.arch, runningUnderARM64Translation = false } = {},
+) {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "openwork-updater-test-"));
   const handlers = new Map();
   const harness = fakeUpdaterHarness({ version, platform, manualNativeStaging });
-  const defaultsWrites = [];
+  const userDefaultWrites = [];
+  let directContentsWriteValue = initialDirectContentsWrite;
+  const systemPreferences = {
+    getUserDefault: (key, type) => {
+      if (key === "SquirrelMacEnableDirectContentsWrite" && type === "string") {
+        return directContentsWriteValue;
+      }
+      return "";
+    },
+    setUserDefault: (key, type, value) => {
+      userDefaultWrites.push({
+        key,
+        type,
+        value,
+        beforeNativeCheck: !harness.calls.includes("nativeCheck"),
+      });
+      if (key === "SquirrelMacEnableDirectContentsWrite") {
+        directContentsWriteValue = value ? "1" : "0";
+      }
+    },
+  };
   isolatedUpdaterImportId += 1;
   const updaterModuleUrl = new URL(
     `./updater.mjs?updater-lifecycle=${isolatedUpdaterImportId}`,
@@ -110,12 +143,15 @@ async function registerFakeUpdaterIpc({ version, platform = "linux", manualNativ
     loadAutoUpdater: async () => ({ autoUpdater: harness.updater }),
     platform,
     arch,
+    ...(osRelease !== undefined ? { osRelease } : {}),
+    ...(systemVersion !== undefined ? { systemVersion } : {}),
+    ...(electronNet !== undefined ? { electronNet } : {}),
     nativeStagingTimeoutMs,
     shipItDefaultsDomain: "test.openwork.ShipIt",
-    writeDefaults: async (args) => { defaultsWrites.push(args); },
+    systemPreferences,
     ...(assertActivation ? { assertActivation } : {}),
   });
-  return { tempDir, handlers, defaultsWrites, controls, ...harness };
+  return { tempDir, handlers, userDefaultWrites, controls, ...harness };
 }
 
 describe("staleUpdaterStatePaths", () => {
@@ -944,9 +980,71 @@ describe("updater artifact metadata size", () => {
   }
 });
 
+describe("enableSquirrelDirectContentsWrite", () => {
+  it("writes the app-domain boolean once when the key is absent on macOS", () => {
+    const writes = [];
+    let current = "";
+    const systemPreferences = {
+      getUserDefault: (key, type) => {
+        assert.equal(key, "SquirrelMacEnableDirectContentsWrite");
+        assert.equal(type, "string");
+        return current;
+      },
+      setUserDefault: (key, type, value) => {
+        writes.push({ key, type, value });
+        current = value ? "1" : "0";
+      },
+    };
+
+    assert.equal(enableSquirrelDirectContentsWrite(systemPreferences, "darwin"), true);
+    assert.equal(enableSquirrelDirectContentsWrite(systemPreferences, "darwin"), false);
+    assert.deepEqual(writes, [
+      { key: "SquirrelMacEnableDirectContentsWrite", type: "boolean", value: true },
+    ]);
+  });
+
+  it("preserves an explicit false or true set by IT or the user", () => {
+    for (const persisted of ["0", "1", "false", "NO"]) {
+      const writes = [];
+      const systemPreferences = {
+        getUserDefault: () => persisted,
+        setUserDefault: (...args) => writes.push(args),
+      };
+      assert.equal(enableSquirrelDirectContentsWrite(systemPreferences, "darwin"), false);
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  it("does not write off macOS or when reading defaults fails", () => {
+    const writes = [];
+    assert.equal(
+      enableSquirrelDirectContentsWrite({
+        getUserDefault: () => "",
+        setUserDefault: (...args) => writes.push(args),
+      }, "linux"),
+      false,
+    );
+    assert.equal(
+      enableSquirrelDirectContentsWrite({
+        getUserDefault: () => { throw new Error("unavailable"); },
+        setUserDefault: (...args) => writes.push(args),
+      }, "darwin"),
+      false,
+    );
+    assert.equal(
+      enableSquirrelDirectContentsWrite({
+        getUserDefault: () => undefined,
+        setUserDefault: (...args) => writes.push(args),
+      }, "darwin"),
+      false,
+    );
+    assert.deepEqual(writes, []);
+  });
+});
+
 describe("macOS native staging", () => {
   it("waits beyond ZIP completion and the wrapper event before allowing install", async () => {
-    const { tempDir, handlers, updater, nativeUpdater, finishNativeStage, calls, defaultsWrites } = await registerFakeUpdaterIpc({
+    const { tempDir, handlers, updater, nativeUpdater, finishNativeStage, calls, userDefaultWrites } = await registerFakeUpdaterIpc({
       version: "0.17.1", platform: "darwin", manualNativeStaging: true,
     });
     try {
@@ -969,10 +1067,28 @@ describe("macOS native staging", () => {
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
-      if (process.platform === "darwin") {
-        assert.equal(defaultsWrites.length, 2);
-        assert.ok(defaultsWrites.every((args) => args[1] === "test.openwork.ShipIt"));
-      }
+      assert.deepEqual(userDefaultWrites, [
+        {
+          key: "SquirrelMacEnableDirectContentsWrite",
+          type: "boolean",
+          value: true,
+          beforeNativeCheck: true,
+        },
+      ]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an explicit false app-domain default across init, download, and install", async () => {
+    const { tempDir, handlers, userDefaultWrites, calls } = await registerFakeUpdaterIpc({
+      version: "0.17.1", platform: "darwin", initialDirectContentsWrite: "0",
+    });
+    try {
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(userDefaultWrites, []);
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -1267,6 +1383,497 @@ describe("release channel changes", () => {
         "https://github.com/different-ai/openwork/releases/download/alpha-macos-latest",
       );
     } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OS version comparison and macOS minimum update gate", () => {
+  it("compares dotted numeric OS versions across 2- and 3-segment forms", () => {
+    assert.equal(compareOsVersions("12.7.6", "13.0"), -1);
+    assert.equal(compareOsVersions("12.0", "13.0.0"), -1);
+    assert.equal(compareOsVersions("13.0", "13.0.0"), 0);
+    assert.equal(compareOsVersions("13.6.9", "13.0"), 1);
+    assert.equal(compareOsVersions("14.5", "13.0"), 1);
+    assert.equal(compareOsVersions("26.5.2", "13.0"), 1);
+    assert.equal(compareOsVersions("21.6.0", "22.0.0"), -1);
+    assert.equal(compareOsVersions("22.0.0", "22.0.0"), 0);
+    assert.equal(compareOsVersions("25.5.0", "22.0.0"), 1);
+    assert.equal(compareOsVersions("invalid", "13.0"), null);
+  });
+
+  it("maps between macOS product versions and Darwin kernel floors", () => {
+    assert.equal(macOSVersionToDarwinMinimum("12.0"), "21.0.0");
+    assert.equal(macOSVersionToDarwinMinimum("13.0"), "22.0.0");
+    assert.equal(macOSVersionToDarwinMinimum("14.0"), "23.0.0");
+    assert.equal(macOSVersionToDarwinMinimum("15.0"), "24.0.0");
+    assert.equal(macOSVersionToDarwinMinimum("26.0"), "25.0.0");
+    assert.equal(darwinKernelToMacOSMajor("21.6.0"), 12);
+    assert.equal(darwinKernelToMacOSMajor("22.0.0"), 13);
+    assert.equal(darwinKernelToMacOSMajor("25.5.0"), 26);
+  });
+
+  it("parses minimumSystemVersion and minimumMacOSVersion from YAML manifests", () => {
+    const parsed = parseManifestMinimumOs([
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-arm64-0.19.0.zip",
+      "minimumSystemVersion: 22.0.0",
+      "minimumMacOSVersion: '13.0'",
+      "releaseDate: '2026-12-01T00:00:00.000Z'",
+    ].join("\n"));
+    assert.deepEqual(parsed, {
+      minimumSystemVersion: "22.0.0",
+      minimumMacOSVersion: "13.0",
+    });
+    assert.deepEqual(parseManifestMinimumOs("version: 0.18.75\nfiles:\n  - url: a.zip\n"), {
+      minimumSystemVersion: null,
+      minimumMacOSVersion: null,
+    });
+  });
+
+  it("blocks macOS 12.x for a 13.0-min release, allows 13.x+, and allows when missing", () => {
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0" },
+        { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+      ).supported,
+      false,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+      ).supported,
+      false,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0", minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "13.0", osRelease: "22.0.0" },
+      ).supported,
+      true,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0", minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "26.5.2", osRelease: "25.5.0" },
+      ).supported,
+      true,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        {},
+        { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+      ).supported,
+      true,
+    );
+  });
+
+  it("skips offering, downloading, and staging a macOS 13+ release on macOS 12", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.19.0",
+      platform: "darwin",
+      systemVersion: "12.7.6",
+      osRelease: "21.6.0",
+    });
+    try {
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: {
+          version: "0.19.0",
+          minimumSystemVersion: "22.0.0",
+          minimumMacOSVersion: "13.0",
+        },
+      });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, false);
+      assert.equal(checkResult.unsupportedOs, true);
+      assert.equal(checkResult.minimumSystemVersion, "22.0.0");
+      assert.equal(checkResult.minimumMacOSVersion, "13.0");
+      assert.equal(checkResult.reason, undefined);
+      assert.equal(checkResult.totalBytes, null);
+
+      const downloadResult = await handlers.get("openwork:updater:download")();
+      assert.deepEqual(downloadResult, {
+        ok: false,
+        reason: UNSUPPORTED_OS_UPDATE_REASON,
+        unsupportedOs: true,
+      });
+      assert.deepEqual(calls, []);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+        ok: false,
+        reason: "update-not-downloaded",
+      });
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("honors electron-updater isUpdateAvailable: false even without explicit OS fields", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.19.0",
+      platform: "darwin",
+      systemVersion: "13.6.9",
+      osRelease: "22.6.0",
+    });
+    try {
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.0" },
+      });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, false);
+      assert.equal(checkResult.unsupportedOs, undefined);
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+        ok: false,
+        reason: "No update available.",
+      });
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows macOS 13+ clients to check, download, stage, and install normally", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.19.0",
+      platform: "darwin",
+      systemVersion: "13.0",
+      osRelease: "22.0.0",
+    });
+    try {
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: true,
+        updateInfo: {
+          version: "0.19.0",
+          minimumSystemVersion: "22.0.0",
+          minimumMacOSVersion: "13.0",
+        },
+      });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, true);
+      assert.equal(checkResult.unsupportedOs, undefined);
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows macOS 12 clients to update to releases without a minimum OS requirement", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.18.75",
+      platform: "darwin",
+      systemVersion: "12.7.6",
+      osRelease: "21.6.0",
+    });
+    try {
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: true,
+        updateInfo: { version: "0.18.75" },
+      });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, true);
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves a compatible staged build when a newer incompatible build ships", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.17.1",
+      platform: "darwin",
+      systemVersion: "12.7.6",
+      osRelease: "21.6.0",
+    });
+    try {
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: {
+          version: "0.19.0",
+          minimumSystemVersion: "22.0.0",
+          minimumMacOSVersion: "13.0",
+        },
+      });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable", undefined, { preserveStaged: true });
+      assert.equal(checkResult.available, false);
+      assert.equal(checkResult.unsupportedOs, true);
+      assert.equal(checkResult.stagedVersion, "0.17.1");
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes macOS 13+ releases from recovery listings on macOS 12", async () => {
+    const manifests = {
+      "0.19.0": [
+        "version: 0.19.0",
+        "files:",
+        "  - url: openwork-mac-x64-0.19.0.dmg",
+        "    sha512: aaa",
+        "minimumSystemVersion: 22.0.0",
+        "minimumMacOSVersion: '13.0'",
+      ].join("\n"),
+      "0.18.75": [
+        "version: 0.18.75",
+        "files:",
+        "  - url: openwork-mac-x64-0.18.75.dmg",
+        "    sha512: bbb",
+      ].join("\n"),
+    };
+    const { tempDir, handlers } = await registerFakeUpdaterIpc(
+      {
+        version: "0.18.75",
+        platform: "darwin",
+        systemVersion: "12.7.6",
+        osRelease: "21.6.0",
+        electronNet: {
+          fetch: async (url) => {
+            const match = String(url).match(/\/download\/v([^/]+)\//);
+            const body = match ? manifests[match[1]] : null;
+            return body
+              ? { ok: true, status: 200, text: async () => body }
+              : { ok: false, status: 404, text: async () => "" };
+          },
+        },
+      },
+      { arch: "x64" },
+    );
+    try {
+      const listed = await handlers.get("openwork:recovery:list")(null, {
+        versions: ["0.19.0", "0.18.75"],
+      });
+      assert.equal(listed.ok, true);
+      assert.deepEqual(listed.releases.map((entry) => entry.version), ["0.18.75"]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed on unreadable minimum OS values and handles macOS 10.16 compatibility mode", () => {
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0-beta" },
+        { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+      ).supported,
+      false,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumSystemVersion: "not-a-version" },
+        { platform: "darwin", systemVersion: "14.5", osRelease: "23.5.0" },
+      ).supported,
+      false,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0", minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "10.16", osRelease: "23.4.0" },
+      ).supported,
+      true,
+    );
+    assert.equal(
+      evaluateUpdateOsSupport(
+        { minimumMacOSVersion: "13.0", minimumSystemVersion: "22.0.0" },
+        { platform: "darwin", systemVersion: "10.16", osRelease: "21.6.0" },
+      ).supported,
+      false,
+    );
+  });
+
+  it("strips inline YAML comments when parsing minimum OS fields", () => {
+    const parsed = parseManifestMinimumOs([
+      "version: 0.19.0",
+      "minimumSystemVersion: 22.0.0 # darwin 22 = macOS 13",
+      "minimumMacOSVersion: '13.0' # floor",
+    ].join("\n"));
+    assert.deepEqual(parsed, {
+      minimumSystemVersion: "22.0.0",
+      minimumMacOSVersion: "13.0",
+    });
+  });
+
+  it("falls back to the current version's matching-arch DMG when latest requires a newer macOS", () => {
+    const manifest13 = [
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-arm64-0.19.0.dmg",
+      "minimumSystemVersion: 22.0.0",
+      "minimumMacOSVersion: '13.0'",
+    ].join("\n");
+    const mac12 = resolveCompatibleArchitectureDownloadUrl({
+      rawManifest: manifest13,
+      selectedUrl: "openwork-mac-arm64-0.19.0.dmg",
+      version: "0.18.75",
+      assetName: "openwork-mac-arm64-0.18.75.dmg",
+      releaseDownloadBaseUrl: "https://github.com/different-ai/openwork/releases/latest/download",
+      runtime: { platform: "darwin", systemVersion: "12.7.6", osRelease: "21.6.0" },
+    });
+    assert.equal(mac12.fallbackToCurrentVersion, true);
+    assert.equal(
+      mac12.url,
+      "https://github.com/different-ai/openwork/releases/download/v0.18.75/openwork-mac-arm64-0.18.75.dmg",
+    );
+
+    const mac13 = resolveCompatibleArchitectureDownloadUrl({
+      rawManifest: manifest13,
+      selectedUrl: "openwork-mac-arm64-0.19.0.dmg",
+      version: "0.18.75",
+      assetName: "openwork-mac-arm64-0.18.75.dmg",
+      releaseDownloadBaseUrl: "https://github.com/different-ai/openwork/releases/latest/download",
+      runtime: { platform: "darwin", systemVersion: "13.6.9", osRelease: "22.6.0" },
+    });
+    assert.equal(mac13.fallbackToCurrentVersion, false);
+    assert.equal(
+      mac13.url,
+      "https://github.com/different-ai/openwork/releases/latest/download/openwork-mac-arm64-0.19.0.dmg",
+    );
+  });
+
+  it("returns the unsupported-OS message when a stale recovery selection becomes incompatible", async () => {
+    let manifestBody = [
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-x64-0.19.0.dmg",
+      "    sha512: aaa",
+    ].join("\n");
+    const { tempDir, handlers, calls } = await registerFakeUpdaterIpc(
+      {
+        version: "0.19.0",
+        platform: "darwin",
+        systemVersion: "12.7.6",
+        osRelease: "21.6.0",
+        electronNet: {
+          fetch: async () => ({ ok: true, status: 200, text: async () => manifestBody }),
+        },
+      },
+      { arch: "x64" },
+    );
+    try {
+      const listed = await handlers.get("openwork:recovery:list")(null, { versions: ["0.19.0"] });
+      assert.deepEqual(listed.releases.map((entry) => entry.version), ["0.19.0"]);
+
+      manifestBody = [
+        "version: 0.19.0",
+        "files:",
+        "  - url: openwork-mac-x64-0.19.0.dmg",
+        "    sha512: aaa",
+        "minimumSystemVersion: 22.0.0",
+        "minimumMacOSVersion: '13.0'",
+      ].join("\n");
+      const used = await handlers.get("openwork:recovery:use")(null, "0.19.0");
+      assert.deepEqual(used, {
+        ok: false,
+        reason: UNSUPPORTED_OS_UPDATE_REASON,
+        unsupportedOs: true,
+      });
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses packaged recovery install when updater check reports an incompatible OS", async () => {
+    const manifestBody = [
+      "version: 0.19.0",
+      "files:",
+      "  - url: openwork-mac-x64-0.19.0.dmg",
+      "    sha512: aaa",
+    ].join("\n");
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc(
+      {
+        version: "0.19.0",
+        platform: "darwin",
+        systemVersion: "12.7.6",
+        osRelease: "21.6.0",
+        electronNet: {
+          fetch: async () => ({ ok: true, status: 200, text: async () => manifestBody }),
+        },
+      },
+      { arch: "x64" },
+    );
+    try {
+      await handlers.get("openwork:recovery:list")(null, { versions: ["0.19.0"] });
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: {
+          version: "0.19.0",
+          minimumSystemVersion: "22.0.0",
+          minimumMacOSVersion: "13.0",
+        },
+      });
+      const used = await handlers.get("openwork:recovery:use")(null, "0.19.0");
+      assert.deepEqual(used, { ok: false, reason: UNSUPPORTED_OS_UPDATE_REASON });
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("disarms autoInstallOnAppQuit on win32 when a non-preserving check reports no update", async () => {
+    const { tempDir, handlers, updater } = await registerFakeUpdaterIpc({
+      version: "0.17.1",
+      platform: "win32",
+      osRelease: "10.0.22621",
+    });
+    try {
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      updater.checkForUpdates = async () => ({ isUpdateAvailable: false, updateInfo: { version: "0.17.0" } });
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, false);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+        ok: false,
+        reason: "update-not-downloaded",
+      });
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs once per skipped version even when alternating between two unsupported versions", async () => {
+    const { tempDir, handlers, updater } = await registerFakeUpdaterIpc({
+      version: "0.19.0",
+      platform: "darwin",
+      systemVersion: "12.7.6",
+      osRelease: "21.6.0",
+    });
+    const infoLines = [];
+    const originalInfo = console.info;
+    console.info = (...args) => infoLines.push(args.join(" "));
+    try {
+      const check = handlers.get("openwork:updater:check");
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.0", minimumSystemVersion: "22.0.0", minimumMacOSVersion: "13.0" },
+      });
+      await check(null, "stable");
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.1", minimumSystemVersion: "22.0.0", minimumMacOSVersion: "13.0" },
+      });
+      await check(null, "stable");
+      updater.checkForUpdates = async () => ({
+        isUpdateAvailable: false,
+        updateInfo: { version: "0.19.0", minimumSystemVersion: "22.0.0", minimumMacOSVersion: "13.0" },
+      });
+      await check(null, "stable");
+      const skipLines = infoLines.filter((line) => line.startsWith("[updater] skipping update "));
+      assert.equal(skipLines.length, 2);
+    } finally {
+      console.info = originalInfo;
       await rm(tempDir, { recursive: true, force: true });
     }
   });

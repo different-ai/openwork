@@ -5,6 +5,7 @@ import {
   ConfigObjectVersionTable as Version,
   ConnectorSourceBindingTable as SourceBinding,
   MarketplacePluginTable as Listing,
+  MemberTable,
   PluginAccessGrantTable as PluginGrant,
   PluginConfigObjectTable as Component,
   PluginTable as Plugin,
@@ -34,15 +35,18 @@ export async function exportPersonalSkills(context: PluginArchActorContext): Pro
     eq(ObjectGrant.configObjectId, ObjectRow.id), eq(ObjectGrant.organizationId, orgId),
     isNull(ObjectGrant.removedAt), eq(ObjectGrant.orgMembershipId, memberId),
   ))
+  const sponsoredAgent = db.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.organizationId, orgId), eq(MemberTable.sponsorMemberId, memberId),
+  ))
   const sharedGrant = db.select({ id: ObjectGrant.id }).from(ObjectGrant).where(and(
     eq(ObjectGrant.configObjectId, ObjectRow.id), eq(ObjectGrant.organizationId, orgId),
     isNull(ObjectGrant.removedAt),
-    or(eq(ObjectGrant.orgWide, true), isNotNull(ObjectGrant.teamId), ne(ObjectGrant.orgMembershipId, memberId)),
+    or(eq(ObjectGrant.orgWide, true), isNotNull(ObjectGrant.teamId), and(ne(ObjectGrant.orgMembershipId, memberId), sql`${ObjectGrant.orgMembershipId} not in ${sponsoredAgent}`)),
   ))
   const sharedPluginGrant = db.select({ id: PluginGrant.id }).from(PluginGrant).where(and(
     eq(PluginGrant.pluginId, Plugin.id), eq(PluginGrant.organizationId, orgId),
     isNull(PluginGrant.removedAt),
-    or(eq(PluginGrant.orgWide, true), isNotNull(PluginGrant.teamId), ne(PluginGrant.orgMembershipId, memberId)),
+    or(eq(PluginGrant.orgWide, true), isNotNull(PluginGrant.teamId), and(ne(PluginGrant.orgMembershipId, memberId), sql`${PluginGrant.orgMembershipId} not in ${sponsoredAgent}`)),
   ))
   const listing = db.select({ id: Listing.id }).from(Listing).where(and(
     eq(Listing.pluginId, Plugin.id), eq(Listing.organizationId, orgId), isNull(Listing.removedAt),

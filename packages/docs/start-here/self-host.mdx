@@ -87,7 +87,7 @@ To keep organization names, wordmarks, and desktop icons inside your deployment,
 
 Our hosted deployment uses Render for long-running services and worker provisioning. Render gives us service deploys, env vars, health checks, logs, and worker builds without asking us to operate raw AWS services directly. If you want to run closer to AWS yourself, use the same service boundaries on ECS/Fargate, EC2, Kubernetes, or another container platform.
 
-In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Den controller application instances are stateless replicas; shared control-plane state is stored in PlanetScale.
+In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Shared control-plane state is stored in PlanetScale. For self-hosted Kubernetes deployments running multiple Den API replicas, connect Redis (`DATABASE_REDIS_URL`) before raising `denApi.replicaCount` (see [Add Redis and scale Den API on Kubernetes](/self-host/scale-kubernetes)).
 
 The production shape is straightforward:
 
@@ -158,7 +158,7 @@ OpenWork does not require many third-party services for the core runtime. These 
 - Render: our current hosted service and worker deployment path.
 - Daytona: optional sandbox provider for cloud workers.
 - Vercel: optional Den web hosting and worker DNS automation.
-- PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics.
+- PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics. The Den API sends product events only when `POSTHOG_KEY` is set; leave it unset to send nothing.
 - Loops: optional user sync and lifecycle messaging.
 - GitHub/Google OAuth: optional social sign-in providers for Better Auth.
 - GitHub connector app: optional repository connector for importing and syncing plugins or marketplaces from GitHub. For Helm installs, use the [GitHub connector setup guide](/start-here/github-connector-helm).

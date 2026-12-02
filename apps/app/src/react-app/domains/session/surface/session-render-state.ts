@@ -5,6 +5,7 @@ import { mergeSnapshotAndLiveMessages } from "../sync/message-merge";
 import { applyRevertCursor, dropDuplicateTurnErrors } from "../sync/transcript-reconcile";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { parseConnectSkillToken } from "./composer/connect-skill-token";
+import { parsePersonalAgentToken, personalAgentMentionText } from "./composer/personal-agent-token";
 import { parseSessionReferenceToken, sessionReferenceText } from "./composer/session-reference-token";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 
@@ -200,6 +201,8 @@ export function deriveComposerHistory(messages: readonly UIMessage[]): string[] 
         if (skill && part.text === `/${skill.slug}`) return [token];
         const session = parseSessionReferenceToken(token);
         if (session && part.text === sessionReferenceText(session)) return [token];
+        const personalAgent = parsePersonalAgentToken(token);
+        if (personalAgent && part.text === personalAgentMentionText(personalAgent)) return [token];
         unsafe = true;
       }
       if (parseSlashCommandInvocation(part.text.replace(/\s+/g, " "))) unsafe = true;

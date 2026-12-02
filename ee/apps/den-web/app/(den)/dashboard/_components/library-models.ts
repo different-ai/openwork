@@ -136,7 +136,7 @@ export function modelCount(count: number): string {
 
 export function signInBrand(provider: Pick<LibraryModelProvider, "providerKey"> & Partial<Pick<LibraryModelProvider, "memberSets">>): string {
   const method = gatewayMemberSignInMethod(provider.providerKey) ?? provider.memberSets?.[0]?.signInMethod ?? null;
-  return method === "google" ? "Google" : method === "aws_sso" ? "AWS" : method === "microsoft" ? "Microsoft" : "your account";
+  return method === "google" ? "Google" : method === "aws_sso" ? "AWS" : method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "your account";
 }
 
 export function matchesModelQuery(provider: LibraryModelProvider, query: string): boolean {

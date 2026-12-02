@@ -1,4 +1,4 @@
-import { MCP_CONSUMPTION_EXCLUSIONS, OPERATIONAL_EXCLUSIONS, type AuditRouteClass, type AuditRouteDeclaration, type AuditRouteMethod } from "./types.js"
+import { HIGH_VOLUME_EXCLUSIONS, MCP_CONSUMPTION_EXCLUSIONS, OPERATIONAL_EXCLUSIONS, type AuditRouteClass, type AuditRouteDeclaration, type AuditRouteMethod } from "./types.js"
 
 function route(
   method: AuditRouteMethod, path: string, auditClass: AuditRouteClass, action: string, kind: string,
@@ -34,6 +34,11 @@ function mcp(method: AuditRouteMethod, path: string, action: string): AuditRoute
   return route(method, path, "mcp_consumption", action, "mcp.transport", "mcp_transport", null, exclusion?.reason ?? "MCP consumption transport.")
 }
 
+function highVolume(path: string, action: string, kind: string, type: string): AuditRouteDeclaration {
+  const exclusion = HIGH_VOLUME_EXCLUSIONS.find((entry) => entry.method === "GET" && entry.path === path)
+  return route("GET", path, "excluded_high_volume", action, kind, type, null, exclusion?.reason ?? "High-volume read excluded from audit logs.")
+}
+
 function operational(path: string, action: string): AuditRouteDeclaration {
   const exclusion = OPERATIONAL_EXCLUSIONS.find((entry) => entry.method === "GET" && entry.path === path)
   return route("GET", path, "excluded_operational", action, "platform.operational", "service", null, exclusion?.reason ?? "Operational probe.")
@@ -42,13 +47,6 @@ function operational(path: string, action: string): AuditRouteDeclaration {
 const ADMIN = "adminRoute(): platform admin acting across tenants; no single tenant."
 
 export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
-  readOnly("/v1/admin/managed-releases", "admin.managed_releases.read", "managed_installer.settings", "managed_installer", null, ADMIN),
-  readOnly("/v1/admin/managed-releases/latest", "admin.managed_releases.latest", "managed_installer.settings", "managed_installer", null, ADMIN),
-  platform("PUT", "/v1/admin/managed-releases/:provider/approval", "admin.managed_releases.approval", "managed_installer.settings", "managed_installer", "provider", "Platform admin only. Explicit approval policy change, actor and before/after committed in managed_installer_change with setting CAS. Defaults to independent platform-admin approval; no GitHub identity configuration."),
-  platform("PUT", "/v1/admin/managed-releases/:provider/source", "admin.managed_releases.source", "managed_installer.settings", "managed_installer", "provider", "Platform admin only. Canonical before/after and actor committed in managed_installer_change with setting CAS."),
-  platform("POST", "/v1/admin/managed-releases/validate", "admin.managed_releases.validate", "managed_installer.settings", "managed_installer", null, "Platform admin only. Immutable candidate, actor, source revision and expiry recorded in managed_installer_validation; no external writes."),
-  platform("POST", "/v1/admin/managed-releases/pin", "admin.managed_releases.pin", "managed_installer.settings", "managed_installer", null, "Platform admin only. Canonical before/after, actor, manifest hash and operator-attested evidence URLs committed in managed_installer_change with setting CAS."),
-  platform("POST", "/v1/admin/managed-releases/reset", "admin.managed_releases.reset", "managed_installer.settings", "managed_installer", null, "Platform admin only. Explicit restore of environment configuration; before/after and actor committed in managed_installer_change with setting CAS."),
   support("ALL", "/*", "request.pipeline", "Global middleware stack (observability, request id, headers, access log, CORS, sessionMiddleware, audit request capture, config token confinement)."),
   support("ALL", "/v1/*", "request.preclaim_scope", "preclaimScopeMiddleware: denies provisional agent users outside their bootstrap scope."),
   support("ALL", "/api/auth/scim/v2/*", "scim.diagnostics", "SCIM diagnostics middleware (timing logs only); concrete SCIM v2 routes are declared in ./org.ts."),
@@ -62,6 +60,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
 
   mcp("ALL", "/mcp", "mcp.transport"),
   mcp("ALL", "/mcp/agent", "mcp_agent.transport"),
+  mcp("ALL", "/mcp/agent-chat", "mcp_agent_chat.transport"),
   mcp("ALL", "/mcp/agent/connections/:connectionId", "mcp_agent.connection.proxy"),
   mcp("ALL", "/mcp/admin", "mcp_admin.transport"),
   mcp("ALL", "/mcp/public/apps/:appIdOrName", "mcp_public.app.server"),
@@ -73,24 +72,25 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   operational("/health", "health.check"),
   operational("/ready", "readiness.check"),
 
-  readOnly("/.well-known/oauth-authorization-server", "discovery.oauth_authorization_server.read", "platform.discovery", "discovery_document", null),
-  readOnly("/.well-known/oauth-authorization-server/api/auth", "discovery.oauth_authorization_server.issuer_suffix.read", "platform.discovery", "discovery_document", null),
-  readOnly("/api/auth/.well-known/oauth-authorization-server", "discovery.oauth_authorization_server.issuer_prefix.read", "platform.discovery", "discovery_document", null),
-  readOnly("/.well-known/openid-configuration", "discovery.openid_configuration.read", "platform.discovery", "discovery_document", null),
-  readOnly("/.well-known/openid-configuration/api/auth", "discovery.openid_configuration.issuer_suffix.read", "platform.discovery", "discovery_document", null),
-  readOnly("/api/auth/.well-known/openid-configuration", "discovery.openid_configuration.issuer_prefix.read", "platform.discovery", "discovery_document", null),
-  readOnly("/.well-known/oauth-protected-resource", "discovery.oauth_protected_resource.read", "platform.discovery", "discovery_document", null),
-  readOnly("/.well-known/oauth-protected-resource/mcp", "discovery.oauth_protected_resource.mcp.read", "platform.discovery", "discovery_document", null, "Root-anchored RFC 9728 path; not in MCP_CONSUMPTION_EXCLUSIONS."),
-  readOnly("/.well-known/oauth-protected-resource/mcp/agent", "discovery.oauth_protected_resource.mcp_agent.read", "platform.discovery", "discovery_document", null, "Root-anchored RFC 9728 path; not in MCP_CONSUMPTION_EXCLUSIONS."),
-  readOnly("/.well-known/oauth-protected-resource/mcp/admin", "discovery.oauth_protected_resource.mcp_admin.read", "platform.discovery", "discovery_document", null, "Root-anchored RFC 9728 path; not in MCP_CONSUMPTION_EXCLUSIONS."),
-  readOnly("/oauth/client-metadata.json", "discovery.oauth_client_metadata.read", "platform.discovery", "discovery_document", null),
-  readOnly("/docs", "api_docs.read", "platform.discovery", "api_document", null),
-  readOnly("/openapi.json", "api_docs.openapi.read", "platform.discovery", "api_document", null),
+  highVolume("/.well-known/oauth-authorization-server", "discovery.oauth_authorization_server.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/oauth-authorization-server/api/auth", "discovery.oauth_authorization_server.issuer_suffix.read", "platform.discovery", "discovery_document"),
+  highVolume("/api/auth/.well-known/oauth-authorization-server", "discovery.oauth_authorization_server.issuer_prefix.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/openid-configuration", "discovery.openid_configuration.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/openid-configuration/api/auth", "discovery.openid_configuration.issuer_suffix.read", "platform.discovery", "discovery_document"),
+  highVolume("/api/auth/.well-known/openid-configuration", "discovery.openid_configuration.issuer_prefix.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/oauth-protected-resource", "discovery.oauth_protected_resource.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/oauth-protected-resource/mcp", "discovery.oauth_protected_resource.mcp.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/oauth-protected-resource/mcp/agent", "discovery.oauth_protected_resource.mcp_agent.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/oauth-protected-resource/mcp/admin", "discovery.oauth_protected_resource.mcp_admin.read", "platform.discovery", "discovery_document"),
+  highVolume("/oauth/client-metadata.json", "discovery.oauth_client_metadata.read", "platform.discovery", "discovery_document"),
+  highVolume("/docs", "api_docs.read", "platform.discovery", "api_document"),
+  highVolume("/openapi.json", "api_docs.openapi.read", "platform.discovery", "api_document"),
   readOnly("/v1/config-blobs/schema/:formatVersion", "config_blob.schema.read", "platform.discovery", "api_document", null, "Public JSON Schema of the config blob format (envelope and area spec schemas); no organization, no flag, side-effect free."),
-  readOnly("/v1/app-version", "app_version.read", "platform.discovery", "app_version", null),
+  highVolume("/v1/app-version", "app_version.read", "platform.discovery", "app_version"),
+  readOnly("/v1/cloud-coding/gateway/helper.mjs", "cloud_coding.helper.download", "platform.discovery", "cloud_coding_helper", null, "Public static JavaScript with no credentials or organization data."),
   readOnly("/v1/orgs/sso/singleton", "auth.sso_singleton.read", "platform.discovery", "deployment", null),
   readOnly("/v1/auth/bootstrap/status", "auth.bootstrap.status.read", "platform.discovery", "deployment", null),
-  readOnly("/v1/features", "feature.deployment.list", "platform.discovery", "feature", null, "Public deployment-wide feature state (kill switch and operator locks, never organization overrides) for people without an organization; side-effect free."),
+  highVolume("/v1/features", "feature.deployment.list", "platform.discovery", "feature"),
   readOnly("/v1/install-config", "install_config.public.read", "install.distribution", "install_config", null, "Public deployment setup for desktop builds resolving pasted install links; any token is ignored and no organization is identified. Side-effect free."),
   readOnly("/v1/install/:platform", "install_page.redirect", "install.distribution", "install_artifact", "platform", "Redirects older token download links to the normal install page; side-effect free."),
 
@@ -121,17 +121,19 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   platform("GET", "/v1/dev/emails", "dev_email.list", "platform.dev", "dev_email", null, "devMode only (404 otherwise); exposes OTP codes and links."),
   platform("GET", "/v1/dev/emails/last", "dev_email.last.read", "platform.dev", "dev_email", null, "devMode only (404 otherwise)."),
 
-  readOnly("/v1/me", "user.read", "platform.user", "user", null),
+  highVolume("/v1/me", "user.read", "platform.user", "user"),
   userScoped("PATCH", "/v1/me/profile", "user.profile.update", "platform.user", "user", "audit/domain/account.ts", "Direct database update (no better-auth hook): the handler appends account.profile_updated (name before/after) to every organization where the user is an active member."),
   platform("GET", "/v1/me/sso-sign-in", "user.sso_sign_in.list", "platform.user", "organization", null, "Lists the caller's member organizations with ready SSO and their sign-in URLs, for re-authentication; no tenant is chosen."),
   platform("GET", "/v1/me/invitations", "user.invitation.list", "platform.user", "invitation", null, "Lists pending invitations addressed to the caller's verified email; no tenant until one is accepted."),
-  platform("GET", "/v1/me/orgs", "user.organization.list", "platform.user", "organization", null, "Lists the caller's memberships; may hydrate the session active org."),
+  highVolume("/v1/me/orgs", "user.organization.list", "platform.user", "organization"),
   userScoped("POST", "/v1/me/active-organization", "session.active_organization.update", "platform.user", "auth_session", "audit/domain/sessions.ts", "The handler appends session.organization_entered in the destination organization only (membership verified); the previous organization is never recorded and an unchanged organization records nothing. Automatic active-organization repair (GET /v1/me/orgs, resolveUserOrganizationsMiddleware) is not a user switch and records nothing."),
   platform("POST", "/v1/me/send-download-link", "user.download_link.send", "platform.user", "user", null, "Sends a download link email to the caller (Resend)."),
+  platform("POST", "/v1/download-link", "download_link.send", "platform.discovery", "download_link", null, "Public, rate limited per address, per email and deployment-wide; emails the fixed desktop download link to an address typed on the website. The address is never recorded."),
   platform("POST", "/v1/org", "organization.create", "platform.user", "organization", null, "Creates a new org; no tenant exists before the handler and the new org has no audit rollout."),
   platform("POST", "/v1/bootstrap/workspace", "workspace.bootstrap.create", "workspace.bootstrap", "workspace_bootstrap", null, "Public, rate limited; creates a provisional org and returns a preclaim assertion."),
 
   platform("POST", "/internal/audit/usage/refresh", "audit.usage.refresh", "platform.maintenance", "audit_usage", null, "Called by the den-audit-usage cron (Helm CronJob, Render cron job). Recomputes every organization's audit_state totals from stored rows; no organization activity, so platform evidence only."),
+  platform("POST", "/internal/audit/retention/prune", "audit.retention.prune", "platform.maintenance", "audit_retention", null, "Called by operators or maintenance crons. Runs bounded batched pruning of expired platform_audit_event rows, delete_oldest organization audit operations, and expired oauthAccessToken rows; platform evidence only."),
   platform("POST", "/internal/github/reconcile/run", "connector.github.reconcile.run", "platform.maintenance", "github_reconcile", null, "Called by the den-github-reconcile cron (Helm CronJob, Render cron job). Checks due GitHub connector targets for new commits across organizations and queues resyncs; each resulting sync records its own connector_sync.completed job outcome, so platform evidence only."),
 
   platform("GET", "/v1/admin/services", "platform.service_readiness.read", "platform.admin", "service_readiness", null, `${ADMIN} Cached diagnostics; stale-while-revalidate schedules read-only outbound probes through bounded durable admission (not a pure metadata read). No credentials or upstream error bodies.`),
@@ -158,6 +160,10 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   readOnly("/v1/admin/free-auto/safety-cases/:caseId", "platform.free_auto_safety_case.inspect", "platform.admin", "free_auto_safety_case", "caseId", ADMIN),
   platform("POST", "/v1/admin/free-auto/safety-cases/import", "platform.free_auto_safety_case.import", "platform.admin", "free_auto_safety_case", null, ADMIN),
   platform("POST", "/v1/admin/free-auto/safety-cases/:caseId/decision", "platform.free_auto_safety_case.decide", "platform.admin", "free_auto_safety_case", "caseId", ADMIN),
+  readOnly("/v1/admin/users/:userId/workspace-limit", "platform.workspace_create_limit.read", "platform.admin", "user", "userId", ADMIN),
+  readOnly("/v1/admin/limits/workspace-creation", "platform.workspace_create_limit.rules.read", "platform.admin", "workspace_create_limit_rule", null, ADMIN),
+  platform("PUT", "/v1/admin/limits/workspace-creation/rules", "platform.workspace_create_limit.rule.set", "platform.admin", "workspace_create_limit_rule", null, `${ADMIN} Adds or replaces one per-email or per-domain workspace creation limit (workspace_create_limit_rule). The admin MCP tool den_set_workspace_limit_rule makes the same change (method SERVICE, route service:workspace_create_limit.rule.set).`),
+  platform("DELETE", "/v1/admin/limits/workspace-creation/rules/:scope/:value", "platform.workspace_create_limit.rule.remove", "platform.admin", "workspace_create_limit_rule", "value", ADMIN),
   readOnly("/v1/admin/users/:userId/funded-model-suspensions", "platform.funded_models.inspect", "platform.admin", "user", "userId", ADMIN),
   platform("POST", "/v1/admin/users/:userId/funded-model-suspensions", "platform.funded_models.suspend", "platform.admin", "user", "userId", ADMIN),
   platform("POST", "/v1/admin/users/:userId/funded-model-suspensions/release", "platform.funded_models.release", "platform.admin", "user", "userId", ADMIN),
@@ -166,10 +172,21 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   platform("GET", "/v1/admin/mcp-registration", "platform.mcp_registration.read", "platform.admin", "platform_report", null, ADMIN),
   platform("POST", "/v1/admin/mcp-registration/check", "platform.mcp_registration.check", "platform.admin", "platform_report", null, `${ADMIN} Reads preset providers' sign-in metadata and, when asked, registers and deletes a test OAuth client with them.`),
   platform("GET", "/v1/admin/free-auto/conversions", "platform.free_auto_conversions.read", "platform.admin", "platform_report", null, ADMIN),
+  platform("GET", "/v1/admin/support-triage/linear/teams", "platform.support_triage.linear.teams", "platform.admin", "support_triage", null, ADMIN),
+  platform("PUT", "/v1/admin/support-triage/settings/linear", "platform.support_triage.linear.update", "platform.admin", "support_triage", null, ADMIN),
+  platform("GET", "/v1/admin/harness-feedback/linear/teams", "platform.harness_feedback.linear.teams", "platform.admin", "harness_feedback", null, ADMIN),
+  platform("PUT", "/v1/admin/harness-feedback/settings/linear", "platform.harness_feedback.linear.update", "platform.admin", "harness_feedback", null, ADMIN),
+  platform("GET", "/v1/admin/support-triage/settings", "platform.support_triage.settings.read", "platform.admin", "support_triage", null, ADMIN),
+  platform("PUT", "/v1/admin/support-triage/settings", "platform.support_triage.settings.update", "platform.admin", "support_triage", null, ADMIN),
+  platform("POST", "/v1/admin/support-triage/plain/test", "platform.support_triage.plain.test", "platform.admin", "support_triage", null, ADMIN),
+  platform("POST", "/v1/admin/support-triage/slack/test", "platform.support_triage.slack.test", "platform.admin", "support_triage", null, ADMIN),
+  platform("POST", "/v1/admin/support-triage/slack/leads/test", "platform.support_triage.slack_leads.test", "platform.admin", "support_triage", null, ADMIN),
+  platform("GET", "/v1/admin/support-triage/threads", "platform.support_triage.threads.read", "platform.admin", "support_triage", null, ADMIN),
   platform("GET", "/v1/admin/harness-feedback", "platform.harness_feedback.read", "platform.admin", "harness_feedback", null, ADMIN),
   platform("GET", "/v1/admin/harness-feedback/reports/:organizationId/:reportId", "platform.harness_feedback.report.read", "platform.admin", "harness_feedback", "reportId", ADMIN),
   platform("GET", "/v1/admin/harness-feedback/:organizationId/:groupId", "platform.harness_feedback.group.read", "platform.admin", "harness_feedback", "groupId", ADMIN),
   platform("POST", "/v1/admin/harness-feedback/:organizationId/:groupId/retry", "platform.harness_feedback.group.retry", "platform.admin", "harness_feedback", "groupId", ADMIN),
+  platform("POST", "/v1/admin/harness-feedback/reclassify", "platform.harness_feedback.reclassify", "platform.admin", "harness_feedback", null, ADMIN),
   platform("GET", "/v1/admin/harness-feedback/settings", "platform.harness_feedback.settings.read", "platform.admin", "harness_feedback", null, ADMIN),
   platform("PUT", "/v1/admin/harness-feedback/settings/slack", "platform.harness_feedback.slack.set", "platform.admin", "harness_feedback", null, ADMIN),
   platform("DELETE", "/v1/admin/harness-feedback/settings/slack", "platform.harness_feedback.slack.clear", "platform.admin", "harness_feedback", null, ADMIN),

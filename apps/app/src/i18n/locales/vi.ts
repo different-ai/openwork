@@ -645,6 +645,7 @@ export default {
   "settings.update_last_checked": "Kiểm tra lần cuối {time}",
   "settings.update_published": "Phát hành {date}",
   "settings.update_ready_version": "Sẵn sàng cài đặt: v{version}",
+  "settings.update_unsupported_os": "Phiên bản macOS này không còn được hỗ trợ bởi các bản cập nhật OpenWork mới.",
   "settings.update_uptodate": "Đã cập nhật mới nhất",
   "settings.updates_desktop_only": "Cập nhật chỉ khả dụng trong ứng dụng desktop.",
   "settings.updates_not_supported": "Cập nhật không được hỗ trợ trong môi trường này.",

@@ -1,7 +1,7 @@
-import type { Hono } from "hono"
+import { personalAgentOperationRefusal } from "../personal-agents/builtin-connection.js"
 import { createInternalCapabilityConnectorHeader, createInternalMcpPrincipalHeader, INTERNAL_CAPABILITY_CONNECTOR_HEADER } from "../session.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
-import type { McpToolOperation } from "./catalog.js"
+import type { InternalApp, McpToolOperation } from "./catalog.js"
 import { requiredScopeForMethod } from "./policy.js"
 import { buildRestToolContent } from "./tool-content.js"
 
@@ -110,14 +110,24 @@ export type McpOperationResult = {
 }
 
 export async function invokeMcpOperation(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   operation: McpToolOperation
   principal: McpPrincipal
   nativeConnectionId?: string
+  nativeConnectionName?: string
   toolInput: ToolInput
   includePayload?: boolean
 }): Promise<McpOperationResult> {
+  const refusal = await personalAgentOperationRefusal({
+    scopes: input.principal.scopes,
+    organizationId: input.principal.organizationId,
+    userId: input.principal.userId,
+    operation: input.operation,
+    toolInput: { path: input.toolInput.path, body: normalizeToolBody(input.toolInput.body) },
+    ...(input.nativeConnectionId ? { connection: { id: input.nativeConnectionId, name: input.nativeConnectionName ?? input.nativeConnectionId } } : {}),
+  })
+  if (refusal) return { isError: true, content: [{ type: "text", text: JSON.stringify(refusal) }], payload: refusal }
   const requiredScope = requiredScopeForMethod(input.operation.method)
   if (!input.principal.scopes.has(requiredScope)) {
     return {

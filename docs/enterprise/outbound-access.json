@@ -66,11 +66,11 @@
     {
       "host": "app.daytona.io",
       "kind": "fetched",
-      "components": ["desktop"],
-      "purpose": "Daytona control API for computer use on an explicitly configured existing Linux sandbox, only when remote computers are enabled.",
+      "components": ["desktop", "server"],
+      "purpose": "Daytona control API for an existing configured Linux sandbox or a registered computer selected for an OpenWork chat.",
       "requirement": "opt-in",
       "blockedEffect": "The configured Daytona computer cannot connect; local computer use and other targets are unaffected.",
-      "override": "OPENWORK_COMPUTER_DAYTONA_SANDBOX / DAYTONA_API_URL"
+      "override": "OPENWORK_COMPUTER_DAYTONA_SANDBOX / DAYTONA_API_URL / DAYTONA_TARGET"
     },
     {
       "host": "app.openwork.software",
@@ -300,11 +300,11 @@
     {
       "host": "us.i.posthog.com",
       "kind": "fetched",
-      "components": ["renderer"],
-      "purpose": "Optional product analytics endpoint when analytics are enabled and a PostHog key is configured.",
+      "components": ["renderer", "den"],
+      "purpose": "Optional product analytics endpoint when analytics are enabled and a PostHog key is configured. Den sends product events (ids and categories only, no emails or names) only when POSTHOG_KEY is set.",
       "requirement": "optional",
       "blockedEffect": "Analytics events are dropped silently; user-facing app behavior is unaffected.",
-      "override": "VITE_OPENWORK_POSTHOG_HOST; users can disable analytics with the analyticsEnabled preference"
+      "override": "VITE_OPENWORK_POSTHOG_HOST; users can disable analytics with the analyticsEnabled preference. Den: POSTHOG_HOST, or leave POSTHOG_KEY unset to send nothing"
     },
     {
       "host": "www.google.com",

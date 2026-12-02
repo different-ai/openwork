@@ -8,6 +8,9 @@ import { remoteSessionStatusResultSchema, type RemoteSessionStatusRequest } from
 import { workbotAccessFailureSchema, type WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { RemoteDeviceWorkbotReport } from "@openwork/types/den/remote-devices"
 import type { Tokens } from "./sealed.js"
+import type { CloudCodingPushDecisionInput } from "@openwork/types/den/cloud-coding"
+
+export const workbotApprovalPath = "/v1/workbot/cloud-coding/approvals"
 
 export const WORKBOT_CLIENT_ID = "openwork-workbot"
 export const SIGN_IN_ONLY_PARAM = "openwork_sign_in_only"
@@ -52,6 +55,7 @@ export const denSessionSchema = z.object({
   browser: z.boolean().default(false),
   browserDemonstrations: z.boolean().default(false),
   browserRecovery: z.boolean().default(false),
+  workbotDifferently: z.boolean().default(false),
   calendar: z.boolean().optional(),
   documents: z.boolean().default(false),
   workspaceAssistant: z.boolean().default(false),
@@ -59,6 +63,7 @@ export const denSessionSchema = z.object({
   usageRecovery: z.boolean().default(false),
   activationChecklist: z.boolean().default(true),
   sideChats: z.boolean().default(false),
+  conversationMentions: z.boolean().default(false),
   calmChat: z.boolean().default(false),
   model: z.string().nullable().default(null),
   verifyModel: z.boolean().default(false),
@@ -256,9 +261,14 @@ export function createDen(options: { apiUrl: string; publicUrl: string; serviceT
     callApp: (accessToken: string, appId: string, name: string, args: Record<string, unknown>) =>
       withApp(accessToken, appId, (client) => client.callTool({ name, arguments: args }, undefined, { timeout: TIMEOUT_MS })),
     modelRecovery: (accessToken: string) => authorized("GET", "/v1/workbot/model-recovery", accessToken),
+    cloudCodingApprovals: (accessToken: string) => authorized("GET", workbotApprovalPath, accessToken),
+    cloudCodingApproval: (accessToken: string, id: string) => authorized("GET", `${workbotApprovalPath}/${encodeURIComponent(id)}`, accessToken),
+    decideCloudCodingApproval: (accessToken: string, id: string, body: CloudCodingPushDecisionInput) =>
+      authorized("POST", `${workbotApprovalPath}/${encodeURIComponent(id)}/decision`, accessToken, body),
     activation: (accessToken: string) => authorized("GET", "/v1/workbot/activation", accessToken),
     activationEvent: (accessToken: string, body: unknown) => authorized("POST", "/v1/workbot/activation/events", accessToken, body),
     devices: (accessToken: string) => authorized("GET", "/v1/workbot/devices", accessToken),
+    sessions: (accessToken: string) => authorized("GET", "/v1/workbot/sessions", accessToken),
     reportComputer: (accessToken: string, report: RemoteDeviceWorkbotReport) => authorized("POST", "/v1/workbot/devices/computer", accessToken, report, DEVICE_REPORT_TIMEOUT_MS),
     async authorizeUrl(input: { state: string; chooseWorkspace?: boolean; signInOnly?: boolean } & ({ verifier: string } | { challenge: string })) {
       const { authorizationEndpoint, resource } = await discover()

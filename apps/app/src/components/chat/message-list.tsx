@@ -29,7 +29,7 @@ import {
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { isElectronRuntime } from "@/app/lib/runtime-env"
-import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
+import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types"
 import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
@@ -55,6 +55,9 @@ import {
   automationProposalCalls,
   automationProposalsInParts,
   isAutomationProposalToolPart,
+  isPersonalAgentProposalToolPart,
+  personalAgentProposalCalls,
+  personalAgentProposalsInParts,
   OpenWorkAutomationProposalTool,
 } from "@/components/tools/openwork-automation-proposal"
 import { QuestionTool, questionToolAnswers } from "@/components/tools/question"
@@ -250,7 +253,7 @@ function isReservedConnectionQuestionPart(part: ToolUIPart | DynamicToolUIPart):
 }
 
 const ToolMessageInner = ({ part }: ToolMessageProps) => {
-  const { connectorIdentities, onMcpReconnect, onMcpReopenAuthorization, connectionQuestionToolCallId, getConnectionDecision } = useMessageList()
+  const { connectorIdentities, onMcpReconnect, onMcpReopenAuthorization, connectionQuestionToolCallId, getConnectionDecision, renderAgentProposal } = useMessageList()
   const pinnedRemoteThreads = React.useContext(PinnedRemoteThreadsContext)
   const pinnedQuestions = React.useContext(PinnedQuestionsContext)
   const pinnedProposals = React.useContext(PinnedAutomationProposalsContext)
@@ -271,7 +274,9 @@ const ToolMessageInner = ({ part }: ToolMessageProps) => {
     return start ? [{ start, call }] : []
   }) : []
   const foldTool = appPanelFold && lifecycle !== "waiting" && !connectionCardParts.has(part.toolCallId) && !promptCall && !isTaskToolPart(part)
-  const proposalCalls = calls && part.type === "dynamic-tool" ? automationProposalCalls(part) : []
+  const proposalCalls = calls && part.type === "dynamic-tool"
+    ? [...automationProposalCalls(part), ...(renderAgentProposal ? personalAgentProposalCalls(part) : [])]
+    : []
   const proposals = proposalCalls.filter((call) => !pinnedProposals.has(call.toolCallId))
   if (foldTool && !remoteStart && remoteStarts.length === 0 && proposals.length === 0) return null
 
@@ -288,7 +293,7 @@ const ToolMessageInner = ({ part }: ToolMessageProps) => {
         <div className="flex min-w-0 flex-col gap-1">
           {!foldTool && <CodeModeTool part={part} calls={calls.filter((call) => !started.has(call.toolCallId))} lifecycle={lifecycle} connectors={connectorIdentities} />}
           {promptCall && <CredentialPromptCard part={promptCall} continueToolCallId={part.toolCallId} />}
-          {proposals.map((call) => <OpenWorkAutomationProposalTool key={call.toolCallId} part={call} />)}
+          {proposals.map((call) => <ProposalCard key={call.toolCallId} part={call} />)}
           {remoteStarts.filter(({ call }) => !pinnedRemoteThreads.has(call.toolCallId))
             .map(({ start, call }) => <RemoteThreadRunLine key={start.key} start={start} part={call} />)}
         </div>
@@ -371,8 +376,8 @@ const ToolMessageInner = ({ part }: ToolMessageProps) => {
     return pinnedQuestions.has(part.toolCallId) ? null : <QuestionTool part={part} />
   }
 
-  if (part.type === "dynamic-tool" && isAutomationProposalToolPart(part)) {
-    return pinnedProposals.has(part.toolCallId) ? null : <OpenWorkAutomationProposalTool part={part} />
+  if (part.type === "dynamic-tool" && (isAutomationProposalToolPart(part) || (renderAgentProposal && isPersonalAgentProposalToolPart(part)))) {
+    return pinnedProposals.has(part.toolCallId) ? null : <ProposalCard part={part} />
   }
 
   if (part.type === "dynamic-tool" && connectionCardParts.has(part.toolCallId)) {
@@ -402,6 +407,12 @@ const ToolMessageInner = ({ part }: ToolMessageProps) => {
       onReopenAuthorization={onMcpReopenAuthorization}
     />
   )
+}
+
+function ProposalCard({ part }: { part: DynamicToolUIPart }) {
+  const { renderAgentProposal } = useMessageList()
+  if (isPersonalAgentProposalToolPart(part)) return renderAgentProposal?.(part) ?? null
+  return <OpenWorkAutomationProposalTool part={part} />
 }
 
 const isEmptyMessage = (message: UIMessage): boolean => message.parts.length === 0
@@ -633,7 +644,7 @@ type AssistantMessageProps = {
 
 const AssistantMessage = React.memo(
   ({ message, isStreaming, hideReasoning }: AssistantMessageProps) => {
-    const { showThinking, highlightQuery, onRunCommand } = useMessageList()
+    const { showThinking, highlightQuery, onRunCommand, assistantBubbles } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
     const assistantRenderGroups = React.useMemo(
       () => {
@@ -655,7 +666,9 @@ const AssistantMessage = React.memo(
               return (
                 <div key={`text-${index}`} className="flex min-w-0 items-start gap-2">
                   <MessageContent
-                    className="text-foreground prose w-full min-w-0 flex-1 rounded-lg bg-transparent p-0"
+                    className={assistantBubbles
+                      ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+                      : "text-foreground prose w-full min-w-0 flex-1 rounded-lg bg-transparent p-0"}
                     markdown
                     sessionReferences
                     githubReferences
@@ -929,12 +942,28 @@ function renderUserText(text: string, highlightQuery: string | undefined, refere
   return nodes
 }
 
+const FOLLOW_UP_WAITING_DELAY_MS = 600
+
+function FollowUpWaitingStatus() {
+  return (
+    <span
+      role="status"
+      data-follow-up-waiting
+      className="px-1 text-xs text-muted-foreground animate-in fade-in duration-200"
+      style={{ animationDelay: `${FOLLOW_UP_WAITING_DELAY_MS}ms`, animationFillMode: "backwards" }}
+    >
+      {t("session.follow_up_waiting")}
+    </span>
+  )
+}
+
 const UserMessage = React.memo(
   ({ message }: UserMessageProps) => {
-    const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly } = useMessageList()
+    const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly, waitingFollowUpIds } = useMessageList()
     const references = useSessionReferencesMaybe()
     const wall = messageAutoAccessWall(message.metadata)
     const { sessionId, workspaceId } = useMessageList()
+    const waitingForStep = waitingFollowUpIds.includes(message.id)
     const { onOpenTarget } = useOpenTargets()
     const openLink = (event: React.MouseEvent) => {
       if (event.defaultPrevented || !onOpenTarget || !(event.target instanceof Element)) return
@@ -1011,36 +1040,37 @@ const UserMessage = React.memo(
                     })}
                   </MessageContent>
                 ) : null}
+                {waitingForStep ? <FollowUpWaitingStatus /> : null}
                 {!wall && (
                   <MessageActions
                     className="flex items-center gap-0 opacity-0 transition-opacity duration-150 group-hover:opacity-100 max-lg:opacity-100 pointer-coarse:opacity-100"
                   >
                     <MessageTimestamp message={message} className="mr-1.5" />
                     <CopyMessageButton messages={[message]} />
-                    {messageText ? (
+                    {!readOnly && messageText ? (
                       <MessageAction tooltip="Edit message">
                         <Button
                           variant="ghost"
                           size="icon"
                           aria-label="Edit message"
-                          disabled={readOnly}
                           onClick={editMessage}
                         >
                           <Pencil />
                         </Button>
                       </MessageAction>
                     ) : null}
-                    <MessageAction tooltip="Revert">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Revert"
-                        disabled={readOnly}
-                        onClick={() => onRevertToUserMessage(message.id)}
-                      >
-                        <Undo2 />
-                      </Button>
-                    </MessageAction>
+                    {!readOnly ? (
+                      <MessageAction tooltip="Revert">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Revert"
+                          onClick={() => onRevertToUserMessage(message.id)}
+                        >
+                          <Undo2 />
+                        </Button>
+                      </MessageAction>
+                    ) : null}
                   </MessageActions>
                 )}
               </div>
@@ -1075,7 +1105,8 @@ const MessageComponent = React.memo(
           resumePrompt={presentation?.recoveryPrompt}
           canRetry={isLastMessage && !isStreaming}
           technicalDetails={presentation?.technicalDetails}
-          gatewayConnectUrl={presentation?.kind === "gateway-auth-required" || presentation?.kind === "provider-credentials" ? presentation.connectUrl ?? null : undefined}
+          showConnect={presentation?.kind === "gateway-auth-required" || presentation?.kind === "provider-credentials"}
+          gatewayAuthorization={presentation?.gatewayAuthorization}
           gatewaySelectionRequired={presentation?.kind === "gateway-selection-required"}
           changeModel={presentation !== null && ["provider-access-denied", "provider-unavailable", "provider-unreachable", "model-unavailable", "rate-limited", "gateway-usage-limit", "conversation-too-long", "attachment-unsupported"].includes(presentation.kind)}
         />
@@ -1199,12 +1230,13 @@ interface ErrorMessageProps {
   resumePrompt?: string | null
   canRetry?: boolean
   technicalDetails?: string | null
-  gatewayConnectUrl?: string | null
+  showConnect?: boolean
+  gatewayAuthorization?: GatewayModelAuthorization
   gatewaySelectionRequired?: boolean
   changeModel?: boolean
 }
 
-function ErrorMessage({ error, description, showDescriptionOnResume, resumePrompt, canRetry = true, technicalDetails, gatewayConnectUrl, gatewaySelectionRequired, changeModel }: ErrorMessageProps) {
+function ErrorMessage({ error, description, showDescriptionOnResume, resumePrompt, canRetry = true, technicalDetails, showConnect, gatewayAuthorization, gatewaySelectionRequired, changeModel }: ErrorMessageProps) {
   const { onResumeInterrupted, dispatchAction, sessionId } = useMessageList()
   const selection = error?.includes("gateway_selection_required") ? presentOpencodeSessionError(error) : null
   const displayError = selection?.title ?? error
@@ -1220,15 +1252,17 @@ function ErrorMessage({ error, description, showDescriptionOnResume, resumePromp
       technicalDetails={displayTechnicalDetails}
       onRetry={canRetry && resumable && resumePrompt ? () => onResumeInterrupted?.(resumePrompt) : undefined}
       retryTestId="session-error-resume"
-      actions={gatewaySelectionRequired || selection || changeModel || gatewayConnectUrl !== undefined ? <>
+      actions={gatewaySelectionRequired || selection || changeModel || showConnect ? <>
         {gatewaySelectionRequired || selection ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-selection"
           onClick={() => openAlternativeModelPicker(sessionId)}>
           Choose group and credential set
         </Button> : null}
         {changeModel && !gatewaySelectionRequired && !selection ? <Button variant="ghost" size="xs"
           onClick={() => openAlternativeModelPicker(sessionId)}>Change model</Button> : null}
-        {gatewayConnectUrl !== undefined ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-connect"
-          onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>Connect</Button> : null}
+        {showConnect ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-connect"
+          onClick={() => dispatchAction(gatewayAuthorization
+            ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
+            : { target: "settings", action: "open", section: "providers" })}>Connect</Button> : null}
       </> : null} />
   )
 }
@@ -1389,11 +1423,12 @@ function collectAnsweredQuestions(items: UIMessageWithIndex[]) {
     isToolUIPart(part) && isQuestionToolPart(part) && !isReservedConnectionQuestionPart(part) && questionToolAnswers(part) ? [part] : []))
 }
 
-function collectAutomationProposals(items: UIMessageWithIndex[]): DynamicToolUIPart[] {
+function collectAutomationProposals(items: UIMessageWithIndex[], withAgentProposals: boolean): DynamicToolUIPart[] {
   const proposals = new Map<string, DynamicToolUIPart>()
   for (const { message } of items) {
     if (message.role !== "assistant" || isSessionErrorMessage(message)) continue
     for (const part of automationProposalsInParts(message.parts)) proposals.set(part.toolCallId, part)
+    if (withAgentProposals) for (const part of personalAgentProposalsInParts(message.parts)) proposals.set(part.toolCallId, part)
   }
   return [...proposals.values()]
 }
@@ -1428,7 +1463,7 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId } = useMessageList()
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal } = useMessageList()
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
   const newestAppCalls = React.useMemo(() => new Set(newestAppCallIds.split("\n")), [newestAppCallIds])
   const lastItem = items[items.length - 1]
@@ -1543,7 +1578,7 @@ function MessageGroup({
   const pinnedRemoteIds = pinnedRemoteThreads.length > 0 ? new Set(pinnedRemoteThreads.map(({ part }) => part.toolCallId)) : NO_PINNED_REMOTE_THREADS
   const answeredQuestions = collapseSteps ? collectAnsweredQuestions(stepItems) : []
   const answeredQuestionIds = answeredQuestions.length > 0 ? new Set(answeredQuestions.map((part) => part.toolCallId)) : NO_PINNED_QUESTIONS
-  const pinnedProposals = collectAutomationProposals(items)
+  const pinnedProposals = collectAutomationProposals(items, Boolean(renderAgentProposal))
   const pinnedProposalIds = pinnedProposals.length > 0 ? new Set(pinnedProposals.map((part) => part.toolCallId)) : NO_PINNED_PROPOSALS
   const replyStartedAt = stepsStartedAt ?? (lastRealItem ? getMessageCreated(lastRealItem.message) : null)
   const stepCountLabel = stepRowCount ? `${stepRowCount} ${stepRowCount === 1 ? "step" : "steps"}` : null
@@ -1669,7 +1704,7 @@ function MessageGroup({
       {renderItems(proseItems, stepItems.length, collapseSteps || panelLive)}
       {pinnedProposals.map((part) => (
         <Message key={`automation-proposal-${part.toolCallId}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
-          <OpenWorkAutomationProposalTool part={part} />
+          <ProposalCard part={part} />
         </Message>
       ))}
       {computerHistory ? <Message className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
@@ -1775,6 +1810,7 @@ interface MessageListProps {
   viewport?: MessageListViewport
   sessionErrorHandled?: boolean
   trailing?: React.ReactNode
+  fallbackRunStartedAt?: number | null
 }
 
 export function shouldShowMessageListLoading(status: ThreadStatus, messageCount: number) {
@@ -1786,7 +1822,7 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
   return status === "submitted" || status === "streaming" || status === "retrying"
 }
 
-export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing }: MessageListProps) {
+export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, fallbackRunStartedAt = null }: MessageListProps) {
   const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
@@ -1830,7 +1866,12 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
   const activityActive = runActive || tasks.length > 0
   const runStartedAtRef = React.useRef<number | null>(null)
   const [runElapsedSeconds, setRunElapsedSeconds] = React.useState(0)
-  const runStartedAt = React.useMemo(() => runActive ? getRunStartedAt(messages) : null, [messages, runActive])
+  const inferredRunStartedAt = React.useMemo(() => runActive ? getRunStartedAt(messages) : null, [messages, runActive])
+  const runStartedAt = runActive
+    ? (inferredRunStartedAt !== null && fallbackRunStartedAt !== null
+        ? Math.max(inferredRunStartedAt, fallbackRunStartedAt)
+        : (inferredRunStartedAt ?? fallbackRunStartedAt ?? null))
+    : null
   React.useEffect(() => {
     if (!activityActive) {
       runStartedAtRef.current = null

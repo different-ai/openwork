@@ -33,6 +33,52 @@ export type Flags = {
   limit?: string
   cursor?: string
   format?: string
+  everyone: boolean
+  all: boolean
+  teams?: string
+  file?: string
+  brief?: string
+  briefFile?: string
+  connectors?: string
+  budget?: string
+  per?: string
+  instructions?: string
+  at?: string
+  on?: string
+  eventOnly?: boolean
+  timezone?: string
+  provider?: string
+  credentialSet?: string
+  credentials?: string
+  url?: string
+  auth?: string
+  routine?: string
+  size?: string
+  agent?: string
+  channel?: string
+  as?: string
+  allow?: string
+  block?: string
+  ask?: string
+  run?: string
+  filter?: string
+  reset: boolean
+  storage?: string
+  input?: string
+  workflow?: string
+  lock: boolean
+  unlock: boolean
+  pending: boolean
+  host?: string
+  connector?: string
+  command?: string
+  boundary?: string
+  header?: string
+  prefix?: string
+  envVar?: string
+  rule?: string
+  challenge?: string
+  approval?: string
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }
@@ -46,6 +92,12 @@ export function oneArg(context: Context, name: string): string {
 
 export function splitList(value: string | undefined): string[] {
   return (value ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry !== "")
+}
+
+export function twoArgs(context: Context, first: string, second: string): [string, string] {
+  const [one, two, ...rest] = context.args
+  if (!one || !two || rest.length) throw new CliError("usage", `Expected ${first} and ${second}.`)
+  return [one, two]
 }
 
 export function noArgs(context: Context): void {

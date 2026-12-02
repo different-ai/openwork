@@ -24,6 +24,7 @@ dev, or demo work. Names follow `<lifecycle>-<surface>`:
 | `preview-app-web` | The web app plus the server it needs (local, private Daytona URL, Freestyle). |
 | `acme-web` | The seeded Acme demo stack: Den, AI Gateway, and the web app. |
 | `preview-workbot` | Workbot with Den sign-in and the headless runner: the seeded Acme org, Workbot turned on. `-- --calendar` adds the owner's seeded Automations, model choices and mock meetings for Workbot's Calendar. `-- --open-workplace` (local) makes Open Outlook, Open Calendar and Open Drive each person's Microsoft 365 through Den's real connector: Alex and Casey each get their own, already connected, and Workbot's turns run through the AI Gateway on a scripted model that really calls those tools (`--live` for a real model). |
+| `preview-agents` | Agents in the desktop app (local): the Acme Den with Agents and tool permissions on, the headless runner behind the organization's AI Gateway on a real model, a signed-in desktop window, and three seeded agents (one with a routine, one with apps only, one with no job yet). Needs a model key: `ANTHROPIC_API_KEY`, or an Infisical login. |
 | `dev-app-web` | Your working tree as the local server plus web app (`pnpm dev:headless-web`). |
 | `live-desktop`, `live-app-web` | Source desktop or web app on your installed production state. |
 
@@ -93,6 +94,16 @@ distribution. The CLI fingerprints the resolved source and seed with the rest
 of the invocation. Daytona scripts that use `resolvePlace()` also pin an omitted
 source to the current `origin/dev` commit before adoption rather than silently
 reusing an older branch tip.
+
+For a real agent turn in a remote web preview, append `-- --live-model <development-vercel-team-id>` to the usual `preview-app-web` launch, for example:
+
+```sh
+pnpm world up preview-app-web --place daytona --source ref:dev --stage live-test --detach -- --live-model "$DEV_VERCEL_TEAM_ID"
+```
+
+Use `--place freestyle` for Freestyle. The controller needs a Vercel CLI login authorized to create AI Gateway keys for the development team. Daytona also needs an API-key CLI profile or a scoped `DAYTONA_API_KEY` and `DAYTONA_API_URL` for private file uploads.
+
+Each preview gets a separate $1 lifetime budget and a key that expires with the preview. Teardown revokes it. Use a trusted source revision and keep the preview private. Code with guest administrator access is inside the credential boundary. A guest-local relay holds the key and forwards requests for the selected model. The launcher prints the model and usage key ID. GPT-6 Luna is the default. To select another model available on the development account, append `--model <provider/model>`. Omit the live-model option for the ordinary preview.
 
 ## App settings
 

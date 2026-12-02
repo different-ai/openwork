@@ -206,13 +206,16 @@ export function resolvePluginArchGrantRole(input: {
   grants: GrantRow[]
   memberId: MemberId
   teamIds: TeamId[]
+  includeOrgWide?: boolean
 }) {
   const teamIds = new Set(input.teamIds)
   let resolved: PluginArchRole | null = null
 
   for (const grant of input.grants) {
     if (grant.removedAt) continue
-    const applies = grant.orgWide || grant.orgMembershipId === input.memberId || (grant.teamId ? teamIds.has(grant.teamId) : false)
+    const applies = (input.includeOrgWide !== false && grant.orgWide)
+      || grant.orgMembershipId === input.memberId
+      || (grant.teamId ? teamIds.has(grant.teamId) : false)
     if (!applies) continue
     resolved = maxRole(resolved, grant.role)
   }

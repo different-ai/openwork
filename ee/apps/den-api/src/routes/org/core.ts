@@ -1,8 +1,11 @@
+import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
+import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
+import { WorkspaceLimitReachedError, recordWorkspaceLimitReached, workspaceLimitReachedSchema } from "../../workspace-create-limit.js"
 import { deploymentCapabilitiesSchema } from "@openwork/types/den/deployment-capabilities"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { OrganizationTable, ScimProviderTable, SsoConnectionTable } from "@openwork-ee/den-db/schema"
+import { OrganizationTable, SandboxOrganizationTable, ScimProviderTable, SsoConnectionTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
@@ -402,7 +405,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         201: jsonResponse("Organization created successfully.", organizationResponseSchema),
         400: jsonResponse("The organization creation request body was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to create an organization.", unauthorizedSchema),
-        403: jsonResponse("API keys cannot create organizations.", forbiddenSchema),
+        403: jsonResponse("API keys cannot create organizations, or the person reached their workspace limit.", forbiddenSchema.or(workspaceLimitReachedSchema)),
         409: jsonResponse("Organization creation is disabled in single-org mode.", singleOrgModeSchema),
       },
     }),
@@ -419,10 +422,15 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
     const user = c.get("user")
     const input = c.req.valid("json")
 
-    const organizationId = await createOrganizationForUser({
-      userId: normalizeDenTypeId("user", user.id),
-      name: input.name,
-    })
+    const userId = normalizeDenTypeId("user", user.id)
+    let organizationId: Awaited<ReturnType<typeof createOrganizationForUser>>
+    try {
+      organizationId = await createOrganizationForUser({ userId, name: input.name, enforceCreateLimit: true })
+    } catch (error) {
+      if (!(error instanceof WorkspaceLimitReachedError)) throw error
+      await recordWorkspaceLimitReached({ requestId: c.get("requestId"), method: "POST", route: "/v1/org", userId })
+      return c.json(error.body, 403)
+    }
 
     await setRequestActiveOrganization(c, organizationId)
 
@@ -686,6 +694,23 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       })
     },
   )
+
+  app.get("/v1/org/sandbox-status", describeRoute({
+    tags: ["Organizations"], summary: "Get the current organization's sandbox trial status",
+    description: "Returns the sandbox lifecycle state for the signed-in member. A null state means the organization has no sandbox notice.",
+    responses: {
+      200: jsonResponse("Sandbox status for the active organization.", memberSandboxStatusSchema),
+      401: jsonResponse("Sign-in required.", unauthorizedSchema),
+      404: jsonResponse("Organization unavailable.", notFoundSchema),
+    },
+  }), orgMemberRoute(), async c => {
+    c.header("Cache-Control", "no-store")
+    const { organization, features } = c.get("organizationContext")
+    if (!features.endedSandboxNotice) return c.json({ state: null })
+    const [row] = await db.select({ expiresAt: SandboxOrganizationTable.expiresAt, closedAt: SandboxOrganizationTable.closedAt })
+      .from(SandboxOrganizationTable).where(eq(SandboxOrganizationTable.organizationId, organization.id)).limit(1)
+    return c.json({ state: row ? sandboxState(row) : null })
+  })
 
   app.get(
     "/v1/org",
