@@ -142,7 +142,16 @@ const toolList = z.object({
   nextCursor: z.string().optional(),
 })
 
-const AGENT_CHAT_TOOLS = ["search_capabilities", "execute_capability", "request_agent_connector_access"]
+const AGENT_CHAT_TOOLS = [
+  "search_capabilities",
+  "execute_capability",
+  "request_agent_connector_access",
+  "harness_feedback",
+  "prepare_app",
+  "create_app",
+  "read_app",
+  "update_app",
+]
 
 export const isAgentChatTool = (name: string) => AGENT_CHAT_TOOLS.includes(name)
 

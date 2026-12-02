@@ -14,6 +14,16 @@ import { closeSandbox, createSandbox, extendSandbox, listSandboxes, sandboxDefau
 import { FEATURE_KEYS, featureAvailableOn, featureDefinition, featureDocsUrl, featureKeySchema, featureRollout, resolveFeature } from "@openwork/features"
 import { runPlatformAdminPlatformAction, runPlatformAdminServiceAction, type PlatformAdminAuditActor } from "../audit/mcp-service-audit.js"
 import { readWorkbotAdoptionReport, workbotAdoptionInputSchema } from "../workbot/adoption-report.js"
+import {
+  agentsHealthInputSchema,
+  compoundingScorecardInputSchema,
+  harnessIssuesInputSchema,
+  readAdminAgentsHealth,
+  readAdminCompoundingScorecard,
+  readAdminHarnessIssues,
+  readAdminReviewInbox,
+  reviewInboxInputSchema,
+} from "./admin-observability.js"
 import { assertReadOnlySql, isDatabaseTimeLimitError, withDatabaseTimeLimit } from "./admin-query-limit.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { normalizeRuleValue, readWorkspaceLimitSettings, removeWorkspaceLimitRule, setWorkspaceLimitRule } from "../workspace-create-limit.js"
@@ -21,7 +31,7 @@ import { buildRetentionCohorts } from "../admin-metrics/definitions.js"
 import { readTaskUserWindows } from "../admin-metrics/metrics.js"
 import { normalizeRows } from "../admin-metrics/sql.js"
 
-export const DEN_ADMIN_MCP_VERSION = "0.11.0"
+export const DEN_ADMIN_MCP_VERSION = "0.12.0"
 
 const QUERY_TIMEOUT_MS = 15_000
 const DATABASE_TIME_LIMIT_MS = QUERY_TIMEOUT_MS - 1_000
@@ -886,6 +896,66 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         await sandboxesOn()
         const target = sandboxId(id)
         return found(await runPlatformAdminPlatformAction("sandbox_organization.credit.set", requireAdmin(), { type: "sandbox_organization", id: target }, () => setSandboxCredit(target, creditUsd)))
+      }),
+  )
+
+  server.registerTool(
+    "den_review_inbox",
+    {
+      description:
+        "Platform-admin read-only review inbox: pending Cloud coding push approvals (with test report and approval link), failing agent routines and Automations over the last 7 days, paused or over-budget personal agents, and harness-feedback / support-triage needs-review counts.",
+      inputSchema: reviewInboxInputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async (input) =>
+      run(async () => {
+        if (!admin) throw new Error("Review inbox requires an authenticated platform admin.")
+        return readAdminReviewInbox(input)
+      }),
+  )
+
+  server.registerTool(
+    "den_harness_issues",
+    {
+      description:
+        "Platform-admin read-only harness feedback observability: decrypted issue groups, themes, categories, Linear links, days quiet, optional post-deploy cutoff counts (since), and decrypted symptom + workaround reports for a groupId across harness-enabled organizations.",
+      inputSchema: harnessIssuesInputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async (input) =>
+      run(async () => {
+        if (!admin) throw new Error("Harness issue reports require an authenticated platform admin.")
+        return readAdminHarnessIssues(input)
+      }),
+  )
+
+  server.registerTool(
+    "den_agents_health",
+    {
+      description:
+        "Platform-admin read-only personal-agent and routine fleet health: active/paused/over-budget agents, routine run success/failure/duration/spend, standing-chat turn counts, and optional runId step-by-step tool timeline without exposing message text.",
+      inputSchema: agentsHealthInputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async (input) =>
+      run(async () => {
+        if (!admin) throw new Error("Agent health reports require an authenticated platform admin.")
+        return readAdminAgentsHealth(input)
+      }),
+  )
+
+  server.registerTool(
+    "den_compounding_scorecard",
+    {
+      description:
+        "Platform-admin read-only compounding scorecard by day or week: agent/routine run reliability and duration, compiled Workflow runs and fast-gear share, harness bumps per 100 runs, Cloud coding PRs opened/merged, and 7-day harness issue hold rate.",
+      inputSchema: compoundingScorecardInputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async (input) =>
+      run(async () => {
+        if (!admin) throw new Error("Compounding scorecards require an authenticated platform admin.")
+        return readAdminCompoundingScorecard(input)
       }),
   )
 

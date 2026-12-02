@@ -1,7 +1,7 @@
 ---
 title: "Computers"
 sidebarTitle: "Computers"
-description: "Stop a cloud computer, choose its size, and grant a shared computer to a member or an agent from the terminal."
+description: "Stop a cloud computer, choose its size, and grant a shared computer to a member, an agent or a team from the terminal."
 keywords: ["CLI", "openwork computers", "cloud computers", "computer sizes", "shared computers", "computers grant", "computers stop"]
 ---
 
@@ -84,6 +84,16 @@ openwork computers create --name build-box
 
 The name is lowercase letters, digits and hyphens, and is unique in the organization. Asking for a name that exists changes nothing. This form does not take `--everyone`, `--teams` or `--members`.
 
+Add `--team` to grant the new computer to a team in the same command:
+
+```sh
+openwork computers create --name data-box --team Data
+```
+
+| Flag | Description |
+| --- | --- |
+| `--team <id-or-name>` | Grant the computer to this team once it is created. A team that does not exist stops the command before anything is created. |
+
 <Note>
 Nobody can open a shared computer yet. The alpha stores the computer and its grants so you can decide who it is for. No machine is started.
 </Note>
@@ -92,36 +102,42 @@ Nobody can open a shared computer yet. The alpha stores the computer and its gra
 
 ## grant
 
-Grant one shared computer to one member or one agent.
+Grant one shared computer to one member, one agent or one team.
 
 ```sh
 openwork computers grant build-box sam@example.com
 openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grant build-box --team Data
 ```
 
 | Flag | Description |
 | --- | --- |
 | `--agent <id-or-name>` | Grant to an agent instead of a member. |
+| `--team <id-or-name>` | Grant to everyone in a team. |
 
-Only a shared computer can be granted. A member's own computer can never be granted to someone else, and a grant goes to one member or one agent at a time, not to a team.
+Only a shared computer can be granted. A member's own computer can never be granted to someone else.
+
+A team grant covers whoever is in the team now. Someone who joins the team later is covered, and someone who leaves the team or the organization is not.
 
 ---
 
 ## revoke
 
-End a member's or an agent's grant.
+End a member's, an agent's or a team's grant.
 
 ```sh
 openwork computers revoke build-box sam@example.com
 openwork computers revoke build-box --agent "Accounting Bot" --force
+openwork computers revoke build-box --team Data
 ```
 
 | Flag | Description |
 | --- | --- |
 | `--agent <id-or-name>` | End an agent's grant instead of a member's. |
+| `--team <id-or-name>` | End a team's grant. |
 | `--force` | Skip the confirmation. |
 
-Removing a member from the organization or archiving an agent ends their grants too.
+A team grant and a member's own grant are separate: ending one leaves the other in place. Removing a member from the organization, archiving an agent or deleting a team ends their grants too.
 
 ---
 
@@ -133,5 +149,7 @@ List the shared computers, or who one is granted to.
 openwork computers grants
 openwork computers grants build-box
 ```
+
+The list has a `TEAMS` column with how many teams each computer is granted to. For one computer, each granted team is a row with its current number of members.
 
 Creating, granting and revoking need the **Set up cloud computers** permission and a recent sign-in. Listing needs **View team computers**.

@@ -105,8 +105,9 @@ import {
 import { externalToolContent } from "./tool-content.js"
 import { capabilityCallInput } from "./capability-tool.js"
 import { computerSource } from "./computer-capabilities.js"
+import { harnessFeedbackSource, type HarnessFeedbackAction } from "./harness-feedback-capabilities.js"
 
-export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "cloudCoding", "admin"] as const
+export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "cloudCoding", "harnessFeedback", "admin"] as const
 export type CapabilitySourceKind = (typeof CAPABILITY_SOURCE_KINDS)[number]
 
 const SCRIPT_SOURCE_KINDS: readonly CapabilitySourceKind[] = CAPABILITY_SOURCE_KINDS.filter((kind) => kind !== "admin")
@@ -121,6 +122,7 @@ export type ParsedCapability =
   | { kind: "computers"; name: string }
   | { kind: "slackSendAsBot"; name: string }
   | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" }
+  | { kind: "harnessFeedback"; name: string; action: HarnessFeedbackAction }
   | { kind: "admin"; name: string; toolName: string }
 
 export type ExecuteCapabilityToolResult = {
@@ -157,6 +159,7 @@ export type CapabilityRegistryContext = {
   toolPermissionsEnabled?: boolean
   slackRichMessagesEnabled?: boolean
   conversationMentionsEnabled?: boolean
+  agentCloudCodingEnabled?: boolean
   limitedAgentRun: boolean
   agentExecution: boolean
   agentToolFilter: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
@@ -179,7 +182,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "microsoft365CollaborationTools" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages" | "conversationMentions">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "microsoft365CollaborationTools" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages" | "conversationMentions" | "agentCloudCoding">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -235,6 +238,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     toolPermissionsEnabled: input.organizationToolPermissions,
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
     conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
+    agentCloudCodingEnabled: input.organizationFeatures.agentCloudCoding === true,
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,
@@ -963,6 +967,7 @@ export const CAPABILITY_SOURCES: Record<CapabilitySourceKind, CapabilitySource> 
   computers: computerSource,
   slackSendAsBot: slackSendAsBotSource,
   cloudCoding: cloudCodingSource,
+  harnessFeedback: harnessFeedbackSource,
   admin: adminSource,
 }
 
@@ -1014,7 +1019,7 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
         }
         const refusal = await personalAgentRunDispatchRefusal(ctx.principal.scopes, ctx.organizationId)
         if (refusal) return capabilityErrorResult(refusal)
-        if (ctx.agentExecution && capabilityHasNoApprovalPath(parsed)) {
+        if (ctx.agentExecution && capabilityHasNoApprovalPath(parsed, ctx)) {
           return capabilityErrorResult(personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE))
         }
         const call = capabilityCallInput(
@@ -1050,10 +1055,10 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
   }
 }
 
-function capabilityHasNoApprovalPath(parsed: ParsedCapability): boolean {
+function capabilityHasNoApprovalPath(parsed: ParsedCapability, ctx: Pick<CapabilityRegistryContext, "agentCloudCodingEnabled">): boolean {
   if (parsed.kind === "admin" || parsed.kind === "slackSendAsBot") return true
   if (parsed.kind === "computers") return parsed.name !== "computers:list"
-  if (parsed.kind === "cloudCoding") return parsed.action === "start"
+  if (parsed.kind === "cloudCoding") return ctx.agentCloudCodingEnabled === true ? false : parsed.action === "start"
   return parsed.kind === "remoteSession" && !["read", "list", "targets", "status", "attach"].includes(parsed.action)
 }
 

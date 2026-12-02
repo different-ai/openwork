@@ -532,7 +532,7 @@ export class Store {
       title: value.title,
       instructions: value.instructions,
       repeats: options.repeats ?? null,
-      files: !isolated && options.files === true,
+      files: options.files === true,
       computer: options.computer === true,
       ...(!isolated && options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
       ...(!isolated && options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),

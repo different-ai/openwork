@@ -158,6 +158,7 @@ export const idTypesMapNameToPrefix = {
   computerAccess: "cpa",
   computerGrant: "cpg",
   cloudComputerGrant: "ccg",
+  cloudComputerTeamGrant: "cctg",
   computerCommand: "cpc",
   automationShare: "ats",
   personalAgent: "pga",

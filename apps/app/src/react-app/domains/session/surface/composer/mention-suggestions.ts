@@ -11,7 +11,17 @@ export type MentionItem = {
   description?: string;
 };
 
-export type MentionSuggestion = MentionItem | { id: string; kind: "task"; candidate: SessionReferenceCandidate };
+export type PersonalAgentMentionCandidate = {
+  id: string;
+  name: string;
+  routineCount?: number;
+  paused?: boolean;
+};
+
+export type MentionSuggestion =
+  | MentionItem
+  | { id: string; kind: "task"; candidate: SessionReferenceCandidate }
+  | { id: string; kind: "personal-agent"; agent: PersonalAgentMentionCandidate };
 export type MentionTrigger = { query: string; offset: number };
 
 export function isSingleWordMentionQuery(query: string) {
@@ -33,14 +43,27 @@ export function filterMentionItems(items: MentionItem[], query: string, limit = 
     : items.slice(0, limit);
 }
 
+export function filterPersonalAgentCandidates(
+  agents: readonly PersonalAgentMentionCandidate[],
+  query: string,
+  limit = 4,
+): PersonalAgentMentionCandidate[] {
+  const trimmed = query.trim();
+  if (!trimmed) return agents.slice(0, limit);
+  return fuzzysort.go(trimmed, agents, { keys: ["name"], limit }).map((entry) => entry.obj);
+}
+
 export function inlineMentionSuggestions(
   items: MentionItem[],
   candidates: readonly SessionReferenceCandidate[],
   query: string,
   currentSessionId?: string,
+  personalAgents: readonly PersonalAgentMentionCandidate[] = [],
 ): MentionSuggestion[] {
   const nonTasks = isSingleWordMentionQuery(query) ? filterMentionItems(items, query, 4) : [];
   return [
+    ...filterPersonalAgentCandidates(personalAgents, query, 4)
+      .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
     ...nonTasks,
     ...filterSessionReferenceCandidates(candidates, query, { excludeSessionId: currentSessionId, limit: 4, titleOnly: true })
       .map((candidate): MentionSuggestion => ({ id: `task:${candidate.workspaceId}:${candidate.sessionId}`, kind: "task", candidate })),

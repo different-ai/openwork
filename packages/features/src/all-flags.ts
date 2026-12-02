@@ -3,6 +3,8 @@
 export { default as adminComputerSetup } from "@openwork/features/flags/admin-computer-setup"
 export { default as adminComputerStop } from "@openwork/features/flags/admin-computer-stop"
 export { default as administratorRecovery } from "@openwork/features/flags/administrator-recovery"
+export { default as agentChatArtifacts } from "@openwork/features/flags/agent-chat-artifacts"
+export { default as agentCloudCoding } from "@openwork/features/flags/agent-cloud-coding"
 export { default as agentConnectorChanges } from "@openwork/features/flags/agent-connector-changes"
 export { default as agentSlackChannels } from "@openwork/features/flags/agent-slack-channels"
 export { default as artifactFastOpen } from "@openwork/features/flags/artifact-fast-open"

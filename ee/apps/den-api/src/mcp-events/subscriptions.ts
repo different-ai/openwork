@@ -11,7 +11,7 @@ import { canonicalArguments, eventListSchema, MAX_SUBSCRIPTION_TTL_MS, subscribe
 import { eventAccess, EventAccessError, requireEventThread, type EventThread } from "./context.js"
 import { findSubscription, stopSubscription, type EventSubscription } from "./repository.js"
 
-function publicOrigin() {
+export function publicOrigin() {
   if (!env.apiPublicUrl) throw new EventAccessError("Configure Den's public API URL before enabling MCP thread events.")
   const url = new URL(env.apiPublicUrl)
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new EventAccessError("MCP thread events need a public HTTPS API URL.")

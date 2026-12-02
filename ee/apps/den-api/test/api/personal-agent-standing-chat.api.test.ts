@@ -7,16 +7,20 @@ import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from ".
 const restoreCatalog = stubPublicModelCatalog()
 const owners = new Map<string, string>()
 const computers: unknown[] = []
+const filesFlags: unknown[] = []
+const savedFilesBySession = new Map<string, Array<{ id: string; name: string; mediaType: string; size: number; source: "agent" | "user"; createdAt: number; content: string }>>()
 const sent: { session: string; id: string; token: string; status: "running" | "completed" }[] = []
 const runner = await startFakeHttpServer((request, raw, response) => {
   const url = new URL(request.url ?? "/", "http://runner")
-  const session = url.pathname.split("/")[3] ?? ""
+  const parts = url.pathname.split("/")
+  const session = parts[3] ?? ""
   response.setHeader("content-type", "application/json")
   if (request.method === "PUT") {
     const body: unknown = JSON.parse(raw)
     assert.equal(field(body, "profile"), "agent_chat")
     owners.set(session, text(field(body, "owner"), "chat owner"))
     computers.push(field(body, "computer"))
+    filesFlags.push(field(body, "files"))
     response.writeHead(201).end(JSON.stringify({ id: session, profile: "agent_chat" }))
     return
   }
@@ -26,6 +30,36 @@ const runner = await startFakeHttpServer((request, raw, response) => {
     assert.equal(field(body, "credentials", "resumeGrant"), undefined)
     sent.push({ session, id: text(field(body, "messageId"), "turn id"), token: text(field(body, "credentials", "agentChatToken"), "chat token"), status: "running" })
     response.writeHead(202).end(JSON.stringify({ state: "accepted", turn: { profile: "agent_chat" } }))
+    return
+  }
+  if (parts[4] === "saved-files") {
+    const list = savedFilesBySession.get(session) ?? []
+    const fileId = parts[5]
+    if (!fileId) {
+      response.end(JSON.stringify({ files: list.map(({ content: _content, ...meta }) => meta) }))
+      return
+    }
+    const found = list.find((entry) => entry.id === fileId)
+    if (!found) {
+      response.writeHead(404).end(JSON.stringify({ error: "unknown_file" }))
+      return
+    }
+    if (parts[6] === "preview") {
+      if (parts[7] === "1") {
+        response.setHeader("content-type", "image/png")
+        response.end(Buffer.from("png-bytes"))
+        return
+      }
+      if (!parts[7]) {
+        response.end(JSON.stringify({ pages: 1, width: 800, height: 1000 }))
+        return
+      }
+      response.writeHead(404).end(JSON.stringify({ error: "unknown_page" }))
+      return
+    }
+    response.setHeader("content-type", found.mediaType)
+    response.setHeader("x-file-name", encodeURIComponent(found.name))
+    response.end(found.content)
     return
   }
   if (owners.has(session)) assert.equal(url.searchParams.get("expectedOwner"), owners.get(session))
@@ -179,7 +213,7 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.equal(field(start, "onlyChosenTools"), false)
   const startTools = field(start, "tools")
   assert.ok(Array.isArray(startTools) && startTools.some((tool) => field(tool, "name") === "listPersonalAgentRoutines" && field(tool, "access") === "block"), JSON.stringify(startTools).slice(0, 400))
-  for (const blockedName of ["archiveAutomation", "deactivateAutomation", "updateAutomation", "createCloudAutomation", "copySharedAutomation", "createPersonalAgent", "duplicatePersonalAgent", "sharePersonalAgent", "unsharePersonalAgent"]) {
+  for (const blockedName of ["archiveAutomation", "deactivateAutomation", "updateAutomation", "createCloudAutomation", "copySharedAutomation", "createPersonalAgent", "duplicatePersonalAgent", "sharePersonalAgent", "unsharePersonalAgent", "getPersonalAgentStandingChat", "sendPersonalAgentStandingChatMessage"]) {
     assert.ok(Array.isArray(startTools) && !startTools.some((tool) => field(tool, "name") === blockedName), `unapprovable tool ${blockedName} should not appear in agent tool catalog`)
   }
   assert.ok(Array.isArray(startTools) && startTools.some((tool) => field(tool, "name") === "listAutomations"), "read-only automation listing should stay in agent tool catalog")
@@ -212,6 +246,8 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
     ["createPersonalAgent", /cannot make another agent/],
     ["duplicatePersonalAgent", /cannot make another agent/],
     ["sharePersonalAgent", /cannot change who it is shared with/],
+    ["getPersonalAgentStandingChat", /private agent chat/],
+    ["sendPersonalAgentStandingChatMessage", /private agent chat/],
   ] as const) {
     const refused = await call(first.token, "request_agent_connector_access", { connectionName: "OpenWork", action })
     assert.equal(field(result(refused), "structuredContent", "status"), "unavailable", refused.text)
@@ -305,7 +341,51 @@ test("OpenWork's own tools start off for an agent: its owner gives it one tool, 
   assert.match(errorText(duplicated), /cannot make another agent/)
   const archivedAutomation = await call(fifth.token, "execute_capability", { name: "archiveAutomation", path: { id: "atm_00000000000000000000000000" } })
   assert.match(errorText(archivedAutomation), /cannot change Automations/)
+  const readChat = await call(fifth.token, "execute_capability", { name: "getPersonalAgentStandingChat", path: { id: agentId } })
+  assert.match(errorText(readChat), /private agent chat/)
+  const sendChat = await call(fifth.token, "execute_capability", { name: "sendPersonalAgentStandingChatMessage", path: { id: agentId }, body: { clientMessageId: "agent-loop", message: "Hi" } })
+  assert.match(errorText(sendChat), /private agent chat/)
   assert.deepEqual(personalAgentDetailSchema.parse((await asOwner("GET", path)).body).routines.map(({ name }) => name), ["Morning pipeline"])
+})
+
+test("a member's regular MCP chat can send a prompt to an agent's standing chat and read its reply", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Mention Owner", "mention-owner@acme.test"), "Standing chat MCP fixture")
+  const asOwner = den.as(owner, orgId)
+  await grantGatewayModels(den, owner, orgId, [owner])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "Status helper", brief: "Answer status questions." })
+  assert.equal(created.status, 201, summary(created))
+  const agentId = personalAgentDetailSchema.parse(created.body).agent.id
+
+  const mcpToken = await den.mintMcpToken(owner, orgId)
+  const searchRes = await den.callMcpTool(mcpToken, "search_capabilities", { query: "private chat agent message", limit: 15 })
+  assert.equal(searchRes.isError, false, searchRes.raw)
+  const matchNames = (field(searchRes.body, "matches") as Array<{ name?: string }> ?? []).map((entry) => entry.name)
+  assert.ok(matchNames.includes("sendPersonalAgentStandingChatMessage"), JSON.stringify(matchNames))
+  assert.ok(matchNames.includes("getPersonalAgentStandingChat"), JSON.stringify(matchNames))
+
+  const before = sent.length
+  const sentRes = await den.callMcpTool(mcpToken, "execute_capability", {
+    name: "sendPersonalAgentStandingChatMessage",
+    path: { id: agentId },
+    body: { clientMessageId: "mcp-prompt-1", message: "What is the current status?" },
+  })
+  assert.equal(sentRes.isError, false, sentRes.raw)
+  assert.equal(field(sentRes.body, "turn", "status"), "running")
+  const entry = sent[before]
+  assert.ok(entry)
+  assert.equal(field(sentRes.body, "turn", "message"), "What is the current status?")
+  entry.status = "completed"
+
+  const readRes = await den.callMcpTool(mcpToken, "execute_capability", {
+    name: "getPersonalAgentStandingChat",
+    path: { id: agentId },
+  })
+  assert.equal(readRes.isError, false, readRes.raw)
+  const turns = field(readRes.body, "turns") as Array<{ clientMessageId?: string; status?: string; reply?: string }>
+  assert.equal(turns.at(-1)?.clientMessageId, "mcp-prompt-1")
+  assert.equal(turns.at(-1)?.status, "succeeded")
+  assert.equal(turns.at(-1)?.reply, "Private reply")
 })
 
 test("an agent's computer is a connector: offered only where the organization has computers, off until its owner turns it on, and an admin can block it", async () => {
@@ -364,4 +444,57 @@ test("an agent's computer is a connector: offered only where the organization ha
   assert.equal(blocked.computer, false)
   assert.ok(!(await off(blocked.entry.token)).includes("Computer"))
   assert.equal(field(result(await ask(blocked.entry.token)), "structuredContent", "status"), "unavailable")
+})
+
+test("standing chat artifacts enable runner files, expose turn outputs, and gate artifact routes behind agentChatArtifacts", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Artifact Owner", "artifacts@acme.test"), "Agent artifacts fixture")
+  const asOwner = den.as(owner, orgId)
+  await grantGatewayModels(den, owner, orgId, [owner])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "Sales Coach", brief: "Prepare recaps and interactive summaries." })
+  assert.equal(created.status, 201, summary(created))
+  const agentId = personalAgentDetailSchema.parse(created.body).agent.id
+  const chat = `/v1/personal-agents/${agentId}/standing-chat`
+  const fileId = `fl_${"a".repeat(32)}`
+
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}/preview`)).status, 404)
+
+  assert.equal((await den.setFeature(orgId, "agentChatArtifacts", true)).status, 200)
+  const before = sent.length
+  const sentTurn = await asOwner("POST", chat, { clientMessageId: "artifact-turn", message: "Create a sales recap." })
+  assert.equal(sentTurn.status, 202, summary(sentTurn))
+  assert.equal(filesFlags.at(-1), true)
+  const entry = sent[before]
+  assert.ok(entry)
+  savedFilesBySession.set(entry.session, [{
+    id: fileId,
+    name: "Weekly Recap.md",
+    mediaType: "text/markdown",
+    size: 27,
+    source: "agent",
+    createdAt: Date.now(),
+    content: "# Weekly Recap\n\nDeals won.",
+  }])
+  entry.status = "completed"
+
+  const thread = personalAgentStandingChatSchema.parse((await asOwner("GET", chat)).body)
+  assert.equal(thread.turns.at(-1)?.outputs?.[0]?.id, fileId)
+  assert.equal(thread.turns.at(-1)?.outputs?.[0]?.name, "Weekly Recap.md")
+
+  const fileRes = await asOwner("GET", `${chat}/files/${fileId}`)
+  assert.equal(fileRes.status, 200, summary(fileRes))
+  assert.equal(fileRes.text, "# Weekly Recap\n\nDeals won.")
+
+  const previewRes = await asOwner("GET", `${chat}/files/${fileId}/preview`)
+  assert.equal(previewRes.status, 200, summary(previewRes))
+  assert.equal(field(previewRes.body, "pages"), 1)
+
+  const pageRes = await asOwner("GET", `${chat}/files/${fileId}/preview/1`)
+  assert.equal(pageRes.status, 200)
+
+  assert.equal((await den.setFeature(orgId, "agentChatArtifacts", false)).status, 200)
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
+  const disabledThread = personalAgentStandingChatSchema.parse((await asOwner("GET", chat)).body)
+  assert.equal(disabledThread.turns.at(-1)?.outputs, undefined)
 })

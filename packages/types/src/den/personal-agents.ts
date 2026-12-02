@@ -352,6 +352,39 @@ export const personalAgentChatPartSchema = z.discriminatedUnion("type", [
   remoteSessionTranscriptPartSchema.options[2].omit({ startedAt: true, endedAt: true }),
 ])
 
+export const personalAgentArtifactSchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(255),
+  mediaType: z.string().min(1).max(200),
+  size: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative().optional(),
+})
+export type PersonalAgentArtifact = z.infer<typeof personalAgentArtifactSchema>
+
+export const personalAgentFilePreviewManifestSchema = z.object({
+  pages: z.number().int().min(1),
+  width: z.number().int().min(1),
+  height: z.number().int().min(1),
+})
+export type PersonalAgentFilePreviewManifest = z.infer<typeof personalAgentFilePreviewManifestSchema>
+
+export const personalAgentOpenAppResponseSchema = z.object({
+  html: z.string().min(1),
+  result: z.unknown(),
+})
+export type PersonalAgentOpenAppResponse = z.infer<typeof personalAgentOpenAppResponseSchema>
+
+export const personalAgentCallAppSchema = z.object({
+  name: z.string().min(1).max(200),
+  arguments: z.record(z.string(), z.unknown()).default({}),
+}).strict()
+export type PersonalAgentCallApp = z.infer<typeof personalAgentCallAppSchema>
+
+export const personalAgentCallAppResponseSchema = z.object({
+  result: z.unknown(),
+})
+export type PersonalAgentCallAppResponse = z.infer<typeof personalAgentCallAppResponseSchema>
+
 export const personalAgentChatTurnSchema = z.object({
   id: z.string(),
   clientMessageId: z.string(),
@@ -360,6 +393,7 @@ export const personalAgentChatTurnSchema = z.object({
   status: z.enum(["running", "succeeded", "failed"]),
   reply: z.string().nullable(),
   parts: z.array(personalAgentChatPartSchema).max(REMOTE_SESSION_TRANSCRIPT_PARTS_MAX).optional(),
+  outputs: z.array(personalAgentArtifactSchema).max(50).optional(),
   error: z.string().nullable(),
   createdAt: z.iso.datetime(),
   finishedAt: z.iso.datetime().nullable(),

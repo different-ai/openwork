@@ -8,12 +8,14 @@ export type WebhookDeps<S extends WebhookSubscription> = {
   enabled: (subscription: S) => Promise<boolean>
   accept: (subscription: S, event: McpEvent) => Promise<void>
   acceptControl: (subscription: S, control: McpEventControl, deliveryId: string) => Promise<void>
+  fits?: (subscription: S, delivery: McpEvent | McpEventControl) => boolean
   now?: () => number
 }
 const verificationSchema = z.object({ type: z.literal("verification"), challenge: z.string().min(1).max(8192) })
 
 export async function receiveMcpEvent<S extends WebhookSubscription>(request: Request, id: string, deps: WebhookDeps<S>): Promise<Response> {
   const reply = (status: number) => new Response(null, { status })
+  const fits = deps.fits ?? ((subscription: S, delivery: McpEvent | McpEventControl) => eventPrompt(subscription.instruction, subscription, delivery).length <= HEADLESS_MAX_PROMPT_CHARS)
   try {
     const subscription = await deps.find(id)
     if (!subscription) return reply(404)
@@ -42,14 +44,14 @@ export async function receiveMcpEvent<S extends WebhookSubscription>(request: Re
       const control = controlSchema.safeParse(body)
       if (!control.success) return reply(400)
       if (subscription.status === "terminated" && control.data.type !== "terminated") return reply(410)
-      if (eventPrompt(subscription.instruction, subscription, control.data).length > HEADLESS_MAX_PROMPT_CHARS) return reply(413)
+      if (!fits(subscription, control.data)) return reply(413)
       await deps.acceptControl(subscription, control.data, request.headers.get("webhook-id")!)
       return reply(202)
     }
     if (subscription.status === "terminated") return reply(410)
     const event = eventSchema.safeParse(body)
     if (!event.success || event.data.name !== subscription.name || request.headers.get("x-mcp-subscription-id") !== subscription.remoteId) return reply(400)
-    if (eventPrompt(subscription.instruction, subscription, event.data).length > HEADLESS_MAX_PROMPT_CHARS) return reply(413)
+    if (!fits(subscription, event.data)) return reply(413)
     await deps.accept(subscription, event.data)
     return reply(202)
   } catch {

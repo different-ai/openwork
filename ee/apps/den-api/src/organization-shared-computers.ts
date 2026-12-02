@@ -1,5 +1,5 @@
 import { and, asc, count, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable, CloudComputerGrantTable, MemberTable, PersonalAgentTable, WorkerTable } from "@openwork-ee/den-db/schema"
+import { AuthUserTable, CloudComputerGrantTable, CloudComputerTeamGrantTable, MemberTable, PersonalAgentTable, TeamMemberTable, TeamTable, WorkerTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { db } from "./db.js"
@@ -13,17 +13,25 @@ type OrganizationId = DenTypeId<"organization">
 type WorkerId = DenTypeId<"worker">
 type MemberId = DenTypeId<"member">
 type AgentId = DenTypeId<"personalAgent">
+type TeamId = DenTypeId<"team">
 type WorkerStatus = typeof WorkerTable.$inferSelect.status
 
 export const SHARED_COMPUTER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/
 
-export type SharedComputer = { id: WorkerId; name: string; status: WorkerStatus; grants: number; createdAt: string; size?: ComputerSize | null }
+export type SharedComputer = { id: WorkerId; name: string; status: WorkerStatus; grants: number; teamGrants: number; createdAt: string; size?: ComputerSize | null }
 export type SharedComputerGrant = {
   memberId: MemberId
   kind: "member" | "agent"
   name: string | null
   email: string | null
   agentId: AgentId | null
+  grantedAt: string
+  grantedByMemberId: MemberId
+}
+export type SharedComputerTeamGrant = {
+  teamId: TeamId
+  name: string
+  members: number
   grantedAt: string
   grantedByMemberId: MemberId
 }
@@ -46,7 +54,15 @@ export type SharedComputerRevokeOutcome =
   | { ok: false; reason: ComputerRefusal }
 
 export type SharedComputerGrantsOutcome =
-  | { ok: true; computer: SharedComputer; grants: SharedComputerGrant[] }
+  | { ok: true; computer: SharedComputer; grants: SharedComputerGrant[]; teams: SharedComputerTeamGrant[] }
+  | { ok: false; reason: ComputerRefusal }
+
+export type SharedComputerTeamGrantOutcome =
+  | { ok: true; result: "granted" | "exists"; computer: SharedComputer; grant: SharedComputerTeamGrant }
+  | { ok: false; reason: ComputerRefusal | "team_not_found" }
+
+export type SharedComputerTeamRevokeOutcome =
+  | { ok: true; result: "revoked" | "not_granted"; computer: SharedComputer; teamId: TeamId }
   | { ok: false; reason: ComputerRefusal }
 
 const computerColumns = {
@@ -71,6 +87,13 @@ function activeGrantee() {
   )
 }
 
+function grantedTeam() {
+  return and(
+    eq(TeamTable.id, CloudComputerTeamGrantTable.team_id),
+    eq(TeamTable.organizationId, CloudComputerTeamGrantTable.organization_id),
+  )
+}
+
 async function grantCounts(organizationId: OrganizationId, workerIds: WorkerId[]): Promise<Map<WorkerId, number>> {
   if (workerIds.length === 0) return new Map()
   const rows = await db.$primary
@@ -82,19 +105,32 @@ async function grantCounts(organizationId: OrganizationId, workerIds: WorkerId[]
   return new Map(rows.map((row) => [row.workerId, Number(row.grants)]))
 }
 
-function view(row: ComputerRow, grants: number, includeSize: boolean): SharedComputer {
+async function teamGrantCounts(organizationId: OrganizationId, workerIds: WorkerId[]): Promise<Map<WorkerId, number>> {
+  if (workerIds.length === 0) return new Map()
+  const rows = await db.$primary
+    .select({ workerId: CloudComputerTeamGrantTable.worker_id, grants: count() })
+    .from(CloudComputerTeamGrantTable)
+    .innerJoin(TeamTable, grantedTeam())
+    .where(and(eq(CloudComputerTeamGrantTable.organization_id, organizationId), inArray(CloudComputerTeamGrantTable.worker_id, workerIds)))
+    .groupBy(CloudComputerTeamGrantTable.worker_id)
+  return new Map(rows.map((row) => [row.workerId, Number(row.grants)]))
+}
+
+function view(row: ComputerRow, grants: number, teamGrants: number, includeSize: boolean): SharedComputer {
   return {
     id: row.id,
     name: row.name ?? "",
     status: row.status,
     grants,
+    teamGrants,
     createdAt: row.createdAt.toISOString(),
     ...(includeSize ? { size: row.size } : {}),
   }
 }
 
 async function viewOne(organizationId: OrganizationId, row: ComputerRow, includeSize: boolean): Promise<SharedComputer> {
-  return view(row, (await grantCounts(organizationId, [row.id])).get(row.id) ?? 0, includeSize)
+  const [members, teams] = await Promise.all([grantCounts(organizationId, [row.id]), teamGrantCounts(organizationId, [row.id])])
+  return view(row, members.get(row.id) ?? 0, teams.get(row.id) ?? 0, includeSize)
 }
 
 function duplicateEntry(error: unknown): boolean {
@@ -165,15 +201,16 @@ export async function createSharedCloudComputer(input: {
   }
   const created = await sharedByName(input.organizationId, input.name)
   if (!created) throw new Error("shared computer was not stored")
-  return { ok: true, result: "created", computer: view(created, 0, includeSize) }
+  return { ok: true, result: "created", computer: view(created, 0, 0, includeSize) }
 }
 
 export async function listSharedCloudComputers(organizationId: OrganizationId, options: { includeSize: boolean }): Promise<SharedComputer[]> {
   const rows = await db.$primary.select(computerColumns).from(WorkerTable)
     .where(sharedIn(organizationId))
     .orderBy(asc(WorkerTable.shared_name), asc(WorkerTable.id))
-  const counts = await grantCounts(organizationId, rows.map((row) => row.id))
-  return rows.map((row) => view(row, counts.get(row.id) ?? 0, options.includeSize))
+  const ids = rows.map((row) => row.id)
+  const [counts, teams] = await Promise.all([grantCounts(organizationId, ids), teamGrantCounts(organizationId, ids)])
+  return rows.map((row) => view(row, counts.get(row.id) ?? 0, teams.get(row.id) ?? 0, options.includeSize))
 }
 
 export async function listGrantedSharedCloudComputers(organizationId: OrganizationId, memberId: MemberId) {
@@ -326,6 +363,102 @@ export async function listSharedCloudComputerGrants(input: {
 }): Promise<SharedComputerGrantsOutcome> {
   const found = await findSharedComputer(input.organizationId, input.computerId)
   if (!found.ok) return found
-  const grants = await grantsOf(input.organizationId, input.computerId)
-  return { ok: true, computer: view(found.row, grants.length, input.includeSize), grants }
+  const [grants, teams] = await Promise.all([grantsOf(input.organizationId, input.computerId), teamGrantsOf(input.organizationId, input.computerId)])
+  return { ok: true, computer: view(found.row, grants.length, teams.length, input.includeSize), grants, teams }
+}
+
+async function teamGrantsOf(organizationId: OrganizationId, computerId: WorkerId, teamId?: TeamId): Promise<SharedComputerTeamGrant[]> {
+  const rows = await db.$primary
+    .select({
+      teamId: CloudComputerTeamGrantTable.team_id,
+      name: TeamTable.name,
+      grantedAt: CloudComputerTeamGrantTable.created_at,
+      grantedByMemberId: CloudComputerTeamGrantTable.created_by_member_id,
+    })
+    .from(CloudComputerTeamGrantTable)
+    .innerJoin(TeamTable, grantedTeam())
+    .where(and(
+      eq(CloudComputerTeamGrantTable.organization_id, organizationId),
+      eq(CloudComputerTeamGrantTable.worker_id, computerId),
+      teamId ? eq(CloudComputerTeamGrantTable.team_id, teamId) : undefined,
+    ))
+    .orderBy(asc(TeamTable.name), asc(CloudComputerTeamGrantTable.id))
+  const teamIds = rows.map((row) => row.teamId)
+  const counted = teamIds.length === 0 ? [] : await db.$primary
+    .select({ teamId: TeamMemberTable.teamId, members: count() })
+    .from(TeamMemberTable)
+    .innerJoin(MemberTable, and(
+      eq(MemberTable.id, TeamMemberTable.orgMembershipId),
+      eq(MemberTable.organizationId, organizationId),
+      isNull(MemberTable.removedAt),
+      eq(MemberTable.isSetupAgent, false),
+    ))
+    .where(inArray(TeamMemberTable.teamId, teamIds))
+    .groupBy(TeamMemberTable.teamId)
+  const members = new Map(counted.map((row) => [row.teamId, Number(row.members)]))
+  return rows.map((row) => ({
+    teamId: row.teamId,
+    name: row.name,
+    members: members.get(row.teamId) ?? 0,
+    grantedAt: row.grantedAt.toISOString(),
+    grantedByMemberId: row.grantedByMemberId,
+  }))
+}
+
+export async function grantSharedCloudComputerToTeam(input: {
+  organizationId: OrganizationId
+  computerId: WorkerId
+  teamId: TeamId
+  actorMemberId: MemberId
+  includeSize: boolean
+}): Promise<SharedComputerTeamGrantOutcome> {
+  const found = await findSharedComputer(input.organizationId, input.computerId)
+  if (!found.ok) return found
+  const [team] = await db.$primary.select({ id: TeamTable.id }).from(TeamTable)
+    .where(and(eq(TeamTable.id, input.teamId), eq(TeamTable.organizationId, input.organizationId)))
+    .limit(1)
+  if (!team) return { ok: false, reason: "team_not_found" }
+
+  const [existing] = await teamGrantsOf(input.organizationId, input.computerId, input.teamId)
+  let result: "granted" | "exists" = existing ? "exists" : "granted"
+  if (!existing) {
+    try {
+      await db.insert(CloudComputerTeamGrantTable).values({
+        id: createDenTypeId("cloudComputerTeamGrant"),
+        organization_id: input.organizationId,
+        worker_id: input.computerId,
+        team_id: input.teamId,
+        created_by_member_id: input.actorMemberId,
+      })
+    } catch (error) {
+      if (!duplicateEntry(error)) throw error
+      result = "exists"
+    }
+  }
+  const [grant] = existing ? [existing] : await teamGrantsOf(input.organizationId, input.computerId, input.teamId)
+  if (!grant) throw new Error("team grant was not stored")
+  return { ok: true, result, computer: await viewOne(input.organizationId, found.row, input.includeSize), grant }
+}
+
+export async function revokeSharedCloudComputerFromTeam(input: {
+  organizationId: OrganizationId
+  computerId: WorkerId
+  teamId: TeamId
+  includeSize: boolean
+}): Promise<SharedComputerTeamRevokeOutcome> {
+  const found = await findSharedComputer(input.organizationId, input.computerId)
+  if (!found.ok) return found
+  const where = and(
+    eq(CloudComputerTeamGrantTable.organization_id, input.organizationId),
+    eq(CloudComputerTeamGrantTable.worker_id, input.computerId),
+    eq(CloudComputerTeamGrantTable.team_id, input.teamId),
+  )
+  const [existing] = await db.$primary.select({ id: CloudComputerTeamGrantTable.id }).from(CloudComputerTeamGrantTable).where(where).limit(1)
+  if (existing) await db.delete(CloudComputerTeamGrantTable).where(where)
+  return {
+    ok: true,
+    result: existing ? "revoked" : "not_granted",
+    computer: await viewOne(input.organizationId, found.row, input.includeSize),
+    teamId: input.teamId,
+  }
 }

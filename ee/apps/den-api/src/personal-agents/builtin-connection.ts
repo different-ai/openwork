@@ -2,7 +2,7 @@ import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.
 import { personalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { toolPermissionRefusal, type ToolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "./agent-member.js"
-import { COMPUTER_CONNECTION_ID, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME } from "./connector-access.js"
+import { CLOUD_CODING_AGENT_CONNECTION_ID, COMPUTER_CONNECTION_ID, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME } from "./connector-access.js"
 import {
   openWorkConnectionTools,
   operationTool,
@@ -19,6 +19,7 @@ export { openWorkConnectionTools, operationTool, personalAgentOperationAlwaysRef
 export function isBuiltInAgentConnection(connectionId: string): boolean {
   return connectionId === OPENWORK_CONNECTION_ID
     || connectionId === COMPUTER_CONNECTION_ID
+    || connectionId === CLOUD_CODING_AGENT_CONNECTION_ID
     || connectionId === SKILLS_CONNECTION_ID
     || Object.hasOwn(NATIVE_OAUTH_PROVIDERS, connectionId)
 }
