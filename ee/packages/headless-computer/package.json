@@ -14,6 +14,7 @@
   "scripts": {
     "build": "pnpm --filter \"@openwork-ee/headless-computer^...\" --if-present run build && node scripts/build-desktop.mjs && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.js --external:@openwork/sandbox --external:@openwork/sandbox-freestyle --external:@openwork/sandbox-daytona --external:@openwork/sandbox-differently --external:zod",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:viewer-tickets": "node --test src/viewer-tickets.test.mjs",
     "snapshot:build": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --conditions=development\" tsx scripts/build-snapshot.ts",
     "snapshot:build:daytona": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --conditions=development\" tsx scripts/build-daytona-snapshot.ts",
     "proof:live": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --conditions=development\" tsx scripts/prove-computer.ts",
