@@ -4,6 +4,7 @@ import { Archive, ArchiveRestore } from "lucide-react";
 
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { hasTerminalSessionReply, holdSessionWork, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop } from "@/app/lib/opencode-interruption";
+import { withTaskTurnInterruption } from "../sync/task-turn-analytics";
 import { setSessionArchived } from "@/app/lib/opencode-session";
 import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
 import { readSessionTree } from "@/app/lib/session-ownership";
@@ -242,12 +243,13 @@ export function useSessionArchive(input: {
     };
     const stop = (id: string) => {
       const phase = getQueuedDrainState(id).phase;
-      return interruptSessionTurn(baseUrl, client, id, workspace.path, {
-        timeoutMs: Math.max(1, deadline - Date.now()),
-        admissionUnknown: phase.kind === "admission_unknown",
-        admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
-        onStopped: () => { if (!signal.aborted) dispatchQueuedDrain(id, { type: "stop_confirmed" }); },
-      });
+      return withTaskTurnInterruption(baseUrl, id, "stopped", () =>
+        interruptSessionTurn(baseUrl, client, id, workspace.path, {
+          timeoutMs: Math.max(1, deadline - Date.now()),
+          admissionUnknown: phase.kind === "admission_unknown",
+          admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
+          onStopped: () => { if (!signal.aborted) dispatchQueuedDrain(id, { type: "stop_confirmed" }); },
+        }));
     };
     let archived = false;
     let patch: ReturnType<typeof setSessionArchived> | undefined;

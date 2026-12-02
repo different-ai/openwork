@@ -19,7 +19,7 @@ import { useLocation, useNavigate } from "react-router";
 import { toast } from "@/components/ui/sonner";
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 
-import { captureAnalyticsEvent, markTaskRunStart, featureAnalytics, taskRunQuality, captureOnboardingEvent } from "@/app/lib/analytics";
+import { captureAnalyticsEvent, featureAnalytics, captureOnboardingEvent } from "@/app/lib/analytics";
 import { useOnboardingStep } from "./use-onboarding-step";
 import { trackSessionActive, trackTaskStarted } from "@/app/lib/den-telemetry";
 import { noteActivationConnectionStatuses, noteActivationRunStarted } from "../domains/cloud/activation/use-activation";
@@ -200,6 +200,8 @@ import {
   markComposerAutoSend,
 } from "@/react-app/domains/session/surface/composer-auto-send";
 import { sendWithRevertRollback } from "@/react-app/domains/session/surface/safe-edit-resend";
+import { trackTaskTurn, withTaskTurnInterruption } from "@/react-app/domains/session/sync/task-turn-analytics";
+import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { assertQueuedSendCurrent, getQueuedSendGeneration } from "@/react-app/domains/session/surface/queued-drain-machine";
 import { CreateWorkspaceModal } from "@/react-app/domains/workspace/create-workspace-modal";
 import type { CreateWorkspaceOptions } from "@/react-app/domains/workspace/types";
@@ -1740,7 +1742,7 @@ export function SessionRoute() {
       },
       onOpenLibraryDetail: (detailId: string) => handleOpenExtensions(encodeURIComponent(detailId)),
       skillSharingProvider: CreatedSkillSharingProvider,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer"): Promise<CloudMcpSubmissionResult> => {
         const targetSessionId = sessionId.trim() || selectedSessionId;
         if (!targetSessionId) return { outcome: "cancelled", reason: "context_changed" };
         const generation = getQueuedSendGeneration(targetSessionId);
@@ -1781,11 +1783,12 @@ export function SessionRoute() {
               await sendWithRevertRollback({
                 assertCurrent,
                 revertMessageId: draft.revertMessageId,
-                abort: () => abortSessionSafe(opencodeClient, targetSessionId, selectedWorkspaceRoot || undefined, {
-                  source: "session.edit_resend.before_revert",
-                  initiator: "user",
-                  reason: "abort active run before replacing a reverted message",
-                }),
+                abort: () => withTaskTurnInterruption(opencodeBaseUrl, targetSessionId, "superseded", () =>
+                  abortSessionSafe(opencodeClient, targetSessionId, selectedWorkspaceRoot || undefined, {
+                    source: "session.edit_resend.before_revert",
+                    initiator: "user",
+                    reason: "abort active run before replacing a reverted message",
+                  })),
                 revert: async (messageId) => {
                   const reverted = await revertSession(opencodeClient, targetSessionId, messageId);
                   applySessionRevert(selectedWorkspaceId, reverted);
@@ -1796,18 +1799,10 @@ export function SessionRoute() {
                   captureOnboardingEvent("onboarding_model_resolved", {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
-                  captureAnalyticsEvent("task_message_sent", {
-                    is_first_run_on_install: taskRunQuality.isFirstRun(),
-                    mode: draft.mode ?? "prompt",
-                    is_command: Boolean(draft.command),
-                    attachment_count: draft.attachments.length,
-                    text_length: text.length,
-                    workspace_type: selectedWorkspace?.workspaceType ?? "unknown",
-                    provider_id: sendModel?.providerID ?? null,
-                    model_id: sendModel?.modelID ?? null,
+                  const sendTurn = trackTaskTurn({
+                    baseUrl: opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
+                    origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: selectedWorkspace?.workspaceType, textLength: text.length,
                   });
-                  markTaskRunStart(targetSessionId);
-                  taskRunQuality.start(targetSessionId, sendModel);
                   const projectDimension = readWorkspaceProjectDimension(selectedWorkspaceId);
                   const modelSelection = sessionModelSelection ? "manual" : "default";
                   const telemetryDimensions = [
@@ -1832,19 +1827,20 @@ export function SessionRoute() {
 
                   if (draft.mode === "shell") {
                     onPrepared?.();
-                    await shellInSession(opencodeClient, targetSessionId, text, { messageID: draft.messageId });
+                    await sendTurn(() => shellInSession(opencodeClient, targetSessionId, text, { messageID: draft.messageId }));
                     return;
                   }
 
-                  if (draft.command) {
+                  const command = draft.command;
+                  if (command) {
                     onPrepared?.();
-                    const result = await sendSessionCommand(opencodeBaseUrl, opencodeClient, {
+                    const result = await sendTurn(() => sendSessionCommand(opencodeBaseUrl, opencodeClient, {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
-                      command: draft.command.name,
-                      arguments: draft.command.arguments,
+                      command: command.name,
+                      arguments: command.arguments,
                       ...(sendModel && isAutoModel(sendModel) ? { model: `${sendModel.providerID}/${sendModel.modelID}` } : {}),
-                    });
+                    }));
                     if (result.error) {
                       throw new Error(serializeSDKError(result.error));
                     }
@@ -1862,7 +1858,7 @@ export function SessionRoute() {
                   });
                   assertCurrent();
                   onPrepared?.(v2AcknowledgementText(parts));
-                  const result = await sendWithModelUnavailableRetry({
+                  const result = await sendTurn(() => sendWithModelUnavailableRetry({
                     request: {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
@@ -1880,7 +1876,7 @@ export function SessionRoute() {
                       force: true,
                     }),
                     assertCurrent,
-                  });
+                  }));
                   if (result.error) {
                     if (isPromptAdmissionUnknown(result.error)) throw result.error;
                     throw new Error(serializeSDKError(result.error));
@@ -1937,12 +1933,14 @@ export function SessionRoute() {
         const targetSessionId = sessionId.trim() || selectedSessionId;
         if (!targetSessionId) return false;
         try {
-          await abortSessionSafe(opencodeClient, targetSessionId, selectedWorkspaceRoot || undefined, {
-            source: "session.revert_to_message.before_revert",
-            initiator: "user",
-            reason: "abort active run before reverting transcript",
+          const reverted = await withTaskTurnInterruption(opencodeBaseUrl, targetSessionId, "superseded", async () => {
+            await abortSessionSafe(opencodeClient, targetSessionId, selectedWorkspaceRoot || undefined, {
+              source: "session.revert_to_message.before_revert",
+              initiator: "user",
+              reason: "abort active run before reverting transcript",
+            });
+            return revertSession(opencodeClient, targetSessionId, messageId);
           });
-          const reverted = await revertSession(opencodeClient, targetSessionId, messageId);
           applySessionRevert(selectedWorkspaceId, reverted);
           return true;
         } catch (error) {
@@ -2134,7 +2132,7 @@ export function SessionRoute() {
       },
       environmentRuntimeKey,
       onApplyEnvironmentChanges: undefined,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer"): Promise<CloudMcpSubmissionResult> => {
         const targetSessionId = sessionId.trim() || session.sessionId;
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
@@ -2170,11 +2168,12 @@ export function SessionRoute() {
               await sendWithRevertRollback({
                 assertCurrent,
                 revertMessageId: draft.revertMessageId,
-                abort: () => abortSessionSafe(workspaceOpencodeClient, targetSessionId, workspaceRoot || undefined, {
-                  source: "session.edit_resend.before_revert",
-                  initiator: "user",
-                  reason: "abort active run before replacing a reverted message",
-                }),
+                abort: () => withTaskTurnInterruption(endpoint.opencodeBaseUrl, targetSessionId, "superseded", () =>
+                  abortSessionSafe(workspaceOpencodeClient, targetSessionId, workspaceRoot || undefined, {
+                    source: "session.edit_resend.before_revert",
+                    initiator: "user",
+                    reason: "abort active run before replacing a reverted message",
+                  })),
                 revert: async (messageId) => {
                   const reverted = await revertSession(workspaceOpencodeClient, targetSessionId, messageId);
                   applySessionRevert(endpoint.workspaceId, reverted);
@@ -2185,18 +2184,10 @@ export function SessionRoute() {
                   captureOnboardingEvent("onboarding_model_resolved", {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
-                  captureAnalyticsEvent("task_message_sent", {
-                    is_first_run_on_install: taskRunQuality.isFirstRun(),
-                    mode: draft.mode ?? "prompt",
-                    is_command: Boolean(draft.command),
-                    attachment_count: draft.attachments.length,
-                    text_length: text.length,
-                    workspace_type: workspace.workspaceType ?? "unknown",
-                    provider_id: sendModel?.providerID ?? null,
-                    model_id: sendModel?.modelID ?? null,
+                  const sendTurn = trackTaskTurn({
+                    baseUrl: endpoint.opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
+                    origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: workspace.workspaceType, textLength: text.length,
                   });
-                  markTaskRunStart(targetSessionId);
-                  taskRunQuality.start(targetSessionId, sendModel);
                   const projectDimension = readWorkspaceProjectDimension(workspace.id);
                   const modelSelection = sessionModelSelection ? "manual" : "default";
                   const telemetryDimensions = [
@@ -2213,18 +2204,19 @@ export function SessionRoute() {
                   noteActivationRunStarted(targetSessionId, draft.parts);
                   if (draft.mode === "shell") {
                     onPrepared?.();
-                    await shellInSession(workspaceOpencodeClient, targetSessionId, text, { messageID: draft.messageId });
+                    await sendTurn(() => shellInSession(workspaceOpencodeClient, targetSessionId, text, { messageID: draft.messageId }));
                     return;
                   }
-                  if (draft.command) {
+                  const command = draft.command;
+                  if (command) {
                     onPrepared?.();
-                    const result = await sendSessionCommand(endpoint.opencodeBaseUrl, workspaceOpencodeClient, {
+                    const result = await sendTurn(() => sendSessionCommand(endpoint.opencodeBaseUrl, workspaceOpencodeClient, {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
-                      command: draft.command.name,
-                      arguments: draft.command.arguments,
+                      command: command.name,
+                      arguments: command.arguments,
                       ...(sendModel && isAutoModel(sendModel) ? { model: `${sendModel.providerID}/${sendModel.modelID}` } : {}),
-                    });
+                    }));
                     if (result.error) throw new Error(serializeSDKError(result.error));
                     return;
                   }
@@ -2239,7 +2231,7 @@ export function SessionRoute() {
                   });
                   assertCurrent();
                   onPrepared?.(v2AcknowledgementText(parts));
-                  const result = await sendWithModelUnavailableRetry({
+                  const result = await sendTurn(() => sendWithModelUnavailableRetry({
                     request: {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
@@ -2257,7 +2249,7 @@ export function SessionRoute() {
                       force: true,
                     }),
                     assertCurrent,
-                  });
+                  }));
                   if (result.error) {
                     if (isPromptAdmissionUnknown(result.error)) throw result.error;
                     throw new Error(serializeSDKError(result.error));
@@ -2282,12 +2274,14 @@ export function SessionRoute() {
       onRevertToMessage: async (messageId: string, sessionId: string) => {
         const targetSessionId = sessionId.trim() || session.sessionId;
         try {
-          await abortSessionSafe(workspaceOpencodeClient, targetSessionId, workspaceRoot || undefined, {
-            source: "session.revert_to_message.before_revert",
-            initiator: "user",
-            reason: "abort active run before reverting transcript",
+          const reverted = await withTaskTurnInterruption(endpoint.opencodeBaseUrl, targetSessionId, "superseded", async () => {
+            await abortSessionSafe(workspaceOpencodeClient, targetSessionId, workspaceRoot || undefined, {
+              source: "session.revert_to_message.before_revert",
+              initiator: "user",
+              reason: "abort active run before reverting transcript",
+            });
+            return revertSession(workspaceOpencodeClient, targetSessionId, messageId);
           });
-          const reverted = await revertSession(workspaceOpencodeClient, targetSessionId, messageId);
           applySessionRevert(endpoint.workspaceId, reverted);
           return true;
         } catch (error) {

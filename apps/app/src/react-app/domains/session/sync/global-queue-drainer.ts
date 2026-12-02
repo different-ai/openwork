@@ -1,6 +1,6 @@
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client";
 
-import { markTaskRunStart } from "@/app/lib/analytics";
+import { observeTaskTurnSnapshot, trackTaskTurn, taskTurns, taskTurnScope } from "./task-turn-analytics";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { ensureProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { sendWithModelUnavailableRetry } from "./model-unavailable-retry";
@@ -110,6 +110,7 @@ async function performQueuedDraftSend(
   draft: ComposerDraft,
   generation: number,
   transport?: { desktopTransport: "main" },
+  steer = false,
 ): Promise<"sent" | "cancelled"> {
   assertQueuedSendCurrent(sessionId, generation);
   const text = draft.text.trim();
@@ -131,8 +132,10 @@ async function performQueuedDraftSend(
   );
 
   if (context.isCurrent?.() === false) return "cancelled";
+  const sendTurn = trackTaskTurn({ baseUrl: context.opencodeBaseUrl, sessionId, draft,
+    origin: steer ? "steer" : "queue", model: sendModel, textLength: text.length });
   if (draft.mode === "shell") {
-    await shellInSession(opencodeClient, sessionId, text, { messageID: draft.messageId });
+    await sendTurn(() => shellInSession(opencodeClient, sessionId, text, { messageID: draft.messageId }));
     return "sent";
   }
 
@@ -145,14 +148,15 @@ async function performQueuedDraftSend(
     if (result?.outcome === "blocked") throw new AutoAccessRejected(result.wall);
   }
   try {
-    if (draft.command) {
-      const result = await sendSessionCommand(context.opencodeBaseUrl, opencodeClient, {
+    const command = draft.command;
+    if (command) {
+      const result = await sendTurn(() => sendSessionCommand(context.opencodeBaseUrl, opencodeClient, {
         sessionID: sessionId,
         messageID: draft.messageId,
-        command: draft.command.name,
-        arguments: draft.command.arguments,
+        command: command.name,
+        arguments: command.arguments,
         ...(sendModel && isAutoModel(sendModel) ? { model: `${sendModel.providerID}/${sendModel.modelID}` } : {}),
-      });
+      }));
       if (result.error) throw new Error(serializeSDKError(result.error));
       return "sent";
     }
@@ -170,7 +174,7 @@ async function performQueuedDraftSend(
     });
     assertQueuedSendCurrent(sessionId, generation);
     if (sessionWorkHeld(context.opencodeBaseUrl, sessionId) || context.isCurrent?.() === false) return "cancelled";
-    const result = await sendWithModelUnavailableRetry({
+    const result = await sendTurn(() => sendWithModelUnavailableRetry({
       request: {
         sessionID: sessionId,
         messageID: draft.messageId,
@@ -193,7 +197,7 @@ async function performQueuedDraftSend(
           throw new Error("Send context changed.");
         }
       },
-    });
+    }));
     if (result.error) {
       if (isPromptAdmissionUnknown(result.error)) throw result.error;
       throw new Error(serializeSDKError(result.error));
@@ -250,6 +254,7 @@ function armObservationProbe(watched: WatchedSession) {
         const admission = await readPromptAdmission(client, watched.sessionId, phase.messageID);
         if (watchedSessions.get(watched.sessionId) !== watched) return;
         if (admission === "accepted") {
+          taskTurns.user(taskTurnScope(watched.context.opencodeBaseUrl, watched.sessionId), phase.messageID);
           getComposerQueuedDrafts(useComposerStateStore.getState(), watched.sessionId)
             .find((item) => item.id === phase.itemId)?.draft.attachments.forEach(revokeAttachmentPreview);
           useComposerStateStore.getState().removeQueuedDraft(watched.sessionId, phase.itemId);
@@ -257,6 +262,7 @@ function armObservationProbe(watched: WatchedSession) {
             type: "admission_observed", itemId: phase.itemId, messageID: phase.messageID, at: Date.now(),
           });
         } else if (admission === "absent") {
+          taskTurns.notAdmitted(taskTurnScope(watched.context.opencodeBaseUrl, watched.sessionId), phase.messageID);
           dispatchQueuedDrain(watched.sessionId, { type: "admission_rejected", itemId: phase.itemId, messageID: phase.messageID });
         }
         return;
@@ -270,6 +276,7 @@ function armObservationProbe(watched: WatchedSession) {
         { limit: 140, signal: controller.signal },
       );
       if (watchedSessions.get(watched.sessionId) !== watched) return;
+      observeTaskTurnSnapshot(watched.context.opencodeBaseUrl, snapshot);
       watched.lastObservedStatus = snapshot.status;
       if (snapshot.status.type === "idle") {
         const phase = getQueuedDrainState(watched.sessionId).phase;
@@ -411,11 +418,12 @@ async function attemptDrain(sessionId: string) {
   if (!claimQueuedSend(sessionId, nextItem.id, Boolean(nextItem.steer))) return;
   const generation = getQueuedSendGeneration(sessionId);
   watched.sendInFlight = true;
+  const replacement = nextItem.steer ? taskTurns.intent(taskTurnScope(context.opencodeBaseUrl, sessionId), "superseded") : undefined;
 
   try {
     const sendContext = nextItem.steer ? { ...context, agent: nextItem.steer.agent } : context;
     const transport: { desktopTransport: "main" } | undefined = nextItem.steer ? { desktopTransport: "main" } : undefined;
-    const send = () => performQueuedDraftSend(sendContext, sessionId, draft, generation, transport);
+    const send = () => performQueuedDraftSend(sendContext, sessionId, draft, generation, transport, Boolean(nextItem.steer));
     const outcome = await (async () => {
       if (!nextItem.steer) return submitAfterInterruption(context.opencodeBaseUrl, sessionId, send, draft.messageId);
       const createEngineClient = isOpencodeV2BaseUrl(context.opencodeBaseUrl) ? createClientV2 : createClient;
@@ -434,7 +442,10 @@ async function attemptDrain(sessionId: string) {
       dispatchQueuedDrain(sessionId, { type: "send_error", itemId: nextItem.id });
       return;
     }
-    if (outcome === "sent") useComposerStateStore.getState().removeQueuedDraft(sessionId, nextItem.id);
+    if (outcome === "sent") {
+      replacement?.confirm();
+      useComposerStateStore.getState().removeQueuedDraft(sessionId, nextItem.id);
+    }
     dispatchQueuedDrain(sessionId, {
       type: "send_result",
       itemId: nextItem.id,
@@ -455,7 +466,6 @@ async function attemptDrain(sessionId: string) {
       sessionId,
       { type: "busy" },
     );
-    markTaskRunStart(sessionId);
   } catch (error) {
     if (error instanceof AutoAccessRejected && context.rejectedOwner && getQueuedSendGeneration(sessionId) === generation) {
       await retainRejectedTurn({ owner: context.rejectedOwner, opencodeBaseUrl: context.opencodeBaseUrl, draft, wall: error.wall,
@@ -475,6 +485,7 @@ async function attemptDrain(sessionId: string) {
       dispatchQueuedDrain(sessionId, { type: "send_error", itemId: nextItem.id });
     }
   } finally {
+    replacement?.clear();
     watched.sendInFlight = false;
     if (startRefs > 0) {
       reconcileWatchedSessions();
@@ -497,6 +508,7 @@ function stopGlobalQueueDrainer() {
 }
 
 export function startGlobalQueueDrainer(): () => void {
+  taskTurns.recover();
   startRefs += 1;
   if (startRefs === 1) {
     unsubscribeComposerStore = useComposerStateStore.subscribe(reconcileWatchedSessions);

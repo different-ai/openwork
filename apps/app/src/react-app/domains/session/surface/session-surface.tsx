@@ -24,7 +24,9 @@ import { sandboxCurrentStepText, sandboxEffectiveMode, sandboxPillView } from "@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
-import { captureAnalyticsEvent, takeTaskRunStart, featureAnalytics, taskRunQuality } from "@/app/lib/analytics";
+import { captureAnalyticsEvent, featureAnalytics } from "@/app/lib/analytics";
+import { taskTurns, taskTurnScope, withTaskTurnInterruption } from "../sync/task-turn-analytics";
+import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, readPromptAdmission, unwrap } from "@/app/lib/opencode";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
@@ -766,7 +768,7 @@ export type SessionSurfaceProps = {
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   archived?: boolean;
   onRestoreSession?: () => Promise<void>;
-  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null) => Promise<CloudMcpSubmissionResult>;
+  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin) => Promise<CloudMcpSubmissionResult>;
   cloudMcpSubmissionState: CloudMcpSubmissionGateState;
   onOpenConnect: () => void;
   onDraftChange: (draft: ComposerDraft) => void;
@@ -2354,7 +2356,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextDraft: ComposerDraft,
     itemId: string,
     onPrepared?: (text?: string) => void,
-    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean } = {},
+    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
     const messageId = nextDraft.messageId ?? createPromptMessageID();
@@ -2369,6 +2371,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     const generation = getQueuedSendGeneration(props.sessionId);
     const submissionId = Symbol();
+    let replacement: ReturnType<typeof taskTurns.intent> | undefined;
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
@@ -2396,7 +2399,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const submit = async () => {
         if (getQueuedSendGeneration(props.sessionId) !== generation) return { outcome: "cancelled" as const, reason: "context_changed" as const };
-        return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent);
+        return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent,
+          options.steer ? "steer" : options.consumeQueuedItem ? "queue" : "composer");
       };
       const directory = props.workspaceRoot.trim() || undefined;
       const submitWithoutInterrupt = () => submitAfterInterruption(props.opencodeBaseUrl, props.sessionId, submit, messageId);
@@ -2404,12 +2408,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? submitWithoutInterrupt()
         : submitImmediateSessionTurn<CloudMcpSubmissionResult>(props.opencodeBaseUrl, interruptionClient, props.sessionId,
           sendMessages, submit, { directory, messageID: messageId });
+      if (options.steer) replacement = taskTurns.intent(taskTurnScope(props.opencodeBaseUrl, props.sessionId), "superseded");
       const result = options.dismissQuestions
         ? await submitAfterDismissingSessionQuestions({ client: interruptionClient, workspaceId: props.workspaceId, sessionId: props.sessionId, directory }, () => {
           if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
           if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) throw new Error("This conversation is being archived.");
         }, submitWithoutInterrupt, submitNormally)
         : await submitNormally();
+      if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
       }
@@ -2482,6 +2488,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       throw nextError;
     } finally {
+      replacement?.clear();
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
@@ -2585,7 +2592,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
-      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions });
+      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer });
       if ((result.outcome === "sent" || result.outcome === "accepted")
         && !isDesktopRuntime() && window.matchMedia("(max-width: 1023px)").matches
         && focusedComposer instanceof HTMLElement
@@ -2724,7 +2731,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (!claimQueuedSend(props.sessionId, item.id, true)) return;
     cloudQueueBlockedRef.current = false;
     try {
-      const result = await sendDraft(target, item.id, undefined, { consumeQueuedItem: true, agent: steer.agent, dismissQuestions: true });
+      const result = await sendDraft(target, item.id, undefined, { consumeQueuedItem: true, agent: steer.agent, dismissQuestions: true, steer: true });
       if (result.outcome === "blocked" || result.outcome === "cancelled" || result.outcome === "unknown") {
         return;
       }
@@ -2777,8 +2784,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId],
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
     restoreStoppedQueue(childSessionId);
-    await interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
-      { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) });
+    await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
+      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
+        { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
 
   const handleAbort = useCallback(async () => {
@@ -2797,15 +2805,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       } }));
       consumeComposerAutoSend(props.sessionId);
       const stopClient = createSessionInterruptionClient(props.opencodeBaseUrl, opencodeClient, props.workspaceRoot, props.openworkToken);
-      taskRunQuality.stopping(props.sessionId, true);
-      await interruptSessionTurn(props.opencodeBaseUrl, stopClient, props.sessionId,
-        props.workspaceRoot.trim() || undefined, {
-          admissionUnknown: phase.kind === "admission_unknown",
-          admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
-          onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
-        });
-      takeTaskRunStart(props.sessionId);
-      captureAnalyticsEvent("task_run_stopped", taskRunQuality.finish(props.sessionId));
+      await withTaskTurnInterruption(props.opencodeBaseUrl, props.sessionId, "stopped", () =>
+        interruptSessionTurn(props.opencodeBaseUrl, stopClient, props.sessionId,
+          props.workspaceRoot.trim() || undefined, {
+            admissionUnknown: phase.kind === "admission_unknown",
+            admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
+            onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
+          }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
         await openingHistory.refreshFullSnapshot({ desktopTransport: "main" });
       } else {
@@ -2816,7 +2822,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       setError({ message: error instanceof Error ? error.message : t("session.stop_failed") });
       return false;
     } finally {
-      taskRunQuality.stopping(props.sessionId, false);
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
     }
@@ -2827,7 +2832,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (phase.kind !== "admission_unknown") return;
     try {
       const admission = await readPromptAdmission(opencodeClient, props.sessionId, phase.messageID);
+      const scope = taskTurnScope(props.opencodeBaseUrl, props.sessionId);
       if (admission === "accepted") {
+        taskTurns.user(scope, phase.messageID);
         getComposerQueuedDrafts(useComposerStateStore.getState(), props.sessionId)
           .find((item) => item.id === phase.itemId)?.draft.attachments.forEach(revokeAttachmentPreview);
         useComposerStateStore.getState().removeQueuedDraft(props.sessionId, phase.itemId);
@@ -2838,6 +2845,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         useSessionActivityStore.getState().clearError(props.workspaceId, props.sessionId);
         if (notify) toast.success("Message acceptance confirmed. Nothing was resent.");
       } else if (admission === "absent") {
+        taskTurns.notAdmitted(scope, phase.messageID);
         dispatchQueuedDrain(props.sessionId, { type: "admission_rejected", itemId: phase.itemId, messageID: phase.messageID });
         const state = useComposerStateStore.getState();
         const pending = (state.pendingMessages[sessionOwner] ?? []).find((item) => item.draft.messageId === phase.messageID);
@@ -2935,7 +2943,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const generation = getQueuedSendGeneration(props.sessionId);
     void (async () => {
       try {
-        const result = await sendDraft(nextDraft, nextItem.id, undefined, { consumeQueuedItem: true, agent: nextItem.steer?.agent, dismissQuestions: Boolean(nextItem.steer) });
+        const result = await sendDraft(nextDraft, nextItem.id, undefined, { consumeQueuedItem: true, agent: nextItem.steer?.agent, dismissQuestions: Boolean(nextItem.steer), steer: Boolean(nextItem.steer) });
         if (getQueuedSendGeneration(props.sessionId) !== generation) {
           nextDraft.attachments.forEach(revokeAttachmentPreview);
           return;
