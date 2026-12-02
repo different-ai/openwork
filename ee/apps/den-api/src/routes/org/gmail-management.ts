@@ -58,6 +58,7 @@ const modifyBody = z.object({
 
 function route(operationId: string, summary: string, description: string, schema: z.ZodType) {
   return describeRoute({
+    "x-mcp": true,
     operationId, tags: ["Capability Sources"], summary,
     description: `${description} Uses only the calling member's selected connected Google account. Perform writes only when explicitly requested by the user; capability discovery or selection is not authorization. Never automatically retry an uncertain write.`,
     responses: {

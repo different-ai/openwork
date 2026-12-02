@@ -40,7 +40,7 @@ const missingResponse = jsonResponse("Not found.", notFoundSchema)
 const forbiddenResponse = jsonResponse("You cannot make this change.", invalidRequestSchema)
 
 function describe(options: DescribeRouteOptions & { "x-mcp"?: true }) {
-  return describeRoute({ tags: ["Agents"], ...options })
+  return describeRoute({ "x-mcp": false, tags: ["Agents"], ...options })
 }
 
 export function personalAgentCaller(c: { get(name: "organizationContext"): OrganizationContextVariables["organizationContext"] }) {

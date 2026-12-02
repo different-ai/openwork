@@ -49,6 +49,7 @@ export function registerAdminMcpRegistrationRoutes<T extends { Variables: AuthCo
   app.get(
     "/v1/admin/mcp-registration",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Which MCP providers let OpenWork sign people in",
       description: "For every MCP OAuth authorization server OpenWork has seen, from members' real sign-ins and the scheduled preset check: whether it accepts OpenWork's client (Client ID Metadata Document or dynamic registration), refuses it (only approved apps), or needs an admin-created OAuth app, with counts and when each was last seen. Deployment-wide; holds no credentials. Platform administrators only.",
@@ -99,6 +100,7 @@ export function registerAdminMcpRegistrationRoutes<T extends { Variables: AuthCo
   app.post(
     "/v1/admin/mcp-registration/check",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Check the preset MCP providers now",
       description: "Runs the scheduled preset check once: reads each OAuth preset's sign-in metadata and records what it shows. With tryRegistration, also registers OpenWork's client (as a member's sign-in would) where only a registration can tell, deleting it again when the provider allows. Providers checked within the scheduled interval are skipped. Platform administrators only.",

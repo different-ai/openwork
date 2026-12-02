@@ -30,7 +30,7 @@ const errorSchema = z.object({ error: z.string(), message: z.string().optional()
 const notFound = { error: "personal_agent_not_found" }
 const requestNotFound = { error: "personal_agent_request_not_found" }
 const forbidden = { error: "personal_agent_forbidden" }
-const describe = (options: DescribeRouteOptions & { "x-mcp"?: true }) => describeRoute({ tags: ["Agents"], ...options })
+const describe = (options: DescribeRouteOptions & { "x-mcp"?: true }) => describeRoute({ "x-mcp": false, tags: ["Agents"], ...options })
 
 function caller(c: { get(name: "organizationContext"): OrganizationContextVariables["organizationContext"] }) {
   const context = c.get("organizationContext")

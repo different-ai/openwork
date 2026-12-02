@@ -25,7 +25,7 @@ const statuses = {
 } as const satisfies Record<CloudCodingGatewayRefusal, number>
 
 function docs(summary: string, schema: z.ZodType, status: 200 | 201 = 200, setup = false) {
-  return describeRoute({ tags: ["Internal"], summary, security: setup ? [] : [{ bearerAuth: [] }], responses: {
+  return describeRoute({ "x-mcp": false, tags: ["Internal"], summary, security: setup ? [] : [{ bearerAuth: [] }], responses: {
     [status]: jsonResponse(summary, schema), 401: jsonResponse("This task has ended or expired.", errorSchema),
     403: jsonResponse("Cloud coding is not available for this task.", errorSchema), 404: jsonResponse("The approval was not found.", errorSchema),
     409: jsonResponse("The branch or approval is not available.", errorSchema), 422: jsonResponse("This change could not be accepted.", errorSchema),
@@ -129,7 +129,7 @@ export function registerCloudCodingGatewayRoutes<T extends { Variables: object }
     return withTask(c, async gateway => c.json(cloudCodingGatewaySetupSchema.parse({ ...gatewayTaskView(gateway), token: redeemed.token,
       tokenExpiresAt: redeemed.tokenExpiresAt.toISOString() })), { setupTask: redeemed.task })
   })
-  app.post(`${root}/release`, describeRoute({ tags: ["Internal"], summary: "Release the Cloud coding credential", security: [{ bearerAuth: [] }], responses: {
+  app.post(`${root}/release`, describeRoute({ "x-mcp": false, tags: ["Internal"], summary: "Release the Cloud coding credential", security: [{ bearerAuth: [] }], responses: {
     204: { description: "The credential is no longer usable." }, 401: jsonResponse("The turn has ended.", errorSchema),
   } }), tokenRoute, noStore, async c => {
     const token = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "")?.[1] ?? ""

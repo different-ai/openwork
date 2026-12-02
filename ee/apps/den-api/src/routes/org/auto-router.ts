@@ -173,6 +173,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/org/auto-routers",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Create a Smart Router",
       description: "Creates a Smart Router: its name and its AI Gateway models in order, each with the tasks it handles (at least one). It applies to nobody until who it applies to is set with PUT /v1/org/auto-routers/{routerId}/assignment. Tasks are shared across the organization and matched case-insensitively; new names are created. The first model wins ties and is used when the router cannot decide. Refused with auto_router_not_configured while the AI Gateway has no TypeSafe key. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list and the new router's id.",
@@ -187,6 +188,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/org/auto-routers/:routerId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Update a Smart Router",
       description: "Replaces a Smart Router's name and models with their tasks; who it applies to is kept. Tasks no model uses anymore are removed from the organization. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list and the router's id.",
@@ -202,6 +204,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/org/auto-routers/:routerId/assignment",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Set who a Smart Router applies to",
       description: "Replaces who a Smart Router applies to: everyone, teams and members. Members it applies to get \"Smart: <name>\" in the desktop at their next provider sync, when they can use at least one of its models. Making it apply to everyone also needs the Share with everyone permission. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list and the router's id.",
@@ -217,6 +220,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.delete(
     "/v1/org/auto-routers/:routerId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Delete a Smart Router",
       description: "Deletes a Smart Router; members it applied to lose its Smart model at their next provider sync. Tasks no other router uses are removed. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list.",

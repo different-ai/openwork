@@ -24,6 +24,7 @@ const denyMcpDispatch: MiddlewareHandler<{ Variables: Variables }> = async (c, n
 
 function metadata(operationId: string, summary: string, description: string, schema: typeof toolPermissionsSchema | typeof toolApprovalListSchema | typeof toolApprovalSchema, options: { validates?: boolean; conflict?: string } = {}) {
   return describeRoute({
+    "x-mcp": false,
     operationId, summary, description, tags: ["Tool permissions"], security: [{ bearerAuth: [] }, { denApiKey: [] }],
     responses: {
       200: jsonResponse("Success.", schema),

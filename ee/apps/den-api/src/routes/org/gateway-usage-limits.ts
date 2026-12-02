@@ -34,6 +34,7 @@ import {
 const responseError = z.object({ error: z.string(), message: z.string().optional() })
 const route = (summary: string, schema: z.ZodType, metadata: { "x-mcp"?: true } = {}) =>
   describeRoute({
+    "x-mcp": false,
     ...metadata,
     tags: ["Gateway Usage Limits"],
     summary,
