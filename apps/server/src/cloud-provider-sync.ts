@@ -507,17 +507,16 @@ async function fetchInferenceProviders(
   const payload = await requestJson(fetchImpl, session, "/v1/inference-providers?scope=usable", signal, { allowUnavailableResource: true });
   if (payload === undefined) return undefined;
   const providers = parseInferenceProviderList(payload);
-  return Promise.all(
-    providers.map(async (provider) => {
-      if (provider.models.length === 0) {
-        return { ...provider, apiKey: null, apiKeys: null, memberCredentialState: null, declaredEnvNames: [] };
-      }
-      return parseInferenceProviderConnection(
-        await requestJson(fetchImpl, session, `/v1/inference-providers/${encodeURIComponent(provider.id)}/connect`, signal),
-        provider.id,
-      );
-    }),
-  );
+  const connectedProviders: DenProviderConnection[] = [];
+  for (const provider of providers) {
+    if (provider.models.length === 0) {
+      connectedProviders.push({ ...provider, apiKey: null, apiKeys: null, memberCredentialState: null, declaredEnvNames: [] });
+      continue;
+    }
+    const connection = await requestJson(fetchImpl, session, `/v1/inference-providers/${encodeURIComponent(provider.id)}/connect`, signal);
+    connectedProviders.push(parseInferenceProviderConnection(connection, provider.id));
+  }
+  return connectedProviders;
 }
 
 async function fetchProviders(
