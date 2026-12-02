@@ -351,7 +351,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/electron-builder.base.yml
+            apps/desktop/package.json
+          sparse-checkout-cone-mode: false
 
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -363,6 +367,9 @@ jobs:
         with:
           name: openwork-alpha-macos-arm64
           path: apps/desktop/dist-electron
+
+      - name: Verify macOS updater manifest minimum OS
+        run: node scripts/release/verify-macos-manifest-min-os.mjs apps/desktop/dist-electron
 
       - name: Publish alpha build to rolling release
         id: publish-macos

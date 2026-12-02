@@ -96,10 +96,14 @@ test("an activated enterprise install downloads a newer build, installs it on qu
     });
     await world.waitForShipIt();
     expect(onDisk).toBe(world.updateVersion);
+    const directContentsWrite = await world.directContentsWriteDefault();
+    expect(directContentsWrite, "app-domain SquirrelMacEnableDirectContentsWrite should be persisted as 1").toBe("1");
+    const shipItLogs = await world.shipItLogs();
+    expect(shipItLogs, "ShipIt should replace Contents in place rather than moving the whole bundle").toContain("Moving bundles via 'Contents' folder rename");
     evidence.recordAssertionEvidence(
-      `Quitting installs ${world.updateVersion} over ${installed.version} in place`,
-      `${world.installedBundle}: CFBundleShortVersionString ${installed.version} -> ${onDisk}`,
-      onDisk === world.updateVersion,
+      `Quitting installs ${world.updateVersion} over ${installed.version} in place via Contents rename with app-domain default persisted`,
+      `${world.installedBundle}: CFBundleShortVersionString ${installed.version} -> ${onDisk}; SquirrelMacEnableDirectContentsWrite=${directContentsWrite}; ShipIt Contents rename=${shipItLogs.includes("Moving bundles via 'Contents' folder rename")}`,
+      onDisk === world.updateVersion && directContentsWrite === "1" && shipItLogs.includes("Moving bundles via 'Contents' folder rename"),
     );
     return onDisk;
   });

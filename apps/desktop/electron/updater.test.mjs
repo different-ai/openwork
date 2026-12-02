@@ -17,6 +17,7 @@ import {
   UNSUPPORTED_OS_UPDATE_REASON,
 } from "./os-version-gate.mjs";
 import {
+  enableSquirrelDirectContentsWrite,
   evalUpdaterFeedUrl,
   preventPendingUpdaterInstall,
   registerUpdaterIpc,
@@ -92,16 +93,36 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string }} options
  */
 async function registerFakeUpdaterIpc(
-  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet },
+  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "" },
   { arch = process.arch, runningUnderARM64Translation = false } = {},
 ) {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "openwork-updater-test-"));
   const handlers = new Map();
   const harness = fakeUpdaterHarness({ version, platform, manualNativeStaging });
-  const defaultsWrites = [];
+  const userDefaultWrites = [];
+  let directContentsWriteValue = initialDirectContentsWrite;
+  const systemPreferences = {
+    getUserDefault: (key, type) => {
+      if (key === "SquirrelMacEnableDirectContentsWrite" && type === "string") {
+        return directContentsWriteValue;
+      }
+      return "";
+    },
+    setUserDefault: (key, type, value) => {
+      userDefaultWrites.push({
+        key,
+        type,
+        value,
+        beforeNativeCheck: !harness.calls.includes("nativeCheck"),
+      });
+      if (key === "SquirrelMacEnableDirectContentsWrite") {
+        directContentsWriteValue = value ? "1" : "0";
+      }
+    },
+  };
   isolatedUpdaterImportId += 1;
   const updaterModuleUrl = new URL(
     `./updater.mjs?updater-lifecycle=${isolatedUpdaterImportId}`,
@@ -127,10 +148,10 @@ async function registerFakeUpdaterIpc(
     ...(electronNet !== undefined ? { electronNet } : {}),
     nativeStagingTimeoutMs,
     shipItDefaultsDomain: "test.openwork.ShipIt",
-    writeDefaults: async (args) => { defaultsWrites.push(args); },
+    systemPreferences,
     ...(assertActivation ? { assertActivation } : {}),
   });
-  return { tempDir, handlers, defaultsWrites, controls, ...harness };
+  return { tempDir, handlers, userDefaultWrites, controls, ...harness };
 }
 
 describe("staleUpdaterStatePaths", () => {
@@ -959,9 +980,71 @@ describe("updater artifact metadata size", () => {
   }
 });
 
+describe("enableSquirrelDirectContentsWrite", () => {
+  it("writes the app-domain boolean once when the key is absent on macOS", () => {
+    const writes = [];
+    let current = "";
+    const systemPreferences = {
+      getUserDefault: (key, type) => {
+        assert.equal(key, "SquirrelMacEnableDirectContentsWrite");
+        assert.equal(type, "string");
+        return current;
+      },
+      setUserDefault: (key, type, value) => {
+        writes.push({ key, type, value });
+        current = value ? "1" : "0";
+      },
+    };
+
+    assert.equal(enableSquirrelDirectContentsWrite(systemPreferences, "darwin"), true);
+    assert.equal(enableSquirrelDirectContentsWrite(systemPreferences, "darwin"), false);
+    assert.deepEqual(writes, [
+      { key: "SquirrelMacEnableDirectContentsWrite", type: "boolean", value: true },
+    ]);
+  });
+
+  it("preserves an explicit false or true set by IT or the user", () => {
+    for (const persisted of ["0", "1", "false", "NO"]) {
+      const writes = [];
+      const systemPreferences = {
+        getUserDefault: () => persisted,
+        setUserDefault: (...args) => writes.push(args),
+      };
+      assert.equal(enableSquirrelDirectContentsWrite(systemPreferences, "darwin"), false);
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  it("does not write off macOS or when reading defaults fails", () => {
+    const writes = [];
+    assert.equal(
+      enableSquirrelDirectContentsWrite({
+        getUserDefault: () => "",
+        setUserDefault: (...args) => writes.push(args),
+      }, "linux"),
+      false,
+    );
+    assert.equal(
+      enableSquirrelDirectContentsWrite({
+        getUserDefault: () => { throw new Error("unavailable"); },
+        setUserDefault: (...args) => writes.push(args),
+      }, "darwin"),
+      false,
+    );
+    assert.equal(
+      enableSquirrelDirectContentsWrite({
+        getUserDefault: () => undefined,
+        setUserDefault: (...args) => writes.push(args),
+      }, "darwin"),
+      false,
+    );
+    assert.deepEqual(writes, []);
+  });
+});
+
 describe("macOS native staging", () => {
   it("waits beyond ZIP completion and the wrapper event before allowing install", async () => {
-    const { tempDir, handlers, updater, nativeUpdater, finishNativeStage, calls, defaultsWrites } = await registerFakeUpdaterIpc({
+    const { tempDir, handlers, updater, nativeUpdater, finishNativeStage, calls, userDefaultWrites } = await registerFakeUpdaterIpc({
       version: "0.17.1", platform: "darwin", manualNativeStaging: true,
     });
     try {
@@ -984,10 +1067,28 @@ describe("macOS native staging", () => {
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
-      if (process.platform === "darwin") {
-        assert.equal(defaultsWrites.length, 2);
-        assert.ok(defaultsWrites.every((args) => args[1] === "test.openwork.ShipIt"));
-      }
+      assert.deepEqual(userDefaultWrites, [
+        {
+          key: "SquirrelMacEnableDirectContentsWrite",
+          type: "boolean",
+          value: true,
+          beforeNativeCheck: true,
+        },
+      ]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an explicit false app-domain default across init, download, and install", async () => {
+    const { tempDir, handlers, userDefaultWrites, calls } = await registerFakeUpdaterIpc({
+      version: "0.17.1", platform: "darwin", initialDirectContentsWrite: "0",
+    });
+    try {
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(userDefaultWrites, []);
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

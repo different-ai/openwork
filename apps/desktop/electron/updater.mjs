@@ -1,6 +1,5 @@
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,20 +261,10 @@ async function applyElectronUpdaterFeed(
   return state;
 }
 
-function runDefaults(args) {
-  return new Promise((resolve) => {
-    execFile("/usr/bin/defaults", args, (error) => {
-      // Best-effort: a failure here just means we fall back to Squirrel's
-      // default move-based install. Never block the update on it.
-      if (error) console.warn("[updater] defaults write failed", error?.message ?? error);
-      resolve(undefined);
-    });
-  });
-}
-
-// Squirrel.Mac's `ShipIt` helper (which swaps the .app on macOS) reads its
-// options from this NSUserDefaults domain.
+// Squirrel.Mac's `ShipIt` helper uses this domain for its cache directory under
+// ~/Library/Caches.
 const SHIP_IT_DEFAULTS_DOMAIN = "com.differentai.openwork.ShipIt";
+const SQUIRREL_DIRECT_CONTENTS_WRITE_KEY = "SquirrelMacEnableDirectContentsWrite";
 
 // Squirrel.Mac defaults to moving the *entire* app bundle through a temp
 // directory. On repeat installs that move can leave the staged bundle missing,
@@ -283,15 +272,36 @@ const SHIP_IT_DEFAULTS_DOMAIN = "com.differentai.openwork.ShipIt";
 //   "Failed to copy bundle … no such file or directory"
 //   "Too many attempts to install, aborting update"
 // and silently relaunching the OLD app (so the in-app version looks updated
-// while the on-disk renderer stays stale). Enabling DirectContentsWrite makes
-// ShipIt write file contents in place instead of moving whole bundles, which
-// avoids the ENOENT abort.
-async function enableSquirrelDirectContentsWrite(
-  shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN,
-  writeDefaults = runDefaults,
+// while the on-disk renderer stays stale). Writing DirectContentsWrite once in
+// the app's own NSUserDefaults domain before the first native update check
+// lets both Squirrel.Mac's launcher and ShipIt replace Contents in place
+// without triggering admin elevation on writable bundles inside a protected
+// /Applications folder, while preserving any explicit false set by IT or the
+// user.
+export function enableSquirrelDirectContentsWrite(
+  systemPreferences,
+  platform = process.platform,
 ) {
-  if (process.platform !== "darwin") return;
-  await writeDefaults(["write", shipItDefaultsDomain, "SquirrelMacEnableDirectContentsWrite", "-bool", "YES"]);
+  if (platform !== "darwin") return false;
+  if (
+    typeof systemPreferences?.getUserDefault !== "function"
+    || typeof systemPreferences?.setUserDefault !== "function"
+  ) {
+    return false;
+  }
+  try {
+    // getUserDefault(..., "boolean") returns false for both absent keys and
+    // explicit false values. Reading as "string" queries NSUserDefaults
+    // stringForKey (covering both user and managed domains), returning "" only
+    // when absent and "0"/"1" for persisted booleans.
+    const existing = systemPreferences.getUserDefault(SQUIRREL_DIRECT_CONTENTS_WRITE_KEY, "string");
+    if (typeof existing !== "string" || existing.length > 0) return false;
+    systemPreferences.setUserDefault(SQUIRREL_DIRECT_CONTENTS_WRITE_KEY, "boolean", true);
+    return true;
+  } catch (error) {
+    console.warn("[updater] failed to configure Squirrel direct contents write", error?.message ?? error);
+    return false;
+  }
 }
 
 // Home the ShipIt cache is resolved against. Everything else in the process
@@ -338,7 +348,7 @@ export function registerUpdaterIpc({
   loadAutoUpdater = () => import("electron-updater"),
   manifestChannel = "latest",
   shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN,
-  writeDefaults = runDefaults,
+  systemPreferences = null,
   nativeStagingTimeoutMs = 120_000,
   electronNet = null,
   shell = null,
@@ -441,8 +451,9 @@ export function registerUpdaterIpc({
             // full zip instead — alpha builds are swapped wholesale anyway.
             autoUpdaterInstance.disableDifferentialDownload = true;
             // Make Squirrel.Mac write contents in place rather than moving whole
-            // bundles (see enableSquirrelDirectContentsWrite for why).
-            await enableSquirrelDirectContentsWrite(shipItDefaultsDomain, writeDefaults);
+            // bundles, set once in the app's own defaults domain before the
+            // first native update check (see enableSquirrelDirectContentsWrite).
+            enableSquirrelDirectContentsWrite(systemPreferences, platform);
             autoUpdaterInstance.on("error", (err) => {
               // Do not invalidate a staged download on arbitrary updater errors.
               // A later transient check failure does not delete the downloaded
@@ -979,9 +990,6 @@ export function registerUpdaterIpc({
       return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true };
     }
     try {
-      // Re-assert the in-place-write default right before the swap; the ShipIt
-      // defaults domain may have been wiped when stale state was cleaned.
-      await enableSquirrelDirectContentsWrite(shipItDefaultsDomain, writeDefaults);
       updater.quitAndInstall(false, true);
       return { ok: true };
     } catch (error) {
