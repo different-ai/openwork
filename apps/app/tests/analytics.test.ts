@@ -34,13 +34,26 @@ test("corrupt or inaccessible storage cannot break analytics", () => {
 
 test("official releases require both the release marker and packaged Electron; architecture comes from the bridge", () => {
   const meta = { platform: "darwin", arch: "arm64", isPackaged: true };
-  expect(analyticsRuntimeProperties(meta, true, "MacIntel")).toEqual({ official_build: true, os: "mac", arch: "arm64" });
+  expect(analyticsRuntimeProperties(meta, true, "MacIntel")).toEqual({ official_build: true, os: "mac", arch: "arm64", os_version: null });
   expect(analyticsRuntimeProperties(meta, false, "MacIntel").official_build).toBe(false);
   expect(analyticsRuntimeProperties({ ...meta, isPackaged: false }, true, "MacIntel").official_build).toBe(false);
-  expect(analyticsRuntimeProperties(undefined, true, "MacIntel")).toEqual({ official_build: false, os: "mac", arch: "other" });
+  expect(analyticsRuntimeProperties(undefined, true, "MacIntel")).toEqual({ official_build: false, os: "mac", arch: "other", os_version: null });
   expect(analyticsRuntimeProperties({ platform: "windows", arch: "x64" }, false, "").os).toBe("windows");
   expect(analyticsRuntimeProperties({ platform: "linux" }, false, "").os).toBe("linux");
   expect(analyticsRuntimeProperties(undefined, false, "private text").os).toBe("other");
+});
+
+test("the OS release comes from the bridge and only a dotted version number is sent", () => {
+  const version = (osVersion: unknown) =>
+    analyticsRuntimeProperties({ platform: "darwin", arch: "x64", osVersion: osVersion as string }, true, "MacIntel").os_version;
+  expect(version("12.7.6")).toBe("12.7.6");
+  expect(version("26.1")).toBe("26.1");
+  expect(version("10.0.22631")).toBe("10.0.22631");
+  expect(version("6.8.0-45-generic")).toBeNull();
+  expect(version("Darwin Kernel Version 21.6.0")).toBeNull();
+  expect(version("")).toBeNull();
+  expect(version(undefined)).toBeNull();
+  expect(version(12)).toBeNull();
 });
 
 test("run quality measures first output once, counts unique calls and prompts, and persists only success", () => {

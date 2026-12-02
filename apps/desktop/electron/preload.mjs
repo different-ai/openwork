@@ -370,6 +370,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     initialDeepLinks: [],
     platform: normalizePlatform(process.platform),
     arch: process.arch,
+    osVersion: typeof process.getSystemVersion === "function" ? process.getSystemVersion() : null,
     isPackaged: ipcRenderer.sendSync("openwork:app-packaged-sync") === true,
     version: process.versions.electron,
     evalFatalBootstrapFailure: process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE ?? null,

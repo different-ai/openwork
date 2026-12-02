@@ -29,7 +29,11 @@ export function analyticsLaunchProperties(launch: ReturnType<typeof recordAnalyt
   };
 }
 
-export function analyticsRuntimeProperties(meta: { platform?: string; arch?: string; isPackaged?: boolean } | undefined, officialRelease: boolean, fallbackPlatform: string) {
+function dottedOsVersionOrNull(value: unknown): string | null {
+  return typeof value === "string" && /^\d{1,3}(?:\.\d{1,5}){0,2}$/.test(value) ? value : null;
+}
+
+export function analyticsRuntimeProperties(meta: { platform?: string; arch?: string; osVersion?: string | null; isPackaged?: boolean } | undefined, officialRelease: boolean, fallbackPlatform: string) {
   const platform = meta?.platform ?? fallbackPlatform;
   const os = /^(darwin|mac)/i.test(platform) ? "mac"
     : /^(win|windows)/i.test(platform) ? "windows"
@@ -39,5 +43,6 @@ export function analyticsRuntimeProperties(meta: { platform?: string; arch?: str
     official_build: officialRelease && meta?.isPackaged === true,
     os,
     arch: arch === "arm64" || arch === "x64" || arch === "ia32" || arch === "arm" ? arch : "other",
+    os_version: dottedOsVersionOrNull(meta?.osVersion),
   };
 }
