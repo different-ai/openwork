@@ -9,6 +9,7 @@ import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
 import * as opencodeConfig from "./commands/opencode-config.ts"
 import * as listeners from "./commands/listeners.ts"
+import * as notify from "./commands/notify.ts"
 import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
@@ -146,6 +147,10 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     unassign: { usage: `policies unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
     remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove }
   },
+  notify: {
+    me: { usage: "notify me <message> [--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]", summary: "Send yourself a notification: your OpenWork list, and with --urgent or --via a desktop banner, Slack DM or email", run: notify.me },
+    list: { usage: "notify list", summary: "List your recent notifications and where each was delivered", run: notify.list },
+  },
   listeners: {
     create: { usage: "listeners create <name> --on webhook:<stripe|github|custom>/<event> --run agent:<id-or-name>|automation:<id> [--filter <condition>]", summary: "Run one of your agents or Cloud Automations once for each signed event a service sends", run: listeners.create },
     list: { usage: "listeners list", summary: "List your listeners, what each waits for and what it runs", run: listeners.list },
@@ -229,7 +234,7 @@ const TEXT_OPTIONS = [
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
-  "host", "connector", "command", "boundary", "header", "prefix", "env-var", "rule", "challenge", "approval",
+  "host", "connector", "command", "boundary", "header", "prefix", "env-var", "rule", "challenge", "approval", "link", "via", "key",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -257,6 +262,7 @@ function parse(argv: string[]) {
         lock: { type: "boolean" },
         unlock: { type: "boolean" },
         pending: { type: "boolean" },
+        urgent: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -367,6 +373,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       lock: values.lock === true,
       unlock: values.unlock === true,
       pending: values.pending === true,
+      urgent: values.urgent === true,
       host: textOption(values, "host"),
       connector: textOption(values, "connector"),
       command: textOption(values, "command"),
@@ -377,6 +384,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       rule: textOption(values, "rule"),
       challenge: textOption(values, "challenge"),
       approval: textOption(values, "approval"),
+      link: textOption(values, "link"),
+      via: textOption(values, "via"),
+      key: textOption(values, "key"),
     }
     await command.run({ io, flags, json, args })
     return 0

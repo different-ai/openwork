@@ -69,6 +69,7 @@ import {
   cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
 } from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
+import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
 import {
@@ -4063,6 +4064,16 @@ export function createDenClient(options: {
         method: "GET", token, organizationId: orgId, signal, cache: "no-store",
       });
       return memberSandboxStatusSchema.parse(payload).state;
+    },
+
+    async listMyNotifications(orgId: string): Promise<Notification[]> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/notifications?limit=20", { method: "GET", token, organizationId: orgId });
+      return notificationListSchema.parse(payload).notifications;
+    },
+
+    async claimDesktopNotification(orgId: string, notificationId: string): Promise<boolean> {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/notifications/${encodeURIComponent(notificationId)}/desktop-claim`, { method: "POST", token, organizationId: orgId });
+      return claimNotificationResponseSchema.parse(payload).claimed;
     },
 
     async getOrgFeatures(orgId: string): Promise<Record<string, boolean>> {

@@ -20,6 +20,7 @@ export { default as gmailThreadRead } from "@openwork/features/flags/gmail-threa
 export { default as landingDownloadLinkEmail } from "@openwork/features/flags/landing-download-link-email"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
+export { default as notify } from "@openwork/features/flags/notify"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"
 export { default as orgGraph } from "@openwork/features/flags/org-graph"
 export { default as orgSecrets } from "@openwork/features/flags/org-secrets"
