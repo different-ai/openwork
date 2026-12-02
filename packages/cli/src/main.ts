@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util"
 import * as apiKeys from "./commands/api-keys.ts"
+import * as approvals from "./commands/approvals.ts"
 import * as artifacts from "./commands/artifacts.ts"
 import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
@@ -92,6 +93,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
+  },
+  approvals: {
+    list: { usage: "approvals list [--pending] [--agent <id-or-name>]", summary: "List your Cloud coding push approvals, or filter to pending or one agent", run: approvals.list },
+    get: { usage: "approvals get <approval-id>", summary: "Show a push approval's files, test report, and pull request link", run: approvals.get },
+    allow: { usage: "approvals allow <approval-id>", summary: "Allow once on a pending Cloud coding push approval", run: approvals.allow },
+    deny: { usage: "approvals deny <approval-id>", summary: "Deny a pending Cloud coding push approval", run: approvals.deny },
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
@@ -235,6 +242,7 @@ function parse(argv: string[]) {
         reset: { type: "boolean" },
         lock: { type: "boolean" },
         unlock: { type: "boolean" },
+        pending: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -343,6 +351,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       workflow: textOption(values, "workflow"),
       lock: values.lock === true,
       unlock: values.unlock === true,
+      pending: values.pending === true,
     }
     await command.run({ io, flags, json, args })
     return 0

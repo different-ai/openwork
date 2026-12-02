@@ -326,7 +326,7 @@ export async function computer(context: Context): Promise<void> {
 type AgentToolRow = { name: string; title: string; write: boolean; access: string; chosen: string | null; lockedByOrganization: boolean }
 type AgentConnector = { id: string; name: string; on: boolean; locked: boolean; onlyChosenTools: boolean; tools: AgentToolRow[] }
 
-const CONNECTOR_ID = /^emc_[0-9a-z]{26}$/
+const CONNECTOR_ID = /^(emc_[0-9a-z]{26}|computer|github-cloud-coding)$/
 
 function sameConnectorName(one: string, other: string): boolean {
   const plain = (name: string) => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase()
