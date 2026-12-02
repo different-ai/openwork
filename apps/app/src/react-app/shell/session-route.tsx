@@ -810,6 +810,9 @@ export function SessionRoute() {
 
   useEffect(() => {
     setPaletteAccessibleTargets([]);
+    if (selectedSessionId && !window.matchMedia("(pointer: coarse)").matches) {
+      useComposerStateStore.setState({ pendingFocusSessionId: selectedSessionId });
+    }
   }, [selectedSessionId, selectedWorkspaceId]);
 
   const activeReloadBlockingSessions = useMemo(
