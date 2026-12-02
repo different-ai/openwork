@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
+import type { UpdateAttempt, UpdateCheckResult, UpdateTrigger } from "@openwork/product-analytics";
 import type { DenDesktopConfig } from "../../../../app/lib/den";
 import {
   compareVersions,
@@ -252,12 +253,10 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       .getChannel()
       .then(async (state) => {
         if (cancelled) return;
-        updateAnalytics.launched(state.currentVersion ?? null);
         dispatchEnvState({ type: "app-version", appVersion: state.currentVersion ?? null });
         if (state.channel && state.channel !== policyReleaseChannel && bridge.setChannel) {
           const nextState = await bridge.setChannel(policyReleaseChannel);
           if (cancelled) return;
-          updateAnalytics.launched(nextState.currentVersion ?? null);
           dispatchEnvState({ type: "app-version", appVersion: nextState.currentVersion ?? null });
           if (nextState.channel && nextState.channel !== policyReleaseChannel) {
             onReleaseChannelChange(nextState.channel);
@@ -274,10 +273,12 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     };
   }, [onReleaseChannelChange, policyReleaseChannel]);
 
-  const downloadUpdate = useCallback(async (channelOverride?: ReleaseChannel) => {
+  const downloadUpdate = useCallback(async (channelOverride?: ReleaseChannel, trigger: UpdateTrigger = "manual", offeredVersion?: string | null) => {
     const status = updateStatusRef.current;
     if (!channelOverride && (status?.state === "downloading" || (status?.state === "ready" && readyCheckInFlightRef.current === checkRequestRef.current))) return;
     const candidate = !channelOverride && status?.state === "ready" ? status.candidate : undefined;
+    const attempt = updateAnalytics.attempt(trigger);
+    const downloadTarget = offeredVersion ?? candidate?.version ?? (status?.state === "available" ? status.version : undefined);
     if (candidate) {
       stagedUpdateRevisionRef.current += 1;
       checkRequestRef.current += 1;
@@ -300,7 +301,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     const bridge = electronUpdaterBridge();
     if (!bridge?.download) {
       const message = "Electron updater downloads are available only in the Electron desktop app.";
-      updateAnalytics.failed(appVersion, "download");
+      updateAnalytics.failed(appVersion, "download", attempt, undefined, { target: downloadTarget, reason: "bridge_unavailable", responsible: "openwork" });
       setUpdateStatus({ state: "error", message, failedAction: "download" });
       setError(message);
       return;
@@ -315,7 +316,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     ).catch((error: unknown) => {
       if (isCurrentReleaseChannel()) {
         const message = describeError(error);
-        updateAnalytics.failed(appVersion, "download");
+        updateAnalytics.failed(appVersion, "download", attempt, undefined, { target: downloadTarget });
         setUpdateStatus({
           state: "error",
           message,
@@ -327,6 +328,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     });
     if (!releaseChannelResolution || !isCurrentReleaseChannel()) return;
     if (releaseChannelResolution.channel !== requestedReleaseChannel) {
+      updateAnalytics.failed(appVersion, "download", attempt, undefined, { target: downloadTarget, reason: "policy_blocked", responsible: "user_account" });
       onReleaseChannelChange(releaseChannelResolution.channel);
       await bridge.setChannel?.(releaseChannelResolution.channel);
       if (!isCurrentReleaseChannel()) return;
@@ -357,7 +359,10 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       totalBytes: current?.totalBytes ?? null,
     }));
     try {
+      updateAnalytics.downloadStarted(appVersion, attempt, downloadTarget);
       const result = await bridge.download();
+      if (result?.ok) updateAnalytics.staged(appVersion, attempt, result, downloadTarget);
+      else updateAnalytics.failed(appVersion, "download", attempt, result);
       if (!isCurrentReleaseChannel()) return;
       if (!result?.ok) {
         if (result?.unsupportedOs) {
@@ -371,7 +376,6 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           return;
         }
         const message = result?.reason ?? "Update download failed.";
-        updateAnalytics.failed(appVersion, "download");
         setUpdateStatus({
           state: "error",
           message,
@@ -399,9 +403,9 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         state: "ready",
       }));
     } catch (error) {
+      updateAnalytics.failed(appVersion, "download", attempt);
       if (!isCurrentReleaseChannel()) return;
       const message = describeError(error);
-      updateAnalytics.failed(appVersion, "download");
       setUpdateStatus({
         state: "error",
         message,
@@ -423,8 +427,18 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     channelOverride?: ReleaseChannel,
     manual = false,
     suppressAutoDownload = false,
+    trigger: UpdateTrigger = "manual",
   ) => {
     if (!isElectronRuntime()) return;
+    const attempt = updateAnalytics.attempt(trigger);
+    let targetVersion: string | undefined;
+    let discoveredVersion: string | null | undefined;
+    let currentVersion = appVersion;
+    let reported = false;
+    const finish = (result: UpdateCheckResult, target?: string | null) => {
+      reported = true;
+      updateAnalytics.checked(currentVersion, attempt, result, target);
+    };
     const requestId = checkRequestRef.current + 1;
     checkRequestRef.current = requestId;
     const isCurrentRequest = () => checkRequestRef.current === requestId;
@@ -432,7 +446,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     const bridge = electronUpdaterBridge();
     if (!bridge?.check) {
       const message = "Electron update checks are available only in the Electron desktop app.";
-      updateAnalytics.failed(appVersion, "check");
+      updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "bridge_unavailable", responsible: "openwork" });
       setUpdateStatus({ state: "error", message, failedAction: "check" });
       setError(message);
       return;
@@ -440,7 +454,6 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
 
     setUpdateStatus({ state: "checking" });
     try {
-      let targetVersion: string | undefined;
       const releaseChannelResolution = await resolvePolicyReleaseChannel(
         requestedReleaseChannel,
       );
@@ -455,8 +468,10 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       if (manual && activeReleaseChannel === "stable") {
         const channelState = await bridge.getChannel?.();
         if (!isCurrentRequest()) return;
-        const currentVersion = channelState?.currentVersion ?? appVersion;
+        currentVersion = channelState?.currentVersion ?? appVersion;
         if (!currentVersion) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "version_unavailable", responsible: "openwork" });
           throw new Error("Could not determine the installed OpenWork version.");
         }
 
@@ -466,9 +481,12 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         });
         if (!isCurrentRequest()) return;
         if (!selection) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "release_inventory_invalid", responsible: "openwork" });
           throw new Error("Den returned an invalid desktop release inventory.");
         }
         if (selection.kind === "blocked") {
+          finish("blocked", selection.latestPublishedVersion);
           setUpdateStatus({
             state: "blocked",
             lastCheckedAt: Date.now(),
@@ -480,6 +498,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           return;
         }
         if (selection.kind === "current") {
+          finish("up_to_date");
           setUpdateStatus({
             state: "idle",
             lastCheckedAt: Date.now(),
@@ -491,10 +510,17 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       }
 
       let result = await bridge.check(activeReleaseChannel, targetVersion);
-      if (!isCurrentRequest()) return;
-      updateAnalytics.launched(result.currentVersion ?? null);
+      currentVersion = result.currentVersion ?? currentVersion;
+      if (!isCurrentRequest()) {
+        if (result.reason && (result.reason !== "unavailable" || "telemetry" in result)) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, result, { target: targetVersion });
+        }
+        return;
+      }
       dispatchEnvState({ type: "app-version", appVersion: result.currentVersion ?? null });
       let checkedReleaseChannel = result.channel ?? activeReleaseChannel;
+      discoveredVersion = result.available || result.unsupportedOs ? result.latestVersion : null;
       if (
         !result.reason &&
         !manual &&
@@ -504,7 +530,6 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         !targetVersion &&
         !isUpdateAllowedByDesktopConfig(result.latestVersion, freshDesktopConfig)
       ) {
-        const currentVersion = result.currentVersion ?? appVersion;
         const fallbackTargetVersion = currentVersion
           ? await resolveAutomaticStableDesktopUpdate({
               currentVersion,
@@ -515,14 +540,19 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         if (!isCurrentRequest()) return;
         if (fallbackTargetVersion) {
           targetVersion = fallbackTargetVersion;
+          discoveredVersion = null;
           result = await bridge.check(checkedReleaseChannel, targetVersion);
           if (!isCurrentRequest()) return;
-          updateAnalytics.launched(result.currentVersion ?? null);
+          currentVersion = result.currentVersion ?? currentVersion;
           dispatchEnvState({ type: "app-version", appVersion: result.currentVersion ?? null });
           checkedReleaseChannel = result.channel ?? checkedReleaseChannel;
         }
       }
       if (result.reason === "unavailable") {
+        if ("telemetry" in result) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, result, { target: targetVersion });
+        } else finish("unsupported");
         setUpdateStatus({
           state: "idle",
           message: "Auto-updates are available in packaged builds only.",
@@ -530,7 +560,8 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         return;
       }
       if (result.reason) {
-        updateAnalytics.failed(appVersion, "check");
+        reported = true;
+        updateAnalytics.checkFailed(currentVersion, attempt, result, { target: targetVersion });
         setUpdateStatus({
           state: "error",
           message: result.reason,
@@ -577,66 +608,111 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         ? checkedReleaseChannel
         : null;
       downloadedReleaseChannelRef.current = null;
-      if (checkedUpdateState === "available") updateAnalytics.offered(result.currentVersion ?? appVersion, result.latestVersion ?? undefined);
+      const outcome = checkedUpdateState === "available" ? "offered" : checkedUpdateState === "idle" ? "up_to_date" : checkedUpdateState;
+      finish(outcome, outcome === "up_to_date" ? null : result.latestVersion);
+      if (outcome === "offered") updateAnalytics.offered(currentVersion, attempt, result.latestVersion);
       setUpdateStatus(nextStatus);
       if (availableAllowed && updateAutoDownload && !suppressAutoDownload) {
-        await downloadUpdate(checkedReleaseChannel);
+        await downloadUpdate(checkedReleaseChannel, trigger, result.latestVersion);
       }
     } catch (error) {
       if (!isCurrentRequest()) return;
-      updateAnalytics.failed(appVersion, "check");
+      if (!reported) updateAnalytics.checkFailed(currentVersion, attempt, undefined, { target: targetVersion ?? discoveredVersion });
+      reported = true;
       setUpdateStatus({
         state: "error",
         message: describeError(error),
         failedAction: "check",
       });
+    } finally {
+      if (!reported) finish("skipped", targetVersion);
     }
   }, [appVersion, downloadUpdate, onReleaseChannelChange, refreshDesktopConfig, releaseChannel, resolvePolicyReleaseChannel, setError, updateAutoDownload]);
 
   const findNewerThanStaged = useCallback(async (
     stagedVersion: string | undefined,
     isCurrentRequest: () => boolean,
+    attempt: UpdateAttempt,
   ): Promise<{ lost: true } | { lost: false; newest: boolean; candidate?: NonNullable<Exclude<SettingsUpdateStatus, null>["candidate"]> } | null> => {
     const bridge = electronUpdaterBridge();
-    if (!bridge?.check) throw new Error(t("updates.bridge_unavailable"));
     const channel = downloadedReleaseChannelRef.current ?? releaseChannel;
     let targetVersion: string | undefined;
-    if (channel === "stable") {
-      const channelState = await bridge.getChannel?.();
+    let currentVersion = appVersion;
+    let reported = false;
+    try {
+      if (!bridge?.check) {
+        reported = true;
+        updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "bridge_unavailable", responsible: "openwork" });
+        throw new Error(t("updates.bridge_unavailable"));
+      }
+      if (channel === "stable") {
+        const channelState = await bridge.getChannel?.();
+        if (!isCurrentRequest()) return null;
+        currentVersion = channelState?.currentVersion ?? appVersion;
+        if (!currentVersion) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "version_unavailable", responsible: "openwork" });
+          throw new Error(t("updates.installed_version_unknown"));
+        }
+        const selection = await resolveFreshStableDesktopUpdate({ currentVersion, refreshDesktopConfig });
+        if (!isCurrentRequest()) return null;
+        if (!selection) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "release_inventory_invalid", responsible: "openwork" });
+          throw new Error(t("updates.release_inventory_invalid"));
+        }
+        if (selection.kind === "update") targetVersion = selection.targetVersion;
+      }
+      const result = await bridge.check(channel, targetVersion, { preserveStaged: true });
       if (!isCurrentRequest()) return null;
-      const currentVersion = channelState?.currentVersion ?? appVersion;
-      if (!currentVersion) throw new Error(t("updates.installed_version_unknown"));
-      const selection = await resolveFreshStableDesktopUpdate({ currentVersion, refreshDesktopConfig });
+      currentVersion = result.currentVersion ?? currentVersion;
+      const lost = !stagedVersion || result.stagedVersion !== stagedVersion;
+      if (result.reason || lost) {
+        reported = true;
+        if (result.reason === "unavailable" && !("telemetry" in result)) {
+          updateAnalytics.checked(currentVersion, attempt, "unsupported");
+        } else {
+          updateAnalytics.checkFailed(currentVersion, attempt, result, lost && !result.reason
+            ? { target: targetVersion ?? (result.available || result.unsupportedOs ? result.latestVersion : null), reason: "not_staged" }
+            : { target: targetVersion });
+        }
+        if (lost) return { lost: true };
+        throw new Error(result.reason);
+      }
+      const comparison = result.latestVersion
+        ? compareVersions(result.latestVersion, stagedVersion)
+        : null;
+      const unsupportedOs = result.unsupportedOs === true;
+      const allowed = !unsupportedOs && result.available && result.latestVersion && comparison === 1
+        ? channel === "stable"
+          ? result.latestVersion === targetVersion
+          : isAlphaUpdateAllowed(result.latestVersion, desktopConfigRef.current)
+        : false;
       if (!isCurrentRequest()) return null;
-      if (!selection) throw new Error(t("updates.release_inventory_invalid"));
-      if (selection.kind === "update") targetVersion = selection.targetVersion;
+      const outcome = unsupportedOs ? "unsupported" : allowed ? "offered" : result.available && comparison === 1 ? "blocked" : "up_to_date";
+      reported = true;
+      updateAnalytics.checked(currentVersion, attempt, outcome, outcome === "up_to_date" ? null : result.latestVersion);
+      if (allowed) updateAnalytics.offered(currentVersion, attempt, result.latestVersion);
+      return {
+        lost: false,
+        newest: comparison === 0,
+        candidate: allowed && result.latestVersion ? {
+          version: result.latestVersion,
+          totalBytes: result.totalBytes ?? null,
+          date: result.releaseDate ?? undefined,
+          notes: releaseNotesToText(result.releaseNotes),
+          channel,
+        } : undefined,
+      };
+    } catch (error) {
+      if (!reported && isCurrentRequest()) {
+        updateAnalytics.checkFailed(currentVersion, attempt, undefined, { target: targetVersion });
+        reported = true;
+      }
+      throw error;
+    } finally {
+      if (!reported) updateAnalytics.checked(currentVersion, attempt, "skipped", targetVersion);
     }
-    const result = await bridge.check(channel, targetVersion, { preserveStaged: true });
-    if (!isCurrentRequest()) return null;
-    if (!stagedVersion || result.stagedVersion !== stagedVersion) return { lost: true };
-    if (result.reason) throw new Error(result.reason);
-    const comparison = result.latestVersion
-      ? compareVersions(result.latestVersion, stagedVersion)
-      : null;
-    const unsupportedOs = result.unsupportedOs === true;
-    const allowed = !unsupportedOs && result.available && result.latestVersion && comparison === 1
-      ? channel === "stable"
-        ? result.latestVersion === targetVersion
-        : isAlphaUpdateAllowed(result.latestVersion, desktopConfigRef.current)
-      : false;
-    if (!isCurrentRequest()) return null;
-    if (allowed) updateAnalytics.offered(appVersion, result.latestVersion ?? undefined);
-    return {
-      lost: false,
-      newest: comparison === 0,
-      candidate: allowed && result.latestVersion ? {
-        version: result.latestVersion,
-        totalBytes: result.totalBytes ?? null,
-        date: result.releaseDate ?? undefined,
-        notes: releaseNotesToText(result.releaseNotes),
-        channel,
-      } : undefined,
-    };
   }, [appVersion, refreshDesktopConfig, releaseChannel]);
 
   const markStagedUpdateLost = useCallback(() => {
@@ -644,12 +720,11 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     downloadedReleaseChannelRef.current = null;
     availableReleaseChannelRef.current = null;
     readyCheckCooldownRef.current = 0;
-    updateAnalytics.failed(appVersion, "check");
     const message = t("updates.staged_unavailable");
     const nextStatus: SettingsUpdateStatus = { state: "error", failedAction: "check", message, checkError: message };
     updateStatusRef.current = nextStatus;
     setUpdateStatus(nextStatus);
-  }, [appVersion]);
+  }, []);
 
   const checkWhileReady = useCallback(async () => {
     const staged = updateStatusRef.current;
@@ -668,7 +743,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       checkCooldownUntil: readyCheckCooldownRef.current,
     });
     try {
-      const found = await findNewerThanStaged(staged.version, isCurrentRequest);
+      const found = await findNewerThanStaged(staged.version, isCurrentRequest, updateAnalytics.attempt("manual"));
       if (!found) return;
       if (found.lost) {
         markStagedUpdateLost();
@@ -685,7 +760,6 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     } catch (error) {
       if (!isCurrentRequest()) return;
       readyCheckCooldownRef.current = 0;
-      updateAnalytics.failed(appVersion, "check");
       setUpdateStatus({
         ...staged,
         checkingForNewer: false,
@@ -697,9 +771,9 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     } finally {
       if (readyCheckInFlightRef.current === requestId) readyCheckInFlightRef.current = null;
     }
-  }, [appVersion, findNewerThanStaged, markStagedUpdateLost]);
+  }, [findNewerThanStaged, markStagedUpdateLost]);
 
-  const refreshStagedUpdate = useCallback(async (mode: "background" | "install") => {
+  const refreshStagedUpdate = useCallback(async (mode: "background" | "install", trigger: UpdateTrigger) => {
     const staged = updateStatusRef.current;
     if (staged?.state !== "ready") return false;
     if (readyCheckInFlightRef.current !== null) return true;
@@ -709,7 +783,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       updateStatusRef.current?.state === "ready" && updateStatusRef.current.version === staged.version;
     let candidate = false;
     try {
-      const found = await findNewerThanStaged(staged.version, isCurrentRequest);
+      const found = await findNewerThanStaged(staged.version, isCurrentRequest, updateAnalytics.attempt(trigger));
       if (!found) return updateStatusRef.current?.state === "ready";
       if (found.lost) {
         if (mode === "install") return true;
@@ -732,7 +806,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     } finally {
       if (readyCheckInFlightRef.current === requestId) readyCheckInFlightRef.current = null;
     }
-    if (candidate && (mode === "install" || updateAutoDownload)) await downloadUpdate();
+    if (candidate && (mode === "install" || updateAutoDownload)) await downloadUpdate(undefined, trigger);
     return updateStatusRef.current?.state === "ready";
   }, [downloadUpdate, findNewerThanStaged, markStagedUpdateLost, updateAutoDownload]);
 
@@ -755,17 +829,20 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const status = updateStatusRef.current;
       const state = status?.state;
       if (!channelOverride && state === "ready") return checkWhileReady();
-      if (!channelOverride && state === "downloading") return Promise.resolve();
-      return runCheckForUpdates(channelOverride, true, !channelOverride && Boolean(status?.checkError));
+      if (!channelOverride && state === "downloading") {
+        updateAnalytics.checked(appVersion, updateAnalytics.attempt("manual"), "skipped");
+        return Promise.resolve();
+      }
+      return runCheckForUpdates(channelOverride, true, !channelOverride && Boolean(status?.checkError), channelOverride ? "channel_change" : "manual");
     },
-    [checkWhileReady, runCheckForUpdates],
+    [appVersion, checkWhileReady, runCheckForUpdates],
   );
 
   useEffect(() => {
     if (!allowedVersionsKnown || !updateAutoCheck || updateEnv?.supported === false || !appVersion) return;
     const key = `${policyReleaseChannel}:${appVersion}`;
     const interval = 15 * 60 * 1000;
-    const check = () => {
+    const check = (trigger: UpdateTrigger) => {
       const status = updateStatusRef.current;
       const state = status?.state;
       if (autoCheckInFlightRef.current || state === "checking" || state === "downloading") return;
@@ -776,22 +853,24 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       lastAutoCheckAtRef.current = Date.now();
       autoCheckInFlightRef.current = true;
       const run = state === "ready"
-        ? refreshStagedUpdate("background")
-        : runCheckForUpdates(undefined, false);
+        ? refreshStagedUpdate("background", trigger)
+        : runCheckForUpdates(undefined, false, false, trigger);
       void run.finally(() => {
         autoCheckInFlightRef.current = false;
       });
     };
-    const onVisible = () => { if (document.visibilityState === "visible") check(); };
-    check();
-    const timer = window.setInterval(check, interval);
-    window.addEventListener("focus", check);
-    window.addEventListener("online", check);
+    const onVisible = () => { if (document.visibilityState === "visible") check("visibility"); };
+    const onFocus = () => check("focus");
+    const onOnline = () => check("online");
+    check(autoCheckKeyRef.current === null ? "launch" : "channel_change");
+    const timer = window.setInterval(() => check("interval"), interval);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("focus", check);
-      window.removeEventListener("online", check);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [appVersion, policyReleaseChannel, refreshStagedUpdate, runCheckForUpdates, updateAutoCheck, updateEnv?.supported, allowedVersionsKnown]);
@@ -804,7 +883,9 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
   }, [checkForUpdates, updateCheckRequestedAt, updateEnv?.supported, allowedVersionsKnown]);
 
   const installUpdateAndRestart = useCallback(async () => {
-    if (!(await refreshStagedUpdate("install"))) return;
+    if (!(await refreshStagedUpdate("install", "install_preflight"))) return;
+    const attempt = updateAnalytics.attempt("manual");
+    const downloadedVersion = updateStatusRef.current?.version;
     const releaseChannelRequestId = releaseChannelRequestRef.current;
     const stagedUpdateRevision = stagedUpdateRevisionRef.current;
     const isCurrentReleaseChannel = () =>
@@ -813,7 +894,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     const bridge = electronUpdaterBridge();
     if (!bridge?.installAndRestart) {
       const message = "Electron update install is available only in the Electron desktop app.";
-      updateAnalytics.failed(appVersion, "install");
+      updateAnalytics.failed(appVersion, "install", attempt, undefined, { target: downloadedVersion, reason: "bridge_unavailable", responsible: "openwork" });
       setUpdateStatus({ state: "error", message, failedAction: "install" });
       setError(message);
       return;
@@ -823,6 +904,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         const releaseChannelResolution = await resolvePolicyReleaseChannel("alpha");
         if (!isCurrentReleaseChannel()) return;
         if (releaseChannelResolution.channel !== "alpha") {
+          updateAnalytics.failed(appVersion, "install", attempt, undefined, { target: downloadedVersion, reason: "policy_blocked", responsible: "user_account" });
           onReleaseChannelChange(releaseChannelResolution.channel);
           await bridge.setChannel?.(releaseChannelResolution.channel);
           if (!isCurrentReleaseChannel()) return;
@@ -831,7 +913,6 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           return;
         }
       }
-      const downloadedVersion = updateStatusRef.current?.version;
       if (downloadedVersion) {
         const currentDesktopConfig = await refreshDesktopConfig()
           .catch(() => desktopConfigRef.current);
@@ -841,6 +922,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           : isUpdateAllowedByDesktopConfig(downloadedVersion, currentDesktopConfig);
         if (!isCurrentReleaseChannel()) return;
         if (!stillAllowed) {
+          updateAnalytics.failed(appVersion, "install", attempt, undefined, { target: downloadedVersion, reason: "policy_blocked", responsible: "user_account" });
           downloadedReleaseChannelRef.current = null;
           availableReleaseChannelRef.current = null;
           setUpdateStatus({
@@ -854,21 +936,18 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           return;
         }
       }
-      updateAnalytics.installing(appVersion, downloadedVersion);
       const result = await bridge.installAndRestart();
-      if (!result?.ok) updateAnalytics.cancelInstall();
+      if (!result?.ok) updateAnalytics.failed(appVersion, "install", attempt, result);
       if (!isCurrentReleaseChannel()) return;
       if (!result?.ok) {
         const message = result?.reason ?? "Update install failed.";
         setError(message);
         if (result?.reason === "update-not-downloaded") {
-          updateAnalytics.failed(appVersion, "install");
           downloadedReleaseChannelRef.current = null;
           availableReleaseChannelRef.current = null;
           await runCheckForUpdates(undefined, true);
           return;
         }
-        updateAnalytics.failed(appVersion, "install");
         setUpdateStatus({
           state: "error",
           message,
@@ -876,10 +955,9 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         });
       }
     } catch (error) {
-      updateAnalytics.cancelInstall();
       if (!isCurrentReleaseChannel()) return;
       const message = describeError(error);
-      updateAnalytics.failed(appVersion, "install");
+      updateAnalytics.failed(appVersion, "install", attempt, undefined, { target: downloadedVersion });
       setUpdateStatus({
         state: "error",
         message,
@@ -903,7 +981,6 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         if (!bridge?.setChannel) return;
         const state = await bridge.setChannel(allowedReleaseChannel);
         if (releaseChannelRequestRef.current !== requestId) return;
-        updateAnalytics.launched(state.currentVersion ?? null);
         dispatchEnvState({ type: "app-version", appVersion: state.currentVersion ?? null });
         if (state.channel && state.channel !== allowedReleaseChannel) {
           onReleaseChannelChange(state.channel);
@@ -911,7 +988,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         await checkForUpdates(state.channel ?? allowedReleaseChannel);
       } catch (error) {
         if (releaseChannelRequestRef.current !== requestId) return;
-        updateAnalytics.failed(appVersion, "check");
+        updateAnalytics.checkFailed(appVersion, updateAnalytics.attempt("channel_change"));
         setUpdateStatus({
           state: "error",
           message: describeError(error),
