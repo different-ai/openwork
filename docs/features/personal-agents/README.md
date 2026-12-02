@@ -36,7 +36,9 @@ message, and one card asks "Start like this?". Saying yes creates the agent,
 its first routine and the first run. The run's result appears in the same
 chat. Each agent is listed once and keeps one conversation; its name in the
 header opens a small panel with an on/off switch, the next run, its routines,
-Run now, Share, Memory and Settings.
+Run now, Share, Memory and Settings. Right-clicking an agent in the sidebar
+offers Rename agent; for a collaborator it is shown disabled with "Owner or
+manager only".
 
 ## Sharing
 

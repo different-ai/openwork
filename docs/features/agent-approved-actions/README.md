@@ -29,6 +29,8 @@ An agent changes its own memory, name and brief with built-in tools that need no
 
 Where the agent runs, its tools and its budget still go through the owner.
 
+People rename an agent the same way: right-click it in the sidebar and choose Rename agent. Owners and managers save the new name at once; collaborators see the item disabled with "Owner or manager only".
+
 ## Receipts in the agent chat
 
 Answered tool requests that follow each other fold into one row. A single answer stays a pill with its app's logo; several show the apps' logos and "Allowed X and N more", which opens to one row per action with its outcome. Allowed and denied are never folded together.
