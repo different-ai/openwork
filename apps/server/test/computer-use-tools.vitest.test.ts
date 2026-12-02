@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { computerResultHints } from "../src/opencode-plugins/computer-result-hints.js";
 import { server } from "../src/opencode-plugins/openwork-computer-use.js";
 
 test("the agent can discover computer tools on every desktop platform, including Linux VM clients", async () => {
@@ -48,10 +49,9 @@ test("a task across apps is split into app agents that pass files by path", asyn
   const plugin = await server({ parallel: true });
   const description = plugin.tool.computer_open.description;
   expect(description).toContain("give each app to its own subagent");
-  expect(description).toContain("start each wave's agents together in one message");
-  expect(description).toContain("every agent of this chat gets the same one");
+  expect(description).toContain("the files it reads and writes in save_folder");
+  expect(description).toContain("pass work between them as files by path");
   expect(description).toContain("check the final file yourself");
-  expect(description).toContain("OpenWork places their windows");
 });
 
 test("a Windows PC is not offered app scripting", async () => {
@@ -69,4 +69,16 @@ test("the agent opens the person's own browser as an app when they ask for it", 
   const description = plugin.tool.computer_open.description;
   expect(description).toContain("unless the person asks for their own browser (Chrome, Safari); then open it as an app like any other");
   expect(description).toContain("Web browser apps and remote computers take no password or code");
+});
+
+test("app-specific computer guidance arrives in the results that need it, not in every request", async () => {
+  const plugin = await server();
+  const act = plugin.tool.computer_act.description;
+  for (const moved of ["Blender", "Canvas text", "clipboard", "design, photo, video and music apps"]) expect(act).not.toContain(moved);
+  expect(computerResultHints("computer_act", {}, '{"steps":[{"path":"value_not_applied"}]}')).toEqual([expect.stringContaining("use enter_value on the same ref")]);
+  expect(computerResultHints("computer_act", {}, '{"ok":false,"code":"text_edit_not_active"}')).toEqual([expect.stringContaining("Canvas text: select the Type tool")]);
+  expect(computerResultHints("computer_act", {}, '{"steps":[{"path":"pressed"}]}')).toEqual([]);
+  const blender = computerResultHints("computer_open", { app_id: "org.blenderfoundation.blender" }, '{"ok":true}');
+  expect(blender).toEqual([expect.stringContaining("never ask them to watch or step away"), expect.stringContaining("Blender ignores other input")]);
+  expect(computerResultHints("computer_open", { app_id: "com.apple.TextEdit" }, '{"ok":true}')).toHaveLength(1);
 });

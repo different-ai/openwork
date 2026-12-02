@@ -9,6 +9,7 @@ import { ASK_FORM, ASK_WITHOUT_WAITING, askArgs, askDescription, askFormArgs, as
 import { DRIVE_FILE_TOOLS } from "./drive-file-tools.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
+import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
 
 const browserResult = z.object({
   content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }),
@@ -24,8 +25,13 @@ type Tool = {
   options: { codemode: boolean };
   execute(input: unknown, context: ToolCall): Promise<z.infer<typeof browserResult>>;
 };
+type ModelRequest = { sessionID: string; messages: unknown; tools: Record<string, unknown> };
 type Context = Omit<CloudSkillContext, "session"> & {
-  session?: CloudSkillContext["session"] & { get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string } | undefined> };
+  session?: CloudSkillContext["session"] & {
+    get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string } | undefined>;
+    hook?(name: "context", callback: (event: ModelRequest) => Promise<void>): Promise<{ dispose(): Promise<void> }>;
+  };
+  mcp?: { list(): Promise<unknown> };
   location?: { directory?: string };
   options: { url: string; token: string; browser?: { url: string; token: string } };
   tool: {
@@ -33,6 +39,8 @@ type Context = Omit<CloudSkillContext, "session"> & {
     reload?(): Promise<void>;
   };
 };
+
+const CLOUD_CHECK_MS = 5_000;
 
 async function refusalReason(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
@@ -177,12 +185,26 @@ export default {
       }
     });
 
+    const opened = sessionGroups();
     const singleAction = await context.tool.hook?.("execute.before", event => {
+      if (typeof event.sessionID === "string") opened.mark(event.sessionID, event.tool);
       if (event.tool === "computer_act" || event.tool === "browser_act") event.input = singleActionAsList(event.input);
+    });
+    const cloudFileTools = new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ...Object.keys(DRIVE_FILE_TOOLS)]);
+    let cloudCheck: { at: number; connected: Promise<boolean> } | undefined;
+    const cloudReady = () => {
+      const mcp = context.mcp;
+      if (!mcp) return Promise.resolve(true);
+      if (!cloudCheck || Date.now() - cloudCheck.at > CLOUD_CHECK_MS) cloudCheck = { at: Date.now(), connected: mcp.list().then(cloudConnected, () => true) };
+      return cloudCheck.connected;
+    };
+    const scope = await context.session?.hook?.("context", async event => {
+      const open = new Set([...groupsUsedIn(event.messages), ...opened.get(event.sessionID)]);
+      scopeRequestTools(event.tools, open, await cloudReady() ? null : cloudFileTools);
     });
     const stopSkills = await registerCloudSkillDiscovery(context);
     const stopMcpServerSkills = await registerMcpServerSkills(context);
     const stopMcpEvents = await registerMcpEventTool(context, driveCall);
-    return async () => { await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
+    return async () => { await scope?.dispose(); await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
   },
 };
