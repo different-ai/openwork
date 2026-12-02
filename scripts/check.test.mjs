@@ -41,6 +41,9 @@ test("the checks CI requires are the commands pnpm check runs", () => {
 test("the required desktop job runs updater, device policy, and activation grace tests", () => {
   const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
   const desktopJob = workflow.split("\n  desktop-build:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  const staticJob = workflow.split("\n  quick-static:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  assert.doesNotMatch(staticJob, /updater\.test\.mjs|test:updater/);
+  assert.match(desktopJob, /uses: \.\/\.github\/actions\/setup-tests[\s\S]*pnpm --dir apps\/desktop test:updater/);
   const requiredJob = workflow.split("\n  openwork-tests-required:\n")[1];
   assert.match(requiredJob, /needs: \[[^\n]*\bdesktop-build\b/);
   for (const check of CHECKS.filter(({ name }) => ["desktop-update-policy-contract", "desktop-updater", "desktop-update-cache", "desktop-updater-renderer"].includes(name))) {

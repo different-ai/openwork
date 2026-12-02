@@ -31,7 +31,6 @@ export const CHECKS = [
     command: [
       "node",
       "--test",
-      "apps/desktop/electron/updater.test.mjs",
       "apps/desktop/electron/media-permissions.test.mjs",
       "apps/desktop/electron/floating-view-window.test.mjs",
       "apps/desktop/electron/context-menu.test.mjs",
@@ -39,7 +38,7 @@ export const CHECKS = [
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron main-process updater, permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
   },
   {
     name: "desktop-update-policy-contract",

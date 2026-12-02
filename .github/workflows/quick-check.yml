@@ -122,10 +122,9 @@ jobs:
           scripts/den-db-migrate-target.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
-      - name: Check desktop Electron updater, permissions, pop-outs, clipboard, client certificates and analytics
+      - name: Check desktop Electron permissions, pop-outs, clipboard, client certificates and analytics
         run: >-
           node --test
-          apps/desktop/electron/updater.test.mjs
           apps/desktop/electron/media-permissions.test.mjs
           apps/desktop/electron/floating-view-window.test.mjs
           apps/desktop/electron/context-menu.test.mjs
@@ -321,6 +320,7 @@ jobs:
         run: pnpm --filter @openwork/desktop typecheck:electron
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
+      # The native quit-hook contract needs the lockfile-installed electron-updater.
       - name: Test desktop update policy
         run: |
           pnpm --dir apps/desktop test:updater
