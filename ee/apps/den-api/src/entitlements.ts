@@ -79,9 +79,24 @@ export function parseOrganizationPlan(metadata: MetadataInput): OrganizationPlan
   }
 }
 
+export function isSandboxGrantedEnterprisePlan(metadata: MetadataInput): boolean {
+  const parsed = parseMetadata(metadata)
+  const plan = isRecord(parsed.plan) ? parsed.plan : {}
+  const sandboxPlanEndsAt = typeof parsed.sandboxPlanEndsAt === "string" ? parsed.sandboxPlanEndsAt : null
+  return (
+    plan.tier === "enterprise"
+    && plan.source === "manual"
+    && sandboxPlanEndsAt !== null
+    && plan.endsAt === sandboxPlanEndsAt
+  )
+}
+
 export function getAuditEntitlement(metadata: MetadataInput, selfHostedEnabled = env.auditSelfHostedEnabled): AuditEntitlement {
   if (selfHostedEnabled) return { enabled: true, source: "self_hosted" }
-  if (parseOrganizationPlan(metadata).tier === "enterprise") return { enabled: true, source: "enterprise_plan" }
+  const plan = parseOrganizationPlan(metadata)
+  if (plan.tier === "enterprise" && plan.source !== "grandfathered" && !isSandboxGrantedEnterprisePlan(metadata)) {
+    return { enabled: true, source: "enterprise_plan" }
+  }
   return { enabled: false, source: "none" }
 }
 

@@ -10,8 +10,10 @@ import {
   SsoProviderTable,
 } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
+import { cache } from "./cache.js"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 import { ssoConnectionDisplayName, ssoDomainColumnCovers, ssoDomainsCover } from "./sso-domains.js"
 import {
   blocksNonSsoSignIn,
@@ -212,6 +214,25 @@ async function readSsoRequiredOrganizations(organizationIds: readonly string[]):
   const perOrganization = await readSsoPerOrganization(ids)
   const enabledIds = ids.filter((id) => perOrganization.get(id) === true)
   if (enabledIds.length === 0) return result
+  if (enabledIds.length === 1 && !shouldReadFromPrimary()) {
+    const organizationId = enabledIds[0]
+    const block = await cache.org.ssoRequired(organizationId, async () => {
+      const rows = await readSsoOrganizations(eq(OrganizationTable.id, organizationId))
+      for (const row of rows) {
+        const policy = readOrganizationSsoPolicy(row.metadata)
+        if (!organizationRequiresSsoSession(policy)) continue
+        return {
+          organizationId: row.organizationId,
+          organizationSlug: row.organizationSlug,
+          organizationName: row.organizationName,
+          signInPath: row.signInPath || defaultSignInPath(row.organizationSlug),
+        }
+      }
+      return null
+    })
+    if (block) result.set(organizationId, block)
+    return result
+  }
   const rows = await readSsoOrganizations(inArray(OrganizationTable.id, enabledIds))
   for (const row of rows) {
     const policy = readOrganizationSsoPolicy(row.metadata)

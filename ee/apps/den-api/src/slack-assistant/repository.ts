@@ -10,6 +10,7 @@ import {
   ExternalMcpConnectionTable,
   MemberTable,
   OrganizationTable,
+  PersonalAgentSlackChannelTable as AgentChannel,
 } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
@@ -388,6 +389,11 @@ export async function cancelSlackThread(installation: InstallationRow, event: Sl
     await db.update(Event).set({ cancelled: true, availableAt: new Date() }).where(eq(Event.id, candidate.id))
 }
 export async function revokeSlackInstallation(connectionId: DenTypeId<"externalMcpConnection">) {
+  const installation = await getInstallation(connectionId, db.$primary)
+  if (installation?.teamId)
+    await db
+      .delete(AgentChannel)
+      .where(and(eq(AgentChannel.organization_id, installation.organizationId), eq(AgentChannel.slack_team_id, installation.teamId)))
   await db
     .update(Installation)
     .set({ enabled: false, botToken: null })

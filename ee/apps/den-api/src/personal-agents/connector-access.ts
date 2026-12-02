@@ -1,4 +1,5 @@
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { CLOUD_CODING_CONNECTION_ID } from "@openwork/types/den/cloud-coding"
 import type { PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections } from "../capability-sources/external-mcp-connections.js"
 import { organizationFeatureEnabled } from "../features.js"
@@ -21,8 +22,70 @@ export const COMPUTER_CONNECTION_TOOLS = [
   { name: "look", title: "Look at files on its own computer", annotations: { readOnlyHint: true } },
 ] as const
 
-export function personalAgentComputerOffered(organizationId: string): Promise<boolean> {
-  return organizationFeatureEnabled(normalizeDenTypeId("organization", organizationId), "remoteComputers")
+export const CLOUD_CODING_AGENT_CONNECTION_ID = CLOUD_CODING_CONNECTION_ID
+export const CLOUD_CODING_AGENT_CONNECTION_NAME = "Cloud coding"
+export const CLOUD_CODING_AGENT_TOOLS = [
+  { name: "cloud-coding:repositories", title: "List Cloud coding repositories", annotations: { readOnlyHint: true } },
+  { name: "cloud-coding:status", title: "Check code change status", annotations: { readOnlyHint: true } },
+  { name: "cloud-coding:start", title: "Start a code change", annotations: { readOnlyHint: false } },
+  { name: "cloud-coding:finish", title: "Finish a code change without pushing", annotations: { readOnlyHint: false } },
+] as const
+
+export const HARNESS_FEEDBACK_AGENT_TOOLS = [
+  { name: "harness-feedback:issues", title: "List OpenWork harness issues", annotations: { readOnlyHint: true } },
+  { name: "harness-feedback:issue", title: "Read an OpenWork harness issue", annotations: { readOnlyHint: true } },
+] as const
+
+export async function personalAgentCloudCodingOffered(organizationId: string, userId?: string): Promise<boolean> {
+  const orgId = normalizeDenTypeId("organization", organizationId)
+  const options = userId ? { userId } : undefined
+  const [cloudCoding, agentCloudCoding] = await Promise.all([
+    organizationFeatureEnabled(orgId, "cloudCoding", options),
+    organizationFeatureEnabled(orgId, "agentCloudCoding", options),
+  ])
+  return cloudCoding && agentCloudCoding
+}
+
+export async function personalAgentComputerOffered(_organizationId: string): Promise<boolean> {
+  return true
+}
+
+export async function personalAgentComputerEnabledForAgent(input: {
+  organizationId: string
+  agentId: string
+  memberId: string
+  legacyConnectorAccess?: boolean
+  neverConnectionIds?: readonly string[]
+}): Promise<boolean> {
+  if (!await personalAgentComputerOffered(input.organizationId)) return false
+  const organizationId = normalizeDenTypeId("organization", input.organizationId)
+  const memberId = normalizeDenTypeId("member", input.memberId)
+  const agentId = normalizeDenTypeId("personalAgent", input.agentId)
+  const [agentPolicy, organization, teamAndMember] = await Promise.all([
+    readSubjectToolPolicy({ organizationId, kind: "agent", id: agentId }),
+    readSubjectToolPolicy({ organizationId, kind: "organization", id: organizationId }),
+    organizationFeatureEnabled(organizationId, "toolPermissions"),
+  ])
+  const teamIds = teamAndMember ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : []
+  const [teams, member] = await Promise.all([
+    readSubjectToolPolicies(organizationId, "team", teamIds),
+    teamAndMember ? readSubjectToolPolicy({ organizationId, kind: "member", id: memberId }) : undefined,
+  ])
+  const tenant = [organization, ...teams.values(), ...(member ? [member] : [])]
+  if (tenant.some((entry) => entry.connections[COMPUTER_CONNECTION_ID] === "block")) return false
+  const toolBlocked = (toolName: string) =>
+    (Object.hasOwn(agentPolicy.tools[COMPUTER_CONNECTION_ID] ?? {}, toolName) && agentPolicy.tools[COMPUTER_CONNECTION_ID][toolName] === "block")
+    || tenant.some((entry) => Object.hasOwn(entry.tools[COMPUTER_CONNECTION_ID] ?? {}, toolName) && entry.tools[COMPUTER_CONNECTION_ID][toolName] === "block")
+  if (COMPUTER_CONNECTION_TOOLS.some(({ name }) => toolBlocked(name))) return false
+  const state = personalAgentConnectorState(
+    { defaultConnectorsOff: true, legacyConnectorAccess: input.legacyConnectorAccess ?? false, neverConnectionIds: input.neverConnectionIds ?? [] },
+    agentPolicy,
+    COMPUTER_CONNECTION_ID,
+  )
+  if (state === "blocked") return false
+  if (state === "on") return true
+  const chosen = personalAgentChosenTools(agentPolicy, COMPUTER_CONNECTION_ID)
+  return COMPUTER_CONNECTION_TOOLS.some(({ name }) => chosen.has(name))
 }
 
 export async function personalAgentComputerOn(input: { scopes: ReadonlySet<string>; organizationId: string; memberId: string }): Promise<boolean> {

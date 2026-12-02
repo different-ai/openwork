@@ -19,6 +19,7 @@ import {
   getAutomationsRoute,
   getOrgAccessFlags,
   getPluginRoute,
+  orgFeatureEnabled,
 } from "../../../_lib/den-org";
 import { myAgentAvailable } from "../my-agent-availability";
 import { useDenFlow } from "../../../_providers/den-flow-provider";
@@ -163,6 +164,7 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
 
       desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
       workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
+      orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
       canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
     });
     const personal = buildPersonalPagesSection({

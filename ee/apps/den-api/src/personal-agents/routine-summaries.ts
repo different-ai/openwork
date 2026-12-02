@@ -8,7 +8,7 @@ function isoTime(milliseconds: number | null): string | null {
 export async function personalAgentRoutineSummaries(agentIds: readonly string[], memberId?: string): Promise<Map<string, PersonalAgentRoutineSummary[]>> {
   const summaries = new Map(agentIds.map((id) => [id, new Array<PersonalAgentRoutineSummary>()]))
   for (const { automation, revision, latestRun } of await listAgentRoutineItems(agentIds, memberId)) {
-    if (!automation.agentId) continue
+    if (!automation.agentId || revision.schedule.kind === "event") continue
     summaries.get(automation.agentId)?.push({
       id: automation.id,
       name: automation.name,

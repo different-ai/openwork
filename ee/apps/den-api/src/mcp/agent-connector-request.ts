@@ -4,9 +4,23 @@ import { createExternalMcpLifecycleDeadline } from "../capability-sources/extern
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkConnectionTools, operationTool, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, openWorkConnectionTools, operationTool, personalAgentOperationAlwaysRefused, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/builtin-connection.js"
 import { listSponsoredAgentSkills } from "../personal-agents/agent-member.js"
-import { COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS, listRequestablePersonalAgentConnections, normalizedPersonalAgentConnectorName, personalAgentComputerOffered, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
+import {
+  CLOUD_CODING_AGENT_CONNECTION_ID,
+  CLOUD_CODING_AGENT_CONNECTION_NAME,
+  CLOUD_CODING_AGENT_TOOLS,
+  COMPUTER_CONNECTION_ID,
+  COMPUTER_CONNECTION_NAME,
+  COMPUTER_CONNECTION_TOOLS,
+  HARNESS_FEEDBACK_AGENT_TOOLS,
+  listRequestablePersonalAgentConnections,
+  normalizedPersonalAgentConnectorName,
+  personalAgentCloudCodingOffered,
+  personalAgentComputerOffered,
+  personalAgentConnectorAccess,
+} from "../personal-agents/connector-access.js"
+import { harnessFeedbackReadAvailableForMember } from "./harness-feedback-capabilities.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
 import { personalAgentExecutionContext } from "../personal-agents/permissions-dispatch.js"
 import { personalAgentToolTitle } from "../personal-agents/permissions-policy.js"
@@ -51,8 +65,15 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
         context: agentApprovalContext(execContext, execution),
       })
     : undefined
-  const [computerOffered, external, native, skills] = await Promise.all([
+  const [computerOffered, cloudCodingOffered, harnessFeedbackOffered, external, native, skills] = await Promise.all([
     personalAgentComputerOffered(ctx.organizationId),
+    personalAgentCloudCodingOffered(ctx.organizationId, ctx.principal.userId),
+    harnessFeedbackReadAvailableForMember({
+      organizationId: ctx.organizationId,
+      memberId: member.orgMembershipId,
+      userId: ctx.principal.userId,
+      resolvePlatformAdmin: ctx.resolvePlatformAdmin,
+    }),
     listRequestablePersonalAgentConnections(scope),
     listNativeProviderUsableEntries({ organizationId: ctx.organizationId, orgMembershipId: member.orgMembershipId, teamIds: member.teamIds }),
     execContext
@@ -74,8 +95,19 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
     ...(offSkills.length > 0 && access.state(SKILLS_CONNECTION_ID) !== "blocked"
       ? [{ id: SKILLS_CONNECTION_ID, name: SKILLS_CONNECTION_NAME, tools: offSkills }]
       : []),
-    ...(access.state(OPENWORK_CONNECTION_ID) === "off" ? [{ id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, tools: openWorkConnectionTools(openWorkOperations(ctx)) }] : []),
+    ...(access.state(OPENWORK_CONNECTION_ID) === "off"
+      ? [{
+          id: OPENWORK_CONNECTION_ID,
+          name: OPENWORK_CONNECTION_NAME,
+          tools: [
+            ...openWorkConnectionTools(openWorkOperations(ctx)),
+            ...(ctx.conversationMentionsEnabled ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
+            ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
+          ],
+        }]
+      : []),
     ...(computerOffered && access.state(COMPUTER_CONNECTION_ID) === "off" ? [{ id: COMPUTER_CONNECTION_ID, name: COMPUTER_CONNECTION_NAME, tools: COMPUTER_CONNECTION_TOOLS }] : []),
+    ...(cloudCodingOffered && access.state(CLOUD_CODING_AGENT_CONNECTION_ID) === "off" ? [{ id: CLOUD_CODING_AGENT_CONNECTION_ID, name: CLOUD_CODING_AGENT_CONNECTION_NAME, tools: CLOUD_CODING_AGENT_TOOLS }] : []),
     ...native.filter((entry) => entry.connectedForMe && access.state(entry.id) === "off")
       .map((entry) => ({ id: entry.id, name: entry.name, operations: nativeOperations(ctx.catalog, entry.nativeProviderKey) })),
     ...external.map((connection) => ({ id: connection.id, name: connection.name, external: connection })),
@@ -149,6 +181,23 @@ export async function searchOffAgentTools(ctx: CapabilityRegistryContext, input:
   }
 }
 
+function refusedOpenWorkActionReason(ctx: CapabilityRegistryContext, action: string): string | null {
+  const normalizedAction = normalizedPersonalAgentConnectorName(action)
+  for (const operation of openWorkOperations(ctx)) {
+    const refused = personalAgentOperationAlwaysRefused(operation)
+    if (!refused) continue
+    const tool = operationTool(operation)
+    if (
+      operation.name === action
+      || normalizedPersonalAgentConnectorName(operation.name) === normalizedAction
+      || normalizedPersonalAgentConnectorName(tool.title) === normalizedAction
+    ) {
+      return refused
+    }
+  }
+  return null
+}
+
 export function registerAgentConnectorRequestTool(server: McpServer, input: {
   member: McpMemberIdentity
   execution: PersonalAgentExecution
@@ -172,6 +221,10 @@ export function registerAgentConnectorRequestTool(server: McpServer, input: {
     const context = await personalAgentExecutionContext(input.execution, organizationId, memberId)
     if (!context || context.paused) return respond({ ...unavailable, status: "unavailable" })
     const requested = normalizedPersonalAgentConnectorName(connectionName)
+    if (action && requested === normalizedPersonalAgentConnectorName(OPENWORK_CONNECTION_NAME)) {
+      const refused = refusedOpenWorkActionReason(input.capabilityContext, action)
+      if (refused) return respond({ status: "unavailable", message: refused })
+    }
     const candidates = (await listRequestableAgentConnections(input.capabilityContext))
       .filter((connection) => normalizedPersonalAgentConnectorName(connection.name) === requested)
     const [connection] = candidates

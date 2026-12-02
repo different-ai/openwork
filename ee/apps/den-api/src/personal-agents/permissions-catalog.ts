@@ -1,4 +1,15 @@
-import { COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS, personalAgentConnectorState } from "./connector-access.js"
+import {
+  CLOUD_CODING_AGENT_CONNECTION_ID,
+  CLOUD_CODING_AGENT_CONNECTION_NAME,
+  CLOUD_CODING_AGENT_TOOLS,
+  COMPUTER_CONNECTION_ID,
+  COMPUTER_CONNECTION_NAME,
+  COMPUTER_CONNECTION_TOOLS,
+  HARNESS_FEEDBACK_AGENT_TOOLS,
+  personalAgentCloudCodingOffered,
+  personalAgentConnectorState,
+} from "./connector-access.js"
+import { harnessFeedbackReadAvailableForMember } from "../mcp/harness-feedback-capabilities.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { PersonalAgentToolCatalog, PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
@@ -18,7 +29,7 @@ import { externalToolsSearchCacheKey } from "../mcp/external-capabilities.js"
 import { getExternalToolsSearchCache, setExternalToolsSearchCache } from "../mcp/external-tools-search-cache.js"
 import { nativeOperations } from "../mcp/native-capabilities.js"
 import { env } from "../env.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, operationTool } from "./builtin-connection.js"
+import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, operationTool, personalAgentOperationAlwaysRefused } from "./builtin-connection.js"
 import { listSponsoredAgentSkills } from "./agent-member.js"
 import { canManagePersonalAgent, type PersonalAgentAccess, type PersonalAgentCaller } from "./access.js"
 import { organizationToolRule, personalAgentOrganizationRules, personalAgentToolRule } from "./org-rules.js"
@@ -63,14 +74,17 @@ function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
 export async function personalAgentToolCatalog(caller: PersonalAgentCaller, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const memberId = normalizeDenTypeId("member", caller.memberId)
-  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, computerOffered] = await Promise.all([
+  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered] = await Promise.all([
     listTeamsForMember({ organizationId, memberId }),
     personalAgentOrganizationRules(organizationId, { fresh: true }),
     organizationFeatureEnabled(organizationId, "toolPermissions"),
     organizationFeatureEnabled(organizationId, "managedDeployments"),
     organizationFeatureEnabled(organizationId, "gmailThreadRead"),
-    organizationFeatureEnabled(organizationId, "remoteComputers"),
+    organizationFeatureEnabled(organizationId, "conversationMentions"),
+    personalAgentCloudCodingOffered(organizationId),
+    harnessFeedbackReadAvailableForMember({ organizationId, memberId }),
   ])
+  const computerOffered = true
   const teamIds = teams.map(({ id }) => id)
   const [connections, native, teamPolicies, memberPolicies, agentSkills] = await Promise.all([
     listUsableExternalMcpConnections({ organizationId, orgMembershipId: memberId, teamIds }),
@@ -82,9 +96,12 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
   const callerPolicies = [...teamPolicies?.values() ?? [], ...memberPolicies?.values() ?? []]
   const logins = organization.sharedLogins ? await personalAgentSharedLogins(caller.organizationId, agent.agentId) : null
   const available = filterPersonalAgents(filterGmailThreadRead(operations, gmailThreadRead), true)
-  const openWork = available.filter((operation) => !isCredentialBoundNativeOperation(operation) && catalogOperationAvailableToCapabilities({
-    generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled, managedDeploymentsEnabled, usageSource: "agent",
-  }, operation))
+  const openWork = available.filter((operation) =>
+    !isCredentialBoundNativeOperation(operation)
+    && !personalAgentOperationAlwaysRefused(operation)
+    && catalogOperationAvailableToCapabilities({
+      generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled, managedDeploymentsEnabled, usageSource: "agent",
+    }, operation))
   const connectionTools = (connectionId: string, tools: readonly ListedTool[], connectionBlocksTool: (toolName: string) => boolean) => {
     const state = personalAgentConnectorState(agent, policy, connectionId)
     const onlyChosenTools = state === "off" && policy.connections[connectionId] === "ask"
@@ -107,9 +124,15 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
     sharedLogin: null, canShareLogin: false, connectionId, name: name.slice(0, 160), available: true,
     ...connectionTools(connectionId, tools, () => false),
   })
+  const openWorkTools: ListedTool[] = [
+    ...operationTools(openWork),
+    ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+  ]
   const catalog: PersonalAgentToolCatalog["connections"] = [
-    builtIn(OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, operationTools(openWork)),
+    builtIn(OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkTools),
     ...(computerOffered ? [builtIn(COMPUTER_CONNECTION_ID, COMPUTER_CONNECTION_NAME, COMPUTER_CONNECTION_TOOLS.map(({ name, title }) => ({ name, title, write: false })))] : []),
+    ...(cloudCodingOffered ? [builtIn(CLOUD_CODING_AGENT_CONNECTION_ID, CLOUD_CODING_AGENT_CONNECTION_NAME, CLOUD_CODING_AGENT_TOOLS.map(({ name, title, annotations }) => ({ name, title, write: !personalAgentToolIsReadOnly(annotations) })))] : []),
     ...native.filter((entry) => entry.connectedForMe).map((entry) => builtIn(entry.id, entry.name, operationTools(nativeOperations(available, entry.nativeProviderKey)))),
   ]
   for (let index = 0; index < connections.length; index += 8) {

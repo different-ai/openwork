@@ -26,6 +26,10 @@ export function agentsQueryRoot(scope: AgentScope | null) {
   return [scope?.denBaseUrl || "den", "personal-agents", scope?.organizationId ?? null, scope?.principal ?? null] as const;
 }
 
+export function standingThreadKey(scope: AgentScope | null, agentId: string) {
+  return [...agentsQueryRoot(scope), "standing-thread", agentId] as const;
+}
+
 export function agentListKey(scope: AgentScope | null) {
   return [...agentsQueryRoot(scope), "list"] as const;
 }

@@ -46,20 +46,23 @@ import { createRunnerProtocol, runnerRoute, runnerErrorSchema, runnerConflictRes
 import { sessionRunnerService, type SessionRunnerService } from "./service.js"
 import {
   RUNNER_KEEPALIVE_INTERVAL_MS,
+  RUNNER_NOTIFICATION_POLL_MAX_MS,
   RUNNER_NOTIFICATION_POLL_MIN_MS,
+  RUNNER_NOTIFICATION_POLL_REDIS_MAX_MS,
   capRunnerNotificationPollDelayForKeepalive,
   nextRunnerNotificationPollDelay,
 } from "../../automations/runner-notification-poll.js"
 import { appLogger } from "../../observability/logger.js"
 import { readOrganizationEnginePolicy } from "../engine-policy.js"
-import { hasRemoteSessionSignalPubSub, onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
+import { hasRemoteSessionSignalPubSub, onAutomationRunnerNotification, onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 
 const REMOTE_SESSION_PUSH_HEADER = "x-openwork-remote-session-push"
 const REMOTE_SESSION_PUSH_ACTIVE_CHECK_MS = 2_000
 const REMOTE_SESSION_PUSH_IDLE_CHECK_MS = 5_000
-const REMOTE_SESSION_PUSH_REDIS_CHECK_MS = 15_000
+const REMOTE_SESSION_PUSH_REDIS_CHECK_MS = 60_000
 const REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS = 5 * 60_000
+const RUNNER_OWNER_STANDING_CHECK_MS = 30_000
 
 const idParamsSchema = z.object({ id: z.string().min(1).max(160) })
 const computerDisconnectedSchema = z.object({ error: z.literal(COMPUTER_DISCONNECTED_ERROR), message: z.string() })
@@ -183,28 +186,39 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         let lastKeepaliveAt = 0
         let lastOwnerCheckAt = Date.now()
         let notificationPollDelayMs = RUNNER_NOTIFICATION_POLL_MIN_MS
+        let lastNotificationCheckAt = 0
         let lastPushCheckAt = 0
         let lastRemoteActivityAt = 0
         let announced = new Set<string>()
         let woken = false
+        let notificationWoken = true
         let wake: (() => void) | null = null
-        const unsubscribe = wantsPush
-          ? onRemoteSessionWork(
-            normalizeDenTypeId("organization", identity.organizationId),
-            normalizeDenTypeId("member", identity.ownerMemberId),
-            () => { woken = true; wake?.() },
-          )
+        const normalizedOrgId = normalizeDenTypeId("organization", identity.organizationId)
+        const normalizedOwnerMemberId = normalizeDenTypeId("member", identity.ownerMemberId)
+        const wantsNotifications = Boolean(options.automationService) && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
+        const unsubscribeWork = wantsPush
+          ? onRemoteSessionWork(normalizedOrgId, normalizedOwnerMemberId, () => { woken = true; wake?.() })
+          : () => undefined
+        const unsubscribeNotifications = wantsNotifications
+          ? onAutomationRunnerNotification(normalizedOrgId, normalizedOwnerMemberId, () => { notificationWoken = true; wake?.() })
           : () => undefined
         try {
           while (!stream.aborted) {
             if (Date.now() >= identity.expiresAt) break
-            if (Date.now() - lastOwnerCheckAt >= 15_000) {
+            const pubSubReady = hasRemoteSessionSignalPubSub()
+            if (Date.now() - lastOwnerCheckAt >= RUNNER_OWNER_STANDING_CHECK_MS) {
               if (await service.runnerStanding(identity) !== "active") break
               announceAttach = wantsPush && await takesAttaches(identity)
               lastOwnerCheckAt = Date.now()
             }
-            const notifications = options.automationService && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
-              ? await options.automationService.runnerNotifications(identity, cursor) : []
+            const notificationMaxMs = pubSubReady ? RUNNER_NOTIFICATION_POLL_REDIS_MAX_MS : RUNNER_NOTIFICATION_POLL_MAX_MS
+            let notifications: Awaited<ReturnType<NonNullable<typeof options.automationService>["runnerNotifications"]>> = []
+            if (wantsNotifications && options.automationService && (notificationWoken || Date.now() - lastNotificationCheckAt >= notificationPollDelayMs)) {
+              notificationWoken = false
+              lastNotificationCheckAt = Date.now()
+              notifications = await options.automationService.runnerNotifications(identity, cursor)
+              notificationPollDelayMs = nextRunnerNotificationPollDelay(notificationPollDelayMs, notifications.length > 0, notificationMaxMs)
+            }
             for (const notification of notifications) {
               cursor = notification.id
               const payload = automationRunnerNotificationSchema.parse({
@@ -214,7 +228,7 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
               await stream.writeSSE({ id: payload.cursor, event: payload.type, data: JSON.stringify(payload) })
             }
             let pushed = false
-            const pushCheckMs = hasRemoteSessionSignalPubSub()
+            const pushCheckMs = pubSubReady
               ? REMOTE_SESSION_PUSH_REDIS_CHECK_MS
               : Date.now() - lastRemoteActivityAt < REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS
                 ? REMOTE_SESSION_PUSH_ACTIVE_CHECK_MS
@@ -248,22 +262,26 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
               await stream.writeSSE({ event: "keepalive", data: "{}" })
               lastKeepaliveAt = Date.now()
             }
-            notificationPollDelayMs = nextRunnerNotificationPollDelay(notificationPollDelayMs, notifications.length > 0)
-            let delayMs = capRunnerNotificationPollDelayForKeepalive(notificationPollDelayMs, Date.now() - lastKeepaliveAt)
+            const nowAfterWork = Date.now()
+            const nextNotificationMs = wantsNotifications
+              ? Math.max(0, notificationPollDelayMs - (nowAfterWork - lastNotificationCheckAt))
+              : RUNNER_KEEPALIVE_INTERVAL_MS
+            let delayMs = capRunnerNotificationPollDelayForKeepalive(nextNotificationMs, nowAfterWork - lastKeepaliveAt)
             if (wantsPush) {
-              const nextPushMs = hasRemoteSessionSignalPubSub()
+              const nextPushMs = pubSubReady
                 ? REMOTE_SESSION_PUSH_REDIS_CHECK_MS
-                : Date.now() - lastRemoteActivityAt < REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS
+                : nowAfterWork - lastRemoteActivityAt < REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS
                   ? REMOTE_SESSION_PUSH_ACTIVE_CHECK_MS
                   : REMOTE_SESSION_PUSH_IDLE_CHECK_MS
-              delayMs = Math.min(delayMs, Math.max(0, nextPushMs - (Date.now() - lastPushCheckAt)))
+              delayMs = Math.min(delayMs, Math.max(0, nextPushMs - (nowAfterWork - lastPushCheckAt)))
             }
-            if (woken) continue
+            if (woken || notificationWoken) continue
             await Promise.race([stream.sleep(delayMs), new Promise<void>((resolve) => { wake = resolve })])
             wake = null
           }
         } finally {
-          unsubscribe()
+          unsubscribeWork()
+          unsubscribeNotifications()
         }
       })
     },

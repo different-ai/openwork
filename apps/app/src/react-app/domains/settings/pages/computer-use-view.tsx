@@ -130,7 +130,6 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
     return (
       <LayoutStack>
         <Summary state="off" detail="Computer use isn't turned on in this app." />
-        <PrivateValues />
       </LayoutStack>
     );
   }
@@ -218,7 +217,6 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
           </Group>
         </LayoutSection>
       ) : null}
-      <PrivateValues />
     </LayoutStack>
   );
 }
@@ -482,6 +480,12 @@ function OrganizationSet({ children = "Set by your organization" }: { children?:
   return <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{children}</span>;
 }
 
+const PRIVATE_VALUE_APPROVALS: Record<NonNullable<PrivateValueSettings["recent"][number]["approval"]>, string> = {
+  once: "approved once",
+  chat: "Always for the chat",
+  always: "Always, in every chat",
+};
+
 export function PrivateValues() {
   const identity = useSyncExternalStore(subscribeGatewayUsageScope, () => readGatewayUsageScope().generation);
   const listed = useQuery({
@@ -519,26 +523,48 @@ export function PrivateValues() {
   }
 
   if (!state?.enabled) return null;
-  const { organization, switches, always, kept, recent } = state;
-  const blocked = organization.fills === "blocked";
+  const { organization, switches, always, kept, remembered, terminal, recent } = state;
   const locked: Record<PrivateValueSwitch, boolean> = {
-    commands: blocked || organization.commands === "blocked",
-    paste: blocked || organization.paste === "blocked",
-    keep: blocked || organization.paste === "blocked",
+    commands: organization.commands === "blocked",
+    paste: organization.paste === "blocked",
+    keep: organization.paste === "blocked",
   };
   const on: Record<PrivateValueSwitch, boolean> = {
     commands: switches.commands && !locked.commands,
     paste: switches.paste && !locked.paste,
     keep: switches.keep && switches.paste && !locked.keep,
   };
-  const note = blocked ? "Your organization blocks filling private values on websites."
-    : organization.fills === "limited" ? "Your organization limits the websites private values can be filled on."
-    : organization.fills === "ask" ? "Your organization asks you before every fill, so Always isn't offered." : null;
+  const notes = [
+    organization.fills === "blocked" ? "Your organization blocks filling private values on websites."
+      : organization.fills === "limited" ? "Your organization limits the websites private values can be filled on."
+      : organization.fills === "ask" ? "Your organization asks you before every fill, so Always isn't offered." : null,
+    organization.runs === "blocked" ? "Your organization blocks giving private values to programs."
+      : organization.runs === "limited" ? "Your organization limits the programs private values can be given to." : null,
+  ].filter((note): note is string => note !== null);
+  const everywhere = always.filter((grant) => grant.scope === "always");
+  const inChat = always.filter((grant) => grant.scope !== "always");
+  const keptOut = terminal.programs.length + terminal.commands.length;
+  const grantRow = (grant: PrivateValueSettings["always"][number]) => (
+    <Row key={grant.id} className="items-center" data-testid="settings-private-values-always" data-scope={grant.scope === "always" ? "always" : "chat"}>
+      <RowText>
+        <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
+          <span dir="ltr" className="font-mono">{grant.site}</span>
+          {grant.blocked ? <OrganizationSet>Blocked by your organization</OrganizationSet> : null}
+        </LayoutSectionItemTitle>
+        <LayoutSectionItemDescription className="break-all text-xs">
+          {grant.command === undefined
+            ? <><span dir="ltr" className="font-mono">{grant.field}</span>, from the value you kept for this chat</>
+            : <>The {grant.field} field, from <span dir="ltr" className="font-mono">{grant.command}</span></>}
+        </LayoutSectionItemDescription>
+      </RowText>
+      <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === grant.id} data-testid="settings-private-values-always-remove" aria-label={`Ask again before using ${grant.command ?? "the value you kept"} for ${grant.site}`} onClick={() => void change(grant.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("always", grant.id))}>Remove</Button>
+    </Row>
+  );
   return (
     <LayoutSection id="private-values">
       <Group
         title="Private values"
-        footnote={<>Passwords, codes and other values the agent puts into a website without seeing them. You approve every fill on a card in the chat.{note ? <> <span data-testid="settings-private-values-organization">{note}</span></> : null}</>}
+        footnote={<>Passwords, codes and other values the agent puts into a website, a program or a request without seeing them. You approve each use on a card in the chat: once, for that chat, or always.{notes.length ? <> <span data-testid="settings-private-values-organization">{notes.join(" ")}</span></> : null}</>}
       >
         {PRIVATE_VALUE_SWITCHES.map(({ name, title, description }) => (
           <Row key={name} className="items-center" data-testid={`settings-private-values-${name}`}>
@@ -566,22 +592,28 @@ export function PrivateValues() {
           </Row>
         ) : null}
       </Group>
-      {always.length ? (
-        <Group title="Always used without asking" count={`${always.length} ${always.length === 1 ? "choice" : "choices"}`} footnote="Each holds in the chat where you chose Always, until OpenWork quits.">
-          {always.map((grant) => (
-            <Row key={grant.id} className="items-center" data-testid="settings-private-values-always">
+      {everywhere.length ? (
+        <Group title="Always used without asking, in every chat" count={`${everywhere.length} ${everywhere.length === 1 ? "choice" : "choices"}`} footnote="Kept on this computer for your account until you remove it. Each covers exactly the command and the place shown, and nothing else. No value is kept.">
+          {everywhere.map(grantRow)}
+        </Group>
+      ) : null}
+      {inChat.length ? (
+        <Group title="Always used without asking, in one chat" count={`${inChat.length} ${inChat.length === 1 ? "choice" : "choices"}`} footnote="Each holds in the chat where you chose Always, until OpenWork quits.">
+          {inChat.map(grantRow)}
+        </Group>
+      ) : null}
+      {remembered.length ? (
+        <Group title="Remembered commands" count={`${remembered.length} ${remembered.length === 1 ? "command" : "commands"}`} footnote="Commands you asked OpenWork to remember as sources. The agent is told they exist so it can name one in a new chat. Remembering approves nothing: you are still asked before each use.">
+          {remembered.map((entry) => (
+            <Row key={entry.id} className="items-center" data-testid="settings-private-values-remembered">
               <RowText>
                 <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
-                  <span dir="ltr" className="font-mono">{grant.site}</span>
-                  {grant.blocked ? <OrganizationSet>Blocked by your organization</OrganizationSet> : null}
+                  <span dir="ltr" className="font-mono">{entry.command}</span>
+                  {entry.blocked ? <OrganizationSet>Blocked by your organization</OrganizationSet> : null}
                 </LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="break-all text-xs">
-                  {grant.command === undefined
-                    ? <><span dir="ltr" className="font-mono">{grant.field}</span>, from the value you kept for this chat</>
-                    : <>The {grant.field} field, from <span dir="ltr" className="font-mono">{grant.command}</span></>}
-                </LayoutSectionItemDescription>
+                <LayoutSectionItemDescription className="break-all text-xs">First used for <span dir="ltr" className="font-mono">{entry.label}</span></LayoutSectionItemDescription>
               </RowText>
-              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === grant.id} data-testid="settings-private-values-always-remove" aria-label={`Ask again before using ${grant.command ?? "the value you kept"} for ${grant.site}`} onClick={() => void change(grant.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("always", grant.id))}>Remove</Button>
+              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} data-testid="settings-private-values-remembered-remove" aria-label={`Forget the command ${entry.command}`} onClick={() => void change(entry.id, "Couldn't forget it.", () => desktopBridge.computerRemovePrivateValue("remembered", entry.id))}>Forget</Button>
             </Row>
           ))}
         </Group>
@@ -601,6 +633,42 @@ export function PrivateValues() {
           ))}
         </Group>
       ) : null}
+      {keptOut ? (
+        <Group
+          title="Kept out of the agent's terminal"
+          count={`${keptOut} ${keptOut === 1 ? "entry" : "entries"}`}
+          footnote={terminal.kept
+            ? <>The agent named these as sources of private values, so its own terminal refuses them and it uses the card instead. <span data-testid="settings-private-values-terminal-set">Set by your organization{terminal.setBy ? ` (${terminal.setBy})` : ""}.</span></>
+            : "The agent named these as sources of private values. Your organization lets the agent run them in its own terminal, so none is refused now."}
+        >
+          {terminal.programs.map((entry) => (
+            <Row key={entry.id} className="items-center" data-testid="settings-private-values-terminal" data-kind="program">
+              <RowText>
+                <LayoutSectionItemTitle className="break-all"><span dir="ltr" className="font-mono">{entry.program}</span></LayoutSectionItemTitle>
+                <LayoutSectionItemDescription className="text-xs">
+                  {entry.general
+                    ? "Not refused. An earlier version recorded this general-purpose program whole. Only an exact command it is named with from now on is refused."
+                    : "Every use of this program is refused."}
+                </LayoutSectionItemDescription>
+              </RowText>
+              {entry.removable
+                ? <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} data-testid="settings-private-values-terminal-remove" aria-label={`Let the agent run ${entry.program} in its terminal again`} onClick={() => void change(entry.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("source", entry.id))}>Remove</Button>
+                : <span className="ml-auto shrink-0"><OrganizationSet /></span>}
+            </Row>
+          ))}
+          {terminal.commands.map((entry) => (
+            <Row key={entry.id} className="items-center" data-testid="settings-private-values-terminal" data-kind="command">
+              <RowText>
+                <LayoutSectionItemTitle className="break-all"><span dir="ltr" className="font-mono">{entry.command}</span></LayoutSectionItemTitle>
+                <LayoutSectionItemDescription className="text-xs">Only this command, with these arguments, is refused. Other uses of the program are not.</LayoutSectionItemDescription>
+              </RowText>
+              {entry.removable
+                ? <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} data-testid="settings-private-values-terminal-remove" aria-label={`Let the agent run ${entry.command} in its terminal again`} onClick={() => void change(entry.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("source", entry.id))}>Remove</Button>
+                : <span className="ml-auto shrink-0"><OrganizationSet /></span>}
+            </Row>
+          ))}
+        </Group>
+      ) : null}
       {recent.length ? (
         <Group title="Recent fills" footnote="Since OpenWork started. No value is recorded.">
           {recent.map((entry, index) => (
@@ -608,7 +676,7 @@ export function PrivateValues() {
               <RowText>
                 <LayoutSectionItemTitle className="break-all"><span dir="ltr" className="font-mono">{entry.site}</span></LayoutSectionItemTitle>
                 <LayoutSectionItemDescription className="break-all text-xs">
-                  The {entry.field} field, {PRIVATE_VALUE_SOURCES[entry.source]}{entry.program ? <> (<span dir="ltr" className="font-mono">{entry.program}</span>)</> : null}
+                  The {entry.field} field, {PRIVATE_VALUE_SOURCES[entry.source]}{entry.program ? <> (<span dir="ltr" className="font-mono">{entry.program}</span>)</> : null}{entry.approval ? <>, {PRIVATE_VALUE_APPROVALS[entry.approval]}</> : null}
                 </LayoutSectionItemDescription>
               </RowText>
               <span className="ml-auto shrink-0 text-sm text-muted-foreground">

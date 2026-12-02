@@ -19,8 +19,8 @@ import { bootDen, field, list, summary, text, type Call, type McpToolResult, typ
 
 /**
  * Tasks from other devices, per computer: `off` reaches nothing, the
- * organization can turn it off for everyone, and with the opt-in
- * (`remoteTasksOptIn`) a computer takes nothing until its owner allows it.
+ * organization can turn it off for everyone, and a computer takes nothing
+ * until its owner allows it (opt-in is always on).
  * Through the real routes, the runner protocol, the agent's capabilities and
  * a real database.
  */
@@ -183,21 +183,19 @@ test("the organization's setting exists with Devices alone; all still requires t
   for (const [as, canEdit] of [[asMilo, false], [asAdmin, false], [asOwner, true]] as const) {
     const read = await as("GET", SETTINGS)
     assert.equal(read.status, 200, summary(read))
-    assert.deepEqual(settingsOf(read), { settings: { access: "created" }, canEdit, allowsAll: true, optIn: false })
+    assert.deepEqual(settingsOf(read), { settings: { access: "created" }, canEdit, allowsAll: true, optIn: true })
   }
   const all = await asOwner("PATCH", SETTINGS, { access: "all" })
   assert.equal(all.status, 200, summary(all))
   assert.equal((await asOwner("PATCH", SETTINGS, { access: "created" })).status, 200)
   assert.deepEqual(settingsOf(await asOwner("GET", SETTINGS)).settings, { access: "created" }, "nothing was saved")
   assert.equal((await asOwner("PATCH", SETTINGS, { access: "sometimes" })).status, 400)
-  // The member's own list of sessions belongs to the two access features, not to Devices.
   assert.equal((await asMilo("GET", "/v1/sessions")).status, 200)
 })
 
-test("with Devices alone, each desktop's record says what other devices may do there", async () => {
-  // Devices shows it, so the computers that can be told are, and say what their owners chose.
-  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: false })
-  assert.deepEqual(workOf(await olivesStudio.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: false })
+test("each desktop's record says what other devices may do there, starting off until its owner chooses", async () => {
+  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: true })
+  assert.deepEqual(workOf(await olivesStudio.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: true })
   assert.equal(field((await olivesOldMac.call("GET", "/v1/session-runners/work")).body, "sessionAccess"), undefined)
 
   // A virtual computer never takes tasks from other devices: it says nothing.
@@ -205,21 +203,21 @@ test("with Devices alone, each desktop's record says what other devices may do t
   assert.equal(vm.status, 201, summary(vm))
   assert.equal(field(vm.body, "device", "remoteAccess"), null)
 
-  // Nobody chose anything: every desktop takes tasks, as it always did.
-  const untouched = says("created", false)
-  assert.deepEqual(await deviceAccess(asMilo), { "Milo's MacBook Pro": untouched, "Milo's Mac Studio": untouched, "Build VM": null })
-  assert.deepEqual(await deviceAccess(asOlive), { "Olive's MacBook Air": untouched, "Olive's old Mac mini": untouched, "Olive's Mac Studio": untouched })
-  // The team's list says the same for every owner's computers.
+  // Nobody chose anything yet: choice-capable computers wait for their owner, older ones ask for an update.
+  const waiting = says("off", false, "not_chosen")
+  const outdated = says("off", false, "update_required")
+  assert.deepEqual(await deviceAccess(asMilo), { "Milo's MacBook Pro": waiting, "Milo's Mac Studio": waiting, "Build VM": null })
+  assert.deepEqual(await deviceAccess(asOlive), { "Olive's MacBook Air": waiting, "Olive's old Mac mini": outdated, "Olive's Mac Studio": outdated })
   assert.deepEqual(await teamAccess(), {
-    "Milo's MacBook Pro": untouched, "Milo's Mac Studio": untouched, "Build VM": null,
-    "Olive's MacBook Air": untouched, "Olive's old Mac mini": untouched, "Olive's Mac Studio": untouched,
+    "Milo's MacBook Pro": waiting, "Milo's Mac Studio": waiting, "Build VM": null,
+    "Olive's MacBook Air": waiting, "Olive's old Mac mini": outdated, "Olive's Mac Studio": outdated,
   })
   // The released app reports created by itself: that is not its owner choosing.
   await reports(olivesStudio, "created", undefined)
-  assert.deepEqual((await deviceAccess(asOlive))["Olive's Mac Studio"], untouched)
+  assert.deepEqual((await deviceAccess(asOlive))["Olive's Mac Studio"], outdated)
 
   // Milo turns his laptop off, on the laptop.
-  assert.deepEqual(await reports(laptop, "off"), { ceiling: "created", optIn: false })
+  assert.deepEqual(await reports(laptop, "off"), { ceiling: "created", optIn: true })
   const off = says("off", true)
   const mine = devicesOf(await asMilo("GET", "/v1/remote-devices")).find((device) => device.label === "Milo's MacBook Pro")
   assert.ok(mine)
@@ -234,21 +232,22 @@ test("with Devices alone, each desktop's record says what other devices may do t
   // Nobody else sees his computers.
   assert.equal((await asOlive("GET", `/v1/remote-devices/${mine.id}`)).status, 404)
 
-  // He allows it again.
+  // He allows both of his computers.
   await reports(laptop, "created")
-  assert.deepEqual(await deviceAccess(asMilo), { "Milo's MacBook Pro": says("created", true), "Milo's Mac Studio": untouched, "Build VM": null })
+  await reports(studio, "created")
+  assert.deepEqual(await deviceAccess(asMilo), { "Milo's MacBook Pro": says("created", true), "Milo's Mac Studio": says("created", true), "Build VM": null })
 })
 
 test("an owner turns one computer off: nothing is started there and none of its sessions is reached, until they allow it again", async () => {
 
-  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: false })
+  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: true })
   remoteCommandId = await seedRemoteSession(milo, laptop, REMOTE_SESSION)
   assert.ok(sessionsOf(await asMilo("GET", "/v1/sessions")).sessions.some((session) => session.commandId === remoteCommandId))
 
-  assert.deepEqual(await reports(laptop, "off"), { ceiling: "created", optIn: false })
+  assert.deepEqual(await reports(laptop, "off"), { ceiling: "created", optIn: true })
   assert.equal(await storedAccess(laptop), "off")
   assert.deepEqual(await targetAccess(milo), { "Milo's MacBook Pro": "off", "Milo's Mac Studio": "created" })
-  assert.deepEqual(await deviceAccess(asMilo), { "Milo's MacBook Pro": says("off", true), "Milo's Mac Studio": says("created", false), "Build VM": null })
+  assert.deepEqual(await deviceAccess(asMilo), { "Milo's MacBook Pro": says("off", true), "Milo's Mac Studio": says("created", true), "Build VM": null })
 
   // Named, it is refused and nothing is queued; left to Den, the task goes to his other computer.
   const [commands, requests] = [await commandCount(), await requestCount()]
@@ -280,10 +279,10 @@ test("an owner turns one computer off: nothing is started there and none of its 
 
   // His list says what applies on each computer, and leaves the laptop's sessions out.
   const listed = sessionsOf(await asMilo("GET", "/v1/sessions"))
-  assert.deepEqual([listed.ceiling, listed.optIn], ["created", false])
+  assert.deepEqual([listed.ceiling, listed.optIn], ["created", true])
   assert.deepEqual(
     listed.computers.map((computer) => [computer.label, computer.supportsAccess, computer.chosen, computer.access, computer.effectiveAccess]).sort(),
-    [["Milo's Mac Studio", true, false, "created", "created"], ["Milo's MacBook Pro", true, true, "off", "off"]],
+    [["Milo's Mac Studio", true, true, "created", "created"], ["Milo's MacBook Pro", true, true, "off", "off"]],
   )
   assert.equal(listed.sessions.some((session) => session.computerId === laptop.computerId), false)
   assert.ok(listed.sessions.some((session) => session.computerId === studio.computerId))
@@ -295,12 +294,11 @@ test("an owner turns one computer off: nothing is started there and none of its 
   for (const where of [{}, { workspaceId: WORKSPACE }, { computerId: studio.computerId }]) {
     assert.deepEqual(outcome(await startTask(milo, where)), agentRefused(COMPUTER_OFF), JSON.stringify(where))
   }
-  // Olive's computers are none of this.
-  assert.deepEqual(await targetAccess(olive), { "Olive's MacBook Air": "created", "Olive's old Mac mini": "created", "Olive's Mac Studio": "created" })
-  assert.deepEqual(outcome(await startTask(olive, { computerId: olivesLaptop.computerId })), { state: "queued", computerId: olivesLaptop.computerId })
+  // Olive has not allowed any of her computers yet.
+  assert.deepEqual(await targetAccess(olive), { "Olive's MacBook Air": "off", "Olive's old Mac mini": "off", "Olive's Mac Studio": "off" })
 
   // He allows the laptop again: its session is listed and reached like before.
-  assert.deepEqual(await reports(laptop, "created"), { ceiling: "created", optIn: false })
+  assert.deepEqual(await reports(laptop, "created"), { ceiling: "created", optIn: true })
   assert.equal((await targetAccess(milo))["Milo's MacBook Pro"], "created")
   assert.ok(sessionsOf(await asMilo("GET", "/v1/sessions")).sessions.some((session) => session.commandId === remoteCommandId))
   const answering = computerAnswers(laptop, "read", transcript)
@@ -324,21 +322,20 @@ test("a task that was already waiting when its computer turned off fails there, 
   assert.deepEqual([field(thread, "state"), field(thread, "error")], ["error", { code: "remote_access_off", message: COMPUTER_OFF }], summary(status))
 })
 
-test("an organization owner turns tasks from other devices off for everyone, with or without the features", async () => {
-  // Neither access feature is on: the setting is reached through Devices.
+test("an organization owner turns tasks from other devices off for everyone", async () => {
   for (const as of [asMilo, asAdmin]) {
     const denied = await as("PATCH", SETTINGS, { access: "off" })
     assert.deepEqual([denied.status, field(denied.body, "requiredPermission")], [403, "organization.update"], summary(denied))
   }
   const lowered = await asOwner("PATCH", SETTINGS, { access: "off" })
   assert.equal(lowered.status, 200, summary(lowered))
-  assert.deepEqual(settingsOf(lowered), { settings: { access: "off" }, canEdit: true, allowsAll: true, optIn: false })
+  assert.deepEqual(settingsOf(lowered), { settings: { access: "off" }, canEdit: true, allowsAll: true, optIn: true })
   assert.deepEqual(settingsOf(await asMilo("GET", SETTINGS)).settings, { access: "off" })
 
   // It reaches the computers that can be told, and whatever they report is kept as off.
-  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "off", optIn: false })
+  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "off", optIn: true })
   assert.equal(field((await olivesOldMac.call("GET", "/v1/session-runners/work")).body, "sessionAccess"), undefined)
-  assert.deepEqual(await reports(laptop, "created"), { ceiling: "off", optIn: false })
+  assert.deepEqual(await reports(laptop, "created"), { ceiling: "off", optIn: true })
   assert.equal(await storedAccess(laptop), "off")
 
   // Everything is refused, for everyone, and nothing is queued.
@@ -369,37 +366,14 @@ test("an organization owner turns tasks from other devices off for everyone, wit
   // Raised again, a computer is back once it says what applies there now.
   const raised = await asOwner("PATCH", SETTINGS, { access: "created" })
   assert.deepEqual(settingsOf(raised).settings, { access: "created" })
-  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: false })
-  assert.deepEqual(await targetAccess(olive), { "Olive's MacBook Air": "created", "Olive's old Mac mini": "created", "Olive's Mac Studio": "created" })
+  assert.deepEqual(workOf(await laptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: true })
+  assert.deepEqual(await targetAccess(olive), { "Olive's MacBook Air": "off", "Olive's old Mac mini": "off", "Olive's Mac Studio": "off" })
   assert.equal((await targetAccess(milo))["Milo's Mac Studio"], "created")
   assert.equal((await targetAccess(milo))["Milo's MacBook Pro"], "off", "the laptop last reported under the ceiling of off")
 })
 
-test("the opt-in can be on for some members only: the team's list applies each owner's own", async () => {
-  const arisLaptop = await connectComputer(admin, "ari-laptop-install", CURRENT_APP, "Ari's MacBook")
-  const memberOptIn = (member: Member, enabled: boolean | null) =>
-    den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/members/${member.memberId}/capabilities`, { capabilities: { remoteTasksOptIn: enabled } })
-  assert.equal((await memberOptIn(olive, true)).status, 200)
-
-  // Neither Olive nor Ari chose on their laptops. Only Olive's waits for her.
-  const team = await teamAccess()
-  assert.deepEqual(team["Olive's MacBook Air"], says("off", false, "not_chosen"))
-  assert.deepEqual(team["Olive's old Mac mini"], says("off", false, "update_required"))
-  assert.deepEqual(team["Ari's MacBook"], says("created", false))
-  assert.deepEqual(team["Milo's Mac Studio"], says("created", true))
-  assert.deepEqual((await deviceAccess(asOlive))["Olive's MacBook Air"], says("off", false, "not_chosen"))
-  assert.deepEqual((await deviceAccess(asAdmin))["Ari's MacBook"], says("created", false))
-  assert.deepEqual(workOf(await olivesLaptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: true })
-  assert.deepEqual(workOf(await arisLaptop.call("GET", "/v1/session-runners/work")).sessionAccess, { ceiling: "created", optIn: false })
-  assert.deepEqual(outcome(await startTask(olive, { computerId: olivesLaptop.computerId })), agentRefused(COMPUTER_OFF))
-  assert.deepEqual(outcome(await startTask(admin, { computerId: arisLaptop.computerId })), { state: "queued", computerId: arisLaptop.computerId })
-
-  assert.equal((await memberOptIn(olive, null)).status, 200)
-  assert.deepEqual((await teamAccess())["Olive's MacBook Air"], says("created", false))
-})
-
-test("with the opt-in a computer takes nothing until its owner allows it there", async () => {
-  assert.equal((await den.setFeature(orgId, "remoteTasksOptIn", true)).status, 200)
+test("a computer takes nothing until its owner allows it there", async () => {
+  await connectComputer(admin, "ari-laptop-install", CURRENT_APP, "Ari's MacBook")
   assert.deepEqual(settingsOf(await asOlive("GET", SETTINGS)), { settings: { access: "created" }, canEdit: false, allowsAll: true, optIn: true })
   const all = await asOwner("PATCH", SETTINGS, { access: "all" })
   assert.equal(all.status, 200, summary(all))
@@ -424,7 +398,7 @@ test("with the opt-in a computer takes nothing until its owner allows it there",
   const outdated = says("off", false, "update_required")
   assert.deepEqual(await deviceAccess(asOlive), { "Olive's MacBook Air": waiting, "Olive's old Mac mini": outdated, "Olive's Mac Studio": outdated })
 
-  // Her own list is served under the opt-in alone, with what applies on each computer.
+  // Her own list is served with what applies on each computer.
   const listed = await asOlive("GET", "/v1/sessions")
   assert.equal(listed.status, 200, summary(listed))
   const before = sessionsOf(listed)
@@ -455,7 +429,7 @@ test("with the opt-in a computer takes nothing until its owner allows it there",
     [["Olive's Mac Studio", false, "off", "off"], ["Olive's MacBook Air", true, "created", "created"], ["Olive's old Mac mini", false, "off", "off"]],
   )
   assert.ok(after.sessions.length > 0 && after.sessions.every((session) => session.computerId === olivesLaptop.computerId && session.origin === "remote"))
-  // A report never stores more than the ceiling: all is kept as created without the feature that allows it.
+  // A report never stores more than the ceiling: all is kept as created under a created ceiling.
   assert.deepEqual(await reports(olivesLaptop, "all"), { ceiling: "created", optIn: true })
   assert.equal(await storedAccess(olivesLaptop), "created")
   // She turns it off again: that is her choice now, not a computer waiting for one.
@@ -463,7 +437,7 @@ test("with the opt-in a computer takes nothing until its owner allows it there",
   assert.deepEqual(outcome(await startTask(olive)), agentRefused(COMPUTER_OFF))
   assert.deepEqual((await deviceAccess(asOlive))["Olive's MacBook Air"], says("off", true))
 
-  // Milo chose on both of his before the opt-in: what he chose still holds. The team's list has every owner's.
+  // Milo chose on both of his: what he chose still holds. The team's list has every owner's.
   assert.deepEqual(await targetAccess(milo), { "Milo's MacBook Pro": "off", "Milo's Mac Studio": "created" })
   assert.deepEqual(outcome(await startTask(milo)), { state: "queued", computerId: studio.computerId })
   assert.deepEqual(await teamAccess(), {
@@ -471,18 +445,6 @@ test("with the opt-in a computer takes nothing until its owner allows it there",
     "Olive's MacBook Air": says("off", true), "Olive's old Mac mini": outdated, "Olive's Mac Studio": outdated,
     "Ari's MacBook": waiting,
   })
-})
-
-test("without the opt-in a computer whose owner has not chosen takes tasks, as before", async () => {
-  assert.equal((await den.setFeature(orgId, "remoteTasksOptIn", false)).status, 200)
-  // Her choice on the laptop stays. The apps from before the choice are back to what they always did.
-  assert.deepEqual(await targetAccess(olive), { "Olive's MacBook Air": "off", "Olive's old Mac mini": "created", "Olive's Mac Studio": "created" })
-  assert.deepEqual(await deviceAccess(asOlive), { "Olive's MacBook Air": says("off", true), "Olive's old Mac mini": says("created", false), "Olive's Mac Studio": says("created", false) })
-  for (const computer of [olivesOldMac, olivesStudio]) {
-    assert.deepEqual(outcome(await startTask(olive, { computerId: computer.computerId })), { state: "queued", computerId: computer.computerId })
-  }
-  assert.deepEqual(outcome(await startTask(olive, { computerId: olivesLaptop.computerId })), agentRefused(COMPUTER_OFF))
-  assert.equal((await asOlive("GET", "/v1/sessions")).status, 200)
 
   // A disconnected desktop takes nothing from anyone: its record says nothing about remote access.
   const record = devicesOf(await asOlive("GET", "/v1/remote-devices")).find((device) => device.label === "Olive's Mac Studio")
@@ -495,7 +457,6 @@ test("without the opt-in a computer whose owner has not chosen takes tasks, as b
 
   // GA session policy remains exchanged; the owner's saved choice still holds.
   assert.equal((await asOwner("GET", SETTINGS)).status, 200)
-  assert.deepEqual(field((await olivesLaptop.call("GET", "/v1/session-runners/work")).body, "sessionAccess"), { ceiling: "created", optIn: false })
+  assert.deepEqual(field((await olivesLaptop.call("GET", "/v1/session-runners/work")).body, "sessionAccess"), { ceiling: "created", optIn: true })
   assert.deepEqual(outcome(await startTask(olive, { computerId: olivesLaptop.computerId })), agentRefused(COMPUTER_OFF), "her choice still holds")
-
 })

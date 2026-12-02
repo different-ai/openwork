@@ -162,3 +162,17 @@ test("an app without the feature refuses a use without running anything", async 
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { ok: false, code: "values_unavailable" });
 });
+
+test("the state reply names the commands the person asked to remember only while the feature is on, and never a value", async (t) => {
+  const sources = [{ label: "$DEPLOY_TOKEN · run deploy", command: ["op", "read", "op://Private/Deploy/token"] }];
+  const privateValueUse = async () => ({ ok: true });
+  const on = await bridge(t, { privateValuesOn: async () => true, privateValueUse, privateValueSources: async () => sources });
+  assert.deepEqual(await (await on({ check: true }, undefined, "state")).json(), { ok: true, enabled: true, sources });
+  assert.equal((await on({ check: true }, {}, "state")).status, 401);
+  const off = await bridge(t, { privateValuesOn: async () => false, privateValueUse, privateValueSources: async () => { throw new Error("must not be read while the feature is off"); } });
+  assert.deepEqual(await (await off({ check: true }, undefined, "state")).json(), { ok: true, enabled: false });
+  const none = await bridge(t, { privateValuesOn: async () => true, privateValueUse, privateValueSources: async () => [] });
+  assert.deepEqual(await (await none({ check: true }, undefined, "state")).json(), { ok: true, enabled: true });
+  const broken = await bridge(t, { privateValuesOn: async () => true, privateValueUse, privateValueSources: async () => { throw new Error("store unreadable"); } });
+  assert.deepEqual(await (await broken({ check: true }, undefined, "state")).json(), { ok: true, enabled: true });
+});

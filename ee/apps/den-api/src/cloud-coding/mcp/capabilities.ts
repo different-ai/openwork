@@ -15,10 +15,13 @@ import { connectionActionAppMeta, connectionActionPayloadFromStatus } from "../.
 import type { ExternalConnectionStatus } from "../../mcp/external-capabilities.js"
 import { DEN_MCP_WRITE_SCOPE } from "../../mcp/scopes.js"
 import { scoreText, tokenize, type CapabilityMatch } from "../../mcp/search.js"
-import { LIMITED_AGENT_RUN_MESSAGE } from "../../mcp/workbot-turn-limits.js"
+import { LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "../../mcp/workbot-turn-limits.js"
+import { CLOUD_CODING_AGENT_CONNECTION_ID, CLOUD_CODING_AGENT_CONNECTION_NAME, CLOUD_CODING_AGENT_TOOLS } from "../../personal-agents/connector-access.js"
+import { personalAgentExecutionContext } from "../../personal-agents/permissions-dispatch.js"
+import { toolPermissionRefusal } from "../../tool-permissions/dispatch.js"
 import { getCloudCodingReadiness } from "../access.js"
 import { findCloudCodingRepository, listCloudCodingRepositories, readInstalledRepository } from "../installation.js"
-import { createCloudCodingTask, findCloudCodingTask, renewCloudCodingSetupCode, type CloudCodingTaskOrigin, type CloudCodingTaskRow } from "../tasks.js"
+import { createCloudCodingTask, findCloudCodingTask, finishCloudCodingTask, renewCloudCodingSetupCode, type CloudCodingTaskOrigin, type CloudCodingTaskRow } from "../tasks.js"
 import { buildCloudCodingSetup } from "./setup-instructions.js"
 
 const statusArgs = z.strictObject({ taskId: z.string().trim().min(1).max(64).describe("Task ID returned by cloud-coding:start.") })
@@ -32,6 +35,7 @@ const startArgs = z.strictObject({
   noShell: z.boolean().optional().describe("Set to true only if this chat has no shell."),
 })
 const repositoriesArgs = z.strictObject({})
+const finishArgs = z.strictObject({ taskId: statusArgs.shape.taskId })
 
 const definitions = {
   start: {
@@ -43,7 +47,7 @@ const definitions = {
   status: {
     args: statusArgs,
     summary: "Check the person's own Cloud coding task for progress, the push approval, or the GitHub pull request link.",
-    result: "Returns taskId, repository, baseBranch, status, approval (id, status, branch, headSha, fileCount, tests, approvalUrl) or null, pullRequest (number, url, state) or null, and a note about what to tell the person.",
+    result: "Returns taskId, repository, baseBranch, status, approval (id, status, branch, headSha or null before push, fileCount, tests, approvalUrl) or null, pullRequest (number, url, state) or null, and a note about what to tell the person.",
     aliases: "progress check follow status",
   },
   repositories: {
@@ -52,10 +56,18 @@ const definitions = {
     result: "Returns repositories with fullName, defaultBranch (or null), and private (true or false), or tells the person what they need to set up first.",
     aliases: "list repositories repos available",
   },
+  finish: {
+    args: finishArgs,
+    summary: "Close the person's own Cloud coding task when the work ended with nothing to push, such as a bug that couldn't be reproduced or needed no change. Ends the task's credentials. A task waiting for push approval or already pushed is left as it is. Requires write access.",
+    result: "Returns ok, taskId, status, finished (true when this call closed the task) and a note about what to tell the person.",
+    aliases: "finish close end done abandon skip cancel nothing to push no change",
+  },
 }
 
-const actionSchema = z.enum(["start", "status", "repositories"])
+const actionSchema = z.enum(["start", "status", "repositories", "finish"])
 type Action = z.infer<typeof actionSchema>
+const writeActions: ReadonlySet<Action> = new Set(["start", "finish"])
+const writeActionLabels: Partial<Record<Action, string>> = { start: "Starting a code change", finish: "Finishing a code change" }
 type Scope = Parameters<typeof getCloudCodingReadiness>[0]
 
 const cloudCodingUrl = `${env.webUrl.replace(/\/+$/, "")}/dashboard/cloud-coding`
@@ -169,8 +181,18 @@ async function startTask(ctx: CapabilityRegistryContext, scope: Scope, caller: C
   const live = await readInstalledRepository({ organizationId: scope.organizationId, githubRepositoryId: repository.githubRepositoryId })
   if (!live || live.archived) return repositoryUnavailable(scope.organizationId, repository.githubRepositoryId)
 
+  const execution = personalAgentExecution(ctx.principal.scopes)
+  const agentContext = execution
+    ? await personalAgentExecutionContext(
+      execution,
+      scope.organizationId,
+      scope.memberId,
+      execution.kind === "chat" ? scope.userId : undefined,
+    )
+    : null
+
   const prepared = existing ? { task: existing, setupCode: await renewCloudCodingSetupCode({ ...scope, taskId: existing.id, origin }) } : await createCloudCodingTask({
-    ...scope, origin, repository: { ...repository, fullName: live.fullName }, baseBranch: args.baseBranch ?? live.defaultBranch,
+    ...scope, origin, agentId: agentContext?.agentId ?? null, repository: { ...repository, fullName: live.fullName }, baseBranch: args.baseBranch ?? live.defaultBranch,
     title: args.title ?? args.task.trim().replace(/\s+/g, " ").slice(0, 120).trimEnd(),
   })
   const { task, setupCode } = prepared
@@ -192,8 +214,39 @@ async function startTask(ctx: CapabilityRegistryContext, scope: Scope, caller: C
     expiresInMinutes: CLOUD_CODING_TASK_TOKEN_TTL_MS / 60_000 })
 }
 
+async function finishTask(scope: Scope, taskId: string, capture: AuditChangeCapture | null): Promise<ExecuteCapabilityToolResult> {
+  if (!isDenTypeId("cloudCodingTask", taskId)) return taskNotFound()
+  const result = await finishCloudCodingTask({ ...scope, taskId })
+  if (!result) return taskNotFound()
+  const { finished, task } = result
+  if (finished && capture) await db.transaction((tx) => appendAuditChanges(tx, capture, [{
+    action: "cloud_coding.task.finished",
+    resources: [
+      { type: "cloud_coding_task", id: task.id, relationship: "target" },
+      { type: "github_repository", id: task.repositoryFullName, relationship: "parent" },
+    ],
+    changes: { before: null, after: { status: task.status, failureCode: task.failureCode }, changedFields: ["status", "failureCode"] },
+  }]))
+  const note = finished ? "The task is closed. Nothing was pushed."
+    : task.status === "cancelled" || task.status === "failed" ? "The task was already closed. Nothing changed."
+    : `The task is ${task.status.replaceAll("_", " ")}, so it was left open. Check it with cloud-coding:status.`
+  return output({ ok: true, taskId: task.id, status: task.status, finished, note })
+}
+
 async function available(ctx: CapabilityRegistryContext) {
-  return Boolean(ctx.cloudCodingCaller) && ctx.member !== null && await organizationFeatureEnabled(ctx.organizationId, "cloudCoding", { userId: ctx.principal.userId })
+  if (!ctx.cloudCodingCaller || !ctx.member) return false
+  if (ctx.agentExecution && !await organizationFeatureEnabled(ctx.organizationId, "agentCloudCoding", { userId: ctx.principal.userId })) {
+    return false
+  }
+  return organizationFeatureEnabled(ctx.organizationId, "cloudCoding", { userId: ctx.principal.userId })
+}
+
+function cloudCodingAgentTool(action: Action) {
+  return CLOUD_CODING_AGENT_TOOLS.find((tool) => tool.name === `cloud-coding:${action}`) ?? {
+    name: `cloud-coding:${action}`,
+    title: action === "start" ? "Start a code change" : action === "finish" ? "Finish a code change without pushing" : action === "status" ? "Check code change status" : "List Cloud coding repositories",
+    annotations: { readOnlyHint: !writeActions.has(action) },
+  }
 }
 
 export const cloudCodingSource: CapabilitySource = {
@@ -206,6 +259,8 @@ export const cloudCodingSource: CapabilitySource = {
   search: async (ctx, query, limit) => {
     const tokens = tokenize(query)
     if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || tokens.length === 0 || !await available(ctx)) return []
+    const visible = await ctx.agentToolFilter(CLOUD_CODING_AGENT_CONNECTION_ID)
+    if (!visible) return []
     const scoreStart = scoreText(tokenize(`cloud-coding:start ${definitions.start.aliases}`), tokenize(definitions.start.summary), tokens)
     const readiness = ctx.member && scoreStart === 0 ? await getCloudCodingReadiness({
       organizationId: ctx.organizationId, memberId: ctx.member.orgMembershipId, userId: ctx.principal.userId,
@@ -215,12 +270,13 @@ export const cloudCodingSource: CapabilitySource = {
     return actionSchema.options.flatMap((action): CapabilityMatch[] => {
       const { args, summary, result, aliases } = definitions[action]
       const name = `cloud-coding:${action}`
+      if (!visible(name)) return []
       const score = scoreText(tokenize(`${name} ${aliases}`), tokenize(summary), tokens, repositoryTokens)
         + (query.trim().toLowerCase() === name ? 100 : 0)
       if (score <= 0) return []
       return [{ name, method: "CLOUD", path: name, pathParams: [], queryParams: [], hasBody: action !== "repositories", summary,
         score, argumentsSchema: z.toJSONSchema(args, { io: "input" }), outputSchema: { type: "object", description: result },
-        invocation: { argumentsField: "body" }, readOnly: action !== "start", kind: "cloud_coding" }]
+        invocation: { argumentsField: "body" }, readOnly: !writeActions.has(action), kind: "cloud_coding" }]
     }).sort((a, b) => b.score - a.score).slice(0, limit)
   },
   enumerate: () => Promise.resolve([]),
@@ -229,13 +285,36 @@ export const cloudCodingSource: CapabilitySource = {
     if (parsed.kind !== "cloudCoding" || !caller || !ctx.member || !await available(ctx)) return unknownCapabilityResult(input.name)
     const scope = { organizationId: ctx.organizationId, memberId: ctx.member.orgMembershipId, userId: ctx.principal.userId }
     const action: Action = parsed.action
-    if (action === "start") {
-      if (ctx.limitedAgentRun) return failure("policy_blocked", LIMITED_AGENT_RUN_MESSAGE)
-      if (input.requireReadOnly) return failure("policy_blocked", "Starting a code change isn't a read-only action.")
-      if (!ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return failure("insufficient_mcp_scope", "Starting a code change requires write access.", { requiredScope: DEN_MCP_WRITE_SCOPE })
+    if (ctx.agentExecution) {
+      const refusal = await toolPermissionRefusal({
+        scopes: ctx.principal.scopes,
+        connection: { id: CLOUD_CODING_AGENT_CONNECTION_ID, name: CLOUD_CODING_AGENT_CONNECTION_NAME, organizationId: ctx.organizationId },
+        tool: cloudCodingAgentTool(action),
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
+      })
+      if (refusal) return output(refusal, true)
+    } else if (writeActions.has(action) && ctx.limitedAgentRun) return failure("policy_blocked", LIMITED_AGENT_RUN_MESSAGE)
+    const writeLabel = writeActionLabels[action]
+    if (writeLabel) {
+      if (input.requireReadOnly) return failure("policy_blocked", `${writeLabel} isn't a read-only action.`)
+      if (!ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return failure("insufficient_mcp_scope", `${writeLabel} requires write access.`, { requiredScope: DEN_MCP_WRITE_SCOPE })
     }
     markFeaturesUsed({ organizationId: scope.organizationId, memberId: scope.memberId, keys: ["cloudCoding"] })
     const body = input.body ?? {}
+    if (action === "finish") {
+      const args = finishArgs.safeParse(body)
+      if (!args.success) return failure("invalid_capability_arguments", "Include the task ID returned when the code change started.")
+      const run = (capture: AuditChangeCapture | null) => finishTask(scope, args.data.taskId, capture)
+      const resourceId = isDenTypeId("cloudCodingTask", args.data.taskId) ? args.data.taskId : null
+      try {
+        return ctx.audit ? await runMcpServiceAction("cloud_coding.task.finish", ctx.audit, resourceId, run, { result: toolResultStatus }) : await run(null)
+      } catch (error) {
+        if (error instanceof AuditUnavailableError) return auditUnavailableToolResult()
+        throw error
+      }
+    }
     if (action === "status") {
       const args = statusArgs.safeParse(body)
       if (!args.success) return failure("invalid_capability_arguments", "Include the task ID returned when the code change started.")

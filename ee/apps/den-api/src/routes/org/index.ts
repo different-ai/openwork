@@ -42,6 +42,7 @@ import { registerComputerInventoryRoutes } from "./computer-inventory.js"
 import { registerOrgComputerRulesRoutes } from "./computer-rules.js"
 import { registerComputerSourceRoutes } from "./computer-sources.js"
 import { registerOrgComputerRoutes } from "./computers.js"
+import { registerOrgOpencodeConfigRoutes } from "./opencode-configs.js"
 import { registerOrgMemberComputerRoutes } from "./member-computers.js"
 import { registerOrgRemoteDeviceRoutes } from "./remote-devices.js"
 import { registerOrgLlmProviderRoutes } from "./llm-providers.js"
@@ -62,6 +63,7 @@ import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js
 import { registerOrgAutomationSettingsRoutes } from "./automation-settings.js"
 import { registerOrgRemoteSessionSettingsRoutes } from "./remote-session-settings.js"
 import { registerOrgGatewayApiKeyRoutes } from "./gateway-api-keys.js"
+import { registerOrgSecretRoutes } from "./secrets.js"
 
 const LEGACY_ORG_PATH_PREFIX = "/v1/orgs/"
 
@@ -121,6 +123,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgComputerRulesRoutes(app)
   registerComputerSourceRoutes(app)
   registerOrgComputerRoutes(app)
+  registerOrgOpencodeConfigRoutes(app)
   registerOrgMemberComputerRoutes(app)
   registerOrgRemoteDeviceRoutes(app)
   registerOrgScimRoutes(app)
@@ -149,6 +152,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgDefaultModelRoutes(app)
   registerOrgAutoRouterRoutes(app)
   registerOrgPromptRoutes(app)
+  registerOrgSecretRoutes(app)
 
   app.all("/v1/orgs/:orgId/*", delegatedRoute, async (c) => {
     const url = new URL(c.req.raw.url)

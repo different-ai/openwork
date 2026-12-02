@@ -34,7 +34,7 @@ test("self-hosted cannot enable Agents or tool permissions with operator locks",
     })
     assert.equal(result.status, 200, summary(result))
     assert.match(result.text, /tools/)
-    assert.doesNotMatch(result.text, /personal.?agent|tool.?approval|tool.?permission|agent_remember|agent_note_progress/i)
+    assert.doesNotMatch(result.text, /personal.?agent|tool.?approval|tool.?permission|agent_remember|agent_note_progress|agent_update_self/i)
   }
   const discovery = await den.callMcpTool(token, "search_capabilities", { query: "personal agent tool permission approvals", type: "api", limit: 20 })
   assert.doesNotMatch(discovery.text, /\/v1\/(?:org\/)?(?:personal-agent|tool-permissions|tool-approvals)/)

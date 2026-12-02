@@ -1,24 +1,39 @@
 import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 import { startFakeGithub, type FakeGithubExtension } from "./cloud-coding-fake-github.js"
 
-function git(repository: string, args: string[], input: string | Uint8Array = ""): Promise<Buffer> {
+function git(repository: string, args: string[], input: string | Uint8Array = "", env?: Record<string, string>): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = execFile("git", ["-C", repository, ...args], { encoding: "buffer", maxBuffer: 16_000_000 }, (error, stdout) => error ? reject(error) : resolve(stdout))
+    const child = execFile("git", ["-C", repository, ...args], { encoding: "buffer", maxBuffer: 16_000_000, env: env ? { ...process.env, ...env } : undefined }, (error, stdout) => error ? reject(error) : resolve(stdout))
     if (input.length) {
       child.stdin?.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") reject(error) })
       child.stdin?.end(input)
     } else child.stdin?.end()
   })
 }
-const text = async (repository: string, args: string[], input?: string | Uint8Array) => (await git(repository, args, input)).toString("utf8")
+const text = async (repository: string, args: string[], input?: string | Uint8Array, env?: Record<string, string>) => (await git(repository, args, input, env)).toString("utf8")
 const sha = z.string().regex(/^[a-f0-9]{40}$/)
 const identity = z.object({ name: z.string().regex(/^[^\n\r<>\0]+$/), email: z.string().regex(/^[^\n\r<>\0]+$/), date: z.string().datetime({ offset: true }) })
 const treeInput = z.object({ tree: z.array(z.object({ path: z.string().regex(/^[^/\0]+$/), mode: z.enum(["040000", "100644", "100755", "120000", "160000"]), type: z.enum(["blob", "tree", "commit"]), sha })) }).strict()
 const commitInput = z.object({ message: z.string(), tree: sha, parents: z.array(sha), author: identity, committer: identity })
+const graphqlCommitInput = z.object({
+  query: z.string(),
+  variables: z.object({
+    input: z.object({
+      branch: z.object({ repositoryNameWithOwner: z.string(), branchName: z.string() }),
+      expectedHeadOid: sha,
+      message: z.object({ headline: z.string().min(1), body: z.string().optional() }),
+      fileChanges: z.object({
+        additions: z.array(z.object({ path: z.string(), contents: z.string() })).optional(),
+        deletions: z.array(z.object({ path: z.string() })).optional(),
+      }).optional(),
+    }),
+  }),
+})
 const pullInput = z.object({ title: z.string(), body: z.string(), head: z.string(), base: z.string() })
 const branchRef = (branch: string) => `refs/heads/${branch}`
 const findRef = (dir: string, ref: string) => text(dir, ["show-ref", "--verify", "--hash", "--", ref]).then(value => value.trim(), () => null)
@@ -41,7 +56,7 @@ export async function startFakeGithubGit() {
   const repositories = new Map<string, string>()
   const pulls = new Map<string, Pull[]>()
   const writes: Attempt[] = []
-  const faults = { loseNextRefResponse: false, wrongNextBlobSha: false }
+  const faults = { loseNextRefResponse: false, loseNextCommitResponse: false, wrongNextBlobSha: false, wrongNextCommitTreeSha: false }
 
   const extend: FakeGithubExtension = async ({ url, request, raw, response, user, installation, allowedIds, state }) => {
     const json = (status: number, data: unknown) => {
@@ -81,6 +96,61 @@ export async function startFakeGithubGit() {
       }
       return missing()
     }
+    if (method === "POST" && url.pathname === "/graphql") {
+      writes.push({ kind: user ? "user" : installation ? "installation" : "unknown", path: "/graphql" })
+      const parsed = graphqlCommitInput.parse(JSON.parse(raw)).variables.input
+      const name = parsed.branch.repositoryNameWithOwner
+      const repo = [...state.repositories.values()].find(value => value.full_name === name)
+      const dir = repositories.get(name)
+      if (!repo || !dir || !allowedIds.includes(repo.id)) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "NOT_FOUND", message: "Repository not found" }] })
+      if (!user?.writableRepositoryIds?.includes(repo.id) || repo.archived) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "FORBIDDEN", message: "Write access denied" }] })
+      const ref = branchRef(parsed.branch.branchName)
+      const currentHead = await findRef(dir, ref)
+      if (!currentHead || currentHead !== parsed.expectedHeadOid) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "STALE_DATA", message: "Branch head does not match expectedHeadOid" }] })
+      const existing = new Map((await listTree(dir, currentHead, true)).map(entry => [entry.path, { mode: entry.mode, sha: entry.sha }]))
+      for (const del of parsed.fileChanges?.deletions ?? []) {
+        if (!existing.delete(del.path)) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "UNPROCESSABLE", message: `File not found: ${del.path}` }] })
+      }
+      for (const add of parsed.fileChanges?.additions ?? []) {
+        const prev = existing.get(add.path)
+        const blobSha = (await text(dir, ["hash-object", "-w", "--stdin"], Buffer.from(add.contents, "base64"))).trim()
+        existing.set(add.path, { mode: prev?.mode ?? "100644", sha: blobSha })
+      }
+      const indexFile = join(folder, `index-${randomUUID()}`)
+      let treeSha: string
+      try {
+        const indexLines = [...existing.entries()].map(([filePath, entry]) => `${entry.mode} ${entry.sha}\t${filePath}\0`).join("")
+        await git(dir, ["update-index", "-z", "--index-info"], indexLines, { GIT_INDEX_FILE: indexFile })
+        treeSha = (await text(dir, ["write-tree"], "", { GIT_INDEX_FILE: indexFile })).trim()
+      } finally {
+        await rm(indexFile, { force: true })
+      }
+      const nowSec = Math.floor(Date.now() / 1000)
+      const authorName = (user.name ?? user.login).replace(/[<>\r\n\0]/g, "").trim() || user.login
+      const commitMessage = parsed.message.body ? `${parsed.message.headline}\n\n${parsed.message.body}\n` : `${parsed.message.headline}\n`
+      const commitRaw = [
+        `tree ${treeSha}`,
+        `parent ${currentHead}`,
+        `author ${authorName} <${user.id}+${user.login}@users.noreply.github.com> ${nowSec} +0000`,
+        `committer GitHub <noreply@github.com> ${nowSec} +0000`,
+        "gpgsig -----BEGIN PGP SIGNATURE-----",
+        " ",
+        " fake-github-web-flow-signature",
+        " -----END PGP SIGNATURE-----",
+        "",
+        commitMessage,
+      ].join("\n")
+      const commitSha = (await text(dir, ["hash-object", "-t", "commit", "-w", "--stdin"], commitRaw)).trim()
+      const updated = await git(dir, ["update-ref", ref, commitSha, currentHead]).then(() => true, () => false)
+      if (!updated) return json(200, { data: { createCommitOnBranch: null }, errors: [{ type: "STALE_DATA", message: "Branch updated concurrently" }] })
+      if (faults.loseNextCommitResponse) {
+        faults.loseNextCommitResponse = false
+        return json(500, { message: "Response lost" })
+      }
+      const reportedTreeSha = faults.wrongNextCommitTreeSha ? "0".repeat(40) : treeSha
+      faults.wrongNextCommitTreeSha = false
+      return json(200, { data: { createCommitOnBranch: { commit: { oid: commitSha, tree: { oid: reportedTreeSha }, parents: { nodes: [{ oid: currentHead }] } } } } })
+    }
     const route = /^\/repos\/([^/]+\/[^/]+)(\/git\/[^?]+|\/pulls)$/.exec(url.pathname)
     if (!route?.[1] || !route[2]) return false
     const name = decodeURIComponent(route[1])
@@ -94,8 +164,13 @@ export async function startFakeGithubGit() {
     if (method === "GET" && path.startsWith("/git/commits/")) {
       const hash = sha.safeParse(path.slice(13))
       if (!hash.success) return missing()
-      const tree = await text(dir, ["rev-parse", "--verify", `${hash.data}^{tree}`]).catch(() => null)
-      return tree ? json(200, { sha: hash.data, tree: { sha: tree.trim() } }) : missing()
+      const rawCommit = await text(dir, ["cat-file", "commit", hash.data]).catch(() => null)
+      if (!rawCommit) return missing()
+      const headers = rawCommit.split("\n\n", 1)[0]?.split("\n") ?? []
+      const tree = headers.find(line => line.startsWith("tree "))?.slice(5)
+      if (!tree) return missing()
+      const parents = headers.filter(line => line.startsWith("parent ")).map(line => ({ sha: line.slice(7) }))
+      return json(200, { sha: hash.data, tree: { sha: tree }, parents })
     }
     if (method === "GET" && path.startsWith("/git/trees/")) {
       const hash = sha.safeParse(path.slice(11))
@@ -162,15 +237,17 @@ export async function startFakeGithubGit() {
 
   return {
     ...github, writes, faults, pulls,
-    async seedRepository(name: string, files: Record<string, string>) {
+    async seedRepository(name: string, files: Record<string, string | { contents: string; mode: "100644" | "100755" }>) {
       const dir = await mkdtemp(join(folder, "repository-"))
       await git(dir, ["init", "--bare", "--initial-branch=main"])
       await git(dir, ["config", "user.name", "Maya Chen"])
       await git(dir, ["config", "user.email", "1+maya-chen@users.noreply.github.com"])
       const index = []
-      for (const [path, contents] of Object.entries(files)) {
+      for (const [path, entry] of Object.entries(files)) {
+        const contents = typeof entry === "string" ? entry : entry.contents
+        const mode = typeof entry === "string" ? "100644" : entry.mode
         const blob = (await text(dir, ["hash-object", "-w", "--stdin"], contents)).trim()
-        index.push(`100644 ${blob}\t${path}\0`)
+        index.push(`${mode} ${blob}\t${path}\0`)
       }
       await git(dir, ["update-index", "-z", "--index-info"], index.join(""))
       const tree = (await text(dir, ["write-tree"])).trim()
@@ -190,7 +267,8 @@ export async function startFakeGithubGit() {
       const headers = object.slice(0, boundary).split("\n")
       const files = await listTree(dir, sha, true)
       return { sha, parent: headers.find(line => line.startsWith("parent "))?.slice(7), author: headers.find(line => line.startsWith("author "))?.slice(7),
-        committer: headers.find(line => line.startsWith("committer "))?.slice(10), message: object.slice(boundary + 2),
+        committer: headers.find(line => line.startsWith("committer "))?.slice(10), signed: headers.some(line => line.startsWith("gpgsig ")),
+        message: object.slice(boundary + 2),
         files: await Promise.all(files.map(async file => ({ path: file.path, mode: file.mode, contents: await git(dir, ["cat-file", "blob", file.sha]) }))) }
     },
     async close() {

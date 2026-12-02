@@ -9,11 +9,12 @@ import { DenSkeleton } from "../../../_components/ui/skeleton";
 import type { DenOrgMember } from "../../../_lib/den-org";
 import { useMcpConnectionTools, type ExternalMcpConnection, type ExternalMcpTool } from "../mcp-connections-data";
 import type { AgentEdit, PolicyEdit } from "./data";
-import { formatAgentMoney } from "./words";
+import { agentLimitLabel, formatAgentMoney } from "./words";
 
 export type AgentDialogKind = "budget" | "transfer" | "archive";
 const agentBudgets = [5, 10, 25, 50, 100];
 export const orgBudgets = [10, 25, 50, 100, 250];
+const agentLimits = [1, 3, 5, 10, 25];
 const descriptionClass = "text-[13px] leading-5 text-[var(--dls-text-secondary)]";
 
 export type DialogProps = {
@@ -36,6 +37,20 @@ export function BudgetSelect({ label, value, limits, onChange, disabled }: {
     <option value="">No limit</option>
     {amounts.map((amount) => <option key={amount} value={amount}>${amount / 1_000_000} a month</option>)}
     {value !== null && !amounts.includes(value) ? <option value={value}>{formatAgentMoney(value)} a month</option> : null}
+  </DenSelect>;
+}
+
+export function AgentLimitSelect({ label, value, onChange, disabled }: {
+  label: string;
+  value: number | null;
+  onChange: (value: number | null) => void;
+  disabled?: boolean;
+}) {
+  const choices = value === null || agentLimits.includes(value) ? agentLimits : [...agentLimits, value].sort((left, right) => left - right);
+  return <DenSelect aria-label={label} disabled={disabled} value={value === null ? "" : String(value)}
+    onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}>
+    <option value="">No limit</option>
+    {choices.map((count) => <option key={count} value={count}>{agentLimitLabel(count)}</option>)}
   </DenSelect>;
 }
 

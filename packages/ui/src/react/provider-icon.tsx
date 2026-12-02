@@ -35,12 +35,12 @@ export function ProviderIcon(props: ProviderIconProps) {
 
   const candidates = hasInlineMark
     ? []
-    : providerLogoCandidates({ providerId: props.providerId, baseUrl: props.baseUrl });
+    : providerLogoCandidates({ providerId: props.providerId, providerName: props.providerName, baseUrl: props.baseUrl });
   const [candidateIndex, setCandidateIndex] = useState(0);
 
   useEffect(() => {
     setCandidateIndex(0);
-  }, [normalizedId, props.baseUrl]);
+  }, [normalizedId, normalizedName, props.baseUrl]);
 
   const logoUrl = candidates[candidateIndex];
 

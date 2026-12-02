@@ -50,6 +50,7 @@ import type {
   ComposerAttachment,
   ComposerDraft,
   ComposerPart,
+  GatewayModelAuthorization,
   McpServerEntry,
   McpStatusMap,
   ModelRef,
@@ -132,7 +133,7 @@ import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
-import { useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
+import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
 import { ComposerSubagentTracker, useComposerRemoteTasks, useComposerSubagentParts } from "@/react-app/domains/session/surface/composer/composer-subagent-tracker";
@@ -793,6 +794,7 @@ export type SessionSurfaceProps = {
   safeStringify?: (value: unknown) => string;
   onChangeModel?: (model: { providerID: string; modelID: string }) => void;
   providerConnectedCount?: number;
+  onConnectFailedModel?: (authorization: GatewayModelAuthorization) => void;
   onOpenSettingsSection?: ((section: ComposerSettingsSection) => void) | undefined;
   onOpenLibraryDetail?: ((detailId: string) => void) | undefined;
   skillSharingProvider?: ComponentType<CreatedSkillSharingProviderProps>;
@@ -2202,7 +2204,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const followUpDeliveryEnabled = useDesktopFeature("followUpDelivery");
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
     (followUpDeliveryEnabled ? state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] : undefined) ?? NO_WAITING_FOLLOW_UPS);
-  const questionMinimizeEnabled = useDesktopFeature("questionMinimize");
   const questionInThreadEnabled = useDesktopFeature("questionInThread");
   const dismissThreadQuestionBeforeSendRef = useRef(false);
   const followUpSuggestion = useFollowUpSuggestion({
@@ -2270,6 +2271,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (pill?.kind === "skill") return [{ type: "skill", name: pill.name } satisfies ComposerDraft["parts"][number]];
       if (pill?.kind === "session") {
         return [{ type: "session", workspaceId: pill.workspaceId, sessionId: pill.sessionId, title: pill.title } satisfies ComposerDraft["parts"][number]];
+      }
+      if (pill?.kind === "personal-agent") {
+        return [{ type: "personal-agent", agentId: pill.agentId, name: pill.name } satisfies ComposerDraft["parts"][number]];
       }
       const attachmentMatch = segment.match(/^\[attachment (.+)\]$/);
       if (attachmentMatch) {
@@ -2638,6 +2642,24 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     void handleSend();
   }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, sessionModelUnavailable, sessionModelPending, props.sessionId, sessionOwner]);
 
+  const continueAfterChatApproval = useCallback(() => {
+    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
+    const message = "Approved — continue with the previous request.";
+    const syntheticComposer: ComposerSessionState = {
+      draft: message,
+      attachments: [],
+      mentions: {},
+      pasteParts: [],
+      revertMessageId: null,
+    };
+    if (chatStreaming || sending) {
+      const queuedDraft = withoutRevertTarget(buildDraft(message, [], syntheticComposer));
+      if (queuedDraft) appendQueuedDraft(props.sessionId, queuedDraft);
+      return;
+    }
+    void handleSend(syntheticComposer);
+  }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, props.opencodeBaseUrl, props.sessionId, sending]);
+
   const handleQueue = useCallback((steer = false) => {
     if (getComposerRevertMessageId(useComposerStateStore.getState(), props.sessionId)) {
       void handleSend();
@@ -2662,6 +2684,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const handleSteer = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
+    clearPrivateInput(props.sessionId);
     setSteering(true);
     const phase = getQueuedDrainState(props.sessionId).phase;
     if (phase.kind === "sending" || autoSending) {
@@ -2697,6 +2720,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const drain = getQueuedDrainState(props.sessionId);
     if (drain.phase.kind !== "ready" && drain.phase.kind !== "halted" && drain.phase.itemId === id) return;
     const steer = item.steer ?? { owner: sessionOwner, generation, agent: getSessionAgentSelection(props.sessionId, props.selectedAgent) };
+    clearPrivateInput(props.sessionId);
     useComposerStateStore.getState().requestQueuedDraftSend(props.sessionId, id, steer);
     if (canAdmitNextQueuedItem(drain, true) || (drain.phase.kind !== "ready" && drain.phase.kind !== "halted")) return;
     if (!claimQueuedSend(props.sessionId, item.id, true)) return;
@@ -3365,10 +3389,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, []);
 
   const handleMessageListDispatchAction = useCallback((action: DispatchAction) => {
-    if (action.target === "settings" && action.action === "open") {
-      props.onOpenSettingsSection?.(action.section);
+    if (action.target === "gateway" && props.onConnectFailedModel) {
+      props.onConnectFailedModel(action.authorization);
+      return;
     }
-  }, [props.onOpenSettingsSection]);
+    props.onOpenSettingsSection?.(action.target === "settings" ? action.section : "providers");
+  }, [props.onConnectFailedModel, props.onOpenSettingsSection]);
 
   const handleMessageListSetPrompt = useCallback((prompt: string) => {
     void typeComposerText(prompt);
@@ -4148,7 +4174,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     key={dockedQuestion.id}
                     questions={dockedQuestion.questions}
                     busy={props.questionReplyBusy ?? false}
-                    collapsible={questionMinimizeEnabled}
+                    collapsible
                     requestId={dockedQuestion.id}
                     shortcutActive={props.isControlTarget}
                     onReply={(answers) => Promise.resolve(props.respondQuestion?.(dockedQuestion.id, answers)).catch(() => {})}
@@ -4174,7 +4200,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   />
                   </div>
                 ) : null}
-                {approvalsEnabled && !archived && extensions.renderChatApprovalDock?.(completedAt, props.isControlTarget)}
+                {approvalsEnabled && !archived && extensions.renderChatApprovalDock?.(completedAt, props.isControlTarget, continueAfterChatApproval)}
               </div>
             ) : null
           }

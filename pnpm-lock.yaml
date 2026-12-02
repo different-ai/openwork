@@ -175,6 +175,9 @@ importers:
       '@openwork-ee/telemetry-contracts':
         specifier: workspace:*
         version: link:../../ee/packages/telemetry-contracts
+      '@openwork/artifacts':
+        specifier: workspace:*
+        version: link:../../packages/artifacts
       '@openwork/browser-tabs':
         specifier: workspace:*
         version: link:../../packages/browser-tabs
@@ -187,6 +190,9 @@ importers:
       '@openwork/product-analytics':
         specifier: workspace:*
         version: link:../../packages/product-analytics
+      '@openwork/remote-desktop':
+        specifier: workspace:*
+        version: link:../../packages/remote-desktop
       '@openwork/types':
         specifier: workspace:*
         version: link:../../packages/types
@@ -1447,6 +1453,9 @@ importers:
       '@openwork/sandbox-daytona':
         specifier: workspace:*
         version: link:../../../packages/sandbox-daytona
+      '@openwork/sandbox-differently':
+        specifier: workspace:*
+        version: link:../../../packages/sandbox-differently
       '@openwork/sandbox-freestyle':
         specifier: workspace:*
         version: link:../../../packages/sandbox-freestyle
@@ -1591,12 +1600,18 @@ importers:
       '@novnc/novnc':
         specifier: 1.7.0
         version: 1.7.0
+      '@openwork/artifacts':
+        specifier: workspace:*
+        version: link:../../../packages/artifacts
       '@openwork/calendar':
         specifier: workspace:*
         version: link:../../../packages/calendar
       '@openwork/documents':
         specifier: workspace:*
         version: link:../../../packages/documents
+      '@openwork/remote-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/remote-desktop
       '@openwork/types':
         specifier: workspace:*
         version: link:../../../packages/types
@@ -1609,6 +1624,37 @@ importers:
       fuzzysort:
         specifier: ^3.1.0
         version: 3.1.0
+      lucide-react:
+        specifier: ^0.577.0
+        version: 0.577.0(react@19.2.8)
+      marked:
+        specifier: ^17.0.1
+        version: 17.0.1
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@tanstack/react-query':
+        specifier: ^5.96.2
+        version: 5.96.2(react@19.2.8)
+      '@types/react':
+        specifier: 19.2.14
+        version: 19.2.14
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      typescript:
+        specifier: 5.4.5
+        version: 5.4.5
+
+  packages/artifacts:
+    dependencies:
+      '@base-ui/react':
+        specifier: ^1.4.1
+        version: 1.4.1(@types/react@19.2.14)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@openwork/workbook':
+        specifier: workspace:*
+        version: link:../workbook
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@19.2.8)
@@ -2059,6 +2105,31 @@ importers:
         version: 19.2.14
 
   packages/product-analytics: {}
+
+  packages/remote-desktop:
+    dependencies:
+      '@base-ui/react':
+        specifier: ^1.4.1
+        version: 1.4.1(@types/react@19.2.14)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@novnc/novnc':
+        specifier: 1.7.0
+        version: 1.7.0
+      lucide-react:
+        specifier: ^0.577.0
+        version: 0.577.0(react@19.2.8)
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@types/react':
+        specifier: 19.2.14
+        version: 19.2.14
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      typescript:
+        specifier: 5.4.5
+        version: 5.4.5
 
   packages/remote-sessions: {}
 

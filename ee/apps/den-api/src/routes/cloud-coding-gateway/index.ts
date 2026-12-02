@@ -159,7 +159,9 @@ export function registerCloudCodingGatewayRoutes<T extends { Variables: object }
   app.get(`${root}/push-approvals/:approvalId`, docs("Wait for a push decision", approvalEnvelope), tokenRoute, noStore,
     c => withTask(c, async gateway => {
       const waitMs = Number(c.req.query("waitMs") ?? 0)
-      return c.json(approvalEnvelope.parse(await pollGatewayPush(gateway, c.req.param("approvalId"), Number.isNaN(waitMs) ? 0 : waitMs, c.req.raw.signal)))
+      const result = await pollGatewayPush(gateway, c.req.param("approvalId"), Number.isNaN(waitMs) ? 0 : waitMs, c.req.raw.signal)
+      if (result === null) return new Response(null, { status: 499, statusText: "Client Closed Request" })
+      return c.json(approvalEnvelope.parse(result))
     }, { finishedTask: "read" }))
   app.post(`${root}/push-approvals/:approvalId/push`, docs("Push the approved commit to a new branch", cloudCodingPushResultSchema), tokenRoute, noStore,
     c => withTask(c, async gateway => {

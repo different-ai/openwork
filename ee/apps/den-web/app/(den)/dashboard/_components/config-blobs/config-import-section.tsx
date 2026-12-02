@@ -1,7 +1,7 @@
 "use client";
 
 import type { ConfigImportMode } from "@openwork/types/den/config-blobs";
-import { FileJson, Upload, X } from "lucide-react";
+import { FileArchive, FileJson, Upload, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState, type DragEvent } from "react";
 import { DenButton } from "../../../_components/ui/button";
@@ -10,10 +10,11 @@ import { DenNotice } from "../../../_components/ui/notice";
 import { DenOptionCard } from "../../../_components/ui/option-card";
 import { getConfigChangeRequestRoute } from "../../../_lib/den-org";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
+import { inspectConfigArchive, isZipMagic, type ConfigArchiveHandle } from "./config-archive";
 import { useCreateConfigChangeRequest } from "./config-blobs-data";
 import { checkImportFile, importFileSummary, type ImportFileCheck } from "./config-blobs-model";
 
-type PickedFile = { name: string; check: ImportFileCheck };
+type PickedFile = { name: string; check: ImportFileCheck; archive?: ConfigArchiveHandle };
 
 export function ConfigImportSection() {
   const router = useRouter();
@@ -28,10 +29,33 @@ export function ConfigImportSection() {
   const [mode, setMode] = useState<ConfigImportMode>("merge");
   const [title, setTitle] = useState("");
   const [titleTouched, setTitleTouched] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ uploaded: number; total: number } | null>(null);
 
   async function pick(picked: File | null | undefined) {
     if (!picked) return;
     create.reset();
+    setUploadProgress(null);
+    const header = new Uint8Array(await picked.slice(0, 4).arrayBuffer());
+    const looksZip = isZipMagic(header) || picked.name.toLowerCase().endsWith(".zip") || picked.type === "application/zip";
+    if (looksZip) {
+      const inspected = await inspectConfigArchive(picked);
+      if (!inspected.ok) {
+        setFile({ name: picked.name, check: inspected });
+        return;
+      }
+      setFile({
+        name: picked.name,
+        check: {
+          ok: true,
+          blob: inspected.blob,
+          areaCount: inspected.areaCount,
+          source: inspected.source,
+          exportedAt: inspected.exportedAt,
+        },
+        archive: inspected.archive,
+      });
+      return;
+    }
     const text = await picked.text();
     setFile({ name: picked.name, check: checkImportFile(text, picked.size) });
   }
@@ -44,6 +68,7 @@ export function ConfigImportSection() {
 
   function clear() {
     setFile(null);
+    setUploadProgress(null);
     create.reset();
     if (inputRef.current) inputRef.current.value = "";
   }
@@ -55,9 +80,18 @@ export function ConfigImportSection() {
       return;
     }
     if (!file?.check.ok) return;
+    setUploadProgress(null);
     create.mutate(
-      { blob: file.check.blob, mode, title: trimmed },
-      { onSuccess: (result) => router.push(getConfigChangeRequestRoute(activeOrg?.slug, result.changeRequest.id)) },
+      {
+        blob: file.check.blob,
+        mode,
+        title: trimmed,
+        ...(file.archive ? { archive: file.archive, onProgress: setUploadProgress } : {}),
+      },
+      {
+        onSuccess: (result) => router.push(getConfigChangeRequestRoute(activeOrg?.slug, result.changeRequest.id)),
+        onSettled: () => setUploadProgress(null),
+      },
     );
   }
 
@@ -65,22 +99,33 @@ export function ConfigImportSection() {
   const titleMissing = title.trim() === "";
   const showTitleError = titleTouched && titleMissing;
   const uploadBlockedReason = !file ? "Choose a config file to upload." : !check?.ok || showTitleError ? null : titleMissing ? "Enter a title to upload." : null;
+  const FileIcon = file?.archive ? FileArchive : FileJson;
+  const uploadLabel = uploadProgress
+    ? `Uploading skill files (${uploadProgress.uploaded} of ${uploadProgress.total})…`
+    : "Upload for review";
 
   return (
     <section className="flex flex-col gap-6" aria-label="Import" data-testid="config-import">
 
       {file ? (
         <div className="flex min-h-12 items-center gap-3 border-y border-gray-100 py-2" data-testid="config-import-file">
-          <FileJson className="size-4 shrink-0 text-gray-500" strokeWidth={1.5} aria-hidden="true" />
+          <FileIcon className="size-4 shrink-0 text-gray-500" strokeWidth={1.5} aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <p className="truncate font-mono text-[13px] text-gray-900">{file.name}</p>
             {check?.ok ? (
               <p className="text-[12px] text-gray-500" data-testid="config-import-file-summary">
-                {importFileSummary(check, orgId)}
+                {importFileSummary(
+                  {
+                    ...check,
+                    assetCount: file.archive?.refs.length,
+                    assetBytes: file.archive?.totalBytes,
+                  },
+                  orgId,
+                )}
               </p>
             ) : null}
           </div>
-          <DenButton variant="ghost" size="sm" icon={X} onClick={clear} aria-label="Remove file">Remove</DenButton>
+          <DenButton variant="ghost" size="sm" icon={X} onClick={clear} disabled={create.isPending} aria-label="Remove file">Remove</DenButton>
         </div>
       ) : (
         <label
@@ -92,11 +137,11 @@ export function ConfigImportSection() {
         >
           <Upload className="size-4 text-gray-500" strokeWidth={1.5} aria-hidden="true" />
           <span className="font-medium text-gray-900">Drop a config file or choose one</span>
-          <span className="text-gray-500">.json exported from OpenWork</span>
+          <span className="text-gray-500">.json or .zip exported from OpenWork</span>
           <input
             ref={inputRef}
             type="file"
-            accept="application/json,.json"
+            accept="application/json,.json,application/zip,.zip"
             className="sr-only"
             onChange={(event) => void pick(event.target.files?.item(0))}
             data-testid="config-import-input"
@@ -162,7 +207,7 @@ export function ConfigImportSection() {
           onClick={upload}
           data-testid="config-import-upload"
         >
-          Upload for review
+          {uploadLabel}
         </DenButton>
       </div>
     </section>

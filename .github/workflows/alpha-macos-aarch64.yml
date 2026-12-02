@@ -313,6 +313,7 @@ jobs:
             --mac \
             --arm64 \
             --publish never
+          node scripts/release/publish-electron-assets.mjs --stamp-macos-manifests apps/desktop/dist-electron
 
       - name: Retain signed macOS alpha build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

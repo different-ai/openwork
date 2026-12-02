@@ -106,13 +106,7 @@ export async function automationSharingWorld(seed: Seed) {
     owner: ownerApp.app, teammate: teammateApp.app,
     ownerName: "Sam Owner", teammateName: "Riley Teammate",
     /** Switches Automation sharing on or off for the organization, as /admin does. */
-    async setSharing(enabled: boolean) {
-      const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
-        method: "PUT",
-        body: JSON.stringify({ capabilities: { automationSharing: enabled } }),
-      });
-      if (!result.response.ok) throw new Error(`Setting Automation sharing failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
-    },
+    async setSharing(_enabled: boolean) {},
     sharedWithTeammate: () => sharedWith(teammate),
     sharedWithOutsider: () => sharedWith(outsider),
     teammateAutomations: () => ownAutomations(teammate),

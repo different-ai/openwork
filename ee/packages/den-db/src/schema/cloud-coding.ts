@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
 import { bigint, boolean, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
-import { compatJsonColumn, denTypeIdColumn, encryptedTextColumn } from "../columns"
+import { compatJsonColumn, denTypeIdColumn, encryptedMediumBlobColumn, encryptedTextColumn } from "../columns"
 
 const createdAt = () => timestamp("created_at", { fsp: 3 }).notNull().defaultNow()
 const updatedAt = () => timestamp("updated_at", { fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)`)
@@ -117,6 +117,7 @@ export const CloudCodingTaskTable = mysqlTable(
     id: denTypeIdColumn("cloudCodingTask", "id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
     orgMembershipId: denTypeIdColumn("member", "org_membership_id").notNull(),
+    agentId: denTypeIdColumn("personalAgent", "agent_id"),
     repositoryId: denTypeIdColumn("cloudCodingRepository", "repository_id").notNull(),
     githubRepositoryId: bigint("github_repository_id", { mode: "number", unsigned: true }).notNull(),
     repositoryFullName: varchar("repository_full_name", { length: 255 }).notNull(),
@@ -152,9 +153,10 @@ export type CloudCodingTestReport = { status: "passed" | "failed" | "not_run"; c
 export type CloudCodingPushSummary = { files: CloudCodingFileChange[]; fileCount: number; tests: CloudCodingTestReport }
 
 /**
- * One push waiting for the person who asked. It is bound to the exact commit
- * (`head_sha`, computed by Den from the files the cloud computer sent), can be
- * used once, and never holds file contents.
+ * One push waiting for the person who asked. It is bound to the exact branch,
+ * base commit, tree (`tree_sha`) and commit message Den computed from the files
+ * the cloud computer sent, can be used once, and never holds file contents.
+ * `head_sha` is recorded once GitHub creates the signed commit.
  */
 export const CloudCodingPushApprovalTable = mysqlTable(
   "cloud_coding_push_approval",
@@ -162,6 +164,7 @@ export const CloudCodingPushApprovalTable = mysqlTable(
     id: denTypeIdColumn("cloudCodingPushApproval", "id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
     orgMembershipId: denTypeIdColumn("member", "org_membership_id").notNull(),
+    agentId: denTypeIdColumn("personalAgent", "agent_id"),
     taskId: denTypeIdColumn("cloudCodingTask", "task_id").notNull(),
     githubRepositoryId: bigint("github_repository_id", { mode: "number", unsigned: true }).notNull(),
     repositoryFullName: varchar("repository_full_name", { length: 255 }).notNull(),
@@ -169,7 +172,7 @@ export const CloudCodingPushApprovalTable = mysqlTable(
     baseBranch: varchar("base_branch", { length: 255 }).notNull(),
     baseSha: varchar("base_sha", { length: 40 }).notNull(),
     treeSha: varchar("tree_sha", { length: 40 }).notNull(),
-    headSha: varchar("head_sha", { length: 40 }).notNull(),
+    headSha: varchar("head_sha", { length: 40 }),
     commitTime: int("commit_time", { unsigned: true }).notNull(),
     authorName: varchar("author_name", { length: 255 }).notNull(),
     authorEmail: varchar("author_email", { length: 320 }).notNull(),
@@ -187,6 +190,28 @@ export const CloudCodingPushApprovalTable = mysqlTable(
   (table) => [
     index("cloud_coding_push_approval_member_status").on(table.organizationId, table.orgMembershipId, table.status),
     index("cloud_coding_push_approval_task").on(table.taskId),
+    index("cloud_coding_push_approval_agent").on(table.organizationId, table.orgMembershipId, table.agentId),
+  ],
+)
+
+/**
+ * Short-lived encrypted staging blob for one pending push approval when
+ * `cloudCodingSyncApprove` is enabled. Stores the gzip-compressed change set
+ * encrypted at rest so clicking Allow once can commit and open the PR
+ * synchronously without waking a cloud computer. Deleted immediately on push,
+ * denial, superseding approval, or expiry.
+ */
+export const CloudCodingStagedChangeTable = mysqlTable(
+  "cloud_coding_staged_change",
+  {
+    approvalId: denTypeIdColumn("cloudCodingPushApproval", "approval_id").notNull().primaryKey(),
+    organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
+    payload: encryptedMediumBlobColumn("payload").notNull(),
+    expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("cloud_coding_staged_change_expires").on(table.expiresAt),
   ],
 )
 

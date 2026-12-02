@@ -102,8 +102,8 @@ test("bootstrap forwards only non-secret model/computer settings and secret refe
   assert.deepEqual(template.Parameters.HeadlessComputerProvider.AllowedValues, ["off", "daytona", "freestyle"]);
   assert.equal(template.Parameters.HeadlessComputerProvider.Default, "off");
   assert.equal(template.Parameters.HeadlessComputerSnapshot.Default, "");
-  assert.equal(template.Parameters.DaytonaApiUrl.Default, "https://app.daytona.io/api");
-  assert.equal(template.Parameters.DaytonaTarget.Default, "us");
+  assert.equal(template.Parameters.DaytonaApiUrl.Default, "", "an installer without Daytona computers names no Daytona endpoint");
+  assert.equal(template.Parameters.DaytonaTarget.Default, "");
   assert.doesNotMatch(Object.keys(template.Parameters).join(","), /ApiKey|Password|Token/);
   assert.doesNotMatch(Object.keys(environment).join(","), /HEADLESS_MODEL_API_KEY|FREESTYLE_API_KEY|DAYTONA_API_KEY/);
   for (const key of ["HeadlessModelSecretArn", "HeadlessComputerSecretArn"]) {
@@ -205,7 +205,10 @@ test("Daytona is optional and requires a provider key plus snapshot only when se
 test("Daytona API URL accepts HTTPS endpoints without credentials, query secrets or fragments", () => {
   const pattern = new RegExp(`^(?:${template.Parameters.DaytonaApiUrl.AllowedPattern})$`);
   for (const url of ["https://app.daytona.io/api", "https://sandbox.example.com:8443/api/v1"]) assert.ok(pattern.test(url));
-  for (const url of ["http://app.daytona.io/api", "https://key@app.daytona.io/api", "https://user:password@app.daytona.io/api", "https://app.daytona.io/api?key=secret", "https://app.daytona.io/api#secret", "https://app.daytona.io/ api", ""]) assert.equal(pattern.test(url), false);
+  for (const url of ["http://app.daytona.io/api", "https://key@app.daytona.io/api", "https://user:password@app.daytona.io/api", "https://app.daytona.io/api?key=secret", "https://app.daytona.io/api#secret", "https://app.daytona.io/ api"]) assert.equal(pattern.test(url), false);
+  assert.ok(pattern.test(""), "empty means the Daytona endpoint is unused");
+  const runner = readFileSync(new URL("../aws/runner/runner.py", import.meta.url), "utf8");
+  assert.match(runner, /os\.environ\.get\("DAYTONA_API_URL"\) or "https:\/\/app\.daytona\.io\/api"/, "an empty endpoint falls back only when Daytona is selected");
   const module = readFileSync(new URL("../../terraform/modules/openwork-aws-ecs/variables.tf", import.meta.url), "utf8");
   assert.match(module, /api_url\s*=\s*optional\(string, "https:\/\/app\.daytona\.io\/api"\)/);
   assert.match(module, /variable "headless_computer"\s*\{[\s\S]*?provider\s*=\s*optional\(string, "off"\)/);
@@ -333,4 +336,19 @@ test("every resolved role respects the aggregate inline IAM limit and each manag
     }
   }
   for (const [key, bytes] of maximums) context.diagnostic(`${key} maximum resolved policy size: ${bytes} bytes`);
+});
+
+test("outbound email is off by default and takes a credential reference, never a password", () => {
+  const environment = Object.fromEntries(template.Resources.Runner.Properties.Environment.EnvironmentVariables.map((entry) => [entry.Name, entry.Value]));
+  const expected = { EMAIL_FROM: "EmailFrom", SMTP_HOST: "SmtpHost", SMTP_PORT: "SmtpPort", SMTP_SECURE: "SmtpSecure", SMTP_CREDENTIALS_SECRET_ARN: "SmtpCredentialsSecretArn" };
+  for (const [key, parameter] of Object.entries(expected)) assert.deepEqual(environment[key], { Ref: parameter });
+  assert.deepEqual(Object.values(expected).map((name) => template.Parameters[name].Default), ["", "", "587", "false", ""]);
+  assert.doesNotMatch(Object.keys(environment).join(","), /SMTP_USER|SMTP_PASS/);
+  const arn = new RegExp(`^(?:${template.Parameters.SmtpCredentialsSecretArn.AllowedPattern})$`);
+  assert.ok(arn.test("") && arn.test("arn:aws:secretsmanager:us-east-1:123456789012:secret:smtp-Ab12Cd"));
+  assert.equal(arn.test("arn:aws:secretsmanager:us-east-1:123456789012:secret:smtp-Ab12Cd:password::"), false);
+  const rule = template.Rules.OutboundEmail;
+  assert.deepEqual(rule.RuleCondition, { "Fn::Not": [{ "Fn::Equals": [{ Ref: "SmtpHost" }, ""] }] });
+  assert.deepEqual(rule.Assertions.map((entry) => entry.Assert), [{ "Fn::Not": [{ "Fn::Equals": [{ Ref: "EmailFrom" }, ""] }] }]);
+  assert.ok(Buffer.byteLength(JSON.stringify(template)) < 51200, "CloudFormation refuses a template body over 51,200 bytes");
 });

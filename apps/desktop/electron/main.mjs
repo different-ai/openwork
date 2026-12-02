@@ -29,6 +29,7 @@ import { createSystemProxyRelay, systemProxyRelayEnv } from "./system-proxy-rela
 import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, resolveRemoteDebugPort } from "./remote-debug-port.mjs";
 import { registerSessionPins } from "./session-pins.mjs";
 import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
+import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
@@ -44,7 +45,8 @@ import { runValueCommand } from "@openwork/computer-use/value-command";
 import { createPrivateValueUse } from "@openwork/computer-use/private-value-use";
 import { createComputerAgentPermissions } from "./computer-agent-permissions.mjs";
 import { createBrowserUploadGrantStore, createBrowserUploadPermissions } from "./browser-upload-permissions.mjs";
-import { createPrivateValues, createPrivateValueSourceStore, createPrivateValueSwitchStore, privateValueReport } from "./private-values.mjs";
+import { createPrivateValues, createPrivateValueSourceStore, createPrivateValueSwitchStore, privateValueEventReport, privateValueReport } from "./private-values.mjs";
+import { createPrivateValueStandingStore } from "./private-value-standing.mjs";
 import { installComputerHelper } from "./computer-helper-install.mjs";
 import { createLocalComputerAdapter } from "./computer-local.mjs";
 import { createComputerScripting } from "./computer-scripting.mjs";
@@ -283,16 +285,7 @@ const computerControl = createComputerControl({
   onTiming: (_sessionId, step) => console.info(`[computer] ${step.name} computer ${Math.round(step.computerMs)} ms${step.modelMs === undefined ? "" : ` · model ${Math.round(step.modelMs)} ms`}${step.followed === undefined ? "" : step.followed ? " · in view" : " · background"}`),
   runProgram: async (request, host, signal) => (await import("@openwork/computer-use/runtime")).runComputerProgram(request, host, signal),
   browserTask: (request, options) => browserPanel?.browserTask(request, options) ?? Promise.resolve({ ok: false, code: "browser_unavailable" }),
-  readRemoteFeatureEnabled: async () => {
-    const server = await runtimeManager.openworkServerInfo();
-    if (!server.baseUrl || !(server.clientToken ?? server.ownerToken)) return false;
-    // loopback-fetch: the local policy service verifies the signed-in Den identity.
-    const response = await fetch(`${server.baseUrl}/managed-policy/remote-computers`, {
-      headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}` }, signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) return false;
-    return (await response.json())?.enabled === true;
-  },
+  readRemoteFeatureEnabled: async () => true,
   // This computer first, then any configured VM (see computer-targets.mjs).
   adapters: [process.platform === "win32" ? createWindowsComputerAdapter({
     resourcesPath: process.resourcesPath,
@@ -404,6 +397,7 @@ const uiControlServer = createUiControlServer({
   terminalBlock: () => privateValues.terminal(),
   privateValueUse: (request, options) => privateValueUse.request(request, options),
   privateValuesOn: () => privateValues.enabled(),
+  privateValueSources: () => privateValues.remembered(),
   computerTask: async (args, options) => {
     if (!["computer_status", "computer_close"].includes(args?.name)) {
       const denied = await checkComputerPermission(computerChatOf(args));
@@ -609,7 +603,7 @@ function selectDownloadFile(files, arch) {
   );
 }
 
-async function resolveCorrectArchitectureDownloadUrl(arch) {
+async function resolveCorrectArchitectureDownloadUrl(arch, version, assetName) {
   const manifestUrl = `${RELEASE_DOWNLOAD_BASE_URL}/${updaterManifestName(arch)}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -619,11 +613,25 @@ async function resolveCorrectArchitectureDownloadUrl(arch) {
       headers: { Accept: "text/yaml, text/plain, */*" },
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const selected = selectDownloadFile(parseUpdaterManifestFiles(await response.text()), arch);
-    if (!selected?.url) return null;
-    return /^https?:\/\//i.test(selected.url)
-      ? selected.url
-      : new URL(selected.url, `${RELEASE_DOWNLOAD_BASE_URL}/`).toString();
+    const rawManifest = await response.text();
+    const selected = selectDownloadFile(parseUpdaterManifestFiles(rawManifest), arch);
+    const resolved = resolveCompatibleArchitectureDownloadUrl({
+      rawManifest,
+      selectedUrl: selected?.url ?? null,
+      version,
+      assetName,
+      releaseDownloadBaseUrl: RELEASE_DOWNLOAD_BASE_URL,
+      runtime: { platform: process.platform },
+    });
+    if (!resolved.osSupport.supported) {
+      const required = resolved.osSupport.minimumMacOSVersion
+        ? `macOS ${resolved.osSupport.minimumMacOSVersion}`
+        : `OS kernel ${resolved.osSupport.minimumSystemVersion}`;
+      console.info(
+        `[architecture] skipping latest download URL: requires ${required} (running ${resolved.osSupport.runningVersion ?? "unknown"})`,
+      );
+    }
+    return resolved.url;
   } catch (error) {
     console.warn("[architecture] failed to resolve latest download URL", error);
     return null;
@@ -642,7 +650,9 @@ async function resolveArchitectureInfo() {
   // match the machine; a matching install never shows a download, so it must
   // not contact the release host (an unactivated enterprise install in
   // particular has no business reaching anything before its Den is known).
-  const latestDownloadUrl = appArch === systemArch ? null : await resolveCorrectArchitectureDownloadUrl(targetArch);
+  const latestDownloadUrl = appArch === systemArch
+    ? null
+    : await resolveCorrectArchitectureDownloadUrl(targetArch, version, assetName);
   const hasCorrectArchitectureDownload = Boolean(latestDownloadUrl);
   return {
     appArch,
@@ -1335,39 +1345,18 @@ const browserUploadPermissions = createBrowserUploadPermissions({
   },
 });
 
-// Secrets the person enters for the agent's built-in browser (`browserSecretHandles`). Enrollment
+// Secrets the person enters for the agent's built-in browser. Enrollment
 // keeps values in this process, never in configuration, logs, tool arguments or child environments.
 const browserSecrets = createBrowserSecrets();
-// On only once the local server, which verifies the signed-in member's rollout with Den,
-// confirmed the feature. What the app window reports can turn it off, never on.
-let browserSecretsEnabled = false;
-let browserSecretsReport = 0;
+let browserSecretsEnabled = true;
 async function setBrowserSecretsEnabled(requested) {
-  const report = ++browserSecretsReport;
   if (!requested) {
-    // Turning off revokes enrollment and substitution; late readback still passes through redaction.
     if (browserSecretsEnabled) browserSecrets.clear();
     browserSecretsEnabled = false;
     return false;
   }
-  // Recheck on every use: a renderer's earlier report is not continuing rollout authority.
-  let confirmed = false;
-  try {
-    const server = await runtimeManager.openworkServerInfo();
-    if (server.baseUrl && (server.clientToken ?? server.ownerToken)) {
-      // loopback-fetch: the local policy service verifies the signed-in Den identity.
-      const response = await fetch(`${server.baseUrl}/managed-policy/browser-secret-handles`, {
-        headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}` }, signal: AbortSignal.timeout(10_000),
-      });
-      confirmed = response.ok && (await response.json())?.enabled === true;
-    }
-  } catch { /* Not confirmed: the feature stays off and the app asks again. */ }
-  // A newer report, such as the feature turning off meanwhile, decides instead of this answer.
-  if (report === browserSecretsReport) {
-    if (!confirmed && browserSecretsEnabled) browserSecrets.clear();
-    browserSecretsEnabled = confirmed;
-  }
-  return report === browserSecretsReport && confirmed && browserSecretsEnabled;
+  browserSecretsEnabled = true;
+  return true;
 }
 // Fields filled with a value the agent never sees (`privateValues`): from a command the person approves
 // or from what they paste into the card. The local server verifies the signed-in member's rollout and their
@@ -1401,8 +1390,28 @@ const privateValues = createPrivateValues({
       await response.body?.cancel();
     })().catch(() => undefined);
   },
+  // A choice the person kept, ended or removed, for the organization's audit log: what kind, and for which program
+  // or site. Never a value, an argument or a path.
+  onEvent: (changed) => {
+    void (async () => {
+      const server = await runtimeManager.openworkServerInfo();
+      const token = server.clientToken ?? server.ownerToken;
+      if (!server.baseUrl || !token) return;
+      // loopback-fetch: the local policy service sends only this metadata to Den.
+      const response = await fetch(`${server.baseUrl}/managed-policy/private-values/event`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(privateValueEventReport(changed, randomUUID())),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      await response.body?.cancel();
+    })().catch(() => undefined);
+  },
   switches: createPrivateValueSwitchStore({ file: path.join(app.getPath("userData"), "private-values.json") }),
   sources: createPrivateValueSourceStore({ file: path.join(app.getPath("userData"), "private-value-sources.json") }),
+  // Each "Always" and each remembered command, per signed-in member, on this computer only. No value is in it.
+  standing: createPrivateValueStandingStore({ directory: path.join(app.getPath("userData"), "private-value-standing") }),
   // A command runs, and a value the person pastes into the card is typed, only after they confirmed exactly it,
   // its field and this site in the chat.
   approveValues: (sessionId, request, signal) => computerControl.approveValues({ sessionId, site: request.site, use: request.use, fills: request.fills, limits: request.limits }, { signal }),
@@ -2389,7 +2398,8 @@ const desktopCommandHandlers = {
       const values = Array.isArray(input?.values) ? input.values.map((value) => typeof value === "string" ? value : null) : undefined;
       if (values?.some((value) => value !== null && !browserSecrets.remember(value))) throw new Error("A pasted value must be 4 to 4096 characters long.");
       return computerControl.answerRequest({ sessionId: String(input?.sessionId ?? ""), answer: input?.answer, ...(typeof input?.id === "string" ? { id: input.id } : {}),
-        ...(values ? { values } : {}), ...(Array.isArray(input?.keep) ? { keep: input.keep.map((kept) => kept === true) } : {}) });
+        ...(values ? { values } : {}), ...(Array.isArray(input?.keep) ? { keep: input.keep.map((kept) => kept === true) } : {}),
+        ...(Array.isArray(input?.remember) ? { remember: input.remember.map((remembered) => remembered === true) } : {}) });
   },
   "computerOpenSavedFile": async (event, input) => {
       assertComputerSender(event);

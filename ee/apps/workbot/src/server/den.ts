@@ -55,6 +55,7 @@ export const denSessionSchema = z.object({
   browser: z.boolean().default(false),
   browserDemonstrations: z.boolean().default(false),
   browserRecovery: z.boolean().default(false),
+  workbotDifferently: z.boolean().default(false),
   calendar: z.boolean().optional(),
   documents: z.boolean().default(false),
   workspaceAssistant: z.boolean().default(false),
@@ -62,6 +63,7 @@ export const denSessionSchema = z.object({
   usageRecovery: z.boolean().default(false),
   activationChecklist: z.boolean().default(true),
   sideChats: z.boolean().default(false),
+  conversationMentions: z.boolean().default(false),
   calmChat: z.boolean().default(false),
   model: z.string().nullable().default(null),
   verifyModel: z.boolean().default(false),
@@ -266,6 +268,7 @@ export function createDen(options: { apiUrl: string; publicUrl: string; serviceT
     activation: (accessToken: string) => authorized("GET", "/v1/workbot/activation", accessToken),
     activationEvent: (accessToken: string, body: unknown) => authorized("POST", "/v1/workbot/activation/events", accessToken, body),
     devices: (accessToken: string) => authorized("GET", "/v1/workbot/devices", accessToken),
+    sessions: (accessToken: string) => authorized("GET", "/v1/workbot/sessions", accessToken),
     reportComputer: (accessToken: string, report: RemoteDeviceWorkbotReport) => authorized("POST", "/v1/workbot/devices/computer", accessToken, report, DEVICE_REPORT_TIMEOUT_MS),
     async authorizeUrl(input: { state: string; chooseWorkspace?: boolean; signInOnly?: boolean } & ({ verifier: string } | { challenge: string })) {
       const { authorizationEndpoint, resource } = await discover()

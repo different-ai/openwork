@@ -1597,6 +1597,118 @@
       "when": 1796013147640,
       "tag": "0228_agent_member_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 229,
+      "version": "5",
+      "when": 1796076020619,
+      "tag": "0229_cloud_coding_nullable_approval_head_sha",
+      "breakpoints": true
+    },
+    {
+      "idx": 230,
+      "version": "5",
+      "when": 1796084127483,
+      "tag": "0230_personal_agent_limit_per_member",
+      "breakpoints": true
+    },
+    {
+      "idx": 231,
+      "version": "5",
+      "when": 1796091332034,
+      "tag": "0231_worker_size",
+      "breakpoints": true
+    },
+    {
+      "idx": 232,
+      "version": "5",
+      "when": 1796101692370,
+      "tag": "0232_gateway_provider_credentials_provider_subject",
+      "breakpoints": true
+    },
+    {
+      "idx": 233,
+      "version": "5",
+      "when": 1796103243911,
+      "tag": "0233_cloud_computer_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 234,
+      "version": "5",
+      "when": 1796103408972,
+      "tag": "0234_personal_agent_slack_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 235,
+      "version": "5",
+      "when": 1796107266480,
+      "tag": "0235_managed_opencode_config",
+      "breakpoints": true
+    },
+    {
+      "idx": 236,
+      "version": "5",
+      "when": 1796136749005,
+      "tag": "0236_personal_agent_slack_channel_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 237,
+      "version": "5",
+      "when": 1796154712768,
+      "tag": "0237_harness_issues_linear_routing",
+      "breakpoints": true
+    },
+    {
+      "idx": 238,
+      "version": "5",
+      "when": 1796157125979,
+      "tag": "0238_managed_opencode_config_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 239,
+      "version": "5",
+      "when": 1796160875609,
+      "tag": "0239_listeners",
+      "breakpoints": true
+    },
+    {
+      "idx": 240,
+      "version": "5",
+      "when": 1796163788251,
+      "tag": "0240_mcp_events_forwarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 241,
+      "version": "5",
+      "when": 1796164920179,
+      "tag": "0241_cloud_computer_team_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 242,
+      "version": "5",
+      "when": 1796171457835,
+      "tag": "0242_cloud_coding_staged_change_and_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 243,
+      "version": "5",
+      "when": 1796174875430,
+      "tag": "0243_org_secrets",
+      "breakpoints": true
+    },
+    {
+      "idx": 244,
+      "version": "5",
+      "when": 1796176524620,
+      "tag": "0244_event_only_routines",
+      "breakpoints": true
     }
   ]
 }

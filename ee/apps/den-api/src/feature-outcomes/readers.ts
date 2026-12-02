@@ -3,6 +3,7 @@ import { automationRunOutcomes } from "./automations.js"
 import type { FeatureOutcomeReader } from "./outcomes.js"
 
 export const FEATURE_OUTCOME_READERS: Record<OutcomeFeatureKey, FeatureOutcomeReader> = {
+  eventOnlyAgentRoutines: automationRunOutcomes("event", "run"),
   personalAgents: automationRunOutcomes("personal_agent", "run"),
 }
 

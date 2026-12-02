@@ -12,6 +12,7 @@ type Db = ReturnType<typeof createDenDb>["db"]
 type Database = Db | Parameters<Parameters<Db["transaction"]>[0]>[0]
 type OrgId = typeof DesktopPolicyTable.$inferSelect.organizationId
 type OrgMemberId = typeof DesktopPolicyTable.$inferSelect.createdByOrgMemberId
+type TeamId = typeof TeamTable.$inferSelect.id
 type EffectiveDesktopPolicyConfig = Required<DesktopPolicyValue> & Pick<DesktopConfig, "onboardingPrompts" | "onboardingPromptDescriptions" | "execution">
 
 async function listTeamsForOrgMember(database: Database, input: { organizationId: OrgId; orgMemberId: OrgMemberId }) {
@@ -24,6 +25,9 @@ async function listTeamsForOrgMember(database: Database, input: { organizationId
 export async function readDesktopPolicyForOrgMember(database: Database, input: {
   organizationId: OrgId
   orgMemberId: OrgMemberId
+  memberRole?: string | null
+  teamIds?: readonly TeamId[]
+  adminViaTeam?: boolean
 }): Promise<EffectiveDesktopPolicyConfig> {
   const orgPolicies = await database
     .select({
@@ -46,25 +50,29 @@ export async function readDesktopPolicyForOrgMember(database: Database, input: {
   }
 
   const defaultPolicy = orgPolicies.find((policy) => policy.isDefault === true && policy.isEnabled === true) ?? null
-  const memberRows = await database
-    .select({ role: MemberTable.role })
-    .from(MemberTable)
-    .where(and(
-      eq(MemberTable.organizationId, input.organizationId),
-      eq(MemberTable.id, input.orgMemberId),
-      isNull(MemberTable.removedAt),
-    ))
-    .limit(1)
-  const memberRole = memberRows[0]?.role ?? null
-  const teams = await listTeamsForOrgMember(database, input)
-  const adminTeams = await listAuthoritativeTeamMemberships(database, {
-    organizationId: input.organizationId,
-    memberId: input.orgMemberId,
-    adminTeamsOnly: true,
-  })
-  const teamIds = teams.map((team) => team.id)
+  const memberRole = input.memberRole !== undefined
+    ? input.memberRole
+    : (await database
+        .select({ role: MemberTable.role })
+        .from(MemberTable)
+        .where(and(
+          eq(MemberTable.organizationId, input.organizationId),
+          eq(MemberTable.id, input.orgMemberId),
+          isNull(MemberTable.removedAt),
+        ))
+        .limit(1))[0]?.role ?? null
+  const teamIds = input.teamIds !== undefined
+    ? [...input.teamIds]
+    : (await listTeamsForOrgMember(database, input)).map((team) => team.id)
+  const adminViaTeam = input.adminViaTeam !== undefined
+    ? input.adminViaTeam
+    : (await listAuthoritativeTeamMemberships(database, {
+        organizationId: input.organizationId,
+        memberId: input.orgMemberId,
+        adminTeamsOnly: true,
+      })).length > 0
   const matchingRoles = memberRole
-    ? matchingDesktopPolicyAssignmentRoles(memberRole, { adminViaTeam: adminTeams.length > 0 })
+    ? matchingDesktopPolicyAssignmentRoles(memberRole, { adminViaTeam })
     : []
   const assignedWhere = teamIds.length > 0
     ? or(

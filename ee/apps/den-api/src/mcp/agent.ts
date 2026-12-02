@@ -4,7 +4,7 @@ import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { registerMcpEventTools } from "../mcp-events/tools.js"
 import { createAgentMcpServer, WORKFLOW_SAVE_INSTRUCTIONS } from "./agent-server.js"
 export { createAgentMcpServer, AGENT_MCP_INSTRUCTIONS, LEGACY_AGENT_MCP_INSTRUCTIONS, AGENT_MCP_GUIDANCE_URI } from "./agent-server.js"
-import { appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
+import { APP_STARTER_RESOURCE_ROOT, appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
 import type { BuildAnAppSkillOptions } from "./build-an-app-skill.js"
 import type { McpAppStorage } from "@openwork/types/mcp-app"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing"
@@ -31,7 +31,7 @@ import { getMcpResourceContext, isFirstPartyMcpPrincipal, mcpPrincipalCredential
 import { AUDIT_UNAVAILABLE_TOOL_MESSAGE, AuditUnavailableError, auditUnavailableToolResult, mcpAuditPrincipal, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus } from "../audit/mcp-service-audit.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { agentCheckRequestsAvailable, registerAgentCheckRequestTool } from "./agent-check-request.js"
-import { AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, registerAgentMemoryTools } from "./agent-memory-tools.js"
+import { AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_UPDATE_SELF_TOOL_NAME, registerAgentMemoryTools } from "./agent-memory-tools.js"
 import { AGENT_CONNECTOR_REQUEST_TOOL_NAME, registerAgentConnectorRequestTool } from "./agent-connector-request.js"
 import { HARNESS_FEEDBACK_INSTRUCTIONS, harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getCatalog, protectedResourceMetadata, protectedResourceMetadataRoute } from "./index.js"
@@ -54,7 +54,7 @@ import { readSkillFileBytes } from "../skill-file-blobs.js"
 import { skillFileMimeType, skillFileText } from "../skill-files.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { automationService } from "../automations/service.js"
-import { AGENT_AUTOMATION_INDEX_LIMIT, registerAgentAutomationResources } from "./automation-index.js"
+import { AGENT_AUTOMATION_INDEX_LIMIT, AGENT_AUTOMATION_INDEX_URI, registerAgentAutomationResources } from "./automation-index.js"
 import { env } from "../env.js"
 import { cachedOrganizationFeatureContext } from "../features.js"
 import { getOrganizationContextForUser } from "../orgs.js"
@@ -110,6 +110,7 @@ import {
 } from "../capability-sources/external-mcp-connections.js"
 import {
   CONNECT_MCP_APP_HOST_CAPABILITY_HEADER,
+  CONNECT_MCP_SERVER_INDEX_URI,
   connectMcpServerIndexAppCapacity,
   registerConnectMcpServerIndex,
   selectConnectMcpServerIndexConnections,
@@ -256,6 +257,45 @@ async function mcpRequestInfo(request: Request): Promise<{
 
 export const AGENT_SKILL_INDEX_URI = "skill://index.json"
 export const AGENT_SKILL_INDEX_SCHEMA = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
+
+export type AgentResourceFamilies = {
+  connectMcpServerIndex: boolean
+  skills: boolean
+  appStarters: boolean
+  automations: boolean
+  generatedArtifactView: boolean
+}
+
+export function agentResourceFamiliesForRequest(
+  method: string | null,
+  resourceUri: string | null,
+): AgentResourceFamilies {
+  if (method === "resources/list") {
+    return {
+      connectMcpServerIndex: true,
+      skills: true,
+      appStarters: true,
+      automations: true,
+      generatedArtifactView: true,
+    }
+  }
+  if (method !== "resources/read" || !resourceUri) {
+    return {
+      connectMcpServerIndex: false,
+      skills: false,
+      appStarters: false,
+      automations: false,
+      generatedArtifactView: false,
+    }
+  }
+  return {
+    connectMcpServerIndex: resourceUri === CONNECT_MCP_SERVER_INDEX_URI,
+    skills: resourceUri === AGENT_SKILL_INDEX_URI || isSkillDocumentUri(resourceUri) || isSkillFileUri(resourceUri),
+    appStarters: resourceUri.startsWith(`${APP_STARTER_RESOURCE_ROOT}/`),
+    automations: resourceUri === AGENT_AUTOMATION_INDEX_URI,
+    generatedArtifactView: parseArtifactViewResourceUri(resourceUri) !== null,
+  }
+}
 
 export function buildAgentSkillIndex(skills: RemoteSkillDescriptor[], resolved?: ResolvedSkill[]) {
   const byCapability = new Map(resolved?.map((entry) => [entry.skill.capability, entry]))
@@ -518,7 +558,8 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       if (method === "tools/call") {
         if (requestInfo.id === null) return new Response(null, { status: 202 })
         const allowed = new Set<string | null>([SEARCH_CAPABILITIES_TOOL_NAME, EXECUTE_CAPABILITY_TOOL_NAME,
-          EXECUTE_CAPABILITY_SCRIPT_TOOL_NAME, LIST_SKILLS_TOOL_NAME, GET_SKILL_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_CONNECTOR_REQUEST_TOOL_NAME])
+          EXECUTE_CAPABILITY_SCRIPT_TOOL_NAME, LIST_SKILLS_TOOL_NAME, GET_SKILL_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_NOTE_PROGRESS_TOOL_NAME,
+          AGENT_UPDATE_SELF_TOOL_NAME, AGENT_CONNECTOR_REQUEST_TOOL_NAME])
         const blocked = refusal ?? (allowed.has(requestInfo.toolName) ? null : personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE))
         if (blocked) return c.json({ jsonrpc: "2.0", id: requestInfo.id, result: {
           isError: true, content: textContent(JSON.stringify(blocked)), structuredContent: blocked,
@@ -729,7 +770,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       appServers: appServersEnabled,
       cloudCoding: cloudCodingCaller !== null,
       remoteSessionStatus: Boolean(memberIdentity),
-      remoteSessionEvents: organizationFeatures.mcpThreads,
+      remoteSessionEvents: true,
       canSendSlackMessages: slackSendAsBotAvailable(capabilityContext),
       slackRichMessages: organizationFeatures.slackRichMessages,
       myAgent: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE)),
@@ -738,11 +779,11 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       nativeEvents: Boolean(auditPrincipal),
       skills: skillsExtension && advertisesInstructions && !listsSkillsNatively ? await loadRemoteSkills() : undefined,
     })
-    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: organizationFeatures.mcpThreads })
+    if (auditPrincipal) registerNativeMcpEvents(server, auditPrincipal, c.req.raw, principal.scopes.has(DEN_MCP_WRITE_SCOPE), { poll: true, forward: { scopes: [...principal.scopes] } })
     if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     if (skillsExtension) registerSkillsExtension(server, loadResolvedSkills)
     if (personalRun !== undefined && memberIdentity && organizationFeatures.personalAgents) {
-      registerAgentMemoryTools(server, { organizationId, runId: personalRun, memberId: memberIdentity.orgMembershipId })
+      registerAgentMemoryTools(server, { organizationId, execution: { kind: "run", id: personalRun }, memberId: memberIdentity.orgMembershipId })
       registerAgentConnectorRequestTool(server, { execution: { kind: "run", id: personalRun }, member: memberIdentity, capabilityContext })
     }
     if (memberIdentity && agentCheckRequestsAvailable({ scopes: principal.scopes, member: true })) {
@@ -827,24 +868,25 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         },
       })
     }
-    if (method === "resources/list" || method === "resources/read") {
-      if (memberIdentity) {
-        const indexCandidates = selectConnectMcpServerIndexConnections({
-          appHostClient: connectMcpAppHostSupported,
-          connections: await listUsableExternalMcpConnections({
-            organizationId,
-            orgMembershipId: memberIdentity.orgMembershipId,
-            teamIds: memberIdentity.teamIds,
-            withheldConnectionIds: memberIdentity.withheldConnectionIds,
-          }),
-        })
-        registerConnectMcpServerIndex({
-          server,
-          ...(appServersEnabled && connectMcpAppHostSupported ? { apps: await loadMcpApps() } : {}),
-          connections: await readyExternalMcpConnectionsForMember(indexCandidates, memberIdentity.orgMembershipId),
-          publicOrigin: redirectUriBase,
-        })
-      }
+    const resourceFamilies = agentResourceFamiliesForRequest(method, requestInfo.resourceUri)
+    if (resourceFamilies.connectMcpServerIndex && memberIdentity) {
+      const indexCandidates = selectConnectMcpServerIndexConnections({
+        appHostClient: connectMcpAppHostSupported,
+        connections: await listUsableExternalMcpConnections({
+          organizationId,
+          orgMembershipId: memberIdentity.orgMembershipId,
+          teamIds: memberIdentity.teamIds,
+          withheldConnectionIds: memberIdentity.withheldConnectionIds,
+        }),
+      })
+      registerConnectMcpServerIndex({
+        server,
+        ...(appServersEnabled && connectMcpAppHostSupported ? { apps: await loadMcpApps() } : {}),
+        connections: await readyExternalMcpConnectionsForMember(indexCandidates, memberIdentity.orgMembershipId),
+        publicOrigin: redirectUriBase,
+      })
+    }
+    if (resourceFamilies.skills) {
       registerAgentSkillResources({
         server,
         skills: await loadRemoteSkills(),
@@ -858,20 +900,22 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           if (uri === skillReadKey.uri) rememberSkillRead(skillReadKey, text)
         } } : {}),
       })
-      if (appServersEnabled) registerAppStarterResources(server, { storage: organizationFeatures.artifactStorage })
-      if (env.automations.runtimeEnabled) {
-        const automations = memberIdentity
-          ? await automationService.list({
-            organizationId: principal.organizationId,
-            ownerMemberId: memberIdentity.orgMembershipId,
-          }, { limit: AGENT_AUTOMATION_INDEX_LIMIT }).catch(() => null)
-          : null
-        registerAgentAutomationResources({
-          server,
-          items: automations?.items ?? [],
-          fetchedAt: Date.now(),
-        })
-      }
+    }
+    if (resourceFamilies.appStarters && appServersEnabled) {
+      registerAppStarterResources(server, { storage: organizationFeatures.artifactStorage })
+    }
+    if (resourceFamilies.automations && env.automations.runtimeEnabled) {
+      const automations = memberIdentity
+        ? await automationService.list({
+          organizationId: principal.organizationId,
+          ownerMemberId: memberIdentity.orgMembershipId,
+        }, { limit: AGENT_AUTOMATION_INDEX_LIMIT }).catch(() => null)
+        : null
+      registerAgentAutomationResources({
+        server,
+        items: automations?.items ?? [],
+        fetchedAt: Date.now(),
+      })
     }
 
     finishIndexTiming()
@@ -941,7 +985,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       },
       executeCapabilityTool,
     )
-    if (organizationFeatures.mcpThreads && memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
+    if (memberIdentity && !firstPartyToken && (method === "tools/list" || method === "tools/call")) {
       registerConnectFullTools({
         server,
         tools: remoteSessionDirectTools({ answer: capabilityContext.remoteSessionAnswersAllowed, attach: capabilityContext.remoteSessionAttachAllowed }),
@@ -1269,7 +1313,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     })
 
     const listsOrCallsGeneratedViews = method === "tools/list" || method === "tools/call"
-      || method === "resources/list" || method === "resources/read"
+      || resourceFamilies.generatedArtifactView
     const artifactContext = env.generatedArtifactViewsEnabled && auditPrincipal && listsOrCallsGeneratedViews
       ? await loadLibraryContext()
       : null

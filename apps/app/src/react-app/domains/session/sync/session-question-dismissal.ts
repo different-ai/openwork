@@ -2,6 +2,7 @@ import { unwrap } from "@/app/lib/opencode";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import type { Client, PendingQuestion } from "@/app/types";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
+import { clearPrivateInput } from "../computer/computer-store";
 import { isReservedConnectionQuestion } from "../surface/mcp-chat-reconnect";
 import { questionKey, settleQuestionState } from "./session-sync";
 
@@ -30,6 +31,7 @@ export async function submitAfterDismissingSessionQuestions<T>(
   submitWithoutQuestion: () => Promise<T> = submit,
 ): Promise<T> {
   const { client, workspaceId, sessionId, directory } = context;
+  clearPrivateInput(sessionId);
   const options = { signal: AbortSignal.timeout(10_000) };
   const list = async () => {
     assertCurrent();

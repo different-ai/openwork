@@ -18,6 +18,7 @@ import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { z } from "zod"
 import { browserTeachingPrompt, compileBrowserDemonstration, demonstrationCommandSchema } from "@openwork/types/browser-demonstration"
+import { conversationReferencesPrompt, conversationReferencesSchema } from "@openwork/types/conversation-references"
 import { workbotContextPrompt, workbotViewContextSchema, WORKBOT_MAX_MESSAGE_CHARS, type WorkbotViewContext } from "@openwork/types/workbot-context"
 import { activationEventRequestSchema } from "@openwork/types/den/activation"
 import { mcpAppIdSchema } from "@openwork/types/mcp-app"
@@ -51,6 +52,7 @@ const sendSchema = z
     timeZone: z.string().max(64).optional(),
     attachments: z.array(fileIdSchema).max(20).optional(),
     context: workbotViewContextSchema.optional(),
+    references: conversationReferencesSchema.optional(),
     teachingId: z.string().uuid().optional(),
     teachingStepId: z.number().int().positive().optional(),
   })
@@ -63,6 +65,7 @@ const editSchema = z
     timeZone: z.string().max(64).optional(),
     attachments: z.array(fileIdSchema).max(20).optional(),
     context: workbotViewContextSchema.optional(),
+    references: conversationReferencesSchema.optional(),
   })
   .strict()
 const messageTooLong = { error: "message_too_long", message: "That's too long for one message. Send it as a file instead." } as const
@@ -163,8 +166,10 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       workspaceAssistant: async () => member.den.workspaceAssistant,
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
       teachingNavigation: async () => member.den.browser === true && member.den.browserDemonstrations === true,
+      conversationMentions: member.den.conversationMentions === true,
       connectors: () => connectors(`${member.den.organization.id}:${member.den.memberId}`, member.accessToken),
       browserRecovery: member.den.browserRecovery,
+      differently: member.den.workbotDifferently,
       stepTurns: member.den.stepTurns,
       sessionCells: member.den.sessionCells,
       sessionWrites,
@@ -299,6 +304,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       deviceActivity: who.enabled,
       calmChat: who.enabled && who.calmChat,
       devices: who.enabled,
+      conversationMentions: who.enabled && who.conversationMentions,
       commandPalette: true,
       mobile: who.enabled && who.mobile,
       denUrl: config.denWebUrl ?? (await den.webUrl().catch(() => null)),
@@ -307,6 +313,13 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
 
   const desktopFailure = (c: Context<AppEnv>, operation: string, code: string, rebuilt = false) => {
     console.error("[workbot] desktop unavailable", { operation, code, rebuilt })
+    if (code === "differently_workspace_create_unknown") return c.json({ error: code, message: "Differently may have created this workspace. Ask your workspace admin to check the project before opening again." }, 409)
+    if (code === "differently_workspace_pending") return c.json({ error: code, message: "Your workspace may still be opening. Try again to follow the same operation." }, 409)
+    if (code === "differently_workspace_failed") return c.json({ error: code, message: "Differently couldn't open your workspace. Retry or ask your workspace admin to check placement and the last checkpoint." }, 409)
+    if (code === "differently_image_update_required") return c.json({ error: code, message: "This computer needs a new desktop image. Ask your workspace admin to publish it in Differently and recover your workspace." }, 409)
+    if (code === "differently_capacity") return c.json({ error: code, message: "Differently could not place your computer. Ask your workspace admin to check project quota and eligible pools." }, 409)
+    if (code === "differently_connection") return c.json({ error: code, message: "Ask your workspace admin to check the Differently project key, template and pool capabilities." }, 409)
+    if (code === "differently_disabled") return c.json({ error: code, message: "New Differently computers are turned off. Ask your workspace admin to check the pilot rollout." }, 409)
     if (code === "desktop_outdated") return c.json({ error: code, message: rebuilt ? "Your computer still needs an update after rebuilding. Ask your workspace admin for help." : "Your computer needs an update before it can connect. Rebuild it, or ask your workspace admin if that doesn't help." }, 409)
     if (code === "desktop_updating") return c.json({ error: code, message: "Your computer is updating. It will be ready when its current work finishes." }, 409)
     if (code === "desktop_replacing") return c.json({ error: code, message: "Your computer's desktop didn't start, so it is being replaced. This usually takes about a minute." }, 409)
@@ -354,7 +367,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         computer = { sessionId, chat: scope.chat }
       } else {
         if (!existing.ok) return failed(existing.error)
-        const updated = await workbot.allowDesktopViews(sessionId, views)
+        const updated = await workbot.allowDesktopViews(sessionId, views, member.den.workbotDifferently ? { differentlyOrganizationId: member.den.organization.id, differentlyUserId: member.den.user.id } : undefined)
         if (!updated.ok) return failed(updated.error)
       }
       const target = computer
@@ -435,6 +448,13 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     const member = c.get("member")
     if (!member.den.enabled) return c.json({ error: "feature_disabled" }, 403)
     const result = await den.devices(member.accessToken)
+    return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
+  })
+  app.get("/v1/workbot/sessions", async (c) => {
+    c.header("Cache-Control", "no-store")
+    const member = c.get("member")
+    if (!member.den.enabled || !member.den.conversationMentions) return c.json({ error: "feature_disabled" }, 404)
+    const result = await den.sessions(member.accessToken)
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
   })
   app.post("/v1/workbot/activation/events", bodyLimit({ maxSize: 1024 }), async (c) => {
@@ -667,7 +687,8 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (scope.refused) return scope.refused
     const member = c.get("member")
     if (body.data.context && !sharesContext(member.den, body.data.context)) return c.json({ error: "feature_disabled", message: "Contextual chat is off for this workspace." }, 403)
-    if (workbotContextPrompt(body.data.text, body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
+    const references = member.den.conversationMentions ? body.data.references : undefined
+    if (workbotContextPrompt(conversationReferencesPrompt(body.data.text, references), body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
     const retryAfter = rateLimited(member.den.memberId)
     if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
     try {
@@ -692,7 +713,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         text = browserTeachingPrompt(text, annotated.value.demonstration.steps, { phase: annotated.value.demonstration.phase, stepId: focused?.id ?? annotated.value.demonstration.steps.at(-1)?.id })
         if (text.length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
       }
-      const result = await workbotFor(member).send(actorOf(member), { ...body.data, text, chat: scope.chat })
+      const result = await workbotFor(member).send(actorOf(member), { ...body.data, text, references, chat: scope.chat })
       if (!result.ok && result.code === "message_too_long") return c.json(messageTooLong, 400)
       if (!result.ok) return c.json({ error: result.code }, result.code === "unknown_file" ? 400 : 429)
       return c.json({ ok: true as const }, 202)
@@ -758,11 +779,12 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (scope.refused) return scope.refused
     const member = c.get("member")
     if (body.data.context && !sharesContext(member.den, body.data.context)) return c.json({ error: "feature_disabled", message: "Contextual chat is off for this workspace." }, 403)
-    if (workbotContextPrompt(body.data.text, body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
+    const references = member.den.conversationMentions ? body.data.references : undefined
+    if (workbotContextPrompt(conversationReferencesPrompt(body.data.text, references), body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
     const retryAfter = rateLimited(member.den.memberId)
     if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
     try {
-      const result = await workbotFor(member).editMessage(actorOf(member), { id: c.req.param("id"), ...body.data, chat: scope.chat })
+      const result = await workbotFor(member).editMessage(actorOf(member), { id: c.req.param("id"), ...body.data, references, chat: scope.chat })
       if (!result.ok && result.code === "message_too_long") return c.json(messageTooLong, 400)
       if (!result.ok) {
         const status = result.code === "unknown_message" ? 404 : result.code === "unknown_file" ? 400 : 429

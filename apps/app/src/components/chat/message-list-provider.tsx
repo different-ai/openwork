@@ -7,6 +7,7 @@ import type {
   ChatToolReconnectResult,
 } from "@/components/tools/error-attribution"
 import * as React from "react"
+import type { GatewayModelAuthorization } from "@/app/types"
 import type { DynamicToolUIPart } from "ai"
 import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
@@ -109,10 +110,14 @@ interface MessageListProviderProps {
   setPrompt: (prompt: string) => void
 }
 
-export interface DispatchAction {
+export type DispatchAction = {
   target: "settings"
   action: "open"
   section: "commands" | "skills" | "mcps" | "plugins" | "providers"
+} | {
+  target: "gateway"
+  action: "connect"
+  authorization: GatewayModelAuthorization
 }
 
 const NO_WAITING_FOLLOW_UPS: readonly string[] = []

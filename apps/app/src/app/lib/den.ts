@@ -1,9 +1,11 @@
 import {
   boundRemoteSessionsResponseSchema,
+  memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
   remoteSessionTailResponseSchema,
   type BoundRemoteSession,
+  type MemberSessionListResponse,
   type RemoteSessionStreamSnapshotEvent,
   type RemoteSessionStreamUpdateEvent,
   type RemoteSessionTailResponse,
@@ -21,17 +23,28 @@ import {
   AUTOMATION_SCHEDULE_KINDS_HEADER,
 } from "@openwork/types/automations";
 import {
+  personalAgentCallAppResponseSchema,
   personalAgentChatTurnResponseSchema,
+  personalAgentDesktopViewerResponseSchema,
+  personalAgentFilePreviewManifestSchema,
+  personalAgentOpenAppResponseSchema,
   personalAgentStandingChatSchema,
 } from "@openwork/types/den/personal-agents";
 import type {
   CreatePersonalAgent,
   CreatePersonalAgentChangeRequest,
   CreatePersonalAgentRoutine,
+  PersonalAgentCallApp,
+  PersonalAgentCallAppResponse,
   PersonalAgentChatResponse,
+  PersonalAgentDesktopActionRequest,
+  PersonalAgentDesktopViewerRequest,
+  PersonalAgentDesktopViewerResponse,
   PersonalAgentDetail,
+  PersonalAgentFilePreviewManifest,
   PersonalAgentList,
   PersonalAgentMemory,
+  PersonalAgentOpenAppResponse,
   PersonalAgentPendingChange,
   RememberForPersonalAgent,
   SetPersonalAgentMemory,
@@ -2880,6 +2893,43 @@ async function requestJson<T>(
   return raw.json as T;
 }
 
+async function requestBinary(
+  input: string | DenBaseUrls,
+  path: string,
+  options: DenRequestOptions = {},
+): Promise<Response> {
+  const baseUrls = typeof input === "string" ? resolveDenBaseUrls(input) : input;
+  const url = `${resolveRequestBaseUrl(baseUrls, path)}${path}`;
+  const headers: Record<string, string> = {};
+  const token = options.token?.trim() ?? "";
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const organizationId = options.organizationId?.trim() ?? "";
+  if (organizationId) {
+    headers[ORG_SCOPE_HEADER] = organizationId;
+    headers[ORG_PROXY_HEADER] = organizationId;
+  }
+  const send = async (onTimeout?: () => void) => fetchWithTimeout(
+    resolveFetch(url),
+    url,
+    {
+      method: options.method ?? "GET",
+      headers,
+      credentials: "include",
+      cache: "no-store",
+      ...(options.signal ? { signal: options.signal } : {}),
+    },
+    options.timeoutMs ?? DEFAULT_DEN_TIMEOUT_MS,
+    onTimeout,
+  );
+  const response = options.unobserved ? await send() : await observeDenRequest(send);
+  if (!response.ok) {
+    throw new DenApiError(response.status, "request_failed", `Request failed with ${response.status}.`);
+  }
+  return response;
+}
+
 async function ensureActiveOrganization(
   baseUrls: DenBaseUrls,
   token: string | null,
@@ -3766,6 +3816,99 @@ export function createDenClient(options: {
       return personalAgentChatTurnResponseSchema.parse(payload);
     },
 
+    async getPersonalAgentThreadFile(orgId: string, agentId: string, fileId: string, options?: { inline?: boolean; signal?: AbortSignal }): Promise<Response> {
+      const query = options?.inline ? "?inline=1" : "";
+      return requestBinary(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/files/${encodeURIComponent(fileId)}${query}`,
+        { method: "GET", token, organizationId: orgId, signal: options?.signal, timeoutMs: 60_000 },
+      );
+    },
+
+    async getPersonalAgentThreadFilePreview(orgId: string, agentId: string, fileId: string, signal?: AbortSignal): Promise<PersonalAgentFilePreviewManifest | null> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/files/${encodeURIComponent(fileId)}/preview`,
+        { method: "GET", token, organizationId: orgId, signal, cache: "no-store", timeoutMs: 60_000 },
+      );
+      if (raw.status === 404) return null;
+      if (!raw.ok) throw new DenApiError(raw.status, "preview_unavailable", "The preview couldn't load.");
+      const parsed = personalAgentFilePreviewManifestSchema.safeParse(raw.json);
+      return parsed.success ? parsed.data : null;
+    },
+
+    async getPersonalAgentThreadFilePreviewPage(orgId: string, agentId: string, fileId: string, page: number, signal?: AbortSignal): Promise<Response> {
+      return requestBinary(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/files/${encodeURIComponent(fileId)}/preview/${page}`,
+        { method: "GET", token, organizationId: orgId, signal, timeoutMs: 60_000 },
+      );
+    },
+
+    async openPersonalAgentThreadApp(orgId: string, agentId: string, appId: string, signal?: AbortSignal): Promise<PersonalAgentOpenAppResponse> {
+      const payload = await requestJson<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/apps/${encodeURIComponent(appId)}/open`,
+        { method: "POST", token, organizationId: orgId, signal, timeoutMs: 45_000 },
+      );
+      return personalAgentOpenAppResponseSchema.parse(payload);
+    },
+
+    async callPersonalAgentThreadApp(orgId: string, agentId: string, appId: string, input: PersonalAgentCallApp): Promise<PersonalAgentCallAppResponse> {
+      const payload = await requestJson<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/apps/${encodeURIComponent(appId)}/call`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 45_000 },
+      );
+      return personalAgentCallAppResponseSchema.parse(payload);
+    },
+
+    async openPersonalAgentThreadDesktopViewer(
+      orgId: string,
+      agentId: string,
+      input: PersonalAgentDesktopViewerRequest,
+      signal?: AbortSignal,
+    ): Promise<{ ok: true; data: PersonalAgentDesktopViewerResponse } | { ok: false; status: number; error?: string; message?: string }> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/desktop/viewer`,
+        { method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 195_000 },
+      );
+      if (!raw.ok) {
+        const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
+        const message = getErrorMessage(raw.json, raw.status === 403 ? "Computer access is off for this agent." : "Your computer is unavailable. Try reconnecting.");
+        return { ok: false, status: raw.status, error, message };
+      }
+      const parsed = personalAgentDesktopViewerResponseSchema.safeParse(raw.json);
+      if (!parsed.success) return { ok: false, status: 502, message: "Your computer is unavailable. Try reconnecting." };
+      return { ok: true, data: parsed.data };
+    },
+
+    async runPersonalAgentThreadDesktopAction(
+      orgId: string,
+      agentId: string,
+      input: PersonalAgentDesktopActionRequest,
+    ): Promise<{ ok: true } | { ok: false; error?: string; message?: string }> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/desktop/action`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 195_000 },
+      );
+      if (!raw.ok) {
+        const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
+        return { ok: false, error, message: getErrorMessage(raw.json, "Your computer didn't respond. Try again.") };
+      }
+      return { ok: true };
+    },
+
+    async stopPersonalAgentThread(orgId: string, agentId: string): Promise<void> {
+      await requestJson<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/stop`,
+        { method: "POST", token, organizationId: orgId, timeoutMs: 15_000 },
+      );
+    },
+
     async getPersonalAgentTools(orgId: string, agentId: string): Promise<PersonalAgentToolCatalog> {
       return requestJson<PersonalAgentToolCatalog>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/tools`, { method: "GET", token, organizationId: orgId });
     },
@@ -3815,6 +3958,13 @@ export function createDenClient(options: {
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
         method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
       });
+    },
+
+    async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/sessions", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return memberSessionListResponseSchema.parse(payload);
     },
 
     async getBoundRemoteSessions(

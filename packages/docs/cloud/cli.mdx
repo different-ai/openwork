@@ -1,0 +1,247 @@
+---
+title: "OpenWork CLI"
+sidebarTitle: "Overview"
+description: "Install the OpenWork CLI, sign in from a terminal, and manage members, teams, connectors, models, limits, agents, audit logs, and org configuration."
+keywords: ["CLI", "OpenWork CLI", "openwork command", "install CLI", "terminal", "command line", "openwork auth login", "CI", "config deploy", "audit export"]
+---
+
+Administer an OpenWork organization from your terminal, scripts, or CI using the `openwork` command.
+
+<Warning>
+Don't run `npx openwork` or `npm install -g openwork`. The npm package named `openwork` is a different project.
+</Warning>
+
+## Install
+
+<Tabs>
+  <Tab title="macOS & Linux (recommended)">
+    Install `openwork` into `~/.local/bin` with one command. No admin privileges, npm, or Git required — if your machine does not already have Node.js 24.22.1+, the installer downloads a private checksum-verified copy into `~/.openwork/cli/node`.
+
+    ```sh
+    curl -fsSL https://openworklabs.com/cli/install.sh | sh
+    ```
+
+    To inspect the script before running it:
+
+    ```sh
+    curl -fsSLo /tmp/openwork-cli-install.sh https://openworklabs.com/cli/install.sh
+    less /tmp/openwork-cli-install.sh
+    sh /tmp/openwork-cli-install.sh
+    ```
+
+    Verify the install:
+
+    ```sh
+    openwork --help
+    ```
+
+    If your shell says `command not found: openwork` (or another `openwork` binary appears earlier on your `PATH`), put `~/.local/bin` first on your `PATH` (for Zsh: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`).
+  </Tab>
+  <Tab title="From a repo checkout">
+    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. If you already have a checkout of `dev`, link it from the repository root:
+
+    ```sh
+    mkdir -p ~/.local/bin
+    ln -sf "$PWD/packages/cli/bin/openwork.mjs" ~/.local/bin/openwork
+    openwork --help
+    ```
+
+    Or invoke it without linking:
+
+    ```sh
+    node packages/cli/bin/openwork.mjs --help
+    ```
+  </Tab>
+  <Tab title="Windows & CI">
+    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. Clone the repository and run the entry point directly (no build step or `npm install` needed):
+
+    ```sh
+    git clone --depth 1 --branch dev https://github.com/different-ai/openwork.git
+    cd openwork
+    node packages/cli/bin/openwork.mjs --help
+    ```
+  </Tab>
+</Tabs>
+
+You should see command groups starting with `auth` and `org`.
+
+## Quickstart
+
+<Steps>
+  <Step title="Sign in">
+    ```sh
+    openwork auth login
+    ```
+
+    Open the link printed in your terminal and confirm the one-time code in your browser. No password reaches the CLI.
+  </Step>
+  <Step title="Check your organization">
+    ```sh
+    openwork auth whoami
+    openwork org list
+    ```
+
+    If you belong to more than one organization, pass `--org <slug-or-id>` for a single command or run `openwork org use <slug-or-id>` to make it the default for your current profile.
+  </Step>
+  <Step title="Run your first commands">
+    ```sh
+    openwork members list
+    openwork teams list
+    openwork connectors list
+    ```
+
+    Add `--dry-run` to preview any write command without sending it, or `--json` for machine-readable output.
+  </Step>
+</Steps>
+
+## Common commands
+
+Run `openwork help <group>` (for example `openwork help members` or `openwork help config`) to see every subcommand and flag.
+
+<Tabs>
+  <Tab title="People, teams & keys">
+    | Task | Command |
+    | --- | --- |
+    | Preview an invitation | `openwork invitations create sam@example.com --dry-run` |
+    | Invite one person | `openwork invitations create sam@example.com` |
+    | Invite several people at once | `openwork members add ada@example.com sam@example.com` |
+    | Invite from a CSV file into a team | `openwork members add --file team.csv --team Design` |
+    | Check pending invitations | `openwork invitations list` |
+    | Create a team with an existing member | `openwork teams create Design --members ada@example.com` |
+    | Add someone to a team after they join | `openwork teams update Design --add sam@example.com` |
+    | Create an organization API key | `openwork api-keys create reporting` |
+
+    `members add` sends invitations — nobody joins until they accept. A new API key is shown once; store it when you create it. Destructive commands ask for confirmation at a terminal and require `--force` in scripts.
+  </Tab>
+  <Tab title="Connectors, models & limits">
+    | Task | Command |
+    | --- | --- |
+    | Give everyone a connector | `openwork connectors add slack --everyone` |
+    | Make a connector read-only | `openwork connectors read-only slack` |
+    | Allow a model for a team | `openwork models allow opus --teams Design` |
+    | Set a per-person spending cap | `openwork limits set 50 --per week --everyone` |
+
+    Commands that grant access accept `--everyone`, `--teams`, or `--members`. Spending limits require the organization's [AI Gateway](/ai-gateway/overview).
+  </Tab>
+  <Tab title="Agents">
+    | Task | Command |
+    | --- | --- |
+    | Create an agent | `openwork agents create "Accounting Bot" --brief "Close the books each month." --budget 80` |
+    | Give the agent its own computer | `openwork agents computer "Accounting Bot" on` |
+    | Schedule a recurring run | `openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri` |
+
+    Agent commands require [Agents](/agents/overview) to be enabled for your organization.
+  </Tab>
+  <Tab title="Audit & config">
+    ### Export audit history
+
+    With **View audit history** permission and auditing enabled:
+
+    ```sh
+    openwork audit list --limit 20
+    openwork audit export --format csv --out audit.csv
+    ```
+
+    `audit list` returns one page newest first (pass `--cursor` for the next page). `audit export` follows pagination automatically and defaults to NDJSON. Both accept date, action, actor, and outcome filters. See [Audit export API](/cloud/audit-export-api).
+
+    ### Review and deploy configuration
+
+    ```sh
+    openwork config areas
+    openwork config pull --out org-config.json
+    openwork config diff org-config.json
+    openwork config deploy org-config.json
+    ```
+
+    `diff` leaves your organization untouched. To split review and apply across steps or approvers:
+
+    ```sh
+    openwork config push org-config.json
+    openwork config status "$REQUEST_ID"
+    openwork config deploy --request "$REQUEST_ID"
+    ```
+
+    `merge` (the default) creates and updates items; pass `--mode mirror` only when you want to propose deleting items omitted from the file's selected areas. See [Export and import organization configuration](/self-host/export-import-configuration).
+  </Tab>
+</Tabs>
+
+## Alpha commands
+
+**Alpha.** These commands are in alpha and available on request. Each is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice.
+
+<CardGroup cols={2}>
+  <Card title="Computers" icon="computer" href="/cloud/cli/computers">
+    Stop cloud computers, choose sizes, and grant shared computers to members or agents.
+  </Card>
+  <Card title="Agents" icon="bot" href="/cloud/cli/agents">
+    Add or remove a single connector on an agent and route Slack channel mentions to an agent.
+  </Card>
+  <Card title="Organization map" icon="diagram-project" href="/cloud/cli/organization-map">
+    Explore teams, people, agents, connectors, models, computers, and limits with `/graph` in OpenCode.
+  </Card>
+  <Card title="Managed OpenCode config" icon="sliders" href="/cloud/cli/opencode-config">
+    Publish an OpenCode config file, assign it to teams or members, and track desktop apply status.
+  </Card>
+  <Card title="Artifacts" icon="table-columns" href="/cloud/cli/artifacts">
+    List artifacts, deploy one from a source file, share it, and run a Workflow from its Plugin.
+  </Card>
+  <Card title="Listeners" icon="bolt" href="/cloud/cli/listeners">
+    Run an agent or a Cloud Automation each time Stripe, GitHub or another service sends a signed event.
+  </Card>
+  <Card title="Secrets" icon="key" href="/cloud/cli/secrets">
+    Store write-only secrets locked to a type, target and boundary, and allow blind use for teams, people and agents.
+  </Card>
+</CardGroup>
+
+## Profiles, CI & maintenance
+
+<AccordionGroup>
+  <Accordion title="Multiple profiles & self-hosted OpenWork">
+    Give each environment or organization its own saved profile by passing `--profile` and your Den **API** URL:
+
+    ```sh
+    openwork auth login --profile staging --base-url https://api.openwork.example.com
+    openwork auth list
+    openwork auth switch staging
+    ```
+  </Accordion>
+  <Accordion title="Use the CLI in CI">
+    Set `OPENWORK_API_KEY` from your CI secret store. Use a standard organization API key for member, team, and audit commands. For `openwork config`, create a **Config** token in **Settings › API keys** with the scopes your job needs:
+
+    | Job | Config token scopes |
+    | --- | --- |
+    | Pull a configuration file | `config:export` |
+    | Preview a diff or submit a change request | `config:submit` |
+    | Deploy a file and wait for the result | `config:submit` and `config:apply` |
+
+    Noninteractive deploys require `--force`. Plans that need decisions or a second approver still pause for review.
+
+    Pass `--json` (or pipe stdout) for structured output. Results go to stdout and errors to stderr; exit code `0` means success and `1` means failure:
+
+    ```sh
+    node packages/cli/bin/openwork.mjs members list --json > members.json
+    ```
+  </Accordion>
+  <Accordion title="Credential precedence & troubleshooting">
+    The CLI resolves credentials in this order:
+
+    1. `OPENWORK_API_KEY`
+    2. `OPENWORK_API_TOKEN`
+    3. `--profile`, then `OPENWORK_PROFILE`, then your active saved profile
+    4. A sign-in saved by `openwork-bootstrap login`
+
+    If a command uses an unexpected account, check whether `OPENWORK_API_KEY` or `OPENWORK_API_TOKEN` is set in your shell and unset it to return to `openwork auth login`.
+  </Accordion>
+  <Accordion title="Update or uninstall">
+    Re-run the installer to update to the latest CLI release:
+
+    ```sh
+    # Update
+    curl -fsSL https://openworklabs.com/cli/install.sh | sh
+
+    # Uninstall
+    rm -f ~/.local/bin/openwork
+    rm -rf ~/.openwork/cli
+    ```
+  </Accordion>
+</AccordionGroup>

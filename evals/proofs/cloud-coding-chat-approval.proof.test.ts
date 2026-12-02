@@ -12,7 +12,7 @@ const deniedBranch = "openwork/declined-rounding";
 const prompt = `Push to ${checkoutRepository}?`;
 const pendingPath = "/v1/cloud-coding/approvals?status=pending";
 const requestLine = /Asked Maya Chen to approve[^\n]*/;
-const approvalList = z.object({ approvals: z.array(z.object({ id: z.string(), headSha: z.string(), branch: z.string() })) });
+const approvalList = z.object({ approvals: z.array(z.object({ id: z.string(), headSha: z.string().nullable(), branch: z.string() })) });
 const button = (label: string) => ({ role: "button", label }) as const;
 
 test("a person approves a push from their chat and the pull request opens in their name", async ({ world, user, probe, step, evidence }) => {
@@ -68,6 +68,7 @@ test("a person approves a push from their chat and the pull request opens in the
     const { body } = await probe.api(world.maya, pendingPath);
     const [pending] = approvalList.parse(body).approvals;
     expect(pending?.branch).toBe(branch);
+    expect(pending?.headSha).toBeNull();
     if (!pending) throw new Error("Maya has no pending push.");
     const writes = world.git.writes();
     const newBranch = await world.git.readBranch(checkoutRepository, branch);
@@ -96,18 +97,19 @@ test("a person approves a push from their chat and the pull request opens in the
     const allMaya = writes.length > 0 && writes.every(write => write.credential === "user" && write.login === "maya-chen");
     const saved = await probe.api(world.maya, `/v1/cloud-coding/approvals/${approval.id}`);
     expect(saved.response.status).toBe(200);
-    expect(saved.body).toMatchObject({ headSha: approval.headSha, pullRequest: { url } });
     expect(url).toBeDefined();
-    expect(pushed?.sha).toBe(approval.headSha);
+    expect(pushed?.sha).toMatch(/^[a-f0-9]{40}$/);
+    expect(saved.body).toMatchObject({ headSha: pushed?.sha, pullRequest: { url } });
     expect(pushed?.parent).toBe(world.mainSha);
     expect(pushed?.author).toMatch(/^Maya Chen <101\+maya-chen@users\.noreply\.github\.com> /);
-    expect(pushed?.committer).toBe(pushed?.author);
+    expect(pushed?.committer).toMatch(/^GitHub <noreply@github\.com> /);
+    expect(pushed?.signed).toBe(true);
     expect(main?.sha).toBe(world.mainSha);
     expect(allMaya).toBe(true);
     expect(world.git.pulls()).toMatchObject([{ number: 1, html_url: url, title: checkoutTitle, user: { login: "maya-chen" } }]);
     const folderAfter = await request.folderExists();
     expect(folderAfter).toBe(false);
-    evidence.recordAssertionEvidence("Only the approved commit goes to GitHub, as Maya", `The helper exited ${result.code}: Pull request opened: ${url} as maya-chen. Approved SHA ${approval.headSha.slice(0, 12)} = pushed SHA ${pushed?.sha.slice(0, 12)}. All ${writes.length} GitHub writes used Maya's token. Maya Chen authored and committed the change. Parent and main still point to ${main?.sha.slice(0, 12)}. Task folder: present while waiting → removed.`, !folderAfter && allMaya && pushed?.sha === approval.headSha);
+    evidence.recordAssertionEvidence("Only the approved commit goes to GitHub, signed as Maya", `The helper exited ${result.code}: Pull request opened: ${url} as maya-chen. Signed commit ${pushed?.sha.slice(0, 12)} recorded on approval. All ${writes.length} GitHub writes used Maya's token. Maya Chen authored the commit and GitHub signed it. Parent and main still point to ${main?.sha.slice(0, 12)}. Task folder: present while waiting → removed.`, !folderAfter && allMaya && pushed?.signed === true);
     return url;
   });
 

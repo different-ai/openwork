@@ -5,11 +5,12 @@ import { HarnessFeedbackGroupTable as Groups, HarnessFeedbackReportTable as Repo
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { HarnessFeedbackSender } from "../../src/harness-feedback/slack.js"
 import type { EvaluationModel } from "../../src/llm/evaluation-model.js"
+import { fakeLinear, linearFixtureKey, linearFixtureTeam } from "./fake-linear.js"
 import { bootDen, summary, type Method } from "./harness.js"
 
 const memberId = createDenTypeId("member")
 const webhook = "https://hooks.slack.com/services/T000/B000/XXXX"
-const den = await bootDen({ env: { DEN_AGENT_EVALUATION_API_KEY: "", DEN_AUDIT_CAPTURE_ENABLED: "true" } })
+const den = await bootDen({ env: { DEN_AGENT_EVALUATION_API_KEY: "", DEN_AUDIT_CAPTURE_ENABLED: "true", LINEAR_API_KEY: "" } })
 after(() => den.close())
 const { db, client } = await import("../../src/db.js")
 const { env } = await import("../../src/env.js")
@@ -43,16 +44,16 @@ const now = () => new Date(time)
 const fixture = { symptom: "Fixture-only symptom: fluorescent umbrella.", workaround: "Fixture-only workaround: copper teapot." }
 const clear: EvaluationModel = async ({ questions }) => ({
   durationMs: 1, inputTokens: null,
-  answers: Object.fromEntries(Object.keys(questions).map((key) => [key, { type: "boolean", probability: ["actionable", "tool_error"].includes(key) ? 0.95 : 0.1 }])),
+  answers: Object.fromEntries(Object.keys(questions).map((key) => [key, { type: "boolean", probability: ["actionable", "tool_error", "c1"].includes(key) ? 0.95 : 0.1 }])),
 })
 
 async function classifyFixture() {
   const id = createDenTypeId("harnessFeedbackReport")
-  await db.insert(Reports).values({ ...fixture, id, organizationId, memberId, clientKind: "app", surface: "tool", tool: "demo_tool", nextAttemptAt: now() })
+  await db.insert(Reports).values({ ...fixture, id, organizationId, memberId, clientKind: "app", surface: "tool", tool: "demo_tool", nextAttemptAt: sql`from_unixtime(${time / 1000})` })
   const [report] = await claimDueHarnessFeedback(1, now())
   assert.ok(report)
   assert.equal(report.id, id)
-  assert.equal(await processHarnessFeedbackReport(report, clear, clock), true)
+  assert.equal(await processHarnessFeedbackReport(report, clear, async () => ({ title: "Demo tool drops page selection", theme: "browser" }), clock), true)
   const [classified] = await db.$primary.select().from(Reports).where(eq(Reports.id, id))
   assert.ok(classified?.groupId)
   return classified.groupId
@@ -88,7 +89,7 @@ test("new classified group is delivered once across concurrent ticks; a matching
   assert.ok(request)
   assert.match(request, /New harness issue/)
   assert.match(request, /Category: Tool error/)
-  assert.match(request, /Surface: Tool/)
+  assert.match(request, /New harness issue\\nDemo tool drops page selection\\nTheme: Browser\\nCategory: Tool error\\nTool: demo_tool/)
   assert.match(request, /Tool: demo_tool/)
   assert.ok(request.includes(`${env.webUrl}/admin/harness-feedback?group=${groupId}`))
   for (const disallowed of [...Object.values(fixture), organizationId, memberId, "judgmentDetail"]) assert.ok(!request.includes(disallowed))
@@ -100,6 +101,72 @@ test("new classified group is delivered once across concurrent ticks; a matching
   await notifyHarnessFeedbackTick(clock, () => sender)
   assert.equal(requests.length, 1)
   assert.equal((await group(groupId)).reportCount, 2)
+})
+
+test("Linear settings discover teams, validate selection and clear routing; uncertain issue and comment delivery do not duplicate", async (t) => {
+  const teamsPath = "/v1/admin/harness-feedback/linear/teams"
+  const routingPath = `${settings}/linear`
+  assert.deepEqual(await configure("GET", teamsPath), { linearConfigured: false, teams: [] })
+  assert.equal((await den.request(admin.token, "PUT", routingPath, { body: { teamId: linearFixtureTeam.id } })).status, 409)
+  const previous = env.linear.apiKey
+  env.linear.apiKey = linearFixtureKey
+  const linear = fakeLinear({ loseIssueResponse: true, loseCommentResponse: true })
+  const originalFetch = globalThis.fetch
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input) === env.linear.apiBase ? linear.fetch(input, init) : originalFetch(input, init))
+  try {
+    assert.equal((await den.request(owner.token, "GET", teamsPath)).status, 403)
+    assert.deepEqual(await configure("GET", teamsPath), { linearConfigured: true, teams: [linearFixtureTeam] })
+    assert.equal((await den.request(admin.token, "PUT", routingPath, { body: { teamId: "unavailable" } })).status, 400)
+    const configured = { linearConfigured: true, linearTeam: linearFixtureTeam }
+    assert.deepEqual(await configure("PUT", routingPath, { teamId: linearFixtureTeam.id }), configured)
+    assert.deepEqual(await configure("GET", settings), {
+      organizations: [{ id: organizationId, name: "Notifier Fixture Organization" }], webhookConfigured: true, jevConfigured: false, ...configured,
+    })
+    await db.delete(Reports).where(eq(Reports.organizationId, organizationId))
+    await db.delete(Groups).where(eq(Groups.organizationId, organizationId))
+    const id = await classifyFixture()
+    const tick = () => notifyHarnessFeedbackTick(clock, () => assert.fail("Slack fallback must not run"), linear.fetch)
+    await tick()
+    assert.equal((await group(id)).notifyState, "pending")
+    assert.equal((await group(id)).linearIssueId, null)
+    assert.equal(linear.issueInputs.length, 1)
+    assert.equal(linear.issueInputs[0]?.title, "Demo tool drops page selection")
+    assert.deepEqual(linear.labelInputs.map(({ name }) => name), ["harness: Tool error"])
+    assert.deepEqual(linear.issueInputs[0]?.labelIds, [linear.labels.get("harness: Tool error"), "fixture-workspace-label"])
+    const description = String(linear.issueInputs[0]?.description)
+    assert.match(description, /Browser[\s\S]*Tool error[\s\S]*demo_tool[\s\S]*Reports:\*\* 1/)
+    assert.ok(description.includes(`/admin/harness-feedback?group=${id}`))
+    for (const secret of Object.values(fixture)) assert.ok(!description.includes(secret))
+    assert.equal(await classifyFixture(), id)
+    time += 60_000
+    await tick()
+    assert.equal(linear.issueInputs.length, 1)
+    assert.deepEqual(linear.lookups, [linear.issueInputs[0]?.id, linear.issueInputs[0]?.id])
+    assert.equal((await group(id)).linearReportCount, 1)
+    assert.equal((await group(id)).notifyState, "pending")
+    await tick()
+    assert.equal(linear.commentInputs.length, 1)
+    assert.match(String(linear.commentInputs[0]?.body), /1 new report, 2 total/)
+    assert.equal((await group(id)).linearReportCount, 1)
+    time += 60_000
+    await tick()
+    assert.equal(linear.commentInputs.length, 1)
+    const delivered = await group(id)
+    assert.equal(delivered.linearReportCount, 2)
+    assert.equal(delivered.linearIssueIdentifier, "DEMO-1")
+    assert.equal(delivered.notifyState, "delivered")
+    assert.equal(await classifyFixture(), id)
+    const pending = await group(id)
+    assert.equal(pending.notifyState, "pending")
+    assert.equal(pending.notifyAttempts, 0)
+    await tick()
+    assert.match(String(linear.commentInputs[1]?.body), /1 new report, 3 total/)
+    assert.equal((await group(id)).linearReportCount, 3)
+    assert.deepEqual(await configure("PUT", routingPath, { teamId: null }), { linearConfigured: true, linearTeam: null })
+  } finally {
+    env.linear.apiKey = previous
+  }
 })
 
 test("429 and 5xx back off for one and two minutes, then fail after three attempts", async () => {
@@ -157,12 +224,12 @@ test("groups are not sent after their organization leaves the allowlist", async 
 
 test("Slack payloads escape controls and neutralize mentions; only definite pre-connect errors can retry", async () => {
   const tool = "demo&<> @channel @here <!everyone> <@U000>"
-  const row = { id: createDenTypeId("harnessFeedbackGroup"), title: `Tool error (${tool})`, surface: "tool", category: "tool_error", tool } satisfies Parameters<HarnessFeedbackSender>[0]
+  const row = { id: createDenTypeId("harnessFeedbackGroup"), title: `Tool error (${tool})`, theme: "browser", category: "tool_error", tool } satisfies Parameters<HarnessFeedbackSender>[0]
   let inspected = false
   assert.equal(await makeSender(async (_url, options) => {
     const body = String(options?.body)
     assert.ok(!body.includes("@channel") && !body.includes("@here"))
-    assert.ok(body.includes("demo&amp;&lt;&gt; @\u200bchannel @\u200bhere &lt;!everyone&gt; &lt;@U000&gt;"))
+    assert.ok(body.includes("demo&amp;‹› ＠channel ＠here ‹!everyone› ‹＠U000›"))
     inspected = true
     return new Response()
   })(row), "delivered")
@@ -196,7 +263,7 @@ test("settings are admin-only; webhook validation, storage, audit and tests do n
     assert.ok(!result.text.includes(value))
   }
   assert.deepEqual(await configure("GET", settings), {
-    organizations: [{ id: organizationId, name: "Notifier Fixture Organization" }], webhookConfigured: true, jevConfigured: false,
+    organizations: [{ id: organizationId, name: "Notifier Fixture Organization" }], webhookConfigured: true, jevConfigured: false, linearConfigured: false, linearTeam: null,
   })
   if (!("getConnection" in client)) throw new Error("Harness fixture requires disposable MySQL")
   const [stored] = await client.execute("SELECT webhook_url FROM harness_feedback_slack")
@@ -222,7 +289,7 @@ test("settings are admin-only; webhook validation, storage, audit and tests do n
   assert.equal((await den.request(admin.token, "POST", `${slack}/test`)).status, 409)
   assert.equal(fake.mock.callCount(), 2)
   assert.deepEqual(await configure("GET", settings), {
-    organizations: [{ id: organizationId, name: "Notifier Fixture Organization" }], webhookConfigured: false, jevConfigured: false,
+    organizations: [{ id: organizationId, name: "Notifier Fixture Organization" }], webhookConfigured: false, jevConfigured: false, linearConfigured: false, linearTeam: null,
   })
   const logs = [...stdout.mock.calls, ...stderr.mock.calls].map((call) => String(call.arguments[0])).join("\n")
   for (const value of [webhook, ...invalid]) assert.ok(!logs.includes(value))

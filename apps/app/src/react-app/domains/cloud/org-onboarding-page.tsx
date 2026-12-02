@@ -150,7 +150,7 @@ async function stageOnboardingUpdate(
       if (update.reason !== "unavailable") updateAnalytics.failed(currentVersion, "check");
       return false;
     }
-    if (!update.available) return false;
+    if (!update.available || update.unsupportedOs === true) return false;
     if (
       channelState.channel === "alpha" &&
       update.latestVersion &&

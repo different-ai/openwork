@@ -31,7 +31,9 @@ import type {
 import { listSharedAutomations } from "./sharing.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { env } from "../env.js"
-import { isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
+import { automationOwnerUserId, isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
+import { listenerEventPrompt } from "../listeners/protocol.js"
+import { isListenerRunKey, listenerEventForRun } from "../listeners/repository.js"
 import { runnerStanding } from "../computer-disconnect.js"
 import { shouldApplyAutomationModelAccessFailure } from "./model-attention-rollout.js"
 import { automationDesktopLeaseOwner, automationRepository, runWorkspaceId, type StoredRunnerSessionReport } from "./repository.js"
@@ -106,8 +108,10 @@ async function requireRoutineAgentActive(scope: OwnerScope, automation: { agentI
   if (agent?.agent.state !== "active") throw new Error("personal_agent_archived")
 }
 export type AutomationRunNowOptions = AutomationPlacementOptions & {
+  listenerDelivery?: boolean
   executionTarget?: AutomationExecutionTarget
   actingMemberId?: string
+  nonce?: string
 }
 export type DesktopRunnerScope = OwnerScope & {
   runnerId: string
@@ -367,6 +371,13 @@ export class AutomationService {
   }
 
   async create(scope: OwnerScope, definition: CreateAutomationDefinition, options: AutomationCreateOptions = {}) {
+    if (definition.schedule.kind === "event") {
+      if (!options.agent) throw new HTTPException(400, { message: "An event-only routine belongs to a Cloud agent." })
+      const userId = await automationOwnerUserId(scope)
+      if (!userId || !await organizationFeatureEnabled(scope.organizationId, "eventOnlyAgentRoutines", { userId })) {
+        throw new HTTPException(404, { res: Response.json({ error: "feature_disabled", feature: "eventOnlyAgentRoutines" }, { status: 404 }) })
+      }
+    }
     this.requireScheduleAllowed(scope, definition.schedule, "action" in definition ? definition.executionTarget : "desktop")
     await this.requireTargetAllowed(scope.organizationId, "action" in definition ? "cloud" : "desktop")
     if ("action" in definition) {
@@ -410,6 +421,9 @@ export class AutomationService {
     if (!current) return null
     const currentTarget = current.revision.executionTarget ?? "desktop"
     const nextTarget = changes.executionTarget ?? currentTarget
+    if (changes.schedule && (changes.schedule.kind === "event") !== (current.revision.schedule.kind === "event")) {
+      throw new HTTPException(400, { message: "Create a separate routine to change between events and a timer." })
+    }
     this.requireScheduleAllowed(scope, changes.schedule ?? current.revision.schedule, nextTarget, current.revision.schedule)
     const moved = nextTarget !== currentTarget
     const nextAction = changes.action ?? current.revision.action
@@ -488,6 +502,7 @@ export class AutomationService {
   async runNow(scope: OwnerScope, automationId: string, options: AutomationRunNowOptions = {}): Promise<AutomationRun | null> {
     const current = await this.get(scope, automationId)
     if (!current || current.automation.state === "archived") return null
+    if (current.revision.schedule.kind === "event" && !options.listenerDelivery) throw new HTTPException(409, { message: "This routine runs only on listener events." })
     const actingMemberId = current.automation.agentId ? options.actingMemberId ?? scope.ownerMemberId : undefined
     const sharedRun = actingMemberId !== undefined && actingMemberId !== scope.ownerMemberId
     const actorScope = actingMemberId ? { ...scope, ownerMemberId: actingMemberId } : scope
@@ -529,7 +544,7 @@ export class AutomationService {
         actingMemberId,
         automation: current.automation,
         revision,
-        nonce: randomUUID(),
+        nonce: options.nonce ?? randomUUID(),
         code: blocked.code,
         message: blocked.message,
         now,
@@ -544,7 +559,7 @@ export class AutomationService {
       trigger: "manual",
       actingMemberId,
       scheduledFor: null,
-      nonce: randomUUID(),
+      nonce: options.nonce ?? randomUUID(),
       leaseOwner: schedulerOwner,
       leaseMs: env.automations.leaseMs,
       claimDeadlineMs: AUTOMATION_MANUAL_CLAIM_WINDOW_MS,
@@ -574,7 +589,8 @@ export class AutomationService {
 
   async getRun(scope: OwnerScope, runId: string, options: Pick<Parameters<typeof automationRepository.getRunReceipt>[0], "actingMemberId" | "includeOwnerRuns" | "agentId"> = {}) {
     if (!isDenTypeId("automationRun", runId)) return null
-    return automationRepository.getRunReceipt({ ...scope, runId, ...options })
+    const receipt = await automationRepository.getRunReceipt({ ...scope, runId, ...options })
+    return receipt && readableBy(scope, receipt.revision.schedule) ? receipt : null
   }
 
   async cancelRun(scope: OwnerScope, runId: string): Promise<AutomationRun | null> {
@@ -1031,6 +1047,17 @@ export class AutomationService {
   ): Promise<void> {
     const action = claimed.revision.action
     if (action?.kind !== "agent") return
+    const fromListener = claimed.run.trigger === "manual" && isListenerRunKey(claimed.run.idempotencyKey)
+    const eventOnly = claimed.revision.schedule.kind === "event"
+    const listenerEvent = fromListener ? await listenerEventForRun(claimed.run.idempotencyKey, eventOnly ? claimed.automation : undefined) : null
+    if ((fromListener || eventOnly) && !listenerEvent) {
+      await this.completeCloud({
+        automationId: claimed.automation.id, runId: claimed.run.id, leaseOwner, status: "cancelled",
+        resultSummary: "The listener or its event is no longer available.", updateArtifactState: false,
+        error: { code: "cancelled", message: "The listener or its event is no longer available.", retryable: false }, now: Date.now(),
+      })
+      return
+    }
     const executor = engineKind === HEADLESS_AGENT_ENGINE_KIND ? headlessAgentExecutor : cloudAgentExecutor
     if (!executor) {
       await this.completeCloud({
@@ -1117,7 +1144,9 @@ export class AutomationService {
     const schedule = claimed.revision.schedule
     const taskAction = meeting?.kind === "calendar_meeting" && schedule.kind === "calendar"
       ? { ...action, instructions: calendarTriggerPrompt({ instructions: action.instructions, trigger: schedule, meeting }) }
-      : action
+      : listenerEvent
+        ? { ...action, instructions: listenerEventPrompt({ instructions: action.instructions, ...listenerEvent }) }
+        : action
     const organizationId = claimed.automation.organizationId
     const agentId = claimed.automation.agentId
     const memberId = claimed.actingMemberId ?? claimed.automation.ownerMemberId
@@ -1134,7 +1163,7 @@ export class AutomationService {
       }) } : preamble.length ? { ...taskAction, instructions: [...preamble, taskAction.instructions].join("\n") } : taskAction
       const mcpScopes = agentRun?.mcpScopes ?? (toolPermissions ? [automationRunScope(claimed.run.id)] : [])
       const state = await automationRepository.cloudRunState(claimed.run.id)
-      if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: ["personalAgents"] })
+      if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: eventOnly ? ["personalAgents", "eventOnlyAgentRoutines"] : ["personalAgents"] })
       result = await executor({
         organizationId,
         ownerMemberId: memberId,

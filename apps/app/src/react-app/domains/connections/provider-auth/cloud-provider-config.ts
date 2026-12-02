@@ -84,10 +84,12 @@ export type GatewayConnectProvider = {
   authUrl: string | null;
 };
 
-export const gatewayConnectProviderKey = (provider: { cloudProviderId: string; credentialSetId?: string }) =>
+export type GatewayConnectTarget = Pick<GatewayConnectProvider, "cloudProviderId" | "credentialSetId">;
+
+export const gatewayConnectProviderKey = (provider: GatewayConnectTarget) =>
   provider.credentialSetId ? `${provider.cloudProviderId}:${provider.credentialSetId}` : provider.cloudProviderId;
 
-export function isGatewaySetConnected(provider: GatewayConnectProvider, imported: Record<string, CloudImportedProvider>) {
+export function isGatewaySetConnected(provider: GatewayConnectTarget, imported: Record<string, CloudImportedProvider>) {
   const ready = imported[provider.cloudProviderId];
   if (!ready) return false;
   if (!provider.credentialSetId) return true;
@@ -164,7 +166,7 @@ export const resolveLiveGatewayImportedProviders = (providers: readonly LiveGate
     importedAt: null,
   } satisfies CloudImportedProvider]));
 
-export function isLiveGatewaySetConnected(provider: GatewayConnectProvider, providers: readonly LiveGatewayProvider[]) {
+export function isLiveGatewaySetConnected(provider: GatewayConnectTarget, providers: readonly LiveGatewayProvider[]) {
   const live = providers.find((entry) => entry.id === provider.cloudProviderId);
   if (!live) return false;
   if (provider.credentialSetId) {
@@ -187,7 +189,7 @@ export function resolvePendingGatewaySignIns(input: {
 }
 
 export function isPendingGatewaySignInConnected(
-  provider: GatewayConnectProvider,
+  provider: GatewayConnectTarget,
   snapshot: { liveGatewayProviders: readonly LiveGatewayProvider[] | null; importedCloudProviders: Record<string, CloudImportedProvider> },
 ) {
   return snapshot.liveGatewayProviders === null
@@ -209,7 +211,7 @@ export function pendingGatewayModelOptions(providers: readonly GatewayConnectPro
 }
 
 export function isGatewayModelReady(
-  provider: GatewayConnectProvider,
+  provider: GatewayConnectTarget,
   model: ModelRef,
   snapshot: { importedCloudProviders: Record<string, CloudImportedProvider>; cloudProviderServerSync: { reloadPending: boolean; skippedProviders: Record<string, { cloudProviderId: string; credentialSetId?: string }> } | null; gatewayUsageProviderScope?: number | null },
 ) {
@@ -222,6 +224,8 @@ export function isGatewayModelReady(
 
 export const GATEWAY_CONNECT_POLL_INTERVAL_MS = 10_000;
 export const GATEWAY_CONNECT_POLL_ATTEMPTS = 60;
+export const GATEWAY_CONNECT_SETTLE_INTERVAL_MS = 1_000;
+export const GATEWAY_CONNECT_SETTLE_ATTEMPTS = 30;
 export function subscribeWindowRefocus(wake: () => void): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") return () => {};
   const onVisibility = () => { if (document.visibilityState === "visible") wake(); };
@@ -236,16 +240,20 @@ export function subscribeWindowRefocus(wake: () => void): () => void {
 export const GATEWAY_CONNECT_TIMEOUT_MESSAGE = "Sign-in has not been confirmed. Check the browser, then refresh AI Providers. If consent expired or was canceled, retry sign-in.";
 
 export async function connectGatewayProvider(input: {
-  provider: GatewayConnectProvider;
+  provider: GatewayConnectTarget;
   startOAuth: (providerId: string, credentialSetId?: string, signal?: AbortSignal) => Promise<{ authorizationUrl: string }>;
   signal: AbortSignal;
   openUrl: (url: string) => void | Promise<void>;
   resync: () => Promise<unknown>;
   isConnected: () => boolean;
+  isSignedIn?: () => boolean;
+  settle?: () => Promise<unknown>;
   wait?: (ms: number) => Promise<void>;
   subscribeWake?: (wake: () => void) => () => void;
   pollIntervalMs?: number;
   attempts?: number;
+  settleIntervalMs?: number;
+  settleAttempts?: number;
 }): Promise<boolean> {
   if (input.signal.aborted) return false;
   const { authorizationUrl } = await input.startOAuth(input.provider.cloudProviderId, input.provider.credentialSetId, input.signal);
@@ -272,6 +280,9 @@ export async function connectGatewayProvider(input: {
   }));
   const attempts = input.attempts ?? GATEWAY_CONNECT_POLL_ATTEMPTS;
   const interval = input.pollIntervalMs ?? GATEWAY_CONNECT_POLL_INTERVAL_MS;
+  const settleInterval = input.settleIntervalMs ?? GATEWAY_CONNECT_SETTLE_INTERVAL_MS;
+  const settleAttempts = input.settleAttempts ?? GATEWAY_CONNECT_SETTLE_ATTEMPTS;
+  let settled = false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (input.signal.aborted) return false;
     await wait(interval);
@@ -283,6 +294,19 @@ export async function connectGatewayProvider(input: {
     }
     if (input.signal.aborted) return false;
     if (input.isConnected()) return true;
+    if (settled || !input.settle || !input.isSignedIn?.()) continue;
+    settled = true;
+    for (let check = 0; check < settleAttempts; check += 1) {
+      await wait(settleInterval);
+      if (input.signal.aborted) return false;
+      try {
+        await input.settle();
+      } catch {
+        continue;
+      }
+      if (input.signal.aborted) return false;
+      if (input.isConnected()) return true;
+    }
   }
   return false;
 }

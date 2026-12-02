@@ -36,8 +36,8 @@ import { recordWorkbotTelemetry, workbotTelemetrySchema, workbotTelemetryService
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { WORKBOT_OAUTH_CLIENT_ID, workbotOrigin } from "./config.js"
 import { cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushDecisionInputSchema } from "@openwork/types/den/cloud-coding"
-import { cloudCodingApprovalView, decideCloudCodingApproval, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
-import { recordGatewayEvent } from "../cloud-coding/gateway/audit.js"
+import { cloudCodingApprovalView, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
+import { decideAndSyncCloudCodingApproval } from "../cloud-coding/gateway/service.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { headlessRunTokenId } from "../mcp/headless-run-token.js"
 import { workbotConnectRequestSchema } from "./connect-return-schema.js"
@@ -48,6 +48,8 @@ import { activationEventRequestSchema } from "@openwork/types/den/activation"
 import { activationResponseSchema } from "../routes/me/activation.js"
 import { readActivationState, recordActivationEvent } from "../activation.js"
 import { remoteDeviceListResponseSchema, remoteDeviceWorkbotReportSchema } from "@openwork/types/den/remote-devices"
+import { memberSessionListResponseSchema } from "@openwork/types/den/remote-sessions"
+import { listMemberRemoteSessions } from "../mcp/remote-session-capabilities.js"
 import { listMemberRemoteDevices, reportWorkbotComputer } from "../remote-devices.js"
 
 type WorkbotRouteOptions = DescribeRouteOptions & { "x-mcp": false }
@@ -60,6 +62,7 @@ const sessionSchema = z.object({
   enabled: z.boolean(),
   canSchedule: z.boolean(),
   computer: z.boolean().optional(),
+  workbotDifferently: z.boolean().optional(),
   browser: z.boolean().optional(),
   browserDemonstrations: z.boolean().optional(),
   browserRecovery: z.boolean().optional(),
@@ -90,6 +93,7 @@ const sessionSchema = z.object({
   quietCalendar: z.boolean().optional(),
   calmChat: z.boolean().optional(),
   devices: z.boolean().optional(),
+  conversationMentions: z.boolean().optional(),
   commandPalette: z.boolean().optional(),
   model: z.string().nullable().optional(),
   verifyModel: z.boolean().optional(),
@@ -333,8 +337,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     const scope = await workbotPushApprovalScope(c, true)
     if (scope instanceof Response) return scope
     const { decision } = c.req.valid("json")
-    const approval = await decideCloudCodingApproval(scope, c.req.param("approvalId"), decision,
-      (tx, row) => recordGatewayEvent(tx, auditChangeCapture(c), decision === "allow_once" ? "cloud_coding.push.approved" : "cloud_coding.push.denied", row))
+    const approval = await decideAndSyncCloudCodingApproval(scope, c.req.param("approvalId"), decision, auditChangeCapture(c))
     if (!approval) return c.json(pushApprovalNotFound, 404)
     if (approval === "not_pending") return c.json({ error: "approval_not_pending", message: "This push approval is no longer waiting for a decision." }, 409)
     return c.json(await cloudCodingApprovalView(approval))
@@ -446,26 +449,27 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         organization: { id: organization.id, name: organization.name, brandAppName: workbot.name },
         memberId,
         enabled: on,
-        computer: features.remoteComputers,
-        browser: features.remoteComputers,
+        computer: true,
+        workbotDifferently: on && features.workbotDifferently,
+        browser: true,
         browserRecovery: env.features.deployment === "cloud",
-        browserDemonstrations: features.browserDemonstrations && features.remoteComputers,
-        browserLiveView: features.remoteComputers,
+        browserDemonstrations: features.browserDemonstrations,
+        browserLiveView: true,
         canSchedule,
         calendar: on,
-        documents: on && features.workbotDocuments,
+        documents: on,
         nativeDictation: true,
-        workspaceAssistant: on && features.workbotWorkspaceAssistant,
-        guidedNavigation: on && features.workbotWorkspaceAssistant,
+        workspaceAssistant: on,
+        guidedNavigation: on,
         driveFiles: true,
         accountMenu: true,
         workingStatus: true,
         quickReply: true,
-        browserChat: features.remoteComputers,
+        browserChat: true,
         instantOpen: true,
         profileSheet: true,
         centeredProfile: true,
-        browserPreview: features.remoteComputers,
+        browserPreview: true,
         remoteTasks: true,
         profileNav: true,
         quietCalendar: true,
@@ -476,14 +480,15 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         profileComputers: true,
         deviceActivity: true,
         openworkApps: true,
-        calmChat: features.workbotCalmChat,
+        calmChat: true,
         devices: on,
+        conversationMentions: on && features.conversationMentions,
         commandPalette: true,
         model,
         gatewayModels: true,
         stepTurns: true,
         sessionCells: true,
-        mobile: features.workbotMobile,
+        mobile: true,
       })
     },
   )
@@ -566,6 +571,30 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const actor = await devicesFor(c, false)
       if (actor instanceof Response) return actor
       return c.json({ devices: await listMemberRemoteDevices(actor, { canManageShared: false }) })
+    },
+  )
+  app.get(
+    "/v1/workbot/sessions",
+    describeWorkbotRoute({
+      tags: ["Workbot"], operationId: "listWorkbotSessions", "x-mcp": false,
+      summary: "The member's conversations across their enabled devices, for Workbot @ mentions",
+      description: "For the Workbot app only. With a live Workbot member token (read scope) and conversationMentions enabled, returns the same list as GET /v1/sessions for the token's organization and member, honoring the existing organization ceiling, per-computer owner choice, and disconnected-computer rules.",
+      responses: { 200: jsonResponse("The member's computers and sessions.", memberSessionListResponseSchema), ...deviceResponses },
+    }),
+    tokenRoute,
+    async (c) => {
+      c.header("Cache-Control", "no-store")
+      const resolved = await resolveMember(c)
+      if (resolved instanceof Response) return resolved
+      const auditBlocked = await attributeWorkbot(c, resolved)
+      if (auditBlocked) return auditBlocked
+      if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
+      if (!resolved.features.conversationMentions) return c.json({ error: "feature_disabled" }, 404)
+      markFeaturesUsed({ organizationId: resolved.organization.id, memberId: normalizeDenTypeId("member", resolved.memberId), keys: ["conversationMentions"] })
+      return c.json(memberSessionListResponseSchema.parse(await listMemberRemoteSessions({
+        organizationId: resolved.organization.id,
+        userId: resolved.user.id,
+      })))
     },
   )
   app.post(
@@ -747,9 +776,6 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const inner = c.req.path.slice("/v1/workbot/documents".length)
       const editor = /^\/v1\/documents\/(?:google-drive|microsoft-365)\/files\/[A-Za-z0-9_-]{1,512}\/(editor|content|metadata)$/.exec(inner)
       if (inner !== "/v1/capabilities/google-workspace/drive-files" && inner !== "/v1/documents/microsoft-365/files" && !editor) return c.json({ error: "not_found" }, 404)
-      const features = resolved.features
-      if (editor?.[1] === "metadata" && !features.workbotWorkspaceAssistant) return c.json({ error: "feature_disabled", message: "Opening document links is off for this workspace." }, 403)
-      if (!features.workbotDocuments) return c.json({ error: "workbot_documents_not_enabled", message: "Documents is off for this workspace." }, 403)
       if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
       const url = new URL(c.req.url)
       const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId }) })

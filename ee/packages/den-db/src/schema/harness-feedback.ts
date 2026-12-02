@@ -7,6 +7,9 @@ export const HARNESS_FEEDBACK_STATES: readonly ["pending", "classified", "reject
   ["pending", "classified", "rejected", "needs_review"]
 export const HARNESS_FEEDBACK_NOTIFY_STATES: readonly ["pending", "delivered", "failed"] = ["pending", "delivered", "failed"]
 
+export const HARNESS_FEEDBACK_THEMES: readonly ["secrets", "browser", "computer_use", "connections", "sessions", "automations", "files", "skills", "artifacts", "app", "other"] =
+  ["secrets", "browser", "computer_use", "connections", "sessions", "automations", "files", "skills", "artifacts", "app", "other"]
+
 export const HarnessFeedbackOrganizationTable = mysqlTable("harness_feedback_organization", {
   organizationId: denTypeIdColumn("organization", "organization_id").primaryKey(),
   enabledBy: denTypeIdColumn("user", "enabled_by").notNull(),
@@ -25,6 +28,7 @@ export const HarnessFeedbackGroupTable = mysqlTable("harness_feedback_group", {
   organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
   fingerprint: varchar("fingerprint", { length: 128 }).notNull(),
   title: varchar("title", { length: 255 }).notNull(),
+  theme: varchar("theme", { length: 24, enum: HARNESS_FEEDBACK_THEMES }),
   category: varchar("category", { length: 64 }),
   surface: varchar("surface", { length: 24, enum: HARNESS_FEEDBACK_SURFACES }).notNull(),
   tool: varchar("tool", { length: 80 }),
@@ -36,6 +40,11 @@ export const HarnessFeedbackGroupTable = mysqlTable("harness_feedback_group", {
   notifyLeaseOwner: varchar("notify_lease_owner", { length: 64 }),
   notifyLeaseExpiresAt: timestamp("notify_lease_expires_at", { fsp: 3 }),
   notifiedAt: timestamp("notified_at", { fsp: 3 }),
+  linearIssueId: varchar("linear_issue_id", { length: 64 }),
+  linearIssueIdentifier: varchar("linear_issue_identifier", { length: 32 }),
+  linearIssueUrl: varchar("linear_issue_url", { length: 512 }),
+  linearReportCount: int("linear_report_count").notNull().default(0),
+  linearPendingReportCount: int("linear_pending_report_count"),
 }, (t) => [
   uniqueIndex("harness_feedback_group_org_fingerprint").on(t.organizationId, t.fingerprint),
   index("harness_feedback_group_org_seen").on(t.organizationId, t.lastSeenAt),

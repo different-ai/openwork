@@ -3,7 +3,6 @@ import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
 import type { QuestionInfo } from "@opencode-ai/sdk/v2/client";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, HelpCircle, X } from "lucide-react";
 
-import { markFeatureUsed } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { t } from "@/i18n";
@@ -190,7 +189,6 @@ export function QuestionPanel(props: QuestionPanelProps) {
   }, [draftKey, state, collapsed]);
 
   const changeCollapsed = (next: boolean) => {
-    if (next) markFeatureUsed("questionMinimize");
     setCollapsed(next);
   };
   const handleCollapseChord = useEffectEvent((event: KeyboardEvent) => {

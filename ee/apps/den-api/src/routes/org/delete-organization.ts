@@ -86,6 +86,7 @@ import {
   PermissionSetTable,
   PermissionSetMemberTable,
   PermissionSetTeamTable,
+  PersonalAgentSlackChannelTable,
   PluginAccessGrantTable,
   PluginConfigObjectTable,
   PluginMcpRequirementBindingTable,
@@ -102,6 +103,7 @@ import {
   TelemetryEventTable,
   TelemetrySessionDimensionTable,
   WorkerBundleTable,
+  CloudComputerGrantTable,
   WorkerInstanceTable,
   WorkerTable,
   WorkerTokenTable,
@@ -124,6 +126,10 @@ import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { deleteOrganizationAgentPermissions } from "../../agent-permissions.js"
+import { deleteOrganizationManagedOpencodeConfigs } from "../../managed-opencode-configs.js"
+import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteOrganizationOrgSecrets } from "../../secrets/cleanup.js"
+import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
 import { deleteOrganizationFeatureIntroStates } from "../../feature-intros.js"
@@ -530,8 +536,10 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(CloudRuntimeInstanceTable).where(inArray(CloudRuntimeInstanceTable.worker_id, workerIds))
           await tx.delete(DaytonaSandboxTable).where(inArray(DaytonaSandboxTable.worker_id, workerIds))
           await tx.delete(WorkerTokenTable).where(inArray(WorkerTokenTable.worker_id, workerIds))
+          await tx.delete(CloudComputerGrantTable).where(inArray(CloudComputerGrantTable.worker_id, workerIds))
           await tx.delete(WorkerBundleTable).where(inArray(WorkerBundleTable.worker_id, workerIds))
         }
+        await tx.delete(PersonalAgentSlackChannelTable).where(eq(PersonalAgentSlackChannelTable.organization_id, organizationId))
 
         const teamIds = (await tx
           .select({ id: TeamTable.id })
@@ -664,6 +672,10 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
 
         await tx.delete(DesktopPolicyMemberTable).where(eq(DesktopPolicyMemberTable.organizationId, organizationId))
         await deleteOrganizationAgentPermissions(tx, organizationId)
+        await deleteOrganizationManagedOpencodeConfigs(tx, organizationId)
+        await deleteComputerTeamGrants(tx, organizationId)
+        await deleteOrganizationOrgSecrets(tx, organizationId)
+        await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)
         await deleteOrganizationPrompts(tx, organizationId)

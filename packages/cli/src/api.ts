@@ -71,7 +71,9 @@ function rejectedCredential(session: Session): string {
 }
 
 async function send(io: Io, session: Session, method: string, path: string, body?: unknown): Promise<RawResponse> {
-  const response = await rawRequest(io, session.baseUrl, path, { method, body, headers: authHeaders(session) })
+  const headers = authHeaders(session)
+  if (method === "GET" && path.endsWith("/routines")) headers["x-openwork-automation-schedule-kinds"] = "once,daily,weekly,interval,calendar,event"
+  const response = await rawRequest(io, session.baseUrl, path, { method, body, headers })
   if (response.status === 401) throw new CliError("not_signed_in", rejectedCredential(session), response.body)
   if (response.status >= 400) throw new ApiError(response.status, response.body)
   return response
@@ -85,4 +87,68 @@ export async function api(io: Io, session: Session, method: string, path: string
 export async function apiText(io: Io, session: Session, path: string): Promise<{ text: string; headers: Headers }> {
   const response = await send(io, session, "GET", path)
   return { text: response.text, headers: response.headers }
+}
+
+const BINARY_TIMEOUT_MS = 300_000
+
+async function parseErrorBody(response: Response): Promise<unknown> {
+  const answer = await response.text()
+  if (!answer) return null
+  try {
+    return JSON.parse(answer)
+  } catch {
+    return { message: answer.slice(0, 500) }
+  }
+}
+
+/** A signed-in download that may return JSON or binary bytes (such as a config .zip archive). */
+export async function apiBinary(
+  io: Io,
+  session: Session,
+  path: string,
+  options: { accept?: string } = {},
+): Promise<{ bytes: Uint8Array; contentType: string; headers: Headers }> {
+  let response: Response
+  try {
+    response = await io.fetch(`${session.baseUrl}${path}`, {
+      method: "GET",
+      headers: {
+        origin: session.baseUrl,
+        ...(options.accept ? { accept: options.accept } : {}),
+        ...authHeaders(session),
+      },
+      signal: AbortSignal.timeout(BINARY_TIMEOUT_MS),
+    })
+  } catch (error) {
+    const reason = error instanceof Error && error.name === "TimeoutError" ? "request timed out" : error instanceof Error ? error.message : String(error)
+    throw new CliError("network_error", `Could not reach ${session.baseUrl}: ${reason}`)
+  }
+  if (response.status === 401) throw new CliError("not_signed_in", rejectedCredential(session), await parseErrorBody(response))
+  if (response.status >= 400) throw new ApiError(response.status, await parseErrorBody(response))
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  return { bytes, contentType: (response.headers.get("content-type") ?? "").toLowerCase(), headers: response.headers }
+}
+
+/** Uploads raw bytes (application/octet-stream) to an authenticated endpoint. */
+export async function apiPutBinary(io: Io, session: Session, path: string, bytes: Uint8Array): Promise<unknown> {
+  let response: Response
+  try {
+    response = await io.fetch(`${session.baseUrl}${path}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        origin: session.baseUrl,
+        ...authHeaders(session),
+      },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(BINARY_TIMEOUT_MS),
+    })
+  } catch (error) {
+    const reason = error instanceof Error && error.name === "TimeoutError" ? "request timed out" : error instanceof Error ? error.message : String(error)
+    throw new CliError("network_error", `Could not reach ${session.baseUrl}: ${reason}`)
+  }
+  const body = await parseErrorBody(response)
+  if (response.status === 401) throw new CliError("not_signed_in", rejectedCredential(session), body)
+  if (response.status >= 400) throw new ApiError(response.status, body)
+  return body
 }

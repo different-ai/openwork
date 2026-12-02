@@ -1,3 +1,5 @@
+import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
+import type { GatewayModelAuthorization } from "@/app/types";
 import type { UIMessage } from "ai";
 import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, type AutoAccessWall } from "@/app/lib/inference-access";
 import { parseGatewayUsageError, gatewayUsageErrorEvidenceSchema, type GatewayUsageErrorEvidence } from "../../cloud/gateway-usage-state";
@@ -28,6 +30,7 @@ export type OpencodeSessionErrorPresentation = {
   technicalDetails: string;
   recoveryPrompt: string | null;
   connectUrl?: string | null;
+  gatewayAuthorization?: GatewayModelAuthorization;
   gatewayUsage?: GatewayUsageErrorEvidence;
   openworkModelsLimit?: OpenWorkModelsLimit;
   autoAccessWall?: AutoAccessWall;
@@ -212,7 +215,13 @@ function errorDescription(kind: OpencodeSessionErrorKind, gatewayAuth: GatewayAu
   return null;
 }
 
-type GatewayAuthRequired = { connectUrl: string | null; message: string | null };
+type GatewayAuthRequired = { authorization?: GatewayModelAuthorization; message: string | null };
+
+function readGatewayAuthorization(cloudProviderId: unknown, credentialSetId: unknown): GatewayModelAuthorization | undefined {
+  if (typeof cloudProviderId !== "string" || !/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(cloudProviderId)
+    || typeof credentialSetId !== "string" || !/^gcs_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(credentialSetId)) return undefined;
+  return { cloudProviderId, credentialSetId };
+}
 
 function detectGatewayAuthRequired(error: unknown, fields: { message: string | null; code: string | null; responseBody: string | null }): GatewayAuthRequired | null {
   const haystack = [fields.message, fields.responseBody, safeStringify(error)].filter(Boolean).join("\n");
@@ -226,14 +235,13 @@ function detectGatewayAuthRequired(error: unknown, fields: { message: string | n
       const body = recordValue(parsed, "error");
       if (recordValue(body, "code") !== GATEWAY_AUTH_REQUIRED_ERROR_CODE) continue;
       return {
-        connectUrl: null,
+        authorization: readGatewayAuthorization(recordValue(body, "provider_id"), recordValue(body, "credential_set_id")),
         message: firstStringValue([body], ["message"]),
       };
     } catch {
     }
   }
   return {
-    connectUrl: null,
     message: fields.code === GATEWAY_AUTH_REQUIRED_ERROR_CODE ? fields.message : null,
   };
 }
@@ -381,7 +389,7 @@ function providerCredentialCopy(fields: ReturnType<typeof sessionErrorFields>) {
   const signals = evidence.filter((value): value is string => typeof value === "string" && value.length <= 256)
     .map((value) => value.trim().toLowerCase().replace(/[.!]$/, ""));
   if (signals.some((value) => ["token refresh failed: 401", "oauth token refresh failed", "oauth refresh failed"].includes(value))) {
-    return { title: "Your provider sign-in couldn’t be renewed", description: "Sign in to your provider again in model settings." };
+    return { signIn: true, title: "Your provider sign-in couldn’t be renewed", description: "Sign in to your provider again in model settings." };
   }
   if (signals.some((value) => ["api key expired", "api key has expired", "api_key_expired", "expired_api_key"].includes(value))) {
     return { title: "Your API key has expired", description: "Replace your API key in model settings." };
@@ -425,7 +433,9 @@ function technicalErrorDetails(error: unknown, fallback: string, fields: ReturnT
   return normalizeErrorText(serialized && serialized !== "{}" ? serialized : fallback, { cap: 1_500 }).display;
 }
 
-export function presentOpencodeSessionError(error: unknown, fallback = "Session failed"): OpencodeSessionErrorPresentation {
+export function presentOpencodeSessionError(
+  error: unknown, fallback = "Session failed", failedModel?: { providerID?: string | null; modelID?: string | null },
+): OpencodeSessionErrorPresentation {
   const wall = autoAccessWallFromError(error);
   if (wall) {
     const copy = autoWallCopy(wall, true);
@@ -441,16 +451,21 @@ export function presentOpencodeSessionError(error: unknown, fallback = "Session 
   const kind = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
   const fallbackTitle = normalizeSessionError(fields.message ?? defaultErrorMessage(fields.name, fallback));
   const credentialCopy = kind === "provider-credentials" ? providerCredentialCopy(fields) : null;
+  const canSignIn = kind === "gateway-auth-required" || (kind === "provider-credentials" && (!credentialCopy || credentialCopy.signIn));
+  const authorization = canSignIn
+    ? gatewayAuth?.authorization ?? readGatewayAuthorization(failedModel?.providerID, gatewayModelCredentialSetId(failedModel?.modelID))
+    : undefined;
   return {
     kind,
     title: openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
-    description: gatewayProviderAuth?.message ?? credentialCopy?.description
+    description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? "Select Connect to sign in, then retry." : credentialCopy?.description)
       ?? (gatewayUsageLimit?.providerLimit ? "Your limit for this provider is used up. Choose a model from another provider, or wait for it to reset." : null)
       ?? (kind === "config-invalid" ? describeOpencodeConfigError(error) ?? fields.message : null)
       ?? errorDescription(kind, gatewayAuth),
     technicalDetails: kind === "gateway-selection-required" ? "Error code: gateway_selection_required\nStatus: 409" : gatewayAuth ? "Error code: openwork_auth_required\nStatus: 401" : technicalErrorDetails(error, fallback, fields),
     recoveryPrompt: errorRecoveryPrompt(kind),
-    ...(gatewayAuth ? { connectUrl: gatewayAuth.connectUrl } : {}),
+    ...(gatewayAuth ? { connectUrl: null } : {}),
+    ...(authorization ? { gatewayAuthorization: authorization } : {}),
     ...(gatewayUsage ? { gatewayUsage, providerId: fields.provider } : {}),
     ...(openworkModelsLimit ? { openworkModelsLimit } : {}),
   };
@@ -472,7 +487,7 @@ export function sessionErrorPresentationFromUIMessage(message: UIMessage): Openc
     ? (metadata as { sessionError?: unknown }).sessionError
     : null;
   if (!sessionError || typeof sessionError !== "object") return null;
-  const candidate = sessionError as Partial<OpencodeSessionErrorPresentation>;
+  const candidate: Partial<OpencodeSessionErrorPresentation> = { ...sessionError };
   if (
     typeof candidate.kind !== "string" ||
     typeof candidate.title !== "string" ||
@@ -487,5 +502,8 @@ export function sessionErrorPresentationFromUIMessage(message: UIMessage): Openc
   if (candidate.gatewayUsage !== undefined && !gatewayUsageErrorEvidenceSchema.safeParse(candidate.gatewayUsage).success) return null;
   if (candidate.openworkModelsLimit !== undefined && !openWorkModelsLimitSchema.safeParse(candidate.openworkModelsLimit).success) return null;
   if (candidate.providerId !== undefined && candidate.providerId !== null && typeof candidate.providerId !== "string") return null;
+  if (candidate.gatewayAuthorization !== undefined) {
+    candidate.gatewayAuthorization = readGatewayAuthorization(candidate.gatewayAuthorization?.cloudProviderId, candidate.gatewayAuthorization?.credentialSetId);
+  }
   return candidate as OpencodeSessionErrorPresentation;
 }

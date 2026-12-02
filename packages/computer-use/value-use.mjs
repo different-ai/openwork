@@ -5,6 +5,7 @@
 // `[secret]`. Nothing here writes a value to a log or an error, and every file it writes is removed before it
 // returns.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -126,7 +127,18 @@ export function useTarget(use) {
   const request = /** @type {UseRequest} */ (use.request);
   const url = new URL(request.url);
   const seal = request.seal?.map((entry) => ({ name: entry.name, from: entry.from, for: entry.for ?? url.origin }));
-  return { kind: /** @type {const} */ ("request"), method: request.method, url: `${url.origin}${url.pathname}`, origin: url.origin, ...(seal ? { seal } : {}) };
+  return { kind: /** @type {const} */ ("request"), method: request.method, url: `${url.origin}${url.pathname}`, origin: url.origin, digest: requestDigest(request), ...(seal ? { seal } : {}) };
+}
+
+/**
+ * One digest of everything a request sends, with each value still a {{NAME}} place: its method, its whole address
+ * with the query, every header and the body. Two requests share it only when they are the same request, so an
+ * "Always" given to one covers no other.
+ * @param {UseRequest} request
+ */
+export function requestDigest(request) {
+  const headers = Object.entries(request.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  return createHash("sha256").update(JSON.stringify([request.method, new URL(request.url).href, headers, request.body ?? null])).digest("hex");
 }
 
 /**

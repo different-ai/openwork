@@ -1,10 +1,11 @@
 import type { PersonalAgentDetail, PersonalAgentRequest } from "@openwork/types/den/personal-agents";
-import { ShieldCheck, ShieldX } from "lucide-react";
 
 import { t } from "@/i18n";
 import { ToolApprovalCard } from "@/react-app/design-system/tool-approval-card";
 
-import { requestConnectionName, requestToolTitle, shouldRerunAfterToolDecision, toolRequestReceipt, toolRequestRerunLine, toolRequestWaitingLine } from "./agent-permission-words";
+import { requestConnectionName, requestToolTitle, shouldRerunAfterToolDecision, toolRequestWaitingLine } from "./agent-permission-words";
+import { AgentToolReceipts } from "./agent-tool-receipts";
+import { toolReceipt } from "./agent-tool-receipts-model";
 import type { AgentsRuntime } from "./agents-runtime";
 import { AgentConnectionLogo } from "./agent-connection-logo";
 import { useAgentToolsQuery, useDecideAgentToolRequest } from "./use-agent-permissions";
@@ -19,15 +20,20 @@ export function canDecideAgentToolRequest(request: PersonalAgentRequest): boolea
     && request.canDecide.some((choice) => choice !== "approve");
 }
 
-export function AgentToolDecision({ runtime, agent, request, onAllowed, onChooseTools }: {
+export function AgentToolDecision({ runtime, agent, request, onAllowed, onDecided, onChooseTools }: {
   runtime: AgentsRuntime;
   agent: PersonalAgentDetail;
   request: PersonalAgentRequest;
   onAllowed?: () => void;
+  onDecided?: (allowed: boolean) => void;
   onChooseTools?: () => void;
 }) {
   const decision = useDecideAgentToolRequest(runtime, agent.agent.id, request.id, (updated, choice) => {
-    if (choice === "turn_on" ? updated.status === "always_allowed" && updated.requestedByCaller : shouldRerunAfterToolDecision(updated, choice)) onAllowed?.();
+    const allowed = choice === "turn_on"
+      ? updated.status === "always_allowed" && updated.requestedByCaller
+      : shouldRerunAfterToolDecision(updated, choice);
+    onDecided?.(allowed);
+    if (allowed) onAllowed?.();
   });
   const name = agent.agent.name;
   const connectorAccess = request.connectorAccess === true;
@@ -67,30 +73,13 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onChoose
 }
 
 export function AgentToolReceipt({ agent, request, answered = false }: { agent: PersonalAgentDetail; request: PersonalAgentRequest; answered?: boolean }) {
-  const connection = requestConnectionName(request);
   if (request.status === "awaiting_owner") {
-    return <p data-agent-ask={request.id} role="status" className="text-xs leading-relaxed text-dls-secondary">{t("agents.connector_ask_waiting", { connection })}</p>;
+    return <p data-agent-ask={request.id} role="status" className="text-xs leading-relaxed text-dls-secondary">{t("agents.connector_ask_waiting", { connection: requestConnectionName(request) })}</p>;
   }
   if (request.status === "pending") {
     const waiting = toolRequestWaitingLine(request, agent.owner);
     return waiting ? <p data-agent-ask={request.id} className="text-xs leading-relaxed text-dls-secondary">{waiting}</p> : null;
   }
-  const name = agent.agent.name;
-  const connectorAccess = request.connectorAccess === true;
-  const deniedByYou = agent.role === "owner" && request.decidedBy?.memberId === agent.agent.ownerMemberId;
-  const receipt = connectorAccess && request.status === "always_allowed" && (!request.toolName || (request.connectionId !== null && agent.revision.toolPolicy.connections[request.connectionId] === "allow"))
-    ? t("agents.connector_ask_enabled", { connection, agent: name })
-    : toolRequestReceipt(request.toolName || !connectorAccess ? request : { ...request, toolTitle: connection }, name, deniedByYou);
-  if (!receipt) return null;
-  const Shield = request.status === "denied" ? ShieldX : ShieldCheck;
-  const next = agent.role === "collaborator" || answered ? null : request.runId ? toolRequestRerunLine(request) : null;
-  return (
-    <div data-agent-ask={request.id} data-agent-ask-receipt={request.status} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-dls-secondary">
-      <p className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-dls-border bg-dls-surface px-2.5 py-1 text-dls-text">
-        <Shield aria-hidden="true" className="size-3.5 shrink-0 text-dls-secondary" />
-        <span className="wrap-anywhere">{receipt}</span>
-      </p>
-      {next && <p>{next}</p>}
-    </div>
-  );
+  const receipt = toolReceipt(agent, request);
+  return receipt ? <AgentToolReceipts agent={agent} receipts={[receipt]} answered={answered} /> : null;
 }

@@ -15,7 +15,6 @@ import { appendDomainChanges } from "../../audit/domain/legacy.js"
 import { attributeAuditRequest, auditChangeCapture, auditServiceAttribution, type AuditChangeEventInput } from "../../audit/request-capture.js"
 import { db } from "../../db.js"
 import { organizationFeatureEnabled, requireFeature, type FeatureKey } from "../../features.js"
-import { markFeaturesUsed } from "../../feature-usage.js"
 import { awsRelease, managedDeploymentApiOrigin } from "../../managed-deployments/config.js"
 import {
   approvalClaimed, canonicalJson, configurationBasis, configurationChangeRecord, configurationRevision, recordedConfiguration, withdrawConfigurationChange,
@@ -36,24 +35,24 @@ const MESSAGES = {
   installer_unknown: "OpenWork can't tell which installer this deployment runs. Update the deployment, then edit the configuration.",
   installer_unavailable: "This deployment's installer can't be run again exactly as it was installed. Update the deployment when a newer version is available, then edit the configuration.",
   gateway_needs_current_installer: "The gateway runtime can be turned on only from the currently published installer. Update the deployment; Update can turn it on in the same step.",
+  email_needs_current_installer: "Outbound email can be set only from the currently published installer. Update the deployment, then edit the configuration.",
   configuration_changed: "This deployment changed since you opened it. Check the current values and try again.",
   release_not_configured: "OpenWork's installer isn't configured. Ask your OpenWork operator.",
 }
 const FEATURE_OFF = "Configuration changes aren't turned on for this workspace. Ask your OpenWork contact."
-const GATEWAY_FEATURE_OFF = "The gateway runtime isn't enabled for this workspace. Ask your OpenWork operator."
 
 type RefusalStatus = 400 | 404 | 409 | 503
 type Refusal = { refused: { status: RefusalStatus; body: { error: string; message: string; field?: DeploymentConfigurationField; feature?: FeatureKey } } }
 type Prepared =
-  | { outcome: "saved" | "withdrawn"; row: DeploymentRow; assistants: boolean }
-  | { outcome: "approval_required"; row: DeploymentRow; run: RunRow; record: ConfigurationChangeRecord; assistants: boolean }
+  | { outcome: "saved" | "withdrawn"; row: DeploymentRow }
+  | { outcome: "approval_required"; row: DeploymentRow; run: RunRow; record: ConfigurationChangeRecord }
 
 function refuse(status: RefusalStatus, error: keyof typeof MESSAGES): Refusal {
   return { refused: { status, body: { error, message: MESSAGES[error] } } }
 }
 
 function featureOff(feature: FeatureKey): Refusal {
-  return { refused: { status: 404, body: { error: "feature_disabled", feature, message: feature === "managedDeploymentAssistants" ? GATEWAY_FEATURE_OFF : FEATURE_OFF } } }
+  return { refused: { status: 404, body: { error: "feature_disabled", feature, message: FEATURE_OFF } } }
 }
 
 function auditConfiguration(configuration: ConfigurationChangeRecord["requested"]) {
@@ -62,7 +61,7 @@ function auditConfiguration(configuration: ConfigurationChangeRecord["requested"
 
 export function registerManagedDeploymentConfigurationRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.post("/v1/managed-deployments/:deploymentId/configuration-changes", operation("Change an installed deployment's configuration", "Prepares a change to an installed AWS deployment at the installer version it already runs: the first administrator email, turning on the gateway runtime, or its cloud computers. Send the complete configuration with the revision it was read at. The answer is the command the owner runs in AWS CloudShell; the deployment's recorded configuration changes only when that approved run has verified health. A new name is saved at once. Sending the recorded configuration while a change awaits approval withdraws it. The address, AWS account, region, hosted zone and network are fixed at installation, and the gateway runtime cannot be turned off.", deploymentConfigurationChangeResultSchema, { mcp: false }, undefined, deploymentConfigurationErrorSchema),
-    orgPermissionRoute("deployments.manage"), requireFeature("managedDeployments", FEATURE_OFF), requireFeature("managedDeploymentConfigUpdates", FEATURE_OFF), paramValidator(deploymentParam), jsonValidator(deploymentConfigurationChangeInputSchema), async (c) => {
+    orgPermissionRoute("deployments.manage"), requireFeature("managedDeployments", FEATURE_OFF), paramValidator(deploymentParam), jsonValidator(deploymentConfigurationChangeInputSchema), async (c) => {
       const org = c.get("organizationContext")
       if (!org) return c.json({ error: "organization_not_found" }, 404)
       const id = c.req.valid("param").deploymentId
@@ -76,15 +75,12 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
         if (!row) return refuse(404, "deployment_not_found")
         const enabled = (key: FeatureKey) => organizationFeatureEnabled(org.organization.id, key, { database: tx, lock: "share", userId: org.currentMember.userId })
         if (!await enabled("managedDeployments")) return featureOff("managedDeployments")
-        if (!await enabled("managedDeploymentConfigUpdates")) return featureOff("managedDeploymentConfigUpdates")
         const runs = await tx.select().from(ManagedDeploymentRunTable).where(eq(ManagedDeploymentRunTable.deployment_id, id))
         const basis = configurationBasis(row, runs, published, now)
         const claimed = runs.find((run) => run.id === row.active_run_id && approvalClaimed(run) && run.expires_at > now) ?? null
         if (basis.lock && !claimed) return basis.lock === "aws_only" ? refuse(400, "configuration_aws_only") : refuse(409, basis.lock)
         const plan = planDeploymentConfigurationChange(recordedConfiguration(row), body.configuration)
         if (!plan.ok) return { refused: { status: 400, body: { error: plan.rejection.code, message: plan.rejection.message, ...(plan.rejection.field ? { field: plan.rejection.field } : {}) } } }
-        const assistants = plan.needsAssistantsFeature
-        if (assistants && !await enabled("managedDeploymentAssistants")) return featureOff("managedDeploymentAssistants")
 
         const subject = { organizationId: org.organization.id, deploymentId: id, name: plan.next.name }
         const recorded = { ownerEmail: row.owner_email, target: row.target }
@@ -98,7 +94,7 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
         if (claimed) {
           const record = configurationChangeRecord(claimed)
           if (renamed || canonicalJson(record.requested) !== canonicalJson(requested)) return refuse(409, "run_in_progress")
-          return { outcome: "approval_required", row, run: claimed, record, assistants }
+          return { outcome: "approval_required", row, run: claimed, record }
         }
         if (basis.lock) return refuse(409, "run_in_progress")
         const pending = basis.pending ? { run: basis.pending, record: configurationChangeRecord(basis.pending) } : null
@@ -106,7 +102,7 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
         if (pending && pending.run.expires_at > now && canonicalJson(pending.record.requested) === canonicalJson(requested)) {
           if (renamed && !current) return refuse(409, "configuration_changed")
           await save([])
-          return { outcome: "approval_required", row: { ...row, name: plan.next.name }, run: pending.run, record: pending.record, assistants }
+          return { outcome: "approval_required", row: { ...row, name: plan.next.name }, run: pending.run, record: pending.record }
         }
         if (!current) return refuse(409, "configuration_changed")
 
@@ -114,17 +110,18 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
           if (!pending && !renamed) return refuse(400, "no_changes")
           if (!pending) {
             await save([])
-            return { outcome: "saved", row: { ...row, name: plan.next.name }, assistants }
+            return { outcome: "saved", row: { ...row, name: plan.next.name } }
           }
           await withdrawConfigurationChange(tx, row, pending.run)
           await save([managedDeploymentConfigurationChangeWithdrawnEvent(subject, {
             recorded: auditConfiguration(recorded), requested: auditConfiguration(pending.record.requested), changes: pending.record.changes,
             runId: pending.run.id, installerVersion: pending.run.version,
           })])
-          return { outcome: "withdrawn", row: { ...row, name: plan.next.name, active_run_id: pending.record.restoresRunId }, assistants }
+          return { outcome: "withdrawn", row: { ...row, name: plan.next.name, active_run_id: pending.record.restoresRunId } }
         }
 
         if (plan.enablesGateway && !basis.gatewayAvailable) return refuse(409, "gateway_needs_current_installer")
+        if (plan.changesEmail && !basis.gatewayAvailable) return refuse(409, "email_needs_current_installer")
         if (!apiOrigin) return refuse(503, "release_not_configured")
         if (basis.active && basis.active.state !== "failed" && basis.active.state !== "ready") {
           await tx.update(ManagedDeploymentRunTable).set({ state: "failed" }).where(eq(ManagedDeploymentRunTable.id, basis.active.id))
@@ -146,10 +143,9 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
           recorded: auditConfiguration(recorded), requested: auditConfiguration(requested), changes: record.changes,
           runId, installerVersion: run.version, supersedesRunId: pending?.run.id ?? null,
         })])
-        return { outcome: "approval_required", row: { ...row, name: plan.next.name, active_run_id: runId }, run, record, assistants }
+        return { outcome: "approval_required", row: { ...row, name: plan.next.name, active_run_id: runId }, run, record }
       })
       if ("refused" in result) return c.json(result.refused.body, result.refused.status)
-      if (result.assistants) markFeaturesUsed({ organizationId: org.organization.id, memberId: org.currentMember.id, keys: ["managedDeploymentAssistants"] })
       const signIn = await awsSignInFor(org, db.$primary)
       const deployment = await oneView(result.row, signIn, { primary: true, configuration: true })
       if (result.outcome !== "approval_required") return c.json(deploymentConfigurationChangeResultSchema.parse({ outcome: result.outcome, deployment }))
@@ -185,10 +181,7 @@ export function registerManagedDeploymentConfigurationRoutes<T extends { Variabl
         const now = new Date()
         if (!current || current.kind !== "configure" || current.state !== "awaiting_approval" || current.expires_at <= now) return null
         const record = configurationChangeRecord(current)
-        const enabled = (key: FeatureKey) => organizationFeatureEnabled(deployment.org_id, key, { database: tx, lock: "share", userId: record.requestedBy.userId })
-        if (!await enabled("managedDeployments") || !await enabled("managedDeploymentConfigUpdates")) return null
-        const gateway = [record.previous.target, record.requested.target].map(normalizeAwsTargetForView).some((target) => target.runtimeProfile === "gateway" || assistantsEnabled(target.assistants))
-        if (gateway && !await enabled("managedDeploymentAssistants")) return null
+        if (!await organizationFeatureEnabled(deployment.org_id, "managedDeployments", { database: tx, lock: "share", userId: record.requestedBy.userId })) return null
         if (approvalClaimed(current)) return current.expires_at
         const deadline = new Date(now.getTime() + RUN_LIFETIME_MS)
         await tx.update(ManagedDeploymentRunTable).set({ last_seen_at: now, expires_at: deadline }).where(eq(ManagedDeploymentRunTable.id, runId))

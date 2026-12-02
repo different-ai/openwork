@@ -82,7 +82,7 @@ test("a person keeps a sign-in in their password manager, or pastes it by hand, 
   await step("before: with the feature off, the agent is not told it can fill from a command, and trying runs nothing", async () => {
     await agent.run("session.open", { sessionId });
     if (await probe.has("Not now")) await user.click({ role: "button", label: "Not now" });
-    await user.see({ testId: "session-browser-toggle" }, { timeoutMs: 60_000 });
+    await user.see("composer", { editable: true, timeoutMs: 60_000 });
     tabId = tabHandle(await agent.run("browser.open_url", { url: world.signInUrl, provider: "builtin" }));
     await probe.eventually(() => browser("observe", { tabId }), {
       within: 30_000, label: "the https sign-in page is readable", until: (reply) => reply.ok && String(reply.url).startsWith(world.site),
@@ -119,7 +119,7 @@ test("a person keeps a sign-in in their password manager, or pastes it by hand, 
     const observed = await probe.eventually(() => browser("observe", { tabId }), {
       within: 150_000, label: "the observation offers fill_from", until: (reply) => reply.privateValues === "fill_from",
     });
-    await user.see({ testId: "session-browser-toggle" });
+    await user.see("composer", { editable: true });
     evidence.recordAssertionEvidence("What the agent is told follows the organization's switch",
       `observation says privateValues: ${JSON.stringify(observed.privateValues)}; the app was not restarted or reloaded.`, observed.privateValues === "fill_from");
     expect(observed.privateValues).toBe("fill_from");
@@ -364,7 +364,7 @@ test("a person keeps a sign-in in their password manager, or pastes it by hand, 
     await user.notSee(approvalCard, { timeoutMs: 3_000 });
   });
 
-  await step("after: a program needs a key the person pastes and keeps; asked again in other words for another script there is nothing to paste, the card says the model never sees it, and after Always for this program a third script runs without a card", async () => {
+  await step("after: a program needs a key the person pastes and keeps; asked again in other words for another script there is nothing to paste, the card says the model never sees it, and after Always for this command the same command runs without a card while another script asks again", async () => {
     const apiKey = `made-up-api-key-${world.password.length}-7f3c91e2`;
     const script = (label: string) => ["/bin/sh", "-c", `printf "${label} key=%s length=%s" "$EXAMPLE_API_KEY" "\${#EXAMPLE_API_KEY}"`];
     const run = (ask: string, label: string) => agent.privateValues({ sessionId, args: { values: [{ name: "EXAMPLE_API_KEY", ask }], run: { command: script(label) } } })
@@ -390,23 +390,30 @@ test("a person keeps a sign-in in their password manager, or pastes it by hand, 
     const two = await second;
     await user.notSee(approvalCard, { timeoutMs: 3_000 });
 
-    const three = await run("The Example API key again", "third");
+    const again = await run("The Example API key again", "second");
     const cardsAfter = await countOf('[data-testid="session-computer-request"]');
-    const outputs = [one, two, three].map((reply) => String(reply.output ?? ""));
+    const third = run("The Example API key once more", "third");
+    await user.see(approvalCard, { timeoutMs: 30_000 });
+    const thirdCard = { paste: await rowsBy("paste"), kept: await rowsBy("kept") };
+    await user.click({ testId: "session-computer-credential-allow" });
+    const three = await third;
+    await user.notSee(approvalCard, { timeoutMs: 3_000 });
+    const outputs = [one, two, again, three].map((reply) => String(reply.output ?? ""));
     const hidden = (label: string) => `${label} key=[secret] length=${apiKey.length}`;
     evidence.recordAssertionEvidence(
-      "A key pasted once and kept is found again under its NAME however the agent words it, the card says the model never sees it, and Always for this program stops the repeated cards",
+      "A key pasted once and kept is found again under its NAME however the agent words it, the card says the model never sees it, and Always for this command stops the cards for that command and no other",
       `first card: private paste fields: ${firstCard.paste}, kept rows: ${firstCard.kept}, Always offered: ${firstCard.always.length === 1}, "${firstCard.unseen}"; `
         + `second card, asked for in other words: private paste fields: ${secondCard.paste}, kept rows: ${secondCard.kept}, "${secondCard.into.join(" / ")}", button "${secondCard.always.join("")}", "${secondCard.unseen}"; `
-        + `third script: cards on screen: ${cardsAfter}; the agent got ${JSON.stringify(outputs)}; a reply held the key: ${[one, two, three].some((reply) => JSON.stringify(reply).includes(apiKey))}`,
-      outputs.join("|") === ["first", "second", "third"].map(hidden).join("|") && secondCard.paste === 0 && cardsAfter === 0,
+        + `the same command again: cards on screen: ${cardsAfter}; a third script: asked again with kept rows: ${thirdCard.kept}; the agent got ${JSON.stringify(outputs)}; a reply held the key: ${[one, two, again, three].some((reply) => JSON.stringify(reply).includes(apiKey))}`,
+      outputs.join("|") === ["first", "second", "second", "third"].map(hidden).join("|") && secondCard.paste === 0 && cardsAfter === 0 && thirdCard.kept === 1,
     );
     expect(firstCard).toEqual({ paste: 1, kept: 0, always: [], unseen: "The model never sees this value." });
-    expect(secondCard).toEqual({ paste: 0, kept: 1, always: ["Always for this program in this chat"], into: ["As $EXAMPLE_API_KEY, from what you kept for this chat"],
-      unseen: "The model never sees this value. Always covers any command that starts with sh with this value in this chat." });
+    expect(secondCard).toEqual({ paste: 0, kept: 1, always: ["Always for this command in this chat"], into: ["As $EXAMPLE_API_KEY, from what you kept for this chat"],
+      unseen: "The model never sees this value. Always covers exactly this command with the value you kept, and nothing else." });
     expect(cardsAfter).toBe(0);
-    expect(outputs).toEqual(["first", "second", "third"].map(hidden));
-    expect(JSON.stringify([one, two, three])).not.toContain(apiKey);
+    expect(thirdCard).toEqual({ paste: 0, kept: 1 });
+    expect(outputs).toEqual(["first", "second", "second", "third"].map(hidden));
+    expect(JSON.stringify([one, two, again, three])).not.toContain(apiKey);
   });
 
   const VAULT_KEY = "Vault session key";
@@ -587,7 +594,7 @@ governed("an organization's owner limits private values in Den, and the person's
   const backToChat = async () => {
     await agent.run("route.session");
     await probe.eventually(() => agent.run("session.open", { sessionId }).then(() => true, () => false), { within: 30_000, label: "the chat is open again", until: Boolean });
-    await user.see({ testId: "session-browser-toggle" }, { timeoutMs: 30_000 });
+    await user.see("composer", { editable: true, timeoutMs: 30_000 });
   };
   const freshForm = async () => {
     await backToChat();
@@ -613,10 +620,10 @@ governed("an organization's owner limits private values in Den, and the person's
   const textOf = async (selector: string) => (await probe.dom(selector)).elements.map((element) => element.text.replace(/\s+/g, " ").trim());
   const cards = () => countOf('[data-testid="session-computer-request"]');
   const row = (name: string) => `[data-testid="settings-private-values-${name}"]`;
-  /** Settings › Computer use, read fresh: what is on, what the organization locked, and the lists below. */
+  /** Settings › Permissions, read fresh: what is on, what the organization locked, and the lists below. */
   const settings = async () => {
     await agent.run("settings.panel.open", { panel: "general" });
-    await agent.run("settings.panel.open", { panel: "computer" });
+    await agent.run("settings.panel.open", { panel: "permissions" });
     await user.see({ testId: "settings-private-values-commands" }, { timeoutMs: 30_000 });
     const names = ["commands", "paste", "keep"];
     const on: string[] = [];
@@ -682,7 +689,7 @@ governed("an organization's owner limits private values in Den, and the person's
     await admin.screenshot();
     await agent.run("session.open", { sessionId });
     if (await probe.has("Not now")) await user.click({ role: "button", label: "Not now" });
-    await user.see({ testId: "session-browser-toggle" }, { timeoutMs: 60_000 });
+    await user.see("composer", { editable: true, timeoutMs: 60_000 });
     tabId = tabHandle(await agent.run("browser.open_url", { url: world.signInUrl, provider: "builtin" }));
     await probe.eventually(() => browser("observe", { tabId }), {
       within: 150_000, label: "the sign-in page offers fill_from", until: (reply) => reply.ok && reply.privateValues === "fill_from",

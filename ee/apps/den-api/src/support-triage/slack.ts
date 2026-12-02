@@ -7,10 +7,16 @@ const headings: Record<SlackCategory, string> = { bug: "Possible product bug", e
 
 export const postsToSlack = (category: string): category is SlackCategory => Object.hasOwn(headings, category)
 
+export function supportTriageLinks(webUrl: string, thread: Pick<TriagedThread, "workspaceId" | "plainThreadId">) {
+  return {
+    plainLink: `https://app.plain.com/workspace/${encodeURIComponent(thread.workspaceId)}/thread/${encodeURIComponent(thread.plainThreadId)}/`,
+    adminLink: new URL("/admin/support-triage", webUrl).href,
+  }
+}
+
 export function sendTriagedThread(options: SlackOptions & { webUrl: string }, category: SlackCategory, thread: TriagedThread) {
   const heading = headings[category]
-  const plainLink = `https://app.plain.com/workspace/${encodeURIComponent(thread.workspaceId)}/thread/${encodeURIComponent(thread.plainThreadId)}/`
-  const adminLink = new URL("/admin/support-triage", options.webUrl).href
+  const { plainLink, adminLink } = supportTriageLinks(options.webUrl, thread)
   const details = `${escapeSlack(thread.title)}\nSender domain: ${escapeSlack(thread.senderDomain ?? "Unknown")}`
   return postToSlack(options, {
     ...slackPayload(`${heading}\n${details}\n${escapeSlack(plainLink)}\n${escapeSlack(adminLink)}`),

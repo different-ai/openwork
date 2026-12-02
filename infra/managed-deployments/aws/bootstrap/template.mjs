@@ -33,6 +33,8 @@ const environment = {
   HEADLESS_MODEL_SECRET_ARN: ref("HeadlessModelSecretArn"), HEADLESS_COMPUTER_PROVIDER: ref("HeadlessComputerProvider"),
   HEADLESS_COMPUTER_SECRET_ARN: ref("HeadlessComputerSecretArn"), HEADLESS_COMPUTER_SNAPSHOT: ref("HeadlessComputerSnapshot"),
   DAYTONA_API_URL: ref("DaytonaApiUrl"), DAYTONA_TARGET: ref("DaytonaTarget"),
+  EMAIL_FROM: ref("EmailFrom"), SMTP_HOST: ref("SmtpHost"), SMTP_PORT: ref("SmtpPort"), SMTP_SECURE: ref("SmtpSecure"),
+  SMTP_CREDENTIALS_SECRET_ARN: ref("SmtpCredentialsSecretArn"),
 };
 // Pass only the names a pattern uses, keeping the template small and readable.
 const names = (text) => Object.fromEntries([["Name", tfName], ["Health", healthName]].filter(([key]) => text.includes(`\${${key}}`)));
@@ -225,8 +227,13 @@ const template = {
     HeadlessComputerProvider: { Type: "String", AllowedValues: ["off", "daytona", "freestyle"], Default: "off" },
     HeadlessComputerSecretArn: { Type: "String", Default: "", Description: "Existing plain-string Secrets Manager key ARN for the selected computer provider (Daytona or Freestyle).", AllowedPattern: "(arn:(aws|aws-us-gov|aws-cn):secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})?" },
     HeadlessComputerSnapshot: { Type: "String", Default: "", MaxLength: 255, Description: "Computer snapshot in the Daytona account; required only when the computer provider is Daytona." },
-    DaytonaApiUrl: { Type: "String", Default: "https://app.daytona.io/api", MaxLength: 2048, AllowedPattern: "https://[^/?#@\\s]+(/[^?#@\\s]*)?" },
-    DaytonaTarget: { Type: "String", Default: "us", MaxLength: 80, AllowedPattern: "[a-z0-9][a-z0-9-]{0,79}" },
+    DaytonaApiUrl: { Type: "String", Default: "", MaxLength: 2048, AllowedPattern: "(https://[^/?#@\\s]+(/[^?#@\\s]*)?)?", Description: "Used only when the computer provider is Daytona. Otherwise leave empty: nothing connects to Daytona." },
+    DaytonaTarget: { Type: "String", Default: "", MaxLength: 80, AllowedPattern: "([a-z0-9][a-z0-9-]{0,79})?", Description: "Used only when the computer provider is Daytona." },
+    EmailFrom: { Type: "String", Default: "", MaxLength: 254, Description: "Address invitations and sign-in codes are sent from. Empty leaves outbound email off." },
+    SmtpHost: { Type: "String", Default: "", AllowedPattern: "([a-z0-9][a-z0-9.-]{0,252})?", Description: "SMTP relay hostname, such as an Amazon SES SMTP endpoint." },
+    SmtpPort: { Type: "String", Default: "587", AllowedPattern: "[0-9]{1,5}" },
+    SmtpSecure: { Type: "String", AllowedValues: ["true", "false"], Default: "false", Description: "true connects with TLS (usually port 465); false upgrades with STARTTLS." },
+    SmtpCredentialsSecretArn: { Type: "String", Default: "", Description: "Optional existing Secrets Manager secret ARN whose JSON value has username and password keys.", AllowedPattern: "(arn:(aws|aws-us-gov|aws-cn):secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})?" },
   },
   Conditions: {
     IsGatewayRuntime: { "Fn::Equals": [ref("ManagedRuntimeProfile"), "gateway"] },
@@ -251,6 +258,10 @@ const template = {
     DaytonaSnapshot: {
       RuleCondition: { "Fn::Equals": [ref("HeadlessComputerProvider"), "daytona"] },
       Assertions: [{ Assert: { "Fn::Not": [{ "Fn::Equals": [ref("HeadlessComputerSnapshot"), ""] }] }, AssertDescription: "Daytona computer tools need a computer snapshot in the Daytona account." }],
+    },
+    OutboundEmail: {
+      RuleCondition: { "Fn::Not": [{ "Fn::Equals": [ref("SmtpHost"), ""] }] },
+      Assertions: [{ Assert: { "Fn::Not": [{ "Fn::Equals": [ref("EmailFrom"), ""] }] }, AssertDescription: "Outbound email needs a sender address with its SMTP host." }],
     },
     ExistingNetwork: {
       RuleCondition: { "Fn::Equals": [ref("NetworkMode"), "existing"] },
