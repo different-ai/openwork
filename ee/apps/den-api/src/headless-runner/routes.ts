@@ -6,7 +6,7 @@ import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
 import { attributeAuditRequest, auditServiceAttribution } from "../audit/request-capture.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
-import { organizationFeatureEnabled } from "../features.js"
+import { getOrganizationFeatures } from "../features.js"
 import { tokenRoute } from "../middleware/index.js"
 import { appLogger } from "../observability/logger.js"
 import { jsonResponse } from "../openapi.js"
@@ -81,7 +81,7 @@ export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
       security: [{ headlessRunnerCallbackToken: [] }],
       summary: "Check whether a pilot organization can create Workbot computers in Differently",
       responses: {
-        200: jsonResponse("Current rollout policy.", z.object({ enabled: z.boolean() })),
+        200: jsonResponse("Current rollout policy.", z.object({ enabled: z.boolean(), portable: z.boolean() })),
         400: jsonResponse("Invalid organization.", indexErrorSchema),
         401: jsonResponse("Missing or wrong callback token.", indexErrorSchema),
         404: jsonResponse("Runner callbacks are not configured.", indexErrorSchema),
@@ -99,7 +99,8 @@ export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
       })
       if (!audited.ok) return audited.response
       c.header("Cache-Control", "no-store")
-      return c.json({ enabled: await organizationFeatureEnabled(organization.data, "workbotDifferently", { database: db.$primary }) })
+      const features = await getOrganizationFeatures(organization.data, { database: db.$primary })
+      return c.json({ enabled: features.workbotDifferently, portable: features.portableWorkbotWorkspaces })
     },
   )
   app.post(

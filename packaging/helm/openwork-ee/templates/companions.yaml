@@ -130,6 +130,16 @@ spec:
               value: {{ required "headlessRunner.differently.template is required" .template | quote }}
             - name: HEADLESS_DIFFERENTLY_PORT_MODE
               value: {{ .portMode | quote }}
+            {{- with .contractCommit }}
+            - name: HEADLESS_DIFFERENTLY_CONTRACT_COMMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if or .seedName .seedVersion }}
+            - name: HEADLESS_DIFFERENTLY_SEED_NAME
+              value: {{ required "headlessRunner.differently.seedName is required" .seedName | quote }}
+            - name: HEADLESS_DIFFERENTLY_SEED_VERSION
+              value: {{ required "headlessRunner.differently.seedVersion is required" .seedVersion | quote }}
+            {{- end }}
             {{- include "openwork-ee.companions.secretEnv" (dict "env" "HEADLESS_DIFFERENTLY_API_KEY" "secret" (required "headlessRunner.differently.apiKeySecret is required" .apiKeySecret) "key" .apiKeyKey) | nindent 12 }}
             {{- end }}
             {{- end }}

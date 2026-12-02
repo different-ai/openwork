@@ -14,7 +14,7 @@ import { computerViews, errorMessage, workbotHost } from "./host";
 import { inChat, useWorkbotChat } from "./data";
 import { taskHeader } from "./computer-work";
 
-const viewerSchema = z.union([z.object({ state: z.literal("paused") }), z.object({ state: z.literal("connected"), url: z.string().url(), expiresAt: z.number(), paused: z.boolean() })]);
+const viewerSchema = z.union([z.object({ state: z.literal("paused") }), z.object({ state: z.literal("connected"), url: z.string().url(), expiresAt: z.number(), paused: z.boolean(), workspaceNotice: z.string().optional(), checkpointAt: z.iso.datetime({ offset: true }).optional() })]);
 const button = "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-medium text-[var(--wb-text)] hover:bg-[var(--wb-chip)] disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-[var(--wb-focus)]";
 
 type ComputerView = "browser" | "computer";
@@ -88,6 +88,8 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
   const [replacing, setReplacing] = useState(false);
   useEffect(() => { setReplacing(false); }, [chat, view, task?.id]);
   const [starting, setStarting] = useState(false);
+  const [workspaceNotice, setWorkspaceNotice] = useState<string | undefined>();
+  useEffect(() => { setWorkspaceNotice(undefined); }, [chat]);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [changing, setChanging] = useState(false);
@@ -143,6 +145,7 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
       agentPaused: setAgentPaused,
       connected: () => { deniedRef.current = false; setDenied(false); setConnected(true); setReconnecting(false); setUpdating(false); setReplacing(false); setStarting(false); setError(null); },
       starting: () => setStarting(true),
+      workspaceNotice: setWorkspaceNotice,
       reconnecting: () => { if (previewEnabled && !deniedRef.current) { captureFrame(target, captureKey.current); setSnapshot(lastFrame(glimpseKey(chat, view, frameTask))); } setConnected(false); setReconnecting(true); },
       updating: () => { setConnected(false); setUpdating(true); },
       replacing: () => { setConnected(false); setReplacing(true); },
@@ -239,6 +242,7 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
       </div>
     </header>
     {shareError || shared ? <p role="status" className="px-4 py-1 text-[12px] text-[var(--wb-muted)]">{shareError ?? "Link copied"}</p> : null}
+    {workspaceNotice && !denied ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--wb-muted)]">{workspaceNotice}</p> : null}
     {header?.reason ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--wb-muted)]">{header.reason}</p> : null}
     {!task && views.length > 1 ? <div className="flex shrink-0 items-center gap-1 border-b border-[var(--wb-hairline)] px-3 py-1" role="group" aria-label="Computer view">
       {views.map(value => <button key={value} type="button" aria-pressed={view === value} disabled={recording} onClick={() => setView(value)} className={`${button} ${view === value ? "bg-[var(--wb-chip)]" : ""}`}>{value === "browser" ? "Browser" : "Computer"}</button>)}
@@ -275,6 +279,7 @@ type ViewerEvents = {
   updating?(): void;
   replacing?(): void;
   starting?(): void;
+  workspaceNotice?(notice?: string): void;
   failed(message: string, denied?: boolean): void;
   page?(page: ScreencastPage): void;
   stream?(stream: ScreencastViewer | null): void;
@@ -289,6 +294,7 @@ type ViewerEvents = {
 export function connectDesktopViewer(target: HTMLElement, host: ReturnType<typeof workbotHost>, options: { view: ComputerView; control: boolean; chat?: string | null; wake?: boolean }, events: ViewerEvents) {
   const { view, control } = options;
   let disposed = false;
+  let workspacePolls = 0;
   let screencastRefused = false;
   let client: import("@novnc/novnc").default | ScreencastViewer | null = null;
   let next: import("@novnc/novnc").default | ScreencastViewer | null = null;
@@ -344,11 +350,18 @@ export function connectDesktopViewer(target: HTMLElement, host: ReturnType<typeo
           retry = setTimeout(() => void connect(), 1_000);
           return;
         }
+        if (typeof payload === "object" && payload !== null && "error" in payload && payload.error === "differently_workspace_pending" && workspacePolls++ < 12) {
+          events.starting?.();
+          retry = setTimeout(() => void connect(), 3_000);
+          return;
+        }
         events.failed(errorMessage(payload, response.status === 403 ? "Computer access is off for your organization." : "Your computer is unavailable. Try reconnecting."));
         return;
       }
       const session = viewerSchema.parse(payload);
       if (session.state === "paused") { events.paused(); return; }
+      const saveTime = session.checkpointAt ? new Date(session.checkpointAt).toLocaleString() : "";
+      events.workspaceNotice?.(session.workspaceNotice && saveTime ? `${session.workspaceNotice} Last save: ${saveTime}.` : session.workspaceNotice);
       events.agentPaused(session.paused);
       const streamUrl = view === "browser" && !screencastRefused && /\/vnc\/[A-Za-z0-9_-]{43}$/.test(session.url)
         ? session.url.replace(/\/vnc\/([A-Za-z0-9_-]{43})$/, "/screencast/$1") : null;

@@ -6,7 +6,7 @@ import type { Store } from "./store.js"
 import type { SessionComputer } from "./types.js"
 
 export class DifferentlyComputerError extends Error {
-  constructor(readonly code: "differently_disabled" | "differently_connection", message: string) {
+  constructor(readonly code: "differently_disabled" | "differently_connection" | "differently_workspace_pending" | "differently_workspace_failed" | "differently_workspace_create_unknown", message: string) {
     super(message)
   }
 }
@@ -14,20 +14,25 @@ export class DifferentlyComputerError extends Error {
 const connectionError = () => new DifferentlyComputerError("differently_connection", "Ask your OpenWork admin to verify the Differently project key, template and pool capabilities.")
 
 const requiredCapabilities = ["exec", "files", "ports.expose"]
-const flagResponse = z.object({ enabled: z.boolean() })
+const flagResponse = z.object({ enabled: z.boolean(), portable: z.boolean().default(false) })
 const callerResponse = z.object({ projectId: z.string(), operator: z.boolean().optional(), scopes: z.array(z.string()) })
 
 export function differentlyPolicy(config: DifferentlyComputerConfig, send: typeof fetch = fetch) {
   const backend = "differently:" + createHash("sha256").update(JSON.stringify([config.organizationId, config.url, config.projectId])).digest("hex")
-  async function enabled() {
+  async function readPolicy() {
     const url = new URL(`/v1/headless/workbot-differently/${encodeURIComponent(config.organizationId)}`, config.denApiUrl)
     const response = await send(url, {
       headers: { Authorization: `Bearer ${config.callbackToken}` },
       redirect: "error", signal: AbortSignal.timeout(3000),
     })
-    if (!response.ok) return false
+    if (!response.ok) return null
     const parsed = flagResponse.safeParse(await response.json())
-    return parsed.success && parsed.data.enabled
+    return parsed.success ? parsed.data : null
+  }
+  const enabled = async () => (await readPolicy())?.enabled === true
+  const portable = async () => {
+    const policy = await readPolicy()
+    return policy?.enabled === true && policy.portable
   }
   async function allowCreate() {
     if (!await enabled().catch(() => false)) {
@@ -46,7 +51,7 @@ export function differentlyPolicy(config: DifferentlyComputerConfig, send: typeo
       throw connectionError()
     }
   }
-  return { backend, enabled, allowCreate, verifyProject, requiredCapabilities }
+  return { backend, enabled, portable, allowCreate, verifyProject, requiredCapabilities }
 }
 
 type WorkbotComputer = Pick<Computers,

@@ -8,7 +8,8 @@ import { createErrorReporter } from "./error-reporting.js"
 import { REACTION_TOOL_NAMES } from "./reactions.js"
 import { TASK_TOOL_NAMES } from "./tasks.js"
 import { mediaTypeFor, SavedFiles, SAVED_FILE_TOOL_NAMES } from "./saved-files.js"
-import { differentlyPolicy, routeWorkbotComputers } from "./workbot-computers.js"
+import { differentlyWorkspaces, type WorkbotMetadata } from "./differently-workspace.js"
+import { DifferentlyComputerError, differentlyPolicy, routeWorkbotComputers } from "./workbot-computers.js"
 import type { Config } from "./config.js"
 import { FILE_TOOL_NAMES } from "./files.js"
 import { agentChatMcpConnector, remoteMcpConnector } from "./mcp.js"
@@ -83,9 +84,14 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     }, deps) : undefined
     const onboarding = config.differently
     const pilot = onboarding && differentlyPolicy(onboarding)
+    const workspaces = onboarding && differentlyWorkspaces(onboarding)
+    const metadataOf = (sessionId: string): WorkbotMetadata => {
+      const session = store.getSession(sessionId)
+      return { openwork: { orgId: session?.differentlyOrganizationId, userId: session?.differentlyUserId, conversationId: sessionId } }
+    }
     const computers = routeWorkbotComputers({
       store, legacy,
-      pilot: onboarding && pilot ? {
+      pilot: onboarding && pilot && workspaces ? {
         ...pilot,
         organizationId: onboarding.organizationId,
         verifyTemplate: () => verifyDifferentlyTemplate({ ...onboarding, requiredCapabilities: pilot.requiredCapabilities }),
@@ -97,8 +103,32 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
           }),
           desktop: true, providerManagedLifecycle: true,
           idlePauseMs: onboarding.idlePauseMs, keepDays: onboarding.keepDays,
-          beforeCreate: pilot.allowCreate,
-          boundSandboxId: sessionId => store.workbotSandboxId(sessionId),
+          beforeCreate: async sessionId => {
+            await pilot.allowCreate()
+            const workspace = store.differentlyWorkspace(sessionId)
+            if (workspace.id || workspace.creating) throw new DifferentlyComputerError("differently_disabled", "Open the original workspace to recover this computer.")
+          },
+          launchMetadata: async sessionId => await workspaces.supportsMetadata() ? metadataOf(sessionId) : undefined,
+          openWorkspace: async sessionId => {
+            const read = () => store.differentlyWorkspace(sessionId)
+            const state = read()
+            if (!state.id && !state.creating) {
+              if (store.workbotSandboxId(sessionId) || !await pilot.portable().catch(() => false)) return null
+              if (!await workspaces.verifyPortable().catch(() => {
+                throw new DifferentlyComputerError("differently_connection", "Ask your admin to check the Differently workspace storage and published seed.")
+              })) {
+                store.saveDifferentlyWorkspace(sessionId, { legacyContract: true })
+                return null
+              }
+              await verifyDifferentlyTemplate({ ...onboarding, requiredCapabilities: [...pilot.requiredCapabilities, "workspace.restore"] }).catch(() => {
+                throw new DifferentlyComputerError("differently_connection", "Ask your admin to check workspace restore support on the selected template's pools.")
+              })
+            } else if (!await workspaces.supportsMetadata()) {
+              throw new DifferentlyComputerError("differently_connection", "Ask your workspace admin to verify the deployed Differently revision.")
+            }
+            return workspaces.open({ ids: metadataOf(sessionId), read, save: value => store.saveDifferentlyWorkspace(sessionId, value), allowNew: pilot.portable })
+          },
+          boundSandboxId: sessionId => store.differentlyWorkspace(sessionId).result?.sandboxId ?? store.workbotSandboxId(sessionId),
           onResolved: (sessionId, box) => store.recordWorkbotSandbox(sessionId, box.ref.ref.sandboxId),
         }, deps),
       } : undefined,

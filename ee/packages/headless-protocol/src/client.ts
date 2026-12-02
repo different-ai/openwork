@@ -333,7 +333,7 @@ export type RunnerDesktopView = (typeof RUNNER_DESKTOP_VIEWS)[number]
  * names it after its first answer; `memoryOf` shares memory/ with another of their conversations (legacy chats);
  * `memoryScope: "owner"` keeps memory/ with the owner, shared by all their chats (per-chat session cells).
  */
-export type RunnerSessionSettings = { differentlyOrganizationId?: string; owner?: string; ref?: string; timeZone?: string; autoTitle?: boolean; memoryOf?: string; memoryScope?: "owner" }
+export type RunnerSessionSettings = { differentlyOrganizationId?: string; differentlyUserId?: string; owner?: string; ref?: string; timeZone?: string; autoTitle?: boolean; memoryOf?: string; memoryScope?: "owner" }
 
 const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => ({
   ...(input.files !== undefined ? { files: input.files } : {}),
@@ -346,6 +346,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
   ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
   ...(input.owner ? { owner: input.owner } : {}),
+  ...(input.differentlyUserId ? { differentlyUserId: input.differentlyUserId } : {}),
   ...(input.differentlyOrganizationId ? { differentlyOrganizationId: input.differentlyOrganizationId } : {}),
   ...(input.ref ? { ref: input.ref } : {}),
   ...(input.timeZone ? { timeZone: input.timeZone } : {}),
@@ -376,7 +377,7 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
   return {
     async desktopViewer(sessionId: string, input: { view: "browser" | "computer"; control: boolean; origin: string }) {
       const { status, payload } = await request(deps, "POST", `${sessionPath(sessionId)}/desktop/viewer`, input, 180_000)
-      const parsed = z.union([z.object({ state: z.literal("paused") }), z.object({ state: z.literal("connected"), url: z.string().url(), expiresAt: z.number(), paused: z.boolean() })]).safeParse(payload)
+      const parsed = z.union([z.object({ state: z.literal("paused") }), z.object({ state: z.literal("connected"), url: z.string().url(), expiresAt: z.number(), paused: z.boolean(), workspaceNotice: z.string().optional(), checkpointAt: z.string().optional() })]).safeParse(payload)
       if (status !== 200 || !parsed.success) return { ok: false as const, status, error: errorCode(payload, "desktop_unavailable") }
       return { ok: true as const, value: parsed.data }
     },
@@ -425,7 +426,7 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       let { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras })
       let compatible: Record<string, unknown> = extras
       if (unknownSetting(status, payload) && input.differentlyOrganizationId !== undefined) {
-        const { differentlyOrganizationId: _organization, ...rest } = compatible
+        const { differentlyOrganizationId: _organization, differentlyUserId: _user, ...rest } = compatible
         compatible = rest
         ;({ status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...compatible }))
       }

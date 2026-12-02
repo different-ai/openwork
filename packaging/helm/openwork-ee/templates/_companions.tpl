@@ -20,6 +20,9 @@ differently:
   projectId: ""
   template: ""
   portMode: native
+  contractCommit: ""
+  seedName: ""
+  seedVersion: ""
   apiKeySecret: ""
   apiKeyKey: HEADLESS_DIFFERENTLY_API_KEY
 persistence:
@@ -99,7 +102,7 @@ http://{{ include "openwork-ee.fullname" . }}-headless-runner:8795
 {{- $raw := get $.Values $name -}}
 {{- if hasKey $.Values $name -}}
 {{- include "openwork-ee.companions.fields" (dict "name" $name "value" $raw "allowed" $allowed) -}}
-{{- range $child, $fields := dict "image" (list "repository" "tag") "model" (list "protocol" "alias") "differently" (list "url" "organizationId" "projectId" "template" "portMode" "apiKeySecret" "apiKeyKey") "persistence" (list "enabled" "existingClaim" "size" "storageClass") "secret" (ternary (list "existingSecret" "apiTokenKey" "callbackTokenKey" "grantKey") (list "existingSecret" "sessionSecretKey") (eq $name "headlessRunner")) "ingress" (list "enabled" "className" "annotations" "tlsSecretName") -}}
+{{- range $child, $fields := dict "image" (list "repository" "tag") "model" (list "protocol" "alias") "differently" (list "url" "organizationId" "projectId" "template" "portMode" "contractCommit" "seedName" "seedVersion" "apiKeySecret" "apiKeyKey") "persistence" (list "enabled" "existingClaim" "size" "storageClass") "secret" (ternary (list "existingSecret" "apiTokenKey" "callbackTokenKey" "grantKey") (list "existingSecret" "sessionSecretKey") (eq $name "headlessRunner")) "ingress" (list "enabled" "className" "annotations" "tlsSecretName") -}}
 {{- if hasKey $raw $child -}}
 {{- include "openwork-ee.companions.fields" (dict "name" (printf "%s.%s" $name $child) "value" (get $raw $child) "allowed" $fields) -}}
 {{- end -}}

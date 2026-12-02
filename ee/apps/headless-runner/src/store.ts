@@ -1,3 +1,4 @@
+import { workspaceBinding, type WorkspaceBinding } from "./differently-workspace.js"
 import { agentChatProfileSchema, type AgentChatProfile } from "@openwork-ee/headless-protocol"
 import { randomUUID } from "node:crypto"
 import type { SqlDriver } from "./sql.js"
@@ -56,6 +57,7 @@ const sessionOptions = z.object({
   files: z.boolean().optional(),
   computer: z.boolean().optional(),
   differentlyOrganizationId: z.string().optional(),
+  differentlyUserId: z.string().optional(),
   desktop: z.boolean().optional(),
   desktopViews: z.array(desktopViewSchema).optional(),
   reactions: z.boolean().optional(),
@@ -102,6 +104,7 @@ export type Session = {
   files: boolean
   computer: boolean
   differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop: boolean
   desktopViews: DesktopView[] | null
   reactions: boolean
@@ -126,6 +129,7 @@ export type SessionInput = {
   files?: boolean
   computer?: boolean
   differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop?: boolean
   desktopViews?: DesktopView[] | null
   reactions?: boolean
@@ -146,6 +150,7 @@ function optionsOf(input: {
   files?: boolean
   computer?: boolean
   differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop?: boolean
   desktopViews?: DesktopView[] | null
   reactions?: boolean
@@ -162,6 +167,7 @@ function optionsOf(input: {
     ...(input.repeats ? { repeats: input.repeats } : {}),
     ...(input.files !== undefined ? { files: input.files } : {}),
     ...(input.computer !== undefined ? { computer: input.computer } : {}),
+    ...(input.differentlyUserId ? { differentlyUserId: input.differentlyUserId } : {}),
     ...(input.differentlyOrganizationId ? { differentlyOrganizationId: input.differentlyOrganizationId } : {}),
     ...(input.desktop !== undefined ? { desktop: input.desktop } : {}),
     ...(input.desktopViews !== undefined ? { desktopViews: input.desktopViews ?? [...DESKTOP_VIEWS] } : {}),
@@ -184,6 +190,7 @@ function serializeOptions(options: SessionOptions) {
     ...(options.repeats ? { repeats: options.repeats } : {}),
     ...(options.files ? { files: true } : {}),
     ...(options.computer ? { computer: true } : {}),
+    ...(options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
     ...(options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),
     ...(options.desktop ? { desktop: true } : {}),
     ...(options.desktopViews && !DESKTOP_VIEWS.every(view => options.desktopViews!.includes(view)) ? { desktopViews: DESKTOP_VIEWS.filter(view => options.desktopViews!.includes(view)) } : {}),
@@ -341,6 +348,7 @@ export class Store {
           sandbox_id TEXT
         );
       `) },
+      { version: 8, name: "differently-workspace", up: db => addColumn(db, "workbot_computer_bindings", "workspace_json", "TEXT") },
     ])
   }
 
@@ -526,6 +534,7 @@ export class Store {
       repeats: options.repeats ?? null,
       files: !isolated && options.files === true,
       computer: options.computer === true,
+      ...(!isolated && options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
       ...(!isolated && options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),
       desktop: !isolated && options.desktop === true,
       desktopViews: isolated ? null : options.desktopViews ?? null,
@@ -585,6 +594,17 @@ export class Store {
       this.db.prepare("INSERT INTO workbot_computer_bindings (session_id, backend) VALUES (?, ?) ON CONFLICT (session_id) DO NOTHING").run(sessionId, backend)
       return this.workbotComputerBinding(sessionId) ?? backend
     })
+  }
+
+  differentlyWorkspace(sessionId: string): WorkspaceBinding {
+    const row = this.db.prepare("SELECT workspace_json FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    const raw = row ? z.object({ workspace_json: z.string().nullable() }).parse(row).workspace_json : null
+    return raw ? workspaceBinding.parse(JSON.parse(raw)) : {}
+  }
+
+  saveDifferentlyWorkspace(sessionId: string, workspace: WorkspaceBinding) {
+    const result = this.db.prepare("UPDATE workbot_computer_bindings SET workspace_json = ? WHERE session_id = ?").run(JSON.stringify(workspace), sessionId)
+    if (Number(result.changes) !== 1) throw new Error("Differently workspace binding is unavailable")
   }
 
   workbotSandboxId(sessionId: string): string | null {

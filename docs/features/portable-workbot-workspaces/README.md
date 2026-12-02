@@ -1,6 +1,6 @@
 # Portable Workbot workspaces
 
-The `portableWorkbotWorkspaces` flag defaults to off on Cloud and self-hosted. Owner: reachjalil. The registry entry alone has no effect on Workbot and is not sufficient to start a pilot.
+The `portableWorkbotWorkspaces` flag defaults to off on Cloud and self-hosted. Owner: reachjalil. Enable it along with `workbotDifferently` on an installation pinned to a supported Differently build. Existing sandbox-only conversations keep their current computer.
 
 ## Contract status
 
@@ -13,7 +13,9 @@ The `portableWorkbotWorkspaces` flag defaults to off on Cloud and self-hosted. O
 
 The standard **Open computer** request should send the selected template, the immutable seed reference for a new workspace or the existing workspace ID, and the required capabilities. For a visible Workbot desktop these include `exec`, `files`, and `ports.expose`. Add portable recovery when required by the pilot and leave memory-preserving sleep as a preference. A destination override belongs in operator diagnostics. On the currently documented sandbox create path, the adapter sends capabilities and leaves admission to Differently. Template inventory is useful during onboarding. It cannot decide whether a particular launch will be admitted.
 
-The missing public contract must provide a durable operation lookup for retries and restarts, a provider decision that distinguishes reuse, wake and restore, and a structured refusal with any available recovery action. Use the provider's outcome to describe what happened. If the original computer woke with apps open, show that. If files were recovered into a fresh computer, show the checkpoint's commit time and explain that apps need reopening. Keep the sandbox create path available for older endpoints and display an upgrade message for the portable pilot. A sandbox placement preview answers admission questions and cannot establish recovery support.
+The OpenWork adapter is implemented against Differently `pre-release` at `1d0d2f373ebed23811501ed5f74f38bef04742cd`. It uses a stable workspace with a published seed or explicit first-time empty initialization. Workspace open selects placement and reports reuse, resume, restart or restore. OpenWork persists the operation and displays whether apps survived or need reopening. On an older endpoint the sandbox flow remains available. The runner requires an exact configured build pin because the public version response does not advertise a portable workspace feature bit.
+
+Standalone project storage exposes allocations, verified file versions, signed uploads/downloads, usage, retention, and copies without starting compute. It could back a future no-computer OpenWork file path with project-scoped storage permissions and a version-to-Files mapping. The Workbot pilot keeps conversation Files in OpenWork's existing storage.
 
 ## Files and recovery
 
@@ -26,7 +28,7 @@ The missing public contract must provide a durable operation lookup for retries 
 
 ## Cloud and self-hosted pilot setup
 
-After the Workbot routes, runner and UI are integrated, Cloud operators can enable `portableWorkbotWorkspaces` for the selected test organization under **Admin → Organizations → Features**. A self-hosted pilot operator can set Helm `config.features.portableWorkbotWorkspaces` to true on the pilot installation. Configure one Differently project with Azure and GCP pools, an approved Workbot template, an immutable seed version, and a project-scoped key stored server-side. Verify both pools support the workspace operations before allowing a move.
+Cloud operators can enable `portableWorkbotWorkspaces` for the selected test organization under **Admin → Organizations → Features**. A self-hosted pilot operator can set Helm `config.features.portableWorkbotWorkspaces` to true on the pilot installation. Configure one Differently project with Azure and GCP pools, an approved Workbot template, an immutable seed version, and a project-scoped key stored server-side. Verify both pools support the workspace operations before allowing a move.
 
 ## Presenter runbook
 
@@ -37,4 +39,4 @@ After the Workbot routes, runner and UI are integrated, Cloud operators can enab
 5. Interrupt recovery and restart the runner. Retry an ambiguous request with the same operation identity. Verify that no second writable computer appears. Disable the flag and verify that new operations are blocked while an open computer and an in-flight operation remain manageable.
 6. Record OpenWork and Differently revisions, placement and recovery outcomes, IDs, hashes, Files results and cleanup. Remove pilot computers and workspace artifacts according to the configured retention policy.
 
-Differently's `TestWorkspaceWithS3` passed at `017216b413c3c84dba4699a6db3cf4eb3c6c32ad` with local SeaweedFS 4.56 and fixture pools named Azure and GCP. It exercised seeding, a round trip with edits and deletion, same-key replay, failed-restore recovery, checkpoint recovery and staging cleanup. The same test failed upload verification against the Moto emulator. The successful provider test used local fixture pools. OpenWork workspace contract tests and placement on real Azure and GCP remain pending.
+Differently's `TestWorkspaceWithS3` passed at `017216b413c3c84dba4699a6db3cf4eb3c6c32ad` with local SeaweedFS 4.56 and fixture pools named Azure and GCP. It exercised seeding, a round trip with edits and deletion, same-key replay, failed-restore recovery, checkpoint recovery and staging cleanup. The same test failed upload verification against the Moto emulator. The successful provider test used local fixture pools. OpenWork adapter tests cover the pinned open and metadata contract. Placement on real Azure and GCP remains pending.

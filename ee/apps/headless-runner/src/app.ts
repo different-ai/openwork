@@ -31,6 +31,7 @@ const createSessionBody = z
     repeats: repeatLimitsSchema.optional(),
     files: z.boolean().optional(),
     computer: z.boolean().optional(),
+    differentlyUserId: z.string().regex(/^usr_[a-z0-9]+$/).max(64).optional(),
     differentlyOrganizationId: z.string().regex(/^org_[a-z0-9]+$/).max(64).optional(),
     desktop: z.boolean().optional(),
     desktopViews: z.array(desktopViewSchema).min(1).max(DESKTOP_VIEWS.length).optional(),
@@ -48,7 +49,7 @@ const createSessionBody = z
     memoryScope: z.enum(["owner"]).optional(),
   })
   .strict()
-  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.files, body.differentlyOrganizationId, body.desktop, body.desktopViews, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
+  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.files, body.differentlyOrganizationId, body.differentlyUserId, body.desktop, body.desktopViews, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
 const messageIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
 const sessionIdSchema = z.string().regex(/^hs_[A-Za-z0-9_-]{8,96}$/)
 const listQuery = z.object({ owner: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(200).default(50) })
@@ -207,7 +208,14 @@ export function createApp(input: {
         const body = z.object({ view: z.enum(["browser", "computer"]), control: z.boolean(), origin: z.string().url().max(2048) }).strict().safeParse(raw)
         if (!body.success) return c.json({ error: "invalid_request" }, 400)
         if (!allows(body.data.view)) return c.json({ error: "desktop_view_disabled" }, 403)
-        return c.json(await input.computer.desktopViewer(session.id, body.data))
+        const viewer = await input.computer.desktopViewer(session.id, body.data)
+        const workspace = store.differentlyWorkspace(session.id)
+        const result = workspace.result
+        const workspaceNotice = result?.action === "restored" ? "Your files were restored. Reopen any apps you were using."
+          : result?.action === "resumed" && result.processesPreserved ? "Your computer woke with its apps open."
+          : result?.action === "restarted" ? "Your computer restarted. Reopen any apps you were using."
+          : workspace.legacyContract ? "Portable recovery is unavailable. Your admin can upgrade Differently to enable it." : undefined
+        return c.json(viewer.state === "connected" && workspaceNotice ? { ...viewer, workspaceNotice, checkpointAt: result?.checkpointAt } : viewer)
       }
       if (c.req.param("operation") === "action" && input.computer?.desktopAction) {
         const body = z.object({ action: z.enum(["continue", "pause", "resume", "rebuild"]) }).strict().safeParse(raw)
@@ -216,7 +224,7 @@ export function createApp(input: {
       }
       return c.json({ error: "desktop_not_configured" }, 409)
     } catch (error) {
-      if (error instanceof DifferentlyComputerError) return c.json({ error: error.code }, 409)
+      if (error instanceof DifferentlyComputerError) return c.json({ error: error.code, message: error.message }, 409)
       if (store.workbotComputerBinding(session.id)?.startsWith("differently:") && typeof error === "object" && error !== null) {
         if ("code" in error && error.code === "capacity") return c.json({ error: "differently_capacity" }, 409)
         if ("code" in error && error.code === "auth") return c.json({ error: "differently_connection" }, 409)
@@ -426,6 +434,8 @@ export function createApp(input: {
     const id = c.req.param("id")
     if (store.activeTurn(id)) return c.json({ error: "session_busy" }, 409)
     const differently = store.workbotComputerBinding(id)?.startsWith("differently:")
+    const workspace = store.differentlyWorkspace(id)
+    if (workspace.pending || workspace.creating) return c.json({ error: "differently_workspace_pending" }, 409)
     if (differently && !input.computer) return c.json({ error: "differently_connection" }, 409)
     try {
       await input.computer?.delete(id)
@@ -443,6 +453,8 @@ export function createApp(input: {
     const id = c.req.param("id")
     if (!store.getSession(id)) return c.json({ error: "unknown_session" }, 404)
     if (store.activeTurn(id)) return c.json({ error: "session_busy" }, 409)
+    const workspace = store.differentlyWorkspace(id)
+    if (workspace.pending || workspace.creating) return c.json({ error: "differently_workspace_pending" }, 409)
     await input.computer?.delete(id)
     return c.body(null, 204)
   })

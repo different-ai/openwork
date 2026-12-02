@@ -18,6 +18,8 @@ export type ComputerOptions = {
   persistent?: boolean
   desktop?: boolean
   providerManagedLifecycle?: boolean
+  openWorkspace?: (sessionId: string) => Promise<string | null>
+  launchMetadata?: (sessionId: string) => Promise<Readonly<Record<string, unknown>> | undefined>
   boundSandboxId?: (sessionId: string) => string | null
   onResolved?: (sessionId: string, box: SandboxHandle) => void
   beforeCreate?: (sessionId: string) => Promise<void>
@@ -339,7 +341,13 @@ export class Computers {
   }
 
   private async resolve(sessionId: string): Promise<SandboxHandle> {
-    const { beforeCreate } = this.options
+    const { beforeCreate, openWorkspace, launchMetadata } = this.options
+    const sandboxId = await openWorkspace?.(sessionId)
+    if (sandboxId) {
+      const sandbox = await this.provider.get({ providerId: this.provider.id, ref: { sandboxId } })
+      if (sandbox?.state === "running") return sandbox
+      throw new Error("The restored computer is not ready. Try opening it again.")
+    }
     const opts = { timeoutMs: START_TIMEOUT_MS }
     if (this.options.providerManagedLifecycle) {
       const existing = await this.find(sessionId)
@@ -350,7 +358,9 @@ export class Computers {
         if (resumed.state === "running") return resumed
       }
     }
-    return ensureRunning(this.provider, this.spec(sessionId), opts, beforeCreate && (() => beforeCreate(sessionId)))
+    const spec = this.spec(sessionId)
+    const metadata = await launchMetadata?.(sessionId)
+    return ensureRunning(this.provider, metadata ? { ...spec, metadata } : spec, opts, beforeCreate && (() => beforeCreate(sessionId)))
   }
 
   private execute(box: SandboxHandle, spec: RunSpec) {

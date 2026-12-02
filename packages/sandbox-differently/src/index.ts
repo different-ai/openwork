@@ -255,6 +255,7 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
           ...(options.placement ? { placement: options.placement } : {}),
           ...(options.classification ? { classification: options.classification } : {}),
           ...(minutes ? { ttlSeconds: minutes * 60 } : {}),
+          ...(spec.metadata ? { metadata: spec.metadata } : {}),
           env: { ...spec.env },
           labels: { ...spec.labels, [KEY_LABEL]: spec.idempotencyKey, ...(minutes && !spec.ephemeral ? { [IDLE_LABEL]: String(minutes) } : {}) },
         },

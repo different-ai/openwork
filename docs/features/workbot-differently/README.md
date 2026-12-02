@@ -15,6 +15,8 @@ Set the following on the Node headless runner. Keep the current `HEADLESS_COMPUT
 | `HEADLESS_DIFFERENTLY_PROJECT_ID` | Differently project ID matching the key |
 | `HEADLESS_DIFFERENTLY_ORGANIZATION_ID` | OpenWork pilot organization ID |
 | `HEADLESS_DIFFERENTLY_TEMPLATE` | Approved Differently template name |
+| `HEADLESS_DIFFERENTLY_CONTRACT_COMMIT` | Verified Differently build commit advertised by `/version`. Set `1d0d2f373ebed23811501ed5f74f38bef04742cd` for this prerelease. Omit to use the legacy, metadata-free sandbox contract. |
+| `HEADLESS_DIFFERENTLY_SEED_NAME`, `HEADLESS_DIFFERENTLY_SEED_VERSION` | Optional published seed name and immutable version, selected for the approved template. Set both or neither. |
 | `HEADLESS_DIFFERENTLY_PORT_MODE` | `native` for the published contract or `gateway` when the deployment provides Differently's expiring browser gateway |
 | `HEADLESS_DEN_API_URL`, `HEADLESS_DEN_CALLBACK_TOKEN`, `HEADLESS_GRANT_KEY` | Existing runner-to-Den callback and self-resume configuration |
 
@@ -26,6 +28,7 @@ Set the following on the Node headless runner. Keep the current `HEADLESS_COMPUT
 config:
   features:
     workbotDifferently: true
+    portableWorkbotWorkspaces: true
 headlessRunner:
   differently:
     url: https://differently.example
@@ -33,11 +36,20 @@ headlessRunner:
     projectId: prj_replace_with_differently_project
     template: workbot-desktop
     portMode: gateway
+    contractCommit: 1d0d2f373ebed23811501ed5f74f38bef04742cd
+    seedName: starter
+    seedVersion: v1
     apiKeySecret: workbot-differently
     apiKeyKey: HEADLESS_DIFFERENTLY_API_KEY
 ```
 
 On a self-hosted installation with multiple organizations, the runner's configured organization and project still determine which conversations can use the connection. Use a new Workbot side chat for the first pilot computer. Workbot keeps an existing conversation's computer on its previously bound provider.
+
+## Verify the connection
+
+Run `pnpm --filter @openwork-ee/headless-runner check:differently` from an OpenWork checkout with the runner environment. It checks the project key, eligible template pools, published seed if configured, and current Den flag values without creating a computer. Enable both `workbotDifferently` and `portableWorkbotWorkspaces` for the Cloud test organization, or set both in the self-hosted pilot. With only the integration flag enabled Workbot uses the sandbox flow. A mismatched or unpinned endpoint continues using that flow. Use a fresh conversation to verify portable initialization.
+
+If there is no Differently deployment yet, the control plane setup happens in Differently. Azure and GCP operators can follow the [cloud environment guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/cloud-environments.md) and the [workspace storage guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/workspace-storage.md). For Daytona and Freestyle, connect those provider pools to a Differently control plane using its [provider setup guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/keys-and-providers.md). These are compute pool choices and do not require the control plane to run on the same provider. Select the resulting API URL, project key, template and seed in the runner configuration. Differently owns cloud sign-in, infrastructure, Helm export and provider credentials. The [local console installation wizard](https://github.com/different-ai/differently/pull/205) is tracked separately.
 
 ## Verify and roll back
 
@@ -50,6 +62,10 @@ On a self-hosted installation with multiple organizations, the runner's configur
 
 - Published Differently prerelease `v0.1.0-rc.1` at `ee8cdffa6c3ba1d4394f7e095f3996f6c577d2e7` defines project identity, template discovery, sandbox lifecycle, idempotent create, and native browser port URLs. Adapter fixtures cover that contract.
 - Differently `pre-release` at `cb9ef0081ede58610d250626ff7afbec0d1764e0` adds placement preview and gateway browser grants. Adapter fixtures cover expiring grant responses. Placement-preview server tests ran against that exact commit.
-- Differently workspace candidate `017216b413c3c84dba4699a6db3cf4eb3c6c32ad` adds seed publication, checkpoints and idempotent operations for an existing workspace. Its attach and recovery API requires an explicit destination and workspace creation has no exposed idempotency key. The `portableWorkbotWorkspaces` flag remains off until the release provides a verified workspace-open decision and recovery identity. The [portable workspace demo](../portable-workbot-workspaces/README.md) tracks seed, checkpoint and cross-cloud acceptance.
+- Differently `pre-release` at `1d0d2f373ebed23811501ed5f74f38bef04742cd` documents workspace open, project storage, and metadata. The runner verifies the configured commit and probes workspace listing before using workspace open. It uses the workspace result to report whether processes survived or files were restored, with the last checkpoint time.
+- Workspace create has no idempotency key. OpenWork records the create attempt before sending it. After an ambiguous response it stops and asks the operator to reconcile the attempt. It never submits another create or uses display metadata to adopt a workspace. Subsequent opens persist an idempotency key and operation ID so retries follow the same operation.
+- Workspace metadata contains the authorized OpenWork organization, user and conversation IDs where available. Differently keeps it with verified workspace usage across sandbox replacement. Its project and organization records continue to determine access and accounting. Sandbox-only launches send metadata after the same build compatibility check.
+
+The [portable workspace demo](../portable-workbot-workspaces/README.md) tracks seed, checkpoint and cross-cloud acceptance.
 
 Live Azure and GCP browser links, deployed Files egress, and the full workspace round trip remain to be verified. Record deployment revisions and placements with the result. Keep credentials and browser grants out of evidence.
