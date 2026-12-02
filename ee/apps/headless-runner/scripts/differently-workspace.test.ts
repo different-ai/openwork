@@ -73,7 +73,7 @@ test("workspace create pins the seed and caller IDs, and restart replays only th
   assert.equal(state.id, pinned.id)
   assert.equal(state.pending?.key, key)
   permitted = false
-  assert.equal(await differentlyWorkspaces(config, send).open(input), "sbx_azure")
+  assert.equal(await differentlyWorkspaces(config, send).open({ ...input, ids: { openwork: { conversationId: ids.openwork.conversationId } } }), "sbx_azure")
   assert.equal(await differentlyWorkspaces(config, send).open(input), null)
   permitted = true
   active = "sbx_gcp"

@@ -3,6 +3,7 @@ import { z } from "zod"
 import type { DifferentlyComputerConfig } from "./config.js"
 import { DifferentlyComputerError } from "./workbot-computers.js"
 
+const metadata = z.object({ openwork: z.object({ orgId: z.string().optional(), userId: z.string().optional(), conversationId: z.string() }) })
 const workspace = z.object({ id: z.string(), projectId: z.string(), operationId: z.string().optional() })
 const page = z.object({ items: z.array(workspace) })
 export const openResult = z.object({
@@ -14,12 +15,12 @@ export const openResult = z.object({
 const operation = z.object({ id: z.string(), workspaceId: z.string(), kind: z.string().optional(), status: z.string(), result: openResult.optional() })
 export const workspaceBinding = z.object({
   legacyContract: z.boolean().optional(), creating: z.boolean().optional(), id: z.string().optional(),
-  pending: z.object({ key: z.string().optional(), id: z.string().optional(), initializeEmpty: z.boolean().optional() }).optional(),
+  pending: z.object({ key: z.string().optional(), id: z.string().optional(), initializeEmpty: z.boolean().optional(), metadata: metadata.optional() }).optional(),
   result: openResult.optional(),
 })
 
 export type WorkspaceBinding = z.infer<typeof workspaceBinding>
-export type WorkbotMetadata = { openwork: { orgId?: string; userId?: string; conversationId: string } }
+export type WorkbotMetadata = z.infer<typeof metadata>
 type Connection = Pick<DifferentlyComputerConfig, "url" | "apiKey" | "projectId" | "template" | "contractCommit" | "seed">
 
 class ContractError extends Error {
@@ -100,7 +101,7 @@ export function differentlyWorkspaces(config: Connection, send: typeof fetch = f
           save({ ...state, pending: { id: current.operationId } })
         } else {
           if (!await input.allowNew()) return null
-          save({ ...state, pending: { key: randomUUID(), initializeEmpty: !config.seed && !state.result } })
+          save({ ...state, pending: { key: randomUUID(), initializeEmpty: !config.seed && !state.result, metadata: input.ids } })
         }
       }
       const pending = state.pending
@@ -110,7 +111,7 @@ export function differentlyWorkspaces(config: Connection, send: typeof fetch = f
       try {
         const read = (operationId: string) => request(operation, resource(id) + "/operations/" + encodeURIComponent(operationId))
         job = pending.id ? await read(pending.id) : await request(operation, resource(id) + "/open", {
-          key: pending.key, body: { ...(pending.initializeEmpty ? { initializeEmpty: true } : {}), sandboxMetadata: input.ids },
+          key: pending.key, body: { ...(pending.initializeEmpty ? { initializeEmpty: true } : {}), sandboxMetadata: pending.metadata },
         })
         if (job.workspaceId !== id) throw new Error("Differently returned an operation for another workspace")
         save({ ...state, pending: { ...pending, id: job.id } })
