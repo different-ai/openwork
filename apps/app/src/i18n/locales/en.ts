@@ -2919,6 +2919,7 @@ export default {
   "agents.connector_ask_choose_tools": "Choose tools",
   "agents.connector_ask_tool_line": "A tool from {connection}. The rest of {connection} stays off.",
   "agents.connector_ask_turn_on": "Turn on all of {connection}",
+  "agents.computer_ask_turn_on": "Turn on",
   "agents.connector_ask_request_on": "Ask the owner to turn on {connection}",
   "agents.connector_ask_waiting": "Waiting for the owner to turn on {connection}.",
   "agents.connector_ask_decision_failed": "Could not save your decision. Try again.",
