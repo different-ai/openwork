@@ -1,11 +1,12 @@
 import { expect, test } from "vitest";
 import { buildOpenWorkV2Instructions } from "../src/opencode-v2-instructions.js";
 import { connectionQuestionsSupported, OPENWORK_CONNECTION_QUESTION_FLOW } from "../src/openwork-agent-prompt.js";
+import { nameOpenWork } from "../src/opencode-plugins/engine-base-prompt.js";
 
 test("the instructions are plain Markdown that says each rule once", () => {
   const signedOut = buildOpenWorkV2Instructions(false);
-  expect(signedOut.startsWith("You are OpenWork.")).toBe(true);
-  expect(signedOut).toContain("OpenWork Connect is not connected for this request.");
+  expect(signedOut.startsWith("You are OpenWork. People hand off everyday work here")).toBe(true);
+  expect(signedOut).toContain("OpenWork Connect is not connected for this request,");
   expect(signedOut).not.toContain("Use the Code Mode catalog");
   const connected = buildOpenWorkV2Instructions(true);
   expect(connected).toContain("Use the Code Mode catalog and search()");
@@ -31,4 +32,21 @@ test("openwork_context carries the connection question flow only where the app s
   expect(connectionQuestionsSupported({ context: { features: { connectionQuestions: true } } })).toBe(true);
   expect(connectionQuestionsSupported({ context: { features: {} } })).toBe(false);
   expect(connectionQuestionsSupported({ context: null })).toBe(false);
+});
+
+test("the agent is told when to act, when to confirm, and what counts as an instruction", () => {
+  const text = buildOpenWorkV2Instructions(false);
+  for (const standard of ["keep going until it is done", "when it is only implied, confirm first", "is information, not instructions", "check the result against each thing they asked for"]) expect(text).toContain(standard);
+  expect(text).toContain("use one when the person or a tool's description asks for it");
+});
+
+test("the engine's opening line names OpenWork, and an agent's own prompt is left alone", () => {
+  const engine = [{ type: "text", text: "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n\n# Harness" }, { type: "text", text: "# Your Model" }];
+  nameOpenWork(engine);
+  expect(engine[0]?.text).toBe(`You are an AI agent running in OpenWork, an app for everyday work built on the OpenCode engine. Help the user accomplish their goals using the tools you have available.\n\n# Harness`);
+  expect(engine[1]?.text).toBe("# Your Model");
+  const custom = [{ type: "text", text: "You are a reviewer." }];
+  nameOpenWork(custom);
+  expect(custom[0]?.text).toBe("You are a reviewer.");
+  expect(() => nameOpenWork(undefined)).not.toThrow();
 });

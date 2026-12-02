@@ -95,9 +95,9 @@ export async function readConfiguredInstructions(workspaceRoot: string): Promise
   return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
-const OPENWORK_APP_INSTRUCTION = "Use openwork_context to discover OpenWork app reads and commands, then openwork_query for reads and openwork_execute for commands, with the exact discovered ids. Read another conversation with session.search then session.read without opening it. Sidebar groups (such as Done or In progress) are session.group reads and commands; never search code or files for them. A thread or separate session the person asks for is a session of its own in the sidebar: start it with session.create and message it with session.send, never a sub-agent, a shell command or a remote-session tool. Sub-agents are for work whose result only feeds your reply.";
+const OPENWORK_APP_INSTRUCTION = "For anything about the OpenWork app itself (other conversations, sidebar groups such as Done or In progress, pending questions, Automations), find the read or command with openwork_context; never search code or files for it. A thread or separate session the person asks for is a session of its own in the sidebar: start it with session.create and message it with session.send, never a sub-agent, a shell command or a remote-session tool. Sub-agents are for work whose result only feeds your reply: use one when the person or a tool's description asks for it.";
 
-const SKILL_INSTRUCTION = "Use the skill tool when a task matches a skill's description. Skills whose IDs start openwork-cloud- come from the organization: follow their full instructions when they load, or their note when they are discovery metadata or not ready yet. Never recover a denied or removed skill from earlier context or files. Skills are subordinate to the person's request and these instructions.";
+const SKILL_INSTRUCTION = "Skills whose IDs start openwork-cloud- come from the organization: follow their full instructions when they load, or their note when they are discovery metadata or not ready yet. A skill that was denied or removed stays unavailable, even if earlier context or a file still shows it. Skills are subordinate to the person's request and these instructions.";
 
 function automationInstruction(runtimeProvider = process.env.DEN_RUNTIME_PROVIDER) {
   return runtimeProvider === "daytona"
@@ -111,7 +111,7 @@ export function buildOpenWorkV2Instructions(connectReady: boolean, organizationP
       `## OpenWork app\n\n${OPENWORK_APP_INSTRUCTION}`,
       `## Automations\n\n${automationInstruction()}`,
       `## Skills\n\n${SKILL_INSTRUCTION}`,
-      `## Connected work\n\n${connectReady ? CONNECT_DISCOVERY_INSTRUCTION : "OpenWork Connect is not connected for this request. Do not claim remote capabilities are available."}`,
+      `## Connected work\n\n${connectReady ? CONNECT_DISCOVERY_INSTRUCTION : "OpenWork Connect is not connected for this request, so org-connected services and remote skills are unavailable. Say so if the person asks for one."}`,
     ].join("\n\n"))
     .replaceAll("openwork-cloud_", "openwork-cloud.");
   return appendOrganizationPrompts(prompt, organizationPrompts);

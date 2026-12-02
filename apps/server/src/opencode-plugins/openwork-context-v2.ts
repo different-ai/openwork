@@ -10,6 +10,7 @@ import { DRIVE_FILE_TOOLS } from "./drive-file-tools.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
 import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
+import { nameOpenWork } from "./engine-base-prompt.js";
 
 const browserResult = z.object({
   content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }),
@@ -25,7 +26,7 @@ type Tool = {
   options: { codemode: boolean };
   execute(input: unknown, context: ToolCall): Promise<z.infer<typeof browserResult>>;
 };
-type ModelRequest = { sessionID: string; messages: unknown; tools: Record<string, unknown> };
+type ModelRequest = { sessionID: string; system?: unknown; messages: unknown; tools: Record<string, unknown> };
 type Context = Omit<CloudSkillContext, "session"> & {
   session?: CloudSkillContext["session"] & {
     get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string } | undefined>;
@@ -199,6 +200,7 @@ export default {
       return cloudCheck.connected;
     };
     const scope = await context.session?.hook?.("context", async event => {
+      nameOpenWork(event.system);
       const open = new Set([...groupsUsedIn(event.messages), ...opened.get(event.sessionID)]);
       scopeRequestTools(event.tools, open, await cloudReady() ? null : cloudFileTools);
     });
