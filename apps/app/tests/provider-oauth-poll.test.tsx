@@ -97,3 +97,69 @@ test("the off flag retains the legacy refresh cadence", async () => {
   await modal.settle();
   await modal.settle();
 });
+
+test("manual OAuth completion uses the provider from the authorization session", async () => {
+  let resolveAlpha!: (result: {
+    methodIndex: number;
+    authorization: { method: "code"; url: string; instructions: string };
+  }) => void;
+  const alphaStarted = new Promise<{
+    methodIndex: number;
+    authorization: { method: "code"; url: string; instructions: string };
+  }>((resolve) => { resolveAlpha = resolve; });
+  const submitted: Array<[string, number, string | undefined]> = [];
+  const alphaResult = {
+    methodIndex: 0,
+    authorization: { method: "code" as const, url: "", instructions: "Alpha authorization" },
+  };
+  const betaResult = {
+    methodIndex: 0,
+    authorization: { method: "code" as const, url: "", instructions: "Beta authorization" },
+  };
+  const props: ProviderAuthModalProps = {
+    open: true, loading: false, submitting: false, error: null,
+    connectedProviderIds: [],
+    providers: [
+      { id: "alpha", name: "Alpha", env: [] },
+      { id: "beta", name: "Beta", env: [] },
+    ],
+    authMethods: {
+      alpha: [{ type: "oauth", methodIndex: 0, label: "Browser OAuth" }],
+      beta: [{ type: "oauth", methodIndex: 0, label: "Browser OAuth" }],
+    },
+    onSelect: async (providerId) => providerId === "alpha" ? alphaStarted : betaResult,
+    onSubmitApiKey: async () => {},
+    onSubmitOAuth: async (providerId, methodIndex, code) => {
+      submitted.push([providerId, methodIndex, code]);
+      return { connected: false, pending: true };
+    },
+    onClose: () => {},
+  };
+
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root?.render(<ProviderAuthModal {...props} />));
+
+  const alphaRow = document.querySelector('[data-provider-id="alpha"]') as HTMLButtonElement;
+  const betaRow = document.querySelector('[data-provider-id="beta"]') as HTMLButtonElement;
+  await act(async () => alphaRow.click());
+  await act(async () => betaRow.click());
+
+  await act(async () => {
+    resolveAlpha(alphaResult);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  const input = document.querySelector('input[placeholder="Paste code"]') as HTMLInputElement;
+  const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setInputValue?.call(input, "alpha-code");
+  await act(async () => input.dispatchEvent(new Event("input", { bubbles: true })));
+
+  const completeButton = [...document.querySelectorAll("button")]
+    .find((button) => button.textContent?.trim() === "Complete connection");
+  expect(completeButton).toBeDefined();
+  await act(async () => completeButton?.click());
+
+  expect(submitted).toEqual([["alpha", 0, "alpha-code"]]);
+});
