@@ -20,6 +20,8 @@ export const remoteDesktopViewerSchema = z.union([
     url: z.string().url(),
     expiresAt: z.number(),
     paused: z.boolean(),
+    workspaceNotice: z.string().optional(),
+    checkpointAt: z.iso.datetime({ offset: true }).optional(),
   }),
 ]);
 export type RemoteDesktopViewerResponse = z.infer<typeof remoteDesktopViewerSchema>;

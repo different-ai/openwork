@@ -1,3 +1,4 @@
+import { workspaceBinding, type WorkspaceBinding } from "./differently-workspace.js"
 import { agentChatProfileSchema, type AgentChatProfile } from "@openwork-ee/headless-protocol"
 import { randomUUID } from "node:crypto"
 import type { SqlDriver } from "./sql.js"
@@ -55,6 +56,8 @@ const sessionOptions = z.object({
   repeats: repeatLimitsSchema.optional(),
   files: z.boolean().optional(),
   computer: z.boolean().optional(),
+  differentlyOrganizationId: z.string().optional(),
+  differentlyUserId: z.string().optional(),
   desktop: z.boolean().optional(),
   desktopViews: z.array(desktopViewSchema).optional(),
   reactions: z.boolean().optional(),
@@ -100,6 +103,8 @@ export type Session = {
   repeats: RepeatLimits | null
   files: boolean
   computer: boolean
+  differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop: boolean
   desktopViews: DesktopView[] | null
   reactions: boolean
@@ -123,6 +128,8 @@ export type SessionInput = {
   repeats?: RepeatLimits
   files?: boolean
   computer?: boolean
+  differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop?: boolean
   desktopViews?: DesktopView[] | null
   reactions?: boolean
@@ -142,6 +149,8 @@ function optionsOf(input: {
   repeats?: RepeatLimits | null
   files?: boolean
   computer?: boolean
+  differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop?: boolean
   desktopViews?: DesktopView[] | null
   reactions?: boolean
@@ -158,6 +167,8 @@ function optionsOf(input: {
     ...(input.repeats ? { repeats: input.repeats } : {}),
     ...(input.files !== undefined ? { files: input.files } : {}),
     ...(input.computer !== undefined ? { computer: input.computer } : {}),
+    ...(input.differentlyUserId ? { differentlyUserId: input.differentlyUserId } : {}),
+    ...(input.differentlyOrganizationId ? { differentlyOrganizationId: input.differentlyOrganizationId } : {}),
     ...(input.desktop !== undefined ? { desktop: input.desktop } : {}),
     ...(input.desktopViews !== undefined ? { desktopViews: input.desktopViews ?? [...DESKTOP_VIEWS] } : {}),
     ...(input.reactions !== undefined ? { reactions: input.reactions } : {}),
@@ -179,6 +190,8 @@ function serializeOptions(options: SessionOptions) {
     ...(options.repeats ? { repeats: options.repeats } : {}),
     ...(options.files ? { files: true } : {}),
     ...(options.computer ? { computer: true } : {}),
+    ...(options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
+    ...(options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),
     ...(options.desktop ? { desktop: true } : {}),
     ...(options.desktopViews && !DESKTOP_VIEWS.every(view => options.desktopViews!.includes(view)) ? { desktopViews: DESKTOP_VIEWS.filter(view => options.desktopViews!.includes(view)) } : {}),
     ...(options.reactions ? { reactions: true } : {}),
@@ -328,6 +341,14 @@ export class Store {
         addColumn(db, "sessions", "profile", "TEXT NOT NULL DEFAULT 'standard'")
         addColumn(db, "turns", "profile", "TEXT NOT NULL DEFAULT 'standard'")
       } },
+      { version: 7, name: "workbot-computer-binding", up: (db) => db.exec(`
+        CREATE TABLE IF NOT EXISTS workbot_computer_bindings (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          backend TEXT NOT NULL,
+          sandbox_id TEXT
+        );
+      `) },
+      { version: 8, name: "differently-workspace", up: db => addColumn(db, "workbot_computer_bindings", "workspace_json", "TEXT") },
     ])
   }
 
@@ -513,6 +534,8 @@ export class Store {
       repeats: options.repeats ?? null,
       files: options.files === true,
       computer: options.computer === true,
+      ...(!isolated && options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
+      ...(!isolated && options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),
       desktop: options.desktop === true,
       desktopViews: options.desktopViews ?? null,
       reactions: !isolated && options.reactions === true,
@@ -559,6 +582,38 @@ export class Store {
 
   setContextFrom(id: string, seq: number) {
     this.db.prepare("UPDATE sessions SET context_from = ? WHERE id = ?").run(seq, id)
+  }
+
+  workbotComputerBinding(sessionId: string): string | null {
+    const row = this.db.prepare("SELECT backend FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    return row ? z.object({ backend: z.string() }).parse(row).backend : null
+  }
+
+  bindWorkbotComputer(sessionId: string, backend: string): string {
+    return this.transaction(() => {
+      this.db.prepare("INSERT INTO workbot_computer_bindings (session_id, backend) VALUES (?, ?) ON CONFLICT (session_id) DO NOTHING").run(sessionId, backend)
+      return this.workbotComputerBinding(sessionId) ?? backend
+    })
+  }
+
+  differentlyWorkspace(sessionId: string): WorkspaceBinding {
+    const row = this.db.prepare("SELECT workspace_json FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    const raw = row ? z.object({ workspace_json: z.string().nullable() }).parse(row).workspace_json : null
+    return raw ? workspaceBinding.parse(JSON.parse(raw)) : {}
+  }
+
+  saveDifferentlyWorkspace(sessionId: string, workspace: WorkspaceBinding) {
+    const result = this.db.prepare("UPDATE workbot_computer_bindings SET workspace_json = ? WHERE session_id = ?").run(JSON.stringify(workspace), sessionId)
+    if (Number(result.changes) !== 1) throw new Error("Differently workspace binding is unavailable")
+  }
+
+  workbotSandboxId(sessionId: string): string | null {
+    const row = this.db.prepare("SELECT sandbox_id FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    return row ? z.object({ sandbox_id: z.string().nullable() }).parse(row).sandbox_id : null
+  }
+
+  recordWorkbotSandbox(sessionId: string, sandboxId: string) {
+    this.db.prepare("UPDATE workbot_computer_bindings SET sandbox_id = ? WHERE session_id = ?").run(sandboxId, sessionId)
   }
 
   deleteSession(id: string, options: { inTransaction?: () => void } = {}) {

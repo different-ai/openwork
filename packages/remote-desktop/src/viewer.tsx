@@ -40,7 +40,8 @@ export type RemoteDesktopViewerEvents = {
   updating?(): void;
   replacing?(): void;
   starting?(): void;
-  failed(message: string, denied?: boolean): void;
+  workspaceNotice?(notice?: string): void;
+  failed(message: string, denied?: boolean, code?: string): void;
   page?(page: ScreencastPage): void;
   stream?(stream: ScreencastViewer | null): void;
 };
@@ -79,6 +80,7 @@ export function connectRemoteDesktopViewer(
   let failures = 0;
   let updates = 0;
   let replacements = 0;
+  let workspacePolls = 0;
   const scopeKey = adapterFrameKey(adapter, view);
   const unsubscribe = subscribeFrame(scopeKey, () => {
     if (disposed || !viewFramesDenied(scopeKey)) return;
@@ -135,7 +137,12 @@ export function connectRemoteDesktopViewer(
           retry = setTimeout(() => void connect(), 1_000);
           return;
         }
-        events.failed(result.message ?? "Your computer is unavailable. Try reconnecting.");
+        if (result.error === "differently_workspace_pending" && workspacePolls++ < 12) {
+          events.starting?.();
+          retry = setTimeout(() => void connect(), 3_000);
+          return;
+        }
+        events.failed(result.message ?? "Your computer is unavailable. Try reconnecting.", false, result.error);
         return;
       }
 
@@ -144,6 +151,8 @@ export function connectRemoteDesktopViewer(
         events.paused();
         return;
       }
+      const saveTime = session.checkpointAt ? new Date(session.checkpointAt).toLocaleString() : "";
+      events.workspaceNotice?.(session.workspaceNotice && saveTime ? `${session.workspaceNotice} Last save: ${saveTime}.` : session.workspaceNotice);
       events.agentPaused(session.paused);
       const streamUrl = view === "browser" && !screencastRefused && /\/vnc\/[A-Za-z0-9_-]{43}$/.test(session.url)
         ? session.url.replace(/\/vnc\/([A-Za-z0-9_-]{43})$/, "/screencast/$1")
@@ -358,7 +367,9 @@ export function RemoteDesktopScreen({
   const [updating, setUpdating] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [workspaceNotice, setWorkspaceNotice] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
+  const [imageUpdateRequired, setImageUpdateRequired] = useState(false);
   const [revision, setRevision] = useState(0);
   const [changing, setChanging] = useState(false);
   const [rebuilt, setRebuilt] = useState(false);
@@ -377,6 +388,7 @@ export function RemoteDesktopScreen({
   captureKey.current = adapterFrameKey(adapter, view, task?.status === "working" ? frameTask : undefined);
 
   useEffect(() => { setReplacing(false); }, [adapter.scopeKey, view, task?.id]);
+  useEffect(() => { setWorkspaceNotice(undefined); }, [adapter.scopeKey]);
   useEffect(() => { setRebuilt(false); }, [adapter.scopeKey, task?.id]);
   useEffect(() => { setLivePage(null); }, [adapter.scopeKey, view]);
   useEffect(() => { setStopped(false); }, [task?.id, task?.title, task?.status, adapter.scopeKey]);
@@ -415,6 +427,7 @@ export function RemoteDesktopScreen({
     if (!target || paused || away) return;
     setSnapshot(previewEnabled ? lastFrame(taskFrameKey) : null);
     setError(null);
+    setImageUpdateRequired(false);
     setConnected(false);
     setReconnecting(false);
     setUpdating(false);
@@ -434,6 +447,7 @@ export function RemoteDesktopScreen({
         setError(null);
       },
       starting: () => setStarting(true),
+      workspaceNotice: setWorkspaceNotice,
       reconnecting: () => {
         if (previewEnabled && !deniedRef.current) {
           captureFrame(target, captureKey.current);
@@ -444,7 +458,8 @@ export function RemoteDesktopScreen({
       },
       updating: () => { setConnected(false); setUpdating(true); },
       replacing: () => { setConnected(false); setReplacing(true); },
-      failed: (message, blocked = false) => {
+      failed: (message, blocked = false, code) => {
+        setImageUpdateRequired(code === "differently_image_update_required");
         if (blocked) {
           deniedRef.current = true;
           setDenied(true);
@@ -628,6 +643,7 @@ export function RemoteDesktopScreen({
         </div>
       </header>
       {shareError || shared ? <p role="status" className="px-4 py-1 text-[12px] text-[var(--rd-muted)]">{shareError ?? "Link copied"}</p> : null}
+      {workspaceNotice && !denied ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--rd-muted)]">{workspaceNotice}</p> : null}
       {header?.reason ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--rd-muted)]">{header.reason}</p> : null}
       {allowViewSwitch && adapter.views.length > 1 ? (
         <div className="flex shrink-0 items-center gap-1 border-b border-[var(--rd-hairline)] px-3 py-1" role="group" aria-label="Computer view">
@@ -672,7 +688,7 @@ export function RemoteDesktopScreen({
                   {paused ? "Resume" : "Reconnect"}
                 </button>
               )}
-              {paused || denied || (replacing && !error) ? null : (
+              {paused || denied || imageUpdateRequired || (replacing && !error) ? null : (
                 <RebuildComputer disabled={changing} assistantName={assistant} dialogClassName={adapter.dialogClassName} onRebuild={() => void runAction("rebuild")} />
               )}
             </div>

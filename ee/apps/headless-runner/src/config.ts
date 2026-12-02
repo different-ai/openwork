@@ -72,6 +72,18 @@ const configSchema = z.object({
   DAYTONA_API_KEY: z.string().min(1).optional(),
   DAYTONA_API_URL: safeUrl.default("https://app.daytona.io/api"),
   DAYTONA_TARGET: z.string().min(1).optional(),
+  HEADLESS_DIFFERENTLY_URL: safeUrl.refine((value) => {
+    const url = new URL(value)
+    return !url.username && !url.password && !url.hash && !url.search
+  }, "must not contain credentials, a query or fragment").optional(),
+  HEADLESS_DIFFERENTLY_API_KEY: optionalText,
+  HEADLESS_DIFFERENTLY_ORGANIZATION_ID: optionalText.pipe(z.string().regex(/^org_[a-z0-9]+$/).max(64).optional()),
+  HEADLESS_DIFFERENTLY_PROJECT_ID: optionalText,
+  HEADLESS_DIFFERENTLY_TEMPLATE: optionalText,
+  HEADLESS_DIFFERENTLY_CONTRACT_COMMIT: optionalText.pipe(z.string().regex(/^[a-f0-9]{40}$/).optional()),
+  HEADLESS_DIFFERENTLY_SEED_NAME: optionalText,
+  HEADLESS_DIFFERENTLY_SEED_VERSION: optionalText,
+  HEADLESS_DIFFERENTLY_PORT_MODE: z.enum(["native", "gateway"]).default("native"),
   HEADLESS_COMPUTER_CLASS: z.enum(["container", "linux-vm"]).default("container"),
   HEADLESS_COMPUTER_DESKTOP: z.enum(["true", "false"]).default("false"),
   HEADLESS_COMPUTER_SCOPE: z.string().min(1).optional(),
@@ -121,8 +133,16 @@ export type Config = {
   fileLimits: { maxFileBytes: number; maxSessionBytes: number }
   storage: { segments: boolean; hotLimitBytes: number; segmentTargetBytes: number; largeBodyBytes: number }
   computer?: ComputerProviderConfig & ComputerSettings
+  differently?: DifferentlyComputerConfig
   errorReporting?: ErrorReportingConfig
   selfResume?: SelfResumeConfig
+}
+
+export type DifferentlyComputerConfig = {
+  url: string; apiKey: string; organizationId: string; projectId: string; template: string
+  contractCommit?: string; seed?: { name: string; version: string }
+  gateway: boolean; idlePauseMs: number; keepDays: number
+  denApiUrl: string; callbackToken: string
 }
 
 export type SelfResumeConfig = { denApiUrl: string; callbackToken: string; grantKey: string }
@@ -163,8 +183,29 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     fileLimits: { maxFileBytes: value.HEADLESS_FILES_MAX_BYTES, maxSessionBytes: value.HEADLESS_FILES_MAX_SESSION_BYTES },
     storage: storageConfig(value),
     computer: computerConfig(value),
+    differently: differentlyConfig(value),
     errorReporting: errorReportingConfig(value),
     selfResume: selfResumeConfig(value),
+  }
+}
+
+function differentlyConfig(value: z.infer<typeof configSchema>): Config["differently"] {
+  const {
+    HEADLESS_DIFFERENTLY_URL: url, HEADLESS_DIFFERENTLY_API_KEY: apiKey, HEADLESS_DIFFERENTLY_ORGANIZATION_ID: organizationId,
+    HEADLESS_DIFFERENTLY_PROJECT_ID: projectId, HEADLESS_DIFFERENTLY_TEMPLATE: template,
+    HEADLESS_DEN_API_URL: denApiUrl, HEADLESS_DEN_CALLBACK_TOKEN: callbackToken,
+  } = value
+  if (!url && !apiKey && !organizationId && !projectId && !template) return undefined
+  if (!url || !apiKey || !organizationId || !projectId || !template || !denApiUrl || !callbackToken) {
+    throw new Error("Differently needs HEADLESS_DIFFERENTLY_URL, HEADLESS_DIFFERENTLY_API_KEY, HEADLESS_DIFFERENTLY_ORGANIZATION_ID, HEADLESS_DIFFERENTLY_PROJECT_ID, HEADLESS_DIFFERENTLY_TEMPLATE, HEADLESS_DEN_API_URL and HEADLESS_DEN_CALLBACK_TOKEN")
+  }
+  const { HEADLESS_DIFFERENTLY_CONTRACT_COMMIT: contractCommit, HEADLESS_DIFFERENTLY_SEED_NAME: name, HEADLESS_DIFFERENTLY_SEED_VERSION: version } = value
+  if (Boolean(name) !== Boolean(version)) throw new Error("Set HEADLESS_DIFFERENTLY_SEED_NAME and HEADLESS_DIFFERENTLY_SEED_VERSION together")
+  return {
+    url, apiKey, organizationId, projectId, template, denApiUrl, callbackToken, contractCommit, seed: name && version ? { name, version } : undefined,
+    gateway: value.HEADLESS_DIFFERENTLY_PORT_MODE === "gateway",
+    idlePauseMs: value.HEADLESS_COMPUTER_PAUSE_SECONDS * 1000,
+    keepDays: value.HEADLESS_COMPUTER_KEEP_DAYS,
   }
 }
 
