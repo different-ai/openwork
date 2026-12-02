@@ -28,6 +28,7 @@ import { createSystemProxyRelay, systemProxyRelayEnv } from "./system-proxy-rela
 import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, resolveRemoteDebugPort } from "./remote-debug-port.mjs";
 import { registerSessionPins } from "./session-pins.mjs";
 import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
+import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
@@ -591,7 +592,7 @@ function selectDownloadFile(files, arch) {
   );
 }
 
-async function resolveCorrectArchitectureDownloadUrl(arch) {
+async function resolveCorrectArchitectureDownloadUrl(arch, version, assetName) {
   const manifestUrl = `${RELEASE_DOWNLOAD_BASE_URL}/${updaterManifestName(arch)}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -601,11 +602,25 @@ async function resolveCorrectArchitectureDownloadUrl(arch) {
       headers: { Accept: "text/yaml, text/plain, */*" },
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const selected = selectDownloadFile(parseUpdaterManifestFiles(await response.text()), arch);
-    if (!selected?.url) return null;
-    return /^https?:\/\//i.test(selected.url)
-      ? selected.url
-      : new URL(selected.url, `${RELEASE_DOWNLOAD_BASE_URL}/`).toString();
+    const rawManifest = await response.text();
+    const selected = selectDownloadFile(parseUpdaterManifestFiles(rawManifest), arch);
+    const resolved = resolveCompatibleArchitectureDownloadUrl({
+      rawManifest,
+      selectedUrl: selected?.url ?? null,
+      version,
+      assetName,
+      releaseDownloadBaseUrl: RELEASE_DOWNLOAD_BASE_URL,
+      runtime: { platform: process.platform },
+    });
+    if (!resolved.osSupport.supported) {
+      const required = resolved.osSupport.minimumMacOSVersion
+        ? `macOS ${resolved.osSupport.minimumMacOSVersion}`
+        : `OS kernel ${resolved.osSupport.minimumSystemVersion}`;
+      console.info(
+        `[architecture] skipping latest download URL: requires ${required} (running ${resolved.osSupport.runningVersion ?? "unknown"})`,
+      );
+    }
+    return resolved.url;
   } catch (error) {
     console.warn("[architecture] failed to resolve latest download URL", error);
     return null;
@@ -624,7 +639,9 @@ async function resolveArchitectureInfo() {
   // match the machine; a matching install never shows a download, so it must
   // not contact the release host (an unactivated enterprise install in
   // particular has no business reaching anything before its Den is known).
-  const latestDownloadUrl = appArch === systemArch ? null : await resolveCorrectArchitectureDownloadUrl(targetArch);
+  const latestDownloadUrl = appArch === systemArch
+    ? null
+    : await resolveCorrectArchitectureDownloadUrl(targetArch, version, assetName);
   const hasCorrectArchitectureDownload = Boolean(latestDownloadUrl);
   return {
     appArch,

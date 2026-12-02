@@ -638,6 +638,10 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
         setElectronAlphaUpdaterStatus("Electron updater is available only in packaged Electron builds.");
         return;
       }
+      if (result.unsupportedOs) {
+        setElectronAlphaUpdaterStatus(t("settings.update_unsupported_os"));
+        return;
+      }
       if (result.reason) {
         setElectronAlphaUpdaterStatus(result.reason);
         return;
