@@ -118,6 +118,8 @@ openwork computers grants build-box
 openwork computers revoke build-box sam@example.com
 openwork opencode-config publish secops ./opencode.json
 openwork opencode-config assign secops --teams "SecOps Pilot"
+openwork secrets add bastion-ssh --type ssh-key --host bastion.example.com --file ./bastion_ed25519 --teams Ops
+openwork secrets allow bastion-ssh --agent "Accounting Bot"
 openwork opencode-config status secops
 openwork artifacts list
 openwork artifacts deploy ./tracker.tsx --name "Request tracker"

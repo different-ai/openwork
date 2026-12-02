@@ -1006,6 +1006,14 @@ export function getCloudCodingRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/cloud-coding`;
 }
 
+export function getSecretsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/secrets`;
+}
+
+export function getSecretDetailRoute(orgSlug: string | null | undefined, secretId: string): string {
+  return `${getSecretsRoute(orgSlug)}/${encodeURIComponent(secretId)}`;
+}
+
 export function getMcpConnectionRoute(orgSlug: string | null | undefined, connectorId: string): string {
   return `${getMcpConnectionsRoute(orgSlug)}/${encodeURIComponent(connectorId)}`;
 }
