@@ -936,6 +936,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           if (request) return providerAuthStore.isGatewayModelAvailable(provider, request.model);
           return isPendingGatewaySignInConnected(provider, providerAuthStore.getSnapshot());
         },
+        isSignedIn: () => synced && isPendingGatewaySignInConnected(provider, providerAuthStore.getSnapshot()),
+        settle: () => providerAuthStore.refreshProviders({ force: true }),
       });
       if (!connected && !signal.aborted && !request) {
         toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE, { action: { label: "Retry sign-in", onClick: () => {

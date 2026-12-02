@@ -1225,6 +1225,8 @@ export function SessionRoute() {
         isConnected: () => synced && (request
           ? sessionProviderAuthStore.isGatewayModelAvailable(provider, request.model)
           : isPendingGatewaySignInConnected(provider, sessionProviderAuthStore.getSnapshot())),
+        isSignedIn: () => synced && isPendingGatewaySignInConnected(provider, sessionProviderAuthStore.getSnapshot()),
+        settle: () => sessionProviderAuthStore.refreshProviders({ force: true }),
       });
       if (!connected && !signal.aborted && !request) {
         toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE, { action: { label: "Retry sign-in", onClick: () => {
