@@ -17,6 +17,18 @@ Both `agent.propose` on Desktop and `createPersonalAgent` over MCP take `allow: 
 | `action` names no tool | Nothing is allowed; everything else still asks. |
 | A `never` names the same app or tool | The never wins. |
 
+## What an agent never has to ask for
+
+An agent changes its own memory, name and brief with built-in tools that need no approval, in a chat or a routine run.
+
+| Who the agent is working for | Note | Name | Brief |
+|---|---|---|---|
+| Owner | Saved | Saved | Saved |
+| Manager | Saved in chat; waits for the owner in a run | Saved | Waits for the owner |
+| Collaborator | Waits for the owner | Refused | Waits for the owner |
+
+Where the agent runs, its tools and its budget still go through the owner.
+
 ## Receipts in the agent chat
 
 Answered tool requests that follow each other fold into one row. A single answer stays a pill with its app's logo; several show the apps' logos and "Allowed X and N more", which opens to one row per action with its outcome. Allowed and denied are never folded together.

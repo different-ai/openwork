@@ -403,7 +403,7 @@ test("a live token is refused when the organization turns agents off or the rout
   const denied = async () => {
     const count = providerCalls()
     for (const refusal of [await execute(token, "list_issues"), await den.callMcpTool(token, "agent_remember", { note: "Not saved" }),
-      await den.callMcpTool(token, "agent_note_progress", { state: "Not saved" })]) {
+      await den.callMcpTool(token, "agent_note_progress", { state: "Not saved" }), await den.callMcpTool(token, "agent_update_self", { name: "Not renamed" })]) {
       assert.equal(field(refusal.body, "error"), "policy_blocked", refusal.raw)
     }
     assert.equal(providerCalls(), count)

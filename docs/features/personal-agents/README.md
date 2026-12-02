@@ -254,6 +254,13 @@ flowchart LR
   `agent_remember` and `agent_note_progress` to save them. Notes and progress
   are encrypted in `personal_agent_memory` (versioned, per agent) and
   `personal_agent_routine_state` (per Automation).
+- An agent can always change itself without asking: `agent_remember` saves a
+  note and `agent_update_self` changes its name or brief, in runs and chats
+  alike. They are built in, so no connector or tool policy gates them. What a
+  person may do still applies: the owner's changes save at once, a manager's
+  rename saves and their new brief waits for the owner, and a collaborator's
+  note or brief waits while their rename is refused. Chats see the notes too.
+  Where it runs, tools and budget are not part of the agent's own data.
 - Block scopes on the run credential hide blocked tools from search. The
   shared evaluator in `ee/apps/den-api/src/tool-permissions/` reads rules
   and claims approvals at tool dispatch, not at run admission.

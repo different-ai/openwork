@@ -8,6 +8,7 @@ const restoreCatalog = stubPublicModelCatalog()
 const owners = new Map<string, string>()
 const computers: unknown[] = []
 const filesFlags: unknown[] = []
+const prepared: { session: string; title: string; instructions: string }[] = []
 const savedFilesBySession = new Map<string, Array<{ id: string; name: string; mediaType: string; size: number; source: "agent" | "user"; createdAt: number; content: string }>>()
 const sent: { session: string; id: string; token: string; status: "running" | "completed" }[] = []
 const runner = await startFakeHttpServer((request, raw, response) => {
@@ -21,6 +22,7 @@ const runner = await startFakeHttpServer((request, raw, response) => {
     owners.set(session, text(field(body, "owner"), "chat owner"))
     computers.push(field(body, "computer"))
     filesFlags.push(field(body, "files"))
+    prepared.push({ session, title: text(field(body, "title"), "chat title"), instructions: text(field(body, "instructions"), "chat instructions") })
     response.writeHead(201).end(JSON.stringify({ id: session, profile: "agent_chat" }))
     return
   }
@@ -150,6 +152,103 @@ test("standing chat keeps a private serialized thread and dispatches approved co
   assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
   assert.equal((await call(sent[1].token, "execute_capability", args)).status, 403)
   assert.equal((await asOwner("GET", chat)).status, 404)
+})
+
+test("an agent keeps its own memory, name and brief from chat without approval, while others' changes wait for the owner", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Invoice Owner", "invoices@acme.test"), "Agent self-edit fixture")
+  const manager = await den.newMember(owner, orgId, "Invoice Manager")
+  const teammate = await den.newMember(owner, orgId, "Invoice Teammate")
+  const asOwner = den.as(owner, orgId)
+  await grantGatewayModels(den, owner, orgId, [owner, manager, teammate])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "New agent", brief: "You have no job yet." })
+  assert.equal(created.status, 201, summary(created))
+  const agentId = personalAgentDetailSchema.parse(created.body).agent.id
+  const path = `/v1/personal-agents/${agentId}`
+  assert.equal((await asOwner("PUT", `${path}/shares/${manager.memberId}`, { role: "manager" })).status, 200)
+  assert.equal((await asOwner("PUT", `${path}/shares/${teammate.memberId}`, { role: "collaborator" })).status, 200)
+  const turn = async (as: typeof asOwner, clientMessageId: string) => {
+    const before = sent.length
+    const response = await as("POST", `${path}/standing-chat`, { clientMessageId, message: "You track invoices. Remember they are due on Fridays." })
+    assert.equal(response.status, 202, summary(response))
+    assert.equal(sent.length, before + 1)
+    return { entry: sent[before], prepared: prepared[prepared.length - 1] }
+  }
+  const finish = async (as: typeof asOwner, entry: (typeof sent)[number]) => {
+    entry.status = "completed"
+    assert.equal((await as("GET", `${path}/standing-chat`)).status, 200)
+  }
+  const reply = async (token: string, name: string, args: object) => {
+    const response = await call(token, name, args)
+    const content = field(result(response), "content")
+    return { isError: field(result(response), "isError") === true, text: text(field(Array.isArray(content) ? content[0] : null, "text"), response.text) }
+  }
+  const tools = async (token: string) => {
+    const response = await den.request(token, "POST", "/mcp/agent-chat", { headers: { accept: "application/json, text/event-stream" },
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } })
+    assert.equal(response.status, 200, summary(response))
+    const line = response.text.split("\n").find((entry) => entry.startsWith("data:"))
+    const listed = field(line ? JSON.parse(line.slice(5)) : response.body, "result", "tools")
+    return Array.isArray(listed) ? listed.map((tool) => text(field(tool, "name"), "tool name")) : []
+  }
+  const detail = async () => personalAgentDetailSchema.parse((await asOwner("GET", path)).body)
+  const requests = async () => {
+    const items = field((await asOwner("GET", `${path}/requests`)).body, "items")
+    return Array.isArray(items) ? items.filter((item) => field(item, "status") === "pending") : []
+  }
+
+  const ownerTurn = await turn(asOwner, "owner-first")
+  assert.ok(ownerTurn.prepared.instructions.includes("agent_update_self"), ownerTurn.prepared.instructions)
+  assert.ok(ownerTurn.prepared.instructions.includes("agent_remember"), ownerTurn.prepared.instructions)
+  assert.ok(!ownerTurn.prepared.instructions.includes("agent_note_progress"), ownerTurn.prepared.instructions)
+  const listed = await tools(ownerTurn.entry.token)
+  assert.ok(listed.includes("agent_remember") && listed.includes("agent_update_self"), listed.join(", "))
+  assert.ok(!listed.includes("agent_note_progress"), listed.join(", "))
+  const throughOpenWork = await call(ownerTurn.entry.token, "execute_capability", { name: "updatePersonalAgent", path: { id: agentId }, body: { name: "Blocked" } })
+  assert.equal(field(result(throughOpenWork), "isError"), true, throughOpenWork.text)
+  assert.deepEqual(await reply(ownerTurn.entry.token, "agent_remember", { note: "Invoices are due on Fridays." }), { isError: false, text: "Saved the note for future runs and chats." })
+  assert.deepEqual(await reply(ownerTurn.entry.token, "agent_update_self", { name: "Invoice tracker", brief: "Track invoices and flag late ones." }), {
+    isError: false, text: "Renamed this agent to Invoice tracker. Saved the new brief. It applies from the next run or message.",
+  })
+  const updated = await detail()
+  assert.equal(updated.agent.name, "Invoice tracker")
+  assert.equal(updated.revision.brief, "Track invoices and flag late ones.")
+  assert.equal(field((await asOwner("GET", `${path}/memory`)).body, "notes"), "- Invoices are due on Fridays.")
+  assert.deepEqual(await requests(), [])
+  await finish(asOwner, ownerTurn.entry)
+
+  const asManager = den.as(manager, orgId)
+  const managerTurn = await turn(asManager, "manager-first")
+  assert.deepEqual(await reply(managerTurn.entry.token, "agent_update_self", { name: "Invoice desk", brief: "Only flag invoices over a week late." }), {
+    isError: false, text: "Renamed this agent to Invoice desk. The new brief is waiting for the owner's approval. It has not been changed yet.",
+  })
+  assert.deepEqual(await reply(managerTurn.entry.token, "agent_remember", { note: "Post in the finance channel." }), { isError: false, text: "Saved the note for future runs and chats." })
+  await finish(asManager, managerTurn.entry)
+
+  const asTeammate = den.as(teammate, orgId)
+  const teammateTurn = await turn(asTeammate, "teammate-first")
+  assert.deepEqual(await reply(teammateTurn.entry.token, "agent_update_self", { name: "Teammate's tracker" }), {
+    isError: true, text: "Only the owner or a manager can rename this agent. Nothing was changed.",
+  })
+  assert.deepEqual(await reply(teammateTurn.entry.token, "agent_remember", { note: "Teammate prefers summaries." }), {
+    isError: false, text: "The note is waiting for the owner's approval. It has not been saved yet.",
+  })
+  await finish(asTeammate, teammateTurn.entry)
+
+  const kept = await detail()
+  assert.equal(kept.agent.name, "Invoice desk")
+  assert.equal(kept.revision.brief, "Track invoices and flag late ones.")
+  assert.equal(field((await asOwner("GET", `${path}/memory`)).body, "notes"), "- Invoices are due on Fridays.\n- Post in the finance channel.")
+  const waiting = await requests()
+  assert.equal(waiting.length, 2, JSON.stringify(waiting))
+  assert.ok(waiting.some((item) => field(item, "change", "brief") === "Only flag invoices over a week late."), JSON.stringify(waiting))
+  assert.ok(waiting.some((item) => field(item, "change", "memoryNote") === "Teammate prefers summaries."), JSON.stringify(waiting))
+
+  const next = await turn(asOwner, "owner-second")
+  assert.equal(next.prepared.title, "Invoice desk")
+  assert.ok(next.prepared.instructions.includes("Agent brief:\nTrack invoices and flag late ones."), next.prepared.instructions)
+  assert.ok(next.prepared.instructions.includes('<file name="memory/notes.md">\n- Invoices are due on Fridays.\n- Post in the finance channel.\n</file>'), next.prepared.instructions)
+  await finish(asOwner, next.entry)
 })
 
 test("OpenWork's own tools start off for an agent: its owner gives it one tool, one use, or the whole connection, and an admin can block it", async () => {
