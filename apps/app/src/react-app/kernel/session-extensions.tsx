@@ -29,6 +29,11 @@ export type SessionMentionableAgent = {
   paused?: boolean;
 };
 
+export type SessionAgentIdentity = {
+  agentId: string | null;
+  name: string;
+};
+
 export type SessionExtensions = {
   SidebarSection: ComponentType;
   HeaderTitle: ComponentType<SessionHeaderTitleProps>;
@@ -39,6 +44,7 @@ export type SessionExtensions = {
   renderChatApprovalDock?: (completedAt: number, active: boolean, onContinue?: () => void | Promise<void>) => ReactNode;
   connectionAuthentication?: ReadonlyMap<string, ConnectionAuthentication>;
   mentionableAgents?: readonly SessionMentionableAgent[];
+  sessionAgents?: ReadonlyMap<string, SessionAgentIdentity>;
   Panel: ComponentType<{ sessionId: string | null; compact?: boolean; framed?: boolean; titlebar?: boolean }>;
   proposalCards: boolean;
   ownedSessionIds: ReadonlySet<string>;

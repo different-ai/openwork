@@ -88,6 +88,10 @@ export function usePersonalAgentSessionExtensions(runtime: AgentsRuntime | null,
       ...COMPONENTS,
       renderStandingChat,
       mentionableAgents,
+      sessionAgents: new Map(owned.map((chat) => [chat.sessionId, {
+        agentId: chat.agentId,
+        name: activeAgents.find((item) => item.agent.id === chat.agentId)?.agent.name ?? chat.agentName ?? t("agents.new"),
+      }])),
       proposalCards: true,
       ownedSessionIds: new Set(owned.map((chat) => chat.sessionId)),
       hiddenSidebarSessionIds: new Set(owned

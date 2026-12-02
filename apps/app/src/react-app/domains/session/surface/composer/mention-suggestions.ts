@@ -59,13 +59,19 @@ export function inlineMentionSuggestions(
   query: string,
   currentSessionId?: string,
   personalAgents: readonly PersonalAgentMentionCandidate[] = [],
+  sessionAgents?: ReadonlyMap<string, { agentId: string | null }>,
 ): MentionSuggestion[] {
   const nonTasks = isSingleWordMentionQuery(query) ? filterMentionItems(items, query, 4) : [];
+  const agents = filterPersonalAgentCandidates(personalAgents, query, 4);
+  const shownAgentIds = new Set(agents.map((agent) => agent.id));
+  const tasks = candidates.filter((candidate) => {
+    const agentId = sessionAgents?.get(candidate.sessionId)?.agentId;
+    return !agentId || !shownAgentIds.has(agentId);
+  });
   return [
-    ...filterPersonalAgentCandidates(personalAgents, query, 4)
-      .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
+    ...agents.map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
     ...nonTasks,
-    ...filterSessionReferenceCandidates(candidates, query, { excludeSessionId: currentSessionId, limit: 4, titleOnly: true })
+    ...filterSessionReferenceCandidates(tasks, query, { excludeSessionId: currentSessionId, limit: 4, titleOnly: true })
       .map((candidate): MentionSuggestion => ({ id: `task:${candidate.workspaceId}:${candidate.sessionId}`, kind: "task", candidate })),
   ];
 }

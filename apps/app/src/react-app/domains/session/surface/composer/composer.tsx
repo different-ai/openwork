@@ -275,6 +275,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const sessionExtensions = useSessionExtensions();
   const extensionPlaceholder = sessionExtensions.composerPlaceholders.get(props.sessionId ?? "");
   const personalAgentMentions = sessionExtensions.mentionableAgents ?? [];
+  const sessionAgents = sessionExtensions.sessionAgents;
   const [skillsLoaded, setSkillsLoaded] = useState(Boolean(props.skills?.length));
   const [pluginsLoaded, setPluginsLoaded] = useState(Boolean(props.importedPlugins?.length));
   const [mcpLoaded, setMcpLoaded] = useState(Boolean(props.mcpServers?.length));
@@ -770,14 +771,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const mentionFiltered = useMemo<MentionSuggestion[]>(() => {
     if (inlineSuggestions && !mentionTrigger || !inlineSuggestions && !mentionOpen) return [];
     if (inlineSuggestions && mentionTrigger) {
-      return inlineMentionSuggestions(mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query, props.sessionId, personalAgentMentions);
+      return inlineMentionSuggestions(mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query, props.sessionId, personalAgentMentions, sessionAgents);
     }
     return [
       ...filterPersonalAgentCandidates(personalAgentMentions, mentionQuery, 4)
         .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
       ...filterMentionItems(mentionItems, mentionQuery),
     ];
-  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, mentionOpen, mentionQuery]);
+  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery]);
   const sessionFiltered = useMemo(() => {
     if (!sessionMenuOpen || !sessionReferences) return [];
     return filterSessionReferenceCandidates(sessionReferences.candidates(), sessionQuery, { excludeSessionId: props.sessionId });
@@ -1484,7 +1485,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </ComposerSuggestionMenu>
   );
 
-  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => (
+  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => {
+    const owner = sessionAgents?.get(candidate.sessionId);
+    return (
       <button
         key={`${candidate.workspaceId}:${candidate.sessionId}`}
         ref={(element) => {
@@ -1506,7 +1509,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
           if (event.detail === 0) applySessionReferenceSelection(candidate);
         }}
       >
-        <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
+        {owner ? (
+          <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4 text-[9px]" />
+        ) : (
+          <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
+        )}
         <span className="min-w-0 flex-1">
           <span className="flex items-center justify-between gap-3">
             <span className="truncate text-xs font-semibold">{candidate.title}</span>
@@ -1515,14 +1522,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             ) : null}
           </span>
           <span className="flex items-center gap-2 text-xs text-gray-10">
-            <span className="min-w-0 truncate">{candidate.workspaceTitle}</span>
+            <span className="min-w-0 truncate">{owner ? (owner.name === candidate.title ? t("composer.agent_label") : owner.name) : candidate.workspaceTitle}</span>
             {candidate.archived ? (
               <span className="shrink-0 rounded-sm bg-gray-3 px-1 text-[11px] text-gray-11">{t("composer.session_reference_archived")}</span>
             ) : null}
           </span>
         </span>
       </button>
-  );
+    );
+  };
 
   const renderSessionMenu = () => (
     <ComposerSuggestionMenu
