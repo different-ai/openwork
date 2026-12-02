@@ -3730,6 +3730,10 @@ export function createDenClient(options: {
       return requestJson<PersonalAgentDetail | PersonalAgentPendingChange>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}`, { method: "PATCH", token, organizationId: orgId, body: input });
     },
 
+    async archivePersonalAgent(orgId: string, agentId: string): Promise<PersonalAgentDetail> {
+      return requestJson<PersonalAgentDetail>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}`, { method: "DELETE", token, organizationId: orgId });
+    },
+
     async duplicatePersonalAgent(orgId: string, agentId: string): Promise<PersonalAgentDetail> {
       return requestJson<PersonalAgentDetail>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/duplicate`, { method: "POST", token, organizationId: orgId });
     },

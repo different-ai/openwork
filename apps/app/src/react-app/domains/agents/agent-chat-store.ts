@@ -27,16 +27,22 @@ export type AgentPanelView = "overview" | "settings" | "memory";
 
 type AgentChatStore = {
   chats: Record<string, StoredAgentChat>;
+  order: Record<string, string[]>;
   panel: { chatKey: string; view: AgentPanelView } | null;
   open: (chat: AgentScope & Pick<AgentChat, "workspaceId" | "sessionId"> & AgentChatProgress) => void;
   save: (scope: AgentScope, sessionId: string, progress: AgentChatProgress) => void;
   markAsked: (scope: AgentScope, sessionId: string) => void;
   forget: (scope: AgentScope, sessionId: string) => void;
   setPanel: (chatKey: string | null, view?: AgentPanelView) => void;
+  reorder: (scope: AgentScope, keys: string[]) => void;
 };
 
 export function agentChatKey(scope: AgentScope, sessionId: string): string {
   return JSON.stringify([scope.denBaseUrl, scope.organizationId, scope.principal, sessionId]);
+}
+
+export function agentOrderKey(scope: AgentScope): string {
+  return JSON.stringify([scope.denBaseUrl, scope.organizationId, scope.principal]);
 }
 
 function chatInScope(chat: StoredAgentChat, scope: AgentScope): chat is AgentChat {
@@ -50,6 +56,7 @@ export function agentChatsInScope(chats: Record<string, StoredAgentChat>, scope:
 
 export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
   chats: {},
+  order: {},
   panel: null,
   open: (chat) => set((state) => {
     const key = agentChatKey(chat, chat.sessionId);
@@ -79,10 +86,11 @@ export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
     return { chats, panel: state.panel?.chatKey === key ? null : state.panel };
   }),
   setPanel: (chatKey, view = "overview") => set({ panel: chatKey === null ? null : { chatKey, view } }),
+  reorder: (scope, keys) => set((state) => ({ order: { ...state.order, [agentOrderKey(scope)]: keys } })),
 }), {
   name: PERSISTED_AGENT_CHAT_STORE_KEY,
   storage: createJSONStorage(() => localStorage),
-  partialize: (state) => ({ chats: state.chats }),
+  partialize: (state) => ({ chats: state.chats, order: state.order }),
 }));
 
 export function isStandingChat(chat: Pick<AgentChat, "agentId" | "routineId" | "proposalId">): boolean {
