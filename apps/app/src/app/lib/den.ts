@@ -25,6 +25,7 @@ import {
 import {
   personalAgentCallAppResponseSchema,
   personalAgentChatTurnResponseSchema,
+  personalAgentDesktopViewerResponseSchema,
   personalAgentFilePreviewManifestSchema,
   personalAgentOpenAppResponseSchema,
   personalAgentStandingChatSchema,
@@ -36,6 +37,9 @@ import type {
   PersonalAgentCallApp,
   PersonalAgentCallAppResponse,
   PersonalAgentChatResponse,
+  PersonalAgentDesktopActionRequest,
+  PersonalAgentDesktopViewerRequest,
+  PersonalAgentDesktopViewerResponse,
   PersonalAgentDetail,
   PersonalAgentFilePreviewManifest,
   PersonalAgentList,
@@ -3857,6 +3861,52 @@ export function createDenClient(options: {
         { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 45_000 },
       );
       return personalAgentCallAppResponseSchema.parse(payload);
+    },
+
+    async openPersonalAgentThreadDesktopViewer(
+      orgId: string,
+      agentId: string,
+      input: PersonalAgentDesktopViewerRequest,
+      signal?: AbortSignal,
+    ): Promise<{ ok: true; data: PersonalAgentDesktopViewerResponse } | { ok: false; status: number; error?: string; message?: string }> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/desktop/viewer`,
+        { method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 195_000 },
+      );
+      if (!raw.ok) {
+        const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
+        const message = getErrorMessage(raw.json, raw.status === 403 ? "Computer access is off for this agent." : "Your computer is unavailable. Try reconnecting.");
+        return { ok: false, status: raw.status, error, message };
+      }
+      const parsed = personalAgentDesktopViewerResponseSchema.safeParse(raw.json);
+      if (!parsed.success) return { ok: false, status: 502, message: "Your computer is unavailable. Try reconnecting." };
+      return { ok: true, data: parsed.data };
+    },
+
+    async runPersonalAgentThreadDesktopAction(
+      orgId: string,
+      agentId: string,
+      input: PersonalAgentDesktopActionRequest,
+    ): Promise<{ ok: true } | { ok: false; error?: string; message?: string }> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/desktop/action`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 195_000 },
+      );
+      if (!raw.ok) {
+        const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
+        return { ok: false, error, message: getErrorMessage(raw.json, "Your computer didn't respond. Try again.") };
+      }
+      return { ok: true };
+    },
+
+    async stopPersonalAgentThread(orgId: string, agentId: string): Promise<void> {
+      await requestJson<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/stop`,
+        { method: "POST", token, organizationId: orgId, timeoutMs: 15_000 },
+      );
     },
 
     async getPersonalAgentTools(orgId: string, agentId: string): Promise<PersonalAgentToolCatalog> {

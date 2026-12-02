@@ -189,6 +189,9 @@ importers:
       '@openwork/product-analytics':
         specifier: workspace:*
         version: link:../../packages/product-analytics
+      '@openwork/remote-desktop':
+        specifier: workspace:*
+        version: link:../../packages/remote-desktop
       '@openwork/types':
         specifier: workspace:*
         version: link:../../packages/types
@@ -1602,6 +1605,9 @@ importers:
       '@openwork/documents':
         specifier: workspace:*
         version: link:../../../packages/documents
+      '@openwork/remote-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/remote-desktop
       '@openwork/types':
         specifier: workspace:*
         version: link:../../../packages/types
@@ -2095,6 +2101,31 @@ importers:
         version: 19.2.14
 
   packages/product-analytics: {}
+
+  packages/remote-desktop:
+    dependencies:
+      '@base-ui/react':
+        specifier: ^1.4.1
+        version: 1.4.1(@types/react@19.2.14)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@novnc/novnc':
+        specifier: 1.7.0
+        version: 1.7.0
+      lucide-react:
+        specifier: ^0.577.0
+        version: 0.577.0(react@19.2.8)
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@types/react':
+        specifier: 19.2.14
+        version: 19.2.14
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      typescript:
+        specifier: 5.4.5
+        version: 5.4.5
 
   packages/remote-sessions: {}
 

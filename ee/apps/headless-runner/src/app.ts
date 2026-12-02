@@ -46,7 +46,7 @@ const createSessionBody = z
     memoryScope: z.enum(["owner"]).optional(),
   })
   .strict()
-  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.desktop, body.desktopViews, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
+  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
 const messageIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
 const sessionIdSchema = z.string().regex(/^hs_[A-Za-z0-9_-]{8,96}$/)
 const listQuery = z.object({ owner: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(200).default(50) })
@@ -188,10 +188,19 @@ export function createApp(input: {
     if (session?.profile === "agent_chat" && !session.files) return c.json({ error: "agent_chat_workspace_disabled" }, 403)
     await next()
   }
-  for (const surface of ["desktop", "computer", "files"]) {
+  const desktopAllowed: MiddlewareHandler = async (c, next) => {
+    const session = store.getSession(c.req.param("id") ?? "")
+    const operation = c.req.param("operation")
+    if (session?.profile === "agent_chat" && (!session.computer || !session.desktop || (operation !== "viewer" && operation !== "action"))) {
+      return c.json({ error: "agent_chat_workspace_disabled" }, 403)
+    }
+    await next()
+  }
+  for (const surface of ["computer", "files"]) {
     app.use(`/v1/sessions/:id/${surface}`, workspaceAllowed)
     app.use(`/v1/sessions/:id/${surface}/*`, workspaceAllowed)
   }
+  app.use("/v1/sessions/:id/desktop/:operation", desktopAllowed)
   app.use("/v1/sessions/:id/saved-files", savedFilesAllowed)
   app.use("/v1/sessions/:id/saved-files/*", savedFilesAllowed)
 

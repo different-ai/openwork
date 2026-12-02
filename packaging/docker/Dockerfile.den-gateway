@@ -25,6 +25,7 @@ RUN node -e "const fs = require('node:fs'); fs.appendFileSync('/app/pnpm-workspa
 
 COPY packages/types/package.json /app/packages/types/package.json
 COPY packages/artifacts/package.json /app/packages/artifacts/package.json
+COPY packages/remote-desktop/package.json /app/packages/remote-desktop/package.json
 COPY packages/computers/package.json /app/packages/computers/package.json
 COPY packages/managed-deployments/package.json /app/packages/managed-deployments/package.json
 COPY packages/free-auto/package.json /app/packages/free-auto/package.json
@@ -43,6 +44,7 @@ RUN pnpm install --frozen-lockfile --trust-lockfile
 
 COPY packages/types /app/packages/types
 COPY packages/artifacts /app/packages/artifacts
+COPY packages/remote-desktop /app/packages/remote-desktop
 COPY packages/computers /app/packages/computers
 COPY packages/managed-deployments /app/packages/managed-deployments
 COPY packages/free-auto /app/packages/free-auto

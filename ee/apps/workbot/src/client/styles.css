@@ -4,6 +4,7 @@
 @source "./**/*.{ts,tsx}";
 @source "../../../../packages/workbot-ui/src/**/*.{ts,tsx}";
 @source "../../../../../packages/artifacts/src/**/*.{ts,tsx}";
+@source "../../../../../packages/remote-desktop/src/**/*.{ts,tsx}";
 
 @theme {
   --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
