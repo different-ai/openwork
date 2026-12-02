@@ -27,7 +27,7 @@ import { agentConnectorIdentities } from "./agent-connection-logo";
 import { AgentToolReceipt, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
 import { useAgentsRuntime, type AgentsRuntime } from "./agents-runtime";
 import { useAgentToolsQuery } from "./use-agent-permissions";
-import { agentsQueryRoot, isActiveRun, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
+import { agentsQueryRoot, isActiveRun, standingThreadKey, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
 
 type ThreadSend = { input: SendPersonalAgentChatMessage; createdAt: number };
 
@@ -105,7 +105,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     held.current = message;
     setQueued(message);
   };
-  const queryKey = [...agentsQueryRoot(runtime), "standing-thread", agentId];
+  const queryKey = standingThreadKey(runtime, agentId);
   const send = useMutation({
     mutationFn: ({ input }: ThreadSend) => runtime.client.sendPersonalAgentThreadMessage(runtime.organizationId, agentId, input),
     retry: false,
@@ -241,7 +241,6 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     turns={thread.data?.turns ?? []}
     enabled={artifactsEnabled}
     desktopEnabled={desktopEnabled && computerEnabled}
-    onTurnStopped={() => { void queryClient.invalidateQueries({ queryKey }); }}
   >
     <div data-agent-thread className="flex h-full min-h-0 flex-col">
       {desktopEnabled && computerEnabled ? <AgentDesktopBar agentName={displayName} /> : null}
