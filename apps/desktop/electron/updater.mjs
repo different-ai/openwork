@@ -399,6 +399,7 @@ export function registerUpdaterIpc({
   let checkedUpdateInfo = null;
   let updateDownloaded = false;
   let macStagedVersion = null;
+  let nativeMacStageStarted = false;
   let stagedUpdate = null;
   let stagedUpdateInfo = null;
   const loggedUnsupportedOsKeys = new Set();
@@ -538,6 +539,13 @@ export function registerUpdaterIpc({
     } catch {
       // Best-effort cleanup of any loopback Squirrel proxy server.
     }
+    if (nativeMacStageStarted) {
+      // ShipIt is launched outside the app's environment and rereads its request after quit.
+      const nativeCache = path.join(app.getPath("home"), "Library", "Caches", shipItDefaultsDomain);
+      await rm(path.join(nativeCache, "ShipItState.plist"), { force: true }).catch(error => {
+        console.warn("[updater] failed to cancel the native ShipIt request", error?.message);
+      });
+    }
     await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
   }
 
@@ -666,6 +674,7 @@ export function registerUpdaterIpc({
       nativeUpdater.on("update-downloaded", onDownloaded);
       nativeUpdater.on("error", onError);
       try {
+        nativeMacStageStarted = true;
         nativeUpdater.checkForUpdates();
       } catch (error) {
         finish(error);
