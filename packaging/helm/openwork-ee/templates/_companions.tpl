@@ -14,6 +14,17 @@ secret:
   apiTokenKey: HEADLESS_API_TOKEN
   callbackTokenKey: HEADLESS_DEN_CALLBACK_TOKEN
   grantKey: HEADLESS_GRANT_KEY
+differently:
+  url: ""
+  organizationId: ""
+  projectId: ""
+  template: ""
+  portMode: native
+  contractCommit: ""
+  seedName: ""
+  seedVersion: ""
+  apiKeySecret: ""
+  apiKeyKey: HEADLESS_DIFFERENTLY_API_KEY
 persistence:
   enabled: false
   existingClaim: ""
@@ -87,11 +98,11 @@ http://{{ include "openwork-ee.fullname" . }}-headless-runner:8795
 {{- end -}}
 
 {{- define "openwork-ee.companions.validate" -}}
-{{- range $name, $allowed := dict "headlessRunner" (list "enabled" "image" "model" "secret" "persistence" "resources") "workbot" (list "enabled" "image" "publicUrl" "secret" "ingress" "resources") -}}
+{{- range $name, $allowed := dict "headlessRunner" (list "enabled" "image" "model" "secret" "persistence" "resources" "differently") "workbot" (list "enabled" "image" "publicUrl" "secret" "ingress" "resources") -}}
 {{- $raw := get $.Values $name -}}
 {{- if hasKey $.Values $name -}}
 {{- include "openwork-ee.companions.fields" (dict "name" $name "value" $raw "allowed" $allowed) -}}
-{{- range $child, $fields := dict "image" (list "repository" "tag") "model" (list "protocol" "alias") "persistence" (list "enabled" "existingClaim" "size" "storageClass") "secret" (ternary (list "existingSecret" "apiTokenKey" "callbackTokenKey" "grantKey") (list "existingSecret" "sessionSecretKey") (eq $name "headlessRunner")) "ingress" (list "enabled" "className" "annotations" "tlsSecretName") -}}
+{{- range $child, $fields := dict "image" (list "repository" "tag") "model" (list "protocol" "alias") "differently" (list "url" "organizationId" "projectId" "template" "portMode" "contractCommit" "seedName" "seedVersion" "apiKeySecret" "apiKeyKey") "persistence" (list "enabled" "existingClaim" "size" "storageClass") "secret" (ternary (list "existingSecret" "apiTokenKey" "callbackTokenKey" "grantKey") (list "existingSecret" "sessionSecretKey") (eq $name "headlessRunner")) "ingress" (list "enabled" "className" "annotations" "tlsSecretName") -}}
 {{- if hasKey $raw $child -}}
 {{- include "openwork-ee.companions.fields" (dict "name" (printf "%s.%s" $name $child) "value" (get $raw $child) "allowed" $fields) -}}
 {{- end -}}
@@ -111,6 +122,10 @@ http://{{ include "openwork-ee.fullname" . }}-headless-runner:8795
 {{- if and (not (kindIs "invalid" $r.persistence.storageClass)) (not (kindIs "string" $r.persistence.storageClass)) -}}{{- fail "headlessRunner.persistence.storageClass must be null or a string" -}}{{- end -}}
 {{- end -}}
 {{- if and $w.enabled (not $r.enabled) -}}{{- fail "workbot.enabled requires headlessRunner.enabled; external runners are not supported by this chart interface" -}}{{- end -}}
+{{- if and $r.enabled $r.differently.url -}}
+{{- if not (has $r.differently.portMode (list "native" "gateway")) -}}{{- fail "headlessRunner.differently.portMode must be native or gateway" -}}{{- end -}}
+{{- if not $r.differently.apiKeyKey -}}{{- fail "headlessRunner.differently.apiKeyKey is required" -}}{{- end -}}
+{{- end -}}
 {{- if $r.enabled -}}
 {{- if not $r.persistence.enabled -}}{{- fail "headlessRunner.enabled requires headlessRunner.persistence.enabled (no ephemeral SQLite)" -}}{{- end -}}
 {{- if ne (include "openwork-ee.gatewayEnabled" .) "true" -}}{{- fail "headlessRunner.enabled requires gateway.enabled=true for member-scoped model access" -}}{{- end -}}

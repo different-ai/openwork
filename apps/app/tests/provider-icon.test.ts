@@ -152,6 +152,14 @@ describe("other provider icons", () => {
     },
   );
 
+  test("Vertex shows the Google Cloud mark, by provider id or by an opaque gateway id's name", () => {
+    expect(providerLogoCandidates({ providerId: "google-vertex" })[0]).toBe("https://cdn.simpleicons.org/googlecloud");
+    expect(providerLogoCandidates({ providerId: "ipr_01m292yddve0pbd5rnb30rk3ap", providerName: "Vertex / Mine" })[0])
+      .toBe("https://cdn.simpleicons.org/googlecloud");
+    const markup = renderToStaticMarkup(createElement(ProviderIcon, { providerId: "lpr_01m292yddve0pbd5rnb30rk3ap", providerName: "Vertex" }));
+    expect(markup).toContain('<img src="https://cdn.simpleicons.org/googlecloud"');
+  });
+
   test("opaque unrelated providers still use the configured URL's favicon", () => {
     const markup = renderToStaticMarkup(createElement(ProviderIcon, {
       providerId: "550e8400-e29b-41d4-a716-446655440000", providerName: "Custom provider", baseUrl: "https://api.example.com/v1",

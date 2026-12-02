@@ -79,6 +79,15 @@ test("agents schedule turns --on and --at into a weekly schedule", async () => {
   assert.deepEqual((cli.sent("POST", "/v1/personal-agents/agent_1/routines")[2]?.body as { schedule: unknown }).schedule, { kind: "daily", timezone: "UTC", hour: 9, minute: 0 })
 })
 
+test("agents schedule creates an event-only routine without a clock", async () => {
+  const cli = setUp(agents())
+  const args = ["agents", "schedule", "agent_1", "Triage", "--instructions", "Summarize.", "--event-only"]
+  assert.equal(await cli.run(...args), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/routines")[0]?.body, { name: "Triage", instructions: "Summarize.", schedule: { kind: "event" } })
+  for (const flags of [["--at", "09:00"], ["--on", "Friday"], ["--timezone", "UTC"]]) assert.equal(await cli.run(...args, ...flags), 1)
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/routines").length, 1)
+})
+
 test("agents schedule refuses a time or day it cannot read before asking the API", async () => {
   const cli = setUp(agents())
   assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "4pm"), 1)
@@ -201,7 +210,7 @@ function agentConnectors(options: { has?: boolean; off?: boolean } = {}): Route 
     { connectionId: TRACKER_ID, name: "Acme Tracker", available: true, blocked: !has, lockedByOrganization: false, onlyChosenTools: false, tools: [] },
     { connectionId: "emc_01hzy3k5m7p9r1t3v5x7z9b2d5", name: "Acme Ledger", available: true, blocked: true, lockedByOrganization: true, tools: [] },
   ]
-  const off = { status: 404, body: { error: "feature_disabled", feature: "agentConnectorChanges", message: "Adding or removing one connector on an agent is not turned on for this organization." } }
+  const off = { status: 404, body: { error: "feature_disabled", feature: "personalAgents", message: "Personal agents are not turned on for this organization." } }
   return (call) => {
     if (call.path.endsWith("/tools") && call.method === "GET") return { body: { connections: listed(), skills: [] } }
     if (call.path === "/v1/personal-agents/agent_1/connectors" && call.method === "POST") {
@@ -470,7 +479,7 @@ test("computers create --size says when the size is not set up or sizes are off,
   assert.equal(cli.lastError().error, "size_unavailable")
   assert.equal(have.size, 0)
 
-  const off = { error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }
+  const off = { error: "feature_disabled", feature: "adminComputerSetup", message: "Cloud computer setup is not turned on for this organization." }
   const without = setUp((call) => call.method === "POST" ? { status: 404, body: off } : computerSetup(new Set())(call))
   assert.equal(await without.run("computers", "create", "--members", "person1@acme.test", "--size", "small"), 1)
   assert.deepEqual([without.lastError().error, without.lastError().message], ["feature_disabled", off.message])
@@ -504,9 +513,9 @@ test("computers sizes lists each size and whether the deployment has set it up",
   assert.equal(await none.run("computers", "sizes"), 0)
   assert.match(none.out.at(-1) ?? "", /This deployment has not set up any size\. Cloud computers are created with its default\.$/)
 
-  const off = setUp(() => ({ status: 404, body: { error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." } }))
+  const off = setUp(() => ({ status: 404, body: { error: "feature_disabled", feature: "adminComputerSetup", message: "Cloud computer setup is not turned on for this organization." } }))
   assert.equal(await off.run("computers", "sizes"), 1)
-  assert.deepEqual([off.lastError().error, off.lastError().message], ["feature_disabled", "Computer sizes are not turned on for this organization."])
+  assert.deepEqual([off.lastError().error, off.lastError().message], ["feature_disabled", "Cloud computer setup is not turned on for this organization."])
 })
 
 test("computers list shows a size column only when the API reports sizes", async () => {
@@ -616,15 +625,18 @@ const GRANTS_OFF = { error: "feature_disabled", feature: "computerGrants", messa
 type FakeGrant = { memberId: string; kind: string; name: string | null; email: string | null; agentId: string | null; grantedAt: string; grantedByMemberId: string }
 
 // A stand-in for the shared computer routes: computers by name, and who each one is granted to.
-function sharedFleet(state: { computers: Map<string, string | null>; grants: Map<string, FakeGrant[]> }, sizesOn = false): Route {
+type FakeTeamGrant = { teamId: string; name: string; members: number; grantedAt: string; grantedByMemberId: string }
+const DATA_TEAM = { id: "team_data", name: "Data", memberIds: ["member_2", "member_3"] }
+
+function sharedFleet(state: { computers: Map<string, string | null>; grants: Map<string, FakeGrant[]>; teams: Map<string, FakeTeamGrant[]> }, sizesOn = false): Route {
   const idOf = (name: string) => `worker_${name}`
   const view = (name: string) => ({
-    id: idOf(name), name, status: "stopped", grants: state.grants.get(name)?.length ?? 0, createdAt: "2026-11-30T10:00:00.000Z",
+    id: idOf(name), name, status: "stopped", grants: state.grants.get(name)?.length ?? 0, teamGrants: state.teams.get(name)?.length ?? 0, createdAt: "2026-11-30T10:00:00.000Z",
     ...(sizesOn ? { size: state.computers.get(name) ?? null } : {}),
   })
   return (call) => {
     if (call.path === "/v1/org" && call.method === "GET") {
-      return { body: { organization: { id: "org_1", name: "Acme Corp", slug: "acme" }, currentMember: { role: "owner", permissions: [] }, members: ACME, invitations: [], teams: [] } }
+      return { body: { organization: { id: "org_1", name: "Acme Corp", slug: "acme" }, currentMember: { role: "owner", permissions: [] }, members: ACME, invitations: [], teams: [DATA_TEAM] } }
     }
     if (call.path === "/v1/org/computers/shared" && call.method === "GET") return { body: { computers: [...state.computers.keys()].map(view) } }
     if (call.path === "/v1/org/computers/shared" && call.method === "POST") {
@@ -633,12 +645,26 @@ function sharedFleet(state: { computers: Map<string, string | null>; grants: Map
       state.computers.set(body.name, body.size ?? null)
       return { body: { result: "created", computer: view(body.name) } }
     }
+    const [, teamComputerId, teamId] = call.path.match(/^\/v1\/org\/computers\/shared\/([^/]+)\/team-grants(?:\/([^/]+))?$/) ?? []
+    const teamComputer = [...state.computers.keys()].find((entry) => idOf(entry) === teamComputerId)
+    if (teamComputerId && teamComputer) {
+      const held = state.teams.get(teamComputer) ?? []
+      if (call.method === "DELETE") {
+        state.teams.set(teamComputer, held.filter((entry) => entry.teamId !== teamId))
+        return { body: { result: held.some((entry) => entry.teamId === teamId) ? "revoked" : "not_granted", computer: view(teamComputer), teamId } }
+      }
+      const wantedTeam = (call.body as { teamId: string }).teamId
+      const already = held.find((entry) => entry.teamId === wantedTeam)
+      const grant = already ?? { teamId: wantedTeam, name: DATA_TEAM.name, members: DATA_TEAM.memberIds.length, grantedAt: "2026-11-30T11:00:00.000Z", grantedByMemberId: "member_1" }
+      if (!already) state.teams.set(teamComputer, [...held, grant])
+      return { body: { result: already ? "exists" : "granted", computer: view(teamComputer), grant } }
+    }
     const [, id, memberId] = call.path.match(/^\/v1\/org\/computers\/shared\/([^/]+)\/grants(?:\/([^/]+))?$/) ?? []
     const name = [...state.computers.keys()].find((entry) => idOf(entry) === id)
     if (!id) return agents()(call)
     if (!name) return { status: 404, body: { error: "computer_not_found", message: "Shared computer not found." } }
     const granted = state.grants.get(name) ?? []
-    if (call.method === "GET") return { body: { computer: view(name), grants: granted } }
+    if (call.method === "GET") return { body: { computer: view(name), grants: granted, teams: state.teams.get(name) ?? [] } }
     if (call.method === "DELETE") {
       state.grants.set(name, granted.filter((entry) => entry.memberId !== memberId))
       return { body: { result: granted.some((entry) => entry.memberId === memberId) ? "revoked" : "not_granted", computer: view(name), memberId } }
@@ -655,7 +681,7 @@ function sharedFleet(state: { computers: Map<string, string | null>; grants: Map
 }
 
 function emptyFleet() {
-  return { computers: new Map<string, string | null>(), grants: new Map<string, FakeGrant[]>() }
+  return { computers: new Map<string, string | null>(), grants: new Map<string, FakeGrant[]>(), teams: new Map<string, FakeTeamGrant[]>() }
 }
 
 test("computers create --name creates a shared computer once, and says nobody can open it yet", async () => {
@@ -676,7 +702,7 @@ test("computers create --name sends a size, and says when an existing shared com
   const cli = setUp(sharedFleet(emptyFleet(), true), { interactive: true })
   assert.equal(await cli.run("computers", "create", "--name", "render-box", "--size", "Large", "--json"), 0)
   assert.deepEqual(cli.sent("POST", "/v1/org/computers/shared")[0]?.body, { name: "render-box", size: "large" })
-  assert.deepEqual(cli.lastJson(), { created: true, computer: { id: "worker_render-box", name: "render-box", status: "stopped", grants: 0, size: "large" } })
+  assert.deepEqual(cli.lastJson(), { created: true, computer: { id: "worker_render-box", name: "render-box", status: "stopped", grants: 0, teamGrants: 0, size: "large" } })
   assert.equal(await cli.run("computers", "create", "--name", "render-box", "--size", "small"), 0)
   assert.match(cli.out.at(-1) ?? "", /already exists\. Nothing changed\.\nIt has another size, which was not changed\./)
 })
@@ -772,16 +798,52 @@ test("computers grants lists the shared computers, and who one is granted to", a
   assert.equal(cli.out.at(-1), "No shared computers. Create one with `openwork computers create --name <name>`.")
   state.computers.set("build-box", null)
   assert.equal(await cli.run("computers", "grants", "build-box"), 0)
-  assert.equal(cli.out.at(-1), "build-box is granted to nobody. Grant it with `openwork computers grant build-box <email>`.")
+  assert.equal(cli.out.at(-1), "build-box is granted to nobody. Grant it with `openwork computers grant build-box <email>` or `--team <id-or-name>`.")
 
   assert.equal(await cli.run("computers", "grant", "build-box", "sam@acme.test"), 0)
   assert.equal(await cli.run("computers", "grant", "build-box", "--agent", "agent_1"), 0)
   assert.equal(await cli.run("computers", "grants"), 0)
-  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+STATUS\s+GRANTED TO\nworker_build-box\s+build-box\s+stopped\s+2$/)
+  assert.match(cli.out.at(-1) ?? "", /^ID\s+NAME\s+STATUS\s+GRANTED TO\s+TEAMS\nworker_build-box\s+build-box\s+stopped\s+2\s+0$/)
   assert.equal(await cli.run("computers", "grants", "build-box"), 0)
   assert.match(cli.out.at(-1) ?? "", /^GRANTED TO\s+KIND\s+ID\s+SINCE\nsam@acme\.test\s+member\s+member_2\s+2026-11-30T11:00:00\.000Z\nAccounting Bot\s+agent\s+agent_1\s+2026-11-30T11:00:00\.000Z$/)
   assert.equal(await cli.run("computers", "grants", "render-box"), 1)
   assert.equal(cli.err.at(-1)?.startsWith('Error: No shared computer with the id or name "render-box".'), true)
+})
+
+test("computers grant --team covers a whole team, create --team does both steps, and revoke --team ends only the team grant", async () => {
+  const state = emptyFleet()
+  const cli = setUp(sharedFleet(state))
+  assert.equal(await cli.run("computers", "create", "--name", "data-box", "--team", "data", "--dry-run"), 0)
+  assert.deepEqual(cli.lastJson().requests.map((request: { path: string }) => request.path), ["/v1/org/computers/shared", "/v1/org/computers/shared/<computer-id>/team-grants"])
+  assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
+
+  assert.equal(await cli.run("computers", "create", "--name", "data-box", "--team", "Data"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/computers/shared/worker_data-box/team-grants")[0]?.body, { teamId: "team_data" })
+  assert.deepEqual([cli.lastJson().created, cli.lastJson().teamChanged, cli.lastJson().computer.teamGrants, cli.lastJson().teamGrant.members], [true, true, 1, 2])
+  assert.equal(await cli.run("computers", "create", "--name", "other-box", "--team", "Nobody"), 1)
+  assert.equal(cli.lastError().error, "unknown_team")
+  assert.equal(state.computers.has("other-box"), false, "an unknown team stops the create before anything is sent")
+
+  assert.equal(await cli.run("computers", "grant", "data-box", "--team", "team_data"), 0)
+  assert.equal(cli.lastJson().changed, false)
+  assert.equal(await cli.run("computers", "grant", "data-box", "sam@acme.test"), 0)
+  for (const args of [["data-box", "sam@acme.test", "--team", "Data"], ["data-box", "--team", "Data", "--agent", "agent_1"], ["data-box", "--team", ""]]) {
+    assert.equal(await cli.run("computers", "grant", ...args), 1, args.join(" "))
+    assert.equal(cli.lastError().error, "usage", args.join(" "))
+  }
+
+  assert.equal(await cli.run("computers", "grants", "data-box"), 0)
+  assert.deepEqual(cli.lastJson().teams.map((entry: { teamId: string; name: string; members: number }) => [entry.teamId, entry.name, entry.members]), [["team_data", "Data", 2]])
+  assert.equal(cli.lastJson().grants.length, 1)
+
+  assert.equal(await cli.run("computers", "revoke", "data-box", "--team", "Data"), 1)
+  assert.equal(cli.lastError().error, "confirmation_required")
+  assert.equal(await cli.run("computers", "revoke", "data-box", "--team", "data", "--force"), 0)
+  assert.deepEqual(cli.lastJson(), { id: "worker_data-box", name: "data-box", teamId: "team_data", revoked: true, changed: true })
+  assert.equal(await cli.run("computers", "revoke", "data-box", "--team", "Data", "--force"), 0)
+  assert.equal(cli.lastJson().changed, false)
+  assert.deepEqual(cli.calls.filter((call) => call.method === "DELETE").map((call) => call.path), ["/v1/org/computers/shared/worker_data-box/team-grants/team_data"])
+  assert.equal(state.grants.get("data-box")?.length, 1, "the member's own grant is left alone")
 })
 
 test("the shared computer commands pass on that the feature is off", async () => {

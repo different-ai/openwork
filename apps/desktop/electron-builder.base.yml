@@ -70,6 +70,7 @@ publish:
 mac:
   icon: resources/icons/icon.icns
   category: public.app-category.developer-tools
+  minimumSystemVersion: "13.0"
   hardenedRuntime: true
   gatekeeperAssess: false
   notarize: false

@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "609f5c78-4cb9-4d78-a360-28476c2d7f7d",
+  "id": "08f7c105-61b2-41c1-8442-6cf0f3fa1792",
   "prevId": "da7ee9be-78da-4f1b-92c6-1dcf946e70a3",
   "tables": {
     "admin_metric_refresh_lease": {
@@ -23421,6 +23421,91 @@
       "uniqueConstraints": {},
       "checkConstraint": {}
     },
+    "cloud_computer_team_grant": {
+      "name": "cloud_computer_team_grant",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "worker_id": {
+          "name": "worker_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "team_id": {
+          "name": "team_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by_member_id": {
+          "name": "created_by_member_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(now())"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)"
+        }
+      },
+      "indexes": {
+        "cloud_computer_team_grant_worker_team": {
+          "name": "cloud_computer_team_grant_worker_team",
+          "columns": [
+            "worker_id",
+            "team_id"
+          ],
+          "isUnique": true
+        },
+        "cloud_computer_team_grant_organization_team": {
+          "name": "cloud_computer_team_grant_organization_team",
+          "columns": [
+            "organization_id",
+            "team_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "cloud_computer_team_grant_id": {
+          "name": "cloud_computer_team_grant_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
     "cloud_runtime_instance": {
       "name": "cloud_runtime_instance",
       "columns": {
@@ -29160,29 +29245,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "delivery": {
-          "name": "delivery",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'webhook'"
-        },
-        "next_poll_at": {
-          "name": "next_poll_at",
-          "type": "timestamp(3)",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "poll_failures": {
-          "name": "poll_failures",
-          "type": "int",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp(3)",
@@ -29214,14 +29276,6 @@
           "columns": [
             "status",
             "expires_at"
-          ],
-          "isUnique": false
-        },
-        "mcp_event_subscription_poll": {
-          "name": "mcp_event_subscription_poll",
-          "columns": [
-            "delivery",
-            "next_poll_at"
           ],
           "isUnique": false
         }

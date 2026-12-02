@@ -26,7 +26,7 @@ import { recordPersonalAgentEvent } from "./events.js"
 import { personalAgentUsableConnections } from "./permissions-catalog.js"
 import { isBuiltInAgentConnection } from "./builtin-connection.js"
 import { normalizedPersonalAgentConnectorName } from "./connector-access.js"
-import { personalAgentNeverBlocks } from "./never.js"
+import { personalAgentAllowedTools, personalAgentNeverBlocks } from "./never.js"
 import { personalAgentRepository } from "./repository.js"
 
 type OwnerScope = Parameters<AutomationService["create"]>[0]
@@ -79,17 +79,24 @@ export class PersonalAgentService {
     const connections: PersonalAgentToolPolicy["connections"] = Object.fromEntries(Object.entries(canonical.connections).filter(([, rule]) => rule === "block"))
     const tools: PersonalAgentToolPolicy["tools"] = {}
     const names = new Set(definition.connectorNames?.map(normalizedPersonalAgentConnectorName))
-    const usable = names.size ? await personalAgentUsableConnections(caller) : []
+    const usable = names.size || definition.allow?.length ? await personalAgentUsableConnections(caller) : []
+    const blocked = (id: string) => connections[id] === "block" || blocks.connections[id] === "block"
     for (const name of names) {
       const matches = usable.filter((connection) => normalizedPersonalAgentConnectorName(connection.name) === name)
       if (matches.length !== 1) continue
       const [connection] = matches
-      if (connections[connection.id] === "block" || blocks.connections[connection.id] === "block") continue
+      if (blocked(connection.id)) continue
       if (await externalMcpConnectionReadyForMember(connection, normalizeDenTypeId("member", caller.memberId))) connections[connection.id] = "allow"
+    }
+    const allowed = await personalAgentAllowedTools(caller, definition.allow ?? [], usable)
+    for (const [id, toolNames] of Object.entries(allowed)) {
+      if (blocked(id)) continue
+      connections[id] = "allow"
+      tools[id] = Object.fromEntries(toolNames.map((name) => [name, "allow"]))
     }
     for (const [id, entries] of Object.entries(canonical.tools)) {
       const rules = Object.entries(entries).filter(([, rule]) => rule === "block" || connections[id] === "allow")
-      if (rules.length) tools[id] = Object.fromEntries(rules)
+      if (rules.length) tools[id] = { ...tools[id], ...Object.fromEntries(rules) }
     }
     for (const [id, entries] of Object.entries(blocks.tools)) tools[id] = { ...tools[id], ...entries }
     const toolPolicy = await toolPolicyOverOrganizationConnectors(scope.organizationId, { connections: { ...connections, ...blocks.connections }, tools })

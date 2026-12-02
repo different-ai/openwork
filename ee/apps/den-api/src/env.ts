@@ -25,6 +25,8 @@ const EnvSchema = z.object({
   DATABASE_READ_USERNAME: z.string().optional(),
   DATABASE_READ_PASSWORD: z.string().optional(),
   DEN_DB_ENCRYPTION_KEY: z.string().trim().min(32),
+  DEN_SECRETS_BROKER_PUBLIC_KEY: z.string().optional(),
+  DEN_SECRETS_BROKER_PRIVATE_KEY: z.string().optional(),
   DB_MODE: z.enum(["mysql", "planetscale"]).optional(),
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.string().trim().min(1).optional(),
@@ -695,6 +697,8 @@ const sandboxCreditUsd = Number.parseInt(optionalString(parsed.DEN_SANDBOX_CREDI
 export const env = {
   databaseUrl: parsed.DATABASE_URL,
   dbEncryptionKey: optionalString(parsed.DEN_DB_ENCRYPTION_KEY),
+  secretsBrokerPublicKey: optionalString(parsed.DEN_SECRETS_BROKER_PUBLIC_KEY),
+  secretsBrokerPrivateKey: optionalString(parsed.DEN_SECRETS_BROKER_PRIVATE_KEY),
   dbMode: parsed.DB_MODE ?? (parsed.DATABASE_URL ? "mysql" : "planetscale"),
   planetscale: planetscaleCredentials,
   readReplica: readReplicaCredentials,

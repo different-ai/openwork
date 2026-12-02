@@ -10,7 +10,6 @@ import { useAutoAccess } from "@/react-app/domains/cloud/auto-access-ui";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
 import { openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { toast } from "@/components/ui/sonner";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
@@ -794,7 +793,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     (scope: "project" | "global") => connectionsStore.readMcpConfigFile(scope),
     [connectionsStore],
   );
-  const providerOauthPollSingleFlight = useDesktopFeature("providerOauthPollSingleFlight");
   const providerAuthStore = useMemo(
     () =>
       createProviderAuthStore({
@@ -936,6 +934,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           if (request) return providerAuthStore.isGatewayModelAvailable(provider, request.model);
           return isPendingGatewaySignInConnected(provider, providerAuthStore.getSnapshot());
         },
+        isSignedIn: () => synced && isPendingGatewaySignInConnected(provider, providerAuthStore.getSnapshot()),
+        settle: () => providerAuthStore.refreshProviders({ force: true }),
       });
       if (!connected && !signal.aborted && !request) {
         toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE, { action: { label: "Retry sign-in", onClick: () => {
@@ -2903,7 +2903,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onSubmitApiKey={providerAuthStore.submitProviderApiKey}
         onSubmitOAuth={providerAuthStore.completeProviderAuthOAuth}
         onRefreshProviders={providerAuthStore.refreshProviders}
-        providerOauthPollSingleFlight={providerOauthPollSingleFlight}
         hideOpenWorkModelsDeviceRow={!openWorkModelsRow.showDeviceRow}
         openWorkModelsState={visibleAutoPreferences ? !visibleAutoPreferences.enabled ? "off" : visibleAutoPreferences.available ? "included" : "unavailable" : undefined}
         organizationName={cloudSession.activeOrgName}

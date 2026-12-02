@@ -59,8 +59,7 @@ function beforeCancellationWrite(t: TestContext, action: () => Promise<void>) {
 }
 
 async function configureCancellation() {
-  const setting = await den.setFeature(orgId, "automationAtomicCancellation", process.env.AUTOMATION_TEST_LEGACY !== "1")
-  assert.equal(setting.status, 200, summary(setting))
+  // Atomic cancellation is GA; no rollout flag required.
 }
 
 test("cancellation racing the claim deadline preserves the skipped result", async (t) => {

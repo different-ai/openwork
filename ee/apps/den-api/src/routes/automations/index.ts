@@ -4,6 +4,7 @@ import { z } from "zod"
 import {
   AUTOMATION_MODEL_ATTENTION_CAPABILITY,
   AUTOMATION_MODEL_ATTENTION_CAPABILITY_HEADER,
+  AUTOMATION_SCHEDULE_KINDS,
   AUTOMATION_SCHEDULE_KINDS_HEADER,
   automationDesktopRunnerAssignmentSchema,
   automationDesktopRunnerPresenceSchema,
@@ -86,7 +87,7 @@ function scope(c: {
     readableScheduleKinds: readableAutomationScheduleKinds({
       scheduleKindsHeader: c.req.header(AUTOMATION_SCHEDULE_KINDS_HEADER),
       firstPartyDesktop: modelAttentionCapable,
-    }),
+    }) ?? new Set(AUTOMATION_SCHEDULE_KINDS),
   }
 }
 

@@ -56,6 +56,7 @@ export type WorkbotDeps = {
   remoteRead?: (input: { sessionId: string; workspaceId?: string; limit: number; from: "end" } | { requestId: string }) => Promise<unknown>
   remoteStop?: (input: { sessionId: string; workspaceId?: string; messageId: string }) => Promise<unknown>
   desktopViews?: RunnerDesktopView[]
+  differently?: boolean
   canSchedule: (organizationId: string) => Promise<boolean>
   model?: (organizationId: string) => Promise<string | null>
   verifyModel?: boolean
@@ -414,6 +415,7 @@ async function settleSession(actor: WorkbotActor, timeZone: string, deps: Workbo
     documentNavigation: guidedNavigation,
     browserRecovery: deps.browserRecovery === true,
     owner: workbotOwner(actor.organizationId, actor.memberId),
+    ...(deps.differently ? { differentlyOrganizationId: actor.organizationId, differentlyUserId: actor.userId } : {}),
     timeZone,
   }
   const mainSettings: SessionSettings = {
@@ -912,7 +914,7 @@ export async function deleteWorkbotFile(actor: WorkbotActor, fileId: string, dep
 export function createWorkbot(deps: WorkbotDeps) {
   return {
     ensureComputer: (actor: WorkbotActor, chat: WorkbotChat = null) => ensureSession(actor, "UTC", deps, chat),
-    allowDesktopViews: (sessionId: string, desktopViews: RunnerDesktopView[]) => writeSession(deps, sessionId, { computer: true, desktop: true, desktopViews }, { partial: true }),
+    allowDesktopViews: (sessionId: string, desktopViews: RunnerDesktopView[], differently?: { differentlyOrganizationId: string; differentlyUserId: string }) => writeSession(deps, sessionId, { computer: true, desktop: true, desktopViews, ...differently }, { partial: true }),
     readThread: (actor: WorkbotActor, input: { turns?: number; chat?: WorkbotChat } = {}) => readWorkbotThread(actor, input, deps),
     readRemoteJobs: (actor: WorkbotActor, input: { chat?: WorkbotChat } = {}) => readWorkbotRemoteJobs(actor, input, deps),
     readRemoteJob: (actor: WorkbotActor, input: { key: string; chat?: WorkbotChat }) => readWorkbotRemoteJob(actor, input, deps),

@@ -37,7 +37,6 @@ import { presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } fr
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { messageAutoAccessWall } from "@/app/lib/inference-access"
-import { markFeatureUsed } from "@/app/lib/den"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
 import { OpenWorkModelsLimitCard } from "@/react-app/domains/cloud/usage-limit-card"
 import type { OpenWorkModelsLimit } from "@/react-app/domains/cloud/usage-limit-state"
@@ -952,7 +951,6 @@ function FollowUpWaitingStatus() {
       data-follow-up-waiting
       className="px-1 text-xs text-muted-foreground animate-in fade-in duration-200"
       style={{ animationDelay: `${FOLLOW_UP_WAITING_DELAY_MS}ms`, animationFillMode: "backwards" }}
-      onAnimationEnd={() => markFeatureUsed("followUpDelivery")}
     >
       {t("session.follow_up_waiting")}
     </span>

@@ -615,7 +615,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       const managedConfig = features.managedOpencodeConfig === true && c.req.header(MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER) === "1"
         ? await resolveManagedOpencodeConfigForMember({ organizationId: organization.id, memberId: currentMember.id, teams: memberTeams })
         : null
-      const managedConfigLocked = managedConfig !== null && managedConfig.locked && features.managedOpencodeConfigLock === true
+      const managedConfigLocked = managedConfig !== null && managedConfig.locked
       if (managedConfig) {
         const applied = c.req.header(MANAGED_OPENCODE_CONFIG_APPLIED_HEADER)
         await recordManagedOpencodeConfigDelivery({

@@ -167,12 +167,13 @@ export function isListenerRunKey(runKey: string) {
   return isDenTypeId("listenerDelivery", runKey.split(":manual%3A")[1])
 }
 
-export async function listenerEventForRun(runKey: string) {
+export async function listenerEventForRun(runKey: string, eventOnlyTarget?: { id: string; ownerMemberId: string; organizationId: string; state: string }) {
   const [row] = await db.$primary.select({
-    organizationId: Listener.organization_id, userId: MemberTable.userId,
+    organizationId: Listener.organization_id, userId: MemberTable.userId, ownerMemberId: Listener.owner_member_id, automationId: Listener.automation_id,
     listener: Listener.name, provider: Listener.provider, eventName: Delivery.event_name, payload: Delivery.payload,
   }).from(Delivery).innerJoin(Listener, eq(Listener.id, Delivery.listener_id)).innerJoin(MemberTable, activeOwner).where(eq(Delivery.run_key, runKey)).limit(1)
   if (!row?.payload || !row.userId || !await organizationFeatureEnabled(row.organizationId, "eventListeners", { userId: row.userId })) return null
+  if (eventOnlyTarget && (eventOnlyTarget.id !== row.automationId || eventOnlyTarget.organizationId !== row.organizationId || eventOnlyTarget.ownerMemberId !== row.ownerMemberId || eventOnlyTarget.state !== "active" || !await organizationFeatureEnabled(row.organizationId, "personalAgents", { userId: row.userId }))) return null
   return { listener: row.listener, provider: row.provider, eventName: row.eventName, payload: row.payload }
 }
 

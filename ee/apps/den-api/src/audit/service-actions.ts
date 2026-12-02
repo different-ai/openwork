@@ -111,6 +111,11 @@ export const auditServiceActionDeclarations = [
     notes: MCP_PRINCIPAL,
   },
   {
+    action: "cloud_coding.task.finish", kind: "cloud_coding.management", class: "tenant_change", resource: { type: "cloud_coding_task", idFrom: "taskId argument (validated typeid)" }, origin: "mcp",
+    tools: ["execute_capability cloud-coding:finish"], callSites: ["src/cloud-coding/mcp/capabilities.ts:cloudCodingSource.execute → finishCloudCodingTask"],
+    notes: `Closes the member's own created or running task that ended with nothing to push and ends its credentials; the cloud_coding.task.finished change records the status change. ${MCP_PRINCIPAL}`,
+  },
+  {
     action: "remote_session.create", kind: "remote_session.execution", class: "tenant_job", resource: { type: "remote_session", idFrom: null }, origin: "mcp",
     tools: ["execute_capability remote-session:create"], callSites: ["src/mcp/capability-registry.ts:remoteSessionSource.execute → executeRemoteSessionCapability"],
     jobOutcome: "Desktop: runner callbacks POST /v1/remote-session-commands/:id/{claim,complete,session} (declared routes). Cloud: not_recorded: the session runs on the member's OpenWork Web worker.",

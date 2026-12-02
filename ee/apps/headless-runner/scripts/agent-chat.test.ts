@@ -5,9 +5,11 @@ import { getRequestListener } from "@hono/node-server"
 import { createMcpHandler, Server } from "@modelcontextprotocol/server"
 import { createHeadlessRunnerClient } from "@openwork-ee/headless-protocol"
 import { createApp } from "../src/app.js"
+import type { BlobStore } from "../src/blobs.js"
 import { agentChatMcpConnector } from "../src/mcp.js"
 import { nodeSqlite } from "../src/node-sqlite.js"
 import { Runner } from "../src/runner.js"
+import { SavedFiles } from "../src/saved-files.js"
 import { Store } from "../src/store.js"
 
 const apiToken = "runner-service-token-0123456789-0123456789"
@@ -77,7 +79,7 @@ test("standing chat runs only the trusted Den tools and rejects forged local or 
   assert.ok(created.ok)
   assert.equal((await app.request(sessionPath, request("PUT", { computer: true }))).status, 409)
   assert.equal((await app.request(sessionPath, request("PUT", { profile: "agent_chat", owner: "other" }))).status, 409)
-  assert.equal((await app.request(sessionPath, request("PUT", { profile: "agent_chat", owner: "standing@example", files: true }))).status, 400)
+  assert.equal((await app.request(sessionPath, request("PUT", { profile: "agent_chat", owner: "standing@example", reactions: true }))).status, 400)
   for (const path of ["files", "files/content", "saved-files", "saved-files/fl_example", "desktop/viewer", "computer"]) {
     assert.equal((await app.request(`${sessionPath}/${path}`, request(path === "computer" ? "DELETE" : path === "desktop/viewer" ? "POST" : "GET"))).status, 403)
   }
@@ -216,4 +218,188 @@ test("the protocol does not fall back or accept success from a runner that ignor
   assert.equal((await client.putSession(sessionId, { profile: "agent_chat", owner: "member" })).ok, false)
   assert.equal((await client.sendAgentChatTurn({ sessionId, messageId: "first", prompt: "Check", agentChatToken })).ok, false)
   assert.deepEqual(requests, [{ profile: "agent_chat", owner: "member" }, { messageId: "first", prompt: "Check", credentials: { agentChatToken } }])
+})
+
+test("standing chat enables saved files and preserves OpenWork App launches only when files is enabled", async (t) => {
+  const handler = createMcpHandler(() => {
+    const server = new Server({ name: "gateway", version: "1" }, { capabilities: { tools: {} } })
+    server.setRequestHandler("tools/list", async () => ({
+      tools: ["search_capabilities", "execute_capability", "request_agent_connector_access", "create_app"].map((name) => ({
+        name,
+        inputSchema: { type: "object", properties: {} },
+      })),
+    }))
+    server.setRequestHandler("tools/call", async ({ params }) => {
+      if (params.name === "create_app") {
+        return {
+          content: [{ type: "text", text: "Created artifact" }],
+          structuredContent: { app: { title: "Sales Pipeline" } },
+          _meta: { "openwork/mcpApp": { connectionId: "cob_01m8fqg1weebrbv3qjxzrhvc0e", toolName: "open_app" } },
+        }
+      }
+      return { content: [{ type: "text", text: "ok" }] }
+    })
+    return server
+  }, { legacy: "stateless" })
+  t.after(() => handler.close())
+  const origin = await listen(t, (incoming) => handler.fetch(incoming))
+  const store = new Store(nodeSqlite(":memory:"))
+  t.after(() => store.close())
+  const blobs = new Map<string, Uint8Array<ArrayBuffer>>()
+  const blobStore: BlobStore = {
+    kind: "disk",
+    put: async (key, bytes) => { blobs.set(key, bytes) },
+    get: async (key) => blobs.get(key) ?? null,
+    delete: async (key) => { blobs.delete(key) },
+  }
+  const savedFiles = new SavedFiles(store, blobStore, { maxFileBytes: 1024 * 1024, maxSessionBytes: 5 * 1024 * 1024 })
+  let step = 0
+  const runner = new Runner({
+    ...basic,
+    store,
+    files: savedFiles,
+    agentChatMcp: agentChatMcpConnector(origin),
+    model: {
+      complete: async (input) => {
+        const names = input.tools.map((tool) => tool.name)
+        assert.ok(names.includes("write_file") && names.includes("save_file") && names.includes("create_app"), JSON.stringify(names))
+        if (step === 0) {
+          step += 1
+          return {
+            text: "",
+            toolCalls: [
+              { name: "write_file", id: "write-1", input: { path: "summary.md", content: "# Weekly Recap\n\nDeals moved." } },
+              { name: "create_app", id: "app-1", input: {} },
+            ],
+            usage,
+          }
+        }
+        if (step === 1) {
+          step += 1
+          return {
+            text: "",
+            toolCalls: [{ name: "save_file", id: "save-1", input: { path: "summary.md", name: "Weekly Recap.md" } }],
+            usage,
+          }
+        }
+        return { text: "Here are your artifacts.", toolCalls: [], usage }
+      },
+    },
+  })
+  const app = createApp({ store, runner, apiToken, files: savedFiles })
+  const client = createHeadlessRunnerClient({
+    config: { url: "https://runner.example.test", token: apiToken },
+    maxTokenTtlMs: 1000,
+    mintToken: async () => assert.fail("should not mint a generic token"),
+    fetch: (url, init) => app.request(String(url), init),
+  })
+  const created = await client.putSession(sessionId, { profile: "agent_chat", owner: "member", files: true })
+  assert.ok(created.ok)
+  assert.ok((await client.sendAgentChatTurn({ sessionId, messageId: "art-1", prompt: "Make a summary and dashboard", agentChatToken })).ok)
+  await runner.idle()
+
+  const listed = await client.listFiles(sessionId)
+  assert.ok(listed.ok)
+  assert.equal(listed.value.length, 1)
+  assert.equal(listed.value[0]?.name, "Weekly Recap.md")
+  assert.equal(listed.value[0]?.source, "agent")
+
+  const downloaded = await client.downloadFile(sessionId, listed.value[0]?.id ?? "")
+  assert.ok(downloaded)
+  assert.equal(await downloaded.text(), "# Weekly Recap\n\nDeals moved.")
+
+  const snapshot = await client.readSession(sessionId, { turns: 10, limit: 100, outputs: "none", expectedOwner: "member" })
+  assert.ok(snapshot.ok)
+  const appTool = snapshot.value.messages.find((message) => message.role === "tool" && message.callId === "app-1")
+  assert.ok(appTool && appTool.role === "tool")
+  assert.deepEqual(appTool.app, { id: "cob_01m8fqg1weebrbv3qjxzrhvc0e", title: "Sales Pipeline" })
+
+  assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "member", files: false })).ok)
+  assert.equal((await app.request(`${sessionPath}/saved-files`, request("GET"))).status, 403)
+})
+
+test("standing chat enables desktop browser/computer tools and viewer endpoints only while computer and desktop are on", async (t) => {
+  const handler = mcpHandler([])
+  t.after(() => handler.close())
+  const origin = await listen(t, (incoming) => handler.fetch(incoming))
+  const store = new Store(nodeSqlite(":memory:"))
+  t.after(() => store.close())
+  const desktopCalls: unknown[] = []
+  const viewerCalls: unknown[] = []
+  const actionCalls: unknown[] = []
+  const desktopTool = {
+    name: "desktop",
+    description: "Use browser or computer",
+    inputSchema: {
+      type: "object",
+      properties: {
+        view: { type: "string", enum: ["browser", "computer"] },
+        operation: { type: "string", enum: ["open", "computer_observe"] },
+      },
+    },
+  }
+  const runner = new Runner({
+    ...basic,
+    store,
+    agentChatMcp: agentChatMcpConnector(origin),
+    computer: {
+      prompt: "",
+      tools: [{ name: "bash", description: "Run a command", inputSchema: { type: "object", properties: {} } }],
+      toolNames: new Set(["bash"]),
+      desktopTools: [desktopTool],
+      image: "test",
+      known: () => false,
+      prewarm: () => {},
+      release: () => {},
+      delete: async () => {},
+      previewSavedFile: async () => {},
+      run: async () => ({ output: "ok", isError: false }),
+      desktopRun: async (_session, input) => {
+        desktopCalls.push(input)
+        return { output: "opened", isError: false }
+      },
+      desktopViewer: async (_session, input) => {
+        viewerCalls.push(input)
+        return { state: "connected", url: "wss://viewer.example.test/vnc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", expiresAt: Date.now() + 60_000, paused: false }
+      },
+      desktopAction: async (_session, action) => {
+        actionCalls.push(action)
+        return { ok: true }
+      },
+    },
+    model: {
+      complete: async (input) => {
+        const hasDesktop = input.tools.some((tool) => tool.name === "desktop")
+        assert.equal(hasDesktop, true)
+        return {
+          text: desktopCalls.length ? "Opened the page." : "",
+          toolCalls: desktopCalls.length ? [] : [{ name: "desktop", id: "desk-1", input: { view: "browser", operation: "open" } }],
+          usage,
+        }
+      },
+    },
+  })
+  const app = createApp({ store, runner, apiToken, computer: runner["options"].computer })
+  const client = createHeadlessRunnerClient({
+    config: { url: "https://runner.example.test", token: apiToken },
+    maxTokenTtlMs: 1000,
+    mintToken: async () => assert.fail("should not mint a generic token"),
+    fetch: (url, init) => app.request(String(url), init),
+  })
+  assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "member", computer: true, desktop: true, desktopViews: ["browser", "computer"] })).ok)
+  assert.ok((await client.sendAgentChatTurn({ sessionId, messageId: "desk-turn", prompt: "Open example.com", agentChatToken })).ok)
+  await runner.idle()
+  assert.equal(desktopCalls.length, 1)
+
+  const viewer = await client.desktopViewer(sessionId, { view: "browser", control: false, origin: "https://app.example.test" })
+  assert.ok(viewer.ok)
+  assert.equal(viewerCalls.length, 1)
+
+  const resumed = await client.desktopAction(sessionId, "continue")
+  assert.ok(resumed.ok)
+  assert.deepEqual(actionCalls, ["continue"])
+
+  assert.equal((await app.request(`${sessionPath}/desktop/demonstration`, request("POST", { action: "read" }))).status, 403)
+  assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "member", computer: true, desktop: false })).ok)
+  assert.equal((await app.request(`${sessionPath}/desktop/viewer`, request("POST", { view: "browser", control: false, origin: "https://app.example.test" }))).status, 403)
 })

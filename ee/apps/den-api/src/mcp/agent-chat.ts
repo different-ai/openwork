@@ -4,13 +4,17 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import type { RequestIdVariables } from "hono/request-id"
 import { z } from "zod"
-import { mcpAuditPrincipal } from "../audit/mcp-service-audit.js"
+import { AUDIT_UNAVAILABLE_TOOL_MESSAGE, AuditUnavailableError, mcpAuditPrincipal, runMcpServiceAction, serviceAuditResourceId } from "../audit/mcp-service-audit.js"
 import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { env } from "../env.js"
 import { cachedOrganizationFeatureContext } from "../features.js"
+import { createMcpApp, isActiveMcpApp, listAccessibleMcpApps, loadMcpAppServerDefinition, McpAppError, readMcpApp, updateMcpApp, type McpAppEntry } from "../mcp-apps.js"
 import { tokenRoute } from "../middleware/index.js"
+import { getOrganizationContextForUser } from "../orgs.js"
 import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/agent-member.js"
 import { personalAgentChatDispatchContext, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { PluginArchAuthorizationError, type PluginArchActorContext } from "../routes/org/plugin-system/access.js"
+import { PluginArchRouteFailure } from "../routes/org/plugin-system/store.js"
 import { readSkillFileBytes } from "../skill-file-blobs.js"
 import { skillFileText } from "../skill-files.js"
 import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
@@ -18,13 +22,18 @@ import { primaryReadsMiddleware } from "../read-routing.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { executeCapabilityWithBudget, readRemoteSkillSource, type ExecuteCapabilityToolResult } from "./agent.js"
 import { registerAgentConnectorRequestTool, searchOffAgentTools, searchWords, wordScore } from "./agent-connector-request.js"
+import { registerAgentMemoryTools } from "./agent-memory-tools.js"
+import { appAuthoringStarter } from "./app-authoring-starter.js"
+import { AppBuilderError, mcpAppLaunchResult, registerAppBuilderTools, searchMcpApps } from "./app-builder-tools.js"
+import { bindMcpAppStorage } from "./app-storage-tools.js"
+import { resolveMcpAppTools } from "./app-tools.js"
 import { harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getMcpResourceContext, mcpPrincipalCredentialId, verifyMcpRequest } from "./auth.js"
 import { createCapabilityRegistryContext, executeCapability, searchCapabilityRegistry, type CapabilitySourceKind } from "./capability-registry.js"
 import { mcpMemberForToken, resolveMcpMemberIdentity, type McpMemberIdentity } from "./external-capabilities.js"
 import type { InternalApp } from "./catalog.js"
 import { getCatalog } from "./index.js"
-import type { RemoteSkillDescriptor } from "./marketplace-capabilities.js"
+import { parseMarketplaceCapabilityName, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
 import { findRemoteSkill, standardSkillMarkdown, supportingFilesNote } from "./skill-tools.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
 import { rejectStandaloneSseResponse } from "./standalone-sse.js"
@@ -62,13 +71,16 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       cachedOrganizationFeatureContext(organizationId, principal.userId),
       harnessFeedbackAvailable(principal),
     ])
-    const cloudCodingOn = Boolean(organizationFeatures.cloudCoding && organizationFeatures.agentCloudCoding)
+    const cloudCodingOn = Boolean(organizationFeatures.cloudCoding && organizationFeatures.personalAgents)
     const cloudCodingCaller = cloudCodingOn ? await resolveCloudCodingCaller(principal, raw.headers) : null
     const sourceKinds: CapabilitySourceKind[] = [
       ...AGENT_CHAT_SOURCES,
       ...(organizationFeatures.conversationMentions ? ["remoteSession" as const] : []),
       ...(cloudCodingOn ? ["cloudCoding" as const] : []),
+      ...(organizationFeatures.personalAgents && organizationFeatures.agentSlackDm ? ["slackSendAsBot" as const] : []),
     ]
+    const auditPrincipal = mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) })
+    const artifactsEnabled = Boolean(organizationFeatures.personalAgents && env.appMcpServersEnabled)
     const capabilityContext = createCapabilityRegistryContext({
       app: internalApp,
       env: c.env,
@@ -81,11 +93,25 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
       organizationFeatures,
       organizationToolPermissions,
-      audit: mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) }),
+      audit: auditPrincipal,
       usageSource: "agent",
       sourceKinds,
     })
     const server = new McpServer({ name: "openwork-agent-chat", version: "1.0.0" })
+    const appAccess = { organizationId, member: identity }
+    let mcpAppsPromise: Promise<McpAppEntry[]> | null = null
+    const loadMcpApps = () => mcpAppsPromise ??= listAccessibleMcpApps(appAccess).catch(() => [])
+    let libraryContextPromise: Promise<PluginArchActorContext | null> | null = null
+    const loadLibraryContext = (): Promise<PluginArchActorContext | null> => libraryContextPromise ??= (async () => {
+      const [organizationContext, memberTeams] = await Promise.all([
+        getOrganizationContextForUser({
+          userId: normalizeDenTypeId("user", principal.userId),
+          organizationId,
+        }),
+        listTeamsForMember({ organizationId, memberId: identity.orgMembershipId }),
+      ])
+      return organizationContext ? { organizationContext, memberTeams, session: null } : null
+    })()
     const loadSkills = async () => {
       const approvedOnce = await approvedAgentConnectorTools({
         organizationId,
@@ -111,10 +137,13 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       inputSchema: z.object({ query: z.string().trim().min(1).max(500), limit: z.number().int().min(1).max(20).optional() }).strict(),
     }, async ({ query, limit }) => {
       const words = searchWords(query)
-      const [found, agentSkills] = await Promise.all([
+      const [found, agentSkills, apps] = await Promise.all([
         searchCapabilityRegistry(capabilityContext, { query, limit: limit ?? 5 }),
         loadSkills(),
+        artifactsEnabled ? loadMcpApps() : Promise.resolve([]),
       ])
+      const appMatches = artifactsEnabled ? searchMcpApps(apps, query, redirectUriBase) : []
+      const matches = [...found.matches, ...appMatches].sort((left, right) => right.score - left.score).slice(0, limit ?? 5)
       const aboutSkills = words.includes("skill")
       const wanted = words.filter((word) => word !== "skill")
       const scored = agentSkills.granted.map((skill) => ({ skill, score: wordScore(wanted, skill.name, skill.title, skill.description) }))
@@ -129,7 +158,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
         ),
       })
       return textResult({
-        matches: found.matches,
+        matches,
         ...(found.externalCoverageHint ? { hint: found.externalCoverageHint } : {}),
         ...(fitting.length > 0 ? {
           skills: fitting.slice(0, 20).map(({ skill }) => ({ name: skill.capability, title: skill.title, description: skill.description.slice(0, 240) })),
@@ -164,6 +193,31 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
         path: z.record(z.string(), z.unknown()).optional(), query: z.record(z.string(), z.unknown()).optional(),
         arguments: z.record(z.string(), z.unknown()).optional(), body: z.record(z.string(), z.unknown()).optional() }).strict(),
     }, async ({ name, schemaDigest, path, query, arguments: args, body }) => {
+      if (artifactsEnabled) {
+        const plugin = parseMarketplaceCapabilityName(name)
+        const definition = plugin && await isActiveMcpApp({ organizationId, appId: plugin.configObjectId })
+          ? await loadMcpAppServerDefinition({ ...appAccess, appId: plugin.configObjectId }).catch(() => null)
+          : null
+        if (definition) {
+          const storage = definition.storage
+            ? bindMcpAppStorage({
+              organizationId,
+              appId: definition.app.appId,
+              storage: definition.storage,
+              memberId: identity.orgMembershipId,
+              enabled: organizationFeatures.artifactStorage,
+            }).status
+            : undefined
+          return mcpAppLaunchResult({
+            app: definition.app,
+            publicOrigin: redirectUriBase,
+            message: `Opened ${definition.app.title}.`,
+            launchInput: args ?? body,
+            canOpen: true,
+            storage,
+          })
+        }
+      }
       const isSkill = name.startsWith("skill:") || name.startsWith("plugin:")
       const agentSkills = isSkill ? await loadSkills() : null
       const grantedSkill = agentSkills ? findRemoteSkill(agentSkills.granted, name) : undefined
@@ -187,6 +241,64 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       return { ...result, isError: result.isError === true }
     })
     registerAgentConnectorRequestTool(server, { execution: { kind: "chat", id: turnId }, capabilityContext, member })
+    registerAgentMemoryTools(server, { organizationId, execution: { kind: "chat", id: turnId }, memberId: identity.orgMembershipId, userId: principal.userId })
+    if (artifactsEnabled) {
+      const appActor = async (): Promise<PluginArchActorContext> => {
+        const actorContext = await loadLibraryContext()
+        if (!actorContext) throw new AppBuilderError("mcp_membership_revoked", "The OpenWork Cloud membership for this connection is unavailable.")
+        return actorContext
+      }
+      const appAuditPrincipal = () => {
+        if (!auditPrincipal) throw new AppBuilderError("mcp_membership_revoked", "The OpenWork Cloud membership for this connection is unavailable.")
+        return auditPrincipal
+      }
+      const appOperation = async <Result,>(run: () => Promise<Result>): Promise<Result> => {
+        try {
+          return await run()
+        } catch (error) {
+          if (error instanceof AuditUnavailableError) throw new AppBuilderError("audit_unavailable", AUDIT_UNAVAILABLE_TOOL_MESSAGE)
+          if (error instanceof McpAppError) throw new AppBuilderError(error.code, error.message)
+          if (error instanceof PluginArchAuthorizationError) throw new AppBuilderError(error.error, error.message, error.reason)
+          if (error instanceof PluginArchRouteFailure) {
+            throw new AppBuilderError(error.error, "The artifact could not be saved. Check the Plugin and your permissions.")
+          }
+          throw error
+        }
+      }
+      const resolveTools = (tools: Parameters<typeof resolveMcpAppTools>[1]) => resolveMcpAppTools(capabilityContext, tools)
+      const storageEnabled = organizationFeatures.artifactStorage
+      registerAppBuilderTools({
+        server,
+        scopes,
+        publicOrigin: redirectUriBase,
+        storage: storageEnabled,
+        notifyCatalogChanged: () => { mcpAppsPromise = null },
+        service: {
+          prepare: (request) => appOperation(async () => {
+            await appActor()
+            const tools = await resolveTools(request.tools ?? [])
+            await appActor()
+            return appAuthoringStarter(request, tools)
+          }),
+          create: (request) => appOperation(async () => {
+            const actorContext = await appActor()
+            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...request, context: actorContext, resolveTools, storageEnabled }))
+          }),
+          update: (request) => appOperation(async () => {
+            const actorContext = await appActor()
+            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...request, context: actorContext, resolveTools, storageEnabled }))
+          }),
+          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor(), storageEnabled })),
+        },
+        canOpen: async () => true,
+        storageStatus: async (appId) => {
+          const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
+          return definition?.storage
+            ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: identity.orgMembershipId, enabled: storageEnabled }).status
+            : undefined
+        },
+      })
+    }
     if (harnessFeedback) registerHarnessFeedbackTool(server, principal)
     const transport = new StreamableHTTPTransport()
     await server.connect(transport)

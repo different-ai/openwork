@@ -1,5 +1,5 @@
 import type { RemoteSessionTranscriptMessage } from "@openwork/types/automations";
-import type { PersonalAgentChatTurn, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
+import type { PersonalAgentArtifact, PersonalAgentChatTurn, PersonalAgentDesktopActivity, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
 import type { UIMessage } from "ai";
 
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
@@ -62,7 +62,13 @@ export function agentThreadMessages(turns: readonly PersonalAgentChatTurn[], pen
 }
 
 export type AgentThreadItem<Run, Request = never> =
-  | { kind: "chat"; key: string; messages: UIMessage[] }
+  | {
+    kind: "chat";
+    key: string;
+    messages: UIMessage[];
+    outputs?: readonly PersonalAgentArtifact[];
+    desktop?: { turnId: string; title: string; activity: PersonalAgentDesktopActivity };
+  }
   | { kind: "run"; key: string; run: Run }
   | { kind: "request"; key: string; request: Request };
 
@@ -79,14 +85,34 @@ export function agentThreadTimeline<Run extends { id: string; createdAt: number 
   ].sort((a, b) => a.at - b.at);
   const items: AgentThreadItem<Run, Request>[] = [];
   let group: PersonalAgentChatTurn[] = [];
-  const flush = (withPending: boolean) => {
+  const flush = (
+    withPending: boolean,
+    extras?: { outputs?: readonly PersonalAgentArtifact[]; desktop?: { turnId: string; title: string; activity: PersonalAgentDesktopActivity } },
+  ) => {
     if (!group.length && !(withPending && pending)) return;
     const key = `chat:${group[0]?.id ?? `pending:${pending?.clientMessageId}`}`;
-    items.push({ kind: "chat", key, messages: agentThreadMessages(group, withPending ? pending : null) });
+    items.push({
+      kind: "chat",
+      key,
+      messages: agentThreadMessages(group, withPending ? pending : null),
+      ...(extras?.outputs && extras.outputs.length > 0 ? { outputs: extras.outputs } : {}),
+      ...(extras?.desktop ? { desktop: extras.desktop } : {}),
+    });
     group = [];
   };
   for (const entry of entries) {
-    if (entry.turn) { group.push(entry.turn); continue; }
+    if (entry.turn) {
+      group.push(entry.turn);
+      const hasOutputs = Boolean(entry.turn.outputs && entry.turn.outputs.length > 0);
+      const hasDesktop = Boolean(entry.turn.desktop);
+      if (hasOutputs || hasDesktop) {
+        flush(false, {
+          outputs: entry.turn.outputs,
+          ...(entry.turn.desktop ? { desktop: { turnId: entry.turn.id, title: entry.turn.message, activity: entry.turn.desktop } } : {}),
+        });
+      }
+      continue;
+    }
     flush(false);
     if (entry.run) items.push({ kind: "run", key: `run:${entry.run.id}`, run: entry.run });
     if (entry.request) items.push({ kind: "request", key: `request:${entry.request.id}`, request: entry.request });

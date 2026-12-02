@@ -166,7 +166,6 @@ export function registerPersonalAgentPermissionsRoutes<T extends { Variables: Ro
       return c.json(refused.body, refused.status)
     }
   })
-  const connectorChanges = requireFeature("agentConnectorChanges", "Adding or removing one connector on an agent is not turned on for this organization.")
   const connectorResponses = {
     200: jsonResponse("The connector was added or removed, or nothing needed to change.", personalAgentConnectorChangeSchema),
     202: jsonResponse("Change requested and waiting for the owner.", personalAgentPendingChangeSchema),
@@ -200,7 +199,7 @@ export function registerPersonalAgentPermissionsRoutes<T extends { Variables: Ro
     operationId: "addPersonalAgentConnector", summary: "Add one connector to an agent",
     description: "Lets the agent use one more connector without resending its whole tool policy. The connector has to be one the caller and the agent's owner can both use, connected for the owner, and not blocked for agents by the organization. The owner's change applies at once; a manager's answers 202 and waits for the owner. Adding a connector the agent already has answers 200 with changed false.",
     responses: { ...connectorResponses, 400: jsonResponse("Invalid request.", errorSchema) },
-  }), orgMemberRoute(), gate, connectorChanges, paramValidator(agent), jsonValidator(addPersonalAgentConnectorSchema), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(agent), jsonValidator(addPersonalAgentConnectorSchema), async (c) => {
     const input = c.req.valid("json")
     const answer = await changeConnector(personalAgentCaller(c), c.req.valid("param").id, (agentId) => addAuditRequestResource(c, { type: "personal_agent", id: agentId }), (access, member) => addPersonalAgentConnector(access, member, input))
     return c.json(answer.body, answer.status)
@@ -210,7 +209,7 @@ export function registerPersonalAgentPermissionsRoutes<T extends { Variables: Ro
     operationId: "removePersonalAgentConnector", summary: "Remove one connector from an agent",
     description: "Stops the agent from using one connector and leaves its other tool settings alone. The owner's change applies at once; a manager's answers 202 and waits for the owner. Removing a connector the agent does not have answers 200 with changed false.",
     responses: connectorResponses,
-  }), orgMemberRoute(), gate, connectorChanges, paramValidator(connectorParam), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(connectorParam), async (c) => {
     const { id, connectionId } = c.req.valid("param")
     const answer = await changeConnector(personalAgentCaller(c), id, (agentId) => addAuditRequestResource(c, { type: "personal_agent", id: agentId }), (access, member) => removePersonalAgentConnector(access, member, connectionId))
     return c.json(answer.body, answer.status)

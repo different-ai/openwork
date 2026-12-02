@@ -22,6 +22,8 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { removeTeamPersonalAgentAudiences } from "../../personal-agents/share-cleanup.js"
 import { deleteTeamAgentPermissionPolicy } from "../../agent-permissions.js"
+import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteTeamOrgSecretsState } from "../../secrets/cleanup.js"
 import { deleteTeamManagedOpencodeConfig } from "../../managed-opencode-configs.js"
 import { deleteTeamDefaultModel } from "../../default-model.js"
 import { deleteTeamWorkbotSettings } from "../../workbot/team-settings.js"
@@ -488,6 +490,8 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
       at: removedAt,
     })
 
+    await deleteComputerTeamGrants(tx, payload.organization.id, team.id)
+    await deleteTeamOrgSecretsState(tx, payload.organization.id, team.id)
     await deleteTeamManagedOpencodeConfig(tx, payload.organization.id, team.id)
     await tx.delete(TeamMemberTable).where(eq(TeamMemberTable.teamId, team.id))
     await tx.delete(TeamTable).where(eq(TeamTable.id, team.id))

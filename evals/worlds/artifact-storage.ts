@@ -50,7 +50,7 @@ export async function artifactStorageWorld(seed: Seed) {
   if (!organizationId) throw new Error("Could not resolve the seeded organization.");
   type Member = typeof owner;
 
-  async function setArtifactFeature(feature: "artifactStorage" | "artifactFastOpen", enabled: boolean) {
+  async function setArtifactFeature(feature: "artifactStorage", enabled: boolean) {
     const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
       method: "PUT",
       body: JSON.stringify({ capabilities: { [feature]: enabled } }),
@@ -134,7 +134,7 @@ export async function artifactStorageWorld(seed: Seed) {
     ownerName: "Sam Owner", teammateName: "Riley Teammate",
     title, resourceUri,
     setSavedData,
-    setFastOpen: (enabled: boolean) => setArtifactFeature("artifactFastOpen", enabled),
+    setFastOpen: async (_enabled: boolean) => {},
     async advertisesFastOpen() {
       const { experimental } = await rpc(ownerToken, appPath, "initialize", {
         protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "artifact-storage-proof", version: "1" },

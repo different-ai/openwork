@@ -1,9 +1,10 @@
-import type { PersonalAgentDetail } from "@openwork/types/den/personal-agents";
+import type { PersonalAgentDetail, PersonalAgentRole } from "@openwork/types/den/personal-agents";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
@@ -12,6 +13,7 @@ import { t } from "@/i18n";
 import { standingChatSessionId } from "./agent-chat-mode";
 import { agentChatForAgent, agentChatsInScope, isStandingChat, useAgentChatStore, type AgentChat } from "./agent-chat-store";
 import { AgentFace } from "./agent-face";
+import { AgentRenameDialog, agentRowMenuActions, useRenameAgent } from "./agent-rename";
 import { firstName } from "./agent-words";
 import { useAgentsRuntime } from "./agents-runtime";
 import { agentListKey, agentsQueryRoot, isActiveRun, useAgentListQuery } from "./use-agents";
@@ -22,9 +24,12 @@ type AgentRow = {
   agentId: string | null;
   chat: AgentChat | null;
   ownerName?: string;
+  role?: PersonalAgentRole;
   needsAttention?: boolean;
   working?: boolean;
 };
+
+type RenameState = { open: boolean; agentId: string; name: string };
 
 export function agentSidebarGroups<T extends { listed?: boolean; agent: Pick<PersonalAgentDetail["agent"], "state"> }>(agents: readonly T[]) {
   const active = agents.filter((item) => item.agent.state === "active");
@@ -42,6 +47,8 @@ export function newAgentName(taken: readonly string[]): string {
 export function AgentSidebarSection() {
   const queryClient = useQueryClient();
   const [sharingOpen, setSharingOpen] = useState(false);
+  const [renaming, setRenaming] = useState<RenameState>({ open: false, agentId: "", name: "" });
+  const rename = useRenameAgent();
   const runtime = useAgentsRuntime();
   const chats = useAgentChatStore((state) => state.chats);
   const agents = useAgentListQuery(runtime).data;
@@ -96,6 +103,7 @@ export function AgentSidebarSection() {
     agentId: item.agent.id,
     chat: agentChatForAgent(chats, runtime, runtime.workspaceId, item.agent.id),
     ownerName: item.role === "owner" ? undefined : firstName(item.owner?.name),
+    role: item.role,
     needsAttention: item.openRequestCount > 0,
     working: item.routines.some((routine) => isActiveRun(routine.latestRun)),
   });
@@ -110,6 +118,17 @@ export function AgentSidebarSection() {
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((chat) => ({ key: chat.sessionId, name: chat.agentName, agentId: null, chat })),
   ];
+  const closeRename = () => setRenaming((current) => ({ ...current, open: false }));
+  const saveRename = () => {
+    const name = renaming.name.trim();
+    if (!name) return;
+    if (name === agents?.find((item) => item.agent.id === renaming.agentId)?.agent.name) return closeRename();
+    rename.mutate({ runtime, agentId: renaming.agentId, name }, { onSuccess: closeRename });
+  };
+  const rowMenu = (row: AgentRow) => {
+    const { agentId, name, role } = row;
+    return agentId && role ? agentRowMenuActions(role, () => setRenaming({ open: true, agentId, name: name ?? "" })) : [];
+  };
 
   return (
     <SidebarGroup data-agents-section className="pb-0 pt-4">
@@ -129,8 +148,9 @@ export function AgentSidebarSection() {
           </button>
         </div>
         <SidebarMenu>
-          {rows.map((row) => (
-            <SidebarMenuItem key={row.key}>
+          {rows.map((row) => {
+            const actions = rowMenu(row);
+            const button = (
               <SidebarMenuButton
                 type="button"
                 data-agent-row={row.agentId ?? "new"}
@@ -146,8 +166,13 @@ export function AgentSidebarSection() {
                 {row.needsAttention ? <span role="img" aria-label={t("agents.row_needs_attention")} className="size-1.5 shrink-0 rounded-full bg-amber-9" />
                   : row.working ? <span role="status" aria-label={t("agents.row_working")} className="size-1.5 shrink-0 motion-safe:animate-pulse rounded-full bg-blue-9" /> : null}
               </SidebarMenuButton>
-            </SidebarMenuItem>
-          ))}
+            );
+            return (
+              <SidebarMenuItem key={row.key}>
+                {actions.length > 0 ? <ActionContextMenu actions={actions} render={<div className="contents" />} contentClassName="w-48">{button}</ActionContextMenu> : button}
+              </SidebarMenuItem>
+            );
+          })}
           {unopened.length > 0 && (
             <SidebarMenuItem>
               <Popover open={sharingOpen} onOpenChange={setSharingOpen}>
@@ -172,6 +197,14 @@ export function AgentSidebarSection() {
             </SidebarMenuItem>
           )}
         </SidebarMenu>
+        <AgentRenameDialog
+          open={renaming.open}
+          name={renaming.name}
+          busy={rename.isPending}
+          onNameChange={(name) => setRenaming((current) => ({ ...current, name }))}
+          onClose={closeRename}
+          onSave={saveRename}
+        />
       </SidebarGroupContent>
     </SidebarGroup>
   );

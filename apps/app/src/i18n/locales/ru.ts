@@ -752,6 +752,7 @@ export default {
   "settings.update_last_checked": "Последняя проверка {time}",
   "settings.update_published": "Опубликовано {date}",
   "settings.update_ready_version": "Готово к установке: v{version}",
+  "settings.update_unsupported_os": "Эта версия macOS больше не поддерживается новыми обновлениями OpenWork.",
   "settings.update_uptodate": "Актуально",
   "settings.updates_desktop_only": "Обновления доступны только в настольном приложении.",
   "settings.updates_not_supported": "Обновления не поддерживаются в этой среде.",
