@@ -284,6 +284,15 @@ describe("readWindowsManagedUpdatePolicy", () => {
     const policy = await readWindowsManagedUpdatePolicy({
       platform: "win32",
       env: { SystemRoot: "C:\\Windows" },
+      execRegistryProbe: async (file, args, options) => {
+        assert.equal(file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        assert.deepEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+        assert.match(args[3], /RegistryHive\]::LocalMachine.*RegistryView\]::Registry64/);
+        assert.ok(args[3].includes("'SOFTWARE\\Policies\\OpenWork'"));
+        assert.match(args[3], /GetSubKeyNames\(\).*GetValueNames\(\)/);
+        assert.deepEqual(options, { timeout: 2_000, windowsHide: true });
+        return { stdout: "absent\r\n" };
+      },
       execReg: async (file, args, options) => {
         calls.push({ file, args, options });
         const handler = responses.get(args[1]);
@@ -336,14 +345,41 @@ describe("readWindowsManagedUpdatePolicy", () => {
     }
   });
 
-  it("returns unmanaged quietly when both HKLM and HKCU keys are missing", async () => {
-    const policy = await readWindowsManagedUpdatePolicy({
-      platform: "win32",
-      execReg: async () => {
-        throw Object.assign(new Error("registry query failed"), { code: 1, stderr: "ERROR: The system was unable to find the specified registry key or value." });
-      },
+  for (const stderr of [
+    "Erreur : Le système n’a pas trouvé la clé ou la valeur de Registre spécifiée.",
+    "Fehler: Der angegebene Registrierungsschlüssel bzw. Wert wurde nicht gefunden.",
+    "エラー: 指定されたレジストリ キーまたは値が見つかりませんでした。",
+  ]) {
+    it(`accepts confirmed absence with localized reg.exe stderr: ${stderr}`, async () => {
+      const probes = [];
+      const policy = await readWindowsManagedUpdatePolicy({
+        platform: "win32",
+        execReg: async () => { throw Object.assign(new Error("registry query failed"), { code: 1, stdout: "", stderr }); },
+        execRegistryProbe: async (_file, args) => {
+          probes.push(args[3]);
+          return { stdout: "absent\r\n" };
+        },
+      });
+      assert.equal(probes.length, 2);
+      assert.match(probes[1], /RegistryHive\]::CurrentUser/);
+      assert.deepEqual(policy, { managed: false, mode: "self", source: null });
     });
-    assert.deepEqual(policy, { managed: false, mode: "self", source: null });
+  }
+
+  it("blocks when reg.exe times out or returns unexpected success output", async () => {
+    for (const execReg of [
+      async () => { throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" }); },
+      async () => { throw Object.assign(new Error("unexpected exit"), { code: 2 }); },
+      async () => ({ stdout: "unrecognized output" }),
+    ]) {
+      let probed = false;
+      const policy = await readWindowsManagedUpdatePolicy({
+        platform: "win32", execReg, warn: () => {},
+        execRegistryProbe: async () => { probed = true; return { stdout: "absent" }; },
+      });
+      assert.equal(probed, false);
+      assert.equal(policy.managed, true);
+    }
   });
 });
 
@@ -352,6 +388,7 @@ it("a Windows registry read error blocks rather than falling through to HKCU", a
   const sources = [];
   const policy = await readWindowsManagedUpdatePolicy({
     platform: "win32", warn: message => warnings.push(message),
+    execRegistryProbe: async () => { throw new Error("Registry access denied"); },
     execReg: async (_file, args) => {
       sources.push(args[1]);
       throw Object.assign(new Error("access denied"), { code: 1, stderr: "ERROR: Access is denied." });

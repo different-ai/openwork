@@ -169,15 +169,32 @@ export function parseWindowsRegistryPolicyOutput(stdout, valueName = MANAGED_UPD
   return { present: false, type: null, value: null };
 }
 
+// reg query returns 1 for both missing values and read failures. Confirm
+// absence through the Registry API, never through localized command output.
+async function confirmWindowsRegistryValueAbsent(systemRoot, registryPath, execRegistryProbe) {
+  const match = /^(HKLM|HKCU)\\([\w\\]+)$/.exec(registryPath);
+  if (!match) return false;
+  const hive = match[1] === "HKLM" ? "LocalMachine" : "CurrentUser";
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$key = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::${hive}, [Microsoft.Win32.RegistryView]::Registry64)`,
+    `try { foreach ($part in '${match[2]}'.Split('\\')) { $child = $key.OpenSubKey($part, $false); if ($null -eq $child) { if ($key.GetSubKeyNames() -inotcontains $part) { 'absent' }; return }; $key.Dispose(); $key = $child }; if ($key.GetValueNames() -inotcontains '${MANAGED_UPDATE_POLICY_KEY}') { 'absent' } } finally { $key.Dispose() }`,
+  ].join("; ");
+  const executable = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const { stdout } = await execRegistryProbe(executable, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 2_000, windowsHide: true });
+  return stdout.trim() === "absent";
+}
+
 /**
  * Reads Windows Group Policy / Intune managed update policy from the registry.
- * HKLM wins over HKCU; standard users cannot write to either Policies hive.
+ * HKLM wins over HKCU.
  *
  * @param {{
  *   platform?: string,
  *   registryPaths?: readonly string[],
  *   env?: Record<string, string | undefined>,
  *   execReg?: CommandExec,
+ *   execRegistryProbe?: CommandExec,
  *   warn?: (message: string) => void,
  * }} [options]
  * @returns {Promise<ManagedUpdatePolicy>}
@@ -187,6 +204,7 @@ export async function readWindowsManagedUpdatePolicy({
   registryPaths = WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS,
   env = process.env,
   execReg = run,
+  execRegistryProbe = run,
   warn = console.warn,
 } = {}) {
   if (platform !== "win32") {
@@ -205,12 +223,15 @@ export async function readWindowsManagedUpdatePolicy({
       );
       stdout = result?.stdout ?? "";
     } catch (error) {
-      if (error?.code === 1 && !error.killed && !error.signal
-          && /^ERROR: The system was unable to find the specified registry key or value\.$/m.test(commandDiagnostic(error).replaceAll("\r", ""))) continue;
+      if (error?.code === 1 && !error.killed && !error.signal) {
+        const absent = await confirmWindowsRegistryValueAbsent(env.SystemRoot || "C:\\Windows", registryPath, execRegistryProbe).catch(() => false);
+        if (absent) continue;
+      }
       return policyReadBlocked(registryPath, "could not query the Windows update registry value", warn);
     }
 
     const parsed = parseWindowsRegistryPolicyOutput(stdout, MANAGED_UPDATE_POLICY_KEY);
+    if (parsed.type === null) return policyReadBlocked(registryPath, "unexpected output from the Windows update registry query", warn);
     if (!parsed.present) continue;
     if (parsed.value && parsed.value.toLowerCase() === MANAGED_UPDATE_MODE_MANAGED) {
       return { managed: true, mode: "managed", source: registryPath };
