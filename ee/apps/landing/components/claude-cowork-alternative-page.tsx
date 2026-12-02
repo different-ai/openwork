@@ -59,6 +59,7 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props)
             <LpArrowLink href="/guides/claude-cowork-pricing">What each Claude plan with Cowork costs and includes</LpArrowLink>
             <LpArrowLink href="/guides/reduce-llm-costs">How to spend less on the same work, benchmarked</LpArrowLink>
             <LpArrowLink href={CLAUDE_COWORK_3P_PATH}>On Bedrock, Vertex, or Foundry? Compare features with Claude on 3P</LpArrowLink>
+            <LpArrowLink href="/alternatives/claude-desktop">Comparing with Claude Desktop in general? See OpenWork vs Claude Desktop</LpArrowLink>
           </div>
         </div>
 

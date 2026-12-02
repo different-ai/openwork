@@ -176,6 +176,11 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
     answer: "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux."
   },
   {
+    question: "Is there a Claude Cowork alternative for Windows?",
+    answer:
+      "Yes. OpenWork ships a native Windows desktop installer alongside macOS and Linux. Claude Cowork also supports Windows 10 and 11 on paid Claude plans, while OpenWork is free, open source, and works with Claude, OpenAI, Gemini, or local Ollama models using your own keys."
+  },
+  {
     question: "Does OpenWork work with local models?",
     answer: "Yes. Use Ollama, LM Studio, or any OpenAI-compatible server, and nothing leaves your computer."
   },
@@ -238,6 +243,7 @@ ${claudeCoworkAlternativeFaq.map((entry) => `### ${entry.question}\n${entry.answ
 ## Next steps
 
 - [Download OpenWork for free](https://openworklabs.com/download)
+- [Compare with Claude Desktop](https://openworklabs.com/alternatives/claude-desktop)
 - [Migration guide](https://openworklabs.com${MIGRATION_GUIDE_PATH})
 - [Run OpenWork on your own infrastructure](https://openworklabs.com/guides/self-hosted-ai-agent)
 - [OpenWork artifacts compared with Claude artifacts](https://openworklabs.com/guides/claude-artifacts-alternative)

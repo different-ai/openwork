@@ -6,6 +6,7 @@ const BASE_URL = "https://openworklabs.com";
 const paths: { path: string; priority: number }[] = [
   { path: "/", priority: 1 },
   { path: "/alternatives/claude-cowork", priority: 0.9 },
+  { path: "/alternatives/claude-desktop", priority: 0.9 },
   { path: "/alternatives/claude-cowork-3p", priority: 0.8 },
   { path: GUIDES_PATH, priority: 0.8 },
   ...guides.map((guide) => ({ path: guidePath(guide), priority: 0.8 })),

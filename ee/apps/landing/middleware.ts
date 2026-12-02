@@ -17,6 +17,7 @@ export const config = {
     "/download",
     "/glm-5.2",
     "/alternatives/claude-cowork",
+    "/alternatives/claude-desktop",
     "/alternatives/claude-cowork-3p",
     "/guides",
     "/guides/:path*",
