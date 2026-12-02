@@ -3542,7 +3542,10 @@ or use: pnpm dev:worktree`);
           const rollout = await response.json();
           if (rollout?.version !== 1 || !rollout.features) return;
           desktopAnalytics?.setRollout(rollout.features.durableDesktopAnalytics === true);
-          applyAnalyticsDestination();
+          const enabled = applyAnalyticsDestination() === true;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("openwork:analytics:mode", enabled);
+          }
         } catch {
           // A network error isn't a rollout change. Keep recording offline.
         }

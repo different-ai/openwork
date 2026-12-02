@@ -155,15 +155,24 @@ try {
   desktopDistribution = null;
 }
 
+let durableAnalyticsEnabled = false;
+ipcRenderer.on("openwork:analytics:mode", (_event, enabled) => {
+  durableAnalyticsEnabled = enabled === true;
+});
+
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },
   analytics: {
     launchId: ipcRenderer.sendSync("openwork:analytics:launch-id"),
-    configure(config) { ipcRenderer.sendSync("openwork:analytics:configure", config); },
-    enqueue(event, properties) { return ipcRenderer.invoke("openwork:analytics:enqueue", event, properties); },
-    flush() { ipcRenderer.send("openwork:analytics:flush"); },
+    configure(config) {
+      durableAnalyticsEnabled = ipcRenderer.sendSync("openwork:analytics:configure", config) === true;
+    },
+    enqueue(event, properties) {
+      return durableAnalyticsEnabled ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
+    },
+    flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },
   },
   sessionPins: {
     read() { return ipcRenderer.sendSync("openwork:session-pins:read"); },

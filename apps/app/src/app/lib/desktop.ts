@@ -104,7 +104,7 @@ declare global {
       analytics?: {
         launchId: string | null;
         configure: (config: { host: string; key: string; distinctId: string } | null) => void;
-        enqueue: (event: string, properties: Record<string, string | number | boolean | null>) => Promise<boolean>;
+        enqueue: (event: string, properties: Record<string, string | number | boolean | null>) => false | Promise<boolean>;
         flush: () => void;
       };
       invokeDesktop?: <C extends DesktopCommandName>(

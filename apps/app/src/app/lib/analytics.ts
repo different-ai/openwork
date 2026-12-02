@@ -112,12 +112,14 @@ function reportEvent(event: string, properties: AnalyticsProperties) {
     legacyQueue.push(entry);
     if (legacyQueue.length >= MAX_BATCH) void flushAnalytics();
   };
-  const nativeAnalytics = window.__OPENWORK_ELECTRON__?.analytics;
-  if (nativeAnalytics) {
-    void nativeAnalytics.enqueue(event, properties).then((queued) => {
-      if (queued === false) pushLegacy();
-    }).catch(() => undefined);
-  } else pushLegacy();
+  const queuedInDesktop = window.__OPENWORK_ELECTRON__?.analytics?.enqueue(event, properties);
+  if (!queuedInDesktop) {
+    pushLegacy();
+    return;
+  }
+  void queuedInDesktop.then((queued) => {
+    if (queued === false) pushLegacy();
+  }).catch(() => undefined);
 }
 
 export function captureAnalyticsEvent(event: string, properties: AnalyticsProperties = {}) {
