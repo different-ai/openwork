@@ -28,7 +28,11 @@ import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterP
 import type { McpToolOperation } from "../mcp/catalog.js"
 import { isCredentialBoundNativeOperation } from "../mcp/codemode-tools.js"
 import { externalToolsSearchCacheKey } from "../mcp/external-capabilities.js"
-import { getExternalToolsSearchCache, setExternalToolsSearchCache } from "../mcp/external-tools-search-cache.js"
+import { getExternalToolsSearchCache, setExternalToolsSearchCache, type ExternalToolsSearchCacheKey } from "../mcp/external-tools-search-cache.js"
+import { createHash } from "node:crypto"
+import { cache } from "../cache.js"
+import { appLogger } from "../observability/logger.js"
+import { readConnectionToolsSnapshot, type ListedTool } from "./connection-tools-snapshot.js"
 import { nativeOperations } from "../mcp/native-capabilities.js"
 import { env } from "../env.js"
 import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, operationTool, personalAgentOperationAlwaysRefused } from "./builtin-connection.js"
@@ -38,6 +42,8 @@ import { organizationToolRule, personalAgentOrganizationRules, personalAgentTool
 import { personalAgentSharedLogins, sharedLoginPerson, supportsPersonalAgentSharedLogin } from "./shared-logins.js"
 import { personalAgentToolIsReadOnly, personalAgentToolTitle } from "./permissions-policy.js"
 
+const logger = appLogger.child({ component: "personal_agent_tools" })
+
 export async function personalAgentUsableConnections(caller: PersonalAgentCaller) {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const orgMembershipId = normalizeDenTypeId("member", caller.memberId)
@@ -45,28 +51,44 @@ export async function personalAgentUsableConnections(caller: PersonalAgentCaller
   return listUsableExternalMcpConnections({ organizationId, orgMembershipId, teamIds: teams.map((team) => team.id) })
 }
 
+const SLOW_CONNECTION_TOOLS_MS = 3_000
+
+function listedTools(tools: Awaited<ReturnType<typeof listExternalMcpTools>>): ListedTool[] {
+  return tools.map((tool) => ({ name: tool.name, title: personalAgentToolTitle(tool), write: !personalAgentToolIsReadOnly(tool.annotations) }))
+}
+
+function snapshotKey(key: ExternalToolsSearchCacheKey) {
+  const identity = key.credentialMode === "per_member" ? key.orgMembershipId : "shared"
+  return createHash("sha256").update(JSON.stringify([key.organizationId, key.connectionId, key.updatedAt.getTime(), identity])).digest("hex")
+}
+
 export async function personalAgentConnectionTools(caller: PersonalAgentCaller, connection: ExternalMcpConnectionRow) {
   const orgMembershipId = normalizeDenTypeId("member", caller.memberId)
   if (!await externalMcpConnectionReadyForMember(connection, orgMembershipId)) return { available: false, tools: [] }
-  try {
+  const cacheKey = externalToolsSearchCacheKey(connection, { orgMembershipId, teamIds: [] })
+  const list = async () => {
+    const started = performance.now()
     const client = connection.authType === "oauth" ? await getOrgOAuthClient(connection.organizationId, connection.id) : null
     const registered = client?.extra?.registeredRedirectUri
     const redirect = connection.authType !== "oauth" ? "http://127.0.0.1/unused-mcp-oauth-callback" : externalMcpCompatibleCallbackUrl({
       connectionId: connection.id, callbackMode: connection.oauthConfiguration?.callbackMode ?? "legacy-v1", createdAt: connection.createdAt,
       registeredRedirectUri: typeof registered === "string" ? registered : null,
     })
-    const cacheKey = externalToolsSearchCacheKey(connection, { orgMembershipId, teamIds: [] })
-    const cached = cacheKey ? getExternalToolsSearchCache(cacheKey) : undefined
-    const tools = cached?.outcome === "success" ? cached.tools
-      : await listExternalMcpTools(connection, redirect, connection.credentialMode === "per_member" ? { orgMembershipId } : undefined)
-    if (cacheKey && cached?.outcome !== "success") setExternalToolsSearchCache(cacheKey, { outcome: "success", tools })
-    return { available: true, tools: tools.map((tool) => ({ name: tool.name, title: personalAgentToolTitle(tool), write: !personalAgentToolIsReadOnly(tool.annotations) })) }
+    const tools = await listExternalMcpTools(connection, redirect, connection.credentialMode === "per_member" ? { orgMembershipId } : undefined)
+    const durationMs = Math.round(performance.now() - started)
+    if (durationMs >= SLOW_CONNECTION_TOOLS_MS) logger.warn("agent connection tools slow", { connection_id: connection.id, duration_ms: durationMs, tools: tools.length })
+    if (cacheKey) setExternalToolsSearchCache(cacheKey, { outcome: "success", tools })
+    return listedTools(tools)
+  }
+  try {
+    if (!cacheKey) return { available: true, tools: await list() }
+    const cached = getExternalToolsSearchCache(cacheKey)
+    if (cached?.outcome === "success") return { available: true, tools: listedTools(cached.tools) }
+    return { available: true, tools: await readConnectionToolsSnapshot({ key: snapshotKey(cacheKey), store: cache.agentConnectionTools, list }) }
   } catch {
     return { available: false, tools: [] }
   }
 }
-
-type ListedTool = { name: string; title: string; write: boolean }
 
 function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
   return operations.map(operationTool).filter(({ name }) => name.length <= 128)
