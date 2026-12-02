@@ -186,10 +186,6 @@ test("a name that is not allowed, or reserved for members' own computers, is ref
 test("a size follows the Computer sizes rules, and an existing shared computer is never resized", async () => {
   setCloudComputerSizeMachinesForTest({ large: { image: { id: "acme-large-image", version: "acme-large-v1" } } })
 
-  const sizesOff = await asLee("POST", shared, { name: "render-box", size: "large" })
-  assert.deepEqual(disabled(sizesOff), [404, "feature_disabled", "computerSizes", "Computer sizes are not turned on for this organization."], summary(sizesOff))
-
-  assert.equal((await den.setFeature(orgId, "computerSizes", true)).status, 200)
   const notSetUp = await asLee("POST", shared, { name: "render-box", size: "medium" })
   assert.deepEqual(refusal(notSetUp), [409, "size_unavailable"], summary(notSetUp))
   assert.deepEqual((await sharedRows(orgId)).map((row) => row.name), ["build-box"])
@@ -200,7 +196,6 @@ test("a size follows the Computer sizes rules, and an existing shared computer i
   const kept = await asLee("POST", shared, { name: "build-box", size: "large" })
   assert.deepEqual([kept.status, field(kept.body, "result"), computer(kept).size], [200, "exists", null], summary(kept))
 
-  assert.equal((await den.setFeature(orgId, "computerSizes", false)).status, 200)
   setCloudComputerSizeMachinesForTest(null)
 })
 

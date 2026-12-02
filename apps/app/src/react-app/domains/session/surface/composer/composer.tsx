@@ -59,7 +59,6 @@ import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-s
 import { useNativeDictation } from "@openwork/ui/react";
 import { startNativeDictation } from "./start-native-dictation";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
-import { markFeatureUsed } from "@/app/lib/den";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { NativeDictationControl } from "./native-dictation-control";
 import { APP_ACTION_EVENT, appActionFromEvent } from "@/react-app/kernel/app-actions";
@@ -949,7 +948,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     }
     if (!applied) return false;
     setToolMenuOpen(false);
-    markFeatureUsed("composerInlineSuggestions");
     return true;
   };
 
@@ -1095,7 +1093,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     const draft = editorRef.current?.insertMentionAtSelection(item.kind, item.value, inlineSuggestions);
     if (draft == null) return false;
     props.onInsertMention(item.kind, item.value, draft);
-    if (inlineSuggestions) markFeatureUsed("composerInlineSuggestions");
     setMentionOpen(false);
     return true;
   };
@@ -1109,7 +1106,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (draft == null) return false;
     props.onDraftChange(draft);
     setActiveSessionTrigger(null);
-    if (inlineSuggestions) markFeatureUsed("composerInlineSuggestions");
     return true;
   };
 
@@ -1121,7 +1117,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (draft == null) return false;
     props.onDraftChange(draft);
     setMentionOpen(false);
-    if (inlineSuggestions) markFeatureUsed("composerInlineSuggestions");
     return true;
   };
 

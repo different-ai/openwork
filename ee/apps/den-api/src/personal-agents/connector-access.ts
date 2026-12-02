@@ -39,11 +39,11 @@ export const HARNESS_FEEDBACK_AGENT_TOOLS = [
 export async function personalAgentCloudCodingOffered(organizationId: string, userId?: string): Promise<boolean> {
   const orgId = normalizeDenTypeId("organization", organizationId)
   const options = userId ? { userId } : undefined
-  const [cloudCoding, agentCloudCoding] = await Promise.all([
+  const [cloudCoding, personalAgents] = await Promise.all([
     organizationFeatureEnabled(orgId, "cloudCoding", options),
-    organizationFeatureEnabled(orgId, "agentCloudCoding", options),
+    organizationFeatureEnabled(orgId, "personalAgents", options),
   ])
-  return cloudCoding && agentCloudCoding
+  return cloudCoding && personalAgents
 }
 
 export async function personalAgentComputerOffered(_organizationId: string): Promise<boolean> {

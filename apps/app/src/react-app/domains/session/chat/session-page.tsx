@@ -675,11 +675,9 @@ export function SessionPage(props: SessionPageProps) {
     setSidePanel: setCurrentSidePanel,
   });
   const { isPoppedOut: browserIsPoppedOut, placeOpenedBrowser, handlePanelClosed: handleBrowserPanelClosed } = browserPresentation;
-  const sessionTreeEnabled = useDesktopFeature("sessionTree");
   const sessionRunsLocally = fileOriginForRuntime({ desktop: isElectronRuntime(), serverUrl: props.openworkServerClient?.baseUrl, sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend }) === "local";
   const compactChrome = !isMobile && !props.mainContentHeaderActionsRef && isElectronRuntime();
-  const flatPanesEnabled = useDesktopFeature("flatSessionPanes");
-  const flatPanes = flatPanesEnabled && compactChrome && !props.developerMode && props.primarySurface !== "flat";
+  const flatPanes = compactChrome && !props.developerMode && props.primarySurface !== "flat";
   const [primaryChatElement, setPrimaryChatElement] = useState<HTMLElement | null>(null);
   const computerUse = isElectronRuntime();
   useComputerEndTurn(props.runtimeSessionStatusById, computerUse);
@@ -1309,7 +1307,7 @@ export function SessionPage(props: SessionPageProps) {
     for (const group of props.sidebar.workspaceSessionGroups) {
       const session = group.sessions.find((entry) => entry.id === sessionId);
       if (!session) continue;
-      const parentID = session.parentID?.trim() || (sessionTreeEnabled ? session.openworkSessionLink?.parentID : undefined);
+      const parentID = session.parentID?.trim() || session.openworkSessionLink?.parentID;
       if (!parentID) return null;
       const parent = group.sessions.find((entry) => entry.id === parentID);
       if (!parent) return null;
@@ -1320,7 +1318,7 @@ export function SessionPage(props: SessionPageProps) {
       };
     }
     return null;
-  }, [props.selectedSessionId, props.sidebar.workspaceSessionGroups, sessionTreeEnabled]);
+  }, [props.selectedSessionId, props.sidebar.workspaceSessionGroups]);
 
   const returnFromChild = useCallback(() => {
     if (!parentSessionLink) return;
@@ -1788,7 +1786,7 @@ export function SessionPage(props: SessionPageProps) {
           sessionAttentionLabelById={props.sidebar.sessionAttentionLabelById}
           sessionAttentionSourceById={props.sidebar.sessionAttentionSourceById}
           sessionAttentionKindById={props.sidebar.sessionAttentionKindById}
-          sessionTreeEnabled={sessionTreeEnabled}
+          sessionTreeEnabled={true}
           connectingWorkspaceId={props.sidebar.connectingWorkspaceId}
           workspaceConnectionStateById={props.sidebar.workspaceConnectionStateById}
           newTaskDisabled={props.sidebar.newTaskDisabled}

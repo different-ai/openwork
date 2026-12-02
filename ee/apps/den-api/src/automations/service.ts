@@ -374,8 +374,13 @@ export class AutomationService {
     if (definition.schedule.kind === "event") {
       if (!options.agent) throw new HTTPException(400, { message: "An event-only routine belongs to a Cloud agent." })
       const userId = await automationOwnerUserId(scope)
-      if (!userId || !await organizationFeatureEnabled(scope.organizationId, "eventOnlyAgentRoutines", { userId })) {
-        throw new HTTPException(404, { res: Response.json({ error: "feature_disabled", feature: "eventOnlyAgentRoutines" }, { status: 404 }) })
+      const [agentsEnabled, listenersEnabled] = userId ? await Promise.all([
+        organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId }),
+        organizationFeatureEnabled(scope.organizationId, "eventListeners", { userId }),
+      ]) : [false, false]
+      if (!agentsEnabled || !listenersEnabled) {
+        const missing = !agentsEnabled ? "personalAgents" : "eventListeners"
+        throw new HTTPException(404, { res: Response.json({ error: "feature_disabled", feature: missing }, { status: 404 }) })
       }
     }
     this.requireScheduleAllowed(scope, definition.schedule, "action" in definition ? definition.executionTarget : "desktop")
@@ -595,8 +600,7 @@ export class AutomationService {
 
   async cancelRun(scope: OwnerScope, runId: string): Promise<AutomationRun | null> {
     const now = Date.now()
-    const atomicCancellation = await organizationFeatureEnabled(scope.organizationId, "automationAtomicCancellation", { userId: scope.userId })
-    const run = await automationRepository.requestCancellation({ ...scope, runId, now, atomicCancellation })
+    const run = await automationRepository.requestCancellation({ ...scope, runId, now, atomicCancellation: true })
     if (run?.status === "cancelled") await recordAutomationRunCompleted({ runId: run.id, terminalAt: now, actor: { kind: "owner" } })
     return run
   }
@@ -1163,7 +1167,7 @@ export class AutomationService {
       }) } : preamble.length ? { ...taskAction, instructions: [...preamble, taskAction.instructions].join("\n") } : taskAction
       const mcpScopes = agentRun?.mcpScopes ?? (toolPermissions ? [automationRunScope(claimed.run.id)] : [])
       const state = await automationRepository.cloudRunState(claimed.run.id)
-      if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: eventOnly ? ["personalAgents", "eventOnlyAgentRoutines"] : ["personalAgents"] })
+      if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: eventOnly ? ["personalAgents", "eventListeners"] : ["personalAgents"] })
       result = await executor({
         organizationId,
         ownerMemberId: memberId,

@@ -17,7 +17,6 @@ import {
 import { mcpAppIdSchema } from "@openwork/types/mcp-app"
 import { resolvePublicOrigin } from "../../capability-sources/generic-oauth.js"
 import { env } from "../../env.js"
-import { requireFeature } from "../../features.js"
 import { callMcpAppInProcess, openMcpAppInProcess } from "../../mcp/app-server.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openapi.js"
@@ -72,9 +71,6 @@ function viewerOrigin(request: Request) {
 }
 
 export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(app: Hono<T>, gate: MiddlewareHandler<RouteContext>) {
-  const artifactsGate = requireFeature("agentChatArtifacts")
-  const desktopGate = requireFeature("agentChatDesktop")
-
   app.get(path, describeMcpRoute({
     tags: ["Agents"], operationId: "getPersonalAgentStandingChat", "x-mcp": true,
     summary: "Read your private chat with an agent",
@@ -116,7 +112,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       },
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(fileParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(fileParams), async (c) => {
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, fileId } = c.req.valid("param")
     const agent = await personalAgentAccess(actor, id, true)
@@ -148,7 +144,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       200: jsonResponse("Preview manifest.", personalAgentFilePreviewManifestSchema),
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(fileParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(fileParams), async (c) => {
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, fileId } = c.req.valid("param")
     const agent = await personalAgentAccess(actor, id, true)
@@ -168,7 +164,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       },
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(previewPageParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(previewPageParams), async (c) => {
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, fileId, page } = c.req.valid("param")
     const agent = await personalAgentAccess(actor, id, true)
@@ -197,7 +193,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       404: jsonResponse("Not found.", notFoundSchema),
       502: jsonResponse("Artifact unavailable.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(appParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(appParams), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, appId } = c.req.valid("param")
@@ -227,7 +223,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       404: jsonResponse("Not found.", notFoundSchema),
       502: jsonResponse("Artifact unavailable.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(appParams), jsonValidator(personalAgentCallAppSchema), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(appParams), jsonValidator(personalAgentCallAppSchema), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, appId } = c.req.valid("param")
@@ -261,7 +257,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       404: jsonResponse("Not found.", notFoundSchema),
       409: jsonResponse("Desktop unavailable.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, desktopGate, paramValidator(params), jsonValidator(personalAgentDesktopViewerRequestSchema), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(params), jsonValidator(personalAgentDesktopViewerRequestSchema), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
@@ -282,7 +278,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       404: jsonResponse("Not found.", notFoundSchema),
       409: jsonResponse("Desktop unavailable.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, desktopGate, paramValidator(params), jsonValidator(personalAgentDesktopActionRequestSchema), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(params), jsonValidator(personalAgentDesktopActionRequestSchema), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
@@ -299,7 +295,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       200: jsonResponse("Turn stopped.", personalAgentDesktopActionResponseSchema),
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, desktopGate, paramValidator(params), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(params), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)

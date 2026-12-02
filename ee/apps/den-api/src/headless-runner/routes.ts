@@ -100,7 +100,7 @@ export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
       if (!audited.ok) return audited.response
       c.header("Cache-Control", "no-store")
       const features = await getOrganizationFeatures(organization.data, { database: db.$primary })
-      return c.json({ enabled: features.workbotDifferently, portable: features.portableWorkbotWorkspaces })
+      return c.json({ enabled: features.workbotDifferently, portable: features.workbotDifferently })
     },
   )
   app.post(

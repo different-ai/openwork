@@ -156,7 +156,6 @@ export function registerOrgMcpAppCatalogRoutes<T extends { Variables: OrgRouteVa
     }),
     orgMemberRoute(),
     resolveMemberTeamsMiddleware,
-    requireFeature("artifactShareLinks"),
     paramValidator(appParams),
     async (c) => {
       c.header("Cache-Control", "no-store")

@@ -18,7 +18,7 @@ const den = await bootDen({ env: {
 after(() => den.close())
 const pilot = await den.createOrg(await den.signUp("Pilot Owner"), "Pilot workspace")
 const owner = den.as(pilot.owner, pilot.orgId)
-for (const feature of ["managedDeployments", "managedGoogleCloudDeployments"]) assert.equal((await den.setFeature(pilot.orgId, feature, true)).status, 200)
+assert.equal((await den.setFeature(pilot.orgId, "managedDeployments", true)).status, 200)
 const target = { projectId: "fixture-project", projectNumber: "123456789012", region: "us-central1", dnsZoneName: "fixture-zone" }
 
 test("an install approved near the end of its handoff still gets a full lifetime once its installer enrolls", async (t) => {

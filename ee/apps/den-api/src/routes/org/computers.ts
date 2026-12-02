@@ -176,14 +176,10 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const body = c.req.valid("json")
-    const sizesEnabled = await organizationFeatureEnabled(context.organization.id, "computerSizes")
-    if (body.size && !sizesEnabled) {
-      return c.json({ error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }, 404)
-    }
     const outcome = await createSharedCloudComputer({
       organizationId: context.organization.id,
       name: body.name,
-      ...(sizesEnabled ? { size: body.size ?? null } : {}),
+      size: body.size ?? null,
     })
     if (!outcome.ok) {
       if (outcome.reason === "size_unavailable") {
@@ -210,7 +206,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     return c.json({
       computers: await listSharedCloudComputers(context.organization.id, {
-        includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+        includeSize: true,
       }),
     })
   })
@@ -245,7 +241,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const outcome = await listSharedCloudComputerGrants({
       organizationId: context.organization.id,
       computerId: c.req.valid("param").computerId,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -271,7 +267,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       computerId: c.req.valid("param").computerId,
       target: c.req.valid("json"),
       actorMemberId: context.currentMember.id,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -298,7 +294,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       organizationId: context.organization.id,
       computerId: params.computerId,
       memberId: params.memberId,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -326,7 +322,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       computerId: c.req.valid("param").computerId,
       teamId: c.req.valid("json").teamId,
       actorMemberId: context.currentMember.id,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -353,7 +349,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       organizationId: context.organization.id,
       computerId: params.computerId,
       teamId: params.teamId,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -379,14 +375,10 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const body = c.req.valid("json")
-    const sizesEnabled = await organizationFeatureEnabled(context.organization.id, "computerSizes")
-    if (body.size && !sizesEnabled) {
-      return c.json({ error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }, 404)
-    }
     const outcome = await setUpMemberCloudComputers({
       organizationId: context.organization.id,
       memberIds: body.memberIds,
-      ...(sizesEnabled ? { size: body.size ?? null } : {}),
+      size: body.size ?? null,
     })
     if (!outcome.ok) {
       if (outcome.reason === "size_unavailable") {
@@ -418,21 +410,26 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       page: query.page ? Number(query.page) : 1,
       instancePage: query.instancePage ? Number(query.instancePage) : 1,
       instanceDestination: query.instanceDestination, instanceStatus: query.instanceStatus, instanceProvider: query.instanceProvider,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: context.features.computerGrants === true || context.features.adminComputerSetup === true,
     }, { canDisconnect: await hasPermission(c, "computers.disconnect") }))
   })
   app.get(`${base}/sizes`, describeRoute({
     tags: ["Devices"], operationId: "listOrganizationComputerSizes",
     summary: "List cloud computer sizes",
-    description: "The sizes a cloud computer can be created with, and for each whether this deployment has set it up. A size that is not available is refused at creation. The cpu, memory and disk numbers are given only where the deployment states them; a size that is defined by a prepared image reports them as null. Requires Computer sizes and computers.view.",
+    description: "The sizes a cloud computer can be created with, and for each whether this deployment has set it up. A size that is not available is refused at creation. The cpu, memory and disk numbers are given only where the deployment states them; a size that is defined by a prepared image reports them as null. Requires Shared computer grants or Admin computer setup and computers.view.",
     responses: {
       200: jsonResponse("Sizes returned.", computerSizesResponseSchema),
       401: jsonResponse("Sign in required.", unauthorizedSchema),
       403: jsonResponse("View team computers permission required.", forbiddenSchema),
-      404: jsonResponse("Computer sizes is off.", notFoundSchema),
+      404: jsonResponse("Cloud computer provisioning is off.", notFoundSchema),
     },
-  }), orgMemberRoute(), requireFeature("computerSizes", "Computer sizes are not turned on for this organization."), requireOrgPermission("computers.view"), async (c) => {
+  }), orgMemberRoute(), requireOrgPermission("computers.view"), async (c) => {
     c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    if (context.features.computerGrants !== true && context.features.adminComputerSetup !== true) {
+      return c.json({ error: "feature_disabled", feature: "adminComputerSetup", message: "Cloud computer setup is not turned on for this organization." }, 404)
+    }
     const machines = cloudComputerSizeMachines()
     return c.json({
       sizes: COMPUTER_SIZES.map((size) => {
@@ -457,7 +454,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const detail = await readOrganizationComputerInstance(context.organization.id, c.req.valid("param").instanceId, {
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: context.features.computerGrants === true || context.features.adminComputerSetup === true,
     })
     return detail ? c.json(detail) : c.json({ error: "not_found", message: "Instance not found." }, 404)
   })

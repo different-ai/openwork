@@ -69,8 +69,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     retry: false,
   });
   const conversationMentionsEnabled = features.data?.conversationMentions === true;
-  const artifactsEnabled = features.data?.agentChatArtifacts === true;
-  const desktopEnabled = features.data?.agentChatDesktop === true;
+  const artifactsEnabled = features.data?.personalAgents === true;
+  const desktopEnabled = features.data?.personalAgents === true;
   const computerEnabled = catalog?.connections.some((connection) => connection.connectionId === "computer" && !connection.blocked) ?? false;
   const sessionsQuery = useQuery({
     queryKey: [...agentsQueryRoot(runtime), "member-sessions"],
