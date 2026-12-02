@@ -1,7 +1,7 @@
 import { gatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
 import { createMiddleware } from "hono/factory"
 import type { ActiveGatewayKey, findActiveGatewayKey } from "../keys.js"
-import { buildRequestId } from "../relay.js"
+import { requestOutcome } from "../request-outcome.js"
 import { readOpenWorkKey, type InferenceAuthEnv } from "./inference-auth.js"
 
 type MemberKey = Extract<ActiveGatewayKey, { source: "member" }>
@@ -25,7 +25,7 @@ export function gatewayContextFor(key: ActiveGatewayKey): GatewayContext {
 
 export function gatewayAuth(dependencies: { findActiveGatewayKey: typeof findActiveGatewayKey }) {
   return createMiddleware<InferenceAuthEnv>(async (c, next) => {
-    const requestId = buildRequestId()
+    const requestId = requestOutcome(c.req.raw).id
     c.set("openworkRequestId", requestId)
     c.header("x-openwork-request-id", requestId)
     let bearer
