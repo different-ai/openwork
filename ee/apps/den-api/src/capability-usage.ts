@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto"
+import { appLogger } from "./observability/logger.js"
+import { countOutcome } from "./observability/outcome-metrics.js"
+import { connectorExceptionFailure, connectorFields, connectorToolResultFailure, type ConnectorFailure } from "./observability/connector-outcome.js"
 import { and, desc, eq, gte, inArray, isNotNull, isNull, min, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import {
   CapabilityUsageEventTable,
@@ -79,6 +83,35 @@ export function recordConnectorCall<T>(call: Promise<T>, use: Omit<ConnectorUse,
     (result) => recordConnectorUse({ ...use, ok: !failed(result) }),
     () => recordConnectorUse({ ...use, ok: false }),
   )
+}
+
+const connectorLog = appLogger.child({ component: "connector" })
+
+export async function observeConnectorCall<T>(
+  use: Omit<ConnectorUse, "ok" | "orgMembershipId"> & { orgMembershipId?: ConnectorUse["orgMembershipId"] },
+  kind: "native" | "external" | "proxy",
+  call: () => Promise<T>,
+  classify: (result: T) => ConnectorFailure | null = connectorToolResultFailure,
+  classifyException = connectorExceptionFailure,
+): Promise<T> {
+  const attempt_id = randomUUID()
+  const dimensions = { connector_kind: kind, source: use.source }
+  countOutcome("openwork.den.connector.attempts", dimensions)
+  connectorLog.info("connector attempted", { ...dimensions, attempt_id })
+  let failure: ConnectorFailure | null = "unknown"
+  try {
+    const result = await call()
+    failure = classify(result)
+    return result
+  } catch (error) {
+    failure = classifyException(error)
+    throw error
+  } finally {
+    const outcome = { ...dimensions, ...connectorFields(failure) }
+    countOutcome("openwork.den.connector.outcomes", outcome)
+    connectorLog.info("connector completed", { ...outcome, attempt_id })
+    if (use.orgMembershipId) recordConnectorUse({ ...use, orgMembershipId: use.orgMembershipId, ok: failure === null })
+  }
 }
 
 async function writeConnectorUse(use: ConnectorUse): Promise<void> {
