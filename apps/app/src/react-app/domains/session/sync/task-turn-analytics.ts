@@ -1,9 +1,9 @@
 import { captureAnalyticsEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
-import { isPromptAdmissionUnknown } from "@/app/lib/opencode";
+import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
 import { createTaskTurnTracker, type TaskTurnOrigin } from "@openwork/product-analytics";
 import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
-import { presentOpencodeSessionError, taskRunErrorAnalytics } from "./session-error";
+import { presentOpencodeSessionError, taskRunErrorAnalytics, type OpencodeSessionErrorKind } from "./session-error";
 
 export const taskTurns = createTaskTurnTracker({
   quality: taskRunQuality,
@@ -24,7 +24,7 @@ export function sessionTurnMessageId(value: unknown) {
   }
 }
 
-export function observeTaskTurnSnapshot(baseUrl: string, snapshot: OpenworkSessionHistory) {
+export function observeTaskTurnSnapshot(baseUrl: string, snapshot: Pick<OpenworkSessionHistory, "messages" | "status"> & { session: { id: string } }) {
   const scope = taskTurnScope(baseUrl, snapshot.session.id);
   if (!taskTurns.hasOpen(scope)) return;
   const lastReply = new Map<string, OpenworkSessionHistory["messages"][number]>();
@@ -67,40 +67,39 @@ export function trackTaskTurn(input: {
   workspaceType?: string;
   textLength: number;
 }) {
-  return <T extends { error?: unknown } | void>(send: () => Promise<T>) => sendTrackedTaskTurn(input, send);
+  const { draft } = input;
+  const model = input.model ? { providerId: input.model.providerID, modelId: input.model.modelID } : undefined;
+  const turnId = taskTurns.start(taskTurnScope(input.baseUrl, input.sessionId), draft.messageId ?? createPromptMessageID(), input.origin, model, {
+    mode: draft.mode ?? "prompt",
+    is_command: Boolean(draft.command),
+    attachment_count: draft.attachments.length,
+    text_length: input.textLength,
+    workspace_type: input.workspaceType ?? "unknown",
+  });
+  return {
+    async send<T extends { error?: unknown } | void>(send: () => Promise<T>) {
+      const result = await send();
+      if (!result?.error) {
+        taskTurns.accept(turnId);
+        if (draft.mode === "shell") taskTurns.completeTurn(turnId);
+      }
+      return result;
+    },
+    reject(error: unknown, kind?: OpencodeSessionErrorKind, selected?: ModelRef) {
+      if (isPromptAdmissionUnknown(error)) return;
+      let structured = error;
+      if (error instanceof Error) {
+        try { structured = JSON.parse(error.message); } catch {}
+      }
+      const presentation = presentOpencodeSessionError(structured);
+      taskTurns.reject(turnId, taskRunErrorAnalytics(structured, kind ? { ...presentation, kind } : presentation,
+        selected ? { providerId: selected.providerID, modelId: selected.modelID } : model, model));
+    },
+    cancel() { taskTurns.cancelPending(turnId); },
+  };
 }
 
-async function sendTrackedTaskTurn<T extends { error?: unknown } | void>(input: Parameters<typeof trackTaskTurn>[0], send: () => Promise<T>) {
-  const { draft } = input;
-  if (!draft.messageId) return send();
-  let turnId: string;
-  try {
-    turnId = taskTurns.start(taskTurnScope(input.baseUrl, input.sessionId), draft.messageId, input.origin,
-      input.model ? { providerId: input.model.providerID, modelId: input.model.modelID } : undefined, {
-        mode: draft.mode ?? "prompt",
-        is_command: Boolean(draft.command),
-        attachment_count: draft.attachments.length,
-        text_length: input.textLength,
-        workspace_type: input.workspaceType ?? "unknown",
-      });
-  } catch {
-    return send();
-  }
-  try {
-    const result = await send();
-    const error = result?.error;
-    if (!error) {
-      taskTurns.accept(turnId);
-      if (draft.mode === "shell") taskTurns.completeTurn(turnId);
-    } else if (!isPromptAdmissionUnknown(error)) {
-      taskTurns.discard(turnId);
-    }
-    return result;
-  } catch (error) {
-    if (!isPromptAdmissionUnknown(error)) taskTurns.discard(turnId);
-    throw error;
-  }
-}
+export type TrackedTaskTurn = ReturnType<typeof trackTaskTurn>;
 
 export async function withTaskTurnInterruption<T>(baseUrl: string, sessionId: string, intent: "stopped" | "superseded", interrupt: () => Promise<T>) {
   const marker = taskTurns.intent(taskTurnScope(baseUrl, sessionId), intent);

@@ -4,7 +4,7 @@ import { Archive, ArchiveRestore } from "lucide-react";
 
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { hasTerminalSessionReply, holdSessionWork, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop } from "@/app/lib/opencode-interruption";
-import { withTaskTurnInterruption } from "../sync/task-turn-analytics";
+import { observeTaskTurnSnapshot, withTaskTurnInterruption } from "../sync/task-turn-analytics";
 import { setSessionArchived } from "@/app/lib/opencode-session";
 import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
 import { readSessionTree } from "@/app/lib/session-ownership";
@@ -299,7 +299,9 @@ export function useSessionArchive(input: {
         const observedAt = Date.now();
         const statuses = unwrap(await bounded(client.session.status({ directory: workspace.path }, options)));
         return observations.filter(({ id, messages, permissionV2 }) => {
-          const idle = !statuses[id] || statuses[id].type === "idle";
+          const status = statuses[id] ?? { type: "idle" };
+          const idle = status.type === "idle";
+          observeTaskTurnSnapshot(baseUrl, { session: { id }, messages, status });
           const phase = getQueuedDrainState(id).phase;
           const terminalObserved = "messageID" in phase && Boolean(phase.messageID && hasTerminalSessionReply(messages, id, phase.messageID));
           if (idle && phase.kind === "admission_unknown" && terminalObserved) {

@@ -200,7 +200,7 @@ import {
   markComposerAutoSend,
 } from "@/react-app/domains/session/surface/composer-auto-send";
 import { sendWithRevertRollback } from "@/react-app/domains/session/surface/safe-edit-resend";
-import { trackTaskTurn, withTaskTurnInterruption } from "@/react-app/domains/session/sync/task-turn-analytics";
+import { trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "@/react-app/domains/session/sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { assertQueuedSendCurrent, getQueuedSendGeneration } from "@/react-app/domains/session/surface/queued-drain-machine";
 import { CreateWorkspaceModal } from "@/react-app/domains/workspace/create-workspace-modal";
@@ -1742,7 +1742,7 @@ export function SessionRoute() {
       },
       onOpenLibraryDetail: (detailId: string) => handleOpenExtensions(encodeURIComponent(detailId)),
       skillSharingProvider: CreatedSkillSharingProvider,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer"): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void): Promise<CloudMcpSubmissionResult> => {
         const targetSessionId = sessionId.trim() || selectedSessionId;
         if (!targetSessionId) return { outcome: "cancelled", reason: "context_changed" };
         const generation = getQueuedSendGeneration(targetSessionId);
@@ -1799,10 +1799,11 @@ export function SessionRoute() {
                   captureOnboardingEvent("onboarding_model_resolved", {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
-                  const sendTurn = trackTaskTurn({
+                  const turn = trackTaskTurn({
                     baseUrl: opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
                     origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: selectedWorkspace?.workspaceType, textLength: text.length,
                   });
+                  onTurnStarted?.(turn);
                   const projectDimension = readWorkspaceProjectDimension(selectedWorkspaceId);
                   const modelSelection = sessionModelSelection ? "manual" : "default";
                   const telemetryDimensions = [
@@ -1827,14 +1828,14 @@ export function SessionRoute() {
 
                   if (draft.mode === "shell") {
                     onPrepared?.();
-                    await sendTurn(() => shellInSession(opencodeClient, targetSessionId, text, { messageID: draft.messageId }));
+                    await turn.send(() => shellInSession(opencodeClient, targetSessionId, text, { messageID: draft.messageId }));
                     return;
                   }
 
                   const command = draft.command;
                   if (command) {
                     onPrepared?.();
-                    const result = await sendTurn(() => sendSessionCommand(opencodeBaseUrl, opencodeClient, {
+                    const result = await turn.send(() => sendSessionCommand(opencodeBaseUrl, opencodeClient, {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
                       command: command.name,
@@ -1858,7 +1859,7 @@ export function SessionRoute() {
                   });
                   assertCurrent();
                   onPrepared?.(v2AcknowledgementText(parts));
-                  const result = await sendTurn(() => sendWithModelUnavailableRetry({
+                  const result = await turn.send(() => sendWithModelUnavailableRetry({
                     request: {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
@@ -2132,7 +2133,7 @@ export function SessionRoute() {
       },
       environmentRuntimeKey,
       onApplyEnvironmentChanges: undefined,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer"): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void): Promise<CloudMcpSubmissionResult> => {
         const targetSessionId = sessionId.trim() || session.sessionId;
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
@@ -2184,10 +2185,11 @@ export function SessionRoute() {
                   captureOnboardingEvent("onboarding_model_resolved", {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
-                  const sendTurn = trackTaskTurn({
+                  const turn = trackTaskTurn({
                     baseUrl: endpoint.opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
                     origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: workspace.workspaceType, textLength: text.length,
                   });
+                  onTurnStarted?.(turn);
                   const projectDimension = readWorkspaceProjectDimension(workspace.id);
                   const modelSelection = sessionModelSelection ? "manual" : "default";
                   const telemetryDimensions = [
@@ -2204,13 +2206,13 @@ export function SessionRoute() {
                   noteActivationRunStarted(targetSessionId, draft.parts);
                   if (draft.mode === "shell") {
                     onPrepared?.();
-                    await sendTurn(() => shellInSession(workspaceOpencodeClient, targetSessionId, text, { messageID: draft.messageId }));
+                    await turn.send(() => shellInSession(workspaceOpencodeClient, targetSessionId, text, { messageID: draft.messageId }));
                     return;
                   }
                   const command = draft.command;
                   if (command) {
                     onPrepared?.();
-                    const result = await sendTurn(() => sendSessionCommand(endpoint.opencodeBaseUrl, workspaceOpencodeClient, {
+                    const result = await turn.send(() => sendSessionCommand(endpoint.opencodeBaseUrl, workspaceOpencodeClient, {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,
                       command: command.name,
@@ -2231,7 +2233,7 @@ export function SessionRoute() {
                   });
                   assertCurrent();
                   onPrepared?.(v2AcknowledgementText(parts));
-                  const result = await sendTurn(() => sendWithModelUnavailableRetry({
+                  const result = await turn.send(() => sendWithModelUnavailableRetry({
                     request: {
                       sessionID: targetSessionId,
                       messageID: draft.messageId,

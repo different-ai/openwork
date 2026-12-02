@@ -29,7 +29,7 @@ test("overlapping admissions in one session retain distinct outcomes and reply e
   const { tracker, events } = fixture();
   const first = tracker.start("workspace-session", "one", "composer", model, { text_length: 12 });
   const second = tracker.start("workspace-session", "two", "queue", model, {});
-  assert.equal(events.length, 0);
+  assert.equal(events.length, 2);
   tracker.accept(second);
   tracker.user("workspace-session", "one");
   tracker.assistant("workspace-session", "reply-1", "one", { providerId: "routed", modelId: "actual" });
@@ -40,13 +40,14 @@ test("overlapping admissions in one session retain distinct outcomes and reply e
   tracker.complete("workspace-session", "reply-1");
   tracker.complete("workspace-session", "two");
   assert.deepEqual(events.map(({ event, properties }) => [event, properties.turn_id, properties.origin]), [
-    ["task_message_sent", second, "queue"], ["task_message_sent", first, "composer"],
+    ["task_message_sent", first, "composer"], ["task_message_sent", second, "queue"],
+    ["task_message_accepted", second, "queue"], ["task_message_accepted", first, "composer"],
     ["task_run_completed", first, "composer"], ["task_run_completed", second, "queue"],
   ]);
-  assert.equal(events[2]?.properties.has_text_output, true);
-  assert.equal(events[2]?.properties.provider_id, "routed");
-  assert.equal(events[2]?.properties.model_id, "actual");
-  assert.equal(events[3]?.properties.has_text_output, false);
+  assert.equal(events[4]?.properties.has_text_output, true);
+  assert.equal(events[4]?.properties.provider_id, "routed");
+  assert.equal(events[4]?.properties.model_id, "actual");
+  assert.equal(events[5]?.properties.has_text_output, false);
 });
 
 test("a delivered follow-up shares an engine terminal, but an undelivered submission remains open", () => {
@@ -73,14 +74,31 @@ test("a bare failure racing admission is emitted only if the request was accepte
   const { tracker, events } = fixture();
   const first = tracker.start("session", "first", "composer", model, {});
   tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
-  tracker.discard(first);
-  assert.equal(events.length, 0);
+  tracker.reject(first, { reason: "rate_limited" });
+  assert.equal(events.length, 2);
   const second = tracker.start("session", "second", "composer", model, {});
   tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
   tracker.accept(second);
   assert.deepEqual(events.map(({ event, properties }) => [event, properties.turn_id]), [
-    ["task_message_sent", second], ["task_run_errored", second],
+    ["task_message_sent", first], ["task_send_failed", first],
+    ["task_message_sent", second], ["task_message_accepted", second], ["task_run_errored", second],
   ]);
+});
+
+test("a confirmed admission rejection and a late stream event cannot emit two terminals", () => {
+  const { tracker, events } = fixture();
+  const turn = tracker.start("session", "unknown-admission", "queue", model, {});
+  tracker.running("session");
+  tracker.assistant("session", "unkeyed-reply");
+  assert.deepEqual(events.map(({ event }) => event), ["task_message_sent"]);
+  tracker.fail("session", () => ({ error_kind: "rate-limited", reason: "rate_limited" }), { aborted: false });
+  tracker.notAdmitted("session", "unknown-admission");
+  tracker.user("session", "unknown-admission");
+  tracker.accept(turn);
+  tracker.completeTurn(turn);
+  assert.deepEqual(events.map(({ event }) => event), ["task_message_sent", "task_send_failed"]);
+  assert.equal(events[1]?.properties.turn_id, turn);
+  assert.equal(events[1]?.properties.reason, "rate_limited");
 });
 
 test("an abort arriving before Stop confirmation terminates only once and is not an error", () => {
@@ -93,9 +111,9 @@ test("an abort arriving before Stop confirmation terminates only once and is not
   assert.equal(tracker.fail("session", () => { throw new Error("not a provider failure"); }, { aborted: true })?.outcome, "stopped");
   stop.confirm();
   stop.clear();
-  assert.deepEqual(events.map(({ event }) => event), ["task_message_sent", "task_run_stopped"]);
-  assert.equal(events[1]?.properties.turn_id, turn);
-  assert.equal(events[1]?.properties.responsible, "user_action");
+  assert.deepEqual(events.map(({ event }) => event), ["task_message_sent", "task_message_accepted", "task_run_stopped"]);
+  assert.equal(events[2]?.properties.turn_id, turn);
+  assert.equal(events[2]?.properties.responsible, "user_action");
 });
 
 test("replacing a turn never terminates the replacement or revives the retired turn", () => {
@@ -111,17 +129,18 @@ test("replacing a turn never terminates the replacement or revives the retired t
   tracker.running("session", undefined, "new");
   tracker.complete("session", "old");
   tracker.complete("session", "new");
-  assert.deepEqual(events.slice(2).map(({ event, properties }) => [event, properties.turn_id]), [
+  assert.deepEqual(events.filter(({ event }) => event.startsWith("task_run_")).map(({ event, properties }) => [event, properties.turn_id]), [
     ["task_run_superseded", first], ["task_run_completed", second],
   ]);
 });
 
-test("recovery emits each open confirmed turn once and stores no transcript or engine identifiers", () => {
+test("recovery emits each open submission once, even without acceptance, and stores no engine identifiers", () => {
   const f = fixture();
   const open = f.tracker.start("private-session", "private-engine-message", "queue", model, { text_length: 80 });
   const rejected = f.tracker.start("private-session", "not admitted", "queue", model, {});
-  f.tracker.discard(rejected);
+  f.tracker.reject(rejected, { reason: "unknown" });
   f.tracker.accept(open);
+  const pending = f.tracker.start("private-session", "waiting for acceptance", "queue", model, {});
   const completed = f.tracker.start("private-session", "completed message", "queue", model, {});
   f.tracker.accept(completed);
   f.tracker.completeTurn(completed);
@@ -132,7 +151,9 @@ test("recovery emits each open confirmed turn once and stores no transcript or e
   next.recover();
   f.newTracker().recover();
   const recovered = f.events.filter(({ event }) => event === "task_run_abandoned");
-  assert.deepEqual(recovered.map(({ properties }) => [properties.turn_id, properties.duration_ms, properties.reason]), [[open, 50, "app_closed"]]);
+  assert.deepEqual(recovered.map(({ properties }) => [properties.turn_id, properties.duration_ms, properties.reason]), [
+    [open, 50, "app_closed"], [pending, 50, "app_closed"],
+  ]);
 });
 
 test("opted-out or excluded installs do not persist or later recover open turns", () => {

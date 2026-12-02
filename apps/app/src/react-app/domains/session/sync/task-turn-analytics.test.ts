@@ -18,19 +18,22 @@ for (const native of [false, true]) test(`${native ? "v2" : "v1"} confirms submi
   const dispose = __createWorkspaceSessionSyncForTest(sync);
   const apply = (type: string, properties: Record<string, unknown>) => __applySessionSyncEventForTest(sync, { type, properties: { sessionID, ...properties } });
   const events = () => globalThis.__openwork?.events(200) ?? [];
-  const send = trackTaskTurn({ baseUrl: sync.baseUrl, sessionId: sessionID, origin: "queue", model, textLength: 3,
+  const pendingAlready = globalThis.__openwork?.events(200).filter(({ name }) => name === "analytics.task_message_accepted").length ?? 0;
+  const turn = trackTaskTurn({ baseUrl: sync.baseUrl, sessionId: sessionID, origin: "queue", model, textLength: 3,
     draft: { messageId: "synthetic-id", mode: "prompt", text: "abc", parts: [], attachments: [] } });
   try {
     const pending = Promise.withResolvers<{ error?: unknown }>();
-    const before = events().filter(({ name }) => name === "analytics.task_message_sent").length;
-    const sending = send(() => pending.promise);
-    assert.equal(events().filter(({ name }) => name === "analytics.task_message_sent").length, before);
-    pending.resolve({});
-    await sending;
+    const sending = turn.send(() => pending.promise);
+    assert.equal(events().filter(({ name }) => name === "analytics.task_message_accepted").length, pendingAlready);
     const sent = events().findLast(({ name }) => name === "analytics.task_message_sent")?.data;
     assert.ok(sent && typeof sent === "object" && "turn_id" in sent && typeof sent.turn_id === "string");
     assert.match(sent.turn_id, /^[0-9a-f-]{36}$/);
     assert.partialDeepStrictEqual(sent, { origin: "queue", model_id: "requested-model" });
+    pending.resolve({});
+    await sending;
+    const acceptances = events().filter(({ name }) => name === "analytics.task_message_accepted");
+    assert.equal(acceptances.length, pendingAlready + 1);
+    assert.partialDeepStrictEqual(acceptances.at(-1)?.data, { turn_id: sent.turn_id, origin: "queue" });
     if (native) apply("session.execution.started", {});
     else apply("session.status", { status: { type: "busy" } });
     apply("message.updated", { info: { sessionID, id: "reply", parentID: "synthetic-id", role: "assistant", providerID: "direct-provider", modelID: "served-model" } });

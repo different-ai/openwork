@@ -132,25 +132,25 @@ async function performQueuedDraftSend(
   );
 
   if (context.isCurrent?.() === false) return "cancelled";
-  const sendTurn = trackTaskTurn({ baseUrl: context.opencodeBaseUrl, sessionId, draft,
+  const turn = trackTaskTurn({ baseUrl: context.opencodeBaseUrl, sessionId, draft,
     origin: steer ? "steer" : "queue", model: sendModel, textLength: text.length });
-  if (draft.mode === "shell") {
-    await sendTurn(() => shellInSession(opencodeClient, sessionId, text, { messageID: draft.messageId }));
-    return "sent";
-  }
-
-  if (sendModel && isAutoModel(sendModel)) {
-    if (!context.rejectedOwner) return "cancelled";
-    const result = await preflightAutoSubmission({ model: sendModel, client: context.client,
-      isCurrent: () => getQueuedSendGeneration(sessionId) === generation && getQueuedSendContext(sessionId) === context && context.isCurrent?.() !== false,
-    });
-    if (result?.outcome === "cancelled") return "cancelled";
-    if (result?.outcome === "blocked") throw new AutoAccessRejected(result.wall);
-  }
   try {
+    if (draft.mode === "shell") {
+      await turn.send(() => shellInSession(opencodeClient, sessionId, text, { messageID: draft.messageId }));
+      return "sent";
+    }
+
+    if (sendModel && isAutoModel(sendModel)) {
+      if (!context.rejectedOwner) { turn.cancel(); return "cancelled"; }
+      const result = await preflightAutoSubmission({ model: sendModel, client: context.client,
+        isCurrent: () => getQueuedSendGeneration(sessionId) === generation && getQueuedSendContext(sessionId) === context && context.isCurrent?.() !== false,
+      });
+      if (result?.outcome === "cancelled") { turn.cancel(); return "cancelled"; }
+      if (result?.outcome === "blocked") throw new AutoAccessRejected(result.wall);
+    }
     const command = draft.command;
     if (command) {
-      const result = await sendTurn(() => sendSessionCommand(context.opencodeBaseUrl, opencodeClient, {
+      const result = await turn.send(() => sendSessionCommand(context.opencodeBaseUrl, opencodeClient, {
         sessionID: sessionId,
         messageID: draft.messageId,
         command: command.name,
@@ -173,8 +173,8 @@ async function performQueuedDraftSend(
       ...transport,
     });
     assertQueuedSendCurrent(sessionId, generation);
-    if (sessionWorkHeld(context.opencodeBaseUrl, sessionId) || context.isCurrent?.() === false) return "cancelled";
-    const result = await sendTurn(() => sendWithModelUnavailableRetry({
+    if (sessionWorkHeld(context.opencodeBaseUrl, sessionId) || context.isCurrent?.() === false) { turn.cancel(); return "cancelled"; }
+    const result = await turn.send(() => sendWithModelUnavailableRetry({
       request: {
         sessionID: sessionId,
         messageID: draft.messageId,
@@ -208,6 +208,8 @@ async function performQueuedDraftSend(
     }
     return "sent";
   } catch (error) {
+    if (getQueuedSendGeneration(sessionId) !== generation && !isPromptAdmissionUnknown(error)) turn.cancel();
+    else turn.reject(error);
     const wall = isAutoModel(sendModel) ? autoAccessWallFromError(error, sendModel) : null;
     if (wall && !isPromptAdmissionUnknown(error)) throw new AutoAccessRejected(wall);
     throw error;

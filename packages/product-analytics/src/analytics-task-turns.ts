@@ -5,7 +5,7 @@ export const taskTurnOrigins = ["composer", "queue", "edit_resend", "steer"] as 
 export type TaskTurnOrigin = typeof taskTurnOrigins[number];
 export type TaskTurnModel = { providerId: string; modelId: string };
 export type TaskTurnProperties = Record<string, string | number | boolean | null>;
-type Outcome = "completed" | "errored" | "stopped" | "superseded" | "abandoned";
+type Outcome = "send_failed" | "completed" | "errored" | "stopped" | "superseded" | "abandoned";
 type Intent = "stopped" | "superseded";
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -22,12 +22,11 @@ type Turn = {
   messageId: string;
   marker: Marker;
   routeModel: TaskTurnModel | undefined;
-  submission: TaskTurnProperties;
   accepted: boolean;
   hasText: boolean;
   assistantIds: Set<string>;
   executionOwner?: string;
-  intent?: { outcome: Intent; confirmed: boolean };
+  intent?: { outcome: Intent };
   earlyFailure?: TaskTurnProperties;
 };
 
@@ -108,11 +107,8 @@ export function createTaskTurnTracker(input: {
   const accept = (turn: Turn) => {
     if (turn.accepted) return;
     turn.accepted = true;
-    input.capture("task_message_sent", { ...turn.submission, ...properties(turn.marker) });
-    if (input.persistEnabled()) persisted.set(turn.marker.turn_id, turn.marker);
-    persist();
-    if (turn.intent?.confirmed) finish(turn, turn.intent.outcome);
-    else if (turn.earlyFailure) finish(turn, "errored", turn.earlyFailure);
+    input.capture("task_message_accepted", properties(turn.marker));
+    if (turn.earlyFailure) finish(turn, "errored", turn.earlyFailure);
   };
   const remove = (turn: Turn) => {
     turns.delete(turn.marker.turn_id);
@@ -128,11 +124,11 @@ export function createTaskTurnTracker(input: {
     if (!turns.has(turn.marker.turn_id)) return null;
     delete turn.earlyFailure;
     delete turn.intent;
-    accept(turn);
+    if (outcome === "completed") accept(turn);
     remove(turn);
     const quality = input.quality.finish(turn.marker.turn_id, outcome === "completed");
     const duration = Math.max(0, now() - turn.marker.startedAt);
-    input.capture(`task_run_${outcome}`, {
+    input.capture(outcome === "send_failed" ? "task_send_failed" : `task_run_${outcome}`, {
       ...quality, ...properties(turn.marker), duration_ms: duration,
       ...(outcome === "completed" ? { has_text_output: turn.hasText } : {}),
       ...(outcome === "stopped" || outcome === "superseded" ? { reason: outcome, responsible: "user_action" } : {}),
@@ -153,18 +149,23 @@ export function createTaskTurnTracker(input: {
       if (!session) byScope.set(scope, session = new Map());
       const prior = session.get(messageId);
       if (prior) return prior.marker.turn_id;
-      const turn: Turn = { scope, messageId, marker, routeModel: model, submission, accepted: false, hasText: false, assistantIds: new Set() };
+      const turn: Turn = { scope, messageId, marker, routeModel: model, accepted: false, hasText: false, assistantIds: new Set() };
       turns.set(turnId, turn);
       session.set(messageId, turn);
       input.quality.start(turnId);
+      input.capture("task_message_sent", { ...submission, ...properties(marker) });
+      if (input.persistEnabled()) persisted.set(turnId, marker);
+      persist();
       return turnId;
     },
     accept(turnId: string) { const turn = turns.get(turnId); if (turn) accept(turn); },
-    discard(turnId: string) {
+    reject(turnId: string, details: TaskTurnProperties) {
       const turn = turns.get(turnId);
-      if (!turn || turn.accepted) return;
-      remove(turn);
-      input.quality.finish(turnId);
+      if (turn && !turn.accepted) finish(turn, "send_failed", details);
+    },
+    cancelPending(turnId: string) {
+      const turn = turns.get(turnId);
+      if (turn && !turn.accepted) finish(turn, turn.intent?.outcome ?? "stopped");
     },
     user(scope: string, messageId: string) { const turn = signal(scope, messageId); if (turn) accept(turn); },
     delivered(scope: string, messageId: string) {
@@ -177,8 +178,9 @@ export function createTaskTurnTracker(input: {
     notAdmitted(scope: string, messageId: string) {
       const turn = signal(scope, messageId);
       if (!turn || turn.accepted) return;
-      remove(turn);
-      input.quality.finish(turn.marker.turn_id);
+      finish(turn, "send_failed", turn.earlyFailure ?? {
+        error_kind: "generic", reason: "unknown", responsible: "unknown", http_status: null, error_code: null, gateway_request_id: null,
+      });
     },
     running(scope: string, model?: TaskTurnModel, messageId?: string) {
       const turn = signal(scope, messageId) ?? (!messageId ? all(scope)[0] : undefined);
@@ -187,11 +189,11 @@ export function createTaskTurnTracker(input: {
       updateModel(turn, model);
     },
     assistant(scope: string, assistantId: string, parentId?: string, model?: TaskTurnModel) {
-      const turn = parentId ? signal(scope, parentId) : current(scope) ?? (all(scope).length === 1 ? all(scope)[0] : undefined);
+      const turn = parentId ? byScope.get(scope)?.get(parentId) : current(scope);
       if (!turn) return;
       turn.assistantIds.add(assistantId);
       active.set(scope, turn.executionOwner ?? turn.marker.turn_id);
-      accept(turn);
+      if (parentId) accept(turn);
       for (const participant of execution(turn)) updateModel(participant, model);
     },
     output(scope: string, assistantId: string, text: boolean) {
@@ -214,18 +216,13 @@ export function createTaskTurnTracker(input: {
     },
     intent(scope: string, outcome: Intent) {
       const affected = all(scope);
-      const marker = { outcome, confirmed: false };
+      const marker = { outcome };
       for (const turn of affected) turn.intent = marker;
       return {
         confirm() {
-          for (const turn of affected) {
-            if (turn.intent !== marker) continue;
-            if (turn.accepted || current(scope) === turn) finish(turn, outcome);
-          }
-          marker.confirmed = true;
+          for (const turn of affected) if (turn.intent === marker) finish(turn, outcome);
         },
         clear() {
-          if (marker.confirmed) return;
           for (const turn of affected) if (turn.intent === marker) delete turn.intent;
         },
       };
@@ -256,7 +253,7 @@ export function createTaskTurnTracker(input: {
         const { provider_id: providerId, model_id: modelId } = participant.marker;
         const details = classify(providerId && modelId ? { providerId, modelId } : undefined, participant.routeModel);
         if (details.reason === "interrupted" && participant.intent) return finish(participant, participant.intent.outcome);
-        if (!observed && !participant.accepted) {
+        if (!participant.accepted) {
           participant.earlyFailure = details;
           return null;
         }
