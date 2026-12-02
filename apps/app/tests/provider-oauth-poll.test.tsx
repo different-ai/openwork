@@ -163,3 +163,71 @@ test("manual OAuth completion uses the provider from the authorization session",
 
   expect(submitted).toEqual([["alpha", 0, "alpha-code"]]);
 });
+
+test("web OAuth redirect paste submits only the validated authorization code", async () => {
+  const submitted: Array<[string, number, string | undefined, string | undefined]> = [];
+  const authorizationUrl = new URL("https://auth.example/authorize");
+  authorizationUrl.searchParams.set("redirect_uri", "https://openwork.example/callback");
+  authorizationUrl.searchParams.set("state", "state-123");
+  const props: ProviderAuthModalProps = {
+    open: true, loading: false, submitting: false, error: null,
+    connectedProviderIds: [],
+    providers: [{ id: "fixture", name: "Fixture Provider", env: [] }],
+    authMethods: { fixture: [{ type: "oauth", methodIndex: 0, label: "OAuth" }] },
+    onSelect: async () => ({
+      methodIndex: 0,
+      attemptID: "attempt-1",
+      paste: true,
+      authorization: { method: "code", url: authorizationUrl.toString(), instructions: "Finish sign-in." },
+    }),
+    onSubmitApiKey: async () => {},
+    onSubmitOAuth: async (providerId, methodIndex, code, attemptID) => {
+      submitted.push([providerId, methodIndex, code, attemptID]);
+      return { connected: false, pending: true };
+    },
+    onClose: () => {},
+  };
+
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root?.render(<ProviderAuthModal {...props} />));
+
+  spyOn(window, "open").mockReturnValue(null);
+  const providerRow = document.querySelector('[data-provider-id="fixture"]') as HTMLButtonElement;
+  await act(async () => providerRow.click());
+  const input = document.querySelector('input[placeholder="Paste redirect URL"]') as HTMLInputElement;
+  const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setInputValue?.call(input, "https://openwork.example/callback?code=auth-code&state=state-123");
+  await act(async () => input.dispatchEvent(new Event("input", { bubbles: true })));
+
+  const completeButton = [...document.querySelectorAll("button")]
+    .find((button) => button.textContent?.trim() === "Complete connection");
+  expect(completeButton).toBeDefined();
+  await act(async () => completeButton?.click());
+
+  expect(submitted).toEqual([["fixture", 0, "auth-code", "attempt-1"]]);
+});
+
+test("web OAuth modal keeps the OpenAI device-code method visible", async () => {
+  const props: ProviderAuthModalProps = {
+    open: true, loading: false, submitting: false, error: null,
+    connectedProviderIds: [],
+    providers: [{ id: "openai", name: "OpenAI", env: [] }],
+    authMethods: { openai: [{ type: "oauth", methodIndex: 0, label: "Codex device code" }] },
+    onSelect: async () => ({
+      methodIndex: 0,
+      authorization: { method: "auto", url: "https://auth.example/device", instructions: "Complete sign-in." },
+    }),
+    onSubmitApiKey: async () => {},
+    onSubmitOAuth: async () => ({ connected: false, pending: true }),
+    onClose: () => {},
+  };
+
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root?.render(<ProviderAuthModal {...props} />));
+
+  expect(document.querySelector('[data-provider-id="openai"]')).not.toBeNull();
+});
