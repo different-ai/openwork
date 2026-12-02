@@ -226,7 +226,7 @@ export function AgentArtifactSurface({
         runtime.client.openPersonalAgentThreadDesktopViewer(
           runtime.organizationId,
           agentId,
-          { view, control, wake: wake === true },
+          { view, control, wake: wake === true, origin: self.origin },
           signal,
         ),
       performAction: (action) =>
