@@ -29,7 +29,7 @@ export type CloudWorkerInterruptTrigger = "update" | "idle_stop" | "admin_stop"
 
 export type CloudWorkerInterruptibility = {
   verdict: "interruptible" | "busy" | "unknown"
-  reason: CloudWorkerActivityReason | "automation_run" | "no_instance" | "legacy_instance"
+  reason: CloudWorkerActivityReason | "automation_run" | "no_instance" | "legacy_instance" | "connected_clients"
   activity: CloudWorkerActivity | null
 }
 
@@ -123,6 +123,7 @@ export async function resolveCloudWorkerInterruptibility(input: {
   hasActiveAutomationRun: (workerId: WorkerId) => Promise<boolean>
   instance: () => Promise<{ url: string; hostToken: string } | null>
   probeActivity?: ProbeCloudWorkerActivity
+  keepWhileConnected?: boolean
 }): Promise<CloudWorkerInterruptibility> {
   const decision = await decide(input)
   logger.info("cloud interrupt decision", {
@@ -145,6 +146,9 @@ async function decide(input: Parameters<typeof resolveCloudWorkerInterruptibilit
   if (!instance) return { verdict: "unknown", reason: "no_instance", activity: null }
   const activity = await (input.probeActivity ?? probeCloudWorkerActivity)({ instanceUrl: instance.url, hostToken: instance.hostToken })
   if (activity.verdict === "busy") return { verdict: "busy", reason: activity.reason, activity }
+  if (input.trigger === "idle_stop" && input.keepWhileConnected === true && activity.alive && activity.connectedClients > 0) {
+    return { verdict: "busy", reason: "connected_clients", activity }
+  }
   if (activity.verdict === "idle") return { verdict: "interruptible", reason: "idle", activity }
   if (activity.reason === "route_unsupported") return { verdict: "interruptible", reason: "legacy_instance", activity }
   return { verdict: "unknown", reason: activity.reason, activity }

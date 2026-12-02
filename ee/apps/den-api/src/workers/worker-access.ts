@@ -54,9 +54,15 @@ export type CloudRuntimeOwnership =
   | { organizationId: OrganizationId; workerId: WorkerId }
   | { organizationId: OrganizationId; workerId: WorkerId; grantedMemberId: MemberId }
 
+export type CloudRuntimeWakingReason = "stopped" | "recovering" | "reprovisioning" | "unreachable" | "worker_busy"
+
+export const cloudRuntimeNotReadyReasons = [
+  "stopped", "recovering", "reprovisioning", "unreachable", "worker_busy", "missing_tokens", "preview_expired",
+] as const
+
 export type CloudRuntimeState =
   | { status: "ready"; url: string; expiresAt: Date }
-  | { status: "waking"; url: null; reason?: "stopped" | "recovering" | "reprovisioning" | "unreachable"; failure?: CloudStartupFailure }
+  | { status: "waking"; url: null; reason?: CloudRuntimeWakingReason; failure?: CloudStartupFailure }
   | { status: "provisioning"; url: null; reason?: "unreachable"; failure?: CloudStartupFailure }
   | { status: "failed"; url: null; reason?: "missing_tokens" | "unreachable" | "preview_expired"; failure?: CloudStartupFailure }
 
@@ -70,7 +76,7 @@ export type CloudWorkerAccess = {
 
 export type CloudRuntimeAccessResult =
   | ({ status: "ready" } & CloudWorkerAccess)
-  | { status: "waking"; workerId: WorkerId; reason?: "stopped" | "recovering" | "reprovisioning" | "unreachable"; failure?: CloudStartupFailure }
+  | { status: "waking"; workerId: WorkerId; reason?: CloudRuntimeWakingReason; failure?: CloudStartupFailure }
   | { status: "provisioning"; workerId: WorkerId; reason?: "unreachable"; failure?: CloudStartupFailure }
   | { status: "failed"; workerId: WorkerId; reason?: "missing_tokens" | "unreachable" | "preview_expired"; failure?: CloudStartupFailure }
   | { status: "missing" }
@@ -111,6 +117,39 @@ const signedPreviewHealthCache = new Map<WorkerId, { url: string; healthyUntilMs
 const wakingWorkers = new Set<WorkerId>()
 const unreachableWorkers = new Set<WorkerId>()
 const unreachableSince = new Map<WorkerId, { firstMissAt: number; misses: number }>()
+export const cloudRuntimeNotReadyLogIntervalMs = 5_000
+
+type NotReadyLogEntry = { key: string; firstAtMs: number; loggedAtMs: number }
+
+const notReadySince = new Map<WorkerId, NotReadyLogEntry>()
+
+export type CloudRuntimeReadinessChange =
+  | { kind: "not_ready_changed"; notReadyMs: number }
+  | { kind: "not_ready_still"; notReadyMs: number }
+  | { kind: "ready_after_wait"; notReadyMs: number }
+  | null
+
+export function trackCloudRuntimeReadiness(
+  seen: Map<WorkerId, NotReadyLogEntry>,
+  workerId: WorkerId,
+  notReadyKey: string | null,
+  nowMs: number,
+): CloudRuntimeReadinessChange {
+  const previous = seen.get(workerId)
+  if (notReadyKey === null) {
+    if (!previous) return null
+    seen.delete(workerId)
+    return { kind: "ready_after_wait", notReadyMs: nowMs - previous.firstAtMs }
+  }
+  const firstAtMs = previous?.firstAtMs ?? nowMs
+  if (previous?.key === notReadyKey) {
+    if (nowMs - previous.loggedAtMs < cloudRuntimeNotReadyLogIntervalMs) return null
+    seen.set(workerId, { ...previous, loggedAtMs: nowMs })
+    return { kind: "not_ready_still", notReadyMs: nowMs - firstAtMs }
+  }
+  seen.set(workerId, { key: notReadyKey, firstAtMs, loggedAtMs: nowMs })
+  return { kind: "not_ready_changed", notReadyMs: nowMs - firstAtMs }
+}
 
 export function resetCloudRuntimeUnreachableWindows() {
   unreachableSince.clear()
@@ -526,7 +565,7 @@ export async function resolveCloudRuntimeState(input: {
 
   const sandbox = await options.getSandboxRecord(input.worker.id)
   if (input.worker.status === "provisioning" && sandbox) {
-    return { status: "waking", url: null }
+    return { status: "waking", url: null, reason: "worker_busy" }
   }
   if (!sandbox) {
     if (input.worker.status === "healthy") {
@@ -617,6 +656,26 @@ export async function resolveCloudRuntimeAccess(
     unreachableMisses: options.unreachableMisses,
   })
   const failure = state.status === "ready" ? null : state.failure ?? cloudStartupFailureFromWorker(worker)
+  const nowMs = (options.now ?? Date.now)()
+  if (state.status === "ready") {
+    const change = trackCloudRuntimeReadiness(notReadySince, worker.id, null, nowMs)
+    if (change) logger.info("cloud runtime ready", { worker_id: worker.id, not_ready_ms: change.notReadyMs })
+  } else {
+    const reason = state.reason ?? (unreachableWorkers.has(worker.id) ? "unreachable" : null)
+    const key = [worker.status, state.status, reason, failure?.code ?? null].join("|")
+    const change = trackCloudRuntimeReadiness(notReadySince, worker.id, key, nowMs)
+    if (change) {
+      logger.info("cloud runtime not ready", {
+        worker_id: worker.id,
+        worker_status: worker.status,
+        status: state.status,
+        reason,
+        failure_code: failure?.code ?? null,
+        failure_stage: failure?.stage ?? null,
+        not_ready_ms: change.notReadyMs,
+      })
+    }
+  }
   if (state.status === "provisioning") {
     const reason: "unreachable" | undefined = unreachableWorkers.has(worker.id) ? "unreachable" : undefined
     return {

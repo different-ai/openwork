@@ -3,6 +3,7 @@ import { AutomationRunTable, AutomationTable, MemberTable, WorkerTable, WorkerTo
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { materializeCloudWorkerProviders } from "../llm/cloud-provider-materialization.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { appLogger } from "../observability/logger.js"
 import { captureException } from "../observability/runtime.js"
 import { CLOUD_INSTANCE_BACKEND } from "./cloud-constants.js"
@@ -32,7 +33,7 @@ import {
 
 type WorkerId = typeof WorkerTable.$inferSelect.id
 type WorkerStatus = typeof WorkerTable.$inferSelect.status
-type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id" | "size">>
+type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id" | "size" | "last_heartbeat_at">>
 type WorkerToken = typeof WorkerTokenTable.$inferSelect
 type WakeWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
 type ProvisionWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
@@ -52,6 +53,7 @@ type CloudLifecycleStore = {
     status: WorkerStatus
     imageVersion?: string | null
     failure?: CloudStartupFailure | null
+    lastActiveAt?: Date
     onlyWhenStatus?: WorkerStatus
   }) => Promise<void>
   touchProvisioningWorker: (workerId: WorkerId) => Promise<void>
@@ -64,6 +66,7 @@ type WakeCloudWorkerOptions = {
   materializeProviders?: typeof materializeCloudWorkerProviders
   deadlineMs?: number
   heartbeatIntervalMs?: number
+  now?: () => Date
 }
 
 type StopIdleCloudWorkersOptions = {
@@ -77,6 +80,7 @@ type StopIdleCloudWorkersOptions = {
   idleMs?: number
   idleBefore?: Date
   batchSize?: number
+  keepWhileConnected?: (worker: CloudWorker) => Promise<boolean>
 }
 
 export type StopCloudWorkerOptions = Pick<StopIdleCloudWorkersOptions, "store" | "stopWorker" | "flushWorker" | "resolveInstance" | "probeActivity" | "hasActiveAutomationRun">
@@ -181,6 +185,7 @@ const databaseCloudLifecycleStore: CloudLifecycleStore = {
       status: input.status,
       ...(input.imageVersion === undefined ? {} : { image_version: input.imageVersion }),
       ...(input.failure === undefined ? {} : cloudStartupFailureUpdate(input.failure)),
+      ...(input.lastActiveAt === undefined ? {} : { last_active_at: input.lastActiveAt }),
     }
 
     await db
@@ -305,6 +310,7 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
           status: woken.status,
           imageVersion: woken.imageVersion,
           failure: null,
+          ...(woken.status === "healthy" ? { lastActiveAt: (options.now ?? (() => new Date()))() } : {}),
           onlyWhenStatus: "provisioning",
         })
       },
@@ -441,6 +447,22 @@ export async function stopCloudWorker(workerId: WorkerId, options: StopCloudWork
   return stopped ? "stopped" : "not_stopped"
 }
 
+async function defaultKeepWhileConnected(worker: CloudWorker) {
+  if (!worker.org_id) return false
+  return organizationFeatureEnabled(worker.org_id, "keepConnectedCloudWorkspacesAwake")
+}
+
+function warnWhenHeartbeatMissing(worker: CloudWorker, idleBefore: Date) {
+  const lastHeartbeatAt = worker.last_heartbeat_at ?? null
+  if (lastHeartbeatAt && lastHeartbeatAt.getTime() >= idleBefore.getTime()) return
+  logger.warn("cloud worker sent no activity heartbeat within the idle window", {
+    worker_id: worker.id,
+    last_heartbeat_at: lastHeartbeatAt ? lastHeartbeatAt.toISOString() : null,
+    last_active_at: worker.last_active_at ? worker.last_active_at.toISOString() : null,
+    idle_before: idleBefore.toISOString(),
+  })
+}
+
 export async function stopIdleCloudWorkers(options: StopIdleCloudWorkersOptions = {}) {
   if (!cloudRuntimeConfigured({ provisionerMode: options.provisionerMode })) {
     return { checked: 0, stopped: 0 }
@@ -451,6 +473,7 @@ export async function stopIdleCloudWorkers(options: StopIdleCloudWorkersOptions 
   const flushWorker = options.flushWorker ?? ((workerId: WorkerId) => getCloudRuntime().flushCheckpoint(workerId))
   const resolveInstance = options.resolveInstance ?? ((workerId: WorkerId) => resolveIdleStopInstance(store, workerId))
   const idleBefore = options.idleBefore ?? new Date(Date.now() - (options.idleMs ?? env.cloudIdleStopMs))
+  const keepWhileConnected = options.keepWhileConnected ?? defaultKeepWhileConnected
   const workers = await store.listIdleWorkers({
     idleBefore,
     limit: options.batchSize ?? env.cloudIdleStopBatchSize,
@@ -459,12 +482,14 @@ export async function stopIdleCloudWorkers(options: StopIdleCloudWorkersOptions 
 
   for (const worker of workers) {
     try {
+      warnWhenHeartbeatMissing(worker, idleBefore)
       const interruptibility = await resolveCloudWorkerInterruptibility({
         workerId: worker.id,
         trigger: "idle_stop",
         hasActiveAutomationRun: options.hasActiveAutomationRun ?? hasActiveCloudAutomationRun,
         instance: () => resolveInstance(worker.id),
         probeActivity: options.probeActivity,
+        keepWhileConnected: await keepWhileConnected(worker),
       })
       if (!idleStopMayProceed(worker.id, interruptibility)) continue
       if (!await store.reserveIdleStop({ workerId: worker.id, idleBefore })) continue

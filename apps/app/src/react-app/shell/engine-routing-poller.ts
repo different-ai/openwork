@@ -1,17 +1,24 @@
 type RoutingSource = { key: string; read: () => Promise<boolean> };
 type Poll = { refresh: () => void; dispose: () => void };
 
+const POLL_MS = 15_000;
+const MAX_BACKOFF_MS = 120_000;
+const MIN_RETRY_AFTER_MS = 1_000;
+const MAX_RETRY_AFTER_MS = POLL_MS;
+
 export function createEngineRoutingPoller(options: {
   publish: (key: string, routing: boolean) => void;
   onError: (error: unknown) => void;
   schedule: (run: () => void, delayMs: number) => () => void;
+  retryAfterMs?: (error: unknown) => number | undefined;
 }) {
   const polls = new Map<string, Poll>();
   function start(source: RoutingSource): Poll {
     let disposed = false;
     let inFlight = false;
     let pending = false;
-    let delay = 15_000;
+    let delay = POLL_MS;
+    let nextDelay = POLL_MS;
     let cancelTimer: (() => void) | undefined;
     const run = async () => {
       if (disposed || inFlight) return;
@@ -19,12 +26,19 @@ export function createEngineRoutingPoller(options: {
       try {
         const routing = await source.read();
         if (!disposed && !pending) {
-          delay = 15_000;
+          delay = POLL_MS;
+          nextDelay = delay;
           options.publish(source.key, routing);
         }
       } catch (error) {
         if (!disposed && !pending) {
-          delay = Math.min(delay * 2, 120_000);
+          const hinted = options.retryAfterMs?.(error);
+          if (hinted !== undefined && Number.isFinite(hinted)) {
+            nextDelay = Math.min(Math.max(hinted, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
+          } else {
+            delay = Math.min(delay * 2, MAX_BACKOFF_MS);
+            nextDelay = delay;
+          }
           options.onError(error);
         }
       } finally {
@@ -37,7 +51,7 @@ export function createEngineRoutingPoller(options: {
             cancelTimer = options.schedule(() => {
               cancelTimer = undefined;
               void run();
-            }, delay);
+            }, nextDelay);
           }
         }
       }
@@ -48,7 +62,8 @@ export function createEngineRoutingPoller(options: {
         if (disposed) return;
         cancelTimer?.();
         cancelTimer = undefined;
-        delay = 15_000;
+        delay = POLL_MS;
+        nextDelay = POLL_MS;
         if (inFlight) pending = true;
         else void run();
       },

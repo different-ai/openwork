@@ -219,6 +219,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       setEngineRoutingByServer(next);
     },
     onError: (error) => console.warn("[opencode-v2] failed to read chat routing status; retaining the current engine", error),
+    retryAfterMs: (error) => error instanceof OpenworkServerError && error.status === 503 ? error.retryAfterMs : undefined,
     schedule: (run, delay) => {
       const timer = window.setTimeout(run, delay);
       return () => window.clearTimeout(timer);
