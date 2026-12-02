@@ -107,7 +107,7 @@ export async function proxyV2ProviderInference(input: {
     if (response.status >= 300 && response.status < 400) { void response.body?.cancel().catch(() => {}); release(); return fail(502, "provider_inference_unavailable"); }
     const secrets = [session.token, key, JSON.stringify(session.token).slice(1, -1), JSON.stringify(key).slice(1, -1)];
     const safeHeaders = new Headers({ "cache-control": "no-store" });
-    for (const name of ["content-type", "retry-after", "x-openwork-error-code", "x-openwork-usage-state", "x-should-retry"]) {
+    for (const name of ["content-type", "retry-after", "x-request-id", "x-openwork-error-code", "x-openwork-usage-state", "x-should-retry"]) {
       const value = response.headers.get(name);
       if (value !== null && !secrets.some(secret => secret && value.includes(secret))) safeHeaders.set(name, value);
     }
