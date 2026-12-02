@@ -131,3 +131,36 @@ test("standalone sandbox creation sends caller metadata only when supplied by th
     }, { timeoutMs: 1000 })
   }
 })
+
+test("sleep prefers native pause, and falls back to disk-preserving stop only when pause is unsupported", async () => {
+  for (const refusal of [undefined, "unsupported_operation", "invalid_state"]) {
+    const calls: string[] = []
+    let status = "running"
+    const provider = createDifferentlyProvider(connection, {
+      fetch: async (url, init) => {
+        const operation = new URL(String(url)).pathname.split("/").at(-1) ?? ""
+        calls.push(operation)
+        if (operation === "pause") {
+          if (refusal) return Response.json({ error: { code: refusal } }, { status: 422 })
+          status = "paused"
+        }
+        if (operation === "stop") status = "stopped"
+        if (operation === "resume" || operation === "start") status = "running"
+        if (init?.method === "POST") return new Response(null, { status: 204 })
+        return Response.json({ id: "sbx_test", status })
+      },
+    })
+    const sleep = provider.blocks?.pause
+    assert.ok(sleep)
+    if (refusal === "invalid_state") {
+      await assert.rejects(sleep(handle, { timeoutMs: 1000 }), { code: "invalid_state" })
+      assert.deepEqual(calls, ["pause"])
+      continue
+    }
+    await sleep(handle, { timeoutMs: 1000 })
+    await provider.start(handle, { timeoutMs: 1000 })
+    assert.deepEqual(calls.filter(value => ["pause", "stop", "resume", "start"].includes(value)),
+      refusal ? ["pause", "stop", "start"] : ["pause", "resume"])
+    assert.equal(status, "running")
+  }
+})

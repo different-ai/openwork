@@ -122,11 +122,17 @@ export async function differentlyLifecycle(options: Pick<DifferentlyProviderOpti
   return { pause: everywhere("lifecycle.pause-resume"), stop: everywhere("lifecycle.stop-start") }
 }
 
+class DifferentlyRequestError extends SandboxError {
+  constructor(input: ConstructorParameters<typeof SandboxError>[0], readonly differentlyCode?: string) {
+    super(input)
+  }
+}
+
 /** Maps Differently's stable error codes (never its messages) onto OpenWork's taxonomy. */
 export function differentlyError(status: number, body: ErrorBody | null): SandboxError {
   const code = codes[body?.error?.code ?? ""] ?? (status === 404 ? "not_found" : status === 409 ? "conflict" : status === 401 || status === 403 ? "auth" : status === 429 ? "rate_limited" : status >= 500 ? "transient" : "unknown")
   const retryable = code === "invalid_state" && body?.error?.code !== "invalid_state" ? false : undefined
-  return new SandboxError({ providerId: DIFFERENTLY_PROVIDER_ID, code, message: body?.error?.message ?? `Differently answered HTTP ${status}`, ...(retryable === undefined ? {} : { retryable }) })
+  return new DifferentlyRequestError({ providerId: DIFFERENTLY_PROVIDER_ID, code, message: body?.error?.message ?? `Differently answered HTTP ${status}`, ...(retryable === undefined ? {} : { retryable }) }, body?.error?.code)
 }
 
 /** Differently sandboxes as OpenWork compute, with run, files, pause and snapshot blocks. */
@@ -370,14 +376,18 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
       ...(options.lifecycle?.pause === false ? {} : {
         pause: async (h: SandboxHandle, opts: { timeoutMs: number }) => {
           const sandboxId = identity(h.ref)
-          if (lifecycle && !lifecycle.pause) {
-            if (!lifecycle.stop) unsupported("pausing or stopping on these pools")
-            const deadline = now() + opts.timeoutMs
-            await ask(sandboxId, "stop", opts.timeoutMs)
-            await settle(sandboxId, ["stopped"], Math.max(1, deadline - now()))
-            return
+          const deadline = now() + opts.timeoutMs
+          if (lifecycle?.pause !== false) {
+            try {
+              await pause(sandboxId, opts.timeoutMs)
+              return
+            } catch (error) {
+              if (!(error instanceof DifferentlyRequestError) || !["unsupported_operation", "unsupported_capability"].includes(error.differentlyCode ?? "")) throw error
+            }
           }
-          await pause(sandboxId, opts.timeoutMs)
+          if (lifecycle?.stop === false) unsupported("stopping or pausing on these pools")
+          await ask(sandboxId, "stop", Math.max(1, deadline - now()))
+          await settle(sandboxId, ["stopped"], Math.max(1, deadline - now()))
         },
       }),
       snapshots: {
