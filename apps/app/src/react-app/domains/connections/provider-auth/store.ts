@@ -1925,8 +1925,29 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
           }));
           methods = buildProviderAuthMethods(integrations, getProviderAuthProviders(), false);
         } else {
+          if (!isRecord(authMethods)) throw new Error("OpenCode did not return provider authentication methods.");
+          const legacyMethods: Record<string, ProviderAuthMethod[]> = {};
+          for (const [providerId, rawMethods] of Object.entries(authMethods)) {
+            if (!Array.isArray(rawMethods)) {
+              throw new Error("OpenCode returned invalid provider authentication methods.");
+            }
+            legacyMethods[providerId] = rawMethods.map((rawMethod) => {
+              if (!isRecord(rawMethod)
+                || (rawMethod.type !== "oauth" && rawMethod.type !== "api"
+                  && rawMethod.type !== "cloud" && rawMethod.type !== "external")
+                || typeof rawMethod.label !== "string") {
+                throw new Error("OpenCode returned an invalid provider authentication method.");
+              }
+              return {
+                type: rawMethod.type,
+                label: rawMethod.label,
+                ...(typeof rawMethod.methodIndex === "number" ? { methodIndex: rawMethod.methodIndex } : {}),
+                ...(typeof rawMethod.methodID === "string" ? { methodID: rawMethod.methodID } : {}),
+              };
+            });
+          }
           methods = buildProviderAuthMethods(
-            authMethods as Record<string, ProviderAuthMethod[]>,
+            legacyMethods,
             getProviderAuthProviders(),
           );
         }
