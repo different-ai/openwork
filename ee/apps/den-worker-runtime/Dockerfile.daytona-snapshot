@@ -24,6 +24,7 @@ COPY packages/artifacts/ packages/artifacts/
 COPY packages/remote-desktop/ packages/remote-desktop/
 # Vite reads the shipped desktop version even for the browser app.
 COPY apps/desktop/package.json apps/desktop/package.json
+COPY packages/artifacts/ packages/artifacts/
 COPY packages/browser-tabs/ packages/browser-tabs/
 COPY packages/calendar/ packages/calendar/
 COPY packages/codemode/ packages/codemode/

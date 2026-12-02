@@ -18,6 +18,7 @@ export { default as automationSimpleReview } from "@openwork/features/flags/auto
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
+export { default as cloudCodingSyncApprove } from "@openwork/features/flags/cloud-coding-sync-approve"
 export { default as composerInlineSuggestions } from "@openwork/features/flags/composer-inline-suggestions"
 export { default as computerGrants } from "@openwork/features/flags/computer-grants"
 export { default as computerSizes } from "@openwork/features/flags/computer-sizes"

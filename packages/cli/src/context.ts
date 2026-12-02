@@ -67,6 +67,7 @@ export type Flags = {
   workflow?: string
   lock: boolean
   unlock: boolean
+  pending: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

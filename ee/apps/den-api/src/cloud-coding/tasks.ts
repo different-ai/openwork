@@ -45,6 +45,7 @@ export async function createCloudCodingTask(input: TaskScope & {
   baseBranch: string
   title: string
   origin: CloudCodingTaskOrigin
+  agentId?: DenTypeId<"personalAgent"> | null
   now?: number
 }): Promise<{ task: CloudCodingTaskRow; setupCode: string }> {
   const id = createDenTypeId("cloudCodingTask")
@@ -53,6 +54,7 @@ export async function createCloudCodingTask(input: TaskScope & {
     id,
     organizationId: input.organizationId,
     orgMembershipId: input.memberId,
+    agentId: input.agentId ?? null,
     repositoryId: input.repository.id,
     githubRepositoryId: input.repository.githubRepositoryId,
     repositoryFullName: input.repository.fullName,

@@ -1,5 +1,5 @@
 import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { PersonalAgentTable } from "@openwork-ee/den-db/schema"
+import { MemberTable, PersonalAgentTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   personalAgentToolPolicySchema,
@@ -10,12 +10,21 @@ import {
 } from "@openwork/types/den/personal-agents"
 import { TOOL_PERMISSION_EVERY_TOOL } from "@openwork/types/den/tool-permissions"
 import { externalMcpConnectionReadyForMember, getExternalMcpConnection, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
+import { getCloudCodingReadiness } from "../cloud-coding/access.js"
 import { db } from "../db.js"
 import { readSubjectToolPolicy, setSubjectToolRule } from "../tool-permissions/rules.js"
 import type { PersonalAgentAccess, PersonalAgentCaller } from "./access.js"
 import { syncAgentMemberConnectionGrants } from "./agent-member.js"
 import { isBuiltInAgentConnection } from "./builtin-connection.js"
-import { normalizedPersonalAgentConnectorName } from "./connector-access.js"
+import {
+  CLOUD_CODING_AGENT_CONNECTION_ID,
+  CLOUD_CODING_AGENT_CONNECTION_NAME,
+  COMPUTER_CONNECTION_ID,
+  COMPUTER_CONNECTION_NAME,
+  normalizedPersonalAgentConnectorName,
+  personalAgentCloudCodingOffered,
+  personalAgentComputerOffered,
+} from "./connector-access.js"
 import { recordPersonalAgentEvent } from "./events.js"
 import { personalAgentUsableConnections } from "./permissions-catalog.js"
 import { createPersonalAgentChangeRequest } from "./requests.js"
@@ -30,7 +39,36 @@ export const PERSONAL_AGENT_CONNECTOR_ERRORS = {
 } as const
 
 type ConnectorError = keyof typeof PERSONAL_AGENT_CONNECTOR_ERRORS
-type Connector = Pick<ExternalMcpConnectionRow, "id" | "name">
+type Connector = { id: string; name: string }
+type BuiltInToggleConnector = { id: typeof COMPUTER_CONNECTION_ID | typeof CLOUD_CODING_AGENT_CONNECTION_ID; name: string }
+
+const BUILTIN_TOGGLE_CONNECTORS: readonly BuiltInToggleConnector[] = [
+  { id: COMPUTER_CONNECTION_ID, name: COMPUTER_CONNECTION_NAME },
+  { id: CLOUD_CODING_AGENT_CONNECTION_ID, name: CLOUD_CODING_AGENT_CONNECTION_NAME },
+]
+
+async function memberUserId(organizationId: string, memberId: string): Promise<string | null> {
+  const [row] = await db.$primary
+    .select({ userId: MemberTable.userId })
+    .from(MemberTable)
+    .where(and(
+      eq(MemberTable.organizationId, normalizeDenTypeId("organization", organizationId)),
+      eq(MemberTable.id, normalizeDenTypeId("member", memberId)),
+    ))
+    .limit(1)
+  return row?.userId ?? null
+}
+
+async function offeredBuiltInConnectors(organizationId: string, userId?: string): Promise<BuiltInToggleConnector[]> {
+  const [computer, cloudCoding] = await Promise.all([
+    personalAgentComputerOffered(organizationId),
+    personalAgentCloudCodingOffered(organizationId, userId),
+  ])
+  return [
+    ...(computer ? [BUILTIN_TOGGLE_CONNECTORS[0]] : []),
+    ...(cloudCoding ? [BUILTIN_TOGGLE_CONNECTORS[1]] : []),
+  ]
+}
 
 export type PersonalAgentConnectorChangeResult =
   | { kind: "applied"; change: PersonalAgentConnectorChange }
@@ -83,28 +121,73 @@ async function withoutDeletedConnectors(organizationId: string, policy: Personal
 }
 
 async function connectorToAdd(access: PersonalAgentAccess, caller: PersonalAgentCaller, input: AddPersonalAgentConnector): Promise<Connector> {
-  const usable = await personalAgentUsableConnections(caller)
+  const organizationId = normalizeDenTypeId("organization", access.organizationId)
+  const ownerMemberId = normalizeDenTypeId("member", access.ownerMemberId)
+  const callerMemberId = normalizeDenTypeId("member", caller.memberId)
+  const [usable, callerUserId, ownerUserId] = await Promise.all([
+    personalAgentUsableConnections(caller),
+    memberUserId(access.organizationId, caller.memberId),
+    ownerMemberId === callerMemberId ? Promise.resolve(null) : memberUserId(access.organizationId, access.ownerMemberId),
+  ])
+  const effectiveOwnerUserId = ownerMemberId === callerMemberId ? callerUserId : ownerUserId
+  const builtIns = await offeredBuiltInConnectors(access.organizationId, callerUserId ?? undefined)
   const wanted = input.connectionId
   const name = input.name === undefined ? undefined : normalizedPersonalAgentConnectorName(input.name)
-  const matches = wanted !== undefined
+  const externalMatches: ExternalMcpConnectionRow[] = wanted !== undefined
     ? usable.filter((connection) => isDenTypeId("externalMcpConnection", wanted) && connection.id === normalizeDenTypeId("externalMcpConnection", wanted))
     : usable.filter((connection) => normalizedPersonalAgentConnectorName(connection.name) === name)
-  if (matches.length === 0) refuse("personal_agent_connector_not_found")
-  if (matches.length > 1) refuse("personal_agent_connector_ambiguous")
-  const [connection] = matches
-  const ownerMemberId = normalizeDenTypeId("member", access.ownerMemberId)
-  if (ownerMemberId !== normalizeDenTypeId("member", caller.memberId)) {
+  const builtInMatches: BuiltInToggleConnector[] = wanted !== undefined
+    ? builtIns.filter((connection) => connection.id === wanted)
+    : builtIns.filter((connection) => normalizedPersonalAgentConnectorName(connection.name) === name)
+  const totalMatches = externalMatches.length + builtInMatches.length
+  if (totalMatches === 0) refuse("personal_agent_connector_not_found")
+  if (totalMatches > 1) refuse("personal_agent_connector_ambiguous")
+
+  const builtIn = builtInMatches[0]
+  if (builtIn) {
+    if (access.neverConnectionIds.includes(builtIn.id)) refuse("personal_agent_connector_never")
+    const organization = await readSubjectToolPolicy({ organizationId: access.organizationId, kind: "organization", id: organizationId })
+    if (organization.connections[builtIn.id] === "block") refuse("personal_agent_connector_blocked")
+    if (builtIn.id === CLOUD_CODING_AGENT_CONNECTION_ID) {
+      if (!effectiveOwnerUserId || !await personalAgentCloudCodingOffered(access.organizationId, effectiveOwnerUserId)) {
+        refuse("personal_agent_connector_owner_unavailable")
+      }
+      const readiness = await getCloudCodingReadiness({
+        organizationId,
+        memberId: ownerMemberId,
+        userId: effectiveOwnerUserId,
+      })
+      if (readiness.readiness === "not_allowed" || readiness.readiness === "turned_off" || readiness.readiness === "feature_disabled") {
+        refuse("personal_agent_connector_owner_unavailable")
+      }
+      if (readiness.readiness !== "ready") refuse("personal_agent_connector_not_ready")
+    }
+    return builtIn
+  }
+
+  const [connection] = externalMatches
+  if (ownerMemberId !== callerMemberId) {
     const ownerUsable = await personalAgentUsableConnections({ organizationId: access.organizationId, memberId: ownerMemberId })
     if (!ownerUsable.some((entry) => entry.id === connection.id)) refuse("personal_agent_connector_owner_unavailable")
   }
   if (access.neverConnectionIds.includes(connection.id)) refuse("personal_agent_connector_never")
-  const organization = await readSubjectToolPolicy({ organizationId: access.organizationId, kind: "organization", id: normalizeDenTypeId("organization", access.organizationId) })
+  const organization = await readSubjectToolPolicy({ organizationId: access.organizationId, kind: "organization", id: organizationId })
   if (organization.connections[connection.id] === "block") refuse("personal_agent_connector_blocked")
   if (!await externalMcpConnectionReadyForMember(connection, ownerMemberId)) refuse("personal_agent_connector_not_ready")
   return connection
 }
 
 async function connectorToRemove(access: PersonalAgentAccess, caller: PersonalAgentCaller, connectionId: string): Promise<Connector> {
+  const builtIn = BUILTIN_TOGGLE_CONNECTORS.find((entry) => entry.id === connectionId)
+  if (builtIn) {
+    const policy = await readSubjectToolPolicy({ organizationId: access.organizationId, kind: "agent", id: access.agentId })
+    const named = Object.hasOwn(policy.connections, builtIn.id) || Object.hasOwn(policy.tools, builtIn.id)
+    if (named) return builtIn
+    const callerUserId = await memberUserId(access.organizationId, caller.memberId)
+    const offered = await offeredBuiltInConnectors(access.organizationId, callerUserId ?? undefined)
+    if (offered.some((entry) => entry.id === builtIn.id)) return builtIn
+    refuse("personal_agent_connector_not_found")
+  }
   if (!isDenTypeId("externalMcpConnection", connectionId)) refuse("personal_agent_connector_not_found")
   const connection = await getExternalMcpConnection({
     organizationId: normalizeDenTypeId("organization", access.organizationId),

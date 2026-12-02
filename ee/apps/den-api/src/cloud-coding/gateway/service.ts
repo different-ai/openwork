@@ -3,9 +3,12 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { and, desc, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { CloudCodingPullRequestTable as PullRequests, CloudCodingPushApprovalTable as Approvals, CloudCodingTaskTable as Tasks, MemberTable, AuthUserTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { CLOUD_CODING_APPROVAL_TTL_MS, CLOUD_CODING_SUMMARY_FILES_MAX, type CloudCodingChangeSet, type CloudCodingPushRequest } from "@openwork/types/den/cloud-coding"
+import { CLOUD_CODING_APPROVAL_TTL_MS, CLOUD_CODING_SUMMARY_FILES_MAX, type CloudCodingChangeSet, type CloudCodingPushDecisionInput, type CloudCodingPushRequest } from "@openwork/types/den/cloud-coding"
 import type { AuditChangeCapture } from "../../audit/request-capture.js"
 import { db } from "../../db.js"
+import { markFeaturesUsed } from "../../feature-usage.js"
+import { organizationFeatureEnabled } from "../../features.js"
+import { appLogger } from "../../observability/logger.js"
 import { peopleMemberCondition } from "../../setup-agent-members.js"
 import { getCloudCodingReadiness } from "../access.js"
 import { cloudCodingAppConfig } from "../config.js"
@@ -15,12 +18,13 @@ import { getMemberGithubAccessToken } from "../links.js"
 import { queueCloudCodingSlackNotice } from "../slack/notices.js"
 import { requireCloudCodingTurn } from "./turn.js"
 import { CLOUD_CODING_TASK_TOKEN_PREFIX, findCloudCodingTaskByToken, type CloudCodingTaskRow } from "../tasks.js"
-import { cloudCodingApprovalView, expireCloudCodingApprovals, getCloudCodingApproval, getCloudCodingPullRequest, type CloudCodingApprovalRow } from "./approvals.js"
+import { cloudCodingApprovalView, decideCloudCodingApproval, expireCloudCodingApprovals, getCloudCodingApproval, getCloudCodingPullRequest, type CloudCodingApprovalRow, type CloudCodingApprovalScope } from "./approvals.js"
 import { recordGatewayEvent } from "./audit.js"
 import { didUpdate } from "./database.js"
 import { planChangeSet } from "./change-set.js"
 import { branchExists, githubGit, githubRefused } from "./github-git.js"
 import { CloudCodingChangeRefusal, gitCommitSha, gitIdentityName, normalizeCommitMessage, planCommitTrees, type GitIdentity } from "./git-objects.js"
+import { deleteStagedCloudCodingChanges, readStagedCloudCodingChange, stageCloudCodingChange } from "./staged-change.js"
 
 const closed = () => new CloudCodingChangeRefusal("task_closed", "This Cloud coding task has ended or expired. Ask OpenWork to start it again.")
 const unavailable = () => new CloudCodingChangeRefusal("repository_not_available", "This repository is no longer available for Cloud coding.")
@@ -49,8 +53,12 @@ export async function requireGatewayMember(task: CloudCodingTaskRow) {
   return member
 }
 
-export async function prepareGatewayTask(task: CloudCodingTaskRow, member: Awaited<ReturnType<typeof requireGatewayMember>>) {
-  await requireCloudCodingTurn(task)
+export async function prepareGatewayTask(
+  task: CloudCodingTaskRow,
+  member: Awaited<ReturnType<typeof requireGatewayMember>>,
+  options?: { skipTurnCheck?: boolean },
+) {
+  if (!options?.skipTurnCheck) await requireCloudCodingTurn(task)
   const scope = { organizationId: task.organizationId, memberId: task.orgMembershipId, taskId: task.id, githubRepositoryId: task.githubRepositoryId }
   const readiness = await getCloudCodingReadiness({ ...scope, userId: member.userId })
   switch (readiness.readiness) {
@@ -89,10 +97,14 @@ export async function issueGatewayReadToken(gateway: Gateway) {
   }
 }
 
-async function refreshGatewayTask(gateway: Gateway) {
-  const [task] = await db.$primary.select().from(Tasks).where(and(eq(Tasks.id, gateway.task.id), gt(Tasks.tokenExpiresAt, new Date()), inArray(Tasks.status, ["running", "awaiting_approval", "pushed"]))).limit(1)
-  if (!task || task.tokenHash !== gateway.task.tokenHash) throw closed()
-  const fresh = await prepareGatewayTask(task, await requireGatewayMember(task))
+async function refreshGatewayTask(gateway: Gateway, options?: { forApprovedDecision?: boolean }) {
+  const [task] = await db.$primary.select().from(Tasks).where(and(
+    eq(Tasks.id, gateway.task.id),
+    options?.forApprovedDecision ? undefined : gt(Tasks.tokenExpiresAt, new Date()),
+    inArray(Tasks.status, ["running", "awaiting_approval", "pushed"]),
+  )).limit(1)
+  if (!task || (!options?.forApprovedDecision && task.tokenHash !== gateway.task.tokenHash)) throw closed()
+  const fresh = await prepareGatewayTask(task, await requireGatewayMember(task), { skipTurnCheck: options?.forApprovedDecision })
   if (fresh.repository.fullName !== gateway.repository.fullName) throw unavailable()
   return fresh
 }
@@ -124,20 +136,34 @@ export async function requestGatewayPush(gateway: Gateway, input: CloudCodingPus
   const now = Date.now()
   const commitTime = Math.floor(now / 1000)
   const commit = await plan(git, change, planned)
+  const syncApproveEnabled = await organizationFeatureEnabled(gateway.scope.organizationId, "cloudCodingSyncApprove", { userId: gateway.member.userId })
   const row = await db.transaction(async tx => {
     const [task] = await tx.select().from(Tasks).where(eq(Tasks.id, gateway.task.id)).limit(1).for("update")
     if (!task || !["running", "awaiting_approval", "pushed"].includes(task.status) || !task.tokenExpiresAt || task.tokenExpiresAt <= new Date() || task.tokenHash !== gateway.task.tokenHash) throw closed()
     await expireCloudCodingApprovals(gateway.scope, tx)
     const [pending] = await tx.select().from(Approvals).where(and(eq(Approvals.taskId, task.id), eq(Approvals.status, "pending")))
       .orderBy(desc(Approvals.createdAt), desc(Approvals.id)).limit(1).for("update")
-    if (pending && pending.baseSha === change.baseSha && pending.branch === change.branch && pending.treeSha === commit.rootTreeSha && pending.commitMessage === commit.message && pending.title === input.title) return pending
-    await tx.update(Approvals).set({ status: "superseded" }).where(and(eq(Approvals.taskId, task.id), inArray(Approvals.status, ["pending", "approved"])))
+    if (pending && pending.baseSha === change.baseSha && pending.branch === change.branch && pending.treeSha === commit.rootTreeSha && pending.commitMessage === commit.message && pending.title === input.title) {
+      if (syncApproveEnabled) {
+        await stageCloudCodingChange(tx, { approvalId: pending.id, organizationId: task.organizationId, changeSet: change, expiresAt: pending.expiresAt })
+      }
+      return pending
+    }
+    const superseded = await tx.select({ id: Approvals.id }).from(Approvals).where(and(eq(Approvals.taskId, task.id), inArray(Approvals.status, ["pending", "approved"])))
+    if (superseded.length > 0) {
+      await tx.update(Approvals).set({ status: "superseded" }).where(inArray(Approvals.id, superseded.map(entry => entry.id)))
+      await deleteStagedCloudCodingChanges(tx, superseded.map(entry => entry.id))
+    }
     const id = createDenTypeId("cloudCodingPushApproval")
-    await tx.insert(Approvals).values({ id, taskId: task.id, organizationId: task.organizationId, orgMembershipId: task.orgMembershipId,
+    const expiresAt = new Date(now + CLOUD_CODING_APPROVAL_TTL_MS)
+    await tx.insert(Approvals).values({ id, taskId: task.id, agentId: task.agentId, organizationId: task.organizationId, orgMembershipId: task.orgMembershipId,
       githubRepositoryId: task.githubRepositoryId, repositoryFullName: gateway.repository.fullName, branch: change.branch, baseBranch: task.baseBranch,
       baseSha: change.baseSha, treeSha: commit.rootTreeSha, headSha: null, commitTime, authorName: gateway.author.name, authorEmail: gateway.author.email,
       commitMessage: commit.message, title: input.title, body: input.body ?? null, summary: { files: commit.changes.slice(0, CLOUD_CODING_SUMMARY_FILES_MAX), fileCount: commit.changes.length, tests: input.tests },
-      expiresAt: new Date(now + CLOUD_CODING_APPROVAL_TTL_MS) })
+      expiresAt })
+    if (syncApproveEnabled) {
+      await stageCloudCodingChange(tx, { approvalId: id, organizationId: task.organizationId, changeSet: change, expiresAt })
+    }
     await tx.update(Tasks).set({ status: "awaiting_approval" }).where(eq(Tasks.id, task.id))
     const [inserted] = await tx.select().from(Approvals).where(eq(Approvals.id, id)).limit(1)
     if (!inserted) throw new Error("cloud_coding_approval_missing")
@@ -203,7 +229,13 @@ function matchesApprovedCommit(details: { treeSha: string; parentShas: string[] 
   return details !== null && details.treeSha === row.treeSha && details.parentShas.length === 1 && details.parentShas[0] === row.baseSha
 }
 
-export async function pushGatewayCommit(gateway: Gateway, row: CloudCodingApprovalRow, change: CloudCodingChangeSet, capture: AuditChangeCapture | null) {
+export async function pushGatewayCommit(
+  gateway: Gateway,
+  row: CloudCodingApprovalRow,
+  change: CloudCodingChangeSet,
+  capture: AuditChangeCapture | null,
+  options?: { forApprovedDecision?: boolean },
+) {
   checkApprovalStatus(row.status)
   if (change.branch !== row.branch || change.baseSha !== row.baseSha || normalizeCommitMessage(change.commitMessage) !== row.commitMessage) throw mismatch()
   checkBranch(gateway, change.branch)
@@ -268,7 +300,7 @@ export async function pushGatewayCommit(gateway: Gateway, row: CloudCodingApprov
   let attemptedCommit = false
   let headSha: string
   try {
-    checkBranch(await refreshGatewayTask(gateway), row.branch)
+    checkBranch(await refreshGatewayTask(gateway, options), row.branch)
     const token = await getMemberGithubAccessToken(gateway.scope)
     if (!token) throw notLinked()
     const writer = githubGit({ config: gateway.config, token, fullName: gateway.repository.fullName })
@@ -307,7 +339,7 @@ export async function pushGatewayCommit(gateway: Gateway, row: CloudCodingApprov
       }
       for (const tree of commit.newTrees) if (await writer.createTree(tree.entries) !== tree.sha) throw mismatch()
       if (await writer.createCommit({ treeSha: row.treeSha, baseSha: row.baseSha, time: row.commitTime, message: row.commitMessage, identity }) !== expectedHeadSha) throw mismatch()
-      checkBranch(await refreshGatewayTask(gateway), row.branch)
+      checkBranch(await refreshGatewayTask(gateway, options), row.branch)
       attemptedRef = true
       await writer.createRef(row.branch, expectedHeadSha)
       refCreated = true
@@ -320,7 +352,7 @@ export async function pushGatewayCommit(gateway: Gateway, row: CloudCodingApprov
         const [task] = await tx.select().from(Tasks).where(eq(Tasks.id, gateway.task.id)).limit(1).for("update")
         const [latest] = await tx.select({ id: Approvals.id }).from(Approvals).where(eq(Approvals.taskId, gateway.task.id))
           .orderBy(desc(Approvals.createdAt), desc(Approvals.id)).limit(1).for("update")
-        const status = task?.tokenHash !== gateway.task.tokenHash || row.expiresAt <= new Date() ? "expired"
+        const status = (!options?.forApprovedDecision && task?.tokenHash !== gateway.task.tokenHash) || row.expiresAt <= new Date() ? "expired"
           : latest?.id !== row.id ? "superseded" : "approved"
         await tx.update(Approvals).set({ status, pushedAt: null }).where(and(eq(Approvals.id, row.id), eq(Approvals.status, "pushed"), eq(Approvals.pushedAt, pushedAt)))
       })
@@ -340,7 +372,12 @@ function pullRequestView(row: typeof PullRequests.$inferSelect) {
   return { number: row.number, url: row.url, title: row.title, repositoryFullName: row.repositoryFullName, branch: row.branch }
 }
 
-export async function openGatewayPullRequest(gateway: Gateway, approvalId: string, capture: AuditChangeCapture | null) {
+export async function openGatewayPullRequest(
+  gateway: Gateway,
+  approvalId: string,
+  capture: AuditChangeCapture | null,
+  options?: { forApprovedDecision?: boolean },
+) {
   const approval = await approvalFor(gateway, approvalId)
   checkApprovalStatus(approval.status)
   if (approval.status !== "pushed" || !approval.headSha) throw new CloudCodingChangeRefusal("approval_pending", "Push the approved branch before opening its pull request.")
@@ -356,7 +393,10 @@ export async function openGatewayPullRequest(gateway: Gateway, approvalId: strin
     const [task] = await tx.select().from(Tasks).where(eq(Tasks.id, gateway.task.id)).limit(1).for("update")
     const recorded = await getCloudCodingPullRequest(approval.id, tx)
     if (recorded) return recorded
-    if (!task || !["awaiting_approval", "pushed"].includes(task.status) || !task.tokenExpiresAt || task.tokenExpiresAt <= new Date() || task.tokenHash !== gateway.task.tokenHash) throw closed()
+    const tokenValid = options?.forApprovedDecision
+      ? true
+      : Boolean(task?.tokenExpiresAt && task.tokenExpiresAt > new Date() && task.tokenHash === gateway.task.tokenHash)
+    if (!task || !["awaiting_approval", "pushed"].includes(task.status) || !tokenValid) throw closed()
     if (await reader.readBranch(approval.branch) !== headSha) throw used()
     const target = { branch: approval.branch, base: approval.baseBranch, headSha }
     const pr = await writer.openPullRequest({ ...target, title: approval.title, body: approval.body }) ?? await writer.findPullRequest(target)
@@ -368,8 +408,49 @@ export async function openGatewayPullRequest(gateway: Gateway, approvalId: strin
       createdAt: new Date(), updatedAt: new Date() } as const
     await tx.insert(PullRequests).values(row)
     await tx.update(Tasks).set({ status: "pull_request_opened" }).where(eq(Tasks.id, task.id))
+    await deleteStagedCloudCodingChanges(tx, [approval.id])
     await recordGatewayEvent(tx, capture, "cloud_coding.pull_request.opened", { ...row, id: approval.id })
     return row
   })
   return pullRequestView(result)
+}
+
+export async function decideAndSyncCloudCodingApproval(
+  scope: CloudCodingApprovalScope,
+  approvalId: string,
+  decision: CloudCodingPushDecisionInput["decision"],
+  capture: AuditChangeCapture | null,
+) {
+  const decided = await decideCloudCodingApproval(scope, approvalId, decision, (tx, row) =>
+    recordGatewayEvent(tx, capture, decision === "allow_once" ? "cloud_coding.push.approved" : "cloud_coding.push.denied", row))
+  if (!decided || decided === "not_pending" || decision !== "allow_once") return decided
+
+  const [task] = await db.$primary.select().from(Tasks).where(and(
+    eq(Tasks.id, decided.taskId),
+    eq(Tasks.organizationId, scope.organizationId),
+    eq(Tasks.orgMembershipId, scope.memberId),
+  )).limit(1)
+  if (!task) return decided
+
+  try {
+    const member = await requireGatewayMember(task)
+    if (!await organizationFeatureEnabled(scope.organizationId, "cloudCodingSyncApprove", { userId: member.userId })) {
+      return decided
+    }
+    const staged = await readStagedCloudCodingChange(decided.id)
+    if (!staged) return decided
+    markFeaturesUsed({ organizationId: scope.organizationId, memberId: scope.memberId, keys: ["cloudCodingSyncApprove"] })
+    const gateway = await prepareGatewayTask(task, member, { skipTurnCheck: true })
+    await pushGatewayCommit(gateway, decided, staged, capture, { forApprovedDecision: true })
+    await openGatewayPullRequest(gateway, decided.id, capture, { forApprovedDecision: true })
+    await deleteStagedCloudCodingChanges(db, [decided.id])
+    return (await getCloudCodingApproval(scope, decided.id)) ?? decided
+  } catch (error) {
+    appLogger.warn("cloud_coding_sync_approve_failed", {
+      approval_id: decided.id,
+      task_id: decided.taskId,
+      error: error instanceof CloudCodingChangeRefusal ? error.code : error instanceof Error ? error.message : "unknown",
+    })
+    return (await getCloudCodingApproval(scope, decided.id)) ?? decided
+  }
 }
