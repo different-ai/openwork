@@ -42,7 +42,7 @@ function MarkdownBlockInner(props: {
   const candidateHtml = !props.streaming && highlightedHtml?.text === props.text ? highlightedHtml.html : syncHtml;
   const html = useSelectionStableValue(rootRef, candidateHtml);
   const stableInnerHtml = useMemo(() => ({ __html: html }), [html]);
-  const mermaidDiagrams = useMermaidEnhancer(rootRef, html, !props.streaming);
+  const mermaidDiagrams = useMermaidEnhancer(rootRef, html, true, { deferIncomplete: Boolean(props.streaming) });
 
   useEffect(() => {
     const root = rootRef.current;

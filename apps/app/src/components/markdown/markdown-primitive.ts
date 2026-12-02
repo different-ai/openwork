@@ -214,16 +214,35 @@ function surfaceCodeBlockHtml(text: string, lang: string | undefined) {
   return `<pre class="my-4 overflow-x-auto rounded-[18px] border border-dls-border/70 bg-gray-1/80 px-4 py-3 text-xs leading-6 text-muted-foreground"><code${codeLanguageClass(lang)}>${escapeHtml(text)}</code></pre>`;
 }
 
+export function isClosedFencedCodeToken(raw: string): boolean {
+  const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\r?\n|$)/.exec(raw);
+  if (!opening?.[1]) return true;
+  const fence = opening[1];
+  const rest = raw.slice(opening[0].length);
+  if (!rest) return false;
+  const lines = rest.split(/\r?\n/);
+  let lastIndex = lines.length - 1;
+  while (lastIndex >= 0 && lines[lastIndex] === "") lastIndex -= 1;
+  if (lastIndex < 0) return false;
+  const lastLine = lines[lastIndex];
+  if (lastLine === undefined) return false;
+  const trimmedEnd = lastLine.replace(/[ \t]+$/, "");
+  const indent = trimmedEnd.length - trimmedEnd.replace(/^ {0,3}/, "").length;
+  const closing = trimmedEnd.slice(indent);
+  return closing.length >= fence.length && closing.split("").every((char) => char === fence[0]);
+}
+
 function isMermaidLanguage(lang: string | undefined) {
   return lang?.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid";
 }
 
-function mermaidBlockHtml(text: string, presentation: MarkdownPresentation) {
+function mermaidBlockHtml(text: string, presentation: MarkdownPresentation, complete = true) {
   const borderClass = presentation === "surface" ? "border-dls-border/70" : "border-border/70";
   const backgroundClass = presentation === "surface" ? "bg-gray-1/80" : "bg-gray-2/60";
   const buttonClass = "rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50";
+  const incompleteAttr = complete ? "" : ` data-openwork-mermaid-incomplete="true"`;
 
-  return `<div data-openwork-mermaid="" data-openwork-mermaid-state="source" aria-busy="false" class="my-4 overflow-hidden rounded-[18px] border ${borderClass} ${backgroundClass}"><div class="flex min-h-10 items-center gap-2 border-b ${borderClass} px-3 py-2"><span class="me-auto text-xs font-medium text-muted-foreground">Mermaid diagram</span><div role="group" aria-label="Diagram view" class="flex items-center gap-1"><button type="button" data-openwork-mermaid-view="rendered" class="${buttonClass}" aria-pressed="false" disabled>Rendered</button><button type="button" data-openwork-mermaid-view="source" class="${buttonClass}" aria-pressed="true">Source</button><button type="button" data-openwork-mermaid-download="" class="${buttonClass}" aria-label="Download diagram as SVG" hidden>Download SVG</button></div></div><div data-openwork-mermaid-rendered="" class="overflow-auto p-4 [&amp;&gt;svg]:mx-auto [&amp;&gt;svg]:h-auto [&amp;&gt;svg]:max-w-full" hidden></div><div data-openwork-mermaid-interactive="" hidden></div><pre data-openwork-mermaid-source="" class="overflow-x-auto p-4 text-xs leading-6 text-foreground"><code class="language-mermaid">${escapeHtml(text)}</code></pre><p data-openwork-mermaid-status="" class="border-t ${borderClass} px-3 py-2 text-xs text-muted-foreground" aria-live="polite">Diagram source</p></div>`;
+  return `<div data-openwork-mermaid=""${incompleteAttr} data-openwork-mermaid-state="source" aria-busy="false" class="my-4 overflow-hidden rounded-[18px] border ${borderClass} ${backgroundClass}"><div class="flex min-h-10 items-center gap-2 border-b ${borderClass} px-3 py-2"><span class="me-auto text-xs font-medium text-muted-foreground">Mermaid diagram</span><div role="group" aria-label="Diagram view" class="flex items-center gap-1"><button type="button" data-openwork-mermaid-view="rendered" class="${buttonClass}" aria-pressed="false" disabled>Rendered</button><button type="button" data-openwork-mermaid-view="source" class="${buttonClass}" aria-pressed="true">Source</button><button type="button" data-openwork-mermaid-download="" class="${buttonClass}" aria-label="Download diagram as SVG" hidden>Download SVG</button></div></div><div data-openwork-mermaid-rendered="" class="overflow-auto p-4 [&amp;&gt;svg]:mx-auto [&amp;&gt;svg]:h-auto [&amp;&gt;svg]:max-w-full" hidden></div><div data-openwork-mermaid-interactive="" hidden></div><pre data-openwork-mermaid-source="" class="overflow-x-auto p-4 text-xs leading-6 text-foreground"><code class="language-mermaid">${escapeHtml(text)}</code></pre><p data-openwork-mermaid-status="" class="border-t ${borderClass} px-3 py-2 text-xs text-muted-foreground" aria-live="polite">Diagram source</p></div>`;
 }
 
 function parseShikiLanguage(lang: string) {
@@ -499,8 +518,8 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
         try { html = this.parser.parse(tokens); } finally { quoteDepth--; }
         return profile.blockquoteHtml(html, quoteDepth === 0 ? text.trim() : null);
       },
-      code({ text, lang }) {
-        if (isMermaidLanguage(lang)) return mermaidBlockHtml(text, presentation);
+      code({ raw, text, lang }) {
+        if (isMermaidLanguage(lang)) return mermaidBlockHtml(text, presentation, isClosedFencedCodeToken(raw));
         return profile.codeBlockHtml(text, lang);
       },
       text(token) {
@@ -712,10 +731,16 @@ export function createStreamingMarkdownRenderer(presentation: MarkdownPresentati
     const tail = markdownParser.lexer(source.slice(offset));
     if (hasReferenceDefinition(tail) || (resolveReference && (containsInlineHtml(tail) || containsInlineHtml(previous.tokens)))) return null;
 
+    const tailBlocks = tail.map((token, index) => {
+      const priorToken = previous.tokens[keep + index];
+      const priorBlock = previous.blocks[keep + index];
+      return priorToken && priorBlock && priorToken.raw === token.raw ? priorBlock : renderBlock(token);
+    });
+
     return {
       source,
       tokens: [...previous.tokens.slice(0, keep), ...tail],
-      blocks: [...previous.blocks.slice(0, keep), ...tail.map(renderBlock)],
+      blocks: [...previous.blocks.slice(0, keep), ...tailBlocks],
     };
   };
 
