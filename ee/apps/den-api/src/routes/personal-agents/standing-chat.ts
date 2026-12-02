@@ -21,6 +21,7 @@ import { callMcpAppInProcess, openMcpAppInProcess } from "../../mcp/app-server.j
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openapi.js"
 import { personalAgentAccess } from "../../personal-agents/access.js"
+import { desktopViewerOrigin } from "../../personal-agents/desktop-viewer-origin.js"
 import {
   downloadStandingChatFile,
   downloadStandingChatFilePreviewPage,
@@ -56,18 +57,6 @@ function safeFileName(raw: string | null) {
   }
   const clean = decoded.replace(/[\r\n"\\]/g, "_").trim()
   return clean || "file"
-}
-
-function viewerOrigin(request: Request) {
-  const raw = request.headers.get("origin")?.trim()
-  if (raw) {
-    try {
-      const parsed = new URL(raw)
-      if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.origin
-    } catch {
-    }
-  }
-  return new URL(resolvePublicOrigin(request, env.apiPublicUrl)).origin
 }
 
 export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(app: Hono<T>, gate: MiddlewareHandler<RouteContext>) {
@@ -263,7 +252,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
     const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
     if (!agent || agent.state !== "active") return c.json(notFound, 404)
     const body = c.req.valid("json")
-    const result = await openStandingChatDesktopViewer(actor, agent, { ...body, origin: viewerOrigin(c.req.raw) })
+    const result = await openStandingChatDesktopViewer(actor, agent, { ...body, origin: desktopViewerOrigin({ header: c.req.header("origin") ?? null, declared: body.origin, fallback: resolvePublicOrigin(c.req.raw, env.apiPublicUrl) }) })
     return result.ok ? c.json(result.data) : c.json({ error: result.error }, result.status)
   })
 

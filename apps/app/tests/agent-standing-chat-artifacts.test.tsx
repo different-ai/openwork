@@ -175,11 +175,11 @@ describe("personal agent standing-chat artifacts", () => {
   test("renders Workbot-style browser cards and opens the live Browser/Computer viewer beside the chat", async () => {
     const { createRoot } = await import("react-dom/client");
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const viewerCalls: Array<{ view: string; control: boolean; wake: boolean }> = [];
+    const viewerCalls: Array<{ view: string; control: boolean; wake: boolean; origin?: string }> = [];
     const actionCalls: string[] = [];
     const runtime = makeRuntime({
       openPersonalAgentThreadDesktopViewer: async (_orgId, _agentId, input) => {
-        viewerCalls.push({ view: input.view, control: input.control, wake: input.wake });
+        viewerCalls.push({ view: input.view, control: input.control, wake: input.wake, origin: input.origin });
         return { ok: true, data: { state: "paused" } };
       },
       runPersonalAgentThreadDesktopAction: async (_orgId, _agentId, input) => {
@@ -224,7 +224,7 @@ describe("personal agent standing-chat artifacts", () => {
     const panel = container.querySelector('[data-agent-desktop-panel="browser"]');
     expect(panel).not.toBeNull();
     expect(viewerCalls.length).toBeGreaterThanOrEqual(1);
-    expect(viewerCalls[0]).toEqual({ view: "browser", control: false, wake: true });
+    expect(viewerCalls[0]).toEqual({ view: "browser", control: false, wake: true, origin: self.origin });
     expect(panel?.textContent).toContain("The browser is paused. Resume to keep browsing.");
 
     const computerSwitch = [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Computer");
