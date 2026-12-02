@@ -6,7 +6,7 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 let latest: Recognition | undefined;
 let prepareModel = false;
 class Recognition {
-  lang = ""; continuous = false; interimResults = false; aborted = false;
+  lang = ""; continuous = false; interimResults = false; aborted = false; stopped = 0;
   onstart: (() => void) | null = null;
   onend: (() => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
@@ -15,12 +15,14 @@ class Recognition {
   onstatus: ((status: "installing", progress?: number) => void) | null = null;
   constructor() { latest = this; }
   start() { if (prepareModel) this.onstatus?.("installing"); else this.onstart?.(); }
-  stop() {}
+  stop() { this.stopped += 1; }
   abort() { this.aborted = true; }
   words(text: string) { this.onresult?.({ results: [[{ transcript: text }]] }); }
 }
+const defaultSpeechMode: { recognition?: typeof Recognition; local?: boolean } = { recognition: Recognition, local: true };
+let speechMode: { recognition?: typeof Recognition; local?: boolean } = defaultSpeechMode;
 mock.module("../src/react-app/domains/session/surface/composer/desktop-speech-dictation", () => ({
-  useDesktopSpeechDictation: () => ({ recognition: Recognition, local: true }),
+  useDesktopSpeechDictation: () => speechMode,
 }));
 mock.module("../src/components/model-select", () => ({ ModelSelect: () => null }));
 mock.module("../src/react-app/domains/connections/use-org-mcp-connections", () => ({
@@ -32,6 +34,9 @@ const { act, useLayoutEffect, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ReactSessionComposer } = await import("../src/react-app/domains/session/surface/composer/composer");
+const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
+const { dispatchAppAction, useActionShortcutsStore } = await import("../src/react-app/kernel/app-actions");
+const { useModelShortcutKeys } = await import("../src/react-app/domains/shortcuts/use-model-shortcut-keys");
 type ComposerProps = Parameters<typeof ReactSessionComposer>[0];
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
@@ -380,4 +385,165 @@ test("model download shows measured progress, resets on retry and ignores late u
     expect(container.querySelector('[role="status"]')?.textContent).toBe("Listening");
     expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("100");
   } finally { prepareModel = false; await act(async () => { root.unmount() }); client.clear(); container.remove(); }
+});
+
+function ShortcutBridge() {
+  useModelShortcutKeys(noop, dispatchAppAction);
+  return null;
+}
+
+async function pressCmdD(target: EventTarget) {
+  const event = new KeyboardEvent("keydown", {
+    key: "d",
+    code: "KeyD",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => { target.dispatchEvent(event); });
+  return event;
+}
+
+test.each([
+  { label: "enabled throughout", disabledBeforeStart: false, disableAfterStart: false },
+  { label: "disabled after start", disabledBeforeStart: false, disableAfterStart: true },
+  { label: "disabled before start then enabled", disabledBeforeStart: true, disableAfterStart: false },
+])("Cmd+D starts and stops local dictation through the shortcut listener ($label)", async ({ disabledBeforeStart, disableAfterStart }) => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const sent: string[] = [];
+  let draft = "";
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Harness({ disabled = false }: { disabled?: boolean }) {
+    const [text, setText] = useState(""); draft = text;
+    return <PlatformProvider value={{ ...createDefaultPlatform(), os: "macos" }}>
+      <ShortcutBridge />
+      <QueryClientProvider client={client}><ReactSessionComposer
+        {...composerProps(text, setText, () => { sent.push(text) })} disabled={disabled}
+      /></QueryClientProvider>
+    </PlatformProvider>;
+  }
+  useActionShortcutsStore.getState().setActionKeys("dictation.toggle", "Mod+D");
+  try {
+    await act(async () => { root.render(<Harness disabled={disabledBeforeStart} />); });
+    const editor = container.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error("Missing editor");
+    const beforeStart = latest;
+    if (disabledBeforeStart) {
+      const blockedStart = await pressCmdD(editor);
+      expect(blockedStart.defaultPrevented).toBe(true);
+      expect(latest).toBe(beforeStart);
+      expect(container.querySelector("[data-dictation-recording]")).toBeNull();
+      await act(async () => { root.render(<Harness disabled={false} />); });
+    }
+
+    const startEvent = await pressCmdD(editor);
+    expect(startEvent.defaultPrevented).toBe(true);
+    expect(latest).not.toBe(beforeStart);
+    const activeTake = latest;
+    expect(container.querySelector("[data-dictation-recording]")).not.toBeNull();
+
+    await act(async () => { activeTake?.words("plan the weak"); });
+    expect(draft).toBe("plan the weak");
+
+    if (disableAfterStart) {
+      await act(async () => { root.render(<Harness disabled />); });
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Stop dictation"]')?.disabled).toBe(false);
+    }
+
+    const stopEvent = await pressCmdD(editor);
+    expect(stopEvent.defaultPrevented).toBe(true);
+    expect(activeTake?.stopped).toBe(1);
+    expect(container.textContent).toContain("Finishing dictation");
+
+    await act(async () => { activeTake?.words("plan the week."); activeTake?.onend?.(); });
+    expect(container.querySelector("[data-dictation-recording]")).toBeNull();
+    expect(draft).toBe("plan the week.");
+    expect(container.querySelector('[contenteditable="true"]')?.textContent).toBe("plan the week.");
+    expect(sent).toEqual([]);
+    expect(activeTake?.aborted).toBe(false);
+  } finally {
+    useActionShortcutsStore.getState().resetAction("dictation.toggle");
+    await act(async () => { root.unmount(); });
+    client.clear();
+    container.remove();
+  }
+});
+
+test("Cmd+D stops non-local managed dictation when disabled after start, but does not re-trigger OS fallback", async () => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const sent: string[] = [];
+  let draft = "";
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Harness({ disabled = false }: { disabled?: boolean }) {
+    const [text, setText] = useState(""); draft = text;
+    return <PlatformProvider value={{ ...createDefaultPlatform(), os: "macos" }}>
+      <ShortcutBridge />
+      <QueryClientProvider client={client}><ReactSessionComposer
+        {...composerProps(text, setText, () => { sent.push(text) })} disabled={disabled}
+      /></QueryClientProvider>
+    </PlatformProvider>;
+  }
+  const previousElectron = window.__OPENWORK_ELECTRON__;
+  const previousUserAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+  useActionShortcutsStore.getState().setActionKeys("dictation.toggle", "Mod+D");
+  try {
+    // Managed non-local recognition (e.g. browser SpeechRecognition or Windows online dictation).
+    speechMode = { recognition: Recognition, local: false };
+    await act(async () => { root.render(<Harness disabled={false} />); });
+    const editor = container.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error("Missing editor");
+    await pressCmdD(editor);
+    const managedTake = latest;
+    await act(async () => { managedTake?.words("managed words"); });
+    await act(async () => { root.render(<Harness disabled />); });
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Stop dictation"]')?.disabled).toBe(false);
+    await pressCmdD(editor);
+    expect(managedTake?.stopped).toBe(1);
+    await act(async () => { managedTake?.onend?.(); });
+    expect(draft).toBe("managed words");
+    expect(sent).toEqual([]);
+
+    // OS fallback dictation has no managed stop; disabled blocks re-triggering OS start.
+    await act(async () => { root.unmount(); });
+    const fallbackRoot = createRoot(container);
+    let nativeStarts = 0;
+    Object.defineProperty(window.navigator, "userAgent", {
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      configurable: true,
+    });
+    window.__OPENWORK_ELECTRON__ = {
+      invokeDesktop: async (command: string) => {
+        if (command === "__startNativeDictation") {
+          nativeStarts += 1;
+          return { ok: true };
+        }
+        return { ok: false, reason: "unavailable" };
+      },
+    } as unknown as Window["__OPENWORK_ELECTRON__"];
+    speechMode = {};
+    try {
+      await act(async () => { fallbackRoot.render(<Harness disabled={false} />); });
+      const fallbackEditor = container.querySelector<HTMLElement>('[contenteditable="true"]');
+      if (!fallbackEditor) throw new Error("Missing fallback editor");
+      await pressCmdD(fallbackEditor);
+      expect(nativeStarts).toBe(1);
+      expect(container.querySelector("[data-dictation-waveform]")).not.toBeNull();
+      await act(async () => { fallbackRoot.render(<Harness disabled />); });
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Dictate message"]')?.disabled).toBe(true);
+      await pressCmdD(fallbackEditor);
+      expect(nativeStarts).toBe(1);
+    } finally {
+      await act(async () => { fallbackRoot.unmount(); });
+    }
+  } finally {
+    speechMode = defaultSpeechMode;
+    window.__OPENWORK_ELECTRON__ = previousElectron;
+    if (previousUserAgent) Object.defineProperty(window.navigator, "userAgent", previousUserAgent);
+    else Reflect.deleteProperty(window.navigator, "userAgent");
+    useActionShortcutsStore.getState().resetAction("dictation.toggle");
+    client.clear();
+    container.remove();
+  }
 });
