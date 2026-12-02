@@ -28,7 +28,10 @@ export function requestOutcome(request: Request) {
 
 export function matchedGatewayRoute(c: Context) {
   const routes = matchedRoutes(c).map(({ path }) => path).filter((path) => path !== "/*")
-  return routes.filter((path) => path !== "/api/v1/*").at(-1) ?? routes.at(-1) ?? "unmatched"
+  return routes.filter((path) => !path.endsWith("/*")).at(-1)
+    ?? routes.filter((path) => path !== "/api/v1/*").at(-1)
+    ?? routes.at(-1)
+    ?? "unmatched"
 }
 
 export function modelFamily(model: string | null) {

@@ -17,8 +17,10 @@ test("gateway correlates auth failures and unmatched requests without logging ra
   const app = gateway()
   app.use("/api/v1/*", inferenceAuth({ findActiveInferenceKey: async () => null }))
   app.post("/api/v1/providers/:inferenceProviderId/*", (c) => c.body(null))
+  app.post("/api/v1/cursor/responses", (c) => c.body(null))
+  app.all("/api/v1/cursor/*", (c) => c.notFound())
   app.all("/api/v1/*", (c) => c.notFound())
-  for (const route of ["/api/v1/providers/private-provider/sensitive-path?private=value", "/private-path"]) {
+  for (const route of ["/api/v1/providers/private-provider/sensitive-path?private=value", "/api/v1/cursor/responses", "/private-path"]) {
     const res = await app.request(route, { method: "POST", headers: { "x-openwork-request-id": "not-trusted" } })
     const id = res.headers.get("x-openwork-request-id")
     assert.match(id ?? "", /^[a-f\d]{12}4[a-f\d]{3}[89ab][a-f\d]{15}$/)
@@ -27,7 +29,7 @@ test("gateway correlates auth failures and unmatched requests without logging ra
     assert.doesNotMatch(JSON.stringify(logs.at(-1)), /private-provider|sensitive-path|private-path|private=value/)
   }
   assert.deepEqual(logs.map((log) => [log.http_route, log.http_status_code]), [
-    ["/api/v1/providers/:inferenceProviderId/*", 401], ["unmatched", 404],
+    ["/api/v1/providers/:inferenceProviderId/*", 401], ["/api/v1/cursor/responses", 401], ["unmatched", 404],
   ])
 })
 
