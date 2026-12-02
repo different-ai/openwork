@@ -80,4 +80,18 @@ describe("inline mentions", () => {
       { id: "personal-agent:pga_sales", kind: "personal-agent", agent: personalAgents[0] },
     ]);
   });
+
+  test("drops an agent's own chat when the agent row already matches", () => {
+    const personalAgents: PersonalAgentMentionCandidate[] = [{ id: "pga_videos", name: "Release videos" }];
+    const tasks = [candidate("Release videos", "ses_agent_chat"), candidate("Release videos plan", "ses_plan")];
+    const sessionAgents = new Map([["ses_agent_chat", { agentId: "pga_videos" }]]);
+    expect(inlineMentionSuggestions([], tasks, "release", undefined, personalAgents, sessionAgents).map((item) => item.id)).toEqual([
+      "personal-agent:pga_videos",
+      "task:ws_reports:ses_plan",
+    ]);
+    expect(inlineMentionSuggestions([], tasks, "release", undefined, [], sessionAgents).map((item) => item.id)).toEqual([
+      "task:ws_reports:ses_agent_chat",
+      "task:ws_reports:ses_plan",
+    ]);
+  });
 });
