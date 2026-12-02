@@ -120,13 +120,22 @@ function readProperty(body: unknown, key: string): unknown {
   return body && typeof body === "object" ? Object.getOwnPropertyDescriptor(body, key)?.value : undefined;
 }
 
-export type AuthFailure = { reason: Reason; responsible: Responsible; status?: number };
+type ClassifiedAuthFailure = { reason: Reason; responsible: Responsible; status?: number };
+type LegacyAuthReason = "network_error" | "verification_failed";
+export type AuthFailure = ClassifiedAuthFailure | (Omit<ClassifiedAuthFailure, "reason"> & {
+  reason: LegacyAuthReason;
+  reason_detail: Reason;
+});
 
-export function authFailure(reason: Reason, status?: number): AuthFailure {
+function withLegacyReason(failure: ClassifiedAuthFailure, reason: LegacyAuthReason): AuthFailure {
+  return failure.reason === reason ? failure : { ...failure, reason, reason_detail: failure.reason };
+}
+
+export function authFailure(reason: Reason, status?: number): ClassifiedAuthFailure {
   return { reason, responsible: status !== undefined && status >= 500 ? "openwork" : responsibility[reason], ...(status === undefined ? {} : { status }) };
 }
 
-export function classifyAuthFailure(status: number, payload: unknown): AuthFailure {
+export function classifyAuthFailure(status: number, payload: unknown): ClassifiedAuthFailure {
   const reason = findReason(readProperty(payload, "error")) ?? findReason(readProperty(payload, "code"))
     ?? (status === 429 ? "rate_limited" : status >= 500 ? "server_error" : "unknown");
   return authFailure(reason, status);
@@ -159,23 +168,50 @@ export function createAuthAttemptTracker(capture: Capture, uuid = randomAuthId) 
   };
 }
 
+export function createPrimaryAuthCatch(tracker: ReturnType<typeof createAuthAttemptTracker>) {
+  let latestAttempt: AuthAttempt | undefined;
+  let caughtFailure: ClassifiedAuthFailure | undefined;
+  return {
+    start(attempt: AuthAttempt) {
+      latestAttempt = attempt;
+      caughtFailure = undefined;
+      return (failure: ClassifiedAuthFailure) => {
+        if (failure.reason === "network_error" || attempt.endpoint === AUTH_ENDPOINTS.ssoResolve) {
+          caughtFailure = failure;
+        } else {
+          tracker.fail(attempt, failure);
+        }
+      };
+    },
+    setCaughtFailure(failure: ClassifiedAuthFailure) {
+      caughtFailure = failure;
+    },
+    emit(fallback: () => AuthAttempt) {
+      tracker.fail(latestAttempt ?? fallback(), withLegacyReason(caughtFailure ?? authFailure("network_error"), "network_error"));
+    },
+  };
+}
+
 export async function requestAuthAttempt<T extends { response: Response; payload: unknown }>(
   tracker: ReturnType<typeof createAuthAttemptTracker>,
   attempt: AuthAttempt,
   request: (headers: HeadersInit) => Promise<T>,
   event?: AuthSubmission,
   correlate = true,
+  reportFailure = (failure: ClassifiedAuthFailure) => tracker.fail(attempt,
+    attempt.endpoint === AUTH_ENDPOINTS.verify && failure.status !== undefined
+      ? withLegacyReason(failure, "verification_failed") : failure),
 ): Promise<T> {
   tracker.submitted(attempt, event);
   let result: T;
   try {
     result = await request(correlate ? { "X-Request-Id": attempt.attempt_id } : {});
   } catch (error) {
-    tracker.fail(attempt, authFailure("network_error"));
+    reportFailure(authFailure("network_error"));
     throw error;
   }
   if (!result.response.ok) {
-    tracker.fail(attempt, classifyAuthFailure(result.response.status, result.payload));
+    reportFailure(classifyAuthFailure(result.response.status, result.payload));
   }
   return result;
 }

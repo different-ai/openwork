@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  AUTH_ENDPOINTS, authFailure, classifyAuthFailure, classifySocialCallbackFailure, createAuthAttemptTracker,
+  AUTH_ENDPOINTS, authFailure, classifyAuthFailure, classifySocialCallbackFailure, createAuthAttemptTracker, createPrimaryAuthCatch,
   clearSocialAttempt, readSocialAttempt, rememberSocialAttempt, requestAuthAttempt,
 } from "./auth-attempt";
 
@@ -65,6 +65,69 @@ test("links requests to the form impression and retries, and uses the actual fol
   assert.equal(signup.journey_id, followOn.journey_id);
   tracker.reset();
   assert.notEqual(tracker.prepare("sign-in", "email", AUTH_ENDPOINTS.signIn).journey_id, followOn.journey_id);
+});
+
+test("retains the legacy verification failure filter for every OTP HTTP rejection", async () => {
+  const { tracker, events } = harness();
+  const cases = [
+    [400, "INVALID_OTP", "invalid_verification_code", "user_action"],
+    [400, "OTP_EXPIRED", "verification_code_expired", "user_action"],
+    [403, "TOO_MANY_ATTEMPTS", "verification_attempts_exhausted", "user_action"],
+    [400, "UNRECOGNIZED", "unknown", "unknown"],
+    [429, null, "rate_limited", "unknown"],
+    [503, null, "server_error", "openwork"],
+  ] as const;
+  for (const [status, code, reason_detail, responsible] of cases) {
+    const attempt = tracker.prepare("sign-up", "email", AUTH_ENDPOINTS.verify);
+    await requestAuthAttempt(tracker, attempt, async () => ({ response: new Response(null, { status }), payload: { code } }), "den_auth_verification_submitted");
+    assert.deepEqual(events.slice(-2), [
+      { event: "den_auth_verification_submitted", properties: attempt },
+      { event: "den_auth_failed", properties: { ...attempt, reason: "verification_failed", reason_detail, responsible, status } },
+    ]);
+  }
+});
+
+test("primary flow catches keep network_error exactly once, including preflight and follow-on errors", async () => {
+  const { tracker, events } = harness();
+  const preparePrimary = () => tracker.prepare("sign-up", "email", AUTH_ENDPOINTS.signUp);
+  const primary = preparePrimary();
+  const preflight = tracker.prepare("sign-up", "email", AUTH_ENDPOINTS.ssoResolve);
+  const followOn = tracker.prepare("sign-up", "email", AUTH_ENDPOINTS.signIn);
+
+  for (const attempt of [preflight, primary, followOn]) {
+    events.length = 0;
+    const primaryCatch = createPrimaryAuthCatch(tracker);
+    await assert.rejects(requestAuthAttempt(tracker, attempt, async () => { throw new TypeError("Network failure"); },
+      undefined, true, primaryCatch.start(attempt)));
+    primaryCatch.emit(preparePrimary);
+    assert.deepEqual(events.filter(({ event }) => event === "den_auth_failed"), [
+      { event: "den_auth_failed", properties: { ...attempt, reason: "network_error", responsible: "unknown" } },
+    ]);
+  }
+
+  events.length = 0;
+  const primaryCatch = createPrimaryAuthCatch(tracker);
+  await requestAuthAttempt(tracker, primary, async () => ({ response: new Response(null, { status: 400 }), payload: { error: "password_too_short" } }),
+    "den_auth_submitted", true, primaryCatch.start(primary));
+  assert.deepEqual(events.filter(({ event }) => event === "den_auth_failed"), [
+    { event: "den_auth_failed", properties: { ...primary, reason: "password_too_short", status: 400, responsible: "user_action" } },
+  ]);
+
+  events.length = 0;
+  await requestAuthAttempt(tracker, preflight, async () => ({ response: new Response(null, { status: 429 }), payload: null }),
+    undefined, true, primaryCatch.start(preflight));
+  primaryCatch.emit(preparePrimary);
+  assert.deepEqual(events.filter(({ event }) => event === "den_auth_failed"), [
+    { event: "den_auth_failed", properties: { ...preflight, reason: "network_error", reason_detail: "rate_limited", status: 429, responsible: "unknown" } },
+  ]);
+
+  events.length = 0;
+  await requestAuthAttempt(tracker, primary, async () => ({ response: new Response(null), payload: null }),
+    "den_auth_submitted", true, primaryCatch.start(primary));
+  primaryCatch.emit(preparePrimary);
+  assert.deepEqual(events.filter(({ event }) => event === "den_auth_failed"), [
+    { event: "den_auth_failed", properties: { ...primary, reason: "network_error", responsible: "unknown" } },
+  ]);
 });
 
 test("reports the verification denominator, verification network failure, and resend refusal", async () => {

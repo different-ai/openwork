@@ -27,7 +27,7 @@ import {
   trackPosthogEvent
 } from "../_lib/den-flow";
 import {
-  AUTH_ENDPOINTS, authFailure, classifySocialCallbackFailure, clearSocialAttempt, createAuthAttemptTracker,
+  AUTH_ENDPOINTS, authFailure, classifySocialCallbackFailure, clearSocialAttempt, createAuthAttemptTracker, createPrimaryAuthCatch,
   readSocialAttempt, rememberSocialAttempt, requestAuthAttempt, type AuthAttempt, type AuthMethod, type AuthSubmission,
 } from "../_lib/auth-attempt";
 import { EMPTY_RUNTIME_CONFIG, getRuntimeConfig, resetRuntimeConfig, type DenWebRuntimeConfig } from "../_lib/runtime-config";
@@ -53,6 +53,7 @@ import { ORG_SCOPE_HEADER } from "../_lib/org-scope";
 import { workbotAuthReturnTo } from "../dashboard/_lib/workbot-team-link";
 
 type AuthNavigationResult = "dashboard" | "join-org" | null;
+type PrimaryAuthCatch = ReturnType<typeof createPrimaryAuthCatch>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -241,9 +242,12 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
 
   const [authTelemetry] = useState(() => createAuthAttemptTracker(trackPosthogEvent));
 
-  function attemptRequest(attempt: AuthAttempt, init: RequestInit, options?: { path?: string; timeout?: number; event?: AuthSubmission }) {
+  function attemptRequest(attempt: AuthAttempt, init: RequestInit, options?: {
+    path?: string; timeout?: number; event?: AuthSubmission; primaryCatch?: PrimaryAuthCatch;
+  }) {
     return requestAuthAttempt(authTelemetry, attempt, (headers) =>
-      requestJson(options?.path ?? attempt.endpoint, { ...init, headers }, options?.timeout), options?.event, authAnalyticsEnabled());
+      requestJson(options?.path ?? attempt.endpoint, { ...init, headers }, options?.timeout),
+      options?.event, authAnalyticsEnabled(), options?.primaryCatch?.start(attempt));
   }
 
   const trackAuthFormShown = useCallback((mode: AuthMode) => {
@@ -302,10 +306,10 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     setSignupPasswordFeedback([]);
   }
 
-  async function redirectToRequiredSso(trimmedEmail: string, mode: AuthMode, authMethod: AuthMethod) {
+  async function redirectToRequiredSso(trimmedEmail: string, mode: AuthMode, authMethod: AuthMethod, primaryCatch?: PrimaryAuthCatch) {
     const attempt = authTelemetry.prepare(mode, authMethod, AUTH_ENDPOINTS.ssoResolve);
     const { response, payload } = await attemptRequest(attempt, { method: "GET" }, {
-      path: `/api/auth/sso-resolve?email=${encodeURIComponent(trimmedEmail)}`, timeout: 12000,
+      path: `/api/auth/sso-resolve?email=${encodeURIComponent(trimmedEmail)}`, timeout: 12000, primaryCatch,
     });
 
     if (!response.ok) {
@@ -334,7 +338,9 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       window.location.assign(nextUrl.toString());
       return true;
     } catch (error) {
-      authTelemetry.fail(attempt, authFailure("invalid_response", response.status));
+      const failure = authFailure("invalid_response", response.status);
+      if (primaryCatch) primaryCatch.setCaughtFailure(failure);
+      else authTelemetry.fail(attempt, failure);
       throw error;
     }
   }
@@ -344,6 +350,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     trimmedEmail: string,
     payloadOverride: unknown,
     attempt: AuthAttempt,
+    primaryCatch?: PrimaryAuthCatch,
   ): Promise<AuthNavigationResult> {
     let payload = payloadOverride;
 
@@ -357,7 +364,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       const signInResult = await attemptRequest(attempt, {
         method: "POST",
         body: JSON.stringify(signInBody)
-      });
+      }, { primaryCatch });
 
       if (!signInResult.response.ok) {
         setAuthError(getErrorMessage(signInResult.payload, `Authentication failed with ${signInResult.response.status}.`));
@@ -799,12 +806,15 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       && !pendingInvitationId
       ? "sign-in"
       : authMode;
+    const primaryCatch = createPrimaryAuthCatch(authTelemetry);
+    const preparePrimaryAttempt = () => authTelemetry.prepare(submitMode, "email",
+      submitMode === "sign-up" ? AUTH_ENDPOINTS.signUp : AUTH_ENDPOINTS.signIn);
     try {
       const trimmedEmail = email.trim();
-      if (trimmedEmail && await redirectToRequiredSso(trimmedEmail, submitMode, "email")) {
+      if (trimmedEmail && await redirectToRequiredSso(trimmedEmail, submitMode, "email", primaryCatch)) {
         return null;
       }
-      const attempt = authTelemetry.prepare(submitMode, "email", submitMode === "sign-up" ? AUTH_ENDPOINTS.signUp : AUTH_ENDPOINTS.signIn);
+      const attempt = preparePrimaryAttempt();
       const path = submitMode === "sign-up" && pendingInvitationId
         ? `${attempt.endpoint}?invite=${encodeURIComponent(pendingInvitationId)}`
         : attempt.endpoint;
@@ -824,7 +834,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       const { response, payload } = await attemptRequest(attempt, {
         method: "POST",
         body: JSON.stringify(body)
-      }, { path, event: "den_auth_submitted" });
+      }, { path, event: "den_auth_submitted", primaryCatch });
 
       if (!response.ok) {
         if (response.status === 403 && !isSingleOrgMode && isEmailNotVerifiedError(payload)) {
@@ -843,7 +853,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       const token = getToken(payload);
 
       if (submitMode === "sign-up" && !token && signUpReturnedVerifiedUser(payload)) {
-        return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload, attempt);
+        return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload, attempt, primaryCatch);
       }
 
       if (submitMode === "sign-up" && !token) {
@@ -855,11 +865,12 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
         });
         return null;
       }
-      return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload, attempt);
+      return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload, attempt, primaryCatch);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown network error";
       setAuthError(message);
       setSignupPasswordFeedback([]);
+      primaryCatch.emit(preparePrimaryAttempt);
       return null;
     } finally {
       setAuthBusy(false);
