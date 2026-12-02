@@ -17,12 +17,12 @@ export const homeFaq: FaqEntry[] = [
   {
     question: "How is OpenWork different from Claude Cowork?",
     answer:
-      "OpenWork is open source, works with 50+ LLMs from any provider instead of a single vendor, and runs locally so your files stay on your machine. Teams can package skills, MCP servers, plugins, and configs into a single link that teammates import in one click."
+      "OpenWork is open source and works with 50+ LLMs from any provider instead of a single vendor. Teams can package skills, MCP servers, plugins, and configs into a single link that teammates import in one click."
   },
   {
     question: "Which AI models does OpenWork support?",
     answer:
-      "Any model OpenCode supports — OpenAI, Anthropic, Google, and local models across 50+ providers. You connect your own API keys, or use a managed provider on the cloud plans."
+      "Any model OpenCode supports — OpenAI, Anthropic, Google, and open-weight models through Ollama across 50+ providers. You connect your own API keys, or use a managed provider on the cloud plans."
   },
   {
     question: "Does OpenWork send my files to the cloud?",
@@ -73,17 +73,17 @@ export const desktopFaq: FaqEntry[] = [
   {
     question: "Is the OpenWork desktop app free?",
     answer:
-      "Yes. The desktop app is free and open source under the MIT license. You bring your own model: a provider API key, a ChatGPT sign-in, or a local model."
+      "Yes. The desktop app is free and open source under the MIT license. You bring your own model: a provider API key, a ChatGPT sign-in, or an open-weight model through Ollama."
   },
   {
     question: "Do I need an account?",
     answer:
-      "No. Chat on your files, your own models, local skills, and custom MCP servers all work signed out. Signing in to OpenWork Cloud is optional and adds automations, shared skills, and the connections your team shares."
+      "No. Chat on your files, your own models, workspace skills, and custom MCP servers all work signed out. Signing in to OpenWork Cloud is optional and adds automations, shared skills, and the connections your team shares."
   },
   {
     question: "Does OpenWork send my files to the cloud?",
     answer:
-      "No. In desktop mode your files stay on your computer, and prompts go directly to the model provider you choose. With a local model, prompts stay on your computer too."
+      "No. In desktop mode your files stay on your computer, and prompts go directly to the model provider you choose. With a model you run through Ollama, prompts stay on your computer too."
   },
   {
     question: "Which operating systems does it run on?",
@@ -93,7 +93,7 @@ export const desktopFaq: FaqEntry[] = [
   {
     question: "Which models can I use?",
     answer:
-      "Any model OpenCode supports: Claude, GPT, Gemini, Mistral, and local models through Ollama, LM Studio, or any OpenAI-compatible server, across 50+ providers."
+      "Any model OpenCode supports: Claude, GPT, Gemini, Mistral, and open-weight models through Ollama, LM Studio, or any OpenAI-compatible server, across 50+ providers."
   },
   {
     question: "Do I need to be technical to use it?",

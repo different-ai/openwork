@@ -17,7 +17,7 @@ export const enterpriseFaq = [
   {
     question: "Does company data leave the employee's computer?",
     answer:
-      "In the local desktop model-gateway setup, files and the workspace stay on the employee's computer. Prompts, responses, and file content included as model context travel through the gateway to the selected model provider. Local-first does not mean remote inference never sees company data. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows to review."
+      "In the desktop model-gateway setup, files and the workspace stay on the employee's computer. Prompts, responses, and file content included as model context travel through the gateway to the selected model provider. Keeping files on the computer does not mean remote inference never sees company data. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows to review."
   },
   {
     question: "How would an enterprise rollout work?",
@@ -27,6 +27,6 @@ export const enterpriseFaq = [
   {
     question: "Can we self-host or use a managed deployment?",
     answer:
-      "OpenWork offers a local-first desktop app, an organizational control plane, and self-hosted deployment options. Discuss managed private deployment requirements with the team, or review the source and deployment documentation. The right setup depends on your infrastructure, identity provider, approved model providers, and operational responsibilities."
+      "OpenWork offers a desktop app that keeps files on the computer, an organizational control plane, and self-hosted deployment options. Discuss managed private deployment requirements with the team, or review the source and deployment documentation. The right setup depends on your infrastructure, identity provider, approved model providers, and operational responsibilities."
   }
 ];

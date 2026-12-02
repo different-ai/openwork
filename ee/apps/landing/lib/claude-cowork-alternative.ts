@@ -9,13 +9,13 @@ export const MIGRATION_GUIDE_PATH = "/docs/start-here/migrate-from-claude-cowork
 export const claudeCoworkAlternativeHeading = "The free, open-source alternative to Claude Cowork";
 
 export const claudeCoworkAlternativeAnswer =
-  "Any model, your own keys, files that stay on your machine. Free for macOS, Windows, and Linux.";
+  "Any model, your own keys, skills your whole team shares. Free for macOS, Windows, and Linux.";
 
 export const alternativeCards: CompareCard[] = [
   {
     icon: "cpu",
-    title: "Run local models with Ollama or LM Studio",
-    link: { label: "Add a local model", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
+    title: "Run open-weight models with Ollama or LM Studio",
+    link: { label: "Add Ollama or a custom model", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
   },
   {
     icon: "key",
@@ -176,7 +176,7 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
     answer: "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux."
   },
   {
-    question: "Does OpenWork work with local models?",
+    question: "Does OpenWork work with Ollama and open-weight models?",
     answer: "Yes. Use Ollama, LM Studio, or any OpenAI-compatible server, and nothing leaves your computer."
   },
   {
@@ -189,7 +189,7 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
   },
   {
     question: "Do my files stay on my computer?",
-    answer: "Yes. In desktop mode files stay local and prompts go straight to the provider you pick."
+    answer: "Yes. In desktop mode files stay on your computer and prompts go straight to the provider you pick."
   },
   {
     question: "How do I migrate from Claude Cowork?",

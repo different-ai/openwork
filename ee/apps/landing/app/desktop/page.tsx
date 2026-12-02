@@ -32,7 +32,7 @@ const BREW_COMMAND = "brew install --cask openwork";
 export const metadata: Metadata = withSocialMetadata({
   title: "OpenWork Desktop — an AI agent for your files, on your computer",
   description:
-    "The free, open-source OpenWork desktop app for macOS, Windows and Linux. Chat on your own files with any model. Your files stay on your computer. No account needed.",
+    "The free, open-source OpenWork desktop app for macOS, Windows and Linux. Chat on your own files with any model, and share skills with your team. No account needed to start.",
   alternates: { canonical: "/desktop" }
 });
 
@@ -41,7 +41,7 @@ const desktopSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork Desktop",
   description:
-    "Free, open-source desktop app for doing work with AI agents on your own files. Runs on macOS, Windows, and Linux with 50+ model providers, local models, and your own API keys.",
+    "Free, open-source desktop app for doing work with AI agents on your own files. Runs on macOS, Windows, and Linux with 50+ model providers, Ollama, and your own API keys.",
   url: "https://openworklabs.com/desktop",
   downloadUrl: "https://openworklabs.com/download",
   applicationCategory: "BusinessApplication",
@@ -90,7 +90,7 @@ const PLATFORMS: Platform[] = [
 
 const SIGNED_OUT = [
   "Chat on your files in the folders you allow",
-  "Your own models: API keys, a ChatGPT sign-in or a local model",
+  "Your own models: API keys, a ChatGPT sign-in or Ollama",
   "Skills saved in your workspace",
   "Your own MCP servers"
 ];
@@ -116,7 +116,7 @@ export default async function DesktopPage() {
         label="Desktop App"
         badge="Free and open source"
         lines={["An AI agent for your files.", "On your own computer."]}
-        sub="OpenWork runs on Mac, Windows and Linux with the model you choose. Your files stay on your computer. No account needed."
+        sub="OpenWork runs on Mac, Windows and Linux with the model you choose. Start without an account, and sign in to use what your team shares."
         actions={
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -151,7 +151,7 @@ export default async function DesktopPage() {
           <LpStepCard>
             <ModelRow mark={<BrandLogo name="openai" className="h-4 w-4 text-[#111]" />} label="Sign in with ChatGPT" />
             <ModelRow mark={<BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" />} label="Add an API key" />
-            <ModelRow mark={<TerminalMark className="h-4 w-4" />} label="Use a local model" />
+            <ModelRow mark={<TerminalMark className="h-4 w-4" />} label="Use Ollama" />
           </LpStepCard>
         </LpStep>
         <LpStep number="03" title="Run a task">
@@ -183,7 +183,7 @@ export default async function DesktopPage() {
             The agent opens pages, clicks, fills forms and reads what is there. Take over at any time to sign in yourself.
           </LpFact>
           <LpFact title="Any model">
-            Claude, GPT, Gemini, Mistral, or a local model through Ollama or LM Studio. 50+ providers.
+            Claude, GPT, Gemini, Mistral, or an open-weight model through Ollama or LM Studio. 50+ providers.
           </LpFact>
           <LpFact title="Your tools">
             Add MCP servers for the services you use, or connect your team&apos;s through the MCP Gateway.
@@ -194,9 +194,9 @@ export default async function DesktopPage() {
       <section aria-labelledby="local-heading" className="mt-24 md:mt-28">
         <LpProductHeading
           id="local-heading"
-          label="Local first"
+          label="Your data"
           lines={["Your files stay on your computer."]}
-          aside="Prompts go straight from the app to the model provider you choose. With a local model, they stay on your computer too."
+          aside="Prompts go straight from the app to the model provider you choose. With Ollama, they stay on your computer too."
           size="small"
         />
         <div className="mt-8 flex flex-col items-stretch gap-6 rounded-[20px] bg-[var(--lp-tonal)] p-5 md:p-8 lg:flex-row lg:items-center lg:gap-0">
@@ -247,7 +247,7 @@ export default async function DesktopPage() {
         <LpProductHeading
           id="account-heading"
           label="Signing in"
-          lines={["Everything local works signed out."]}
+          lines={["Your files, models and skills work signed out."]}
           aside="Signing in to a model provider is separate from signing in to OpenWork Cloud."
           size="small"
         />

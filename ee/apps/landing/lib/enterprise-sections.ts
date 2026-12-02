@@ -69,11 +69,11 @@ export const enterpriseDataPath = {
 export const enterpriseDataBoundary: EnterpriseFact[] = [
   {
     title: "On the employee’s computer",
-    detail: "In the local desktop setup, files and the workspace stay on the computer. SSO configuration and model traffic leave it, not a copy of the workspace."
+    detail: "In the desktop setup, files and the workspace stay on the computer. SSO configuration and model traffic leave it, not a copy of the workspace."
   },
   {
     title: "Through the model path",
-    detail: "Prompts, responses, and file content selected as context travel through the gateway to your provider. Local-first does not mean a remote model never sees company data."
+    detail: "Prompts, responses, and file content selected as context travel through the gateway to your provider. Keeping files on the computer does not mean a remote model never sees company data."
   },
   {
     title: "Other data flows",
@@ -90,7 +90,7 @@ export type EnterpriseDeployment = EnterpriseFact & {
 export const enterpriseDeployments: EnterpriseDeployment[] = [
   {
     label: "macOS, Windows, and Linux",
-    title: "Local-first desktop",
+    title: "Desktop app, files on the device",
     detail: "Start with a per-user install and connect the organization’s approved services.",
     href: "/download",
     link: "Download OpenWork"

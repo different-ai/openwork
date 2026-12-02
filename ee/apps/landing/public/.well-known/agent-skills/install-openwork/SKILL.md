@@ -5,7 +5,7 @@ description: Install the free OpenWork desktop app on macOS, Windows, or Linux a
 
 # Install OpenWork
 
-OpenWork is a free, open-source desktop app for doing work with AI agents on local files. No account is needed.
+OpenWork is a free, open-source desktop app for doing work with AI agents on your files. No account is needed.
 
 Never run `npx openwork` or `npm install openwork`. The npm package named `openwork` is a different project.
 
@@ -46,7 +46,7 @@ chmod +x ~/OpenWork.AppImage
 
 1. Open OpenWork (`open -a OpenWork` on macOS).
 2. Pick a folder. OpenWork only works in folders the user authorizes.
-3. Choose a model: sign in with ChatGPT, add an API key, or use a local model.
+3. Choose a model: sign in with ChatGPT, add an API key, or use Ollama.
 4. Run a first task, for example "Summarize this folder."
 
 Guide: https://openworklabs.com/docs/desktop-app/first-task
