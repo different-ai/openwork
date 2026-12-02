@@ -91,6 +91,7 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
   const [workspaceNotice, setWorkspaceNotice] = useState<string | undefined>();
   useEffect(() => { setWorkspaceNotice(undefined); }, [chat]);
   const [error, setError] = useState<string | null>(null);
+  const [imageUpdateRequired, setImageUpdateRequired] = useState(false);
   const [revision, setRevision] = useState(0);
   const [changing, setChanging] = useState(false);
   const [rebuilt, setRebuilt] = useState(false);
@@ -139,7 +140,7 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
     const target = screen.current;
     if (!target || paused || away) return;
     setSnapshot(previewEnabled ? lastFrame(glimpseKey(chat, view, frameTask)) : null);
-    setError(null); setConnected(false); setReconnecting(false); setUpdating(false); setStarting(false); setStream(null);
+    setError(null); setImageUpdateRequired(false); setConnected(false); setReconnecting(false); setUpdating(false); setStarting(false); setStream(null);
     const disconnect = connectDesktopViewer(target, host, { view, control, chat, wake: true }, {
       paused: () => { setReplacing(false); setPaused(true); },
       agentPaused: setAgentPaused,
@@ -149,7 +150,8 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
       reconnecting: () => { if (previewEnabled && !deniedRef.current) { captureFrame(target, captureKey.current); setSnapshot(lastFrame(glimpseKey(chat, view, frameTask))); } setConnected(false); setReconnecting(true); },
       updating: () => { setConnected(false); setUpdating(true); },
       replacing: () => { setConnected(false); setReplacing(true); },
-      failed: (message, blocked = false) => {
+      failed: (message, blocked = false, code) => {
+        setImageUpdateRequired(code === "differently_image_update_required");
         if (blocked) { deniedRef.current = true; setDenied(true); setSnapshot(null); setLivePage(null); setStream(null); }
         setConnected(false); setUpdating(false); setReplacing(false); setStarting(false); setError(message);
       },
@@ -257,7 +259,7 @@ export function WorkbotComputer({ onTeachingChange, onRun, canTeach = true, teac
         <p role={paused || error ? "alert" : "status"} className="text-[14px] text-[var(--wb-text)]">{error ?? (paused ? "The browser is paused. Resume to keep browsing." : replacing ? REPLACING_NOTICE : "Your computer is taking longer than usual to start. Keep waiting, or rebuild it.")}</p>
         <div className="flex flex-wrap items-center justify-center gap-1">
           {!paused && !error ? null : <button type="button" className={button} disabled={changing} onClick={() => paused ? void action("resume") : setRevision(current => current + 1)}>{paused ? <Play size={14} aria-hidden /> : <RotateCw size={14} aria-hidden />}{paused ? "Resume" : "Reconnect"}</button>}
-          {paused || denied || (replacing && !error) ? null : <RebuildComputer disabled={changing} onRebuild={() => void action("rebuild")} />}
+          {paused || denied || imageUpdateRequired || (replacing && !error) ? null : <RebuildComputer disabled={changing} onRebuild={() => void action("rebuild")} />}
         </div>
       </div> : null}
       {!denied && teachable && <div hidden={view !== "browser"} style={{ display: view === "browser" ? undefined : "none" }} className={TEACHING_WINDOW_PLACEMENT}><WorkbotTeaching open={teachOpen} onOpenChange={setTeachOpen} suspended={paused} onResume={() => void action("resume")} liveTabs={frontId && livePage?.tabs?.length ? { frontId, tabs: livePage.tabs.map(tab => ({ id: tab.id, label: tabTitle(tab) })) } : undefined} onShowTab={stream ? id => stream.tab("activate", id) : undefined} onTeachingChange={teachingChange} onTakeControl={() => setControl(true)} onRun={onRun ? async text => { if (!await action("continue")) throw new Error("Hand back browser control to Workbot before starting the run. Your inputs are still here."); await onRun(text); } : undefined} /></div>}
@@ -280,7 +282,7 @@ type ViewerEvents = {
   replacing?(): void;
   starting?(): void;
   workspaceNotice?(notice?: string): void;
-  failed(message: string, denied?: boolean): void;
+  failed(message: string, denied?: boolean, code?: string): void;
   page?(page: ScreencastPage): void;
   stream?(stream: ScreencastViewer | null): void;
 };
@@ -355,7 +357,8 @@ export function connectDesktopViewer(target: HTMLElement, host: ReturnType<typeo
           retry = setTimeout(() => void connect(), 3_000);
           return;
         }
-        events.failed(errorMessage(payload, response.status === 403 ? "Computer access is off for your organization." : "Your computer is unavailable. Try reconnecting."));
+        const code = typeof payload === "object" && payload !== null && "error" in payload && typeof payload.error === "string" ? payload.error : undefined;
+        events.failed(errorMessage(payload, response.status === 403 ? "Computer access is off for your organization." : "Your computer is unavailable. Try reconnecting."), false, code);
         return;
       }
       const session = viewerSchema.parse(payload);
