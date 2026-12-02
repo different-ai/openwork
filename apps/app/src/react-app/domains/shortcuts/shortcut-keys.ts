@@ -20,7 +20,7 @@ export function resolveShortcutOs(
   return "other";
 }
 
-function keyFromEvent(event: ShortcutKeyEvent): string | null {
+export function keyFromEvent(event: ShortcutKeyEvent): string | null {
   const code = event.code ?? "";
   const letter = /^Key([A-Z])$/.exec(code);
   if (letter?.[1]) return letter[1];
