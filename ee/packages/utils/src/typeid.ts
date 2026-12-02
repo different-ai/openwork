@@ -176,6 +176,7 @@ export const idTypesMapNameToPrefix = {
   managedOpencodeConfigDelivery: "mod",
   listener: "lsn",
   listenerDelivery: "lsd",
+  memberNotification: "ntf",
   toolPermissionRule: "tpr",
   toolApproval: "tpa",
   cloudCodingInstallation: "cdi",

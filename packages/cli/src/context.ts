@@ -79,6 +79,10 @@ export type Flags = {
   rule?: string
   challenge?: string
   approval?: string
+  link?: string
+  via?: string
+  key?: string
+  urgent?: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

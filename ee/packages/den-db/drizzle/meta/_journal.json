@@ -1716,6 +1716,13 @@
       "when": 1796244373787,
       "tag": "0245_mcp_event_poll_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 246,
+      "version": "5",
+      "when": 1796247997244,
+      "tag": "0246_member_notification",
+      "breakpoints": true
     }
   ]
 }

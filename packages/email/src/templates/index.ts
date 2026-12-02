@@ -1,6 +1,7 @@
 import { createElement, type ReactElement } from "react"
 import { CloudCodingLinkGithub, type CloudCodingLinkGithubProps } from "./cloud-coding-link-github.js"
 import { CloudCodingAdminRequest, type CloudCodingAdminRequestProps } from "./cloud-coding-admin-request.js"
+import { NotificationEmail, type NotificationEmailProps } from "./notification.js"
 import { DownloadLinkEmail, type DownloadLinkEmailProps } from "./download-link.js"
 import { FeedbackEmail, type FeedbackEmailProps } from "./feedback.js"
 import { ClaimReminderEmail, TeamNudgeEmail, type ClaimReminderEmailProps, type TeamNudgeEmailProps } from "./lifecycle-reminders.js"
@@ -10,6 +11,7 @@ import { VerificationEmail, type VerificationEmailProps } from "./verification.j
 
 export type { DownloadLinkEmailProps } from "./download-link.js"
 export type { FeedbackEmailProps } from "./feedback.js"
+export type { NotificationEmailProps } from "./notification.js"
 export type { ClaimReminderEmailProps, TeamNudgeEmailProps } from "./lifecycle-reminders.js"
 export type { OrganizationInviteEmailProps } from "./organization-invite.js"
 export type { PasswordResetEmailProps } from "./password-reset.js"
@@ -25,6 +27,7 @@ export type EmailTemplateProps = {
   cloudCodingLinkGithub: CloudCodingLinkGithubProps
   cloudCodingAdminRequest: CloudCodingAdminRequestProps
   teamNudge: TeamNudgeEmailProps
+  notification: NotificationEmailProps
 }
 
 export type EmailTemplate = keyof EmailTemplateProps
@@ -39,6 +42,7 @@ export const emailSubjects: { [Template in EmailTemplate]: (props: EmailTemplate
   cloudCodingLinkGithub: () => "Link your GitHub account",
   cloudCodingAdminRequest: ({ requesterName }) => `${requesterName} asked to use Cloud coding`,
   teamNudge: ({ organizationName }) => `Bring your team into ${organizationName}`,
+  notification: ({ title }) => title,
 }
 
 export const emailReplyTo: { [Template in EmailTemplate]: (props: EmailTemplateProps[Template]) => string | undefined } = {
@@ -51,6 +55,7 @@ export const emailReplyTo: { [Template in EmailTemplate]: (props: EmailTemplateP
   cloudCodingLinkGithub: () => undefined,
   cloudCodingAdminRequest: () => undefined,
   teamNudge: () => undefined,
+  notification: () => undefined,
 }
 
 const emailRenderers: { [Template in EmailTemplate]: (props: EmailTemplateProps[Template]) => ReactElement } = {
@@ -63,6 +68,7 @@ const emailRenderers: { [Template in EmailTemplate]: (props: EmailTemplateProps[
   cloudCodingLinkGithub: (props) => createElement(CloudCodingLinkGithub, props),
   cloudCodingAdminRequest: (props) => createElement(CloudCodingAdminRequest, props),
   teamNudge: (props) => createElement(TeamNudgeEmail, props),
+  notification: (props) => createElement(NotificationEmail, props),
 }
 
 export function renderEmailTemplate<Template extends EmailTemplate>(

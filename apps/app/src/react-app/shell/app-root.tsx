@@ -40,6 +40,7 @@ import { ChatDeepLinkListener } from "./chat-deep-link-listener";
 import { NewProvidersListener } from "./new-providers-listener";
 import { LowStorageNotifier } from "./low-storage-notifier";
 import { AutomationFailureNotifier } from "@/react-app/domains/automations/automation-failure-notifier";
+import { NotifyDesktopWatcher } from "./notify-desktop-watcher";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
 import { useVisualViewportInset } from "../../hooks/use-visual-viewport-inset";
@@ -629,6 +630,7 @@ export function AppRoot() {
       </DevProfiler>
       <NewProvidersListener />
       <AutomationFailureNotifier />
+      <NotifyDesktopWatcher />
       <LowStorageNotifier />
       <DevProfilerOverlay />
       <ReactRenderWatchdogOverlay />
