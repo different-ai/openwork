@@ -53,17 +53,21 @@ test("fresh verification refuses an unreachable Den and never bypasses existing 
   const f = await fixture();
   let restricted = false;
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: () => {
-    return Response.json({ agentPermissions: { rules: restricted ? [{ action: "edit", resource: "*", effect: "deny", source: "Test policy" }] : [] } });
+    return Response.json({ localSandboxToolchain: true, agentPermissions: { rules: restricted ? [{ action: "edit", resource: "*", effect: "deny", source: "Test policy" }] : [] } });
   } });
   const policy = managedDesktopPolicy(f.config, { sandboxFreshnessMs: 0 });
   try {
     await policy.setSession({ baseUrl: `http://127.0.0.1:${den.port}`, orgId: "org_test", token: "fixture-token" });
     await policy.current();
-    expect((await policy.localSandboxAccess()).enabled).toBe(true);
+    expect(await policy.localSandboxAccess()).toMatchObject({ enabled: true, localSandboxToolchain: true });
     restricted = true;
-    expect((await policy.localSandboxAccess()).enabled).toBe(false);
+    const restrictedAccess = await policy.localSandboxAccess();
+    expect(restrictedAccess.enabled).toBe(false);
+    expect(restrictedAccess.localSandboxToolchain).not.toBe(true);
     await den.stop();
-    expect((await policy.localSandboxAccess()).enabled).toBe(false);
+    const offline = await policy.localSandboxAccess();
+    expect(offline.enabled).toBe(false);
+    expect(offline.localSandboxToolchain).not.toBe(true);
   } finally { await policy.clearSession(); await den.stop(); await f.cleanup(); }
 });
 
@@ -80,6 +84,27 @@ test("refused access never constructs a provider; malformed and unauthorized dir
     await expect(runtime.execute(f.workspace, "shell", { command: "touch /host-sentinel" })).rejects.toThrow("disabled");
     await expect(runtime.execute(f.external, "shell", { command: "true" })).rejects.toThrow("project folder opened in OpenWork");
     expect(factories).toBe(0);
+  } finally { await runtime.close(); await f.cleanup(); }
+});
+
+test("enabling and rolling back developer tools replaces the guest before the next command", async () => {
+  const f = await fixture();
+  let developerTools = false;
+  const selections: boolean[] = [];
+  const provider = createFakeProvider();
+  const runtime = createLocalSandboxRuntime(f.config, {
+    settings: useSandbox,
+    access: async () => ({ enabled: true, scope: "member", localSandboxToolchain: developerTools }),
+    externalDirectories: async () => ({}),
+    provider: async (_, selected) => { selections.push(selected); return provider; },
+  });
+  try {
+    for (const enabled of [false, false, true, true, false]) {
+      developerTools = enabled;
+      await runtime.execute(f.workspace, "shell", { command: "pwd" });
+    }
+    expect(selections).toEqual([false, true, false]);
+    expect(provider.fake.count("destroy")).toBe(2);
   } finally { await runtime.close(); await f.cleanup(); }
 });
 

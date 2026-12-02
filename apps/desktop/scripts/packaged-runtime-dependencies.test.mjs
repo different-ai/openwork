@@ -75,9 +75,10 @@ async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = 
   await asar.createPackageWithOptions(source, archive, { unpackDir: `${nativeRoot}{,/**}` });
   await archiveWritten(archive);
   const image = Buffer.from("OCI archive fixture");
-  const lock = JSON.parse(files["server/dist/packaged-sandbox-image.json"]);
-  write(root, "sandbox-image/alpine.oci.tar", image);
-  write(root, "sandbox-image/manifest.json", JSON.stringify({ arch: "arm64", manifestDigest: lock.manifests.arm64, reference: `${lock.repository}@${lock.manifests.arm64}`, archiveSha256: `sha256:${createHash("sha256").update(image).digest("hex")}` }));
+  for (const lock of Object.values(JSON.parse(files["server/dist/packaged-sandbox-image.json"]))) {
+    write(root, `sandbox-image/${lock.archive}`, image);
+    write(root, `sandbox-image/${lock.metadata}`, JSON.stringify({ arch: "arm64", manifestDigest: lock.manifests.arm64, reference: `${lock.repository}@${lock.manifests.arm64}`, archiveSha256: `sha256:${createHash("sha256").update(image).digest("hex")}` }));
+  }
   const entries = new Set(asar.listPackage(archive).map((entry) => entry.replaceAll("\\", "/")));
   return { root, archive, entries };
 }
@@ -125,6 +126,12 @@ test("package boundary rejects a damaged bundled guest image archive", async (t)
   const { root, archive, entries } = await fixture(t);
   write(root, "sandbox-image/alpine.oci.tar", "changed archive");
   assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context), /guest image archive integrity mismatch/);
+});
+
+test("package boundary rejects a missing developer image rather than accepting only Alpine", async (t) => {
+  const { root, archive, entries } = await fixture(t);
+  rmSync(join(root, "sandbox-image/developer.oci.tar"));
+  assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context), /developer\.oci\.tar/);
 });
 
 test("package boundary catches original missing lazy workspace adapter", async (t) => {

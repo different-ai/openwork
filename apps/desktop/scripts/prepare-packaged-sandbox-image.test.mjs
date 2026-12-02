@@ -4,10 +4,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { imageLock, preparePackagedSandboxImage } from "./prepare-packaged-sandbox-image.mjs";
+import { imageLocks, preparePackagedSandboxImage } from "./prepare-packaged-sandbox-image.mjs";
 
 const sha = (value) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
-function fixture(t, { corruptLayer = false } = {}) {
+function fixture(t, { corruptLayer = false, profile = "alpine" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pinned-sandbox-image-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = Buffer.from(JSON.stringify({ architecture: "arm64", os: "linux", rootfs: { type: "layers", diff_ids: [] } }));
@@ -15,7 +15,7 @@ function fixture(t, { corruptLayer = false } = {}) {
   const manifest = Buffer.from(JSON.stringify({ schemaVersion: 2, config: { digest: sha(config), size: config.length }, layers: [{ digest: sha(layer), size: layer.length }] }));
   const descriptor = { digest: sha(manifest), size: manifest.length, mediaType: "application/vnd.oci.image.manifest.v1+json", platform: { architecture: "arm64", os: "linux" } };
   const index = Buffer.from(JSON.stringify({ schemaVersion: 2, manifests: [descriptor] }));
-  const lock = { repository: "docker.io/library/alpine", indexDigest: sha(index), manifests: { arm64: sha(manifest) } };
+  const lock = { ...imageLocks[profile], indexDigest: sha(index), manifests: { arm64: sha(manifest) } };
   const responses = new Map([[sha(index), index], [sha(manifest), manifest], [sha(config), config], [sha(layer), corruptLayer ? Buffer.from("tampered") : layer]]);
   const requests = [];
   const fetchUrl = async (url) => {
@@ -28,9 +28,24 @@ function fixture(t, { corruptLayer = false } = {}) {
   return { root, lock, requests, options: { arch: "arm64", fetchUrl, lock } };
 }
 
-test("pinned Alpine manifests specify both Linux guest architectures and immutable digests", () => {
-  assert.equal(imageLock.tag, "3.22");
-  for (const digest of [imageLock.indexDigest, imageLock.manifests.arm64, imageLock.manifests.x64]) assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+test("both guest profiles pin an index and both Linux platform manifests", () => {
+  assert.equal(imageLocks.alpine.tag, "3.22");
+  assert.equal(imageLocks.developer.tag, "bookworm-scm");
+  for (const lock of Object.values(imageLocks)) {
+    for (const digest of [lock.indexDigest, lock.manifests.arm64, lock.manifests.x64]) assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  }
+});
+
+test("developer provisioning uses its own repository and never replaces the Alpine archive", async (t) => {
+  const alpine = fixture(t);
+  const developer = fixture(t, { profile: "developer" });
+  await preparePackagedSandboxImage(alpine.root, alpine.options);
+  const first = readFileSync(join(alpine.root, "alpine.oci.tar"));
+  const metadata = await preparePackagedSandboxImage(alpine.root, developer.options);
+  assert.equal(metadata.archive, "developer.oci.tar");
+  assert.deepEqual(JSON.parse(readFileSync(join(alpine.root, "developer-manifest.json"))), metadata);
+  assert.deepEqual(readFileSync(join(alpine.root, "alpine.oci.tar")), first);
+  assert.ok(developer.requests.every(url => url.includes("library/buildpack-deps")));
 });
 
 test("image provisioning is deterministic and closes over verified manifests, config and layers without host caches", async (t) => {

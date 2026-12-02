@@ -29,6 +29,8 @@ extraResources:
     filter:
       - alpine.oci.tar
       - manifest.json
+      - developer.oci.tar
+      - developer-manifest.json
   - from: .electron-runtime/openwork-sentry.json
     to: openwork-sentry.json
   - from: ../app/dist
