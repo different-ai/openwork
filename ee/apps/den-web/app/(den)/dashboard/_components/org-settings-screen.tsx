@@ -35,6 +35,8 @@ import {
   initialAllowedDesktopVersions,
 } from "./desktop-version-options";
 
+const MANAGED_UPDATES_MIN_DESKTOP_VERSION: string | null = null;
+
 function toggleAllowedDesktopVersion(
   current: string[],
   version: string,
@@ -635,9 +637,15 @@ export function OrgSettingsScreen() {
           <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <div>
               <div className="font-medium text-[var(--dls-text-primary)]">IT-managed updates</div>
-              <p className="text-[13px] text-[var(--dls-text-secondary)]">{access.isAdmin ? "Members’ apps stop updating themselves when this is on. Make sure IT distributes new versions." : "Only organization admins can change this."}</p>
+              <p className="text-[13px] text-[var(--dls-text-secondary)]">{access.isAdmin ? "When this is on, IT must distribute new versions." : "Only organization admins can change this."}</p>
+              <p id="managed-updates-compatibility" className="text-[13px] text-[var(--dls-text-secondary)]">
+                {MANAGED_UPDATES_MIN_DESKTOP_VERSION
+                  ? `Requires OpenWork Desktop ${MANAGED_UPDATES_MIN_DESKTOP_VERSION} or later.`
+                  : "Requires OpenWork Desktop with IT-managed updates support."}{" "}
+                Older desktop versions keep updating themselves.
+              </p>
             </div>
-            <DenSwitch aria-label="IT-managed updates" checked={managedUpdatesDraft}
+            <DenSwitch aria-label="IT-managed updates" aria-describedby="managed-updates-compatibility" checked={managedUpdatesDraft}
               disabled={!canManageDesktopUpdates} onChange={setManagedUpdatesDraft} />
           </div>
           {desktopVersionOptionsError ? <p role="alert" className="border-b border-[var(--den-list-line)] py-3 text-[13px] text-[var(--ow-danger)]">{desktopVersionOptionsError}</p> : null}

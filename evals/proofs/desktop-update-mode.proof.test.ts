@@ -31,6 +31,7 @@ test("an organization admin saves update mode and members receive but cannot edi
   await ownerPage.eventually(() => count(ownerPage, `${switchSelector}[aria-checked="false"]:enabled`), {
     within: 60_000, label: "the owner can enable managed updates", until: value => value === 1,
   });
+  await owner.see({ text: /Older desktop versions keep updating themselves\./ });
   await owner.click({ role: "switch", label: "IT-managed updates" });
   await owner.click({ role: "button", label: "Save changes" });
   const response = await probe.eventually(() => probe.api(world.den.members.member, "/v1/me/desktop-config"), {
