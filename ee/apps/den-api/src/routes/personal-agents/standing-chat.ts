@@ -88,7 +88,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
     summary: "Download a file created in your private chat with an agent",
     description: "Streams one kept artifact file produced in the signed-in member's standing chat with the agent.",
     responses: {
-      200: { description: "File bytes." },
+      200: { description: "File bytes in the artifact's media type.", content: { "*/*": { schema: { type: "string", format: "binary" } } } },
       404: jsonResponse("Not found.", notFoundSchema),
     },
   }), orgMemberRoute(), gate, artifactsGate, paramValidator(fileParams), async (c) => {
@@ -137,7 +137,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
     summary: "Read one rendered preview page image for an agent chat file",
     description: "Streams a rendered PNG page image for a PDF, document, or slide deck created in the signed-in member's standing chat.",
     responses: {
-      200: { description: "PNG preview image." },
+      200: { description: "PNG preview image.", content: { "image/png": { schema: { type: "string", format: "binary" } } } },
       404: jsonResponse("Not found.", notFoundSchema),
     },
   }), orgMemberRoute(), gate, artifactsGate, paramValidator(previewPageParams), async (c) => {

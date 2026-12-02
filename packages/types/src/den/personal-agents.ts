@@ -358,8 +358,8 @@ export const personalAgentArtifactSchema = z.object({
   name: z.string().min(1).max(255),
   mediaType: z.string().min(1).max(200),
   size: z.number().int().nonnegative(),
-  updatedAt: z.number().int().nonnegative().optional(),
-})
+  updatedAt: z.number().int().nonnegative().optional().describe("Modification time in Unix milliseconds, as returned by the file runtime."),
+}).meta({ ref: "PersonalAgentArtifact" })
 export type PersonalAgentArtifact = z.infer<typeof personalAgentArtifactSchema>
 
 export const personalAgentFilePreviewManifestSchema = z.object({
