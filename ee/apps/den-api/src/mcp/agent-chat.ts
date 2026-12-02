@@ -77,6 +77,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       ...AGENT_CHAT_SOURCES,
       ...(organizationFeatures.conversationMentions ? ["remoteSession" as const] : []),
       ...(cloudCodingOn ? ["cloudCoding" as const] : []),
+      ...(organizationFeatures.personalAgents && organizationFeatures.agentSlackDm ? ["slackSendAsBot" as const] : []),
     ]
     const auditPrincipal = mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) })
     const artifactsEnabled = Boolean(organizationFeatures.personalAgents && env.appMcpServersEnabled)

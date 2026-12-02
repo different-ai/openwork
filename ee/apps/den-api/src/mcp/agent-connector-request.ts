@@ -14,11 +14,13 @@ import {
   COMPUTER_CONNECTION_NAME,
   COMPUTER_CONNECTION_TOOLS,
   HARNESS_FEEDBACK_AGENT_TOOLS,
+  SLACK_DM_AGENT_TOOLS,
   listRequestablePersonalAgentConnections,
   normalizedPersonalAgentConnectorName,
   personalAgentCloudCodingOffered,
   personalAgentComputerOffered,
   personalAgentConnectorAccess,
+  personalAgentSlackDmOffered,
 } from "../personal-agents/connector-access.js"
 import { harnessFeedbackReadAvailableForMember } from "./harness-feedback-capabilities.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
@@ -65,9 +67,10 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
         context: agentApprovalContext(execContext, execution),
       })
     : undefined
-  const [computerOffered, cloudCodingOffered, harnessFeedbackOffered, external, native, skills] = await Promise.all([
+  const [computerOffered, cloudCodingOffered, slackDmOffered, harnessFeedbackOffered, external, native, skills] = await Promise.all([
     personalAgentComputerOffered(ctx.organizationId),
     personalAgentCloudCodingOffered(ctx.organizationId, ctx.principal.userId),
+    personalAgentSlackDmOffered(ctx.organizationId, ctx.principal.userId),
     harnessFeedbackReadAvailableForMember({
       organizationId: ctx.organizationId,
       memberId: member.orgMembershipId,
@@ -103,6 +106,7 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
             ...openWorkConnectionTools(openWorkOperations(ctx)),
             ...(ctx.conversationMentionsEnabled ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
             ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
+            ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
           ],
         }]
       : []),
