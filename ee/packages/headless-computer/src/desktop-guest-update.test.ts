@@ -68,7 +68,7 @@ function computer(t: TestContext, input: { answering: boolean; jobs?: number; in
   })
   t.mock.method(console, "log", (line: unknown) => { lines.push(String(line)) })
   /** A runner process: an idle chat's cell leaves memory, so its pause usually runs in one that never saw the computer. */
-  const process = () => new Computers({ provider, idlePauseMs: 60_000, keepDays: 1, desktop: true }, { readFile: async () => ({ text: "" }) })
+  const process = (providerManagedLifecycle = false) => new Computers({ provider, idlePauseMs: 60_000, keepDays: 1, desktop: true, providerManagedLifecycle }, { readFile: async () => ({ text: "" }) })
   const state = () => provider.fake.sandboxes().at(-1)?.state
   return { vm, steps, lines, gate, process, state }
 }
@@ -82,6 +82,18 @@ test("an older guest on this runner's image is installed first, then started onc
     assert.deepEqual([f.vm.installed, f.vm.running], [GUEST, GUEST])
     await computers.delete("first-use")
   }
+})
+
+test("a provider-managed computer updates a compatible guest in place and refuses destructive rebuild", async t => {
+  const f = computer(t, { answering: true })
+  const computers = f.process(true)
+  const original = await computers.vm("pilot")
+  assert.equal((await computers.desktopRun("pilot", browse)).isError, false)
+  assert.deepEqual(f.steps, ["look", "install", "start", "task"])
+  await assert.rejects(computers.desktopAction("pilot", "rebuild"), /recover this Differently computer/)
+  assert.deepEqual((await computers.vm("pilot")).ref, original.ref)
+  assert.equal(f.state(), "running")
+  await computers.delete("pilot")
 })
 
 test("an idle computer gets this runner's guest before it pauses, so its next use finds it ready", async t => {

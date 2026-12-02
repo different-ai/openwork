@@ -227,6 +227,9 @@ export function createApp(input: {
       if (c.req.param("operation") === "action" && input.computer?.desktopAction) {
         const body = z.object({ action: z.enum(["continue", "pause", "resume", "rebuild"]) }).strict().safeParse(raw)
         if (!body.success) return c.json({ error: "invalid_request" }, 400)
+        if (body.data.action === "rebuild" && store.workbotComputerBinding(session.id)?.startsWith("differently:")) {
+          return c.json({ error: "differently_image_update_required" }, 409)
+        }
         return c.json(await input.computer.desktopAction(session.id, body.data.action))
       }
       return c.json({ error: "desktop_not_configured" }, 409)
@@ -235,7 +238,7 @@ export function createApp(input: {
       if (store.workbotComputerBinding(session.id)?.startsWith("differently:") && typeof error === "object" && error !== null) {
         if ("code" in error && error.code === "capacity") return c.json({ error: "differently_capacity" }, 409)
         if ("code" in error && error.code === "auth") return c.json({ error: "differently_connection" }, 409)
-        if ("desktopCode" in error && error.desktopCode === "desktop_outdated") return c.json({ error: "differently_connection" }, 409)
+        if ("desktopCode" in error && error.desktopCode === "desktop_outdated") return c.json({ error: "differently_image_update_required" }, 409)
       }
       const code = typeof error === "object" && error !== null && "desktopCode" in error && (error.desktopCode === "desktop_outdated" || error.desktopCode === "desktop_unresponsive" || error.desktopCode === "desktop_updating" || error.desktopCode === "desktop_replacing") ? error.desktopCode : "desktop_unavailable"
       console.error("[headless-runner] desktop failed", { sessionId: session.id, operation: c.req.param("operation"), code, error: error instanceof Error ? error.message : "unknown" })

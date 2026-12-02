@@ -316,6 +316,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (code === "differently_workspace_create_unknown") return c.json({ error: code, message: "Differently may have created this workspace. Ask your workspace admin to check the project before opening again." }, 409)
     if (code === "differently_workspace_pending") return c.json({ error: code, message: "Your workspace may still be opening. Try again to follow the same operation." }, 409)
     if (code === "differently_workspace_failed") return c.json({ error: code, message: "Differently couldn't open your workspace. Retry or ask your workspace admin to check placement and the last checkpoint." }, 409)
+    if (code === "differently_image_update_required") return c.json({ error: code, message: "This computer needs a new desktop image. Ask your workspace admin to publish it in Differently and recover your workspace." }, 409)
     if (code === "differently_capacity") return c.json({ error: code, message: "Differently could not place your computer. Ask your workspace admin to check project quota and eligible pools." }, 409)
     if (code === "differently_connection") return c.json({ error: code, message: "Ask your workspace admin to check the Differently project key, template and pool capabilities." }, 409)
     if (code === "differently_disabled") return c.json({ error: code, message: "New Differently computers are turned off. Ask your workspace admin to check the pilot rollout." }, 409)

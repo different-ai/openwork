@@ -26,6 +26,16 @@ Standalone project storage exposes allocations, verified file versions, signed u
 - Persist the connection, workspace, active sandbox and pending move in the conversation's server-side binding. Reserve the move before submitting it to Differently. Prevent new source work while the move is pending. Keep the source binding until destination restore is confirmed, then publish the new sandbox and link together. A failure keeps the source or the last committed checkpoint available for recovery.
 - Apply rollout and compatibility checks to new moves. A disabled flag still permits reopening, reconciling in-flight moves, and cleanup. Keep the existing computer flow on older endpoints.
 
+## Workbot file access while the computer is stopped
+
+Use a conversation's Differently storage allocation as the durable project file tree. Workbot should list and read the last verified version with the project-scoped storage API. Show its save time because the guest can have newer, uncheckpointed edits. Scope this to the project directory and keep conversation attachments and saved outputs in OpenWork's existing Files store.
+
+Differently `pre-release` at `d96dac1dee76ee1bbdc24df0f49de34d3a49ed33` supports versioned reads and writes without compute for standalone allocations. The public write route refuses an allocation assigned to a workspace writer, even while that sandbox is stopped. Detaching storage requires the sandbox to have ended and marks that workspace storage-detached. The current OpenWork pilot creates a workspace without a storage allocation.
+
+The shared editing path needs a Differently operation that lets Workbot commit against an expected saved version while no guest can write, with an explicit conflict if the version changed. The next workspace open must apply that committed version before guest writes resume, including when the runtime can resume the original sandbox from memory. Preserve the previous version for recovery. OpenWork should address the allocation through its server-side conversation binding and use project-scoped permissions for reads and edits.
+
+Acceptance: create and checkpoint a file in the VM, stop it, then list, read and edit the file from Workbot while the sandbox stays stopped and no replacement starts. Open the computer and compare the file digest against the offline edit. Verify a concurrent checkpoint or stale edit returns a conflict, that unrelated VM files stay out of the shared view, and that conversation Files downloads still work.
+
 ## Cloud and self-hosted pilot setup
 
 Cloud operators can enable `portableWorkbotWorkspaces` for the selected test organization under **Admin → Organizations → Features**. A self-hosted pilot operator can set Helm `config.features.portableWorkbotWorkspaces` to true on the pilot installation. Configure one Differently project with Azure and GCP pools, an approved Workbot template, an immutable seed version, and a project-scoped key stored server-side. Verify both pools support the workspace operations before allowing a move.
