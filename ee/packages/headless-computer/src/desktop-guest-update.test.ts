@@ -16,7 +16,7 @@ const IMAGE = identity.image.trim()
 const GUEST = identity.guest.trim()
 const OLDER_GUEST = "f".repeat(64)
 /** What a desktop on this runner's image answers a health check with while it runs `guest` (desktop-bridge.py). */
-const versionOf = (guest: string) => createHash("sha256").update(`${IMAGE}\n`).update(`${guest}\n`).digest("hex")
+const versionOf = (guest: string, image = IMAGE) => createHash("sha256").update(`${image}\n`).update(`${guest}\n`).digest("hex")
 const browse = { view: "browser", operation: "open", args: {} }
 
 /**
@@ -24,16 +24,17 @@ const browse = { view: "browser", operation: "open", args: {} }
  * `start` refuses a guest that isn't the installed one, `install` replaces the installed guest, and the guest that is
  * running only changes on `start`. `steps` is what the runner asked of it, in order.
  */
-function computer(t: TestContext, input: { answering: boolean; jobs?: number; installFails?: boolean }) {
+function computer(t: TestContext, input: { answering: boolean; jobs?: number; installFails?: boolean; image?: string }) {
   const vm = { installed: OLDER_GUEST, running: input.answering ? OLDER_GUEST as string | null : null }
+  const image = input.image ?? IMAGE
   const steps: string[] = []
   const lines: string[] = []
   /** Held open by a test to keep a command or an install in flight. */
   const gate = { command: Promise.resolve(), install: Promise.resolve() }
   const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" })
   const refuse = (stderr: string) => ({ exitCode: 1, stdout: "", stderr })
-  const health = () => vm.running ? JSON.stringify({ ok: true, version: versionOf(vm.running), protocol: DESKTOP_PROTOCOL }) : ""
-  const versions = () => JSON.stringify({ image: IMAGE, guest: vm.installed })
+  const health = () => vm.running ? JSON.stringify({ ok: true, version: versionOf(vm.running, image), protocol: DESKTOP_PROTOCOL }) : ""
+  const versions = () => JSON.stringify({ image, guest: vm.installed })
   const provider = createFakeProvider({
     capabilities: { platform: { os: "linux", isolation: "microvm" } },
     onOperation(operation) { if (operation.name === "pause") steps.push("pause") },
@@ -45,7 +46,7 @@ function computer(t: TestContext, input: { answering: boolean; jobs?: number; in
       const look = /^health=.* in \*([a-f0-9]{64})\*\) ;;/.exec(command)
       if (look) {
         steps.push("look")
-        return ok(vm.running && versionOf(vm.running) === look[1] ? `${health()}\n` : `${health()}\n${versions()}\n`)
+        return ok(vm.running && versionOf(vm.running, image) === look[1] ? `${health()}\n` : `${health()}\n${versions()}\n`)
       }
       const install = /openwork-desktop-bridge install ([a-f0-9]{64}) ([a-f0-9]{64}) [a-f0-9]{64} < /.exec(command)
       if (install) {
@@ -94,6 +95,16 @@ test("a provider-managed computer updates a compatible guest in place and refuse
   assert.deepEqual((await computers.vm("pilot")).ref, original.ref)
   assert.equal(f.state(), "running")
   await computers.delete("pilot")
+})
+
+test("a provider-managed computer keeps a protocol-compatible older image on reopen", async t => {
+  const f = computer(t, { answering: true, image: "e".repeat(64) })
+  const computers = f.process(true)
+  const original = await computers.vm("existing-image")
+  assert.equal((await computers.desktopRun("existing-image", browse)).isError, false)
+  assert.deepEqual(f.steps, ["look", "task"])
+  assert.deepEqual((await computers.vm("existing-image")).ref, original.ref)
+  await computers.delete("existing-image")
 })
 
 test("an idle computer gets this runner's guest before it pauses, so its next use finds it ready", async t => {

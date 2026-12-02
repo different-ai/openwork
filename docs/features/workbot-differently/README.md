@@ -58,6 +58,10 @@ If there is no Differently deployment yet, the control plane setup happens in Di
 3. Interrupt the first create response. Retry and verify one live sandbox for the conversation. Verify a wrong project key, a missing template, and a pool missing a required capability. Ensure the second organization stays on its existing provider.
 4. Turn the flag off in Den. A new Differently allocation is refused, including when a bound computer has disappeared. Existing Differently computers can reopen, complete an already-admitted create, and be removed. Leave the connection configured until those computers are removed. Changing the configured URL, organization, or project prevents access to old bindings until the original connection is restored.
 
+## Lifecycle coverage
+
+Standalone Differently sandboxes use the installation's lifecycle policy. Portable workspace sandboxes on the checked prerelease support explicit pause, reopen and checkpoint recovery, subject to pool capabilities. Differently disables automatic idle and maximum-run limits for those workspace sandboxes. Workbot leaves that policy with Differently, so automatic idle pause for portable workspaces remains a provider capability gap.
+
 ## Update the computer image
 
 Publish an image containing the matching OpenWork desktop guest and update the Differently template's pool mapping. New allocations and workspace restores use the current mapping. Existing computers can reopen with their installed image while its guest protocol remains compatible. A compatible guest bundle update installs in place when Workbot opens the computer and preserves its sandbox ID.
