@@ -735,9 +735,8 @@ export async function isTrustedCloudMcpEndpointForGlobalPersist(rawUrl: string):
   if (isLoopbackHostname(url.hostname)) return true;
   if (url.protocol !== "https:") return false;
   if (BUILT_IN_CLOUD_MCP_ORIGINS.has(url.origin)) return true;
-  const { readActivatedEnterpriseDenOrigin } = await import("./enterprise-den-origin.js");
-  const enterpriseOrigin = await readActivatedEnterpriseDenOrigin();
-  return enterpriseOrigin !== null && url.origin === enterpriseOrigin;
+  const { isActivatedEnterpriseDenOrigin } = await import("./enterprise-den-origin.js");
+  return await isActivatedEnterpriseDenOrigin(url.origin);
 }
 
 function normalizeCloudMcpConfig(input: unknown): Record<string, unknown> {

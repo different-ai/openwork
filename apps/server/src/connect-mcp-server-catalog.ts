@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { readMcpResourceText, type McpFetch } from "./connect-mcp-transport.js";
-import { readActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
+import { isActivatedEnterpriseDenOrigin, readActivatedEnterpriseDenOrigins } from "./enterprise-den-origin.js";
 import type { OrganizationMcpServers } from "./organization-mcp-names.js";
 import {
   readGlobalRuntimeMcpConfig,
@@ -119,9 +119,16 @@ function endpointOrigin(value: unknown): string | null {
   }
 }
 
+async function appHostGatewayProxyOrigins(): Promise<ReadonlyMap<string, string>> {
+  const activated = await readActivatedEnterpriseDenOrigins();
+  if (!activated?.apiOrigin) return BUILTIN_APP_HOST_GATEWAY_PROXY_ORIGINS;
+  return new Map([...BUILTIN_APP_HOST_GATEWAY_PROXY_ORIGINS, [activated.webOrigin, activated.apiOrigin]]);
+}
+
 function normalizeAppHostProxyUrl(
   cloudMcpUrl: unknown,
   server: OpenWorkConnectMcpServerIndex["servers"][number],
+  gatewayProxyOrigins: ReadonlyMap<string, string>,
 ): string | null {
   if (typeof cloudMcpUrl !== "string") return null;
   let cloudEndpoint: URL;
@@ -136,7 +143,7 @@ function normalizeAppHostProxyUrl(
   if (serverEndpoint.search || serverEndpoint.hash) return null;
   if (serverEndpoint.origin === cloudEndpoint.origin) return serverEndpoint.toString();
 
-  if (BUILTIN_APP_HOST_GATEWAY_PROXY_ORIGINS.get(cloudEndpoint.origin) !== serverEndpoint.origin) return null;
+  if (gatewayProxyOrigins.get(cloudEndpoint.origin) !== serverEndpoint.origin) return null;
   const cloudTerminalPath = "/mcp/agent";
   if (!cloudEndpoint.pathname.endsWith(cloudTerminalPath) || cloudEndpoint.search || cloudEndpoint.hash) return null;
   const expectedServerPath = `/mcp/agent/connections/${encodeURIComponent(server.connectionId)}`;
@@ -163,8 +170,7 @@ export async function trustedAppHostCloudEndpoint(cloudMcp: Record<string, unkno
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return false;
   if (BUILTIN_APP_HOST_CLOUD_ORIGINS.has(endpoint.origin)) return true;
   if (process.env.OPENWORK_DEV_MODE === "1" && isLoopbackHostname(endpoint.hostname)) return true;
-  const activatedEnterpriseOrigin = await readActivatedEnterpriseDenOrigin();
-  return activatedEnterpriseOrigin !== null && endpoint.origin === activatedEnterpriseOrigin;
+  return await isActivatedEnterpriseDenOrigin(endpoint.origin);
 }
 
 export function connectMcpAppHostName(connectionId: string): string {
@@ -331,8 +337,9 @@ export async function readOpenWorkConnectMcpServerIndexWithDiagnostics(
   const parsed = indexSchema.safeParse(value);
   if (!parsed.success) return { index: null, diagnostic: "invalid_catalog" };
   const servers: OpenWorkConnectMcpServerIndex["servers"] = [];
+  const gatewayProxyOrigins = await appHostGatewayProxyOrigins();
   for (const server of parsed.data.servers) {
-    const url = normalizeAppHostProxyUrl(cloudMcp.url, server);
+    const url = normalizeAppHostProxyUrl(cloudMcp.url, server, gatewayProxyOrigins);
     if (!url) return { index: null, diagnostic: "invalid_proxy_descriptor" };
     servers.push({ ...server, url });
   }
