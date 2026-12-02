@@ -100,7 +100,17 @@ type PosthogClient = {
   capture?: (eventName: string, properties?: Record<string, unknown>) => void;
   identify?: (distinctId: string, properties?: Record<string, unknown>) => void;
   reset?: () => void;
+  has_opted_out_capturing?: () => boolean;
 };
+
+export function authAnalyticsEnabled() {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(window.posthog?.capture) && !window.posthog?.has_opted_out_capturing?.();
+  } catch {
+    return false;
+  }
+}
 
 declare global {
   interface Window {

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, createElement, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SETUP_CONTINUATION_KEY, parseSetupContinuation, type SetupContinuation } from "../_lib/setup-continuation";
 import {
@@ -10,6 +10,7 @@ import {
   type AuthMode,
   type AuthUser,
   type SocialAuthProvider,
+  authAnalyticsEnabled,
   getAuthInfoForMode,
   getEmailDomain,
   getErrorMessage,
@@ -25,6 +26,10 @@ import {
   resetPosthogUser,
   trackPosthogEvent
 } from "../_lib/den-flow";
+import {
+  AUTH_ENDPOINTS, authFailure, classifySocialCallbackFailure, clearSocialAttempt, createAuthAttemptTracker,
+  readSocialAttempt, rememberSocialAttempt, requestAuthAttempt, type AuthAttempt, type AuthMethod, type AuthSubmission,
+} from "../_lib/auth-attempt";
 import { EMPTY_RUNTIME_CONFIG, getRuntimeConfig, resetRuntimeConfig, type DenWebRuntimeConfig } from "../_lib/runtime-config";
 import { resolveMemberReturnTo, type MemberAuthCheckStatus } from "../_lib/member-auth-routing";
 import {
@@ -116,6 +121,8 @@ type DenFlowContextValue = {
   submitAuth: (event: FormEvent<HTMLFormElement>) => Promise<AuthNavigationResult>;
   submitVerificationCode: (event: FormEvent<HTMLFormElement>) => Promise<AuthNavigationResult>;
   resendVerificationCode: () => Promise<void>;
+  trackAuthFormShown: (mode: AuthMode) => void;
+  requestLoginOptions: (path: string, mode: AuthMode) => ReturnType<typeof requestJson>;
   cancelVerification: () => void;
   beginSocialAuth: (provider: SocialAuthProvider, options?: { loginHint: string }) => Promise<void>;
   signOut: () => Promise<void>;
@@ -232,7 +239,24 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
   const [runtimeConfigLoaded, setRuntimeConfigLoaded] = useState(false);
   const isSingleOrgMode = runtimeConfigLoaded && runtimeConfig.orgMode === "single_org";
 
-  const socialSignupHandledRef = useRef<string | null>(null);
+  const [authTelemetry] = useState(() => createAuthAttemptTracker(trackPosthogEvent));
+
+  function attemptRequest(attempt: AuthAttempt, init: RequestInit, options?: { path?: string; timeout?: number; event?: AuthSubmission }) {
+    return requestAuthAttempt(authTelemetry, attempt, (headers) =>
+      requestJson(options?.path ?? attempt.endpoint, { ...init, headers }, options?.timeout), options?.event, authAnalyticsEnabled());
+  }
+
+  const trackAuthFormShown = useCallback((mode: AuthMode) => {
+    const pendingSocial = readSocialAttempt(window.sessionStorage);
+    if (pendingSocial) authTelemetry.resume(pendingSocial);
+    authTelemetry.formShown(mode);
+  }, [authTelemetry]);
+
+  const requestLoginOptions = useCallback((path: string, mode: AuthMode) => {
+    const attempt = authTelemetry.prepare(mode, "email", AUTH_ENDPOINTS.loginOptions);
+    return requestAuthAttempt(authTelemetry, attempt, (headers) => requestJson(path, { method: "GET", headers }, 12000),
+      undefined, authAnalyticsEnabled());
+  }, [authTelemetry]);
 
   function persistContinuation(next: SetupContinuation | null) {
     continuationRef.current = next;
@@ -278,8 +302,11 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     setSignupPasswordFeedback([]);
   }
 
-  async function redirectToRequiredSso(trimmedEmail: string) {
-    const { response, payload } = await requestJson(`/api/auth/sso-resolve?email=${encodeURIComponent(trimmedEmail)}`, { method: "GET" }, 12000);
+  async function redirectToRequiredSso(trimmedEmail: string, mode: AuthMode, authMethod: AuthMethod) {
+    const attempt = authTelemetry.prepare(mode, authMethod, AUTH_ENDPOINTS.ssoResolve);
+    const { response, payload } = await attemptRequest(attempt, { method: "GET" }, {
+      path: `/api/auth/sso-resolve?email=${encodeURIComponent(trimmedEmail)}`, timeout: 12000,
+    });
 
     if (!response.ok) {
       throw new Error(getErrorMessage(payload, response.status === 403 ? "We could not verify this sign-in attempt. Please refresh and try again." : `Could not resolve workspace SSO (${response.status}).`));
@@ -296,20 +323,27 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       ? (payload as { signInUrl: string }).signInUrl
       : "";
     if (!signInUrl) {
+      authTelemetry.fail(attempt, authFailure("missing_redirect", response.status));
       return false;
     }
 
-    const nextUrl = new URL(signInUrl, window.location.origin);
-    nextUrl.searchParams.set("callbackURL", getSocialCallbackUrl());
-    nextUrl.searchParams.set("loginHint", trimmedEmail);
-    window.location.assign(nextUrl.toString());
-    return true;
+    try {
+      const nextUrl = new URL(signInUrl, window.location.origin);
+      nextUrl.searchParams.set("callbackURL", getSocialCallbackUrl());
+      nextUrl.searchParams.set("loginHint", trimmedEmail);
+      window.location.assign(nextUrl.toString());
+      return true;
+    } catch (error) {
+      authTelemetry.fail(attempt, authFailure("invalid_response", response.status));
+      throw error;
+    }
   }
 
   async function finalizeEmailPasswordSignIn(
     nextMode: AuthMode,
     trimmedEmail: string,
-    payloadOverride?: unknown,
+    payloadOverride: unknown,
+    attempt: AuthAttempt,
   ): Promise<AuthNavigationResult> {
     let payload = payloadOverride;
 
@@ -319,18 +353,14 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
         password,
       };
 
-      const signInResult = await requestJson("/api/auth/sign-in/email", {
+      attempt = authTelemetry.prepare(nextMode, "email", AUTH_ENDPOINTS.signIn);
+      const signInResult = await attemptRequest(attempt, {
         method: "POST",
         body: JSON.stringify(signInBody)
       });
 
       if (!signInResult.response.ok) {
         setAuthError(getErrorMessage(signInResult.payload, `Authentication failed with ${signInResult.response.status}.`));
-        trackPosthogEvent("den_auth_failed", {
-          mode: nextMode,
-          method: "email",
-          status: signInResult.response.status
-        });
         return null;
       }
 
@@ -364,8 +394,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     if (authenticatedUser) {
       identifyPosthogUser(authenticatedUser);
       const analyticsPayload = {
-        mode: nextMode,
-        method: "email",
+        ...attempt,
         email_domain: getEmailDomain(authenticatedUser.email)
       };
 
@@ -402,14 +431,15 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
 
     setAuthBusy(true);
     setAuthError(null);
+    const attempt = authTelemetry.prepare(authMode, "email", AUTH_ENDPOINTS.resend);
     try {
-      const { response, payload } = await requestJson("/api/auth/email-otp/send-verification-otp", {
+      const { response, payload } = await attemptRequest(attempt, {
         method: "POST",
         body: JSON.stringify({
           email: trimmedEmail,
           type: "email-verification"
         })
-      });
+      }, { event: "den_auth_verification_resend_submitted" });
 
       if (!response.ok) {
         setAuthError(getErrorMessage(payload, `Could not resend the code (${response.status}).`));
@@ -418,7 +448,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
 
       setAuthInfo(`We sent a fresh verification code to ${trimmedEmail}.`);
       trackPosthogEvent("den_signup_verification_sent", {
-        method: "email",
+        ...attempt,
         email_domain: getEmailDomain(trimmedEmail),
       });
     } catch (error) {
@@ -445,23 +475,18 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
 
     setAuthBusy(true);
     setAuthError(null);
+    const attempt = authTelemetry.prepare(authMode, "email", AUTH_ENDPOINTS.verify);
     try {
-      const { response, payload } = await requestJson("/api/auth/email-otp/verify-email", {
+      const { response, payload } = await attemptRequest(attempt, {
         method: "POST",
         body: JSON.stringify({
           email: trimmedEmail,
           otp,
         })
-      });
+      }, { event: "den_auth_verification_submitted" });
 
       if (!response.ok) {
         setAuthError(getErrorMessage(payload, `Verification failed with ${response.status}.`));
-        trackPosthogEvent("den_auth_failed", {
-          mode: authMode,
-          method: "email",
-          status: response.status,
-          reason: "verification_failed"
-        });
         return null;
       }
 
@@ -469,11 +494,11 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       setVerificationCode("");
       setAuthInfo(`Email verified for ${trimmedEmail}. Finishing sign-in...`);
       trackPosthogEvent("den_email_verified", {
-        method: "email",
+        ...attempt,
         email_domain: getEmailDomain(trimmedEmail),
       });
 
-      return await finalizeEmailPasswordSignIn(authMode, trimmedEmail, payload);
+      return await finalizeEmailPasswordSignIn(authMode, trimmedEmail, payload, attempt);
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Verification failed.");
       return null;
@@ -754,8 +779,14 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     return getOrgDashboardRoute();
   }
 
+  function discardPendingSocialAttempt() {
+    clearSocialAttempt(window.sessionStorage);
+    window.sessionStorage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
+  }
+
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    discardPendingSocialAttempt();
 
     sessionEpochRef.current += 1;
     setAuthBusy(true);
@@ -768,21 +799,15 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       && !pendingInvitationId
       ? "sign-in"
       : authMode;
-    trackPosthogEvent("den_auth_submitted", {
-      mode: submitMode,
-      method: "email"
-    });
-
     try {
       const trimmedEmail = email.trim();
-      if (trimmedEmail && await redirectToRequiredSso(trimmedEmail)) {
+      if (trimmedEmail && await redirectToRequiredSso(trimmedEmail, submitMode, "email")) {
         return null;
       }
-      const endpoint = submitMode === "sign-up" && pendingInvitationId
-        ? `/api/auth/sign-up/email?invite=${encodeURIComponent(pendingInvitationId)}`
-        : submitMode === "sign-up"
-          ? "/api/auth/sign-up/email"
-          : "/api/auth/sign-in/email";
+      const attempt = authTelemetry.prepare(submitMode, "email", submitMode === "sign-up" ? AUTH_ENDPOINTS.signUp : AUTH_ENDPOINTS.signIn);
+      const path = submitMode === "sign-up" && pendingInvitationId
+        ? `${attempt.endpoint}?invite=${encodeURIComponent(pendingInvitationId)}`
+        : attempt.endpoint;
       const body =
         submitMode === "sign-up"
           ? {
@@ -796,10 +821,10 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
               password
             };
 
-      const { response, payload } = await requestJson(endpoint, {
+      const { response, payload } = await attemptRequest(attempt, {
         method: "POST",
         body: JSON.stringify(body)
-      });
+      }, { path, event: "den_auth_submitted" });
 
       if (!response.ok) {
         if (response.status === 403 && !isSingleOrgMode && isEmailNotVerifiedError(payload)) {
@@ -812,39 +837,29 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
         } else {
           setAuthError(message);
         }
-        trackPosthogEvent("den_auth_failed", {
-          mode: submitMode,
-          method: "email",
-          status: response.status
-        });
         return null;
       }
 
       const token = getToken(payload);
 
       if (submitMode === "sign-up" && !token && signUpReturnedVerifiedUser(payload)) {
-        return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload);
+        return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload, attempt);
       }
 
       if (submitMode === "sign-up" && !token) {
         setUser(null);
         openVerificationStep(trimmedEmail, `We emailed a 6-digit verification code to ${trimmedEmail}. Enter it below to finish creating your account.`);
         trackPosthogEvent("den_signup_verification_sent", {
-          method: "email",
+          ...attempt,
           email_domain: getEmailDomain(trimmedEmail),
         });
         return null;
       }
-      return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload);
+      return await finalizeEmailPasswordSignIn(submitMode, trimmedEmail, payload, attempt);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown network error";
       setAuthError(message);
       setSignupPasswordFeedback([]);
-      trackPosthogEvent("den_auth_failed", {
-        mode: submitMode,
-        method: "email",
-        reason: "network_error"
-      });
       return null;
     } finally {
       setAuthBusy(false);
@@ -856,6 +871,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    discardPendingSocialAttempt();
     const shouldTrackSocialSignup = authMode === "sign-up";
     if (shouldTrackSocialSignup) {
       window.sessionStorage.setItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY, provider);
@@ -865,14 +881,12 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     setAuthError(null);
     setSignupPasswordFeedback([]);
     setAuthInfo(`Redirecting to ${getSocialProviderLabel(provider)}...`);
-    trackPosthogEvent("den_auth_submitted", {
-      mode: authMode,
-      method: provider
-    });
+    let socialStart: AuthAttempt | undefined;
+    let redirectReceived = false;
 
     try {
       const trimmedEmail = email.trim();
-      if (trimmedEmail && await redirectToRequiredSso(trimmedEmail)) {
+      if (trimmedEmail && await redirectToRequiredSso(trimmedEmail, authMode, provider)) {
         if (shouldTrackSocialSignup) {
           window.sessionStorage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
         }
@@ -881,15 +895,18 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       const latestRuntimeConfig = await getRuntimeConfig();
       setRuntimeConfig(latestRuntimeConfig);
       const callbackURL = getSocialCallbackUrl(latestRuntimeConfig.openworkAuthCallbackUrl);
-      const { response, payload } = await requestJson("/api/auth/sign-in/social", {
+      socialStart = authTelemetry.prepare(authMode, provider, AUTH_ENDPOINTS.socialStart);
+      const callback = authAnalyticsEnabled() ? authTelemetry.prepare(authMode, provider, `/api/auth/callback/${provider}`) : null;
+      const { response, payload } = await attemptRequest(socialStart, {
         method: "POST",
         body: JSON.stringify({
           provider,
           callbackURL,
           errorCallbackURL: callbackURL,
+          ...(callback ? { additionalData: { den_callback_attempt_id: callback.attempt_id } } : {}),
           ...(provider === "google" && options?.loginHint.trim() ? { loginHint: options.loginHint.trim() } : {})
         })
-      });
+      }, { event: "den_auth_submitted" });
 
       if (!response.ok) {
         if (shouldTrackSocialSignup) {
@@ -907,6 +924,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       const redirectUrl = payloadUrl || headerUrl;
 
       if (!redirectUrl) {
+        authTelemetry.fail(socialStart, authFailure("missing_redirect", response.status));
         if (shouldTrackSocialSignup) {
           window.sessionStorage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
         }
@@ -916,8 +934,12 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      redirectReceived = true;
+      if (callback) rememberSocialAttempt(window.sessionStorage, callback);
       window.location.assign(redirectUrl);
     } catch (error) {
+      if (socialStart && redirectReceived) authTelemetry.fail(socialStart, authFailure("invalid_response"));
+      clearSocialAttempt(window.sessionStorage);
       if (shouldTrackSocialSignup) {
         window.sessionStorage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
       }
@@ -951,6 +973,8 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       setAuthBusy(false);
     }
 
+    authTelemetry.reset();
+    clearSocialAttempt(window.sessionStorage);
     setUser(null);
     setAuthToken(null);
     setHydratedSession({ token: null });
@@ -1124,26 +1148,35 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
   }, [user?.id]);
 
   useEffect(() => {
-    if (!user || typeof window === "undefined") {
+    const storage = window.sessionStorage;
+    const attempt = readSocialAttempt(storage);
+    const error = new URLSearchParams(window.location.search).get("error");
+    if (attempt && error !== null) {
+      clearSocialAttempt(storage);
+      storage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
+      authTelemetry.resume(attempt);
+      authTelemetry.submitted(attempt);
+      authTelemetry.fail(attempt, classifySocialCallbackFailure(error));
       return;
     }
+    if (!user || !sessionHydrated) return;
 
-    const pendingSocialSignup = window.sessionStorage.getItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
-    if (pendingSocialSignup !== "github" && pendingSocialSignup !== "google") {
-      return;
+    const pendingSocialSignup = storage.getItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
+    if (attempt) {
+      clearSocialAttempt(storage);
+      storage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
+      authTelemetry.resume(attempt);
+      authTelemetry.submitted(attempt);
+      trackPosthogEvent(attempt.mode === "sign-up" ? "den_signup_completed" : "den_signin_completed", {
+        ...attempt, email_domain: getEmailDomain(user.email),
+      });
+    } else if (pendingSocialSignup === "google" || pendingSocialSignup === "github") {
+      storage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
+      trackPosthogEvent("den_signup_completed", {
+        mode: "sign-up", method: pendingSocialSignup, email_domain: getEmailDomain(user.email),
+      });
     }
-    if (socialSignupHandledRef.current === user.id) {
-      return;
-    }
-
-    socialSignupHandledRef.current = user.id;
-    window.sessionStorage.removeItem(PENDING_SOCIAL_SIGNUP_STORAGE_KEY);
-    trackPosthogEvent("den_signup_completed", {
-      mode: "sign-up",
-      method: pendingSocialSignup,
-      email_domain: getEmailDomain(user.email)
-    });
-  }, [user?.id]);
+  }, [authTelemetry, sessionHydrated, user]);
 
   useEffect(() => {
     if (!runtimeConfigLoaded || !sessionHydrated || !user || !continuation) return;
@@ -1267,6 +1300,8 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     submitAuth,
     submitVerificationCode,
     resendVerificationCode,
+    trackAuthFormShown,
+    requestLoginOptions,
     cancelVerification,
     beginSocialAuth,
     signOut,
