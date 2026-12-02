@@ -73,7 +73,7 @@ export const enterpriseDataBoundary: EnterpriseFact[] = [
   },
   {
     title: "Through the model path",
-    detail: "Prompts, responses, and file content selected as context travel through the gateway to your provider. Keeping files on the computer does not mean a remote model never sees company data."
+    detail: "Prompts, responses, and file content selected as context travel through the gateway to your provider. A remote model sees the company data they contain."
   },
   {
     title: "Other data flows",
@@ -90,7 +90,7 @@ export type EnterpriseDeployment = EnterpriseFact & {
 export const enterpriseDeployments: EnterpriseDeployment[] = [
   {
     label: "macOS, Windows, and Linux",
-    title: "Desktop app, files on the device",
+    title: "Desktop app",
     detail: "Start with a per-user install and connect the organization’s approved services.",
     href: "/download",
     link: "Download OpenWork"

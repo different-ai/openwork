@@ -148,7 +148,7 @@ export const guides: Guide[] = [
         bullets: [
           "Same engine: OpenWork runs OpenCode under the hood on macOS, Windows, and Linux.",
           "Same files: SKILL.md skills, MCP servers, and opencode.json or opencode.jsonc config work in both.",
-          "Same models: any of the 50+ providers OpenCode supports, including open-weight models through Ollama.",
+          "Same models: any of the 50+ providers OpenCode supports.",
           "Shared access: the plugin exposes only the organization models and connections granted to the signed-in member."
         ]
       },
@@ -380,7 +380,7 @@ export const guides: Guide[] = [
   {
     slug: "ollama",
     label: "OpenWork with Ollama",
-    title: "How to use OpenWork with Ollama and open-weight models",
+    title: "How to use OpenWork with Ollama and LM Studio",
     description:
       "OpenWork has a built-in Ollama screen. Pull a model, add it to your workspace, and run AI agents on your files with no API key and nothing leaving your computer.",
     heading: "How does OpenWork work with Ollama?",
@@ -391,7 +391,7 @@ export const guides: Guide[] = [
       "Ollama address: http://localhost:11434",
       "LM Studio address: http://localhost:1234/v1",
       "No API key or account needed",
-      "$0 OpenWork cost for models you run yourself"
+      "$0 OpenWork cost for Ollama models"
     ],
     sections: [
       {
@@ -424,7 +424,7 @@ export const guides: Guide[] = [
         id: "other-local",
         heading: "LM Studio, llama.cpp, vLLM, and other model servers",
         paragraphs: [
-          "Any model server on your computer with an OpenAI-compatible API works. Add it to opencode.jsonc in your workspace folder, then run Reload OpenCode config."
+          "Any server with an OpenAI-compatible API works. Add it to opencode.jsonc in your workspace folder, then run Reload OpenCode config."
         ],
         steps: [
           {
@@ -447,7 +447,7 @@ export const guides: Guide[] = [
         id: "pick-a-model",
         heading: "Pick a model that can use tools",
         paragraphs: [
-          "OpenWork is an agent: it reads files, runs tools, and calls MCP servers. Small models on your own computer chat well but often struggle with tools. If a task stalls, try a larger model or one built for tool calling, and keep a cloud model connected for long tasks."
+          "OpenWork is an agent: it reads files, runs tools, and calls MCP servers. Small models chat well but often struggle with tools. If a task stalls, try a larger model or one built for tool calling, and keep a cloud model connected for long tasks."
         ]
       },
       {
@@ -469,7 +469,7 @@ export const guides: Guide[] = [
     faq: [
       {
         question: "Is OpenWork free with Ollama?",
-        answer: "Yes. OpenWork is free and open source, and a model you run yourself adds no OpenWork cost. You only need a computer that can run the model."
+        answer: "Yes. OpenWork is free and open source, and an Ollama model adds no OpenWork cost. You only need a computer that can run the model."
       },
       {
         question: "Does anything leave my computer with Ollama?",
@@ -489,7 +489,7 @@ export const guides: Guide[] = [
       }
     ],
     cta: {
-      heading: "AI agents on your files, with models on your own computer.",
+      heading: "AI agents on your files, with Ollama.",
       sub: "Free, open source, and private by default.",
       primary: { label: "Download OpenWork free", href: "/download" },
       secondary: { label: "Ollama and LM Studio guide", href: "/docs/start-here/connect-your-stack/use-local-models" }
@@ -555,7 +555,7 @@ export const guides: Guide[] = [
         heading: "Use cheaper models where they're good enough",
         bullets: [
           "OpenWork Models gives your team hand-picked open models, such as GLM, Kimi, and DeepSeek, for $10 per user per month, with no API keys to manage.",
-          "Open-weight models through Ollama or LM Studio cost nothing per token.",
+          "Models you run through Ollama or LM Studio cost nothing per token.",
           "Grant expensive models only to the teams that need them, and turn on Only models you provide so nobody adds a personal key.",
           "Already run LiteLLM? Connect it to OpenWork and keep its budgets."
         ],
@@ -699,7 +699,7 @@ export const guides: Guide[] = [
           "Put provider keys under the organization, so spend is in one place instead of on personal cards.",
           "Set a daily, weekly, or monthly spend limit for everyone, a team, or one person.",
           "Review usage by model, team, or person, and grant the most expensive models only to the teams that need them.",
-          "Use open-weight models through Ollama for work that can run on a laptop. They cost nothing per token."
+          "Use Ollama models for work that can run on a laptop. They cost nothing per token."
         ]
       }
     ],
@@ -832,7 +832,7 @@ export const guides: Guide[] = [
         heading: "A free, open-source alternative",
         paragraphs: [
           "OpenWork is a free, open-source desktop app for the same kind of work: agents on your files, skills, scheduled tasks, and browser automation. It runs on macOS, Windows, and Linux with any model, including Claude.",
-          "The cost works differently. With your own API key you pay your model provider per token, and with a model you run yourself you pay nothing per token. Heavy use of a frontier model on a key can cost more than a flat plan, which is why teams pair OpenWork with cheaper models, skills, and spend limits."
+          "The cost works differently. With your own API key you pay your model provider per token, and with an Ollama model you pay nothing per token. Heavy use of a frontier model on a key can cost more than a flat plan, which is why teams pair OpenWork with cheaper models, skills, and spend limits."
         ],
         bullets: [
           "Desktop app: free, with no account needed.",
@@ -874,12 +874,12 @@ export const guides: Guide[] = [
       {
         question: "Is there a free alternative to Claude Cowork?",
         answer:
-          "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux that works with any model, including open-weight models through Ollama."
+          "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux that works with any model."
       }
     ],
     cta: {
       heading: "The same kind of work, on any model.",
-      sub: "Free and open source, with your own keys or open-weight models.",
+      sub: "Free and open source, with your own keys.",
       primary: { label: "Download OpenWork free", href: "/download" },
       secondary: { label: "Compare with Claude Cowork", href: "/alternatives/claude-cowork" }
     }
@@ -889,10 +889,10 @@ export const guides: Guide[] = [
     label: "Self-hosted AI agent",
     title: "Self-hosted AI agent: run OpenWork on your own infrastructure",
     description:
-      "Run an AI agent on your own computers, models, and cloud. OpenWork is a free desktop app with Ollama support and a Helm chart for AWS, Azure, and Google Cloud.",
+      "Run an AI agent on your own computers, models, and cloud. OpenWork is a free desktop app and a Helm chart for AWS, Azure, and Google Cloud.",
     heading: "How do you run a self-hosted AI agent?",
     answer:
-      "Run the agent on each person's computer, point it at a model you control, and host sign-in, teams, and access in your own cloud. OpenWork covers all three: a free open-source desktop app, models you run yourself, and a Helm chart for AWS, Azure, and Google Cloud.",
+      "Run the agent on each person's computer, point it at a model you control, and host sign-in, teams, and access in your own cloud. OpenWork covers all three: a free open-source desktop app, private models, and a Helm chart for AWS, Azure, and Google Cloud.",
     updated: "2026-11-27",
     keyFacts: [
       "Desktop app: MIT license, macOS, Windows, and Linux",
@@ -1028,7 +1028,7 @@ export const guides: Guide[] = [
       {
         question: "Can I self-host an AI agent for free?",
         answer:
-          "Yes. The OpenWork desktop app is free and open source, and a model you run yourself adds no cost per token. Self-hosting the team control plane is free for organizations of up to 5 users."
+          "Yes. The OpenWork desktop app is free and open source. Self-hosting the team control plane is free for organizations of up to 5 users."
       },
       {
         question: "Which models work with a self-hosted AI agent?",
@@ -1385,7 +1385,7 @@ export const guides: Guide[] = [
             ],
             [
               "Where it runs",
-              "Anthropic's cloud, or your computer when the task works in a folder on it",
+              "Anthropic's cloud, or your computer when the task works in a local folder",
               "Anthropic's cloud, or your organization's self-hosted environment",
               "Your computer, OpenWork Cloud, or your own cluster"
             ],
@@ -1448,7 +1448,7 @@ export const guides: Guide[] = [
       },
       {
         question: "Which models can run scheduled work in OpenWork?",
-        answer: "You choose the model when you create an Automation. OpenWork works with any model you connect, including Ollama models on the desktop."
+        answer: "You choose the model when you create an Automation. OpenWork works with any model you connect."
       }
     ],
     cta: {
@@ -1538,7 +1538,7 @@ export const guides: Guide[] = [
     cards: [
       { icon: "migrate", title: "Compare OpenWork with Claude Cowork", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } },
       { icon: "key", title: "Use Claude with your own key", link: { label: "Add an Anthropic API key", href: "/docs/start-here/connect-your-stack/add-anthropic-api-key" } },
-      { icon: "cpu", title: "Run an open-weight model on your computer", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
+      { icon: "cpu", title: "Run an open-weight model", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
       { icon: "monitor", title: "Get the app", link: { label: "Download", href: "/download" } }
     ],
     faq: [
@@ -1548,7 +1548,7 @@ export const guides: Guide[] = [
           "No. Its repository is public, and its license file reads \"All rights reserved\" with use subject to Anthropic's Commercial Terms of Service."
       },
       {
-        question: "Can I run Claude on my own computer?",
+        question: "Can I run Claude locally?",
         answer:
           "No. Anthropic does not publish the weights. You use Claude through Anthropic's apps and API, or through Amazon Bedrock, Google Cloud, or Microsoft Foundry. For a model that runs on your own hardware, use an open-weight model."
       },

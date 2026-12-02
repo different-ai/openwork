@@ -22,7 +22,7 @@ export const homeFaq: FaqEntry[] = [
   {
     question: "Which AI models does OpenWork support?",
     answer:
-      "Any model OpenCode supports — OpenAI, Anthropic, Google, and open-weight models through Ollama across 50+ providers. You connect your own API keys, or use a managed provider on the cloud plans."
+      "Any model OpenCode supports — OpenAI, Anthropic, Google, and more across 50+ providers. You connect your own API keys, or use a managed provider on the cloud plans."
   },
   {
     question: "Does OpenWork send my files to the cloud?",
@@ -73,7 +73,7 @@ export const desktopFaq: FaqEntry[] = [
   {
     question: "Is the OpenWork desktop app free?",
     answer:
-      "Yes. The desktop app is free and open source under the MIT license. You bring your own model: a provider API key, a ChatGPT sign-in, or an open-weight model through Ollama."
+      "Yes. The desktop app is free and open source under the MIT license. You bring your own model: a provider API key or a ChatGPT sign-in."
   },
   {
     question: "Do I need an account?",
@@ -83,7 +83,7 @@ export const desktopFaq: FaqEntry[] = [
   {
     question: "Does OpenWork send my files to the cloud?",
     answer:
-      "No. In desktop mode your files stay on your computer, and prompts go directly to the model provider you choose. With a model you run through Ollama, prompts stay on your computer too."
+      "No. In desktop mode your files stay on your computer, and prompts go directly to the model provider you choose."
   },
   {
     question: "Which operating systems does it run on?",
@@ -93,7 +93,7 @@ export const desktopFaq: FaqEntry[] = [
   {
     question: "Which models can I use?",
     answer:
-      "Any model OpenCode supports: Claude, GPT, Gemini, Mistral, and open-weight models through Ollama, LM Studio, or any OpenAI-compatible server, across 50+ providers."
+      "Any model OpenCode supports: Claude, GPT, Gemini, Mistral, and more across 50+ providers, plus any OpenAI-compatible server."
   },
   {
     question: "Do I need to be technical to use it?",

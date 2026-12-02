@@ -14,7 +14,7 @@ export const metadata = withSocialMetadata({
     ...baseOpenGraph,
     title: "OpenWork — Free, open-source Claude Cowork alternative",
     description:
-      "Free, open-source desktop AI agent app for macOS, Windows, and Linux. Any model, your own keys. Share skills and MCPs with your whole team.",
+      "Free, open-source desktop AI agent app for macOS, Windows, and Linux. Any model, your own keys. Share skills and MCPs with your team.",
     url: "https://openworklabs.com"
   }
 });
@@ -24,7 +24,7 @@ const softwareApplicationSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork",
   description:
-    "Free, open-source Claude Cowork alternative. Desktop app for macOS, Windows, and Linux that works with 50+ model providers, Ollama, and your own API keys, with shared skills and MCP servers for teams.",
+    "Free, open-source Claude Cowork alternative. Desktop app for macOS, Windows, and Linux that works with 50+ model providers and your own API keys, with shared skills and MCP servers for teams.",
   url: "https://openworklabs.com",
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",

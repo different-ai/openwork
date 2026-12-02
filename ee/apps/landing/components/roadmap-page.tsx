@@ -117,7 +117,7 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Install links and a setup checklist for new members",
         "Managed install in your own AWS or Google Cloud"
       ],
-      building: ["Fully managed desktop", "Share a provider key from your device", "Turn Ollama and self-run models on or off"],
+      building: ["Fully managed desktop", "Share a provider key from your device", "Turn Ollama and LM Studio on or off"],
       soon: []
     },
     preview: ["Managed install in your own AWS or Google Cloud"],

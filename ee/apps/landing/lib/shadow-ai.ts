@@ -38,7 +38,7 @@ export const shadowAiFaq = [
   {
     question: "Does company data leave the user's PC?",
     answer:
-      "In the desktop model-gateway setup, files and the workspace stay on the user's PC. Workspace processing sends SSO configuration and model traffic, not a copy of the workspace. Model traffic includes prompts, responses, and any file content the agent includes as context, so keeping files on the PC does not mean that a remote model never sees company data. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows."
+      "In the desktop model-gateway setup, files and the workspace stay on the user's PC. Workspace processing sends SSO configuration and model traffic, not a copy of the workspace. Model traffic includes prompts, responses, and any file content the agent includes as context, so a remote model can see company data. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows."
   },
   {
     question: "Is an AI gateway enough for shadow AI governance?",
@@ -68,7 +68,7 @@ Unsanctioned AI tools can expose confidential data, conflict with contractual or
 - OpenWork and OpenCode with the opencode-openwork plugin can use company AI gateway models. Claude Code, Codex, and Cursor use the MCP gateway for shared skills and connections, and an AI Gateway API key for company models.
 - The [MCP gateway](https://openworklabs.com/connect) shares skills and connections. Adding MCP alone does not route model traffic.
 
-## Files on the PC, controlled model traffic
+## What stays on the PC, and what leaves it
 
 In the desktop model-gateway setup, files and the workspace stay on the user's PC. Workspace processing sends SSO configuration and model traffic, not a copy of the workspace. Prompts and responses can include file content supplied as model context. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows.
 

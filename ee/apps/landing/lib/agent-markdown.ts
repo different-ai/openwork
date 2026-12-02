@@ -11,7 +11,7 @@ const home = `# OpenWork
 ## What it is
 
 - Free, open-source desktop app for macOS, Windows, and Linux
-- Any model or provider: Claude, GPT, Gemini, Mistral, open-weight models through Ollama, and 50+ providers
+- Any model or provider: Claude, GPT, Gemini, Mistral, and 50+ providers
 - Chat on files, browser automation, scheduled tasks, skills, and Anthropic-compatible plugins
 - OpenWork Connect: one MCP gateway URL for org-wide skills, servers, roles, and policies
 - OpenWork Web in alpha; central management and private deployment options for teams
@@ -45,7 +45,7 @@ A free, open-source desktop app (macOS, Windows, Linux) for doing work with AI a
 Yes — the desktop app is free and open source with bring-your-own keys. On OpenWork Cloud, the Free plan covers up to 5 users and Team is \\$10 per user/mo; self-hosting is free for organizations up to 5 users; Enterprise is custom.
 
 ### Which models does it support?
-Any model OpenCode supports: OpenAI, Anthropic, Google, open-weight models through Ollama — 50+ providers.
+Any model OpenCode supports: OpenAI, Anthropic, Google, and more, across 50+ providers.
 
 ### Does it send files to the cloud?
 No. Desktop mode keeps files on your computer; prompts go directly to your chosen LLM provider. Cloud workers are optional.
@@ -127,7 +127,7 @@ A proposed 30-day evaluation starts with per-user installation and a small pilot
 
 ## Deployment models
 
-- Self-hosted desktop app — files stay on the device, bring your own keys
+- Self-hosted desktop app — bring your own keys
 - Cloud workers — managed by OpenWork, sandbox infrastructure via Daytona (EU)
 
 ## Next step
@@ -189,7 +189,7 @@ Each \`/download/<platform>\` URL redirects to the installer in the latest stabl
 ## First run
 
 1. Open OpenWork and pick a folder it may work in.
-2. Choose a model: sign in with ChatGPT, add an API key, or use Ollama.
+2. Choose a model: sign in with ChatGPT or add an API key.
 3. Run a task, for example "Summarize this folder."
 
 ## Joining a team?
@@ -273,7 +273,7 @@ OpenAI, Anthropic, Google Gemini, Google Vertex AI (including Claude on Vertex),
 
 const desktop = `# OpenWork Desktop
 
-> A free, open-source AI agent app for your own files, on macOS, Windows, and Linux. Any model, and share skills with your team. No account needed to start.
+> A free, open-source AI agent app for your own files, on macOS, Windows, and Linux. Any model. No account needed.
 
 Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \`openwork\` is a different project.
 
@@ -283,7 +283,7 @@ Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \
 - Skills and Anthropic-compatible plugins
 - Automations that run on a schedule (needs an OpenWork Cloud sign-in)
 - A built-in browser the agent can drive
-- Any model: Claude, GPT, Gemini, Mistral, or an open-weight model through Ollama or LM Studio; 50+ providers
+- Any model: Claude, GPT, Gemini, Mistral, and more; 50+ providers
 - MCP servers for the services you use
 
 ## Your files and data
@@ -307,7 +307,7 @@ Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \
 ## First run
 
 1. Open OpenWork and pick a folder it may work in.
-2. Choose a model: sign in with ChatGPT, add an API key, or use Ollama.
+2. Choose a model: sign in with ChatGPT or add an API key.
 3. Run a task, for example "Summarize this folder."
 
 ## For teams

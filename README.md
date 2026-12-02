@@ -1,10 +1,10 @@
 # OpenWork
 
 <p align="center">
-  <img src="./docs/images/model-picker.png" width="560" alt="The OpenWork composer with its model picker open: pinned, recent and per-provider models from Anthropic, OpenAI, Google and an Ollama model" />
+  <img src="./docs/images/model-picker.png" width="560" alt="The OpenWork composer with its model picker open: pinned, recent and per-provider models from Anthropic, OpenAI, Google and Ollama" />
 </p>
 
-OpenWork is the free, open-source alternative to Claude Cowork and Codex: a desktop app for macOS, Windows, and Linux where AI agents do real work on your own files. It is built on [OpenCode](https://opencode.ai), works with any model (50+ providers, your own API keys, or open-weight models via Ollama), and lets teams share skills and MCP servers.
+OpenWork is the free, open-source alternative to Claude Cowork and Codex: a desktop app for macOS, Windows, and Linux where AI agents do real work on your own files. It is built on [OpenCode](https://opencode.ai), works with any model (50+ providers and your own API keys), and lets teams share skills and MCP servers.
 
 [**Download OpenWork**](https://openworklabs.com/download) · [GitHub releases](https://github.com/different-ai/openwork/releases) · [Docs](https://openworklabs.com/docs)
 
@@ -19,9 +19,8 @@ The desktop app is there when you want a dedicated workspace, but it is not requ
 ## Why OpenWork instead of Claude Cowork
 
 - **Free and open source.** The desktop app is MIT-licensed; no OpenWork account is required to use it.
-- **Any model.** Bring your own API key, sign in with ChatGPT, or run open-weight models through Ollama or any OpenAI-compatible server. See [Add a custom LLM](https://openworklabs.com/docs/start-here/connect-your-stack/add-a-custom-llm).
+- **Any model.** Bring your own API key, sign in with ChatGPT, or connect any OpenAI-compatible server. See [Add a custom LLM](https://openworklabs.com/docs/start-here/connect-your-stack/add-a-custom-llm).
 - **Runs on macOS, Windows, and Linux** as a desktop app. Organization admins can also manage their teams from a terminal with the [OpenWork CLI](./packages/docs/cloud/cli.mdx).
-- **Your files stay on your computer.** Cloud is optional.
 - **Share skills and MCP servers with your team.** See [Share skills with your team](https://openworklabs.com/docs/start-here/do-work-with-it/share-your-setup) and [Shared MCP connections](https://openworklabs.com/docs/cloud/share-with-your-team/shared-mcp-connections).
 - **Self-host** the team control plane on your own infrastructure. See [Self-host](https://openworklabs.com/docs/start-here/self-host).
 - **Bring your Cowork setup.** Skills, Claude-compatible plugins, and MCP servers carry over. See [Migrate from Claude Cowork](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork).
@@ -87,7 +86,7 @@ OpenWork Den is the control plane for managing OpenWork across a team or organiz
 
 - Provision inference at scale and control which members and teams can use each model provider.
 - Invite teammates, create teams, and manage access from one place.
-- Set desktop policies, restrict which models people can run on their own computers, and control which app versions your organization can use.
+- Set desktop policies, and control which models and app versions your organization can use.
 - Publish skills and plugins through marketplaces, then assign them to the organization, a team, or specific people.
 - Import Agent Plugins or Anthropic-compatible plugins and make their supported skills and remote MCPs available through the OpenWork MCP.
 

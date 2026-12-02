@@ -204,8 +204,8 @@ export function LandingEnterprise(props: Props) {
           <LpSectionHeader
             id="data-heading"
             label="A boundary you can explain"
-            heading="Files on the device. A clear data boundary."
-            headingLines={["Files on the device.", "A clear data boundary."]}
+            heading="A clear data boundary."
+            headingLines={["A clear data boundary."]}
             right={<LpArrowLink href="/privacy">Read the privacy policy</LpArrowLink>}
           />
           <div className="mt-10 flex flex-col items-stretch gap-4 rounded-[20px] bg-[var(--lp-tonal)] p-5 md:p-8 lg:flex-row lg:items-center lg:gap-0">
