@@ -28,9 +28,9 @@ export function createDesktopUpdateModeCache(config: ServerConfig) {
     await rename(`${path}.tmp`, path);
   }
   return {
-    read: () => queue(async () => {
+    read: (origin: string | null) => queue(async () => {
       const entry = await readEntry();
-      return entry && (entry.verified || entry.mode === "managed") ? entry.mode : null;
+      return entry && entry.origin === origin && (entry.verified || entry.mode === "managed") ? entry.mode : null;
     }),
     begin: (organization: Organization) => queue(async () => {
       const entry = await readEntry();

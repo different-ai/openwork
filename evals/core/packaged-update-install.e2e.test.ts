@@ -130,6 +130,26 @@ test("an activated enterprise install downloads a newer build, installs it on qu
   });
 });
 
+test("a cached managed policy prevents an already staged macOS update from installing on quit", async ({ world, probe, evidence }) => {
+  const original = await world.bundleVersion();
+  expect(original).not.toBe(world.updateVersion);
+  const launch = await world.launch(true, "in_app");
+  const staged = await probe.eventually(() => launch.updaterActivity(), {
+    within: STAGE_BOUND_MS,
+    intervalMs: 2_000,
+    label: "Squirrel accepted the staged update before policy changed",
+    until: value => value.staged > 0 || value.lines.some(line => line.startsWith("[updater] error")),
+  });
+  expect(staged.staged, staged.lines.join(" | ")).toBeGreaterThan(0);
+  expect(await world.bundleVersion()).toBe(original);
+  await world.cacheDenMode("managed");
+  expect((await launch.quit()).exited).toBe(true);
+  await world.waitForShipIt();
+  const installed = await world.bundleVersion();
+  expect(installed).toBe(original);
+  evidence.recordAssertionEvidence("Quit leaves the original bundle installed after Den policy changes to managed", `staged=${staged.staged}; installed before=${original}; installed after=${installed}`, staged.staged > 0 && installed === original);
+});
+
 for (const scenario of [
   { mode: null, copy: "Updates will be available after your organization is connected" },
   { mode: "managed" as const, copy: "Updates are managed by your IT team" },

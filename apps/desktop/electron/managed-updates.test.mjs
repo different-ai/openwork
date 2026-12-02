@@ -68,6 +68,24 @@ describe("macosManagedPreferencePaths", () => {
 });
 
 describe("readMacosManagedUpdatePolicy", () => {
+  it("blocks on command failure but falls through for a missing preference", async () => {
+    const attempted = [];
+    const warnings = [];
+    const policy = await readMacosManagedUpdatePolicy({
+      platform: "darwin", username: "alice", fileExists: () => true,
+      execPlist: async (_file, args) => {
+        attempted.push(args.at(-1));
+        if (attempted.length === 1) throw Object.assign(new Error("missing"), {
+          code: 1, stdout: "Could not extract value, error: No value at that key path or invalid key path: OpenWorkUpdateMode\n",
+        });
+        throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" });
+      },
+      warn: message => warnings.push(message),
+    });
+    assert.equal(attempted.length, 2);
+    assert.deepEqual(policy, { managed: true, mode: "managed", source: attempted[1] });
+    assert.match(warnings[0], /blocking updates.*macOS/);
+  });
   it("returns unmanaged off macOS without inspecting plists", async () => {
     let called = false;
     for (const platform of ["linux", "win32"]) {
@@ -253,7 +271,7 @@ describe("readWindowsManagedUpdatePolicy", () => {
     const responses = new Map([
       [
         WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0],
-        () => Promise.reject(new Error("ERROR: The system was unable to find the specified registry key or value.")),
+        () => Promise.reject(Object.assign(new Error("registry query failed"), { code: 1, stderr: "ERROR: The system was unable to find the specified registry key or value." })),
       ],
       [
         WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[1],
@@ -322,11 +340,26 @@ describe("readWindowsManagedUpdatePolicy", () => {
     const policy = await readWindowsManagedUpdatePolicy({
       platform: "win32",
       execReg: async () => {
-        throw new Error("ERROR: The system was unable to find the specified registry key or value.");
+        throw Object.assign(new Error("registry query failed"), { code: 1, stderr: "ERROR: The system was unable to find the specified registry key or value." });
       },
     });
     assert.deepEqual(policy, { managed: false, mode: "self", source: null });
   });
+});
+
+it("a Windows registry read error blocks rather than falling through to HKCU", async () => {
+  const warnings = [];
+  const sources = [];
+  const policy = await readWindowsManagedUpdatePolicy({
+    platform: "win32", warn: message => warnings.push(message),
+    execReg: async (_file, args) => {
+      sources.push(args[1]);
+      throw Object.assign(new Error("access denied"), { code: 1, stderr: "ERROR: Access is denied." });
+    },
+  });
+  assert.deepEqual(sources, [WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS[0]]);
+  assert.equal(policy.managed, true);
+  assert.match(warnings[0], /blocking updates.*Windows/);
 });
 
 describe("readLinuxManagedUpdatePolicy", () => {
@@ -400,7 +433,7 @@ describe("readLinuxManagedUpdatePolicy", () => {
     assert.deepEqual(warnings, []);
   });
 
-  it("ignores and warns on non-root owner, writable permissions, symlinks, unsafe parent dir, or malformed JSON", async () => {
+  it("ignores untrusted policy files and blocks unreadable trusted policy", async () => {
     const unsafeCases = [
       {
         name: "non-root file owner",
@@ -464,8 +497,10 @@ describe("readLinuxManagedUpdatePolicy", () => {
       });
       assert.deepEqual(
         policy,
-        { managed: false, mode: "self", source: null },
-        `expected ${testCase.name} to be ignored`,
+        ["malformed JSON", "non-object JSON"].includes(testCase.name)
+          ? { managed: true, mode: "managed", source: LINUX_MANAGED_UPDATE_POLICY_PATH }
+          : { managed: false, mode: "self", source: null },
+        testCase.name,
       );
       assert.equal(warnings.length, 1, `expected warning for ${testCase.name}`);
     }

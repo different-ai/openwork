@@ -1858,7 +1858,7 @@ const keepAwake = createKeepAwake({ powerSaveBlocker });
 /** Windows already watched so their keep-awake request ends when they close. */
 const keepAwakeSenders = new Set();
 
-let prepareUpdaterForQuit = async () => {};
+let prepareUpdaterForQuit = async (_canArm = () => true) => {};
 
 const quitSequencer = createQuitSequencer({
   stop: async () => {
@@ -1868,7 +1868,7 @@ const quitSequencer = createQuitSequencer({
     showShutdownScreen();
     desktopAutomationRunner.stop();
     await Promise.all([
-      prepareUpdaterForQuit().catch((error) => {
+      prepareUpdaterForQuit(() => quitSequencer.phase() === "stopping").catch((error) => {
         console.warn("[updater] prepareForQuit failed", error);
       }).then(() => disposeRuntimeBeforeQuit()),
       uiControlServer.stop(),

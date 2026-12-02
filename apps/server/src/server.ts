@@ -3494,7 +3494,8 @@ function createRoutes(
   });
 
   addRoute(routes, "GET", "/managed-policy/desktop-update-mode", "client", async (ctx) => {
-    const response = jsonResponse(await managedDesktopPolicy(config).desktopUpdateMode(new URL(ctx.request.url).searchParams.get("refresh") === "1"));
+    const query = new URL(ctx.request.url).searchParams;
+    const response = jsonResponse(await managedDesktopPolicy(config).desktopUpdateMode(query.get("origin"), query.get("refresh") === "1"));
     response.headers.set("Cache-Control", "no-store");
     return response;
   });

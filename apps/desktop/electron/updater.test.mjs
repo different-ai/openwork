@@ -2086,6 +2086,17 @@ for (const platform of ["win32", "linux"]) {
     assert.equal(updater.quitHook && updater.autoInstallOnAppQuit, true);
   });
 
+  it(`${platform}: a quit deadline leaves the installer disarmed even if policy allows it`, async t => {
+    const { controls, policy, updater } = await nativeQuitFixture(t);
+    let canArm = true;
+    const quitting = controls.prepareForQuit(() => canArm);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    canArm = false;
+    await quitting;
+    assert.equal(policy.refreshes, 1);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
+
   it(`${platform}: disarms on a no-update recheck and refreshes Den at quit for an armed installer`, async t => {
     const { check, download, controls, policy, updater } = await nativeQuitFixture(t);
     assert.equal(updater.autoInstallOnAppQuit, true);
@@ -2099,7 +2110,9 @@ for (const platform of ["win32", "linux"]) {
     assert.equal(updater.autoInstallOnAppQuit, true);
     policy.remote = "managed";
     assert.equal(policy.refreshes, 0);
-    await controls.prepareForQuit();
+    const quitting = controls.prepareForQuit();
+    assert.equal(updater.autoInstallOnAppQuit, false, "quit disarms synchronously before reading policy");
+    await quitting;
     assert.equal(policy.refreshes, 1);
     assert.equal(updater.autoInstallOnAppQuit, false);
   });

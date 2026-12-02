@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,22 +66,22 @@ export function macosManagedPreferencePaths({
   return paths;
 }
 
-/**
- * @param {string} plistPath
- * @param {CommandExec} execPlist
- * @returns {Promise<string | null>}
- */
-async function readPlistRawValue(plistPath, execPlist) {
+function policyReadBlocked(source, reason, warn = console.warn) {
+  warn(`[managed-updates] blocking updates: ${reason} (${source})`);
+  return /** @type {ManagedUpdatePolicy} */ ({ managed: true, mode: "managed", source });
+}
+
+function commandDiagnostic(error) {
+  return `${error?.stdout ?? ""}\n${error?.stderr ?? ""}`;
+}
+
+async function policyFileExists(file) {
   try {
-    const { stdout } = await execPlist(
-      "/usr/bin/plutil",
-      ["-extract", MANAGED_UPDATE_POLICY_KEY, "raw", "-o", "-", plistPath],
-      { timeout: 2_000 },
-    );
-    const trimmed = String(stdout ?? "").trim();
-    return trimmed || null;
-  } catch {
-    return null;
+    await lstat(file);
+    return true;
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -95,7 +94,8 @@ async function readPlistRawValue(plistPath, execPlist) {
  *   username?: string | null,
  *   managedPreferencesDir?: string,
  *   machinePreferencesDir?: string,
- *   fileExists?: (filePath: string) => boolean,
+ *   fileExists?: (filePath: string) => boolean | Promise<boolean>,
+ *   warn?: (message: string) => void,
  *   execPlist?: CommandExec,
  * }} [options]
  * @returns {Promise<ManagedUpdatePolicy>}
@@ -106,7 +106,8 @@ export async function readMacosManagedUpdatePolicy({
   username,
   managedPreferencesDir,
   machinePreferencesDir,
-  fileExists = existsSync,
+  fileExists = policyFileExists,
+  warn = console.warn,
   execPlist = run,
 } = {}) {
   if (platform !== "darwin") {
@@ -121,9 +122,16 @@ export async function readMacosManagedUpdatePolicy({
   });
 
   for (const plistPath of candidatePaths) {
-    if (!fileExists(plistPath)) continue;
-    const rawValue = await readPlistRawValue(plistPath, execPlist);
-    if (rawValue === null) continue;
+    let rawValue;
+    try {
+      if (!(await fileExists(plistPath))) continue;
+      const { stdout } = await execPlist("/usr/bin/plutil", ["-extract", MANAGED_UPDATE_POLICY_KEY, "raw", "-o", "-", plistPath], { timeout: 2_000 });
+      rawValue = stdout.trim();
+    } catch (error) {
+      if (error?.code === 1 && !error.killed && !error.signal
+          && /No value at that key path or invalid key path: OpenWorkUpdateMode(?:\r?\n|$)/.test(commandDiagnostic(error))) continue;
+      return policyReadBlocked(plistPath, "could not read the macOS update preference", warn);
+    }
     if (rawValue.toLowerCase() === MANAGED_UPDATE_MODE_MANAGED) {
       return { managed: true, mode: "managed", source: plistPath };
     }
@@ -170,6 +178,7 @@ export function parseWindowsRegistryPolicyOutput(stdout, valueName = MANAGED_UPD
  *   registryPaths?: readonly string[],
  *   env?: Record<string, string | undefined>,
  *   execReg?: CommandExec,
+ *   warn?: (message: string) => void,
  * }} [options]
  * @returns {Promise<ManagedUpdatePolicy>}
  */
@@ -178,6 +187,7 @@ export async function readWindowsManagedUpdatePolicy({
   registryPaths = WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS,
   env = process.env,
   execReg = run,
+  warn = console.warn,
 } = {}) {
   if (platform !== "win32") {
     return { managed: false, mode: "self", source: null };
@@ -194,8 +204,10 @@ export async function readWindowsManagedUpdatePolicy({
         { timeout: 2_000, windowsHide: true },
       );
       stdout = result?.stdout ?? "";
-    } catch {
-      continue;
+    } catch (error) {
+      if (error?.code === 1 && !error.killed && !error.signal
+          && /^ERROR: The system was unable to find the specified registry key or value\.$/m.test(commandDiagnostic(error).replaceAll("\r", ""))) continue;
+      return policyReadBlocked(registryPath, "could not query the Windows update registry value", warn);
     }
 
     const parsed = parseWindowsRegistryPolicyOutput(stdout, MANAGED_UPDATE_POLICY_KEY);
@@ -241,9 +253,7 @@ export async function readLinuxManagedUpdatePolicy({
     fileStats = await lstatPath(policyPath);
   } catch (error) {
     const code = /** @type {{ code?: string }} */ (error)?.code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") {
-      warn(`[managed-updates] ignoring unreadable Linux policy file ${policyPath}`, code ?? error);
-    }
+    if (code !== "ENOENT") return policyReadBlocked(policyPath, "could not inspect the Linux policy file", warn);
     return { managed: false, mode: "self", source: null };
   }
 
@@ -267,27 +277,23 @@ export async function readLinuxManagedUpdatePolicy({
       warn(`[managed-updates] ignoring Linux policy file ${policyPath}: parent directory ${parentDir} must be owned by root and not writable by group or others`);
       return { managed: false, mode: "self", source: null };
     }
-  } catch (error) {
-    warn(`[managed-updates] ignoring Linux policy file ${policyPath}: could not verify parent directory ${parentDir}`, error);
-    return { managed: false, mode: "self", source: null };
+  } catch {
+    return policyReadBlocked(policyPath, "could not verify the Linux policy directory", warn);
   }
 
   if (fileStats.size > LINUX_POLICY_MAX_BYTES) {
-    warn(`[managed-updates] ignoring Linux policy file ${policyPath}: exceeds ${LINUX_POLICY_MAX_BYTES} bytes`);
-    return { managed: false, mode: "self", source: null };
+    return policyReadBlocked(policyPath, "Linux policy file exceeds the size limit", warn);
   }
 
   let parsed;
   try {
     parsed = JSON.parse(await readTextFile(policyPath, "utf8"));
-  } catch (error) {
-    warn(`[managed-updates] ignoring malformed Linux policy file ${policyPath}`, error);
-    return { managed: false, mode: "self", source: null };
+  } catch {
+    return policyReadBlocked(policyPath, "could not read or parse the Linux policy file", warn);
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    warn(`[managed-updates] ignoring Linux policy file ${policyPath}: expected a JSON object`);
-    return { managed: false, mode: "self", source: null };
+    return policyReadBlocked(policyPath, "Linux policy file is not a JSON object", warn);
   }
 
   const rawValue = parsed[MANAGED_UPDATE_POLICY_KEY];

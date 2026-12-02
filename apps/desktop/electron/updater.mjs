@@ -1200,9 +1200,16 @@ export function registerUpdaterIpc({
     preventPendingUpdaterInstall(autoUpdaterInstance);
   }
 
-  async function prepareForQuit() {
-    const nativeInstallArmed = stagedUpdate !== null && autoUpdaterInstance?.autoInstallOnAppQuit === true;
-    await blockedUpdate(updateDownloaded || nativeInstallArmed);
+  async function prepareForQuit(canArm = () => true) {
+    const updater = autoUpdaterInstance;
+    const wasArmed = updater?.autoInstallOnAppQuit === true;
+    const staged = stagedUpdate;
+    preventPendingUpdaterInstall(updater);
+    const blocked = await blockedUpdate(updateDownloaded || (staged !== null && wasArmed));
+    if (!blocked && staged !== null && staged === stagedUpdate && wasArmed && !sessionEnding && canArm()) {
+      if (platform === "darwin") updater.autoInstallOnAppQuit = true;
+      else armPendingUpdaterInstall(updater, sessionEnding);
+    }
   }
 
   return { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit };

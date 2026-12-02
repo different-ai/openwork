@@ -26,17 +26,17 @@ test("policy survives restart and token rotation without granting an unverified 
   const scope = { origin: "https://den.example.test", organizationId: "org_a", memberId: "member_a" };
   try {
     const cache = createDesktopUpdateModeCache(config);
-    assert.equal(await cache.read(), null);
+    assert.equal(await cache.read(scope.origin), null);
     await cache.write({ ...scope, mode: "managed" });
     const reopened = createDesktopUpdateModeCache(config);
     await reopened.begin(scope);
-    assert.equal(await reopened.read(), "managed");
+    assert.equal(await reopened.read(scope.origin), "managed");
     await reopened.write({ ...scope, mode: "in_app" });
     await reopened.begin(scope);
-    assert.equal(await reopened.read(), null);
+    assert.equal(await reopened.read(scope.origin), null);
     await reopened.write({ ...scope, memberId: "member_b", mode: "managed" });
     await reopened.begin({ ...scope, organizationId: "org_b" });
-    assert.equal(await reopened.read(), null);
+    assert.equal(await reopened.read(scope.origin), null);
   } finally {
     await cleanup();
   }
@@ -89,6 +89,7 @@ test("authenticated desktop config accepts old Den, applies scoped mode, and ret
     assert.deepEqual(await service.desktopUpdateMode(true), { mode: null });
     await service.setSession({ baseUrl: origin, orgId: "org_a", token: "fixture-returned" });
     assert.deepEqual(await service.desktopUpdateMode(true), { mode: "managed" });
+    assert.equal(await readDesktopUpdateMode({ server: local, origin: "https://other.example.test", runtimeDb }), null);
     } finally {
       await app.stop();
     }

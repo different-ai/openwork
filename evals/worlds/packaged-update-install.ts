@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -268,13 +268,14 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
   };
 
   const runtimeDb = join(profileRoot, "runtime.sqlite");
+  async function cacheDenMode(mode: "in_app" | "managed") {
+    await mkdir(profileRoot, { recursive: true });
+    const file = `${runtimeDb}.desktop-update-mode.json`;
+    await writeFile(`${file}.tmp`, JSON.stringify({ origin: den.url, organizationId: "fixture-org", memberId: "fixture-member", mode, verified: true }));
+    await rename(`${file}.tmp`, file);
+  }
   async function launch(seedBootstrap: boolean, denMode: "in_app" | "managed" | null = null, freshActivation = false): Promise<UpdateLaunch> {
-    if (denMode) {
-      await mkdir(profileRoot, { recursive: true });
-      await writeFile(`${runtimeDb}.desktop-update-mode.json`, JSON.stringify({
-        origin: den.url, organizationId: "fixture-org", memberId: "fixture-member", mode: denMode, verified: true,
-      }));
-    }
+    if (denMode) await cacheDenMode(denMode);
     const name = `packaged-update-install-${launches.length + 1}`;
     // The host appends every launch on this profile to one log; read only this launch's part.
     const logPath = join(profileDir, "electron.log");
@@ -345,6 +346,7 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
     feedRequests: () => [...feedRequests],
     denRequests: () => [...denRequests],
     bundleVersion: () => bundleVersion(installedBundle),
+    cacheDenMode,
     directContentsWriteDefault: () => readDirectContentsWriteDefault(),
     shipItLogs: () => readAppendedShipItLogs(shipItLogOffsets),
     /** First launch writes the activated bootstrap; later launches boot what the product persisted. */

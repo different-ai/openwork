@@ -66,7 +66,7 @@ If there is no device override, OpenWork uses the last answer it received for th
 
 - **New Enterprise installs** wait for their first Den answer before checking for, downloading, staging, or installing updates. Settings shows **Updates will be available after your organization is connected**.
 - **Pre-existing activated Enterprise installs** keep in-app updates until the first Den answer if they activated before this version was built and their activation matches the configured Den. A missing or invalid packaged build timestamp means no grace. Pre-release and internal builds may grant grace to testers who activated an earlier pre-release. OpenWork records the decision on first launch and preserves it through its data reset. Reinstalling, signing out, or resetting does not restart grace. Without verifiable prior activation, Enterprise waits for Den.
-- **Public and Cloud builds** continue to allow in-app updates when no answer is available.
+- **Public and Cloud builds** continue to allow in-app updates when no answer is available. A local data reset clears the cached Den answer, including `managed`. Without device policy, public and cloud builds can update until they receive a new answer. Enterprise builds whose grace has ended wait for Den instead.
 
 **If update prompts or unscheduled updates are unacceptable, deploy `OpenWorkUpdateMode=managed` via device management before rolling out this version, and deliver updates through MDM.** This works signed out and with older self-hosted Den.
 

@@ -13,9 +13,13 @@ export function resolveUpdatePolicy(device, denMode, distribution, grace = false
   return { managed: false, pending: distribution === "enterprise" && !grace, policySource: null };
 }
 
+/** @param {{ readDevice: () => { managed: boolean, mode?: string, source?: string | null } | null | Promise<{ managed: boolean, mode?: string, source?: string | null } | null>, readDen: (refresh: boolean) => string | null | Promise<string | null>, distribution: string, allowsGrace?: () => boolean }} options */
 export function createUpdatePolicyReader({ readDevice, readDen, distribution, allowsGrace = () => false }) {
   return async (refresh = false) => {
-    const device = await Promise.resolve().then(readDevice).catch(() => null);
+    const device = await Promise.resolve().then(readDevice).catch(() => {
+      console.warn("[managed-updates] blocking updates: device policy could not be read");
+      return { managed: true, mode: "managed", source: null };
+    });
     if (device?.managed || (device?.mode === "in_app" && device.source)) return resolveUpdatePolicy(device, null, distribution);
     const mode = await Promise.resolve().then(() => readDen(refresh)).catch(() => null);
     return resolveUpdatePolicy(device, mode, distribution, mode == null && allowsGrace());
@@ -25,9 +29,9 @@ export function createUpdatePolicyReader({ readDevice, readDen, distribution, al
 export async function readDesktopUpdateMode({ server, runtimeDb, origin, refresh = false }) {
   const token = server.clientToken ?? server.ownerToken;
   if (server.baseUrl && token) {
-    const query = refresh ? "?refresh=1" : "";
+    const query = new URLSearchParams({ origin: origin ?? "", ...(refresh ? { refresh: "1" } : {}) });
     try {
-      const response = await fetch(`${server.baseUrl}/managed-policy/desktop-update-mode${query}`, {
+      const response = await fetch(`${server.baseUrl}/managed-policy/desktop-update-mode?${query}`, {
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(refresh ? 2_000 : 750),
       });

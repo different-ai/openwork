@@ -105,7 +105,7 @@ class ManagedDesktopPolicy {
   private generation = 0;
   private readonly desktopUpdateModeCache: ReturnType<typeof createDesktopUpdateModeCache>;
   private desktopUpdateRefreshAt = 0;
-  async desktopUpdateMode(refresh = false) {
+  async desktopUpdateMode(origin: string | null, refresh = false) {
     const session = this.session;
     const generation = this.generation;
     if (session && (refresh || performance.now() >= this.desktopUpdateRefreshAt)) {
@@ -114,7 +114,7 @@ class ManagedDesktopPolicy {
       if (refresh) await answer;
     }
     this.identityChanged(generation);
-    return { mode: await this.desktopUpdateModeCache.read() };
+    return { mode: await this.desktopUpdateModeCache.read(origin) };
   }
   private readonly lookupPersonalAgentsFeature = createPersonalAgentsFeatureLookup(externalFetch);
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
