@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { PersonalAgentChatTurnTable, PersonalAgentConversationTable, PersonalAgentRevisionTable, PersonalAgentTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { personalAgentChatMemoryInstructions } from "@openwork/automations"
 import { conversationReferenceInstructions, conversationReferencesPrompt, readConversationReferencesPrompt } from "@openwork/types/conversation-references"
 import type {
   PersonalAgentChatTurn,
@@ -20,6 +21,7 @@ import { personalAgentChatTurnScope } from "../mcp/workbot-turn-limits.js"
 import { organizationCloudModelSelection } from "../workbot/model.js"
 import type { PersonalAgentAccess, PersonalAgentCaller } from "./access.js"
 import { personalAgentComputerEnabledForAgent, personalAgentComputerOn } from "./connector-access.js"
+import { readPersonalAgentNotes } from "./memory.js"
 import { PERSONAL_AGENT_CHAT_TIMEOUT_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
 import { standingChatDesktopActivity } from "./standing-chat-desktop.js"
 import { standingChatOutputs } from "./standing-chat-outputs.js"
@@ -335,9 +337,10 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     const [definition] = await db.$primary.select({ name: PersonalAgentTable.name, brief: PersonalAgentRevisionTable.brief })
       .from(PersonalAgentTable).innerJoin(PersonalAgentRevisionTable, eq(PersonalAgentRevisionTable.id, PersonalAgentTable.current_revision_id))
       .where(and(eq(PersonalAgentTable.id, normalizeDenTypeId("personalAgent", agent.agentId)), isNull(PersonalAgentTable.paused_at), eq(PersonalAgentTable.state, "active"))).limit(1)
-    const [model, organizationRules] = await Promise.all([
+    const [model, organizationRules, notes] = await Promise.all([
       organizationCloudModelSelection(actor),
       readOrganizationWrittenToolRules(actor.organizationId, { fresh: true }),
+      readPersonalAgentNotes(agent),
     ])
     if (!definition || !model) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
     const mentionGuidance = conversationMentionsEnabled ? `\n\n${conversationReferenceInstructions({ personalAgent: true })}` : ""
@@ -348,7 +351,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     const desktopOn = desktopEnabled && computerOn
     const prepared = await client.putSession(session, {
       title: definition.name,
-      instructions: `You are ${definition.name}. You are speaking privately with the current member. Follow the organization rules and then the agent brief below. Never claim a connector action completed unless the tool confirms it. Speak in plain words: name apps, tools and skills by their human titles (for example "List issues" in Linear or "Sales overview"), never raw identifiers like linear_list_issues, plugin:..., or skill:.... If a tool or skill needs approval, say in one short sentence what you asked to use; OpenWork continues automatically as soon as the person approves.\n\nYour agent id is ${agent.agentId}. Your routines, memory and requests are OpenWork tools that take it as the path id: a routine is what you do on a schedule, so when the member asks you to do something regularly, add or change a routine with those tools rather than describing one. You can have several routines. Before you add one, list the routines you already have so you do not repeat one, and search for the connected apps it needs; ask for access to any that are off, so the routine can do its work. Skills are granted one by one under Skills: when a skill fits, search for it, and if it appears in offTools under Skills, ask for that exact skill with request_agent_connector_access. Your name and brief are yours to keep current: when the member tells you what you are for, or your brief says you have no job yet, update your own name and brief with those tools so later chats and runs start from it. You do not need a routine to help: answer and do one-off work in this chat. Computer is a connector too: a Linux computer of your own for work that needs real programs, files or code. When it is on you have the bash and look tools; when it is off, ask for it like any other connector.${artifactGuidance}${mentionGuidance}\n\nOrganization rules:\n${organizationRules}\n\nAgent brief:\n${definition.brief}`,
+      instructions: `You are ${definition.name}. You are speaking privately with the current member. Follow the organization rules and then the agent brief below. Never claim a connector action completed unless the tool confirms it. Speak in plain words: name apps, tools and skills by their human titles (for example "List issues" in Linear or "Sales overview"), never raw identifiers like linear_list_issues, plugin:..., or skill:.... If a tool or skill needs approval, say in one short sentence what you asked to use; OpenWork continues automatically as soon as the person approves.\n\nYour agent id is ${agent.agentId}. Your routines and requests are OpenWork tools that take it as the path id: a routine is what you do on a schedule, so when the member asks you to do something regularly, add or change a routine with those tools rather than describing one. You can have several routines. Before you add one, list the routines you already have so you do not repeat one, and search for the connected apps it needs; ask for access to any that are off, so the routine can do its work. Skills are granted one by one under Skills: when a skill fits, search for it, and if it appears in offTools under Skills, ask for that exact skill with request_agent_connector_access. Your name and brief are yours to keep current: when the member tells you what you are for, or your brief says you have no job yet, change your own name and brief with agent_update_self so later chats and runs start from it. You do not need a routine to help: answer and do one-off work in this chat. Computer is a connector too: a Linux computer of your own for work that needs real programs, files or code. When it is on you have the bash and look tools; when it is off, ask for it like any other connector.${artifactGuidance}${mentionGuidance}\n\nOrganization rules:\n${organizationRules}\n\nAgent brief:\n${definition.brief}\n\n${personalAgentChatMemoryInstructions(notes)}`,
       profile: "agent_chat",
       ...(artifactsEnabled ? { files: true } : {}),
       computer: computerOn,

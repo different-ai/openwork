@@ -22,6 +22,7 @@ import { primaryReadsMiddleware } from "../read-routing.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { executeCapabilityWithBudget, readRemoteSkillSource, type ExecuteCapabilityToolResult } from "./agent.js"
 import { registerAgentConnectorRequestTool, searchOffAgentTools, searchWords, wordScore } from "./agent-connector-request.js"
+import { registerAgentMemoryTools } from "./agent-memory-tools.js"
 import { appAuthoringStarter } from "./app-authoring-starter.js"
 import { AppBuilderError, mcpAppLaunchResult, registerAppBuilderTools, searchMcpApps } from "./app-builder-tools.js"
 import { bindMcpAppStorage } from "./app-storage-tools.js"
@@ -239,6 +240,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       return { ...result, isError: result.isError === true }
     })
     registerAgentConnectorRequestTool(server, { execution: { kind: "chat", id: turnId }, capabilityContext, member })
+    registerAgentMemoryTools(server, { organizationId, execution: { kind: "chat", id: turnId }, memberId: identity.orgMembershipId, userId: principal.userId })
     if (artifactsEnabled) {
       const appActor = async (): Promise<PluginArchActorContext> => {
         const actorContext = await loadLibraryContext()
