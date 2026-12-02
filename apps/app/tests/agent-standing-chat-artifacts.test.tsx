@@ -7,6 +7,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 
 import { AgentArtifactSurface, AgentDesktopBar, AgentDesktopCards } from "../src/react-app/domains/agents/agent-artifacts";
+import { useAgentChatStore } from "../src/react-app/domains/agents/agent-chat-store";
 import { agentThreadTimeline } from "../src/react-app/domains/agents/agent-thread-messages";
 import type { AgentsRuntime } from "../src/react-app/domains/agents/agents-runtime";
 import { standingThreadKey } from "../src/react-app/domains/agents/use-agents";
@@ -30,6 +31,7 @@ afterEach(async () => {
   root = null;
   container?.remove();
   container = null;
+  useAgentChatStore.setState({ sides: {} });
 });
 
 function makeTurn(overrides: Partial<PersonalAgentChatTurn> = {}): PersonalAgentChatTurn {
@@ -227,7 +229,7 @@ describe("personal agent standing-chat artifacts", () => {
     expect(viewerCalls[0]).toEqual({ view: "browser", control: false, wake: true, origin: self.origin });
     expect(panel?.textContent).toContain("The browser is paused. Resume to keep browsing.");
 
-    const computerSwitch = [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Computer");
+    const computerSwitch = panel?.querySelector<HTMLButtonElement>('[data-agent-desktop-view="computer"]');
     expect(computerSwitch).not.toBeNull();
     await act(async () => {
       computerSwitch?.click();
@@ -242,7 +244,7 @@ describe("personal agent standing-chat artifacts", () => {
     expect(actionCalls).toEqual(["resume"]);
     expect(viewerCalls.some((call) => call.view === "computer")).toBe(true);
 
-    const closeButton = panel?.querySelector<HTMLButtonElement>('button[aria-label="Close browser view"]');
+    const closeButton = panel?.querySelector<HTMLButtonElement>('button[aria-label="Close panel"]');
     expect(closeButton).not.toBeNull();
     await act(async () => {
       closeButton?.click();
@@ -347,7 +349,8 @@ describe("personal agent standing-chat artifacts", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     const panel = container.querySelector('[data-agent-desktop-panel="browser"]');
-    const stop = [...panel?.querySelectorAll<HTMLButtonElement>("button") ?? []].find((button) => button.textContent?.includes("Stop task"));
+    const stop = panel?.querySelector<HTMLButtonElement>("[data-agent-desktop-stop]");
+    expect(stop?.getAttribute("aria-label")).toBe("Stop task");
     expect(stop?.disabled).toBe(false);
     await act(async () => {
       stop?.click();

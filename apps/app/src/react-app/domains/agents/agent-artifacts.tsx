@@ -16,19 +16,18 @@ import {
 import type { PersonalAgentChatTurn, PersonalAgentDesktopActivity } from "@openwork/types/den/personal-agents";
 import { Globe, Monitor } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
+import { agentChatKey, EMPTY_AGENT_SIDE, useAgentChatStore, type AgentSideView } from "./agent-chat-store";
+import { AgentDesktopChrome } from "./agent-desktop-chrome";
 import type { AgentsRuntime } from "./agents-runtime";
 import { standingThreadKey } from "./use-agents";
-
-type OpenedSideView =
-  | { kind: "artifact"; file: ArtifactItem }
-  | { kind: "desktop"; view: RemoteDesktopView; task?: RemoteDesktopTask };
 
 const OpenAgentDesktopContext = createContext<(view: RemoteDesktopView, task?: RemoteDesktopTask) => void>(() => {});
 
@@ -154,8 +153,18 @@ export function AgentArtifactSurface({
 }) {
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
-  const [opened, setOpened] = useState<OpenedSideView | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const chatKey = agentChatKey(runtime, agentId);
+  const side = useAgentChatStore((state) => state.sides[chatKey] ?? EMPTY_AGENT_SIDE);
+  const setSide = useAgentChatStore((state) => state.setSide);
+  const { opened, expanded } = side;
+  const setOpened = useCallback((change: AgentSideView | null | ((current: AgentSideView | null) => AgentSideView | null)) => {
+    setSide(chatKey, (current) => ({ opened: typeof change === "function" ? change(current.opened) : change }));
+  }, [chatKey, setSide]);
+  const setExpanded = useCallback((change: boolean | ((current: boolean) => boolean)) => {
+    setSide(chatKey, (current) => ({ expanded: typeof change === "function" ? change(current.expanded) : change }));
+  }, [chatKey, setSide]);
+  const setControl = useCallback((control: boolean) => setSide(chatKey, { control }), [chatKey, setSide]);
+  const setHeld = useCallback((held: boolean) => setSide(chatKey, { held }), [chatKey, setSide]);
   const opener = useRef<HTMLElement | null>(null);
 
   const rememberOpener = () => {
@@ -168,14 +177,18 @@ export function AgentArtifactSurface({
     if (!enabled) return;
     rememberOpener();
     setOpened((current) => (current?.kind === "artifact" && current.file.id === file.id ? current : { kind: "artifact", file }));
-  }, [enabled]);
+  }, [enabled, setOpened]);
 
   const openDesktop = useCallback((view: RemoteDesktopView, task?: RemoteDesktopTask) => {
     if (!desktopEnabled) return;
     rememberOpener();
     setExpanded(false);
     setOpened({ kind: "desktop", view, task });
-  }, [desktopEnabled]);
+  }, [desktopEnabled, setExpanded, setOpened]);
+
+  const switchDesktopView = useCallback((view: RemoteDesktopView) => {
+    setOpened((current) => (current?.kind === "desktop" ? { ...current, view } : current));
+  }, [setOpened]);
 
   const close = useCallback(() => {
     setOpened(null);
@@ -183,7 +196,7 @@ export function AgentArtifactSurface({
     const back = opener.current;
     opener.current = null;
     if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }));
-  }, []);
+  }, [setExpanded, setOpened]);
 
   const artifactAdapter = useMemo<ArtifactHostAdapter>(
     () => ({
@@ -222,11 +235,11 @@ export function AgentArtifactSurface({
       chatKey: `agent:${agentId}`,
       views: ["browser", "computer"],
       assistantName: agentName,
-      requestViewer: ({ view, control, wake, signal }) =>
+      requestViewer: ({ view, control, wake, takeover, signal }) =>
         runtime.client.openPersonalAgentThreadDesktopViewer(
           runtime.organizationId,
           agentId,
-          { view, control, wake: wake === true, origin: self.origin },
+          { view, control, wake: wake === true, ...(takeover ? { takeover: true } : {}), origin: self.origin },
           signal,
         ),
       performAction: (action) =>
@@ -245,10 +258,11 @@ export function AgentArtifactSurface({
     ? { view: opened.view, task: latestTaskFor(turns, opened.task) }
     : null;
   const panelOpen = activeArtifact !== null || activeDesktop !== null;
+  const running = turns.some((turn) => turn.status === "running");
   const label = activeArtifact
     ? artifactTitle(activeArtifact)
     : activeDesktop
-      ? (activeDesktop.view === "browser" ? `${agentName}'s browser` : `${agentName}'s computer`)
+      ? (activeDesktop.view === "browser" ? t("agents.desktop_browser_of", { name: agentName }) : t("agents.desktop_computer_of", { name: agentName }))
       : "Preview";
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -268,13 +282,27 @@ export function AgentArtifactSurface({
     />
   ) : activeDesktop ? (
     <RemoteDesktopScreen
-      key={`${activeDesktop.view}:${activeDesktop.task?.id ?? "live"}`}
+      key={activeDesktop.task?.id ?? "live"}
       surface={activeDesktop.view}
+      view={activeDesktop.view}
+      onViewChange={switchDesktopView}
       task={activeDesktop.task}
       allowViewSwitch
       onClose={close}
-      expanded={expanded}
-      onExpand={!isMobile ? () => setExpanded((value) => !value) : undefined}
+      control={side.control}
+      onControlChange={setControl}
+      onAgentPausedChange={setHeld}
+      controlOnInput
+      renderChrome={(chrome) => (
+        <AgentDesktopChrome
+          chrome={chrome}
+          agentName={agentName}
+          running={running}
+          expanded={expanded}
+          onExpand={!isMobile ? () => setExpanded((value) => !value) : undefined}
+          onClose={close}
+        />
+      )}
     />
   ) : null;
 
@@ -290,9 +318,11 @@ export function AgentArtifactSurface({
               <aside
                 aria-label={label}
                 {...(activeArtifact ? { "data-agent-artifact-panel": activeArtifact.id } : { "data-agent-desktop-panel": activeDesktop?.view ?? "browser" })}
-                className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-[var(--oa-bg)]"
+                className={cn("flex min-h-0 min-w-0 flex-1 flex-col", expanded ? "p-2" : "py-2 pe-2 ps-0")}
               >
-                {panelBody}
+                <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-border bg-dls-surface shadow-[0_8px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)] mac:bg-dls-surface/85 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+                  {panelBody}
+                </div>
               </aside>
             ) : null}
           </div>

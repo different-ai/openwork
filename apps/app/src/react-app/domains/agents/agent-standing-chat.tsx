@@ -17,7 +17,7 @@ import type { TextComposerConversationMentions } from "@/react-app/kernel/text-c
 import { AgentArtifactSurface, AgentDesktopBar, AgentDesktopCards } from "./agent-artifacts";
 import { AgentChatDock } from "./agent-chat-dock";
 import { AgentStarterChoices } from "./agent-greeting";
-import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
+import { agentChatFor, agentChatKey, takeBackDesktop, useAgentChatStore } from "./agent-chat-store";
 import { agentFeatureSnapshotKey } from "./agents-extension";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
 import { agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
@@ -121,6 +121,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
         return;
       }
       if (!isApprovalContinue) {
+        if (input.handBack) useAgentChatStore.getState().setSide(threadKey, { held: true });
         setText((current) => current.trim() ? current : input.message);
         const previousReferences = input.references;
         if (previousReferences?.length) setReferences((current) => current.length ? current : [...previousReferences]);
@@ -195,6 +196,11 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       const queuedUserMessage = queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) ? queued : null;
       const joined = queuedUserMessage ? `${queuedUserMessage.input.message}\n\n${message}` : message;
       if (joined.length > 16_000) return;
+      const tookBack = takeBackDesktop(threadKey);
+      if (tookBack) {
+        void runtime.client.runPersonalAgentThreadDesktopAction(runtime.organizationId, agentId, { action: "continue" }).catch(() => null);
+      }
+      const handBack = tookBack || queuedUserMessage?.input.handBack === true;
       const mergedReferences = [...(queuedUserMessage?.input.references ?? []), ...attached]
         .filter((item, index, list) => list.findIndex((other) => other.key === item.key) === index)
         .slice(0, CONVERSATION_REFERENCES_MAX);
@@ -203,6 +209,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
           message: joined,
           clientMessageId: queuedUserMessage?.input.clientMessageId ?? crypto.randomUUID(),
           ...(mergedReferences.length > 0 ? { references: mergedReferences } : {}),
+          ...(handBack ? { handBack: true } : {}),
         },
         createdAt: queuedUserMessage?.createdAt ?? Date.now(),
       });
@@ -212,11 +219,13 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     }
     if (sendInProgress.current || message.length > 16_000) return;
     sendInProgress.current = true;
+    const handBack = takeBackDesktop(threadKey);
     send.mutate({
       input: {
         message,
         clientMessageId: uncertain && submitted?.message === message ? submitted.clientMessageId : crypto.randomUUID(),
         ...(attached.length > 0 ? { references: attached } : {}),
+        ...(handBack ? { handBack: true } : {}),
       },
       createdAt: Date.now(),
     });
