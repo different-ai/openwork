@@ -692,7 +692,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       return;
     }
 
-    await submitOauth(selectedEntry.id, oauthSession.methodIndex, trimmed, oauthSession.attemptID);
+    await submitOauth(oauthSession.providerId, oauthSession.methodIndex, trimmed, oauthSession.attemptID);
   };
 
   const handleBack = () => {
