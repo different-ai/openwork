@@ -48,7 +48,8 @@ test("the switch and tool buttons answer at once while the tool list is still re
   document.body.append(container);
   const root = (await import("react-dom/client")).createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={cache}><AgentSettings runtime={runtime} agent={agent} onBack={() => {}} /></QueryClientProvider>));
-  expect(container.textContent).toContain("Choose which apps and tools this agent can use.");
+  expect(container.querySelector("[data-agent-settings] h3")?.textContent).toBe("What it can use");
+  expect(container.textContent).not.toContain("Organization restrictions still apply");
   const element = (selector: string) => {
     const found = container.querySelector(selector);
     if (!(found instanceof HTMLElement)) throw new Error(`Missing ${selector}`);

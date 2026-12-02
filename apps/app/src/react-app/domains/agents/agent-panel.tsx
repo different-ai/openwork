@@ -10,7 +10,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { AgentCanUse } from "./agent-can-use";
-import { agentChatFor, agentChatKey, useAgentChatStore, type AgentPanelView } from "./agent-chat-store";
+import { agentChatFor, agentChatKey, useAgentChatStore, type AgentPanelView, type AgentSettingsScope } from "./agent-chat-store";
 import { AgentFace } from "./agent-face";
 import { AGENT_PANEL_ID } from "./agent-header";
 import { AgentMemoryView, useAgentMemory } from "./agent-memory";
@@ -28,6 +28,7 @@ export function AgentPanel(props: { sessionId: string | null; compact?: boolean;
   const chat = useAgentChatStore((state) => agentChatFor(state.chats, runtime, props.sessionId));
   const panelKey = chat ? agentChatKey(chat, chat.sessionId) : null;
   const view = useAgentChatStore((state) => panelKey !== null && state.panel?.chatKey === panelKey ? state.panel.view : null);
+  const scope = useAgentChatStore((state) => panelKey !== null && state.panel?.chatKey === panelKey ? state.panel.scope : undefined);
   const agent = useAgentDetail(runtime, chat?.agentId);
   if (!runtime || !agent || !panelKey || !view) return null;
 
@@ -39,10 +40,11 @@ export function AgentPanel(props: { sessionId: string | null; compact?: boolean;
       runtime={runtime}
       agent={agent}
       view={view}
+      scope={scope}
       compact={props.compact}
       titlebar={useTitlebar}
       onClose={props.compact ? undefined : close}
-      setView={(next) => useAgentChatStore.getState().setPanel(panelKey, next)}
+      setView={(next, nextScope) => useAgentChatStore.getState().setPanel(panelKey, next, nextScope)}
     />
   );
 
@@ -76,14 +78,15 @@ export function AgentPanel(props: { sessionId: string | null; compact?: boolean;
   );
 }
 
-function AgentPanelBody({ runtime, agent, view, compact, titlebar, onClose, setView }: {
+function AgentPanelBody({ runtime, agent, view, scope, compact, titlebar, onClose, setView }: {
   runtime: AgentsRuntime;
   agent: PersonalAgentDetail;
   view: AgentPanelView;
+  scope?: AgentSettingsScope;
   compact?: boolean;
   titlebar?: boolean;
   onClose?: () => void;
-  setView: (view: AgentPanelView) => void;
+  setView: (view: AgentPanelView, scope?: AgentSettingsScope) => void;
 }) {
   const actions = useAgentActions(runtime);
   const [openRun, setOpenRun] = useState<string | null>(null);
@@ -100,7 +103,7 @@ function AgentPanelBody({ runtime, agent, view, compact, titlebar, onClose, setV
   const runQueueMessage = agentRunQueueMessage(actions.runNow.error);
 
   if (view === "settings") {
-    return <AgentSettings runtime={runtime} agent={agent} titlebar={titlebar} onBack={() => setView("overview")} onClose={onClose} />;
+    return <AgentSettings key={scope ?? "all"} runtime={runtime} agent={agent} scope={scope} titlebar={titlebar} onBack={() => setView("overview")} onClose={onClose} />;
   }
   if (view === "memory") {
     return <AgentMemoryView runtime={runtime} agentId={agentId} isOwner={isOwner} query={memoryQuery} titlebar={titlebar} onBack={() => setView("overview")} onClose={onClose} />;
@@ -206,7 +209,7 @@ function AgentPanelBody({ runtime, agent, view, compact, titlebar, onClose, setV
         </div>
       )}
 
-      <AgentCanUse runtime={runtime} agentId={agentId} onOpen={() => setView("settings")} />
+      <AgentCanUse runtime={runtime} agentId={agentId} onOpen={(section) => setView("settings", section)} />
 
       <section className="flex flex-col border-t border-border/60 pt-3">
         <h2 className="px-1.5 pb-1 text-xs font-medium text-muted-foreground">{t("agents.panel_routines")}</h2>
@@ -248,7 +251,7 @@ function AgentPanelBody({ runtime, agent, view, compact, titlebar, onClose, setV
           </span>
           <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
         </Button>
-        <Button type="button" variant="ghost" className="h-9 w-full justify-between rounded-lg px-2 text-[13px] font-medium text-foreground" onClick={() => setView("settings")}>
+        <Button type="button" variant="ghost" className="h-9 w-full justify-between rounded-lg px-2 text-[13px] font-medium text-foreground" data-agent-settings-open onClick={() => setView("settings")}>
           <span className="flex items-center gap-2">
             <SlidersHorizontal aria-hidden="true" className="size-4 text-muted-foreground" strokeWidth={1.5} />
             {t("agents.panel_settings_button")}
