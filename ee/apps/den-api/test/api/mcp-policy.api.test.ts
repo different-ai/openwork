@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { bootDen } from "./harness.js"
+import { buildMcpCatalog, loadOpenApiDocument } from "../../src/mcp/catalog.js"
+import { filterPersonalAgents } from "../../src/mcp/catalog-availability.js"
 import { isMcpOperationAllowed, type OpenApiOperation } from "../../src/mcp/policy.ts"
+import { openWorkConnectionTools, widensAgentAccess } from "../../src/personal-agents/openwork-operation-policy.js"
 
 type OpenApiDocument = { paths: Record<string, Record<string, OpenApiOperation>> }
 
@@ -12,6 +15,8 @@ await import("../../src/auth.js").then(({ auth }) => auth.$context)
 const response = await den.request(null, "GET", "/openapi.json?public=1")
 assert.equal(response.status, 200)
 const document: OpenApiDocument = JSON.parse(response.text)
+const app = await import("../../src/app.js").then((module) => module.default)
+const catalog = buildMcpCatalog(await loadOpenApiDocument(app, undefined))
 
 test("the public contract does not alter Den's raw cached specification", async () => {
   const raw = await den.request(null, "GET", "/openapi.json")
@@ -61,4 +66,107 @@ test("MCP agents can only prepare removing a connection, never call the dashboar
 
   assert.equal(mcpAllowed(document, "delete", "/v1/mcp-connections/{connectionId}"), false)
   assert.equal(mcpAllowed(document, "delete", "/v1/mcp-connections/by-key/{externalKey}"), false)
+})
+
+const providers = "/v1/inference-providers"
+const provider = `${providers}/{inferenceProviderId}`
+const gatewayWrites = [
+  ["patch", provider],
+  ["post", `${provider}/access-grants`],
+  ["patch", `${provider}/access-grants/{grantId}`],
+  ["delete", `${provider}/access-grants/{grantId}`],
+  ["post", `${provider}/model-groups`],
+  ["patch", `${provider}/model-groups/{groupId}`],
+  ["delete", `${provider}/model-groups/{groupId}`],
+  ["post", `${provider}/litellm/sync`],
+  ["post", `${provider}/truefoundry/sync`],
+]
+const agentRunPaths = ["/v1/personal-agents/{id}/runs", "/v1/personal-agents/{id}/runs/{runId}"]
+const readPaths = [
+  providers,
+  provider,
+  `${provider}/models`,
+  `${provider}/model-groups`,
+  `${provider}/credential-sets`,
+  `${provider}/access-grants`,
+  "/v1/gateway/usage/me",
+  `${providers}/usage`,
+  "/v1/gateway/usage-limits/me",
+  "/v1/gateway/usage-limits/members",
+  "/v1/gateway/usage-limit-policies",
+  "/v1/org/auto-routers",
+  "/v1/org/auto-router/mine",
+  "/v1/org/auto-router/options",
+  "/v1/workflow-runs",
+  ...agentRunPaths,
+]
+
+function findTool(method: string, path: string) {
+  return catalog.find((tool) => tool.method === method.toUpperCase() && tool.path === path)
+}
+
+test("the real MCP catalog exposes Gateway matrix operations, observability, Smart Routers and run history", () => {
+  for (const [method, path] of [...readPaths.map((path) => ["get", path]), ...gatewayWrites]) {
+    const label = `${method.toUpperCase()} ${path}`
+    assert.equal(mcpAllowed(document, method, path), true, label)
+    assert.equal(findTool(method, path)?.operation["x-mcp"], true, label)
+  }
+  for (const suffix of ["litellm/sync", "truefoundry/sync"]) {
+    const aliases = findTool("post", `${provider}/${suffix}`)?.operation["x-mcp-search-aliases"]
+    assert.ok(Array.isArray(aliases) && aliases.length > 0, suffix)
+  }
+})
+
+test("credential, browser-only, destructive provider and legacy grant routes stay out of MCP", () => {
+  const oauthPaths = Object.keys(document.paths).filter((path) => path.startsWith(`${providers}/`) && /\/oauth(?:\/|$)/.test(path))
+  assert.ok(oauthPaths.includes(`${providers}/oauth/callback`))
+  assert.ok(oauthPaths.includes(`${provider}/oauth/start`))
+  assert.ok(oauthPaths.includes(`${provider}/oauth`))
+  const resetPath = `${provider}/truefoundry/members/{memberId}/reset-tokens`
+  const excluded = [
+    ["get", `${provider}/connect`],
+    ["post", `${providers}/test-connection`],
+    ["get", `${providers}/member-connections`],
+    ["post", `${provider}/credential-sets`],
+    ["patch", `${provider}/credential-sets/{credentialSetId}`],
+    ["delete", `${provider}/credential-sets/{credentialSetId}`],
+    ["delete", `${provider}/access/{grantId}`],
+    ["delete", provider],
+    ["post", `${providers}/custom`],
+    ["post", `${providers}/custom/discover-models`],
+    ["post", `${providers}/custom/test-connection`],
+    ["patch", `${provider}/custom`],
+    ["post", `${providers}/litellm`],
+    ["patch", `${provider}/litellm`],
+    ["put", `${provider}/litellm/member-key`],
+    ["post", `${providers}/truefoundry`],
+    ["patch", `${provider}/truefoundry`],
+    ["post", resetPath],
+    ["get", "/v1/org/auto-router/connect"],
+    ...oauthPaths.flatMap((path) => Object.keys(document.paths[path]).map((method) => [method, path])),
+  ]
+  for (const [method, path] of excluded) {
+    const label = `${method.toUpperCase()} ${path}`
+    assert.equal(mcpAllowed(document, method, path), false, label)
+    assert.equal(findTool(method, path), undefined, label)
+  }
+  assert.equal(document.paths[resetPath].post["x-mcp-search-aliases"], undefined)
+})
+
+test("personal agent run history is feature-gated and autonomous agents cannot mutate the Gateway matrix", () => {
+  for (const enabled of [false, true]) {
+    const available = filterPersonalAgents(catalog, enabled)
+    for (const path of agentRunPaths) assert.equal(available.some((tool) => tool.path === path), enabled, path)
+  }
+  const agentTools = new Set(openWorkConnectionTools(catalog).map((tool) => tool.name))
+  for (const [method, path] of gatewayWrites) {
+    const tool = findTool(method, path)
+    assert.ok(tool)
+    assert.equal(agentTools.has(tool.name), false, tool.name)
+    assert.match(widensAgentAccess(tool, {}, "pga_fixture") ?? "", /cannot change.*AI Gateway/)
+  }
+  const models = findTool("get", `${provider}/models`)
+  assert.ok(models)
+  assert.equal(agentTools.has(models.name), true)
+  assert.equal(widensAgentAccess(models, {}, "pga_fixture"), null)
 })

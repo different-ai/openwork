@@ -32,8 +32,9 @@ import {
 } from "./shared.js"
 
 const responseError = z.object({ error: z.string(), message: z.string().optional() })
-const route = (summary: string, schema: z.ZodType) =>
+const route = (summary: string, schema: z.ZodType, metadata: { "x-mcp"?: true } = {}) =>
   describeRoute({
+    ...metadata,
     tags: ["Gateway Usage Limits"],
     summary,
     security: [{ denApiKey: [] }, { bearerAuth: [] }],
@@ -131,7 +132,7 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
 ) {
   app.get(
     "/v1/gateway/usage-limit-policies",
-    route("List usage limit policies", z.object({ policies: z.array(policyResponse) })),
+    route("List usage limit policies", z.object({ policies: z.array(policyResponse) }), { "x-mcp": true }),
     orgMemberRoute(),
     available,
     viewLimits,
@@ -265,6 +266,7 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
       z.object({
         members: z.array(z.object({ id: z.string(), name: z.string(), email: z.string() })),
       }),
+      { "x-mcp": true },
     ),
     orgMemberRoute(),
     available,
@@ -274,7 +276,7 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
   )
   app.get(
     "/v1/gateway/usage-limits/me",
-    route("Read own Gateway usage limits", gatewayUsageStatusSchema),
+    route("Read own Gateway usage limits", gatewayUsageStatusSchema, { "x-mcp": true }),
     orgMemberRoute(),
     available,
     (c) => respond(c, async () => service.getStatus(scope(c))),

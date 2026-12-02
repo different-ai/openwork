@@ -156,7 +156,7 @@ export function registerPersonalAgentSharingRoutes<T extends { Variables: RouteV
     })
 
   app.get("/v1/personal-agents/:id/runs",
-    describe({ operationId: "listPersonalAgentRuns", summary: "List your runs and scheduled runs of this agent", description: "Returns the newest runs, newest first: 10 by default and at most 50. You see the runs you started; the owner also sees the agent's scheduled runs.",
+    describe({ operationId: "listPersonalAgentRuns", "x-mcp": true, summary: "List your runs and scheduled runs of this agent", description: "Returns the newest runs, newest first: 10 by default and at most 50. You see the runs you started; the owner also sees the agent's scheduled runs.",
       responses: { 200: jsonResponse("Your runs and scheduled run summaries, newest first.", personalAgentRunListSchema), 404: missingResponse } }),
     orgMemberRoute(), gate, paramValidator(agentParams), queryValidator(runQuery), async (c) => {
       const caller = personalAgentCaller(c)
@@ -168,7 +168,7 @@ export function registerPersonalAgentSharingRoutes<T extends { Variables: RouteV
     })
 
   app.get("/v1/personal-agents/:id/runs/:runId",
-    describe({ operationId: "getPersonalAgentRun", summary: "Read one of your runs of this agent", description: "Returns one run and its events. You can read runs you started; the owner can also read the agent's scheduled runs.",
+    describe({ operationId: "getPersonalAgentRun", "x-mcp": true, summary: "Read one of your runs of this agent", description: "Returns one run and its events. You can read runs you started; the owner can also read the agent's scheduled runs.",
       responses: { 200: jsonResponse("Your run and its events.", automationRunReceiptSchema), 404: missingResponse } }),
     orgMemberRoute(), gate, paramValidator(runParams), async (c) => {
       const caller = personalAgentCaller(c)
