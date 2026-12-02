@@ -86,4 +86,27 @@ describe("connectGatewayProvider", () => {
     expect(connected).toBe(true);
     expect(resyncs).toBe(3);
   });
+
+  test("once signed in, rechecks the app's model list every second instead of waiting for the next poll", async () => {
+    const waits: number[] = [];
+    let resyncs = 0;
+    let settles = 0;
+    const connected = await connectGatewayProvider({
+      provider,
+      signal: new AbortController().signal,
+      startOAuth: async () => ({ authorizationUrl: "https://example.test/authorize" }),
+      openUrl: () => undefined,
+      resync: async () => { resyncs += 1; },
+      isSignedIn: () => resyncs > 0,
+      settle: async () => { settles += 1; },
+      isConnected: () => settles >= 3,
+      wait: async (ms) => { waits.push(ms); },
+      pollIntervalMs: 10_000,
+      settleIntervalMs: 1_000,
+      attempts: 5,
+    });
+    expect(connected).toBe(true);
+    expect(resyncs).toBe(1);
+    expect(waits).toEqual([10_000, 1_000, 1_000, 1_000]);
+  });
 });

@@ -1,7 +1,8 @@
 const SIMPLE_ICON_SLUGS: Record<string, string> = {
   google: "googlegemini",
-  "google-vertex": "googlegemini",
-  "google-vertex-anthropic": "googlegemini",
+  "google-vertex": "googlecloud",
+  "google-vertex-anthropic": "googlecloud",
+  vertex: "googlecloud",
   gemini: "googlegemini",
   mistral: "mistralai",
   huggingface: "huggingface",
@@ -39,6 +40,7 @@ const PROVIDER_DOMAINS: Record<string, string> = {
   google: "ai.google",
   "google-vertex": "cloud.google.com",
   "google-vertex-anthropic": "cloud.google.com",
+  vertex: "cloud.google.com",
   azure: "azure.microsoft.com",
   "azure-openai": "azure.microsoft.com",
   litellm: "litellm.ai",
@@ -88,11 +90,20 @@ export function isOpaqueProviderId(normalizedId: string) {
  * ("302.ai") or a configured base URL both resolve through the favicon step,
  * which is what gives long-tail and custom providers a real mark.
  */
+const NAMED_PROVIDER_FAMILIES = ["vertex", "gemini", "google"] as const;
+
+export function providerFamilyFromName(name?: string | null) {
+  const words: string[] = name?.trim().toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return NAMED_PROVIDER_FAMILIES.find((family) => words.includes(family));
+}
+
 export function providerLogoCandidates(input: {
   providerId?: string | null;
+  providerName?: string | null;
   baseUrl?: string | null;
 }): string[] {
-  const id = input.providerId?.trim().toLowerCase() ?? "";
+  const rawId = input.providerId?.trim().toLowerCase() ?? "";
+  const id = isOpaqueProviderId(rawId) ? providerFamilyFromName(input.providerName) ?? rawId : rawId;
   const candidates: string[] = [];
 
   if (!isOpaqueProviderId(id)) {
