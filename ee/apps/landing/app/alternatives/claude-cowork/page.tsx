@@ -4,7 +4,9 @@ import {
   CLAUDE_COWORK_ALTERNATIVE_URL,
   claudeCoworkAlternativeFaq
 } from "../../../lib/claude-cowork-alternative";
+import { coworkVideoSchema } from "../../../lib/cowork-video";
 import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
+import { landingFeatureEnabled } from "../../../lib/landing-features";
 import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
@@ -74,14 +76,19 @@ const breadcrumbSchema = {
 };
 
 export default async function ClaudeCoworkAlternative() {
-  const [github, emailDownloadLink] = await Promise.all([getGithubData(), downloadLinkEmailEnabled()]);
+  const [github, emailDownloadLink, showVideo] = await Promise.all([
+    getGithubData(),
+    downloadLinkEmailEnabled(),
+    landingFeatureEnabled("landingCoworkVideo")
+  ]);
 
   return (
     <>
       <StructuredData data={softwareApplicationSchema} />
       <StructuredData data={faqSchema} />
       <StructuredData data={breadcrumbSchema} />
-      <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />
+      {showVideo ? <StructuredData data={coworkVideoSchema} /> : null}
+      <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} showVideo={showVideo} />
     </>
   );
 }
