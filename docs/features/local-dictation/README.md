@@ -9,16 +9,17 @@ and languages retain the on-device `SFSpeechRecognizer` fallback.
 
 With the bundled speech helper, click the microphone and speak. Words appear
 in the input as they are recognized and revise in place. A compact waveform,
-Cancel and Stop sit immediately left of Send in the composer footer. The
+Discard and Stop sit immediately left of Send in the composer footer. The
 waveform responds to microphone amplitude.
 
 Choose Send or press Enter while recording to stop capture, await the final
 words, and submit once. Send works even before the first words appear. While
 recognition finishes, the button shows a progress indicator; it does not
 require a second click or a review step. Stop alone finishes the transcript
-for editing without sending. Cancel or Escape stops capture and any pending
-Send, preserving words already visible in the draft. Recognition errors or a
-finalization timeout also keep the draft for review instead of submitting it.
+for editing without sending. Discard dictation (X) stops capture and restores the
+pre-dictation draft. Escape stops capture but keeps words already visible in the
+draft. Both cancel any pending Send. Recognition errors or a finalization timeout
+also keep the draft for review instead of submitting it.
 
 Speech replaces the original selection or inserts at the original cursor.
 Editing the draft, changing chats, hiding the app or disabling the feature
@@ -58,7 +59,7 @@ The first recognized words and visible corrections appear immediately.
 Subsequent appended words reveal over a 100 ms window, coalescing incoming
 results into the same deadline instead of accumulating a typing queue.
 Character boundaries preserve emoji and combining marks. Stop and Send flush
-the latest text immediately; Cancel preserves only what was displayed and
+the latest text immediately; Escape preserves only what was displayed and
 fences pending animation frames. Reduced motion applies text immediately.
 
 The main Mic/Stop button remains mounted. Keyboard cancellation returns focus

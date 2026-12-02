@@ -26,9 +26,9 @@ mock.module("../src/components/model-select", () => ({ ModelSelect: () => null }
 mock.module("../src/react-app/domains/connections/use-org-mcp-connections", () => ({
   useOrgMcpConnections: () => ({ connections: [], loading: false, refresh: () => {} }),
 }));
-await import("lexical");
+const { $getRoot, getNearestEditorFromDOMNode, SKIP_DOM_SELECTION_TAG } = await import("lexical");
 await import("@lexical/react/LexicalComposer.js");
-const { act, useState } = await import("react");
+const { act, useLayoutEffect, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ReactSessionComposer } = await import("../src/react-app/domains/session/surface/composer/composer");
@@ -109,7 +109,7 @@ test.each(["Send", "Enter", "Send before words"])("%s finalizes and submits once
   } finally { prepareModel = false; await act(async () => { root.unmount() }); client.clear(); container.remove(); }
 });
 
-test.each(["cancel", "error", "chat change", "edit"])("pending voice Send is revoked by %s", async reason => {
+test.each(["discard", "escape", "error", "chat change", "edit"])("pending voice Send is revoked by %s", async reason => {
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
   const sent: string[] = [];
@@ -134,16 +134,169 @@ test.each(["cancel", "error", "chat change", "edit"])("pending voice Send is rev
     await act(async () => { latest?.words("First words") });
     await click("Run task");
     expect(sent).toEqual([]);
-    if (reason === "cancel") await click("Cancel dictation");
+    if (reason === "discard") await click("Discard dictation");
     else await act(async () => {
-      if (reason === "error") latest?.onerror?.({ error: "finalization-timeout" });
+      if (reason === "escape") container.querySelector('[contenteditable="true"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      else if (reason === "error") latest?.onerror?.({ error: "finalization-timeout" });
       else if (reason === "chat change") root.render(<Harness session="second" />);
       else edit("My correction");
     });
     await act(async () => { latest?.words("late words"); latest?.onend?.() });
     expect(sent).toEqual([]);
-    expect(container.querySelector('[contenteditable="true"]')?.textContent).toBe(reason === "edit" ? "My correction" : "First words");
+    expect(container.querySelector('[contenteditable="true"]')?.textContent).toBe(reason === "discard" ? "" : reason === "edit" ? "My correction" : "First words");
     expect(container.querySelector("[data-dictation-recording]")).toBeNull();
+  } finally { await act(async () => { root.unmount() }); client.clear(); container.remove(); }
+});
+
+test.each(["chat switch", "external edit"])("Discard cannot overwrite the draft after a %s", async change => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let draft = "";
+  const writes: string[] = [];
+  function Harness({ changed = false }: { changed?: boolean }) {
+    const [text, setText] = useState("Original draft.");
+    draft = changed ? (change === "chat switch" ? "Original draft. First words" : "New edit") : text;
+    useLayoutEffect(() => {
+      if (changed) container.querySelector<HTMLButtonElement>('[aria-label="Discard dictation"]')?.click();
+    }, [changed]);
+    return <QueryClientProvider client={client}><ReactSessionComposer
+      {...composerProps(draft, value => { writes.push(value); setText(value); }, noop)}
+      sessionId={changed && change === "chat switch" ? "second" : "first"}
+    /></QueryClientProvider>;
+  }
+  try {
+    await act(async () => { root.render(<Harness />); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Dictate message"]')?.click(); });
+    await act(async () => { latest?.words("First words"); });
+    expect(draft).toBe("Original draft. First words");
+    await act(async () => { root.render(<Harness changed />); });
+    await act(async () => { latest?.words("Late words"); latest?.onend?.(); });
+    expect(writes).toEqual(["Original draft. First words"]);
+    expect(draft).toBe(change === "chat switch" ? "Original draft. First words" : "New edit");
+  } finally { await act(async () => { root.unmount(); }); client.clear(); container.remove(); }
+});
+
+test.each(["first result", "later result", "reveal frame"])("Discard restores the draft while a %s is awaiting a render", async phase => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let draft = "";
+  function Harness() {
+    const [text, setText] = useState("Original draft."); draft = text;
+    return <QueryClientProvider client={client}><ReactSessionComposer {...composerProps(text, setText, noop)} /></QueryClientProvider>;
+  }
+  const click = (label: string) => {
+    const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    if (!button) throw new Error(`Missing ${label}`);
+    button.click();
+  };
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  const requestFrame = window.requestAnimationFrame;
+  const cancelFrame = window.cancelAnimationFrame;
+  if (phase === "reveal frame") {
+    window.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
+    window.cancelAnimationFrame = id => { frames.delete(id); };
+  }
+  try {
+    await act(async () => { root.render(<Harness />) });
+    await act(async () => { click("Dictate message"); });
+    if (phase !== "first result") {
+      await act(async () => { latest?.words("First words"); });
+      expect(draft).toContain("First words");
+    }
+    await act(async () => {
+      if (phase === "reveal frame") {
+        const priorFrame = frameId;
+        latest?.words("First words with a long continuation");
+        const callback = frames.get(priorFrame + 1);
+        if (!callback) throw new Error("Missing transcript reveal frame");
+        frames.delete(priorFrame + 1);
+        callback(performance.now() + 40);
+      } else {
+        latest?.words("Replacement words");
+      }
+      click("Discard dictation");
+    });
+    await act(async () => {
+      for (const callback of [...frames.values()]) callback(performance.now() + 200);
+      latest?.words("Late words"); latest?.onend?.();
+    });
+    expect(draft).toBe("Original draft.");
+    expect(latest?.aborted).toBe(true);
+  } finally {
+    window.requestAnimationFrame = requestFrame;
+    window.cancelAnimationFrame = cancelFrame;
+    await act(async () => { root.unmount() }); client.clear(); container.remove();
+  }
+});
+
+test.each(["Discard dictation", "Stop dictation", "Run task"])("%s handles a take replacing text and an attachment", async action => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const sent: string[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+  const initialAttachments: ComposerProps["attachments"] = [{ id: "notes", kind: "file", name: file.name, mimeType: file.type, size: file.size, file }];
+  let draft = "";
+  let attachmentCount = 0;
+  const sentAttachments: number[] = [];
+  function Harness() {
+    const [text, setText] = useState("Typed draft. [attachment notes]"); draft = text;
+    const [attachments, setAttachments] = useState(initialAttachments);
+    attachmentCount = attachments.length;
+    const change: ComposerProps["onDraftChange"] = (value, options) => {
+      if (!options?.preserveAttachments) setAttachments(items => items.filter(({ id }) => value.includes(`[attachment ${id}]`)));
+      setText(value);
+    };
+    return <QueryClientProvider client={client}><ReactSessionComposer
+      {...composerProps(text, change, () => { sent.push(text); sentAttachments.push(attachments.length); })} attachments={attachments}
+    /></QueryClientProvider>;
+  }
+  async function click(label: string) {
+    const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    if (!button) throw new Error(`Missing ${label}`);
+    await act(async () => { button.click() });
+  }
+  try {
+    await act(async () => { root.render(<Harness />) });
+    await click("Dictate message");
+    await act(async () => { latest?.words("First take.") });
+    await click("Stop dictation");
+    await act(async () => { latest?.onend?.() });
+    const before = draft;
+    expect(before).toContain("Typed draft.");
+    expect(before).toContain("First take.");
+    const editable = container.querySelector('[contenteditable="true"]');
+    if (!editable) throw new Error("Missing editor");
+    const editor = getNearestEditorFromDOMNode(editable);
+    if (!editor) throw new Error("Missing Lexical editor");
+    await act(async () => {
+      editor.update(() => {
+        const root = $getRoot();
+        root.select(0, root.getChildrenSize());
+      }, { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
+    });
+    await click("Dictate message");
+    await act(async () => { latest?.words("Second take.") });
+    expect(draft).toContain("Second take.");
+    expect(draft).not.toContain("Typed");
+    expect(draft).not.toContain("[attachment notes]");
+    expect(attachmentCount).toBe(1);
+    await click(action);
+    await act(async () => {
+      latest?.words(action === "Discard dictation" ? "Late correction" : "Second take, finalized.");
+      latest?.onend?.();
+    });
+    const discarded = action === "Discard dictation";
+    expect(latest?.aborted).toBe(discarded);
+    expect(draft).toBe(discarded ? before : "Second take, finalized.");
+    expect(Boolean(container.querySelector('[data-attachment-id="notes"]'))).toBe(discarded);
+    expect(attachmentCount).toBe(discarded ? 1 : 0);
+    expect(container.querySelector('[data-dictation-recording]')).toBeNull();
+    expect(sent).toEqual(action === "Run task" ? ["Second take, finalized."] : []);
+    expect(sentAttachments).toEqual(action === "Run task" ? [0] : []);
   } finally { await act(async () => { root.unmount() }); client.clear(); container.remove(); }
 });
 
@@ -174,7 +327,7 @@ test("Stop finishes the live draft for editing without submitting", async () => 
     prepareModel = true;
     await act(async () => { microphone?.click() });
     expect(microphone?.disabled).toBe(true);
-    const cancel = container.querySelector<HTMLButtonElement>('[aria-label="Cancel dictation"]');
+    const cancel = container.querySelector<HTMLButtonElement>('[aria-label="Discard dictation"]');
     await act(async () => { cancel?.focus(); cancel?.click() });
     expect(document.activeElement === microphone).toBe(true);
     expect(container.querySelector('[data-dictation-expansion]')?.hasAttribute("inert")).toBe(true);
@@ -211,7 +364,7 @@ test("model download shows measured progress, resets on retry and ignores late u
     expect(preparingWaveform?.getAttribute("aria-label")).toBe("Starting dictation");
     expect(preparingWaveform?.querySelectorAll("rect").length).toBe(24);
     const cancelled = latest;
-    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Cancel dictation"]')?.click() });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Discard dictation"]')?.click() });
     await act(async () => { cancelled?.onstatus?.("installing", 0.8) });
     expect(progress()).toBeNull();
     await start();

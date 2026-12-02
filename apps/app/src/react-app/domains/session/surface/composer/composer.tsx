@@ -82,7 +82,7 @@ import {
 type ComposerProps = {
   draft: string;
   mentions: Record<string, ComposerMentionKind>;
-  onDraftChange: (value: string) => void;
+  onDraftChange: (value: string, options?: { preserveAttachments?: boolean }) => void;
   onSend: () => void | Promise<void>;
   onSteer: () => void | Promise<void>;
   onQueue: () => void | Promise<void>;
@@ -221,6 +221,10 @@ function pluginSlashCommandName(file: CloudImportedPluginFile) {
   return null;
 }
 
+function hasUnreferencedAttachments(draft: string, attachments: ComposerAttachment[]) {
+  return attachments.some(({ id }) => !draft.includes(`[attachment ${id}]`));
+}
+
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
   const latestProps = useRef(props);
   latestProps.current = props;
@@ -285,12 +289,20 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const imeComposingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const speechDictation = useDesktopSpeechDictation();
+  const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
   const dictation = useNativeDictation({
     enabled: true,
     scope: props.sessionId,
     text: props.draft,
-    onText: props.onDraftChange,
+    onText: (value, options) => {
+      if (options?.provisional) {
+        provisionalDraft.current = { sessionId: props.sessionId };
+        props.onDraftChange(value, { preserveAttachments: true });
+      } else {
+        props.onDraftChange(value);
+      }
+    },
     selection: () => editorRef.current?.draftSelectionRange() ?? { start: props.draft.length, end: props.draft.length },
     focusInput: () => dictationInput()?.focus(),
     startNative: isDesktopRuntime() ? startNativeDictation : undefined,
@@ -308,7 +320,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       const text = dictation.localRecording ? await dictation.finish() : dictation.commit();
       const current = latestProps.current;
       if (text === null || current.sessionId !== scope) return null;
-      if (text !== current.draft) flushSync(() => current.onDraftChange(text));
+      if (text !== current.draft || (provisionalDraft.current?.sessionId === scope && hasUnreferencedAttachments(text, current.attachments))) {
+        provisionalDraft.current = null;
+        flushSync(() => current.onDraftChange(text));
+      }
       return latestProps.current;
     } finally {
       voiceSubmissionPending.current = false;
@@ -318,7 +333,16 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const draftRef = useRef(props.draft);
   useEffect(() => {
     draftRef.current = props.draft;
-  }, [props.draft]);
+    const pending = provisionalDraft.current;
+    if (!pending) return;
+    if (pending.sessionId !== props.sessionId) {
+      provisionalDraft.current = null;
+      return;
+    }
+    if (dictation.state !== "idle") return;
+    provisionalDraft.current = null;
+    if (hasUnreferencedAttachments(props.draft, props.attachments)) props.onDraftChange(props.draft);
+  }, [dictation.state, props.sessionId, props.draft, props.attachments, props.onDraftChange]);
 
   const [escapeArmed, setEscapeArmed] = useState(false);
   const escapeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1187,7 +1211,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       editable?.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
     };
     const handleFlush = () => {
-      props.onDraftChange(draftRef.current);
+      const pending = provisionalDraft.current;
+      props.onDraftChange(draftRef.current, pending && pending.sessionId === props.sessionId ? { preserveAttachments: true } : undefined);
     };
     const handleAppAction = (event: Event) => {
       const root = rootRef.current;
@@ -1206,7 +1231,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       window.removeEventListener("beforeunload", handleFlush);
       window.removeEventListener("pagehide", handleFlush);
     };
-  }, [props.onDraftChange]);
+  }, [props.onDraftChange, props.sessionId]);
 
   const followUpSuggestion = props.followUpSuggestion && !props.draft && props.attachments.length === 0 && !props.disabled
     ? props.followUpSuggestion
