@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "4dc27345-05d5-4881-aa05-e0298e162be2",
+  "id": "5727888e-a474-4d51-9750-53218b8695bb",
   "prevId": "fe327b1e-3606-4c94-9299-37bf35474891",
   "tables": {
     "admin_metric_refresh_lease": {
@@ -29256,6 +29256,13 @@
         "next_poll_at": {
           "name": "next_poll_at",
           "type": "timestamp(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "poll_interval_ms": {
+          "name": "poll_interval_ms",
+          "type": "int",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

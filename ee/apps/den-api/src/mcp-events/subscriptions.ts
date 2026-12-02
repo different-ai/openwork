@@ -7,7 +7,7 @@ import { env } from "../env.js"
 import { requestExternalMcpEvents } from "../capability-sources/enterprise-mcp-client-adapter.js"
 import { validateExternalMcpToolArguments } from "../mcp/external-mcp-tool-arguments.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
-import { canonicalArguments, eventListSchema, MAX_SUBSCRIPTION_TTL_MS, nextPollAt, polledSchema, subscribedSchema } from "./protocol.js"
+import { canonicalArguments, eventListSchema, MAX_SUBSCRIPTION_TTL_MS, nextPollDelay, polledSchema, subscribedSchema } from "./protocol.js"
 import { eventAccess, EventAccessError, requireEventThread, type EventThread } from "./context.js"
 import { findSubscription, stopSubscription, type EventSubscription } from "./repository.js"
 
@@ -75,7 +75,7 @@ export async function subscribe(thread: EventThread, originalScopes: readonly st
       return same
     }
     if (existing.length >= 10) throw new EventAccessError("This chat already has ten active subscriptions. Unsubscribe one first.")
-    const value = { id, source: "connection", organizationId: thread.organizationId, userId: thread.userId, memberId: thread.memberId, sessionId: thread.sessionId, connectionId: normalizeDenTypeId("externalMcpConnection", input.connectionId), name: input.name, arguments: argumentsJson, instruction: input.instruction, secret: `whsec_${randomBytes(32).toString("base64")}`, callbackUrl: `${publicOrigin()}/v1/mcp-events/webhooks/${id}`, remoteId: null, cursor: null, incomplete: false, model: thread.model, scopes, status: "pending", delivery, nextPollAt: null, pollFailures: 0, expiresAt, createdAt: now }
+    const value = { id, source: "connection", organizationId: thread.organizationId, userId: thread.userId, memberId: thread.memberId, sessionId: thread.sessionId, connectionId: normalizeDenTypeId("externalMcpConnection", input.connectionId), name: input.name, arguments: argumentsJson, instruction: input.instruction, secret: `whsec_${randomBytes(32).toString("base64")}`, callbackUrl: `${publicOrigin()}/v1/mcp-events/webhooks/${id}`, remoteId: null, cursor: null, incomplete: false, model: thread.model, scopes, status: "pending", delivery, nextPollAt: null, pollIntervalMs: null, pollFailures: 0, expiresAt, createdAt: now }
     await tx.insert(Subscription).values(value)
     return value
   })
@@ -84,7 +84,8 @@ export async function subscribe(thread: EventThread, originalScopes: readonly st
     try {
       const first = polledSchema.parse(await request("events/poll", { name: row.name, arguments: input.arguments, cursor: null }))
       await connectionFor(thread, scopes, input.connectionId)
-      await db.update(Subscription).set({ status: "active", cursor: first.cursor ?? null, nextPollAt: nextPollAt(first.nextPollMs) }).where(and(eq(Subscription.id, row.id), eq(Subscription.status, "pending")))
+      const delayMs = nextPollDelay(first.nextPollMs)
+      await db.update(Subscription).set({ status: "active", cursor: first.cursor ?? null, nextPollAt: new Date(Date.now() + delayMs), pollIntervalMs: delayMs }).where(and(eq(Subscription.id, row.id), eq(Subscription.status, "pending")))
       const saved = await findSubscription(row.id)
       if (!saved || saved.status !== "active") throw new Error("Subscription stopped")
       return { ...subscriptionSummary(saved), truncated: false }

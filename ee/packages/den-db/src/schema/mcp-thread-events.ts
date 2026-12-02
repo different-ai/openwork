@@ -35,6 +35,7 @@ export const McpEventSubscriptionTable = mysqlTable("mcp_event_subscription", {
   status: varchar("status", { length: 16 }).notNull(),
   delivery: varchar("delivery", { length: 16 }).notNull().default("webhook"),
   nextPollAt: timestamp("next_poll_at", { fsp: 3 }),
+  pollIntervalMs: int("poll_interval_ms"),
   pollFailures: int("poll_failures").notNull().default(0),
   expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
   createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),

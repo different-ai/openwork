@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
 import { HEADLESS_MAX_PROMPT_CHARS } from "@openwork-ee/headless-protocol"
 import { requestExternalMcpEvents } from "../capability-sources/enterprise-mcp-client-adapter.js"
+import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
 import { eventAccess, EventAccessError } from "./context.js"
-import { eventPrompt, eventSchema, MAX_EVENT_BYTES, MAX_POLL_FAILURES, nextPollAt, polledSchema } from "./protocol.js"
+import { eventPrompt, eventSchema, MAX_EVENT_BYTES, MAX_POLL_FAILURES, nextPollDelay, POLL_TIMEOUT_MS, polledSchema } from "./protocol.js"
 import { acceptControl, acceptEvent, claimPoll, EventLimitError, finishPoll, stopSubscription, type EventSubscription } from "./repository.js"
 import { publicOrigin } from "./subscriptions.js"
 
@@ -11,11 +12,18 @@ async function poll(subscription: EventSubscription) {
   const { connections } = await eventAccess(subscription, subscription.scopes)
   const connection = connections.find((entry) => entry.id === subscription.connectionId)
   if (!connection) throw new EventAccessError("Connection no longer available")
-  return polledSchema.parse(await requestExternalMcpEvents({
-    connection, member: { orgMembershipId: subscription.memberId },
-    redirectUri: `${publicOrigin()}/v1/mcp-connections/${connection.id}/connect/callback`,
-    method: "events/poll", params: { name: subscription.name, arguments: JSON.parse(subscription.arguments), cursor: subscription.cursor },
-  }))
+  const deadline = createExternalMcpLifecycleDeadline(POLL_TIMEOUT_MS)
+  const timedOut = new Promise<never>((_, reject) => deadline.signal.addEventListener("abort", () => reject(new Error("MCP poll timed out")), { once: true }))
+  const timer = setTimeout(() => deadline.abort(), POLL_TIMEOUT_MS)
+  try {
+    return polledSchema.parse(await Promise.race([timedOut, requestExternalMcpEvents({
+      connection, member: { orgMembershipId: subscription.memberId }, lifecycleDeadline: deadline,
+      redirectUri: `${publicOrigin()}/v1/mcp-connections/${connection.id}/connect/callback`,
+      method: "events/poll", params: { name: subscription.name, arguments: JSON.parse(subscription.arguments), cursor: subscription.cursor },
+    })]))
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function pollMcpEvent(): Promise<boolean> {
@@ -34,17 +42,18 @@ export async function pollMcpEvent(): Promise<boolean> {
       if (eventPrompt(subscription.instruction, subscription, event.data).length > HEADLESS_MAX_PROMPT_CHARS) continue
       await acceptEvent(subscription, { eventId: event.data.eventId, name: event.data.name, timestamp: event.data.timestamp, data: event.data.data })
     }
-    await finishPoll(subscription.id, { cursor, nextPollAt: nextPollAt(result.nextPollMs), pollFailures: 0 })
+    const delayMs = nextPollDelay(result.nextPollMs, subscription.pollIntervalMs, result.events.length === 0)
+    await finishPoll(subscription.id, { cursor, delayMs, pollIntervalMs: delayMs, pollFailures: 0 })
   } catch (error) {
     if (error instanceof EventAccessError) {
       await stopSubscription(subscription.id)
     } else if (error instanceof EventLimitError) {
-      await finishPoll(subscription.id, { nextPollAt: null, pollFailures: subscription.pollFailures })
+      await finishPoll(subscription.id, { delayMs: null, pollFailures: subscription.pollFailures })
     } else if (subscription.pollFailures + 1 >= MAX_POLL_FAILURES) {
-      await finishPoll(subscription.id, { nextPollAt: null, pollFailures: subscription.pollFailures + 1 })
+      await finishPoll(subscription.id, { delayMs: null, pollFailures: subscription.pollFailures + 1 })
       await acceptControl(subscription, { type: "terminated", error: { code: -32603, message: "The MCP server stopped answering polls." } }, "poll-terminated").catch(() => undefined)
     } else {
-      await finishPoll(subscription.id, { nextPollAt: nextPollAt(undefined), pollFailures: subscription.pollFailures + 1 })
+      await finishPoll(subscription.id, { delayMs: nextPollDelay(undefined), pollFailures: subscription.pollFailures + 1 })
     }
   }
   return true

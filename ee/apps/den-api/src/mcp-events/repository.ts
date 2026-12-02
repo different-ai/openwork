@@ -37,7 +37,7 @@ export async function acceptControl(subscription: EventSubscription, control: Mc
     if (existing) return
     if (live?.status !== "active") throw new Error("Subscription stopped")
     if (control.type === "terminated") {
-      await tx.update(Subscription).set({ status: "terminated" }).where(eq(Subscription.id, subscription.id))
+      await tx.update(Subscription).set({ status: "terminated", nextPollAt: null }).where(eq(Subscription.id, subscription.id))
       await tx.update(Receipt).set({ status: "skipped", payload: null }).where(and(eq(Receipt.subscriptionId, subscription.id), eq(Receipt.status, "pending")))
     } else {
       await tx.update(Subscription).set({ cursor: control.cursor, incomplete: true }).where(eq(Subscription.id, subscription.id))
@@ -50,7 +50,7 @@ export async function acceptControl(subscription: EventSubscription, control: Mc
 
 export async function stopSubscription(id: string) {
   await db.transaction(async (tx) => {
-    await tx.update(Subscription).set({ status: "stopped" }).where(eq(Subscription.id, id))
+    await tx.update(Subscription).set({ status: "stopped", nextPollAt: null }).where(eq(Subscription.id, id))
     await tx.update(Receipt).set({ status: "skipped", payload: null }).where(and(eq(Receipt.subscriptionId, id), eq(Receipt.status, "pending")))
   })
 }
@@ -75,8 +75,12 @@ export async function claimPoll() {
   })
 }
 
-export async function finishPoll(id: string, next: { cursor?: string | null; nextPollAt: Date | null; pollFailures: number }) {
-  await db.update(Subscription).set({ ...(next.cursor !== undefined ? { cursor: next.cursor } : {}), nextPollAt: next.nextPollAt, pollFailures: next.pollFailures }).where(and(eq(Subscription.id, id), eq(Subscription.delivery, "poll")))
+export async function finishPoll(id: string, next: { cursor?: string | null; delayMs: number | null; pollIntervalMs?: number; pollFailures: number }) {
+  await db.update(Subscription).set({
+    ...(next.cursor !== undefined ? { cursor: next.cursor } : {}),
+    ...(next.pollIntervalMs !== undefined ? { pollIntervalMs: next.pollIntervalMs } : {}),
+    nextPollAt: next.delayMs === null ? null : new Date(Date.now() + next.delayMs), pollFailures: next.pollFailures,
+  }).where(and(eq(Subscription.id, id), eq(Subscription.delivery, "poll"), eq(Subscription.status, "active")))
 }
 
 export async function finishEvent(id: string, status: "delivered" | "skipped" | "failed") {
@@ -89,7 +93,7 @@ export async function retryEvent(id: string, attempts: number) {
 export async function pruneEvents() {
   const before = new Date(Date.now() - RECEIPT_RETENTION_MS)
   await db.delete(Turn).where(lt(Turn.expiresAt, new Date()))
-  await db.update(Subscription).set({ status: "expired" }).where(and(inArray(Subscription.status, ["pending", "active"]), lt(Subscription.expiresAt, new Date())))
+  await db.update(Subscription).set({ status: "expired", nextPollAt: null }).where(and(inArray(Subscription.status, ["pending", "active"]), lt(Subscription.expiresAt, new Date())))
   await db.delete(Receipt).where(lt(Receipt.createdAt, before))
   await db.delete(Subscription).where(lt(Subscription.expiresAt, before))
 }
