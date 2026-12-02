@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
@@ -1184,10 +1184,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return () => cancelAnimationFrame(frame);
   }, [focusRequested, props.disabled, props.sessionId]);
 
-  const runComposerAppAction = useEffectEvent((event: Event) => {
+  const runComposerAppAction = (event: Event) => {
     const target = appActionFromEvent(event);
-    if (!target || props.disabled) return false;
+    if (!target) return false;
     if (target.type === "skill") {
+      if (props.disabled) return false;
       const editor = editorRef.current;
       if (editor) {
         editor.insertSkillAtSelection(target.name);
@@ -1198,10 +1199,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       props.onDraftChange(`${draft}${separator}[skill ${target.name}] `);
       return true;
     }
-    if (target.actionId !== "dictation.toggle" || !dictation.available) return false;
+    if (target.actionId !== "dictation.toggle") return false;
+    const stopping = dictation.state === "listening";
+    if (dictation.busy || (!stopping && (!dictation.available || props.disabled))) return false;
     void dictation.toggle();
-    return true;
-  });
+    return !props.disabled;
+  };
+  const runComposerAppActionRef = useRef(runComposerAppAction);
+  runComposerAppActionRef.current = runComposerAppAction;
   useEffect(() => {
     const handleFocus = () => {
       const root = rootRef.current;
@@ -1217,7 +1222,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     const handleAppAction = (event: Event) => {
       const root = rootRef.current;
       if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return;
-      if (runComposerAppAction(event)) handleFocus();
+      if (runComposerAppActionRef.current(event)) handleFocus();
     };
     window.addEventListener(FOCUS_PROMPT_EVENT, handleFocus);
     window.addEventListener(FLUSH_PROMPT_EVENT, handleFlush);
