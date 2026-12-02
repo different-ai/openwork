@@ -57,11 +57,11 @@ function LocalDictationControl({ dictation, disabled }: {
     <div data-dictation-expansion inert={!recording} aria-hidden={!recording}
       className={`overflow-hidden transition-[width,opacity] ease-out motion-reduce:transition-none ${recording ? "w-36 opacity-100 duration-180" : "w-0 opacity-0 duration-120"}`}>
       <div className="flex h-9 w-36 items-center gap-1.5 pr-1.5">
-        <Button type="button" variant="ghost" size="icon" aria-label="Cancel dictation" title="Cancel dictation · Esc"
+        <Button type="button" variant="ghost" size="icon" aria-label="Discard dictation" title="Discard dictation"
           className={`${feedback} focus-visible:ring-inset`} tabIndex={recording ? 0 : -1}
           onPointerDown={event => event.preventDefault()} onClick={event => {
             restoreFocus.current = document.activeElement === event.currentTarget;
-            dictation.cancel();
+            dictation.discard();
           }}>
           <X size={16} strokeWidth={1.5} />
         </Button>

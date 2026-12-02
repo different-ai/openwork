@@ -2317,8 +2317,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
   }, [mentions, pasteParts, props.sessionId]);
 
-  const handleComposerDraftChange = useCallback((value: string) => {
+  const handleComposerDraftChange = useCallback((value: string, options?: { preserveAttachments?: boolean }) => {
     setComposerDraft(props.sessionId, value);
+    if (options?.preserveAttachments) return;
     const idsInDraft = new Set(
       [...value.matchAll(/\[attachment ([^\]]+)\]/g)].map((match) => match[1]).filter((id): id is string => Boolean(id)),
     );

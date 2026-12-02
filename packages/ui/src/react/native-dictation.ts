@@ -26,7 +26,7 @@ export function useNativeDictation(options: {
   enabled: boolean
   scope?: string
   text: string
-  onText(text: string): void
+  onText(text: string, options?: { provisional: true }): void
   selection(): { start: number; end: number }
   focusInput(): void
   startNative?: (signal: AbortSignal) => Promise<NativeDictationResult>
@@ -45,6 +45,13 @@ export function useNativeDictation(options: {
   const request = useRef<AbortController | null>(null)
   const generation = useRef(0)
   const publishedDrafts = useRef(new Set<string>())
+  const acknowledgedDraft = useRef<string | null>(null)
+  const takeScope = useRef<string | undefined>(undefined)
+  function resetTakeDraft() {
+    publishedDrafts.current.clear()
+    acknowledgedDraft.current = null
+    takeScope.current = undefined
+  }
   const currentOptions = useRef(options)
   currentOptions.current = options
   const Constructor = options.recognition ?? browserSpeechConstructor()
@@ -56,14 +63,14 @@ export function useNativeDictation(options: {
     setState("idle"); setNativeMode(false); setError(null); meter.reset(); setInstallingModel(false); setModelDownloadProgress(null)
     return () => {
       generation.current++
-      publishedDrafts.current.clear()
+      resetTakeDraft()
       request.current?.abort(); request.current = null
       session.current?.cancel(); session.current = null
     }
   }, [options.enabled, options.scope])
   function commit() {
     generation.current++
-    publishedDrafts.current.clear()
+    resetTakeDraft()
     request.current?.abort(); request.current = null
     const text = session.current?.commit() ?? currentOptions.current.text
     session.current = null
@@ -72,10 +79,19 @@ export function useNativeDictation(options: {
   }
   function cancel() {
     generation.current++
-    publishedDrafts.current.clear()
+    resetTakeDraft()
     request.current?.abort(); request.current = null
     session.current?.cancel(); session.current = null
     setState("idle"); setNativeMode(false); meter.reset(); setInstallingModel(false); setModelDownloadProgress(null)
+  }
+  function discard() {
+    const take = session.current
+    const { text, onText, scope, enabled } = currentOptions.current
+    const restore = take && enabled && takeScope.current === scope
+      && (text === take.text() || text === acknowledgedDraft.current || publishedDrafts.current.has(text))
+      && (take.initialText !== text || take.initialText !== take.text())
+    cancel()
+    if (restore) onText(take.initialText)
   }
   async function finish() {
     const id = generation.current
@@ -86,9 +102,10 @@ export function useNativeDictation(options: {
   }
   useEffect(() => {
     if (!session.current) return
-    if (publishedDrafts.current.delete(options.text)) {
+    if (publishedDrafts.current.delete(options.text) || options.text === session.current.text()) {
+      acknowledgedDraft.current = options.text
       if (options.text === session.current.text()) publishedDrafts.current.clear()
-    } else if (options.text !== session.current.text()) cancel()
+    } else if (options.text !== acknowledgedDraft.current) cancel()
   }, [options.text])
   useEffect(() => {
     const hidden = () => { if (document.visibilityState === "hidden" && session.current) cancel() }
@@ -107,7 +124,11 @@ export function useNativeDictation(options: {
     const Speech = options.recognition ?? browserSpeechConstructor()
     if (!Speech) return
     const id = ++generation.current
+    const scope = options.scope
+    const ownsTake = () => id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
     publishedDrafts.current.clear()
+    acknowledgedDraft.current = options.text
+    takeScope.current = scope
     const fallback = Boolean(options.recognition) && nativeCapable && !options.local
     let listened = false
     let failed: string | null = null
@@ -121,29 +142,30 @@ export function useNativeDictation(options: {
           cancel: frame => window.cancelAnimationFrame(frame),
           now: () => performance.now(),
         } : undefined,
-      onLevel: level => { if (id === generation.current) meter.push(level) },
+      onLevel: level => { if (ownsTake()) meter.push(level) },
       onStatus: (_status, progress) => {
-        if (id !== generation.current || listened) return
+        if (!ownsTake() || listened) return
         setInstallingModel(progress !== 1)
         setModelDownloadProgress(progress ?? null)
       },
       onText: text => {
-        if (id !== generation.current) return
+        if (!ownsTake()) return
         publishedDrafts.current.add(text)
-        currentOptions.current.onText(text)
+        currentOptions.current.onText(text, { provisional: true })
       },
       onState: next => {
-        if (id !== generation.current) return
+        if (!ownsTake()) return
         if (next === "listening") listened = true
         setState(next)
         if (next !== "starting") setInstallingModel(false)
         if (next !== "idle") return
         setModelDownloadProgress(null)
         session.current = null
+        resetTakeDraft()
         if (failed !== null) void launchNative(failed)
       },
       onError: (message, code) => {
-        if (id !== generation.current) return
+        if (!ownsTake()) return
         if (fallback && !listened) failed = message
         else setError(options.local && !listened && code !== "model-unavailable"
           ? "Local dictation couldn’t start. Check microphone and Speech Recognition permissions and your system language."
@@ -174,7 +196,7 @@ export function useNativeDictation(options: {
     localRecording: Boolean(options.local && !nativeMode && state !== "idle"),
     active: options.enabled && (state !== "idle" || nativeMode),
     busy: state === "starting" || state === "stopping",
-    toggle, commit, cancel, finish,
+    toggle, commit, cancel, discard, finish,
     edit(text: string) {
       if (session.current && text !== session.current.text()) cancel()
       currentOptions.current.onText(text)
