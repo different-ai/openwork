@@ -237,7 +237,10 @@ Agents need to be on for the organization.
 - **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
   `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
   is in `--timezone`, or this computer's zone. On an agent shared with you, the
-  routine waits for its owner's approval.
+  routine waits for its owner's approval. With event-only routines enabled, an
+  owner can use `--event-only` instead of the time and days. Use `openwork agents
+  routines <id-or-name>` to get its ID, then target it with `--run automation:<id>`
+  in `openwork listeners create`.
 - **`agents budget`** caps what an agent may spend each month, in dollars. On
   your own agent it is your limit; on someone else's it is the admin's, and the
   lower one applies. An agent at its budget starts no new runs until next month.

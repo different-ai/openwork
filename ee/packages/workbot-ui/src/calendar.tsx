@@ -197,6 +197,7 @@ function PastRun({ run, zone }: { run: AutomationRun; zone: string }) {
 const WEEKDAYS = [["Mon", 1], ["Tue", 2], ["Wed", 3], ["Thu", 4], ["Fri", 5], ["Sat", 6], ["Sun", 0]] as const;
 
 function ScheduleFields({ draft, setDraft }: { draft: AutomationSchedule; setDraft: (schedule: AutomationSchedule) => void }) {
+  if (draft.kind === "event") return null;
   const clock = draft.kind === "daily" || draft.kind === "weekly" ? draft : null;
   const time = clock ? `${String(clock.hour).padStart(2, "0")}:${String(clock.minute).padStart(2, "0")}` : null;
   const setKind = (kind: "daily" | "weekly") => {

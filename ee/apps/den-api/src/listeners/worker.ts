@@ -46,7 +46,17 @@ export async function dispatchListenerDelivery() {
       await deferDelivery(delivery)
       return true
     }
-    const run = await automationService.runNow(scope, listener.automation_id, { nonce: delivery.id })
+    if (current.revision.schedule.kind === "event") {
+      if (!await organizationFeatureEnabled(scope.organizationId, "eventOnlyAgentRoutines", { userId: scope.userId }) || !await organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId: scope.userId })) {
+        await finishDelivery(delivery.id, "skipped", { error: "feature_off" })
+        return true
+      }
+      if (current.automation.state !== "active") {
+        await finishDelivery(delivery.id, "skipped", { error: "target_inactive" })
+        return true
+      }
+    }
+    const run = await automationService.runNow(scope, listener.automation_id, { nonce: delivery.id, listenerDelivery: true })
     if (!run) await finishDelivery(delivery.id, "failed", { error: "target_missing" })
     else if (run.status === "skipped") await finishDelivery(delivery.id, "skipped", { runId: normalizeDenTypeId("automationRun", run.id), error: run.error?.code ?? "run_skipped" })
     else await finishDelivery(delivery.id, "delivered", { runId: normalizeDenTypeId("automationRun", run.id) })

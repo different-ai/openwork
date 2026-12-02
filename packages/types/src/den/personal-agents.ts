@@ -7,6 +7,7 @@ import {
   automationRunSchema,
   automationRunStatusSchema,
   automationScheduleSchema,
+  scheduledAutomationSchema,
   automationStateSchema,
   remoteSessionTranscriptPartSchema,
   REMOTE_SESSION_TRANSCRIPT_PARTS_MAX,
@@ -293,7 +294,7 @@ export const personalAgentProposalSchema = z.object({
   routine: z.object({
     name: z.string().trim().min(1).max(120),
     instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH),
-    schedule: automationScheduleSchema,
+    schedule: scheduledAutomationSchema,
   }).strict(),
 }).strict().meta({ ref: "PersonalAgentProposal" })
 export type PersonalAgentProposal = z.infer<typeof personalAgentProposalSchema>
@@ -315,7 +316,7 @@ export type PersonalAgentRunResponse = z.infer<typeof personalAgentRunResponseSc
 export const updatePersonalAgentRoutineSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH).optional(),
-  schedule: automationScheduleSchema.optional(),
+  schedule: scheduledAutomationSchema.optional(),
   active: z.boolean().optional(),
 }).strict().refine((input) => Object.keys(input).length > 0, "At least one field is required")
   .meta({ ref: "UpdatePersonalAgentRoutine" })
@@ -463,7 +464,7 @@ export type SetPersonalAgentChat = z.infer<typeof setPersonalAgentChatSchema>
 /** What a collaborator asks to change. A schedule or instructions change names the routine unless the agent has one. */
 export const personalAgentChangeSchema = z.object({
   routineId: idSchema.optional(),
-  schedule: automationScheduleSchema.optional(),
+  schedule: scheduledAutomationSchema.optional(),
   instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH).optional(),
   brief: personalAgentBriefSchema.optional(),
   name: z.string().trim().min(1).max(120).optional().describe("A new name for the routine."),
@@ -474,7 +475,7 @@ export const personalAgentChangeSchema = z.object({
   newRoutine: z.object({
     name: z.string().trim().min(1).max(120),
     instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH),
-    schedule: automationScheduleSchema,
+    schedule: scheduledAutomationSchema,
   }).strict().optional().describe("A routine to add to the agent."),
 }).strict().refine((change) => Boolean(change.schedule || change.instructions || change.brief || change.name || change.active !== undefined || change.newRoutine || change.toolPolicy || change.memoryNote), "Say what to change")
   .meta({ ref: "PersonalAgentChange" })

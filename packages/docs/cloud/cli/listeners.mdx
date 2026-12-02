@@ -35,6 +35,15 @@ openwork listeners create pr-clip --on webhook:github/pull_request.labeled --fil
 | `--filter` | Run only for events whose contents match. One or more `path == "text"` comparisons joined by `&&`. |
 | `--dry-run` | Prints the request without sending it. |
 
+With event-only routines enabled, create a dedicated routine with no timer:
+
+```sh
+openwork agents schedule "Review desk" "Review request" --instructions "Summarize the requested review." --event-only
+openwork agents routines "Review desk"
+```
+
+Use the routine ID from the list after `automation:` in the GitHub example above. It has no next scheduled run, even before the listener is attached.
+
 The name uses lowercase letters, digits and hyphens. You can have 25 listeners.
 
 The command prints the address to give the sender and, for GitHub and custom senders, a signing secret. The secret is shown once.

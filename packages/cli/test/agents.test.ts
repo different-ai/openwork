@@ -79,6 +79,15 @@ test("agents schedule turns --on and --at into a weekly schedule", async () => {
   assert.deepEqual((cli.sent("POST", "/v1/personal-agents/agent_1/routines")[2]?.body as { schedule: unknown }).schedule, { kind: "daily", timezone: "UTC", hour: 9, minute: 0 })
 })
 
+test("agents schedule creates an event-only routine without a clock", async () => {
+  const cli = setUp(agents())
+  const args = ["agents", "schedule", "agent_1", "Triage", "--instructions", "Summarize.", "--event-only"]
+  assert.equal(await cli.run(...args), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/routines")[0]?.body, { name: "Triage", instructions: "Summarize.", schedule: { kind: "event" } })
+  for (const flags of [["--at", "09:00"], ["--on", "Friday"], ["--timezone", "UTC"]]) assert.equal(await cli.run(...args, ...flags), 1)
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/routines").length, 1)
+})
+
 test("agents schedule refuses a time or day it cannot read before asking the API", async () => {
   const cli = setUp(agents())
   assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "4pm"), 1)

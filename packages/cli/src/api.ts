@@ -71,7 +71,9 @@ function rejectedCredential(session: Session): string {
 }
 
 async function send(io: Io, session: Session, method: string, path: string, body?: unknown): Promise<RawResponse> {
-  const response = await rawRequest(io, session.baseUrl, path, { method, body, headers: authHeaders(session) })
+  const headers = authHeaders(session)
+  if (method === "GET" && path.endsWith("/routines")) headers["x-openwork-automation-schedule-kinds"] = "once,daily,weekly,interval,calendar,event"
+  const response = await rawRequest(io, session.baseUrl, path, { method, body, headers })
   if (response.status === 401) throw new CliError("not_signed_in", rejectedCredential(session), response.body)
   if (response.status >= 400) throw new ApiError(response.status, response.body)
   return response
