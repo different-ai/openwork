@@ -17,7 +17,6 @@ export { default as conversationMentions } from "@openwork/features/flags/conver
 export { default as endedSandboxNotice } from "@openwork/features/flags/ended-sandbox-notice"
 export { default as eventListeners } from "@openwork/features/flags/event-listeners"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
-export { default as landingCoworkVideo } from "@openwork/features/flags/landing-cowork-video"
 export { default as landingDownloadLinkEmail } from "@openwork/features/flags/landing-download-link-email"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"

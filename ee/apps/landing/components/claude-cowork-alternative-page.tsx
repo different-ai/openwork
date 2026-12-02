@@ -27,10 +27,9 @@ import { SiteNav } from "./site-nav";
 type Props = {
   stars: string;
   emailDownloadLink: boolean;
-  showVideo: boolean;
 };
 
-export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink, showVideo }: Props) {
+export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props) {
   const download = <DownloadLink className="lp-pill-primary">Download OpenWork free</DownloadLink>;
 
   return (
@@ -53,7 +52,7 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink, showVide
           ) : download}
         </CompareHero>
 
-        {showVideo ? <CoworkVideo /> : null}
+        <CoworkVideo />
 
         <CoworkComparison />
 
