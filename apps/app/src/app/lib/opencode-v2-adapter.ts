@@ -3297,6 +3297,58 @@ export function createClientV2(
     return successfulResult(result, undefined);
   };
 
+  const integrationPath = (path: string) => {
+    const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";
+    return `${path}${query}`;
+  };
+  const integrationRequest = async (
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+    options?: RequestOptions,
+  ): Promise<FieldsResult<unknown>> => {
+    const result = await request(method, integrationPath(path), body, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    return successfulResult(result, responseData(result.payload));
+  };
+  const integration = {
+    list: (options?: RequestOptions) => integrationRequest("GET", "/api/integration", undefined, options),
+    connectKey: (
+      parameters: { integrationID: string; key: string; answer?: Record<string, unknown>; label?: string },
+      options?: RequestOptions,
+    ) => integrationRequest("POST", `/api/integration/${encodeURIComponent(parameters.integrationID)}/connect/key`, {
+      key: parameters.key,
+      ...(parameters.answer ? { answer: parameters.answer } : {}),
+      ...(parameters.label ? { label: parameters.label } : {}),
+    }, options),
+    connectOAuth: (
+      parameters: { integrationID: string; methodID: string; answer?: Record<string, unknown>; label?: string },
+      options?: RequestOptions,
+    ) => integrationRequest("POST", `/api/integration/${encodeURIComponent(parameters.integrationID)}/connect/oauth`, {
+      methodID: parameters.methodID,
+      ...(parameters.answer ? { answer: parameters.answer } : {}),
+      ...(parameters.label ? { label: parameters.label } : {}),
+    }, options),
+    oauthStatus: (
+      parameters: { integrationID: string; attemptID: string },
+      options?: RequestOptions,
+    ) => integrationRequest(
+      "GET",
+      `/api/integration/${encodeURIComponent(parameters.integrationID)}/connect/oauth/${encodeURIComponent(parameters.attemptID)}`,
+      undefined,
+      options,
+    ),
+    completeOAuth: (
+      parameters: { integrationID: string; attemptID: string; code?: string },
+      options?: RequestOptions,
+    ) => integrationRequest(
+      "POST",
+      `/api/integration/${encodeURIComponent(parameters.integrationID)}/connect/oauth/${encodeURIComponent(parameters.attemptID)}/complete`,
+      parameters.code === undefined ? {} : { code: parameters.code },
+      options,
+    ),
+  };
+
   const client = Object.assign(compatibilityClient, {
     listRunningShells,
     removeBackgroundShell,
@@ -3306,6 +3358,7 @@ export function createClientV2(
     sessionLastTurn,
     addSessionNote,
     listSessionsPage: session.list, listMessagesPage: session.messages,
+    integration,
     listSessionQuestions: (parameters: SessionParameters, options?: RequestOptions) => listQuestions(parameters, options),
     replySessionQuestion: (parameters: SessionParameters & { requestID: string; answers: string[][] }, options?: RequestOptions) =>
       settleQuestion(parameters, options),
