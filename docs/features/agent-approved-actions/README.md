@@ -29,7 +29,15 @@ An agent changes its own memory, name and brief with built-in tools that need no
 
 Where the agent runs, its tools and its budget still go through the owner.
 
-People rename an agent the same way: right-click it in the sidebar and choose Rename agent. Owners and managers save the new name at once; collaborators see the item disabled with "Owner or manager only".
+People rename an agent the same way: right-click it in the sidebar and choose Rename agent. Owners and managers save the new name at once; collaborators see the item disabled with "Owner or manager only". On Desktop the menu is the system menu; the pictures show the web menu.
+
+![Right-click menu on an agent the person owns](rename-menu.png)
+
+![The same item disabled on an agent shared with a collaborator](rename-locked.png)
+
+![Rename dialog with the current name selected](rename-dialog.png)
+
+These come from `apps/app/test-fixtures/agent-rename.html?state=menu|locked|dialog`, served by the app's Vite dev server.
 
 ## Receipts in the agent chat
 

@@ -64,7 +64,7 @@ export function AgentRenameDialog(props: {
   const canSave = props.name.trim().length > 0 && !props.busy;
   return (
     <Dialog open={props.open} onOpenChange={(open) => { if (!open) props.onClose(); }}>
-      <DialogContent className="sm:max-w-sm" initialFocus={inputRef} data-agent-rename-dialog>
+      <DialogContent className="lg:max-w-sm" initialFocus={inputRef} data-agent-rename-dialog>
         <DialogHeader>
           <DialogTitle>{t("agents.rename")}</DialogTitle>
         </DialogHeader>
