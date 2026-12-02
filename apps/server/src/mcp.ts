@@ -3,6 +3,7 @@ import { resolveGlobalOpencodeConfigPath } from "@openwork/paths";
 import type { McpItem, ServerConfig } from "./types.js";
 import { sanitizeDiagnosticString } from "./diagnostic-sanitizer.js";
 import { readJsoncFile } from "./jsonc.js";
+import { connectionEntries } from "./opencode-connections-import.js";
 import { opencodeConfigPath } from "./workspace-files.js";
 import { validateMcpConfig, validateMcpName, validateUserMcpName } from "./validators.js";
 import {
@@ -50,10 +51,12 @@ export function resolveGlobalOpenCodeConfigPath(input?: {
 }
 
 function getMcpConfig(config: Record<string, unknown>): Record<string, Record<string, unknown>> {
-  const mcp = config.mcp;
-  if (!isRecord(mcp)) return {};
   const output: Record<string, Record<string, unknown>> = {};
-  for (const [name, value] of Object.entries(mcp)) {
+  // Share the importer's shape detection: under the OpenCode V2 layout the
+  // servers live under `mcp.servers`, and the `servers` wrapper itself is
+  // not a server. Reading `Object.entries(config.mcp)` directly lists a
+  // phantom connector literally named "servers" in the Library.
+  for (const [name, value] of connectionEntries(config.mcp)) {
     if (isRecord(value)) output[name] = value;
   }
   return output;
