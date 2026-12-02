@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, type Stats } from "node:fs";
 import { readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -397,6 +397,22 @@ export async function findWorkspaceFileBySuffix(
   return null;
 }
 
+// Single stat per target: a missing path or a transient filesystem failure (e.g. EINVAL from
+// \\wsl.localhost 9P shares on Windows) marks only that target as missing instead of failing
+// the whole resolve request. Unexpected errors still propagate so they are reported.
+async function statArtifactTarget(absPath: string): Promise<Stats | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await stat(absPath);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? (error as NodeJS.ErrnoException).code : undefined;
+      if (attempt === 0 && (code === "EINVAL" || code === "EBUSY")) continue;
+      if (isSkippableCatalogFsError(error)) return null;
+      throw error;
+    }
+  }
+}
+
 export async function resolveWorkspaceArtifactTargets(
   workspaceRoot: string,
   input: unknown,
@@ -484,8 +500,8 @@ export async function resolveWorkspaceArtifactTargets(
     let size: number | undefined;
     let updatedAt: number | undefined;
     let kindValue: "file" | "dir" | "other" | undefined;
-    if (await exists(absPath)) {
-      const info = await stat(absPath);
+    const info = await statArtifactTarget(absPath);
+    if (info) {
       kindValue = info.isFile() ? "file" : info.isDirectory() ? "dir" : "other";
       existsFile = info.isFile();
       size = info.size;
