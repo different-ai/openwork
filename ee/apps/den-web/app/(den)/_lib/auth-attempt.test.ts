@@ -77,12 +77,12 @@ test("retains the legacy verification failure filter for every OTP HTTP rejectio
     [429, null, "rate_limited", "unknown"],
     [503, null, "server_error", "openwork"],
   ] as const;
-  for (const [status, code, reason_detail, responsible] of cases) {
+  for (const [status, code, failure_reason, responsible] of cases) {
     const attempt = tracker.prepare("sign-up", "email", AUTH_ENDPOINTS.verify);
     await requestAuthAttempt(tracker, attempt, async () => ({ response: new Response(null, { status }), payload: { code } }), "den_auth_verification_submitted");
     assert.deepEqual(events.slice(-2), [
       { event: "den_auth_verification_submitted", properties: attempt },
-      { event: "den_auth_failed", properties: { ...attempt, reason: "verification_failed", reason_detail, responsible, status } },
+      { event: "den_auth_failed", properties: { ...attempt, reason: "verification_failed", failure_reason, responsible, status } },
     ]);
   }
 });
@@ -118,7 +118,7 @@ test("primary flow catches keep network_error exactly once, including preflight 
     undefined, true, primaryCatch.start(preflight));
   primaryCatch.emit(preparePrimary);
   assert.deepEqual(events.filter(({ event }) => event === "den_auth_failed"), [
-    { event: "den_auth_failed", properties: { ...preflight, reason: "network_error", reason_detail: "rate_limited", status: 429, responsible: "unknown" } },
+    { event: "den_auth_failed", properties: { ...preflight, reason: "network_error", failure_reason: "rate_limited", status: 429, responsible: "unknown" } },
   ]);
 
   events.length = 0;

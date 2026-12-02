@@ -124,11 +124,11 @@ type ClassifiedAuthFailure = { reason: Reason; responsible: Responsible; status?
 type LegacyAuthReason = "network_error" | "verification_failed";
 export type AuthFailure = ClassifiedAuthFailure | (Omit<ClassifiedAuthFailure, "reason"> & {
   reason: LegacyAuthReason;
-  reason_detail: Reason;
+  failure_reason: Reason;
 });
 
 function withLegacyReason(failure: ClassifiedAuthFailure, reason: LegacyAuthReason): AuthFailure {
-  return failure.reason === reason ? failure : { ...failure, reason, reason_detail: failure.reason };
+  return failure.reason === reason ? failure : { ...failure, reason, failure_reason: failure.reason };
 }
 
 export function authFailure(reason: Reason, status?: number): ClassifiedAuthFailure {
