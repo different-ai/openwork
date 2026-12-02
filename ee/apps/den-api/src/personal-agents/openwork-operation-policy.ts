@@ -30,6 +30,7 @@ export function personalAgentOperationAlwaysRefused(operation: OpenWorkOperation
   if (underPath(operation.path, [AGENT_STANDING_CHAT_PATH])) return "An agent cannot read or send messages in a private agent chat."
   const method = operation.method.toUpperCase()
   if (method === "GET" || method === "HEAD") return null
+  if (underPath(operation.path, ["/v1/inference-providers"])) return "An agent cannot change your organization's AI Gateway providers or model access."
   if (underPath(operation.path, ORGANIZATION_AGENT_PATHS)) return "An agent cannot change what your organization allows agents to do."
   if (underPath(operation.path, AUTOMATION_PATHS)) return "An agent cannot change Automations, because they run without this agent's limits. It can add a routine to itself instead."
   if (!underPath(operation.path, [AGENTS_PATH])) return null

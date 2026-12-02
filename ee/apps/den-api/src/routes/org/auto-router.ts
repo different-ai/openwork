@@ -130,6 +130,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     "/v1/org/auto-routers",
     describeRoute({
       tags: ["Inference Providers"],
+      ...{ "x-mcp": true },
       summary: "List Smart Routers",
       description: "Returns the organization's Smart Routers, oldest first: each one's name, who it applies to (everyone, teams, members), and its AI Gateway models with the tasks each handles. Also returns every task in the organization and whether the AI Gateway can route (routing: ready, missing_key when it has no TypeSafe key, or unknown when it could not be reached). Requires the View Gateway providers permission.",
       responses: {
@@ -151,6 +152,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     "/v1/org/auto-router/options",
     describeRoute({
       tags: ["Inference Providers"],
+      ...{ "x-mcp": true },
       summary: "List models for Smart Routers",
       description: "Lists the AI Gateway models a Smart Router can use, and who can use each through the AI Gateway's access grants (everyone, team ids, member ids). Only models in an active model group of an active provider, whose protocol the gateway can route Smart requests to, are listed. Requires the View Gateway providers permission.",
       responses: {
@@ -240,6 +242,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     "/v1/org/auto-router/mine",
     describeRoute({
       tags: ["Inference Providers"],
+      ...{ "x-mcp": true },
       summary: "List my Smart Routers",
       description: "Lists the Smart Routers the caller can use: each one that applies to the caller and has at least one model they can use, by id and name. Empty while the AI Gateway has no TypeSafe key. 3rd party tools reach them through the AI Gateway as openwork/smart-<name>-<end of id>. Requires organization membership.",
       responses: {
