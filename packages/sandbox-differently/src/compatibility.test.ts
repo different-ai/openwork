@@ -114,3 +114,20 @@ test("create preserves Differently's placement refusal for the caller", async ()
   }, { timeoutMs: 1000 }), { code: "capacity", message: "No allowed pool supports ports.expose" })
   assert.equal(attempts, 1)
 })
+
+test("standalone sandbox creation sends caller metadata only when supplied by the compatible runner", async () => {
+  const metadata = { openwork: { orgId: "org_test", userId: "usr_test", conversationId: "hs_wb_test" } }
+  for (const attrs of [undefined, metadata]) {
+    const provider = createDifferentlyProvider(connection, {
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body))
+        assert.deepEqual(body.metadata, attrs)
+        assert.equal(Object.hasOwn(body, "metadata"), attrs !== undefined)
+        return Response.json({ id: "sbx_workbot", status: "running" }, { status: 202 })
+      },
+    })
+    await provider.create({
+      idempotencyKey: "workbot-1", image: null, labels: {}, env: {}, storage: [], exposePorts: [], metadata: attrs,
+    }, { timeoutMs: 1000 })
+  }
+})
