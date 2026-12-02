@@ -177,7 +177,7 @@ async function renderPanel(getTools: AgentsRuntime["client"]["getPersonalAgentTo
 test("connectors and skills are two sections, each with its own Manage that opens Settings on that list", async () => {
   const catalog = {
     connections: [connection("Slack"), connection("Linear", { blocked: true }), connection("computer", { name: "Computer", blocked: true })],
-    skills,
+    skills: [...skills, { id: "s3", capability: "plugin:p:s3", name: "long-guide", title: "Long guide", description: "A".repeat(120), granted: true }],
   };
   const { container, find, element, click } = await renderPanel(async () => catalog, catalog);
 
@@ -187,10 +187,13 @@ test("connectors and skills are two sections, each with its own Manage that open
   expect(connectors.querySelector("[data-agent-can-use-skill]")).toBeNull();
   expect(connectors.querySelector("[data-agent-computer-access]")?.textContent).toContain("Computer");
   expect(connectors.textContent).toContain("1 more is off. It’ll ask when it needs it.");
-  expect(Array.from(skillList.querySelectorAll("[data-agent-can-use-skill]"), (row) => row.getAttribute("data-agent-can-use-skill"))).toEqual(["release-notes"]);
+  expect(Array.from(skillList.querySelectorAll("[data-agent-can-use-skill]"), (row) => row.getAttribute("data-agent-can-use-skill"))).toEqual(["release-notes", "long-guide"]);
   expect(skillList.querySelector("[data-agent-can-use-row]")).toBeNull();
+  expect(skillList.querySelector("[data-agent-can-use-skill='release-notes'] [data-agent-can-use-skill-description]")?.textContent).toBe("Draft notes");
+  expect(Array.from(skillList.querySelectorAll("li span"), (span) => span.textContent)).not.toContain("Skill");
   expect(element("[data-agent-can-use='connectors']").getAttribute("aria-label")).toBe("Manage connectors: Slack");
-  expect(element("[data-agent-can-use='skills']").getAttribute("aria-label")).toBe("Manage skills: Release notes");
+  expect(element("[data-agent-can-use='skills']").getAttribute("aria-label")).toBe("Manage skills: Release notes, Long guide");
+  expect(skillList.querySelector("[data-agent-can-use-skill='long-guide'] [data-agent-can-use-skill-description]")).toBeNull();
 
   await click("[data-agent-can-use='skills']");
   expect(element("[data-agent-settings-scope-item='skills']").getAttribute("aria-pressed")).toBe("true");

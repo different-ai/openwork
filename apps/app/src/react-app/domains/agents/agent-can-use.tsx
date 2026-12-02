@@ -31,6 +31,13 @@ function namesSummary(names: string[], empty: string): string {
   return names.length > 2 ? t("agents.can_use_more", { apps, count: names.length - 2 }) : apps;
 }
 
+const SHORT_DESCRIPTION = 80;
+
+function shortDescription(description: string): string | null {
+  const text = description.trim();
+  return text && text.length <= SHORT_DESCRIPTION ? text : null;
+}
+
 export function agentConnectorsSummary(catalog: CanUseCatalog | undefined, failed = false): string | null {
   if (!catalog) return failed ? t("agents.can_use_unverified") : null;
   return namesSummary(catalog.connections.flatMap((connection) => canUse(connection) ? [connection.name] : []), t("agents.can_use_empty"));
@@ -102,15 +109,18 @@ export function AgentCanUse({ runtime, agentId, onOpen }: {
           onRetry={retry}
           className="border-t border-border/60 pt-3"
         >
-          {grantedSkills.map((skill) => (
-            <li key={skill.id} data-agent-can-use-skill={skill.name} className="flex min-h-11 items-center gap-2.5 px-1.5 py-1.5">
-              <AgentConnectionLogo connectionId="skills" name={skill.title} />
-              <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium text-foreground">{skill.title}</span>
-                <span className="block truncate text-xs text-muted-foreground">{t("agents.permissions_skill_tag")}</span>
-              </span>
-            </li>
-          ))}
+          {grantedSkills.map((skill) => {
+            const description = shortDescription(skill.description);
+            return (
+              <li key={skill.id} data-agent-can-use-skill={skill.name} className="flex min-h-11 items-center gap-2.5 px-1.5 py-1.5">
+                <AgentConnectionLogo connectionId="skills" name={skill.title} />
+                <span className="min-w-0">
+                  <span className="block truncate text-[13px] font-medium text-foreground">{skill.title}</span>
+                  {description && <span data-agent-can-use-skill-description className="block truncate text-xs text-muted-foreground">{description}</span>}
+                </span>
+              </li>
+            );
+          })}
         </CanUseList>
       )}
     </>
