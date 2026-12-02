@@ -1,7 +1,27 @@
 import { z } from "zod";
 import { create } from "zustand";
 
-type ShortcutOs = "macos" | "other";
+export type ShortcutOs = "macos" | "other";
+
+export const MODIFIER_HOLD_BINDINGS = [
+  "Hold:AltRight",
+  "Hold:AltLeft",
+  "Hold:MetaRight",
+  "Hold:ControlLeft",
+  "Hold:ControlRight",
+] as const;
+export type ModifierHoldBinding = (typeof MODIFIER_HOLD_BINDINGS)[number];
+
+const MODIFIER_HOLD_SET: ReadonlySet<string> = new Set(MODIFIER_HOLD_BINDINGS);
+
+export function isModifierHoldBinding(binding: string): binding is ModifierHoldBinding {
+  return MODIFIER_HOLD_SET.has(binding);
+}
+
+export function isModifierHoldSupportedOnOs(binding: ModifierHoldBinding, os: ShortcutOs): boolean {
+  if (os === "macos") return true;
+  return binding === "Hold:ControlRight";
+}
 
 export const ACTION_SHORTCUTS_STORAGE_KEY = "openwork.shortcuts.actions.v1";
 export const APP_ACTION_EVENT = "openwork:app-action";
@@ -77,10 +97,15 @@ export function parseActionShortcuts(raw: unknown): ActionShortcutState {
   const overrides: Partial<Record<AppActionId, string | null>> = {};
   for (const [id, keys] of Object.entries(parsed.data.overrides)) {
     const known = appActionId.safeParse(id);
-    if (known.success) overrides[known.data] = keys;
+    if (!known.success) continue;
+    if (typeof keys === "string" && keys.startsWith("Hold:")) {
+      if (appActionDefinition(known.data).mode !== "hold" || !isModifierHoldBinding(keys)) continue;
+    }
+    overrides[known.data] = keys;
   }
   const seen = new Set<string>();
   const skills = parsed.data.skills.filter((entry) => {
+    if (entry.keys.startsWith("Hold:")) return false;
     if (seen.has(entry.keys) || seen.has(`id:${entry.id}`)) return false;
     seen.add(entry.keys);
     seen.add(`id:${entry.id}`);
@@ -129,6 +154,7 @@ const HOLD_RESERVED_KEYS = new Set(["Escape", "Enter", "Tab", "Backspace", "Dele
 
 export type ActionChordProblem =
   | { kind: "needs_modifier" }
+  | { kind: "unsupported_modifier" }
   | { kind: "reserved" }
   | { kind: "taken"; label: string };
 
@@ -139,16 +165,23 @@ export function actionChordProblem(
     takenElsewhere: ReadonlyArray<{ chord: string; label: string }>;
     ignore: { actionId?: AppActionId; skillId?: string };
   },
-  options?: { pushToTalkEnabled?: boolean },
+  options?: { pushToTalkEnabled?: boolean; os?: ShortcutOs },
 ): ActionChordProblem | null {
-  const parts = input.chord.split("+").filter(Boolean);
-  const key = parts.pop() ?? "";
-  const modifiers = new Set(parts);
-  if (!key || (!modifiers.has("Mod") && !modifiers.has("Ctrl"))) return { kind: "needs_modifier" };
   const targetDefinition = input.ignore.actionId ? appActionDefinition(input.ignore.actionId) : null;
-  if (targetDefinition?.mode === "hold" && HOLD_RESERVED_KEYS.has(key)) return { kind: "reserved" };
-  const onlyPrimary = !modifiers.has("Alt") && !modifiers.has("Shift");
-  if (onlyPrimary && EDITING_KEYS.has(key)) return { kind: "reserved" };
+  if (isModifierHoldBinding(input.chord)) {
+    if (targetDefinition?.mode !== "hold") return { kind: "needs_modifier" };
+    if (options?.os && !isModifierHoldSupportedOnOs(input.chord, options.os)) {
+      return { kind: "unsupported_modifier" };
+    }
+  } else {
+    const parts = input.chord.split("+").filter(Boolean);
+    const key = parts.pop() ?? "";
+    const modifiers = new Set(parts);
+    if (!key || (!modifiers.has("Mod") && !modifiers.has("Ctrl"))) return { kind: "needs_modifier" };
+    if (targetDefinition?.mode === "hold" && HOLD_RESERVED_KEYS.has(key)) return { kind: "reserved" };
+    const onlyPrimary = !modifiers.has("Alt") && !modifiers.has("Shift");
+    if (onlyPrimary && EDITING_KEYS.has(key)) return { kind: "reserved" };
+  }
   for (const definition of APP_ACTIONS) {
     if (!isActionEnabled(definition, options)) continue;
     if (definition.id === input.ignore.actionId) continue;
@@ -166,6 +199,10 @@ export function actionChordProblemMessage(problem: ActionChordProblem, os: Short
   switch (problem.kind) {
     case "needs_modifier":
       return os === "macos" ? "Use ⌘ or ⌃ with a key, like ⌥⌘P." : "Use Ctrl with a key, like Ctrl+Alt+P.";
+    case "unsupported_modifier":
+      return os === "macos"
+        ? "Use Right ⌥, Left ⌥, Right ⌘, or ⌃ alone, or combine ⌘ or ⌃ with a key."
+        : "Use Right Ctrl alone, or combine Ctrl with a key.";
     case "reserved":
       return "That key is used for editing or switching sessions. Add ⌥ or ⇧.";
     case "taken":
