@@ -15,6 +15,7 @@ import {
 } from "@openwork/remote-desktop";
 import type { PersonalAgentChatTurn, PersonalAgentDesktopActivity } from "@openwork/types/den/personal-agents";
 import { Globe, Monitor } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { markFeatureUsed } from "@/app/lib/den";
@@ -24,6 +25,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 
 import type { AgentsRuntime } from "./agents-runtime";
+import { standingThreadKey } from "./use-agents";
 
 type OpenedSideView =
   | { kind: "artifact"; file: ArtifactItem }
@@ -141,7 +143,6 @@ export function AgentArtifactSurface({
   turns,
   enabled,
   desktopEnabled = false,
-  onTurnStopped,
   children,
 }: {
   runtime: AgentsRuntime;
@@ -150,10 +151,10 @@ export function AgentArtifactSurface({
   turns: readonly PersonalAgentChatTurn[];
   enabled: boolean;
   desktopEnabled?: boolean;
-  onTurnStopped?: () => void;
   children: ReactNode;
 }) {
   const isMobile = useIsMobile();
+  const queryClient = useQueryClient();
   const [opened, setOpened] = useState<OpenedSideView | null>(null);
   const [expanded, setExpanded] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
@@ -235,10 +236,11 @@ export function AgentArtifactSurface({
         runtime.client.runPersonalAgentThreadDesktopAction(runtime.organizationId, agentId, { action }),
       stopTask: async () => {
         await runtime.client.stopPersonalAgentThread(runtime.organizationId, agentId);
-        onTurnStopped?.();
+        const scope = { denBaseUrl: runtime.denBaseUrl, organizationId: runtime.organizationId, principal: runtime.principal };
+        await queryClient.invalidateQueries({ queryKey: standingThreadKey(scope, agentId) });
       },
     }),
-    [agentId, agentName, onTurnStopped, runtime.client, runtime.denBaseUrl, runtime.organizationId, runtime.principal],
+    [agentId, agentName, queryClient, runtime.client, runtime.denBaseUrl, runtime.organizationId, runtime.principal],
   );
 
   const activeArtifact = enabled && opened?.kind === "artifact" ? latestArtifactFor(turns, opened.file) : null;
