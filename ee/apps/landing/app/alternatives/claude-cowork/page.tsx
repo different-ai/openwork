@@ -26,7 +26,7 @@ const softwareApplicationSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork",
   description:
-    "Free, open-source alternative to Claude Cowork. Desktop app for macOS, Windows, and Linux that works with 50+ model providers, local models, and your own API keys.",
+    "Free, open-source alternative to Claude Cowork. Desktop app for macOS, Windows, and Linux that works with 50+ model providers and your own API keys.",
   url: CLAUDE_COWORK_ALTERNATIVE_URL,
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",

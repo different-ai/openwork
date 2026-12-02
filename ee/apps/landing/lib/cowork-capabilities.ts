@@ -157,7 +157,7 @@ export const capabilityGroups: CapabilityGroup[] = [
         cells: {
           enterprise: yes(A.overview),
           thirdParty: yes(A.overview),
-          openwork: partial("/roadmap", "Agent work can run in isolated cloud computers; there is no local sandbox yet.")
+          openwork: partial("/roadmap", "Agent work can run in isolated cloud computers; there is no sandbox on the desktop yet.")
         }
       }
     ]
@@ -233,7 +233,7 @@ export const capabilityGroups: CapabilityGroup[] = [
           thirdParty: yes(A.config),
           openwork: yes(
             "/docs/cloud/share-with-your-team/agent-permissions",
-            "Model access, allowed versions, and agent permissions for commands, file edits, websites, and local skills and MCP servers."
+            "Model access, allowed versions, and agent permissions for commands, file edits, websites, and the skills and MCP servers people add themselves."
           )
         }
       },
