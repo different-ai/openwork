@@ -129,6 +129,7 @@ async function stageOnboardingUpdate(
   let downloadAttempt: ReturnType<typeof updateAnalytics.attempt> | undefined;
   try {
     const channelState = await updater.getChannel();
+    if (channelState.managed || channelState.pending) return false;
     currentVersion = channelState.currentVersion;
     if (
       channelState.channel === "alpha" &&
@@ -153,6 +154,7 @@ async function stageOnboardingUpdate(
     }
 
     const update = await updater.check(channelState.channel, targetVersion);
+    if (update.managed || update.pending || update.reason === "managed" || update.reason === "policy-pending") return false;
     if (update.reason) {
       if (update.reason === "unavailable" && !("telemetry" in update)) updateAnalytics.checked(currentVersion, check, "unsupported");
       else updateAnalytics.checkFailed(currentVersion, check, update, { target: targetVersion });

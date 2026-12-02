@@ -60,6 +60,7 @@ asarUnpack:
   # Blender loads computer use's script bridge from a real file.
   - electron/computer-scripting/**
 npmRebuild: false
+beforePack: scripts/electron-before-pack.cjs
 afterPack: scripts/electron-after-pack.cjs
 afterSign: scripts/electron-after-sign.cjs
 publish:

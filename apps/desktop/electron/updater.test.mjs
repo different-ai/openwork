@@ -2,10 +2,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createUpdateAnalytics } from "../../../packages/product-analytics/src/analytics-update.ts";
 import { classifyUpdateError } from "./updater-telemetry.mjs";
+import { createRequire } from "node:module";
+import { resolveUpdatePolicy } from "./update-policy.mjs";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -85,6 +87,7 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
       // autoInstallOnAppQuit starts Squirrel automatically.
       if (platform === "darwin" && updater.autoInstallOnAppQuit) nativeUpdater.checkForUpdates();
     },
+    closeServerIfExists: () => { calls.push("closeServer"); },
     quitAndInstall: () => {
       calls.push("quitAndInstall");
     },
@@ -95,10 +98,10 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }>, env?: Record<string, string | undefined> }} options
  */
 async function registerFakeUpdaterIpc(
-  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "" },
+  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), env },
   {
     arch = process.arch,
     runningUnderARM64Translation = false,
@@ -110,6 +113,8 @@ async function registerFakeUpdaterIpc(
   const harness = fakeUpdaterHarness({ version, platform, manualNativeStaging });
   const appEvents = new EventEmitter();
   const userDefaultWrites = [];
+  let loadCount = 0;
+  const resolvedEnv = env ?? { HOME: path.join(tempDir, "home") };
   let directContentsWriteValue = initialDirectContentsWrite;
   const systemPreferences = {
     getUserDefault: (key, type) => {
@@ -148,7 +153,9 @@ async function registerFakeUpdaterIpc(
     },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     getMainWindow: () => null,
-    loadAutoUpdater: async () => ({ autoUpdater: harness.updater }),
+    loadAutoUpdater: async () => { loadCount += 1; return { autoUpdater: harness.updater }; },
+    env: resolvedEnv,
+    readManagedUpdatePolicy,
     platform,
     arch,
     ...(osRelease !== undefined ? { osRelease } : {}),
@@ -159,7 +166,7 @@ async function registerFakeUpdaterIpc(
     systemPreferences,
     ...(assertActivation ? { assertActivation } : {}),
   });
-  return { tempDir, handlers, userDefaultWrites, controls, appEvents, ...harness };
+  return { tempDir, handlers, userDefaultWrites, controls, appEvents, getLoadCount: () => loadCount, shipItCacheDir: path.join(resolvedEnv.HOME ?? path.join(tempDir, "home"), "Library", "Caches", "test.openwork.ShipIt"), ...harness };
 }
 
 describe("staleUpdaterStatePaths", () => {
@@ -2013,4 +2020,495 @@ describe("update telemetry", () => {
     }
   });
 
+});
+
+it("electron-updater 6.8.3 registers its native quit handler only when armed and only once", () => {
+  const require = createRequire(import.meta.url);
+  assert.equal(require("electron-updater/package.json").version, "6.8.3");
+  const { BaseUpdater } = require("electron-updater/out/BaseUpdater.js");
+  const quitHandlers = [];
+  const updater = new BaseUpdater(null, { version: "1.2.3", onQuit: handler => quitHandlers.push(handler) });
+  updater.autoInstallOnAppQuit = false;
+  updater.addQuitHandler();
+  assert.equal(quitHandlers.length, 0);
+  updater.autoInstallOnAppQuit = true;
+  updater.addQuitHandler();
+  updater.addQuitHandler();
+  assert.equal(quitHandlers.length, 1);
+});
+
+for (const platform of ["win32", "linux"]) {
+  async function nativeQuitFixture(t) {
+    const profile = await mkdtemp(path.join(os.tmpdir(), "openwork-native-quit-"));
+    t.after(() => rm(profile, { recursive: true, force: true }));
+    const handlers = new Map();
+    const updater = Object.assign(new EventEmitter(), {
+      autoInstallOnAppQuit: false,
+      quitHook: false,
+      versionOnFeed: "1.2.4",
+      setFeedURL() {},
+      async checkForUpdates() { return { updateInfo: { version: this.versionOnFeed } }; },
+      addQuitHandler() { if (this.autoInstallOnAppQuit) this.quitHook = true; },
+      async downloadUpdate() {
+        assert.equal(this.autoInstallOnAppQuit, false, "download stays disarmed until policy is checked");
+        this.emit("update-downloaded");
+        this.addQuitHandler();
+        assert.equal(this.quitHook, false, "download could not register a quit hook while disarmed");
+      },
+    });
+    const policy = { remote: "in_app", cached: "in_app", refreshes: 0 };
+    const { registerUpdaterIpc: registerIsolatedUpdaterIpc } = await import(`./updater.mjs?native-quit=${++isolatedUpdaterImportId}`);
+    const controls = registerIsolatedUpdaterIpc({
+      platform,
+      distribution: "enterprise",
+      manifestChannel: "enterprise",
+      app: { isPackaged: true, getVersion: () => "1.2.3", getPath: () => profile },
+      ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+      getMainWindow: () => null,
+      loadAutoUpdater: async () => ({ autoUpdater: updater }),
+      readUpdatePolicy: async refresh => {
+        if (refresh) {
+          policy.refreshes++;
+          policy.cached = policy.remote;
+        }
+        return resolveUpdatePolicy(null, policy.cached, "enterprise");
+      },
+    });
+    const check = () => handlers.get("openwork:updater:check")();
+    assert.equal((await check()).available, true);
+    assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+    return { check, download: () => handlers.get("openwork:updater:download")(), controls, policy, updater };
+  }
+
+  it(`${platform}: the first allowed download registers the native quit hook`, async t => {
+    const { controls, updater } = await nativeQuitFixture(t);
+    await controls.prepareForQuit();
+    assert.equal(updater.quitHook && updater.autoInstallOnAppQuit, true);
+  });
+
+  it(`${platform}: disarms on a no-update recheck and refreshes Den at quit for an armed installer`, async t => {
+    const { check, download, controls, policy, updater } = await nativeQuitFixture(t);
+    assert.equal(updater.autoInstallOnAppQuit, true);
+    updater.versionOnFeed = "1.2.3";
+    assert.equal((await check()).available, false);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    updater.versionOnFeed = "1.2.4";
+    updater.quitHook = false;
+    assert.equal((await check()).available, true);
+    assert.deepEqual(await download(), { ok: true });
+    assert.equal(updater.autoInstallOnAppQuit, true);
+    policy.remote = "managed";
+    assert.equal(policy.refreshes, 0);
+    await controls.prepareForQuit();
+    assert.equal(policy.refreshes, 1);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
+}
+
+describe("macOS managed update policy", () => {
+  it("never loads electron-updater, writes ShipIt defaults, or touches Squirrel when managed, even before activation and offline", async () => {
+    const {
+      tempDir,
+      handlers,
+      userDefaultWrites,
+      controls,
+      calls,
+      feeds,
+      getLoadCount,
+      shipItCacheDir,
+    } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      assertActivation: () => {
+        throw new Error("Activate this OpenWork Enterprise app first.");
+      },
+      readManagedUpdatePolicy: async () => ({
+        managed: true,
+        mode: "managed",
+        source: "/Library/Managed Preferences/com.differentai.openwork.plist",
+      }),
+    });
+
+    try {
+      await mkdir(shipItCacheDir, { recursive: true });
+      await writeFile(path.join(shipItCacheDir, "ShipItState.plist"), "stale", "utf8");
+
+      assert.equal(await controls.ensureAutoUpdater(), null);
+      assert.equal(existsSync(shipItCacheDir), false, "pre-existing ShipIt cache must be cleared on startup");
+
+      const channelState = await handlers.get("openwork:updater:getChannel")();
+      assert.equal(channelState.managed, true);
+      assert.equal(channelState.policySource, "device");
+      assert.equal(channelState.currentVersion, "0.17.0");
+
+      const setChannelResult = await handlers.get("openwork:updater:setChannel")(null, "alpha");
+      assert.equal(setChannelResult.managed, true);
+      assert.equal(setChannelResult.channel, "stable");
+
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, false);
+      assert.equal(checkResult.managed, true);
+      assert.equal(checkResult.reason, "managed");
+      assert.equal(checkResult.policySource, "device");
+
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+
+      assert.equal(getLoadCount(), 0);
+      assert.deepEqual(userDefaultWrites, []);
+      assert.deepEqual(feeds, []);
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses recovery installer actions when updates are managed", async () => {
+    const userData = await mkdtemp(path.join(os.tmpdir(), "openwork-managed-recovery-"));
+    const handlers = new Map();
+    const opened = [];
+    const quitCalls = [];
+    const artifactContent = Buffer.from("fake-recovery-dmg");
+    const artifact = {
+      version: "1.9.0",
+      channel: "stable",
+      platform: "darwin",
+      arch: "arm64",
+      distribution: "enterprise",
+      url: "https://github.com/different-ai/openwork/releases/download/v1.9.0/openwork-enterprise-mac-arm64-1.9.0.dmg",
+      sha512: createHash("sha512").update(artifactContent).digest("base64"),
+      fileName: "openwork-enterprise-mac-arm64-1.9.0.dmg",
+    };
+    const app = { isPackaged: true, getVersion: () => "2.0.0", getPath: () => userData };
+    try {
+      await recordHealthyVersion(app, "enterprise", "1.9.0");
+      await recordHealthyVersion(app, "enterprise", "2.0.0");
+      await cacheVerifiedRecoveryArtifact({
+        app,
+        artifact,
+        fetchArtifact: async () => new Response(artifactContent, { status: 200 }),
+      });
+
+      isolatedUpdaterImportId += 1;
+      const isolated = await import(`./updater.mjs?managed-recovery=${isolatedUpdaterImportId}`);
+      isolated.registerUpdaterIpc({
+        app,
+        ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+        getMainWindow: () => null,
+        distribution: "enterprise",
+        platform: "darwin",
+        arch: "arm64",
+        env: { HOME: path.join(userData, "home") },
+        shell: { openPath: async (filePath) => { opened.push(filePath); return ""; } },
+        loadAutoUpdater: async () => ({
+          autoUpdater: {
+            on: () => {},
+            setFeedURL: () => {},
+            checkForUpdates: async () => ({ updateInfo: { version: "1.9.0" } }),
+            downloadUpdate: async () => {},
+            quitAndInstall: () => { quitCalls.push("quitAndInstall"); },
+          },
+        }),
+        readManagedUpdatePolicy: async () => ({
+          managed: true,
+          mode: "managed",
+          source: "/Library/Managed Preferences/com.differentai.openwork.plist",
+        }),
+      });
+
+      await handlers.get("openwork:recovery:list")(null, { versions: [], minimumVersion: "1.0.0" });
+      const useResult = await handlers.get("openwork:recovery:use")(null, "1.9.0");
+      assert.deepEqual(useResult, {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "Updates are managed by your IT team",
+      });
+      const restoreResult = await handlers.get("openwork:recovery:restorePrevious")();
+      assert.deepEqual(restoreResult, {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "Updates are managed by your IT team",
+      });
+      assert.deepEqual(opened, []);
+      assert.deepEqual(quitCalls, []);
+    } finally {
+      await rm(userData, { recursive: true, force: true });
+    }
+  });
+
+  it("disarms installAndRestart, preserveStaged check, and quit when policy is applied after an update was already downloaded", async () => {
+    let managed = false;
+    const {
+      tempDir,
+      handlers,
+      updater,
+      calls,
+      userDefaultWrites,
+      controls,
+      shipItCacheDir,
+    } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      readManagedUpdatePolicy: async () => ({
+        managed,
+        mode: managed ? "managed" : "self",
+        source: managed ? "/Library/Managed Preferences/com.differentai.openwork.plist" : null,
+      }),
+    });
+
+    try {
+      const check = handlers.get("openwork:updater:check");
+      const download = handlers.get("openwork:updater:download");
+      const install = handlers.get("openwork:updater:installAndRestart");
+
+      assert.equal((await check(null, "stable")).available, true);
+      assert.deepEqual(await download(), { ok: true });
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      assert.deepEqual(calls, ["download", "nativeCheck"]);
+      const writesBeforePolicy = userDefaultWrites.length;
+
+      await mkdir(shipItCacheDir, { recursive: true });
+      await writeFile(path.join(shipItCacheDir, "ShipItState.plist"), "staged", "utf8");
+
+      // IT deploys the managed preference after the download already completed.
+      managed = true;
+
+      assert.deepEqual(await install(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.equal(existsSync(shipItCacheDir), false);
+      assert.equal(userDefaultWrites.length, writesBeforePolicy, "must not write ShipIt defaults when managed");
+      assert.equal(calls.includes("quitAndInstall"), false);
+      assert.equal(calls.includes("closeServer"), true);
+
+      // Recreate cache and verify preserveStaged check and prepareForQuit also disarm cleanly.
+      await mkdir(shipItCacheDir, { recursive: true });
+      const checkAfter = await check(null, "stable", undefined, { preserveStaged: true });
+      assert.equal(checkAfter.available, false);
+      assert.equal(checkAfter.managed, true);
+      assert.equal(checkAfter.reason, "managed");
+      assert.equal(checkAfter.stagedVersion, null);
+      assert.equal(existsSync(shipItCacheDir), false);
+
+      await mkdir(shipItCacheDir, { recursive: true });
+      updater.autoInstallOnAppQuit = true;
+      await controls.prepareForQuit();
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.equal(existsSync(shipItCacheDir), false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts before native Squirrel staging if policy turns managed mid-download", async () => {
+    let managed = false;
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      readManagedUpdatePolicy: async () => ({
+        managed,
+        mode: managed ? "managed" : "self",
+        source: managed ? "/Library/Managed Preferences/com.differentai.openwork.plist" : null,
+      }),
+    });
+
+    try {
+      assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
+      const originalDownload = updater.downloadUpdate;
+      updater.downloadUpdate = async () => {
+        await originalDownload();
+        managed = true;
+      };
+
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+      assert.deepEqual(calls, ["download", "closeServer"], "native Squirrel check must never run");
+      assert.equal(updater.autoInstallOnAppQuit, false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves unmanaged macOS self-update behavior when policy is off", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      readManagedUpdatePolicy: async () => ({ managed: false, mode: "self", source: null }),
+    });
+
+    try {
+      const channelState = await handlers.get("openwork:updater:getChannel")();
+      assert.equal(channelState.managed, false);
+      assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("cross-platform managed update policy (Windows and Linux)", () => {
+  for (const [platform, source] of [
+    ["win32", "HKLM\\SOFTWARE\\Policies\\OpenWork"],
+    ["linux", "/etc/openwork/policies.json"],
+  ]) {
+    it(`never loads electron-updater or installs updates when managed on ${platform} (before activation and offline)`, async () => {
+      const {
+        tempDir,
+        handlers,
+        controls,
+        calls,
+        feeds,
+        getLoadCount,
+      } = await registerFakeUpdaterIpc({
+        version: "0.18.0",
+        platform,
+        assertActivation: () => {
+          throw new Error("Activate this OpenWork Enterprise app first.");
+        },
+        readManagedUpdatePolicy: async () => ({
+          managed: true,
+          mode: "managed",
+          source,
+        }),
+      });
+
+      try {
+        assert.equal(await controls.ensureAutoUpdater(), null);
+        assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, true);
+        const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+        assert.equal(checkResult.available, false);
+        assert.equal(checkResult.managed, true);
+        assert.equal(checkResult.reason, "managed");
+        assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+          ok: false,
+          managed: true,
+          pending: false,
+          policySource: "device",
+          reason: "managed",
+        });
+        assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+          ok: false,
+          managed: true,
+          pending: false,
+          policySource: "device",
+          reason: "managed",
+        });
+        assert.equal(getLoadCount(), 0);
+        assert.deepEqual(feeds, []);
+        assert.deepEqual(calls, []);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it(`disarms installAndRestart, mid-download staging, and quit on ${platform} when policy turns managed after download`, async () => {
+      let managed = false;
+      const { tempDir, handlers, updater, calls, controls } = await registerFakeUpdaterIpc({
+        version: "0.18.0",
+        platform,
+        readManagedUpdatePolicy: async () => ({
+          managed,
+          mode: managed ? "managed" : "self",
+          source: managed ? source : null,
+        }),
+      });
+
+      try {
+        const check = handlers.get("openwork:updater:check");
+        const download = handlers.get("openwork:updater:download");
+        const install = handlers.get("openwork:updater:installAndRestart");
+
+        assert.equal((await check(null, "stable")).available, true);
+        assert.deepEqual(await download(), { ok: true });
+        assert.equal(updater.autoInstallOnAppQuit, true);
+
+        managed = true;
+
+        assert.deepEqual(await install(), { ok: false, managed: true, pending: false, policySource: "device", reason: "managed" });
+        assert.equal(updater.autoInstallOnAppQuit, false);
+        assert.equal(calls.includes("quitAndInstall"), false);
+
+        updater.autoInstallOnAppQuit = true;
+        await controls.prepareForQuit();
+        assert.equal(updater.autoInstallOnAppQuit, false);
+
+        // Policy flipping on mid-download also disarms install-on-quit.
+        managed = false;
+        assert.equal((await check(null, "stable")).available, true);
+        const originalDownload = updater.downloadUpdate;
+        updater.downloadUpdate = async () => {
+          await originalDownload();
+          managed = true;
+        };
+        assert.deepEqual(await download(), { ok: false, managed: true, pending: false, policySource: "device", reason: "managed" });
+        assert.equal(updater.autoInstallOnAppQuit, false);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it(`preserves unmanaged self-update behavior on ${platform}`, async () => {
+      const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+        version: "0.18.0",
+        platform,
+        readManagedUpdatePolicy: async () => ({ managed: false, mode: "self", source: null }),
+      });
+
+      try {
+        assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, false);
+        assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
+        assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+        assert.equal(updater.autoInstallOnAppQuit, true);
+        assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+        assert.deepEqual(calls, ["download", "quitAndInstall"]);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+it("device in-app mode does not let an unactivated install check, download, or install", async () => {
+  const fixture = await registerFakeUpdaterIpc({
+    version: "1.2.3",
+    readManagedUpdatePolicy: async () => ({ managed: false, mode: "in_app", source: "fixture" }),
+    assertActivation() { throw new Error("activation required"); },
+  });
+  try {
+    for (const action of ["check", "download", "installAndRestart"]) {
+      await assert.rejects(() => fixture.handlers.get(`openwork:updater:${action}`)(), /activation required/);
+    }
+  } finally {
+    await rm(fixture.tempDir, { recursive: true, force: true });
+  }
 });

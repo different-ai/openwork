@@ -32,6 +32,7 @@ export { isRenderCrash } from "./packaged-first-launch.ts";
 export interface AppBuildInfo {
   version: string;
   gitSha: string | null;
+  buildEpoch?: string | null;
 }
 
 export interface ReleasedLaunch extends AsyncDisposable {
@@ -149,7 +150,7 @@ export async function waitUntilGone(pid: number, timeoutMs: number): Promise<boo
 
 function parseBuildInfo(value: unknown): AppBuildInfo | null {
   if (!isRecord(value) || typeof value.version !== "string") return null;
-  return { version: value.version, gitSha: typeof value.gitSha === "string" ? value.gitSha : null };
+  return { version: value.version, gitSha: typeof value.gitSha === "string" ? value.gitSha : null, buildEpoch: typeof value.buildEpoch === "string" ? value.buildEpoch : null };
 }
 
 function parseActivation(value: unknown): { activatedAt: string; denBaseUrl: string } | null {

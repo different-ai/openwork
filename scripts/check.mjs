@@ -47,6 +47,21 @@ export const CHECKS = [
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
   },
   {
+    name: "desktop-updater",
+    command: ["pnpm", "--dir", "apps/desktop", "test:updater"],
+    fix: "Restore desktop updater enforcement for managed policy, activation grace and native update boundaries.",
+  },
+  {
+    name: "desktop-update-cache",
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--conditions=development", "--test", "test/desktop-update-mode-cache.test.ts"],
+    fix: "Restore authenticated policy refresh and offline fallback behavior across session and organization changes.",
+  },
+  {
+    name: "desktop-updater-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/electron-updater-managed.test.tsx", "tests/electron-updater-check-now.test.ts", "tests/electron-updater-install-policy.test.ts"],
+    fix: "Restore the renderer's managed and pending states, update checks, and restart controls.",
+  },
+  {
     name: "demo-desktops-types",
     command: ["pnpm", "exec", "tsc", "-p", "scripts/demo/tsconfig.json"],
     fix: "Fix the demo launcher type errors; do not silence or cast them away.",

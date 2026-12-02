@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { spec } from "@openwork/testkit";
+import { evaluateOnSurface, spec } from "@openwork/testkit";
 import type { Probe } from "@openwork/testkit";
 import { isRenderCrash } from "../worlds/packaged-first-launch.ts";
 import { packagedUpdateInstallWorld } from "../worlds/packaged-update-install.ts";
@@ -14,7 +14,7 @@ import type { UpdateLaunch } from "../worlds/packaged-update-install.ts";
  *
  * packaged-smoke-macos.mjs builds the installed release and the newer one with
  * one signing identity and serves nothing but them, so no published release,
- * network, or Den policy takes part.
+ * network, or live Den policy takes part. The positive case starts with a pre-rollout activation and no cached Den answer.
  */
 const test = spec.world(packagedUpdateInstallWorld, {
   resources: {
@@ -58,7 +58,9 @@ test("an activated enterprise install downloads a newer build, installs it on qu
     const launch = await world.launch(true);
     const build = await probe.eventually(() => launch.buildInfo(), { within: 30_000, label: "running build version", until: (value) => value !== null });
     expect(build?.version).toBe(onDisk);
+    expect(build?.buildEpoch, "main reports the timestamp baked into the archive").toBe(world.buildEpoch);
     await settledSignIn(launch, probe, `${onDisk} first launch`);
+    await user.on(launch.app).notSee({ text: "Updates will be available after your organization is connected" });
     return { launch, version: onDisk };
   });
 
@@ -127,3 +129,33 @@ test("an activated enterprise install downloads a newer build, installs it on qu
     await launch.quit();
   });
 });
+
+for (const scenario of [
+  { mode: null, copy: "Updates will be available after your organization is connected" },
+  { mode: "managed" as const, copy: "Updates are managed by your IT team" },
+]) {
+  test(`an activated enterprise install with ${scenario.mode ?? "no Den answer"} never checks the update feed`, async ({ world, user, probe, evidence }) => {
+    const version = await world.bundleVersion();
+    const launch = await world.launch(true, scenario.mode, true);
+    await settledSignIn(launch, probe, scenario.copy);
+    const screen = user.on(launch.app);
+    await screen.see({ text: scenario.copy });
+    const environment = await evaluateOnSurface(launch.app, () => window.__OPENWORK_ELECTRON__.invokeDesktop("updaterEnvironment"), { awaitPromise: true });
+    expect(environment).toMatchObject({
+      supported: false,
+      managed: scenario.mode === "managed",
+      pending: scenario.mode === null,
+      policySource: scenario.mode === "managed" ? "den" : null,
+      reason: scenario.copy,
+    });
+    await screen.screenshot();
+    await launch.quit();
+    const activity = await launch.updaterActivity();
+    expect(activity.checks).toBe(0);
+    expect(activity.downloads).toBe(0);
+    expect(activity.staged).toBe(0);
+    expect(world.feedRequests()).toEqual([]);
+    expect(await world.bundleVersion()).toBe(version);
+    evidence.recordAssertionEvidence(`${scenario.copy}; no update checks or staging`, `checks=${activity.checks}; downloads=${activity.downloads}; staged=${activity.staged}`, activity.checks === 0 && activity.downloads === 0 && activity.staged === 0);
+  });
+}

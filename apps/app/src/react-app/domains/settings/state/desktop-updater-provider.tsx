@@ -70,7 +70,7 @@ export function DesktopUpdateButton() {
   const updater = useContext(DesktopUpdaterContext);
   const appName = useBrandAppName();
   const [confirmRestart, setConfirmRestart] = useState(false);
-  if (updater?.updateStatus?.state !== "ready") return null;
+  if (updater?.updateEnv?.managed || updater?.updateEnv?.pending || updater?.updateStatus?.state !== "ready") return null;
   return (
     <>
       <Tooltip>

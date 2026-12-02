@@ -239,6 +239,9 @@ export type OpencodeConfigFile = {
 
 export type UpdaterEnvironment = {
   supported: boolean;
+  managed: boolean;
+  pending: boolean;
+  policySource: "device" | "den" | null;
   reason: string | null;
   executablePath: string | null;
   appBundlePath: string | null;
