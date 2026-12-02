@@ -25,15 +25,17 @@ export type AgentChatProgress = Partial<Pick<AgentChat, "agentId" | "agentName" 
 
 export type AgentPanelView = "overview" | "settings" | "memory";
 
+export type AgentSettingsScope = "all" | "connectors" | "skills";
+
 type AgentChatStore = {
   chats: Record<string, StoredAgentChat>;
   order: Record<string, string[]>;
-  panel: { chatKey: string; view: AgentPanelView } | null;
+  panel: { chatKey: string; view: AgentPanelView; scope?: AgentSettingsScope } | null;
   open: (chat: AgentScope & Pick<AgentChat, "workspaceId" | "sessionId"> & AgentChatProgress) => void;
   save: (scope: AgentScope, sessionId: string, progress: AgentChatProgress) => void;
   markAsked: (scope: AgentScope, sessionId: string) => void;
   forget: (scope: AgentScope, sessionId: string) => void;
-  setPanel: (chatKey: string | null, view?: AgentPanelView) => void;
+  setPanel: (chatKey: string | null, view?: AgentPanelView, scope?: AgentSettingsScope) => void;
   reorder: (scope: AgentScope, keys: string[]) => void;
 };
 
@@ -85,7 +87,7 @@ export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
     const { [key]: _removed, ...chats } = state.chats;
     return { chats, panel: state.panel?.chatKey === key ? null : state.panel };
   }),
-  setPanel: (chatKey, view = "overview") => set({ panel: chatKey === null ? null : { chatKey, view } }),
+  setPanel: (chatKey, view = "overview", scope) => set({ panel: chatKey === null ? null : { chatKey, view, scope } }),
   reorder: (scope, keys) => set((state) => ({ order: { ...state.order, [agentOrderKey(scope)]: keys } })),
 }), {
   name: PERSISTED_AGENT_CHAT_STORE_KEY,
