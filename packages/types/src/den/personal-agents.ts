@@ -385,6 +385,53 @@ export const personalAgentCallAppResponseSchema = z.object({
 })
 export type PersonalAgentCallAppResponse = z.infer<typeof personalAgentCallAppResponseSchema>
 
+export const personalAgentDesktopViewSchema = z.enum(["browser", "computer"])
+export type PersonalAgentDesktopView = z.infer<typeof personalAgentDesktopViewSchema>
+
+export const personalAgentDesktopPageSchema = z.object({
+  id: z.string().min(1).max(32),
+  url: z.string().min(1).max(2048),
+  title: z.string().min(1).max(240),
+})
+export type PersonalAgentDesktopPage = z.infer<typeof personalAgentDesktopPageSchema>
+
+export const personalAgentDesktopActivitySchema = z.object({
+  views: z.array(personalAgentDesktopViewSchema).min(1).max(2),
+  status: z.enum(["working", "completed", "failed"]),
+  summary: z.string().max(240).optional(),
+  pages: z.array(personalAgentDesktopPageSchema).max(12).optional(),
+  reason: z.string().max(300).optional(),
+})
+export type PersonalAgentDesktopActivity = z.infer<typeof personalAgentDesktopActivitySchema>
+
+export const personalAgentDesktopViewerRequestSchema = z.object({
+  view: personalAgentDesktopViewSchema,
+  control: z.boolean().default(false),
+  wake: z.boolean().default(false),
+}).strict()
+export type PersonalAgentDesktopViewerRequest = z.infer<typeof personalAgentDesktopViewerRequestSchema>
+
+export const personalAgentDesktopViewerResponseSchema = z.union([
+  z.object({ state: z.literal("paused") }),
+  z.object({
+    state: z.literal("connected"),
+    url: z.string().url(),
+    expiresAt: z.number(),
+    paused: z.boolean(),
+  }),
+])
+export type PersonalAgentDesktopViewerResponse = z.infer<typeof personalAgentDesktopViewerResponseSchema>
+
+export const personalAgentDesktopActionRequestSchema = z.object({
+  action: z.enum(["continue", "pause", "resume", "rebuild"]),
+}).strict()
+export type PersonalAgentDesktopActionRequest = z.infer<typeof personalAgentDesktopActionRequestSchema>
+
+export const personalAgentDesktopActionResponseSchema = z.object({
+  ok: z.literal(true),
+})
+export type PersonalAgentDesktopActionResponse = z.infer<typeof personalAgentDesktopActionResponseSchema>
+
 export const personalAgentChatTurnSchema = z.object({
   id: z.string(),
   clientMessageId: z.string(),
@@ -394,6 +441,7 @@ export const personalAgentChatTurnSchema = z.object({
   reply: z.string().nullable(),
   parts: z.array(personalAgentChatPartSchema).max(REMOTE_SESSION_TRANSCRIPT_PARTS_MAX).optional(),
   outputs: z.array(personalAgentArtifactSchema).max(50).optional(),
+  desktop: personalAgentDesktopActivitySchema.optional(),
   error: z.string().nullable(),
   createdAt: z.iso.datetime(),
   finishedAt: z.iso.datetime().nullable(),

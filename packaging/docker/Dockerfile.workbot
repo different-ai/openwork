@@ -24,6 +24,7 @@ COPY ee/packages/headless-protocol/package.json /app/ee/packages/headless-protoc
 COPY ee/packages/workbot-server/package.json /app/ee/packages/workbot-server/package.json
 COPY ee/packages/workbot-ui/package.json /app/ee/packages/workbot-ui/package.json
 COPY packages/artifacts/package.json /app/packages/artifacts/package.json
+COPY packages/remote-desktop/package.json /app/packages/remote-desktop/package.json
 COPY packages/calendar/package.json /app/packages/calendar/package.json
 COPY packages/documents/package.json /app/packages/documents/package.json
 COPY packages/managed-deployments/package.json /app/packages/managed-deployments/package.json
@@ -37,6 +38,7 @@ COPY ee/packages/headless-protocol /app/ee/packages/headless-protocol
 COPY ee/packages/workbot-server /app/ee/packages/workbot-server
 COPY ee/packages/workbot-ui /app/ee/packages/workbot-ui
 COPY packages/artifacts /app/packages/artifacts
+COPY packages/remote-desktop /app/packages/remote-desktop
 COPY packages/calendar /app/packages/calendar
 COPY packages/documents /app/packages/documents
 COPY packages/managed-deployments /app/packages/managed-deployments

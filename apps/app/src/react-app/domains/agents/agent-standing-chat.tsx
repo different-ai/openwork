@@ -14,7 +14,7 @@ import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcr
 import { useLocal } from "@/react-app/kernel/local-provider";
 import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
-import { AgentArtifactSurface } from "./agent-artifacts";
+import { AgentArtifactSurface, AgentDesktopBar, AgentDesktopCards } from "./agent-artifacts";
 import { AgentChatDock } from "./agent-chat-dock";
 import { AgentStarterChoices } from "./agent-greeting";
 import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
@@ -68,6 +68,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   });
   const conversationMentionsEnabled = features.data?.conversationMentions === true;
   const artifactsEnabled = features.data?.agentChatArtifacts === true;
+  const desktopEnabled = features.data?.agentChatDesktop === true;
+  const computerEnabled = catalog?.connections.some((connection) => connection.connectionId === "computer" && !connection.blocked) ?? false;
   const sessionsQuery = useQuery({
     queryKey: [...agentsQueryRoot(runtime), "member-sessions"],
     queryFn: ({ signal }) => runtime.client.listMemberSessions(runtime.organizationId, signal),
@@ -232,8 +234,17 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     send.mutate({ input: { message, clientMessageId }, createdAt: Date.now() });
   }
 
-  return <AgentArtifactSurface runtime={runtime} agentId={agentId} turns={thread.data?.turns ?? []} enabled={artifactsEnabled}>
+  return <AgentArtifactSurface
+    runtime={runtime}
+    agentId={agentId}
+    agentName={displayName}
+    turns={thread.data?.turns ?? []}
+    enabled={artifactsEnabled}
+    desktopEnabled={desktopEnabled && computerEnabled}
+    onTurnStopped={() => { void queryClient.invalidateQueries({ queryKey }); }}
+  >
     <div data-agent-thread className="flex h-full min-h-0 flex-col">
+      {desktopEnabled && computerEnabled ? <AgentDesktopBar agentName={displayName} /> : null}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scroll.containerRef}
@@ -264,6 +275,16 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
             ? <Fragment key={item.key}>
               <RemoteTranscriptView threadKey={`${threadKey}:${item.key}`} messages={item.messages}
                 running={item === lastChat && (running || Boolean(pending))} showThinking={local.prefs.showThinking} developerMode={false} assistantBubbles connectorIdentities={connectorIdentities} />
+              {desktopEnabled && item.desktop ? (
+                <div className={AGENT_ROW_INSET}>
+                  <AgentDesktopCards
+                    turnId={item.desktop.turnId}
+                    title={item.desktop.title}
+                    activity={item.desktop.activity}
+                    watchable={computerEnabled}
+                  />
+                </div>
+              ) : null}
               {artifactsEnabled && item.outputs && item.outputs.length > 0 ? (
                 <div className={AGENT_ROW_INSET}>
                   <ArtifactCards files={item.outputs} />

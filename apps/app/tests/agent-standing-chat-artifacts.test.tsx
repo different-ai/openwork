@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 
-import { AgentArtifactSurface } from "../src/react-app/domains/agents/agent-artifacts";
+import { AgentArtifactSurface, AgentDesktopBar, AgentDesktopCards } from "../src/react-app/domains/agents/agent-artifacts";
 import { agentThreadTimeline } from "../src/react-app/domains/agents/agent-thread-messages";
 import type { AgentsRuntime } from "../src/react-app/domains/agents/agents-runtime";
 
@@ -58,6 +58,9 @@ function makeRuntime(overrides: Partial<AgentsRuntime["client"]> = {}): AgentsRu
       result: { content: [{ type: "text", text: "Ready" }] },
     }),
     callPersonalAgentThreadApp: async () => ({ result: { content: [{ type: "text", text: "ok" }] } }),
+    openPersonalAgentThreadDesktopViewer: async () => ({ ok: true, data: { state: "paused" } }),
+    runPersonalAgentThreadDesktopAction: async () => ({ ok: true }),
+    stopPersonalAgentThread: async () => {},
     ...overrides,
   } as unknown as AgentsRuntime["client"];
   return {
@@ -166,5 +169,83 @@ describe("personal agent standing-chat artifacts", () => {
       closeButton?.click();
     });
     expect(container.querySelector("[data-agent-artifact-panel]")).toBeNull();
+  });
+
+  test("renders Workbot-style browser cards and opens the live Browser/Computer viewer beside the chat", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const viewerCalls: Array<{ view: string; control: boolean; wake: boolean }> = [];
+    const actionCalls: string[] = [];
+    const runtime = makeRuntime({
+      openPersonalAgentThreadDesktopViewer: async (_orgId, _agentId, input) => {
+        viewerCalls.push({ view: input.view, control: input.control, wake: input.wake });
+        return { ok: true, data: { state: "paused" } };
+      },
+      runPersonalAgentThreadDesktopAction: async (_orgId, _agentId, input) => {
+        actionCalls.push(input.action);
+        return { ok: true };
+      },
+    });
+    const desktopActivity = {
+      views: ["browser" as const],
+      status: "completed" as const,
+      summary: "Opened example.com/pricing",
+      pages: [{ id: "p1", url: "https://example.com/pricing", title: "example.com/pricing" }],
+    };
+    const turns = [makeTurn({ desktop: desktopActivity })];
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <AgentArtifactSurface runtime={runtime} agentId="pga_sales" agentName="Sales Coach" turns={turns} enabled desktopEnabled>
+            <AgentDesktopBar agentName="Sales Coach" />
+            <AgentDesktopCards turnId="turn-1" title="Check competitor pricing" activity={desktopActivity} watchable />
+          </AgentArtifactSurface>
+        </QueryClientProvider>,
+      );
+    });
+
+    const card = container.querySelector('[data-remote-browser-card="completed"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("Opened example.com/pricing");
+
+    const openPreview = card?.querySelector<HTMLButtonElement>("button");
+    expect(openPreview?.textContent).toBe("Open preview");
+    await act(async () => {
+      openPreview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const panel = container.querySelector('[data-agent-desktop-panel="browser"]');
+    expect(panel).not.toBeNull();
+    expect(viewerCalls.length).toBeGreaterThanOrEqual(1);
+    expect(viewerCalls[0]).toEqual({ view: "browser", control: false, wake: true });
+    expect(panel?.textContent).toContain("The browser is paused. Resume to keep browsing.");
+
+    const computerSwitch = [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Computer");
+    expect(computerSwitch).not.toBeNull();
+    await act(async () => {
+      computerSwitch?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const resumeButton = [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("Resume"));
+    expect(resumeButton).not.toBeNull();
+    await act(async () => {
+      resumeButton?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(actionCalls).toEqual(["resume"]);
+    expect(viewerCalls.some((call) => call.view === "computer")).toBe(true);
+
+    const closeButton = panel?.querySelector<HTMLButtonElement>('button[aria-label="Close browser view"]');
+    expect(closeButton).not.toBeNull();
+    await act(async () => {
+      closeButton?.click();
+    });
+    expect(container.querySelector("[data-agent-desktop-panel]")).toBeNull();
   });
 });
