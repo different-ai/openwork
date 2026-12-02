@@ -545,7 +545,7 @@ test("an agent's computer is a connector: offered only where the organization ha
   assert.equal(field(result(await ask(blocked.entry.token)), "structuredContent", "status"), "unavailable")
 })
 
-test("standing chat artifacts enable runner files, expose turn outputs, and gate artifact routes behind agentChatArtifacts", async () => {
+test("standing chat artifacts enable runner files, expose turn outputs, and gate artifact routes behind personalAgents", async () => {
   const { orgId, owner } = await den.createOrg(await den.signUp("Artifact Owner", "artifacts@acme.test"), "Agent artifacts fixture")
   const asOwner = den.as(owner, orgId)
   await grantGatewayModels(den, owner, orgId, [owner])
@@ -556,10 +556,6 @@ test("standing chat artifacts enable runner files, expose turn outputs, and gate
   const chat = `/v1/personal-agents/${agentId}/standing-chat`
   const fileId = `fl_${"a".repeat(32)}`
 
-  assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
-  assert.equal((await asOwner("GET", `${chat}/files/${fileId}/preview`)).status, 404)
-
-  assert.equal((await den.setFeature(orgId, "agentChatArtifacts", true)).status, 200)
   const before = sent.length
   const sentTurn = await asOwner("POST", chat, { clientMessageId: "artifact-turn", message: "Create a sales recap." })
   assert.equal(sentTurn.status, 202, summary(sentTurn))
@@ -592,8 +588,8 @@ test("standing chat artifacts enable runner files, expose turn outputs, and gate
   const pageRes = await asOwner("GET", `${chat}/files/${fileId}/preview/1`)
   assert.equal(pageRes.status, 200)
 
-  assert.equal((await den.setFeature(orgId, "agentChatArtifacts", false)).status, 200)
+  assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
   assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
-  const disabledThread = personalAgentStandingChatSchema.parse((await asOwner("GET", chat)).body)
-  assert.equal(disabledThread.turns.at(-1)?.outputs, undefined)
+  assert.equal((await asOwner("GET", `${chat}/files/${fileId}/preview`)).status, 404)
+  assert.equal((await asOwner("GET", chat)).status, 404)
 })

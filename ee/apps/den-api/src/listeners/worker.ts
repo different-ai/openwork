@@ -47,7 +47,7 @@ export async function dispatchListenerDelivery() {
       return true
     }
     if (current.revision.schedule.kind === "event") {
-      if (!await organizationFeatureEnabled(scope.organizationId, "eventOnlyAgentRoutines", { userId: scope.userId }) || !await organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId: scope.userId })) {
+      if (!await organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId: scope.userId })) {
         await finishDelivery(delivery.id, "skipped", { error: "feature_off" })
         return true
       }

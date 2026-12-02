@@ -13,8 +13,12 @@ own files, built on OpenCode. This repo is public.
   fixture, or evidence identify a customer, prospect, partner, or outside
   person, or expose internal ticket IDs. Escalate a leak instead of rewriting
   history.
-* **Feature flags.** Any change to product behavior that users can see goes
-  behind a flag (`add-a-feature`). When unsure, flag.
+* **Feature flags.** Flag changes that expose new features or UI shifts
+  directly to live users, or carry rollout risk (perf work, rewrites, new
+  engines), so they can be rolled out or killed without a deploy
+  (`add-a-feature`). Never stack a new flag under an existing active flag:
+  build under the parent flag until it is GA. Bug fixes, polish, and refactors
+  ship without a flag.
 * **UI follows `DESIGN.md`.** Cite its rule ids in the PR and attach
   screenshots.
 * **Generated contracts.** Never commit or hand-edit OpenAPI or

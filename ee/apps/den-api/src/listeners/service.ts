@@ -67,7 +67,7 @@ async function resolveTarget(scope: ListenerScope, target: ListenerTargetInput) 
   }
   const current = await automationService.get(scope, automationId)
   if (!current || current.automation.state === "archived") return refuse(404, "automation_not_found", "There is no Automation with this id among your Automations.")
-  if (current.revision.schedule.kind === "event" && !await organizationFeatureEnabled(scope.organizationId, "eventOnlyAgentRoutines", { userId: scope.userId })) return refuse(404, "feature_disabled", "Event-only routines are turned off.")
+  if (current.revision.schedule.kind === "event" && !await organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId: scope.userId })) return refuse(404, "feature_disabled", "Personal agents are turned off.")
   if ((current.revision.executionTarget ?? "desktop") !== "cloud") return refuse(409, "listener_target_not_cloud", "A listener can only run an Automation that runs in OpenWork Cloud, because events arrive while your computer may be off.")
   if (current.revision.action?.kind !== "agent") return refuse(409, "listener_target_not_agent", "A listener can only run an Automation that gives an agent instructions.")
   return { ok: true as const, automationId: normalizeDenTypeId("automation", current.automation.id) }

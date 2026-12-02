@@ -152,19 +152,11 @@ test("transcript scopes are opt-in and both are requested when selected", () => 
   assert.deepEqual(chosen.filter((scope) => scope.startsWith("OnlineMeeting")), [meetingScope, transcriptScope])
 })
 
-test("flag off blocks the route and both MCP surfaces without affecting calendar or chats", async () => {
+test("meeting transcripts are generally available alongside calendar and chats", async () => {
   await connect([...features, "teamsChatRead"], [...scopes, "Chat.Read"])
-  for (const path of [route(), route("fixture/bad-path", "?pageToken=invalid")]) {
-    const denied = await api("GET", path)
-    assert.equal(denied.status, 404, summary(denied))
-    assert.deepEqual(denied.body, { error: "feature_disabled", feature: "teamsMeetingTranscripts" })
-  }
   const token = await den.mintMcpToken(owner, orgId)
-  assert.deepEqual(await searchTranscripts(token), [])
-  const refused = await den.callMcpTool(token, "execute_capability", { name: capability, path: { eventId: occurrenceId } })
-  assert.equal(refused.isError, true)
-  assert.doesNotMatch(await legacyTools(token), /Microsoft365CalendarEventTranscript/)
-  assert.equal(calls.length, 0)
+  assert.ok((await searchTranscripts(token)).length > 0)
+  assert.match(await legacyTools(token), /Microsoft365CalendarEventTranscript/)
   const calendar = await api("GET", `${base}/calendar-events?timeMin=2043-06-11T00:00:00Z&timeMax=2043-06-12T00:00:00Z`)
   assert.equal(calendar.status, 200, summary(calendar))
   assert.deepEqual(list(field(calendar.body, "events")).map(({ id }) => id), [occurrenceId])
@@ -172,19 +164,6 @@ test("flag off blocks the route and both MCP surfaces without affecting calendar
   assert.equal(chats.status, 200, summary(chats))
   assert.deepEqual(chats.body, { ok: true, chats: [], nextPageToken: null, hasMore: false })
   assert.deepEqual(calls.map(({ path }) => path), ["/me/calendarView", "/me/chats"])
-  const enabled = await den.setFeature(orgId, "teamsMeetingTranscripts", true)
-  assert.equal(enabled.status, 200, summary(enabled))
-})
-
-test("turning transcripts on leaves the other Microsoft 365 read resources off", async () => {
-  for (const path of ["/profile", "/mail-folders", "/teams"]) {
-    const resource = await api("GET", `${base}${path}`)
-    assert.equal(resource.status, 404, summary(resource))
-    assert.deepEqual(resource.body, { error: "feature_disabled", feature: "microsoft365ReadResources" })
-  }
-  const token = await den.mintMcpToken(owner, orgId)
-  const found = await den.callMcpTool(token, "search_capabilities", { query: "Microsoft 365 profile mail folders teams", type: "api", limit: 20 })
-  assert.equal(list(field(found.structured ?? found.body, "matches")).some((match) => /getMicrosoft365Profile|listMicrosoft365MailFolders|listMicrosoft365JoinedTeams/.test(String(match.name))), false)
 })
 
 test("unsigned callers and callers missing either permission or any required scope never reach Graph", async () => {

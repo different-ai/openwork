@@ -13,7 +13,7 @@ import type { AuditServiceActionName } from "../audit/service-actions.js"
 import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
-import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterMicrosoftGraphResources, filterPersonalAgents, filterTeamsMeetingTranscripts } from "./catalog-availability.js"
+import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterPersonalAgents } from "./catalog-availability.js"
 import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
@@ -182,7 +182,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "microsoft365CollaborationTools" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages" | "conversationMentions" | "agentCloudCoding">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -218,13 +218,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     app: input.app,
     env: input.env,
     catalog: filterPersonalAgents(
-      filterMicrosoftGraphResources(
-        filterTeamsMeetingTranscripts(
-          filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
-          input.organizationFeatures.teamsMeetingTranscripts,
-        ),
-        input.organizationFeatures,
-      ),
+      filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
       input.organizationFeatures.personalAgents,
     ),
     principal: input.principal,
@@ -238,7 +232,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     toolPermissionsEnabled: input.organizationToolPermissions,
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
     conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
-    agentCloudCodingEnabled: input.organizationFeatures.agentCloudCoding === true,
+    agentCloudCodingEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.cloudCoding),
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,

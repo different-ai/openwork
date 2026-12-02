@@ -18,7 +18,6 @@ import { Globe, Monitor } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
-import { markFeatureUsed } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -168,14 +167,12 @@ export function AgentArtifactSurface({
   const openFile = useCallback((file: ArtifactItem) => {
     if (!enabled) return;
     rememberOpener();
-    markFeatureUsed("agentChatArtifacts");
     setOpened((current) => (current?.kind === "artifact" && current.file.id === file.id ? current : { kind: "artifact", file }));
   }, [enabled]);
 
   const openDesktop = useCallback((view: RemoteDesktopView, task?: RemoteDesktopTask) => {
     if (!desktopEnabled) return;
     rememberOpener();
-    markFeatureUsed("agentChatDesktop");
     setExpanded(false);
     setOpened({ kind: "desktop", view, task });
   }, [desktopEnabled]);

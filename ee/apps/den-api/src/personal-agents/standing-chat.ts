@@ -179,7 +179,7 @@ export async function openStandingChatDesktopViewer(
   if (!client) return { ok: false, status: 409, error: "desktop_unavailable" }
   const session = await ensureStandingChatConversation(actor, agent)
   if (!session) return { ok: false, status: 409, error: "desktop_unavailable" }
-  const artifactsEnabled = await organizationFeatureEnabled(actor.organizationId, "agentChatArtifacts", { userId: actor.userId })
+  const artifactsEnabled = await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })
   const prepared = await client.putSession(session, {
     profile: "agent_chat",
     owner: runnerOwner(actor),
@@ -250,10 +250,9 @@ export async function listStandingChat(actor: Actor, agent: PersonalAgentAccess)
     .where(conversationScope(actor, agent)).orderBy(desc(turns.created_at), desc(turns.id)).limit(HISTORY_LIMIT)
   const latest = rows[0]?.turn
   if (!latest) return { turns: [] }
-  const [artifactsEnabled, desktopEnabled] = await Promise.all([
-    organizationFeatureEnabled(actor.organizationId, "agentChatArtifacts", { userId: actor.userId }),
-    organizationFeatureEnabled(actor.organizationId, "agentChatDesktop", { userId: actor.userId }),
-  ])
+  const personalAgentsEnabled = await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })
+  const artifactsEnabled = personalAgentsEnabled
+  const desktopEnabled = personalAgentsEnabled
   const client = runner(actor)
   const session = sessionId(latest.conversation_id)
   const [snapshot, savedFiles] = await Promise.all([
@@ -294,11 +293,12 @@ export async function listStandingChat(actor: Actor, agent: PersonalAgentAccess)
 
 export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess, input: SendPersonalAgentChatMessage) {
   await refreshActive(actor, agent)
-  const [conversationMentionsEnabled, artifactsEnabled, desktopEnabled] = await Promise.all([
+  const [conversationMentionsEnabled, personalAgentsEnabled] = await Promise.all([
     organizationFeatureEnabled(actor.organizationId, "conversationMentions", { userId: actor.userId }),
-    organizationFeatureEnabled(actor.organizationId, "agentChatArtifacts", { userId: actor.userId }),
-    organizationFeatureEnabled(actor.organizationId, "agentChatDesktop", { userId: actor.userId }),
+    organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId }),
   ])
+  const artifactsEnabled = personalAgentsEnabled
+  const desktopEnabled = personalAgentsEnabled
   const references = conversationMentionsEnabled && input.references?.length ? input.references : []
   const storedMessage = conversationReferencesPrompt(input.message, references)
   const admitted = await db.transaction(async (tx) => {

@@ -173,7 +173,7 @@ export async function listenerEventForRun(runKey: string, eventOnlyTarget?: { id
     listener: Listener.name, provider: Listener.provider, eventName: Delivery.event_name, payload: Delivery.payload,
   }).from(Delivery).innerJoin(Listener, eq(Listener.id, Delivery.listener_id)).innerJoin(MemberTable, activeOwner).where(eq(Delivery.run_key, runKey)).limit(1)
   if (!row?.payload || !row.userId || !await organizationFeatureEnabled(row.organizationId, "eventListeners", { userId: row.userId })) return null
-  if (eventOnlyTarget && (eventOnlyTarget.id !== row.automationId || eventOnlyTarget.organizationId !== row.organizationId || eventOnlyTarget.ownerMemberId !== row.ownerMemberId || eventOnlyTarget.state !== "active" || !await organizationFeatureEnabled(row.organizationId, "eventOnlyAgentRoutines", { userId: row.userId }))) return null
+  if (eventOnlyTarget && (eventOnlyTarget.id !== row.automationId || eventOnlyTarget.organizationId !== row.organizationId || eventOnlyTarget.ownerMemberId !== row.ownerMemberId || eventOnlyTarget.state !== "active" || !await organizationFeatureEnabled(row.organizationId, "personalAgents", { userId: row.userId }))) return null
   return { listener: row.listener, provider: row.provider, eventName: row.eventName, payload: row.payload }
 }
 

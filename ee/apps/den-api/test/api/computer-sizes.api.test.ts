@@ -24,8 +24,8 @@ const asSam = den.as(sam, orgId)
 const northstar = await den.createOrg(await den.signUp("Noor Haddad", "noor-sizes@northstar.test"), "Northstar sizes fixture")
 const asNoor = den.as(northstar.owner, northstar.orgId)
 
-const feature = "computerSizes"
-const off = "Computer sizes are not turned on for this organization."
+const feature = "adminComputerSetup"
+const off = "Cloud computer setup is not turned on for this organization."
 
 // What this deployment has set up: small by cpu, memory and disk, large by a prepared image, and no medium.
 const machines = {
@@ -72,37 +72,31 @@ setCloudComputerProvisionerForTest(async (input) => {
   return { provider: "stub", url: `https://${input.workerId}.runtime.test`, status: "provisioning" }
 })
 for (const organizationId of [orgId, northstar.orgId]) {
-  assert.equal((await den.setFeature(organizationId, "adminComputerSetup", true)).status, 200)
   await complimentaryWeb(organizationId)
 }
+assert.equal((await den.setFeature(northstar.orgId, "adminComputerSetup", true)).status, 200)
 
-test("with the feature off, sizes do not exist and setting up a computer answers exactly as before", async () => {
+test("with adminComputerSetup off, sizes do not exist and setting up a computer is refused", async () => {
   setCloudComputerSizeMachinesForTest(machines)
 
   const list = await asLee("GET", "/v1/org/computers/sizes")
   assert.deepEqual([list.status, field(list.body, "error"), field(list.body, "feature"), field(list.body, "message")], [404, "feature_disabled", feature, off], summary(list))
 
   const sized = await asLee("POST", "/v1/org/computers", { memberIds: [priya.memberId], size: "large" })
-  assert.deepEqual([sized.status, field(sized.body, "error"), field(sized.body, "feature"), field(sized.body, "message")], [404, "feature_disabled", feature, off], summary(sized))
+  assert.equal(sized.status, 404, summary(sized))
+  assert.equal(field(sized.body, "error"), "feature_disabled")
   assert.equal(await cloudComputerOf(orgId, priya.userId), null, "a refused request creates nothing")
   assert.deepEqual(provisioned, [])
+
+  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
 
   const plain = await asLee("POST", "/v1/org/computers", { memberIds: [sam.memberId] })
   assert.equal(plain.status, 200, summary(plain))
   const [entry] = results(plain)
-  assert.deepEqual(Object.keys(entry ?? {}).sort(), ["computerId", "email", "memberId", "name", "result", "status"])
   assert.equal(entry?.result, "created")
   const received = await provisionedFor(entry?.computerId ?? "")
   assert.equal("machine" in received, false, "a computer with no size is created on the deployment default")
   assert.equal((await cloudComputerOf(orgId, sam.userId))?.size, null)
-
-  const listed = await asLee("GET", "/v1/org/computers?instanceDestination=cloud")
-  const [instance] = field(listed.body, "instances") as Array<Record<string, unknown>>
-  assert.equal("size" in (instance ?? {}), false, summary(listed))
-  const detail = await asLee("GET", `/v1/org/computers/instances/${entry?.computerId}`)
-  assert.equal("size" in (field(detail.body, "instance") as Record<string, unknown>), false, summary(detail))
-
-  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
 })
 
 test("a member without the admin permissions cannot read sizes or choose one", async () => {

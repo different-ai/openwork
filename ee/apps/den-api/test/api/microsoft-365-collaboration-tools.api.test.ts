@@ -251,33 +251,7 @@ async function searchCapability(token: string, name: string) {
   return list(field(result.structured ?? result.body, "matches")).some((match) => match.name === `native:microsoft-365:${name}`)
 }
 
-test("flag defaults off for all 10 collaboration tools and hides them from both MCP catalogs", async () => {
-  await configure(allFeatures, allScopes)
-  const token = await den.mintMcpToken(owner, orgId)
-  const legacy = await legacyTools(token)
-
-  for (const item of flagCases) {
-    const result = await api(item.method, `${base}${item.route}`, item.body)
-    assert.equal(result.status, 404, `${item.name}: ${summary(result)}`)
-    assert.deepEqual(result.body, { error: "feature_disabled", feature: "microsoft365CollaborationTools" })
-    assert.equal(await searchCapability(token, item.name), false, `${item.name} should be hidden from search_capabilities`)
-    assert.equal(legacy.includes(item.name), false, `${item.name} should be hidden from legacy tools/list`)
-  }
-  assert.equal(graphCalls.length, 0)
-
-  const existing = await api("GET", `${base}/mail-messages`)
-  assert.equal(existing.status, 200, summary(existing))
-})
-
-test("enabling microsoft365CollaborationTools exposes all 10 tools while enforcing permissions and scopes", async () => {
-  const enabled = await den.setFeature(orgId, "microsoft365CollaborationTools", true)
-  assert.equal(enabled.status, 200, summary(enabled))
-
-  // Other flags stay off
-  const readRes = await api("GET", `${base}/mail-folders`)
-  assert.equal(readRes.status, 404, summary(readRes))
-  assert.deepEqual(readRes.body, { error: "feature_disabled", feature: "microsoft365ReadResources" })
-
+test("all 10 collaboration tools are generally available while enforcing permissions and scopes", async () => {
   // Unauthenticated -> 401
   const unauth = await den.request(null, "GET", `${base}/sites/${siteId}/pages`, { orgId })
   assert.equal(unauth.status, 401, summary(unauth))

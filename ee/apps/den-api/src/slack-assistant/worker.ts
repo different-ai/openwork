@@ -260,7 +260,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp, richNow)
   if ((event.status === "pending" || event.status === "awaiting_link") && payload.type === "app_mention" && installation.teamId && isInvocation(payload)
     && !cp.agentChannel
-    && await organizationFeatureEnabled(installation.organizationId, "agentSlackChannels")) {
+    && await organizationFeatureEnabled(installation.organizationId, "personalAgents")) {
     const speaker = {
       organizationId: installation.organizationId,
       connectionId: installation.connectionId,

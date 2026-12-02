@@ -981,13 +981,11 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
         ])),
         401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
         403: jsonResponse("The connection is blocked by organization policy.", z.object({ error: z.literal("policy_blocked"), message: z.string() })),
-        404: jsonResponse("Teams meeting transcripts are turned off for this organization.", z.object({ error: z.literal("feature_disabled"), feature: z.literal("teamsMeetingTranscripts") })),
         409: jsonResponse("The calling member has not connected their Microsoft account or is missing permission.", needsConnectionSchema),
         502: jsonResponse("Microsoft Graph could not supply a transcript. retryable: false means a tenant policy blocks access or the transcript list is incomplete.", upstreamErrorSchema),
       },
     }),
     orgMemberRouteMiddleware,
-    requireFeature("teamsMeetingTranscripts"),
     paramValidator(calendarEventParamSchema),
     queryValidator(calendarEventTranscriptQuerySchema),
     async (c) => {

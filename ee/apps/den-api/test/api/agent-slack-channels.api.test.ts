@@ -192,11 +192,12 @@ const share = (member: Member, role: "manager" | "collaborator" | null) => role
   : asDana("DELETE", `${agent}/shares/${member.memberId}`)
 const audience = (body: { organization: boolean; teams: Array<{ teamId: string }> }) => asDana("PUT", `${agent}/audience`, body)
 
-test("with the flag off the routes are not found and a bound channel still belongs to the speaker's own assistant", async () => {
-  const off = { error: "feature_disabled", feature: "agentSlackChannels", message: "Agents in Slack channels are not turned on for this organization." }
+test("with personalAgents off the routes are not found and a bound channel still belongs to the speaker's own assistant", async () => {
+  assert.equal((await den.setFeature(acme.orgId, "personalAgents", false)).status, 200)
   for (const refusedCall of [await asDana("GET", channels), await asDana("POST", channels, { channelId: general }), await asDana("DELETE", `${channels}/${general}`)]) {
     assert.equal(refusedCall.status, 404, summary(refusedCall))
-    assert.deepEqual(refusedCall.body, off)
+    assert.equal(field(refusedCall.body, "error"), "feature_disabled")
+    assert.equal(field(refusedCall.body, "feature"), "personalAgents")
   }
   const id = createDenTypeId("personalAgentSlackChannel")
   await db.insert(Binding).values({ id, organization_id: normalizeDenTypeId("organization", acme.orgId), agent_id: normalizeDenTypeId("personalAgent", agentId), slack_team_id: "TACME", slack_channel_id: general, created_by_member_id: normalizeDenTypeId("member", dana.memberId) })
@@ -205,7 +206,7 @@ test("with the flag off the routes are not found and a bound channel still belon
   assert.equal(seen.calls.some((call) => [AGENT_SLACK_NO_ACCESS, AGENT_SLACK_NOT_ANSWERING, AGENT_SLACK_NOT_BUILT].includes(String(call.body.text))), false)
   assert.equal((await mentionsLogged()).length, 0)
   await db.delete(Binding).where(eq(Binding.id, id))
-  for (const org of [acme, northstar]) assert.equal((await den.setFeature(org.orgId, "agentSlackChannels", true)).status, 200)
+  assert.equal((await den.setFeature(acme.orgId, "personalAgents", true)).status, 200)
 })
 
 test("only someone who manages the agent, holds Manage connections and signed in recently can put it in a channel", async () => {

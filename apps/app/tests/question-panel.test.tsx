@@ -289,7 +289,7 @@ describe("minimizing a question from another computer (questionMinimize)", () =>
   });
 });
 
-describe("a question in the conversation (questionInThread)", () => {
+describe("a question in the conversation", () => {
   beforeEach(() => clearQuestionDrafts());
 
   test("single choice waits for Submit instead of answering on click", async () => {

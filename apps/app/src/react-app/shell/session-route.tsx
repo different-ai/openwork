@@ -288,7 +288,6 @@ import { useBootOverlayVisible } from "./boot-state";
 import {
   createDenClient,
   isDenOrgAdminRole,
-  markFeatureUsed,
   readDenSettings,
   type DenOrgRole,
 } from "@/app/lib/den";
@@ -947,19 +946,15 @@ export function SessionRoute() {
 
   const attentionLocale = currentLocale();
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
-  const providerOauthPollSingleFlight = useDesktopFeature("providerOauthPollSingleFlight");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
   const sideChats = useWorkbenchStore((state) => state.sideChats);
-  const inlineSuggestions = useDesktopFeature("composerInlineSuggestions");
-  const sessionTreeEnabled = useDesktopFeature("sessionTree");
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
-  const sideChatFromSelectionEnabled = useDesktopFeature("sideChatFromSelection");
   const sideChatLinkFor = useCallback((parent: { workspaceId: string; sessionId: string } | null | undefined, workspaceId: string): SessionLink | undefined => {
-    if (!sessionTreeEnabled || !parent || parent.workspaceId !== workspaceId) return undefined;
+    if (!parent || parent.workspaceId !== workspaceId) return undefined;
     if (!canLinkSessionTo(sessionsByWorkspaceIdRef.current[workspaceId] ?? [], parent.sessionId)) return undefined;
     return { kind: "side", parentID: parent.sessionId };
-  }, [sessionTreeEnabled, sessionsByWorkspaceIdRef]);
+  }, [sessionsByWorkspaceIdRef]);
   const computerRequests = useComputerStore((state) => state.requests);
   const resolveSidebarSessionAttention = useCallback((requests?: typeof computerRequests) => {
     const remoteAttention = remoteThreadAttentionBySession(remoteAttentionKey);
@@ -2488,7 +2483,7 @@ export function SessionRoute() {
       listAgents,
       onSelectAgent: setNewTaskAgent,
       listCommands: listSlashCommands,
-      inlineSuggestions,
+      inlineSuggestions: true,
       searchFiles: async (query: string) => {
         const trimmed = query.trim();
         if (!trimmed || !opencodeClient) return [];
@@ -2517,7 +2512,6 @@ export function SessionRoute() {
     handleOpenSettings,
     listAgents,
     listSlashCommands,
-    inlineSuggestions,
     local,
     modelUnavailableMessage,
     modelRecoveryScope,
@@ -2866,7 +2860,6 @@ export function SessionRoute() {
     const workbench = useWorkbenchStore.getState();
     const parent = workbench.primary;
     if (!parent) return;
-    markFeatureUsed("sideChatFromSelection");
     if (sideQuestionsEnabled) {
       useSideQuestionStore.getState().setQuote(parent.sessionId, text);
       showSideChatTab(parent.sessionId);
@@ -3181,7 +3174,7 @@ export function SessionRoute() {
     refreshRouteState,
     reloadWorkspaceSessions,
     archiveSession,
-    sessionTreeEnabled,
+    sessionTreeEnabled: true,
   });
 
   const seedUnavailableModelControlAction = useMemo<OpenworkControlAction | null>(() => {
@@ -3947,7 +3940,7 @@ export function SessionRoute() {
         onSessionDeleted={handleRuntimeSessionDeleted}
       />
     ) : null}
-    {sessionTreeEnabled && selectedWorkspaceId && opencodeBaseUrl && isOpencodeV2BaseUrl(opencodeBaseUrl) ? (
+    {selectedWorkspaceId && opencodeBaseUrl && isOpencodeV2BaseUrl(opencodeBaseUrl) ? (
       <SessionReportBridge
         sessions={sessionsByWorkspaceId[selectedWorkspaceId] ?? NO_ROUTE_SESSIONS}
         statuses={sessionActivityByWorkspaceId[selectedWorkspaceId]}
@@ -4043,7 +4036,6 @@ export function SessionRoute() {
         },
         onSubmitOAuth: sessionProviderAuthStore.completeProviderAuthOAuth,
         onRefreshProviders: sessionProviderAuthStore.refreshProviders,
-        providerOauthPollSingleFlight,
         onClose: () => sessionProviderAuthStore.closeProviderAuthModal(),
       } : null}
       settingsSlot={
@@ -4064,7 +4056,7 @@ export function SessionRoute() {
       primarySlotIsConversation={!activityRouteActive && Boolean(standingChatSlot || pendingConversation || remoteTaskRouteActive)}
       primaryHeader={remoteTaskRouteActive && remoteThreadKey ? <RemoteSessionHeader key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} /> : undefined}
       onOpenRemoteTask={openRemoteTask}
-      onStartSideChatWithQuote={sideChatFromSelectionEnabled ? handleStartSideChatWithQuote : undefined}
+      onStartSideChatWithQuote={handleStartSideChatWithQuote}
       retainedArtifactSlot={retainedArtifactsScope ? {
         scope: retainedArtifactsScope,
         active: dashboardRouteActive && !appsRouteActive,
@@ -4227,7 +4219,6 @@ export function SessionRoute() {
             const workspaceEndpoint = endpointForWorkspace(currentWorkspace);
             if (!workspaceEndpoint?.token) throw new Error("Workspace is disconnected. Reconnect and try again.");
             const link = sideChatLinkFor(destination.parent, workspaceId);
-            if (link) markFeatureUsed("sessionTree");
             return createRouteSessionOnEngine(workspaceEndpoint, currentWorkspace.path?.trim() || undefined, link);
           }, (created) => {
             const current = usePendingConversationStore.getState().conversations[pending.id];

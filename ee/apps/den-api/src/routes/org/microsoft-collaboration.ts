@@ -4,7 +4,6 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { MicrosoftGraphNotDraftError } from "../../capability-sources/microsoft-graph.js"
 import { InvalidSitePageUrlError, resolveMicrosoftSitePageByLink } from "../../capability-sources/microsoft-site-pages.js"
-import { requireFeature } from "../../features.js"
 import { jsonValidator, paramValidator, queryValidator } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import {
@@ -25,26 +24,9 @@ import {
 } from "./microsoft-365-shared.js"
 import type { OrgRouteVariables } from "./shared.js"
 
-export const MICROSOFT_COLLABORATION_FLAG = "microsoft365CollaborationTools" as const
-
 const PREFIX = "/v1/capabilities/microsoft-365"
 
-export const MICROSOFT_COLLABORATION_OPENAPI_PATHS: readonly string[] = [
-  `${PREFIX}/teams-chats/{chatId}/members`,
-  `${PREFIX}/teams/{teamId}/channels/{channelId}/messages`,
-  `${PREFIX}/teams/{teamId}/channels/{channelId}/messages/{messageId}/replies`,
-  `${PREFIX}/sites/{siteId}/pages`,
-  `${PREFIX}/sites/{siteId}/pages/{pageId}`,
-  `${PREFIX}/site-page-by-link`,
-  `${PREFIX}/calendar-availability`,
-  `${PREFIX}/mail-drafts/{messageId}`,
-]
-
 const policyBlockedSchema = z.object({ error: z.literal("policy_blocked"), message: z.string() })
-const featureDisabledSchema = z.object({
-  error: z.literal("feature_disabled"),
-  feature: z.literal(MICROSOFT_COLLABORATION_FLAG),
-})
 const invalidMessageErrorSchema = z.object({
   error: z.literal("invalid_request"),
   message: z.string(),
@@ -273,12 +255,10 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app: Hono<T>,
   { access, memberRoute }: { access: Microsoft365Access; memberRoute: MiddlewareHandler<{ Variables: OrgRouteVariables }> },
 ) {
-  const gate = requireFeature(MICROSOFT_COLLABORATION_FLAG)
   const commonErrors = {
     400: jsonResponse("A request parameter or payload is invalid.", z.union([invalidRequestSchema, invalidMessageErrorSchema])),
     401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
     403: jsonResponse("The connection is blocked by organization policy.", policyBlockedSchema),
-    404: jsonResponse("This Microsoft 365 collaboration feature is disabled.", featureDisabledSchema),
     409: jsonResponse("The calling member has not connected Microsoft 365 or is missing permission.", needsConnectionSchema),
     502: jsonResponse("Microsoft Graph rejected the request.", upstreamErrorSchema),
   }
@@ -296,7 +276,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     paramValidator(chatParamSchema),
     queryValidator(chatMembersQuerySchema),
     async (c) => {
@@ -332,7 +311,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     paramValidator(channelParamSchema),
     queryValidator(channelMessagesQuerySchema),
     async (c) => {
@@ -369,7 +347,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     paramValidator(channelMessageParamSchema),
     queryValidator(channelMessagesQuerySchema),
     async (c) => {
@@ -406,7 +383,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     boundedMutationBody,
     paramValidator(channelParamSchema),
     jsonValidator(teamsChannelMessageBodySchema),
@@ -444,7 +420,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     boundedMutationBody,
     paramValidator(channelMessageParamSchema),
     jsonValidator(teamsChannelReplyBodySchema),
@@ -482,7 +457,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     paramValidator(siteParamSchema),
     queryValidator(sitePagesQuerySchema),
     async (c) => {
@@ -519,7 +493,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     paramValidator(sitePageParamSchema),
     async (c) => {
       const { organization, currentMember } = c.get("organizationContext")
@@ -553,7 +526,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     queryValidator(sitePageLinkQuerySchema),
     async (c) => {
       const { organization, currentMember } = c.get("organizationContext")
@@ -587,7 +559,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     boundedMutationBody,
     jsonValidator(calendarAvailabilityBodySchema),
     async (c) => {
@@ -621,7 +592,6 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
       },
     }),
     memberRoute,
-    gate,
     boundedMutationBody,
     paramValidator(mailDraftParamSchema),
     jsonValidator(mailDraftUpdateBodySchema),
