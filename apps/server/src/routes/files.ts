@@ -397,16 +397,15 @@ export async function findWorkspaceFileBySuffix(
   return null;
 }
 
-// Single stat per target: a missing path or a transient filesystem failure (e.g. EINVAL from
-// \\wsl.localhost 9P shares on Windows) marks only that target as missing instead of failing
-// the whole resolve request. Unexpected errors still propagate so they are reported.
-async function statArtifactTarget(absPath: string): Promise<Stats | null> {
+const ARTIFACT_STAT_RETRYABLE_ERROR_CODES = new Set(["EINVAL", "EBUSY"]);
+
+async function statArtifactTargetOrNullWhenUnreadable(absPath: string): Promise<Stats | null> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await stat(absPath);
     } catch (error) {
-      const code = error instanceof Error && "code" in error ? (error as NodeJS.ErrnoException).code : undefined;
-      if (attempt === 0 && (code === "EINVAL" || code === "EBUSY")) continue;
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+      if (attempt === 0 && code && ARTIFACT_STAT_RETRYABLE_ERROR_CODES.has(code)) continue;
       if (isSkippableCatalogFsError(error)) return null;
       throw error;
     }
@@ -500,7 +499,7 @@ export async function resolveWorkspaceArtifactTargets(
     let size: number | undefined;
     let updatedAt: number | undefined;
     let kindValue: "file" | "dir" | "other" | undefined;
-    const info = await statArtifactTarget(absPath);
+    const info = await statArtifactTargetOrNullWhenUnreadable(absPath);
     if (info) {
       kindValue = info.isFile() ? "file" : info.isDirectory() ? "dir" : "other";
       existsFile = info.isFile();
