@@ -45,6 +45,7 @@ export type Flags = {
   instructions?: string
   at?: string
   on?: string
+  eventOnly?: boolean
   timezone?: string
   provider?: string
   credentialSet?: string

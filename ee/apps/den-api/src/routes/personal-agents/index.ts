@@ -278,7 +278,9 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
       const access = await personalAgentAccess(caller, c.req.valid("param").id)
       if (!access) return c.json(notFound, 404)
       const routines = await service.listRoutines(personalAgentOwnerScope(access), access.agentId, caller.memberId)
-      return routines ? c.json(routines) : c.json(notFound, 404)
+      if (!routines) return c.json(notFound, 404)
+      const includeEvents = c.req.header("x-openwork-automation-schedule-kinds")?.split(",").some((kind) => kind.trim() === "event")
+      return c.json({ items: includeEvents ? routines.items : routines.items.filter((item) => item.revision.schedule.kind !== "event") })
     },
   )
 
@@ -308,6 +310,7 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
         const input = c.req.valid("json")
         if (access.role === "manager") {
           const { name, instructions, schedule } = input
+          if (schedule.kind === "event") return c.json(personalAgentForbidden("Only the owner can create an event-only routine."), 403)
           const request = await createPersonalAgentChangeRequest(access, caller, { change: { newRoutine: { name, instructions, schedule } } })
           addAuditRequestResource(c, { type: "personal_agent", id: access.agentId })
           return c.json({ request }, 202)
