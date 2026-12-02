@@ -199,7 +199,7 @@ test("agentCloudCoding gates Cloud coding on personal agents while keeping push 
   assert.equal(cloudConn.blocked, true)
   assert.deepEqual(
     cloudConn.tools.map((t) => [t.name, t.write]),
-    [["cloud-coding:repositories", false], ["cloud-coding:status", false], ["cloud-coding:start", true]],
+    [["cloud-coding:repositories", false], ["cloud-coding:status", false], ["cloud-coding:start", true], ["cloud-coding:finish", true]],
   )
 
   const offRefusal = await den.callMcpTool(agentRunToken, "execute_capability", {

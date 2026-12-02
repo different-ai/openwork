@@ -3,7 +3,7 @@ import { workflowArtifactAppServerCapabilities } from "./workflow-artifact-app.j
 import { SKILLS_EXTENSION_ID, skillIndexInstructions } from "./skills-extension.js"
 import type { RemoteSkillDescriptor } from "./marketplace-capabilities.js"
 
-const CLOUD_CODING_INSTRUCTIONS = "In this chat, code changes to a GitHub repository go through cloud coding: search capabilities for cloud coding and use cloud-coding:start to prepare this chat's own computer. Never push with git yourself; the person approves each push. Relay connection blockers exactly. Share the pull request link from the helper or cloud-coding:status."
+const CLOUD_CODING_INSTRUCTIONS = "In this chat, code changes to a GitHub repository go through cloud coding: search capabilities for cloud coding and use cloud-coding:start to prepare this chat's own computer. Never push with git yourself; the person approves each push. Relay connection blockers exactly. Share the pull request link from the helper or cloud-coding:status. When the work ends with nothing to push, close the task with cloud-coding:finish."
 
 function agentMcpDetailedInstructions(appServers: boolean, cloudCoding = false): string {
   return [

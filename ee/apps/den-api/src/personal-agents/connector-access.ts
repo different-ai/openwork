@@ -28,6 +28,7 @@ export const CLOUD_CODING_AGENT_TOOLS = [
   { name: "cloud-coding:repositories", title: "List Cloud coding repositories", annotations: { readOnlyHint: true } },
   { name: "cloud-coding:status", title: "Check code change status", annotations: { readOnlyHint: true } },
   { name: "cloud-coding:start", title: "Start a code change", annotations: { readOnlyHint: false } },
+  { name: "cloud-coding:finish", title: "Finish a code change without pushing", annotations: { readOnlyHint: false } },
 ] as const
 
 export const HARNESS_FEEDBACK_AGENT_TOOLS = [
