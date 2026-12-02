@@ -109,6 +109,7 @@ export type BuildDashboardNavSectionsInput = {
   organizationId?: string | null;
   cloudCoding?: boolean;
   orgSecrets?: boolean;
+  workbotSettingsPage?: boolean;
 };
 
 export function buildDashboardNavSections({
@@ -126,8 +127,10 @@ export function buildDashboardNavSections({
   organizationId = null,
   cloudCoding = false,
   orgSecrets = false,
+  workbotSettingsPage = false,
 }: BuildDashboardNavSectionsInput): DashboardNavSection[] {
   const workbotOff = workbotEntry.kind === "off";
+  const workbotHref = workbotSettingsPage && orgSlug ? getLibraryMyAgentRoute(orgSlug) : workbotEntryHref(organizationId);
   const workItems: DashboardNavItem[] = [
     ...(orgSlug
       ? [{
@@ -141,7 +144,7 @@ export function buildDashboardNavSections({
         }]
       : []),
     ...(capabilities.workbot && !workbotOff
-      ? [{ href: workbotEntryHref(organizationId), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
+      ? [{ href: workbotHref, label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
       : []),
   ];
 

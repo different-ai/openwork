@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Check, ChevronDown, ChevronRight, Lock, PencilLine } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Lock, PencilLine } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AGENT_CHECK_EVERY_HOURS,
@@ -15,7 +15,7 @@ import {
   type MemberAgentView,
 } from "@openwork/types/den/workbot-proactive";
 import { DenBadge } from "../../_components/ui/badge";
-import { DenButton } from "../../_components/ui/button";
+import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenDropdownPopup, DenDropdownRoot, DenDropdownTrigger } from "../../_components/ui/dropdown-popup";
 import { denDropdownListClass, denDropdownRowBaseClass, denDropdownRowIdleClass, denDropdownRowSelectedClass } from "../../_components/ui/dropdown-styles";
 import { DenSelect } from "../../_components/ui/select";
@@ -208,7 +208,19 @@ function focalLine(view: MemberAgentView, now: number): { title: string; sentenc
   return { title: "No checks yet", sentence: view.destination?.blocked === "member_not_linked" ? "Link your Slack account to Workbot to get its messages." : "It reads your calendar and connectors in your working hours." };
 }
 
-export function MyAgentPanel({ view, now, links, saving, error, earlier, onChange, setAll, bulkDirection, pendingSources }: {
+export type MyAgentOpenWorkbot = { href: string; onOpen: () => boolean };
+
+function OpenWorkbotButton({ open }: { open: MyAgentOpenWorkbot }) {
+  return (
+    <a href={open.href} data-testid="my-agent-open-workbot" className={buttonVariants({ variant: "primary", className: "gap-2" })}
+      onClick={(event) => { if (open.onOpen()) event.preventDefault(); }}>
+      Open Workbot
+      <ArrowUpRight size={14} strokeWidth={1.8} aria-hidden />
+    </a>
+  );
+}
+
+export function MyAgentPanel({ view, now, links, saving, error, earlier, onChange, setAll, bulkDirection, pendingSources, openWorkbot }: {
   view: MemberAgentView;
   now: number;
   links: MyAgentLinks;
@@ -219,6 +231,7 @@ export function MyAgentPanel({ view, now, links, saving, error, earlier, onChang
   pendingSources?: MemberAgentInput["sources"];
   earlier: { open: boolean; onToggle: (open: boolean) => void; checks: MemberAgentCheck[] | null; loading: boolean; error: string | null };
   onChange: Change;
+  openWorkbot?: MyAgentOpenWorkbot;
 }) {
   const ids = { hours: useId(), cap: useId() };
   const focal = focalLine(view, now);
@@ -232,16 +245,25 @@ export function MyAgentPanel({ view, now, links, saving, error, earlier, onChang
   const enable = connectorBatches(view.sources ?? [], true);
   const disable = connectorBatches(view.sources ?? [], false);
 
+  const checksSwitch = <DenSwitch aria-label={openWorkbot ? "Checks for you" : "My bot"} checked={active} disabled={!view.available || saving} onChange={(on) => onChange({ on })} />;
+
   return (
     <ItemPage testId="my-agent-screen">
       <ItemHeader
         compact
         logo={<AgentLogo size="lg" />}
-        title="My bot"
-        actions={<DenSwitch aria-label="My bot" checked={active} disabled={!view.available || saving} onChange={(on) => onChange({ on })} />}
+        title={openWorkbot ? "Workbot" : "My bot"}
+        actions={openWorkbot ? <OpenWorkbotButton open={openWorkbot} /> : checksSwitch}
       />
 
       {error ? <p role="alert" className="-mt-3 text-[13px] text-red-700">{error}</p> : null}
+
+      {openWorkbot ? (
+        <div className="-mb-3 flex items-center justify-between gap-4 border-b border-[var(--den-list-line)] pb-1.5" data-testid="my-agent-checks-heading">
+          <h2 className="text-[13px] font-medium leading-5 text-[var(--dls-text-primary)]">Checks for you</h2>
+          {checksSwitch}
+        </div>
+      ) : null}
 
       <section className="flex flex-col gap-1.5" data-testid="my-agent-last-check" data-outcome={view.lastCheck?.outcome ?? "none"}>
         <h2 className="text-[20px] font-semibold leading-7 tracking-[-0.3px] text-gray-950">{focal.title}</h2>
@@ -527,10 +549,10 @@ function hourRange(from: number, to: number): number[] {
   return Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index);
 }
 
-export function MyAgentPanelSkeleton({ library }: { library: string }) {
+export function MyAgentPanelSkeleton({ library, title = "My bot" }: { library: string; title?: string }) {
   return (
     <ItemPage testId="my-agent-screen">
-      <ItemHeader compact logo={<AgentLogo size="lg" />} title="My bot" />
+      <ItemHeader compact logo={<AgentLogo size="lg" />} title={title} />
       <div className="flex flex-col gap-2 motion-safe:animate-pulse" role="status" aria-label="Loading your agent" data-testid="my-agent-skeleton">
         <span className="h-6 w-48 rounded bg-gray-100" />
         <span className="h-4 w-72 max-w-full rounded bg-gray-100" />
