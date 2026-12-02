@@ -160,6 +160,17 @@ type ComposerProps = {
 
 const FLUSH_PROMPT_EVENT = "openwork:flushPromptDraft";
 const FOCUS_PROMPT_EVENT = "openwork:focusPrompt";
+
+function hasOpenDialog() {
+  return [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
+    .some((element) => element.getClientRects().length > 0 && !element.hasAttribute("data-closed")
+      && element.getAttribute("data-state") !== "closed");
+}
+
+function isTextEntry(element: HTMLElement) {
+  return element.isContentEditable || element.tagName === "TEXTAREA" || element.tagName === "SELECT"
+    || (element instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes(element.type));
+}
 let lastFocusedComposerRoot: HTMLElement | null = null;
 const DEFAULT_AGENT_NAME = "openwork";
 
@@ -1168,14 +1179,31 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   ));
   useEffect(() => {
     if (!focusRequested || props.disabled) return;
-    const frame = requestAnimationFrame(() => {
-      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) return;
-      const editable = rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      if (!editable) return;
-      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
-      useComposerStateStore.setState({ pendingFocusSessionId: null });
+    let frame = 0;
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(focusWhenClear);
     });
-    return () => cancelAnimationFrame(frame);
+    function focusWhenClear() {
+      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) {
+        observer.disconnect();
+        return;
+      }
+      const root = rootRef.current;
+      const editable = root?.querySelector<HTMLElement>("[contenteditable='true']");
+      if (!root || !editable || hasOpenDialog()) return;
+      observer.disconnect();
+      useComposerStateStore.setState({ pendingFocusSessionId: null });
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && !root.contains(active) && isTextEntry(active)) return;
+      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
+    }
+    observer.observe(document.body, { childList: true, subtree: true });
+    frame = requestAnimationFrame(focusWhenClear);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [focusRequested, props.disabled, props.sessionId]);
 
   const runComposerAppAction = (event: Event) => {
