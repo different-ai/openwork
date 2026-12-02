@@ -121,7 +121,7 @@ export type ParsedCapability =
   | { kind: "remoteSession"; name: string; action: RemoteSessionAction }
   | { kind: "computers"; name: string }
   | { kind: "slackSendAsBot"; name: string }
-  | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" }
+  | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" | "finish" }
   | { kind: "harnessFeedback"; name: string; action: HarnessFeedbackAction }
   | { kind: "admin"; name: string; toolName: string }
 

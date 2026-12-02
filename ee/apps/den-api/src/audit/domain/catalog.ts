@@ -7,6 +7,7 @@ const cloudCodingChangeEmitters = {
   "cloud_coding.link_reminder.sent": "cloud-coding/audit.ts",
   "cloud_coding.admin_request.sent": "cloud-coding/audit.ts",
   "cloud_coding.task.started": "cloud-coding/mcp/capabilities.ts",
+  "cloud_coding.task.finished": "cloud-coding/mcp/capabilities.ts",
   "cloud_coding.push.requested": "cloud-coding/gateway/audit.ts",
   "cloud_coding.push.approved": "cloud-coding/gateway/audit.ts",
   "cloud_coding.push.denied": "cloud-coding/gateway/audit.ts",
