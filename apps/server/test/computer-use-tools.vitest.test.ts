@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { computerResultHints } from "../src/opencode-plugins/computer-result-hints.js";
+import { computerResultHints, withComputerHints } from "../src/opencode-plugins/computer-result-hints.js";
 import { server } from "../src/opencode-plugins/openwork-computer-use.js";
 
 test("the agent can discover computer tools on every desktop platform, including Linux VM clients", async () => {
@@ -81,4 +81,20 @@ test("app-specific computer guidance arrives in the results that need it, not in
   const blender = computerResultHints("computer_open", { app_id: "org.blenderfoundation.blender" }, '{"ok":true}');
   expect(blender).toEqual([expect.stringContaining("never ask them to watch or step away"), expect.stringContaining("Blender ignores other input")]);
   expect(computerResultHints("computer_open", { app_id: "com.apple.TextEdit" }, '{"ok":true}')).toHaveLength(1);
+});
+
+test("a refused step with a hint is still read as refused, and a multi-line result keeps its lines", () => {
+  const refused = withComputerHints('{"ok":false,"code":"text_edit_not_active"}', ["Select the Type tool."]);
+  expect(JSON.parse(refused)).toEqual({ ok: false, code: "text_edit_not_active", hints: ["Select the Type tool."] });
+  expect(withComputerHints('{"ok":true}', [])).toBe('{"ok":true}');
+  expect(withComputerHints('{"a":1}\n{"b":2}', ["Check the result."])).toBe('{"a":1}\n{"b":2}\nHint: Check the result.');
+});
+
+test("scroll direction, copying between apps and own-interface apps are still explained", async () => {
+  const plugin = await server();
+  const act = JSON.stringify(z.toJSONSchema(z.object(plugin.tool.computer_act.args)));
+  expect(act).toContain("Positive scrolls up.");
+  expect(act).toContain("Positive scrolls left.");
+  expect(plugin.tool.computer_act.description).toContain("command+c or command+x in one app and command+v in the other");
+  if (process.platform !== "win32") expect(plugin.tool.computer_script?.description).toContain("work in the interface with computer_open unless the person asks for a script");
 });

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { buildOpenWorkV2Instructions } from "../src/opencode-v2-instructions.js";
-import { connectionQuestionsSupported, OPENWORK_CONNECTION_QUESTION_FLOW } from "../src/openwork-agent-prompt.js";
+import { connectionQuestionsSupported, OPENWORK_CONNECTION_CARD_FALLBACK, OPENWORK_CONNECTION_QUESTION_FLOW } from "../src/openwork-agent-prompt.js";
 import { nameOpenWork } from "../src/opencode-plugins/engine-base-prompt.js";
 
 test("the instructions are plain Markdown that says each rule once", () => {
@@ -32,6 +32,7 @@ test("openwork_context carries the connection question flow only where the app s
   expect(connectionQuestionsSupported({ context: { features: { connectionQuestions: true } } })).toBe(true);
   expect(connectionQuestionsSupported({ context: { features: {} } })).toBe(false);
   expect(connectionQuestionsSupported({ context: null })).toBe(false);
+  expect(OPENWORK_CONNECTION_CARD_FALLBACK).toContain("keep that response");
 });
 
 test("the agent is told when to act, when to confirm, and what counts as an instruction", () => {

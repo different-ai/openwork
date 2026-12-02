@@ -1,4 +1,4 @@
-import { connectionQuestionsSupported, OPENWORK_CONNECTION_QUESTION_FLOW } from "../openwork-agent-prompt.js";
+import { connectionQuestionsSupported, OPENWORK_CONNECTION_CARD_FALLBACK, OPENWORK_CONNECTION_QUESTION_FLOW } from "../openwork-agent-prompt.js";
 import { openworkReadTransport, type OpenworkEngine, type OpenworkEngineReader } from "./openwork-read-transport.js";
 import { assertSessionContinuation } from "./opencode-stop-fence-client.js";
 import { createV2ReadAdapter, readV2NativeMessage, readV2NativeMessages, readV2SessionActivity } from "../opencode-v2-read-adapter.js";
@@ -1736,7 +1736,7 @@ export const OpenWorkExtensionsPreview = async (factoryInput?: unknown, _options
         return JSON.stringify(
           { ...context, instructions: {
             routing, skills, automations,
-            ...(connectionQuestionsSupported(context) ? { connectionQuestions: OPENWORK_CONNECTION_QUESTION_FLOW } : {}),
+            connectionQuestions: connectionQuestionsSupported(context) ? OPENWORK_CONNECTION_QUESTION_FLOW : OPENWORK_CONNECTION_CARD_FALLBACK,
           } },
           null,
           2,

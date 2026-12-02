@@ -101,7 +101,7 @@ const SKILL_INSTRUCTION = "Skills whose IDs start openwork-cloud- come from the 
 
 function automationInstruction(runtimeProvider = process.env.DEN_RUNTIME_PROVIDER) {
   return runtimeProvider === "daytona"
-    ? "This chat runs in OpenWork Cloud. Create recurring work with createCloudAutomation only when the person explicitly asks to create or schedule it; otherwise describe the proposed name, instructions, schedule and model and ask first. Never use automation.propose here."
+    ? "This chat runs in OpenWork Cloud. For recurring work, call openwork_context for the Automation rules and the member's Automations. Create one with createCloudAutomation only when the person explicitly asks to create or schedule it; otherwise describe the proposed name, instructions, schedule and model and ask first. Never use automation.propose here."
     : "For recurring work, call openwork_context for the Automation rules and the member's Automations, then propose one with openwork_execute automation.propose; the person reviews and creates it.";
 }
 

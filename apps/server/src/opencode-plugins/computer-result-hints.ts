@@ -26,3 +26,18 @@ export function computerResultHints(name: string, args: unknown, output: string)
   }
   return hints;
 }
+
+export function withComputerHints(output: string, hints: readonly string[]): string {
+  if (hints.length === 0) return output;
+  const parsed = parseObject(output);
+  return parsed ? JSON.stringify({ ...parsed, hints }) : `${output}\n${hints.map(hint => `Hint: ${hint}`).join("\n")}`;
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : null;
+  } catch {
+    return null;
+  }
+}

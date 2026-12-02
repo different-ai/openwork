@@ -186,12 +186,15 @@ export default {
       }
     });
 
-    const opened = sessionGroups();
+    const scoped = {
+      bridged: new Set(Object.keys({ ...browserDefinitions, ...computerDefinitions })),
+      cloud: new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ...Object.keys(DRIVE_FILE_TOOLS)]),
+    };
+    const opened = sessionGroups(scoped);
     const singleAction = await context.tool.hook?.("execute.before", event => {
       if (typeof event.sessionID === "string") opened.mark(event.sessionID, event.tool);
       if (event.tool === "computer_act" || event.tool === "browser_act") event.input = singleActionAsList(event.input);
     });
-    const cloudFileTools = new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ...Object.keys(DRIVE_FILE_TOOLS)]);
     let cloudCheck: { at: number; connected: Promise<boolean> } | undefined;
     const cloudReady = () => {
       const mcp = context.mcp;
@@ -201,8 +204,8 @@ export default {
     };
     const scope = await context.session?.hook?.("context", async event => {
       nameOpenWork(event.system);
-      const open = new Set([...groupsUsedIn(event.messages), ...opened.get(event.sessionID)]);
-      scopeRequestTools(event.tools, open, await cloudReady() ? null : cloudFileTools);
+      const open = new Set([...groupsUsedIn(event.messages, scoped), ...opened.get(event.sessionID)]);
+      scopeRequestTools(event.tools, scoped, open, open.has("cloud") || await cloudReady());
     });
     const stopSkills = await registerCloudSkillDiscovery(context);
     const stopMcpServerSkills = await registerMcpServerSkills(context);
