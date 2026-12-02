@@ -23,6 +23,7 @@
     "@openwork/artifacts": "workspace:*",
     "@openwork/calendar": "workspace:*",
     "@openwork/documents": "workspace:*",
+    "@openwork/remote-desktop": "workspace:*",
     "@openwork/types": "workspace:*",
     "@openwork/ui": "workspace:*",
     "@openwork/workbook": "workspace:*",

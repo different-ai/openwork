@@ -20,6 +20,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml constants.json tsconfig.dec
 COPY patches/ patches/
 COPY apps/app/ apps/app/
 COPY apps/server/ apps/server/
+COPY packages/artifacts/ packages/artifacts/
+COPY packages/remote-desktop/ packages/remote-desktop/
 # Vite reads the shipped desktop version even for the browser app.
 COPY apps/desktop/package.json apps/desktop/package.json
 COPY packages/artifacts/ packages/artifacts/

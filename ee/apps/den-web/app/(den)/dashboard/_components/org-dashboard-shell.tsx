@@ -482,6 +482,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     managedDeployments: orgFeatureEnabled(orgContext, "managedDeployments"),
     personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
     cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
+    orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),

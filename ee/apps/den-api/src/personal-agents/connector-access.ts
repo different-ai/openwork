@@ -49,6 +49,44 @@ export async function personalAgentComputerOffered(_organizationId: string): Pro
   return true
 }
 
+export async function personalAgentComputerEnabledForAgent(input: {
+  organizationId: string
+  agentId: string
+  memberId: string
+  legacyConnectorAccess?: boolean
+  neverConnectionIds?: readonly string[]
+}): Promise<boolean> {
+  if (!await personalAgentComputerOffered(input.organizationId)) return false
+  const organizationId = normalizeDenTypeId("organization", input.organizationId)
+  const memberId = normalizeDenTypeId("member", input.memberId)
+  const agentId = normalizeDenTypeId("personalAgent", input.agentId)
+  const [agentPolicy, organization, teamAndMember] = await Promise.all([
+    readSubjectToolPolicy({ organizationId, kind: "agent", id: agentId }),
+    readSubjectToolPolicy({ organizationId, kind: "organization", id: organizationId }),
+    organizationFeatureEnabled(organizationId, "toolPermissions"),
+  ])
+  const teamIds = teamAndMember ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : []
+  const [teams, member] = await Promise.all([
+    readSubjectToolPolicies(organizationId, "team", teamIds),
+    teamAndMember ? readSubjectToolPolicy({ organizationId, kind: "member", id: memberId }) : undefined,
+  ])
+  const tenant = [organization, ...teams.values(), ...(member ? [member] : [])]
+  if (tenant.some((entry) => entry.connections[COMPUTER_CONNECTION_ID] === "block")) return false
+  const toolBlocked = (toolName: string) =>
+    (Object.hasOwn(agentPolicy.tools[COMPUTER_CONNECTION_ID] ?? {}, toolName) && agentPolicy.tools[COMPUTER_CONNECTION_ID][toolName] === "block")
+    || tenant.some((entry) => Object.hasOwn(entry.tools[COMPUTER_CONNECTION_ID] ?? {}, toolName) && entry.tools[COMPUTER_CONNECTION_ID][toolName] === "block")
+  if (COMPUTER_CONNECTION_TOOLS.some(({ name }) => toolBlocked(name))) return false
+  const state = personalAgentConnectorState(
+    { defaultConnectorsOff: true, legacyConnectorAccess: input.legacyConnectorAccess ?? false, neverConnectionIds: input.neverConnectionIds ?? [] },
+    agentPolicy,
+    COMPUTER_CONNECTION_ID,
+  )
+  if (state === "blocked") return false
+  if (state === "on") return true
+  const chosen = personalAgentChosenTools(agentPolicy, COMPUTER_CONNECTION_ID)
+  return COMPUTER_CONNECTION_TOOLS.some(({ name }) => chosen.has(name))
+}
+
 export async function personalAgentComputerOn(input: { scopes: ReadonlySet<string>; organizationId: string; memberId: string }): Promise<boolean> {
   if (!await personalAgentComputerOffered(input.organizationId)) return false
   const access = await personalAgentConnectorAccess(input)

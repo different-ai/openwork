@@ -807,10 +807,12 @@ export class Runner {
     if (session?.profile === "agent_chat") {
       const files = session.files && this.options.files ? this.options.files : undefined
       const computer = session.computer && this.options.computer?.available?.(sessionId) !== false ? this.options.computer : undefined
+      const desktop = Boolean(computer && session.desktop && computer.desktopTools?.length)
       const toolSpecs = [
         ...(tools?.tools.filter(tool => isAgentChatTool(tool.name)) ?? []),
         ...(files ? [...FILE_TOOLS, ...SAVED_FILE_TOOLS] : []),
         ...(computer?.tools ?? []),
+        ...(desktop ? desktopToolsFor(computer?.desktopTools ?? [], session.desktopViews) : []),
       ]
       return {
         turn, session, repeatLimits, toolSpecs,
@@ -819,6 +821,7 @@ export class Runner {
           AGENT_CHAT_SYSTEM,
           files ? AGENT_CHAT_FILES_ON : "",
           computer ? AGENT_CHAT_COMPUTER_ON : AGENT_CHAT_COMPUTER_OFF,
+          desktop ? desktopPrompt(session.desktopViews) : "",
           session.instructions,
           SENT_TIMES_PROMPT,
         ].filter(Boolean).join("\n\n"),
@@ -933,6 +936,14 @@ export class Runner {
           output: `File tool failed: ${error instanceof Error ? error.message : "unknown error"}`,
           isError: true,
         }))
+      }
+      if (call.name === "desktop" && setup.session.desktop && computer?.desktopRun) {
+        signal.throwIfAborted()
+        return desktopViewRefused(setup.session.desktopViews ?? null, call.input)
+          ?? await computer.desktopRun(sessionId, call.input, signal, { browserRecovery: false }).catch((error: unknown) => ({
+            output: error instanceof Error ? error.message : "Desktop unavailable",
+            isError: true,
+          }))
       }
       if (computer?.toolNames.has(call.name)) {
         signal.throwIfAborted()

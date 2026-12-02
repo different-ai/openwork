@@ -15,8 +15,9 @@ import { connectionActionAppMeta, connectionActionPayloadFromStatus } from "../.
 import type { ExternalConnectionStatus } from "../../mcp/external-capabilities.js"
 import { DEN_MCP_WRITE_SCOPE } from "../../mcp/scopes.js"
 import { scoreText, tokenize, type CapabilityMatch } from "../../mcp/search.js"
-import { LIMITED_AGENT_RUN_MESSAGE } from "../../mcp/workbot-turn-limits.js"
+import { LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "../../mcp/workbot-turn-limits.js"
 import { CLOUD_CODING_AGENT_CONNECTION_ID, CLOUD_CODING_AGENT_CONNECTION_NAME, CLOUD_CODING_AGENT_TOOLS } from "../../personal-agents/connector-access.js"
+import { personalAgentExecutionContext } from "../../personal-agents/permissions-dispatch.js"
 import { toolPermissionRefusal } from "../../tool-permissions/dispatch.js"
 import { getCloudCodingReadiness } from "../access.js"
 import { findCloudCodingRepository, listCloudCodingRepositories, readInstalledRepository } from "../installation.js"
@@ -171,8 +172,18 @@ async function startTask(ctx: CapabilityRegistryContext, scope: Scope, caller: C
   const live = await readInstalledRepository({ organizationId: scope.organizationId, githubRepositoryId: repository.githubRepositoryId })
   if (!live || live.archived) return repositoryUnavailable(scope.organizationId, repository.githubRepositoryId)
 
+  const execution = personalAgentExecution(ctx.principal.scopes)
+  const agentContext = execution
+    ? await personalAgentExecutionContext(
+      execution,
+      scope.organizationId,
+      scope.memberId,
+      execution.kind === "chat" ? scope.userId : undefined,
+    )
+    : null
+
   const prepared = existing ? { task: existing, setupCode: await renewCloudCodingSetupCode({ ...scope, taskId: existing.id, origin }) } : await createCloudCodingTask({
-    ...scope, origin, repository: { ...repository, fullName: live.fullName }, baseBranch: args.baseBranch ?? live.defaultBranch,
+    ...scope, origin, agentId: agentContext?.agentId ?? null, repository: { ...repository, fullName: live.fullName }, baseBranch: args.baseBranch ?? live.defaultBranch,
     title: args.title ?? args.task.trim().replace(/\s+/g, " ").slice(0, 120).trimEnd(),
   })
   const { task, setupCode } = prepared

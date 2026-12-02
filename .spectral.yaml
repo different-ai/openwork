@@ -287,7 +287,6 @@ overrides:
       ow-list-pagination: "off"
   - files:
       - "**/*.json#/components/schemas/AutomationDesktopTarget/properties/lastSeenAt"
-      - "**/*.json#/components/schemas/PersonalAgentArtifact/properties/updatedAt"
     rules:
       ow-timestamps-date-time: "off"
   # A plan's end date is a calendar date (YYYY-MM-DD) a platform admin picks,
@@ -343,3 +342,12 @@ overrides:
       - "**/*.json#/paths/~1v1~1tool-approvals"
     rules:
       ow-list-pagination: "off"
+  # Standing-chat artifact outputs and live desktop viewer tokens carry the
+  # headless-runner protocol's Unix millisecond timestamps (`updatedAt` and
+  # `expiresAt`); preserve that numeric contract for existing clients.
+  - files:
+      - "**/*.json#/paths/~1v1~1personal-agents~1%7Bid%7D~1standing-chat/get/responses/200/content/application~1json/schema/properties/turns/items/properties/outputs/items/properties/updatedAt"
+      - "**/*.json#/paths/~1v1~1personal-agents~1%7Bid%7D~1standing-chat/post/responses/202/content/application~1json/schema/properties/turn/properties/outputs/items/properties/updatedAt"
+      - "**/*.json#/paths/~1v1~1personal-agents~1%7Bid%7D~1standing-chat~1desktop~1viewer/post/responses/200/content/application~1json/schema/anyOf/1/properties/expiresAt"
+    rules:
+      ow-timestamps-date-time: "off"

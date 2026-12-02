@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util"
 import * as apiKeys from "./commands/api-keys.ts"
+import * as approvals from "./commands/approvals.ts"
 import * as artifacts from "./commands/artifacts.ts"
 import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
@@ -8,6 +9,7 @@ import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
 import * as opencodeConfig from "./commands/opencode-config.ts"
 import * as listeners from "./commands/listeners.ts"
+import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import * as limits from "./commands/limits.ts"
@@ -93,6 +95,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
   },
+  approvals: {
+    list: { usage: "approvals list [--pending] [--agent <id-or-name>]", summary: "List your Cloud coding push approvals, or filter to pending or one agent", run: approvals.list },
+    get: { usage: "approvals get <approval-id>", summary: "Show a push approval's files, test report, and pull request link", run: approvals.get },
+    allow: { usage: "approvals allow <approval-id>", summary: "Allow once on a pending Cloud coding push approval", run: approvals.allow },
+    deny: { usage: "approvals deny <approval-id>", summary: "Deny a pending Cloud coding push approval", run: approvals.deny },
+  },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
     create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
@@ -145,6 +153,17 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     events: { usage: "listeners events <id-or-name>", summary: "Show the last events a listener received and whether each started a run", run: listeners.events },
     secret: { usage: "listeners secret <id-or-name> [--file <file>] [--force]", summary: "Store the signing secret Stripe shows, or replace a generated one", run: listeners.secret },
     remove: { usage: "listeners remove <id-or-name> [--force]", summary: "Remove a listener; its address stops accepting events", run: listeners.remove },
+  },
+  secrets: {
+    list: { usage: "secrets list", summary: "List write-only organization secrets, their locked targets and blind-use access", run: secrets.list },
+    show: { usage: "secrets show <id-or-name>", summary: "Show a secret's locked type, target, boundary, blind-use principals and rules", run: secrets.show },
+    add: { usage: `secrets add <name> --type <mcp-header|http-header|ssh-key|cli-env> --file <path> [--connector <id-or-name>] [--host <hostname>] [--command <binary>] [--boundary <cloud-only|desktop-allowed>] [--header <name>] [--prefix <text>] [--env-var <NAME>] [--rule <allow|ask|block>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>]`, summary: "Store a write-only secret locked to a type, target and execution boundary", run: secrets.add },
+    rotate: { usage: "secrets rotate <id-or-name> --file <path>", summary: "Replace a secret's stored value without changing its locked target", run: secrets.rotate },
+    remove: { usage: "secrets remove <id-or-name> [--force]", summary: "Delete a secret and all of its blind-use permissions", run: secrets.remove },
+    allow: { usage: `secrets allow <id-or-name> ${AUDIENCE_USAGE} | secrets allow <id-or-name> --agent <id-or-name>`, summary: "Allow blind use of a secret without letting anyone view or download it", run: secrets.allow },
+    revoke: { usage: `secrets revoke <id-or-name> ${AUDIENCE_USAGE} [--force] | secrets revoke <id-or-name> --agent <id-or-name> [--force]`, summary: "End blind use of a secret for everyone, teams, people or an agent", run: secrets.revoke },
+    rules: { usage: "secrets rules <id-or-name> (--rule <allow|ask|block> | --reset) (--everyone | --team <id-or-name> | --members <email> | --agent <id-or-name>)", summary: "Set or clear an Allow, Ask or Block rule on a secret", run: secrets.rules },
+    "sign-ssh": { usage: "secrets sign-ssh <id-or-name> --host <hostname> --challenge <base64> [--agent <id-or-name>] [--approval <once|always>]", summary: "Sign one SSH challenge in Cloud without downloading the private key", run: secrets.signSsh },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -210,6 +229,7 @@ const TEXT_OPTIONS = [
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
+  "host", "connector", "command", "boundary", "header", "prefix", "env-var", "rule", "challenge", "approval",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -236,6 +256,7 @@ function parse(argv: string[]) {
         reset: { type: "boolean" },
         lock: { type: "boolean" },
         unlock: { type: "boolean" },
+        pending: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -345,6 +366,17 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       workflow: textOption(values, "workflow"),
       lock: values.lock === true,
       unlock: values.unlock === true,
+      pending: values.pending === true,
+      host: textOption(values, "host"),
+      connector: textOption(values, "connector"),
+      command: textOption(values, "command"),
+      boundary: textOption(values, "boundary"),
+      header: textOption(values, "header"),
+      prefix: textOption(values, "prefix"),
+      envVar: textOption(values, "env-var"),
+      rule: textOption(values, "rule"),
+      challenge: textOption(values, "challenge"),
+      approval: textOption(values, "approval"),
     }
     await command.run({ io, flags, json, args })
     return 0

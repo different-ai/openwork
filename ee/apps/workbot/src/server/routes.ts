@@ -169,6 +169,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       conversationMentions: member.den.conversationMentions === true,
       connectors: () => connectors(`${member.den.organization.id}:${member.den.memberId}`, member.accessToken),
       browserRecovery: member.den.browserRecovery,
+      differently: member.den.workbotDifferently,
       stepTurns: member.den.stepTurns,
       sessionCells: member.den.sessionCells,
       sessionWrites,
@@ -312,6 +313,13 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
 
   const desktopFailure = (c: Context<AppEnv>, operation: string, code: string, rebuilt = false) => {
     console.error("[workbot] desktop unavailable", { operation, code, rebuilt })
+    if (code === "differently_workspace_create_unknown") return c.json({ error: code, message: "Differently may have created this workspace. Ask your workspace admin to check the project before opening again." }, 409)
+    if (code === "differently_workspace_pending") return c.json({ error: code, message: "Your workspace may still be opening. Try again to follow the same operation." }, 409)
+    if (code === "differently_workspace_failed") return c.json({ error: code, message: "Differently couldn't open your workspace. Retry or ask your workspace admin to check placement and the last checkpoint." }, 409)
+    if (code === "differently_image_update_required") return c.json({ error: code, message: "This computer needs a new desktop image. Ask your workspace admin to publish it in Differently and recover your workspace." }, 409)
+    if (code === "differently_capacity") return c.json({ error: code, message: "Differently could not place your computer. Ask your workspace admin to check project quota and eligible pools." }, 409)
+    if (code === "differently_connection") return c.json({ error: code, message: "Ask your workspace admin to check the Differently project key, template and pool capabilities." }, 409)
+    if (code === "differently_disabled") return c.json({ error: code, message: "New Differently computers are turned off. Ask your workspace admin to check the pilot rollout." }, 409)
     if (code === "desktop_outdated") return c.json({ error: code, message: rebuilt ? "Your computer still needs an update after rebuilding. Ask your workspace admin for help." : "Your computer needs an update before it can connect. Rebuild it, or ask your workspace admin if that doesn't help." }, 409)
     if (code === "desktop_updating") return c.json({ error: code, message: "Your computer is updating. It will be ready when its current work finishes." }, 409)
     if (code === "desktop_replacing") return c.json({ error: code, message: "Your computer's desktop didn't start, so it is being replaced. This usually takes about a minute." }, 409)
@@ -359,7 +367,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         computer = { sessionId, chat: scope.chat }
       } else {
         if (!existing.ok) return failed(existing.error)
-        const updated = await workbot.allowDesktopViews(sessionId, views)
+        const updated = await workbot.allowDesktopViews(sessionId, views, member.den.workbotDifferently ? { differentlyOrganizationId: member.den.organization.id, differentlyUserId: member.den.user.id } : undefined)
         if (!updated.ok) return failed(updated.error)
       }
       const target = computer

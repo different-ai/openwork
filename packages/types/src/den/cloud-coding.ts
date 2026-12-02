@@ -203,6 +203,8 @@ export type CloudCodingPushApprovalStatus = z.infer<typeof cloudCodingPushApprov
 export const cloudCodingPushApprovalSchema = z.object({
   id: z.string(),
   taskId: z.string(),
+  agentId: z.string().nullable().optional(),
+  agentName: z.string().nullable().optional(),
   status: cloudCodingPushApprovalStatusSchema,
   repositoryFullName: z.string(),
   branch: z.string(),

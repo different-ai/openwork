@@ -246,7 +246,7 @@ export class Desktop {
     const url = new URL(endpoint.url)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
     url.pathname = `${url.pathname.replace(/\/$/, "")}/vnc/${ticket.token}`
-    return { url: url.toString(), expiresAt: Date.now() + 60_000, paused: ticket.paused }
+    return { url: url.toString(), expiresAt: Math.min(Date.now() + 60_000, endpoint.expiresAt?.getTime() ?? Infinity), paused: ticket.paused }
   }
 }
 
