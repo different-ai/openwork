@@ -36,6 +36,10 @@ export const HARNESS_FEEDBACK_AGENT_TOOLS = [
   { name: "harness-feedback:issue", title: "Read an OpenWork harness issue", annotations: { readOnlyHint: true } },
 ] as const
 
+export const SUPPORT_TRIAGE_AGENT_TOOLS = [
+  { name: "support-triage:threads", title: "List triaged support threads", annotations: { readOnlyHint: true } },
+] as const
+
 export const SLACK_DM_AGENT_TOOLS = [
   { name: "slack_send_as_bot", title: "Send you a Slack message", annotations: { readOnlyHint: false } },
 ] as const
