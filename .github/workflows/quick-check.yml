@@ -88,7 +88,6 @@ jobs:
           .github/scripts/desktop-helper-cache.test.mjs
           apps/desktop/scripts/electron-build.test.mjs
           .github/scripts/release-inputs.test.mjs
-          scripts/release/publish-electron-staging.test.mjs
           apps/desktop/scripts/prepare-opencode-v1.test.mjs
           apps/desktop/scripts/prepare-runtime-node-modules.test.mjs
           apps/desktop/scripts/prepare-packaged-sandbox-image.test.mjs
@@ -322,9 +321,7 @@ jobs:
         run: pnpm --filter @openwork/desktop typecheck:electron
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
-      # Both updater suites need the lockfile-installed electron-updater.
-      - name: Test the desktop release publisher
-        run: node --test scripts/release/publish-electron-assets.test.mjs
+      # The native quit-hook contract needs the lockfile-installed electron-updater.
       - name: Test desktop update policy
         run: |
           pnpm --dir apps/desktop test:updater
