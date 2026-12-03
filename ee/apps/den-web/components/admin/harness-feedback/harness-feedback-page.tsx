@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
+import { linearIssueUrlSchema } from "../linear-issue-url";
 import { DenBadge } from "../../../app/(den)/_components/ui/badge";
 import { DenButton } from "../../../app/(den)/_components/ui/button";
 import { DenCard } from "../../../app/(den)/_components/ui/card";
@@ -24,7 +25,7 @@ const report = z.object({
 });
 const group = z.object({
   id: z.string(), organizationId: z.string(), title: z.string(), categoryLabel: z.string().nullish(), theme: z.string().nullish(), themeLabel: z.string().nullish(), surface, tool: z.string().nullable(),
-  linearIssueIdentifier: z.string().nullish(), linearIssueUrl: z.url({ protocol: /^https?:$/ }).nullish(),
+  linearIssueIdentifier: z.string().nullish(), linearIssueUrl: linearIssueUrlSchema,
   reportCount: z.number(), firstSeenAt: z.iso.datetime(), lastSeenAt: z.iso.datetime(), notifyState: z.enum(["pending", "delivered", "failed"]),
 });
 const inbox = z.object({
