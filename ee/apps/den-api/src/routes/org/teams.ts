@@ -94,9 +94,10 @@ const teamResponseSchema = z.object({
     externalKey: z.string().nullable(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
-      memberIds: z.array(denTypeIdSchema("member")),
-      managedByScim: z.boolean(),
-      grantsOrganizationAdmin: z.boolean(),
+    memberIds: z.array(denTypeIdSchema("member")),
+    memberCount: z.number().int().nonnegative(),
+    managedByScim: z.boolean(),
+    grantsOrganizationAdmin: z.boolean(),
   }),
 }).meta({ ref: "TeamResponse" })
 
@@ -240,6 +241,7 @@ export async function createTeam(c: ResourceActionContext, payload: ResourceOrga
       createdAt: now,
       updatedAt: now,
       memberIds,
+      memberCount: memberIds.length,
       managedByScim: false,
       grantsOrganizationAdmin: input.grantsOrganizationAdmin ?? false,
     },
@@ -357,7 +359,7 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
     .select({ id: TeamMemberTable.orgMembershipId })
     .from(TeamMemberTable)
     .where(eq(TeamMemberTable.teamId, team.id)))
-    .map((row) => row.id)
+    .flatMap((row) => row.id ? [row.id] : [])
 
     if (memberIds) await invalidateTeamInferenceOAuth(tx, team.id)
     await tx.update(TeamTable).set({ name: nextName, updatedAt, grantsOrganizationAdmin: input.grantsOrganizationAdmin }).where(eq(TeamTable.id, team.id))
@@ -394,6 +396,7 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
       name: nextName,
       updatedAt,
       memberIds: responseMemberIds,
+      memberCount: responseMemberIds.length,
       managedByScim,
       grantsOrganizationAdmin: input.grantsOrganizationAdmin ?? team.grantsOrganizationAdmin,
     },
@@ -515,7 +518,8 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
       const [row] = await db.select().from(TeamTable).where(and(eq(TeamTable.organizationId, payload.organization.id), eq(TeamTable.externalKey, c.req.valid("param").externalKey))).limit(1)
       if (!row) return c.json({ error: "team_not_found" }, 404)
       const memberRows = await db.select({ id: TeamMemberTable.orgMembershipId }).from(TeamMemberTable).where(eq(TeamMemberTable.teamId, row.id))
-      const value = { ...row, memberIds: memberRows.flatMap((member) => member.id ? [member.id] : []), managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
+      const memberIds = memberRows.flatMap((member) => member.id ? [member.id] : [])
+      const value = { ...row, memberIds, memberCount: memberIds.length, managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
       if (!value) return c.json({ error: "team_not_found" }, 404)
       return c.json({ team: value })
     },
@@ -534,7 +538,8 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
       const [row] = await db.select().from(TeamTable).where(and(eq(TeamTable.organizationId, payload.organization.id), eq(TeamTable.id, parseTeamId(c.req.valid("param").teamId)))).limit(1)
       if (!row) return c.json({ error: "team_not_found" }, 404)
       const memberRows = await db.select({ id: TeamMemberTable.orgMembershipId }).from(TeamMemberTable).where(eq(TeamMemberTable.teamId, row.id))
-      const value = { ...row, memberIds: memberRows.flatMap((member) => member.id ? [member.id] : []), managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
+      const memberIds = memberRows.flatMap((member) => member.id ? [member.id] : [])
+      const value = { ...row, memberIds, memberCount: memberIds.length, managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
       if (!value) return c.json({ error: "team_not_found" }, 404)
       return c.json({ team: value })
     },
