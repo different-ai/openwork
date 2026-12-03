@@ -69,6 +69,7 @@ import {
   isBetterAuthSignOutRequest,
 } from "./request-matchers.js"
 import { registerScimAuthRoutes } from "./scim.js"
+import { authAttemptEndpoint, observeAuthAttempt } from "./attempt-outcome.js"
 
 const logger = appLogger.child({ component: "auth" })
 
@@ -834,14 +835,16 @@ async function handleAuthRequest(c: Context) {
     if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
       await failOrganizationSsoTestIntent(ssoCallbackAuthorization.intentId, "authentication")
     }
-    const requestId = c.get("requestId")
-    logger.error("better auth handler failed", {
-      auth_session_source: "better_auth_handler",
-      http_method: authRequest.method,
-      http_path: new URL(authRequest.url).pathname,
-      request_id: typeof requestId === "string" ? requestId : undefined,
-      error,
-    })
+    if (!authAttemptEndpoint(authRequest.method, normalizedPath(authRequest))) {
+      const requestId = c.get("requestId")
+      logger.error("better auth handler failed", {
+        auth_session_source: "better_auth_handler",
+        http_method: authRequest.method,
+        http_path: new URL(authRequest.url).pathname,
+        request_id: typeof requestId === "string" ? requestId : undefined,
+        error,
+      })
+    }
     throw error
   }
   if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
@@ -873,6 +876,9 @@ async function handleAuthRequest(c: Context) {
 }
 
 export function registerAuthRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
+  app.use("/api/auth/*", observeAuthAttempt)
+  app.use("/v1/auth/login-options", observeAuthAttempt)
+  app.use("/v1/orgs/sso/resolve", observeAuthAttempt)
   registerScimAuthRoutes(app)
   registerRawRoleRefusalRoutes(app)
   app.use("/api/auth/sso/saml2/callback/*", samlResponsePolicyMiddleware)

@@ -53,6 +53,9 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   support("ALL", "/api/auth/sso/saml2/callback/*", "sso.saml_callback.policy", "samlResponsePolicyMiddleware before better-auth; the endpoint itself is declared with the better-auth endpoints."),
   support("ALL", "/api/auth/sso/saml2/sp/acs/*", "sso.saml_acs.policy", "samlResponsePolicyMiddleware before better-auth ACS; the endpoint itself is declared with the better-auth endpoints."),
   support("ALL", "/v1/auth/desktop-handoff/exchange", "desktop_handoff.cors", "Reflecting CORS middleware for the grant exchange (only when !env.corsHandledByEdge)."),
+  support("ALL", "/api/auth/*", "auth.attempt_outcome", "observeAuthAttempt: writes one bounded outcome log line per auth request; the endpoints themselves are declared with the better-auth endpoints."),
+  support("ALL", "/v1/auth/login-options", "auth.login_options.attempt_outcome", "observeAuthAttempt: outcome log line for the sign-in options lookup; the GET route is declared below."),
+  support("ALL", "/v1/orgs/sso/resolve", "auth.sso_resolve.attempt_outcome", "observeAuthAttempt: outcome log line for the SSO routing lookup; the GET route is declared below."),
   support("ALL", "/mcp/public", "mcp_public.no_index", "noIndex middleware: marks the public App MCP surface as not to be indexed by search engines (header only); the App server route is declared with the MCP consumption transports."),
   support("ALL", "/mcp/public/*", "mcp_public.no_index", "noIndex middleware: marks the public App MCP surface as not to be indexed by search engines (header only); the App server route is declared with the MCP consumption transports."),
 
