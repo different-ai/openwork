@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import Script from "next/script";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   LINKEDIN_PARTNER_ID,
   POSTHOG_MEMORY_PERSISTENCE,
@@ -13,9 +13,16 @@ import {
   expiredCookies,
   isPosthogStorageKey,
   linkedInInsightSnippet,
+  noConsentNeededCookie,
+  parseStoredPosthogIdentity,
+  posthogStartsStored,
+  posthogStorageName,
   readAdConsentChoice,
+  readCookie,
+  readNoConsentNeeded,
   type AdConsentChoice,
 } from "../lib/ad-consent";
+import { POSTHOG_PROJECT_KEY } from "../lib/posthog-client";
 
 const OpenCookieSettings = createContext<(() => void) | null>(null);
 
@@ -33,9 +40,22 @@ async function fetchRegion(): Promise<Region> {
   }
 }
 
-function applyAnalyticsStorage(allowed: boolean) {
-  window.posthog?.set_config?.({ persistence: allowed ? POSTHOG_STORED_PERSISTENCE : POSTHOG_MEMORY_PERSISTENCE });
-  if (allowed) return;
+function startStoringAnalytics(fromMemory: boolean) {
+  const name = posthogStorageName(POSTHOG_PROJECT_KEY);
+  const previous = fromMemory
+    ? parseStoredPosthogIdentity(readCookie(document.cookie, name) ?? window.localStorage.getItem(name))
+    : null;
+  const posthog = window.posthog;
+  posthog?.set_config?.({ persistence: POSTHOG_STORED_PERSISTENCE });
+  if (!previous) return;
+  posthog?.reset?.({ bootstrap: { distinctID: previous.distinctId, isIdentifiedID: previous.identified } });
+  posthog?.unregister?.("$last_posthog_reset");
+  if (previous.deviceId) posthog?.register?.({ $device_id: previous.deviceId });
+}
+
+function stopStoringAnalytics(removeStored: boolean) {
+  window.posthog?.set_config?.({ persistence: POSTHOG_MEMORY_PERSISTENCE });
+  if (!removeStored) return;
   for (const name of cookieNames(document.cookie).filter(isPosthogStorageKey)) {
     for (const expired of expiredCookies(name, window.location.hostname)) document.cookie = expired;
   }
@@ -53,13 +73,20 @@ function AdConsent({ children }: { children: ReactNode }) {
   const [choice, setChoice] = useState<AdConsentChoice | null>(null);
   const [region, setRegion] = useState<Region>("pending");
   const [reopened, setReopened] = useState(false);
+  const posthogStored = useRef(false);
 
   useEffect(() => {
+    posthogStored.current = posthogStartsStored(document.cookie);
     const stored = readAdConsentChoice(document.cookie);
     setChoice(stored);
+    if (readNoConsentNeeded(document.cookie)) {
+      setRegion("default");
+      return;
+    }
     if (stored) return;
     let active = true;
     void fetchRegion().then(next => {
+      if (next === "default") document.cookie = noConsentNeededCookie(window.location.protocol === "https:");
       if (active) setRegion(next);
     });
     return () => {
@@ -73,8 +100,11 @@ function AdConsent({ children }: { children: ReactNode }) {
     : { loadTag: false, storeAnalytics: false, showBanner: false };
 
   useEffect(() => {
-    if (known) applyAnalyticsStorage(decision.storeAnalytics);
-  }, [known, decision.storeAnalytics]);
+    if (!known) return;
+    if (decision.storeAnalytics) startStoringAnalytics(!posthogStored.current);
+    else stopStoringAnalytics(choice === "rejected");
+    posthogStored.current = decision.storeAnalytics;
+  }, [known, decision.storeAnalytics, choice]);
 
   const choose = (next: AdConsentChoice) => {
     document.cookie = adConsentCookie(next, window.location.protocol === "https:");

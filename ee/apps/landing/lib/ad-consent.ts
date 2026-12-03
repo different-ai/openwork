@@ -1,5 +1,7 @@
 export const AD_CONSENT_FEATURE = "landingAdConsent";
 export const AD_CONSENT_COOKIE = "openwork_ad_consent";
+export const CONSENT_REGION_COOKIE = "openwork_consent_region";
+export const NO_CONSENT_NEEDED_REGION = "default";
 export const AD_CONSENT_MAX_AGE_SECONDS = 60 * 60 * 24 * 182;
 export const LINKEDIN_PARTNER_ID = "10519420";
 export const POSTHOG_STORED_PERSISTENCE = "localStorage+cookie";
@@ -31,20 +33,36 @@ export function parseAdConsentChoice(value: string | null | undefined): AdConsen
   return value === "accepted" || value === "rejected" ? value : null;
 }
 
-export function readAdConsentChoice(cookieHeader: string): AdConsentChoice | null {
+export function readCookie(cookieHeader: string, name: string): string | null {
   for (const part of cookieHeader.split(";")) {
     const separator = part.indexOf("=");
     if (separator < 0) continue;
-    if (part.slice(0, separator).trim() !== AD_CONSENT_COOKIE) continue;
-    return parseAdConsentChoice(part.slice(separator + 1).trim());
+    if (part.slice(0, separator).trim() !== name) continue;
+    return part.slice(separator + 1).trim();
   }
   return null;
 }
 
-export function adConsentCookie(choice: AdConsentChoice, secure: boolean): string {
-  const attributes = [`${AD_CONSENT_COOKIE}=${choice}`, "Path=/", `Max-Age=${AD_CONSENT_MAX_AGE_SECONDS}`, "SameSite=Lax"];
+export function readAdConsentChoice(cookieHeader: string): AdConsentChoice | null {
+  return parseAdConsentChoice(readCookie(cookieHeader, AD_CONSENT_COOKIE));
+}
+
+export function readNoConsentNeeded(cookieHeader: string): boolean {
+  return readCookie(cookieHeader, CONSENT_REGION_COOKIE) === NO_CONSENT_NEEDED_REGION;
+}
+
+function firstPartyCookie(name: string, value: string, secure: boolean): string {
+  const attributes = [`${name}=${value}`, "Path=/", `Max-Age=${AD_CONSENT_MAX_AGE_SECONDS}`, "SameSite=Lax"];
   if (secure) attributes.push("Secure");
   return attributes.join("; ");
+}
+
+export function adConsentCookie(choice: AdConsentChoice, secure: boolean): string {
+  return firstPartyCookie(AD_CONSENT_COOKIE, choice, secure);
+}
+
+export function noConsentNeededCookie(secure: boolean): string {
+  return firstPartyCookie(CONSENT_REGION_COOKIE, NO_CONSENT_NEEDED_REGION, secure);
 }
 
 export function adConsentDecision({ choice, needsConsent }: { choice: AdConsentChoice | null; needsConsent: boolean }): AdConsentDecision {
@@ -55,9 +73,46 @@ export function adConsentDecision({ choice, needsConsent }: { choice: AdConsentC
     : { loadTag: true, storeAnalytics: true, showBanner: false };
 }
 
+export type StoredPosthogIdentity = {
+  distinctId: string;
+  deviceId: string | null;
+  identified: boolean;
+};
+
+export function posthogStartsStored(cookieHeader: string): boolean {
+  const choice = readCookie(cookieHeader, AD_CONSENT_COOKIE);
+  return choice === "accepted" || (choice !== "rejected" && readNoConsentNeeded(cookieHeader));
+}
+
+export function posthogStorageName(projectKey: string): string {
+  return `ph_${projectKey}_posthog`;
+}
+
+export function parseStoredPosthogIdentity(raw: string | null | undefined): StoredPosthogIdentity | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.startsWith("%7B") ? decodeURIComponent(raw) : raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const distinctId: unknown = Reflect.get(parsed, "distinct_id");
+  if (typeof distinctId !== "string" || !distinctId) return null;
+  const deviceId: unknown = Reflect.get(parsed, "$device_id");
+  return {
+    distinctId,
+    deviceId: typeof deviceId === "string" && deviceId ? deviceId : null,
+    identified: Reflect.get(parsed, "$user_state") === "identified",
+  };
+}
+
 export function posthogPersistenceExpression(): string {
-  const accepted = `(?:^|;\\s*)${AD_CONSENT_COOKIE}=accepted(?:;|$)`;
-  return `/${accepted}/.test(document.cookie) ? ${JSON.stringify(POSTHOG_STORED_PERSISTENCE)} : ${JSON.stringify(POSTHOG_MEMORY_PERSISTENCE)}`;
+  const has = (name: string, value: string) => `/(?:^|;\\s*)${name}=${value}(?:;|$)/.test(document.cookie)`;
+  const accepted = has(AD_CONSENT_COOKIE, "accepted");
+  const rejected = has(AD_CONSENT_COOKIE, "rejected");
+  const noConsentNeeded = has(CONSENT_REGION_COOKIE, NO_CONSENT_NEEDED_REGION);
+  return `${accepted} || (!${rejected} && ${noConsentNeeded}) ? ${JSON.stringify(POSTHOG_STORED_PERSISTENCE)} : ${JSON.stringify(POSTHOG_MEMORY_PERSISTENCE)}`;
 }
 
 export function isPosthogStorageKey(name: string): boolean {

@@ -5,7 +5,7 @@
 // PostHog writes to /ow are answered here and never reach PostHog; only its script and remote config are fetched.
 // node scripts/check-ad-consent-browser.mjs --base-url http://127.0.0.1:3077 --cdp http://127.0.0.1:9388 --screenshots /absolute/output/path [--flag-off]
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -20,6 +20,9 @@ await mkdir(output, { recursive: true });
 
 const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const DESKTOP = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const POSTHOG_KEY = (await readFile(new URL("../lib/posthog-client.ts", import.meta.url), "utf8")).match(/POSTHOG_PROJECT_KEY = "([^"]+)"/)[1];
+const POSTHOG_COOKIE = `ph_${POSTHOG_KEY}_posthog`;
+const SEEDED_ID = "0199aaaa-bbbb-7ccc-8ddd-0123456789ab";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const target = await (await fetch(`${cdp}/json/new?about:blank`, { method: "PUT" })).json();
@@ -95,6 +98,9 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
 });
 await send("Page.enable");
 await send("Network.enable");
+await send("Page.addScriptToEvaluateOnNewDocument", {
+  source: "(() => { let current; Object.defineProperty(window, 'posthog', { configurable: true, get() { return current; }, set(value) { if (!window.__posthogStub && Array.isArray(value)) window.__posthogStub = value; current = value; } }); })();",
+});
 await send("Fetch.enable", { patterns: [{ urlPattern: `${base}/ow/*` }, { urlPattern: `${base}/api/ad-consent*` }] });
 
 async function evaluate(expression) {
@@ -156,6 +162,10 @@ const posthogCookies = () => evaluate(`document.cookie.split(";").map(c => c.tri
 const posthogStorageKeys = () => evaluate(`[localStorage, sessionStorage].flatMap(s => Object.keys(s)).filter(k => k.startsWith("ph_") || k.startsWith("__ph") || k.includes("posthog"))`);
 const cookieDistinctId = () => evaluate(`(() => { const c = document.cookie.split(";").map(c => c.trim()).find(c => /^ph_.+_posthog=/.test(c)); return c ? JSON.parse(decodeURIComponent(c.slice(c.indexOf("=") + 1))).distinct_id : null; })()`);
 const posthogConfigured = () => evaluate("document.documentElement.outerHTML.includes('persistence:')");
+const initPersistence = () => evaluate("window.__posthogStub?._i?.[0]?.[1]?.persistence ?? null");
+const liveDistinctId = () => evaluate("window.posthog?.get_distinct_id?.() ?? null");
+const regionCookieSet = async () => /(?:^|;\s*)openwork_consent_region=default(?:;|$)/.test(await cookie());
+const consentRequested = () => requests.some(url => url.includes("/api/ad-consent"));
 const pageviews = () => events.filter(event => event.event === "$pageview");
 const waitForPageview = label => waitFor(async () => pageviews().length > 0, `${label}: pageview sent to /ow`);
 
@@ -183,6 +193,8 @@ if (mode === "off") {
   assert.equal(await footerLink(), false, "flag off: no footer link");
   assert.equal(requests.some(url => url.includes("/api/ad-consent")), false, "flag off: no consent request");
   assert.equal(await posthogConfigured(), false, "flag off: PostHog script sets no persistence");
+  assert.equal(await initPersistence(), null, "flag off: PostHog init has no persistence option");
+  assert.equal(await regionCookieSet(), false, "flag off: no region cookie");
   await waitForPageview("flag off");
   await waitFor(async () => (await posthogCookies()).length > 0, "flag off: PostHog cookie as today");
   oneVisitor("flag off", await cookieDistinctId());
@@ -211,6 +223,8 @@ assert.equal(await tag(), false, "DE: no tag before accept");
 assert.equal(insightRequested(), false, "DE: no insight request before accept");
 await waitForPageview("DE before a choice");
 await assertNothingStored("DE before a choice");
+assert.equal(await initPersistence(), "memory", "DE: PostHog starts in memory");
+assert.equal(await regionCookieSet(), false, "DE: no region cookie");
 const germanVisitor = oneVisitor("DE before a choice");
 await shot("banner-1440");
 
@@ -220,6 +234,7 @@ assert.equal(await tag(), true, "after accept: tag inserted");
 assert.match(await cookie(), /openwork_ad_consent=accepted/);
 await waitFor(async () => (await posthogCookies()).length > 0, "after accept: PostHog cookie");
 assert.equal(await cookieDistinctId(), germanVisitor, "after accept: same distinct_id as before the choice");
+assert.equal(await regionCookieSet(), false, "DE after accept: no region cookie");
 await shot("after-accept-1440");
 
 await navigate("/");
@@ -244,19 +259,54 @@ assert.equal(await tag(), false, "rejected reload: no tag");
 assert.equal(insightRequested(), false, "rejected reload: no insight request");
 await waitForPageview("rejected reload");
 await assertNothingStored("rejected reload");
+assert.equal(await regionCookieSet(), false, "DE after reject: no region cookie");
 
 await reset();
 await country("US");
 consentDelayMs = 3000;
 await navigate("/pricing", 1000);
+assert.equal(await initPersistence(), "memory", "US first visit: PostHog starts in memory");
 await assertNothingStored("US before the country is known");
 await waitFor(async () => (await posthogCookies()).length > 0, "US: PostHog cookie after the country is known");
 consentDelayMs = 0;
-await waitForPageview("US");
+await waitForPageview("US first visit");
 assert.equal(await banner(), false, "US: no banner");
 assert.equal(await tag(), true, "US: tag by default");
-oneVisitor("US", await cookieDistinctId());
+assert.equal(await regionCookieSet(), true, "US first visit: region cookie set");
+const americanVisitor = oneVisitor("US first visit", await cookieDistinctId());
+
+await navigate("/pricing");
+assert.equal(consentRequested(), false, "US second load: no /api/ad-consent request");
+assert.equal(await initPersistence(), "localStorage+cookie", "US second load: PostHog starts stored");
+await waitForPageview("US second load");
+assert.equal(oneVisitor("US second load", await cookieDistinctId()), americanVisitor, "US second load: same distinct_id as the first visit");
+assert.equal(await banner(), false, "US second load: no banner");
+assert.equal(await tag(), true, "US second load: tag");
 await shot("us-default-1440");
+
+await reset();
+await send("Network.setCookie", {
+  name: POSTHOG_COOKIE,
+  value: encodeURIComponent(JSON.stringify({ distinct_id: SEEDED_ID, $device_id: SEEDED_ID })),
+  url: base,
+  path: "/",
+});
+consentDelayMs = 3000;
+await navigate("/pricing", 1000);
+assert.equal(await initPersistence(), "memory", "US with an older PostHog cookie: starts in memory");
+await waitFor(regionCookieSet, "US with an older PostHog cookie: region cookie");
+consentDelayMs = 0;
+await sleep(1500);
+assert.equal(await cookieDistinctId(), SEEDED_ID, "US with an older PostHog cookie: stored distinct_id kept");
+assert.equal(await liveDistinctId(), SEEDED_ID, "US with an older PostHog cookie: PostHog uses the stored distinct_id");
+const seededCookie = await evaluate(`JSON.parse(decodeURIComponent(document.cookie.split(";").map(c => c.trim()).find(c => c.startsWith(${JSON.stringify(POSTHOG_COOKIE)} + "=")).split("=").slice(1).join("=")))`);
+assert.equal(seededCookie.$device_id, SEEDED_ID, "US with an older PostHog cookie: stored device id kept");
+const seededLocal = await evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(POSTHOG_COOKIE)}) ?? "{}")`);
+assert.equal(seededLocal.distinct_id, SEEDED_ID, "US with an older PostHog cookie: local storage has the stored distinct_id");
+for (const stored of [seededCookie, seededLocal]) assert.equal("$last_posthog_reset" in stored, false, "US with an older PostHog cookie: no reset marker left on events");
+await navigate("/pricing");
+await waitForPageview("US with an older PostHog cookie, next load");
+assert.equal(oneVisitor("US with an older PostHog cookie, next load", await cookieDistinctId()), SEEDED_ID, "next load: still the stored distinct_id");
 
 await device("phone");
 await country("GB");

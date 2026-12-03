@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   AD_CONSENT_COOKIE,
+  CONSENT_REGION_COOKIE,
   LINKEDIN_PARTNER_ID,
   adConsentCookie,
   adConsentDecision,
@@ -10,8 +11,12 @@ import {
   expiredCookies,
   isPosthogStorageKey,
   linkedInInsightSnippet,
+  noConsentNeededCookie,
+  parseStoredPosthogIdentity,
   posthogPersistenceExpression,
+  posthogStartsStored,
   readAdConsentChoice,
+  readNoConsentNeeded,
 } from "./ad-consent.ts";
 import { posthogInitScript } from "./posthog-snippet.ts";
 
@@ -69,13 +74,44 @@ test("the Insight Tag snippet loads the LinkedIn script for the partner id", () 
 
 const persistenceFor = cookieHeader => new Function("document", `return ${posthogPersistenceExpression()}`)({ cookie: cookieHeader });
 
-test("PostHog starts storing on the device only when a saved choice says accepted", () => {
-  assert.equal(persistenceFor(`${AD_CONSENT_COOKIE}=accepted`), "localStorage+cookie");
-  assert.equal(persistenceFor(`ph_x=1; ${AD_CONSENT_COOKIE}=accepted; other=2`), "localStorage+cookie");
-  assert.equal(persistenceFor(`${AD_CONSENT_COOKIE}=rejected`), "memory");
-  assert.equal(persistenceFor(`x${AD_CONSENT_COOKIE}=accepted`), "memory");
-  assert.equal(persistenceFor(`${AD_CONSENT_COOKIE}=acceptedx`), "memory");
-  assert.equal(persistenceFor(""), "memory");
+test("PostHog starts storing on the device after a saved accept, or when the visitor was found not to need asking", () => {
+  const region = `${CONSENT_REGION_COOKIE}=default`;
+  const cases = [
+    ["", "memory"],
+    [`${AD_CONSENT_COOKIE}=accepted`, "localStorage+cookie"],
+    [`${AD_CONSENT_COOKIE}=rejected`, "memory"],
+    [region, "localStorage+cookie"],
+    [`ph_x=1; ${region}; other=2`, "localStorage+cookie"],
+    [`${region}; ${AD_CONSENT_COOKIE}=rejected`, "memory"],
+    [`${AD_CONSENT_COOKIE}=rejected; ${region}`, "memory"],
+    [`${region}; ${AD_CONSENT_COOKIE}=accepted`, "localStorage+cookie"],
+    [`${CONSENT_REGION_COOKIE}=consent`, "memory"],
+    [`x${CONSENT_REGION_COOKIE}=default`, "memory"],
+    [`${CONSENT_REGION_COOKIE}=defaultx`, "memory"],
+  ];
+  for (const [cookieHeader, expected] of cases) {
+    assert.equal(persistenceFor(cookieHeader), expected, cookieHeader);
+    assert.equal(posthogStartsStored(cookieHeader), expected === "localStorage+cookie", `posthogStartsStored(${cookieHeader})`);
+  }
+});
+
+test("the region cookie is separate from the choice and kept as long", () => {
+  assert.equal(readNoConsentNeeded(`${CONSENT_REGION_COOKIE}=default`), true);
+  assert.equal(readNoConsentNeeded(`${AD_CONSENT_COOKIE}=accepted`), false);
+  assert.equal(readAdConsentChoice(`${CONSENT_REGION_COOKIE}=default`), null);
+  assert.equal(noConsentNeededCookie(true), adConsentCookie("accepted", true).replace(`${AD_CONSENT_COOKIE}=accepted`, `${CONSENT_REGION_COOKIE}=default`));
+  assert.doesNotMatch(noConsentNeededCookie(false), /Secure|Domain=/);
+  assert.deepEqual(decide("US", `${CONSENT_REGION_COOKIE}=default`), { loadTag: true, storeAnalytics: true, showBanner: false });
+});
+
+test("an existing PostHog identity is read from its cookie or local storage value", () => {
+  const stored = { distinct_id: "0199-a", $device_id: "0199-d", $user_state: "anonymous", $sesid: [1, "s", 2] };
+  assert.deepEqual(parseStoredPosthogIdentity(encodeURIComponent(JSON.stringify(stored))), { distinctId: "0199-a", deviceId: "0199-d", identified: false });
+  assert.deepEqual(parseStoredPosthogIdentity(JSON.stringify({ ...stored, $user_state: "identified" })), { distinctId: "0199-a", deviceId: "0199-d", identified: true });
+  assert.deepEqual(parseStoredPosthogIdentity(JSON.stringify({ distinct_id: "0199-a" })), { distinctId: "0199-a", deviceId: null, identified: false });
+  for (const raw of [null, "", "not json", "%7Bbroken", "[]", JSON.stringify({ distinct_id: "" }), JSON.stringify({ $device_id: "x" })]) {
+    assert.equal(parseStoredPosthogIdentity(raw), null, String(raw));
+  }
 });
 
 test("with the feature off the PostHog script sets no persistence, and on it only adds that one line", () => {

@@ -218,7 +218,7 @@ We use "Cookies" to identify the areas of our Website that you have visited. A C
 - **Functional Cookies:** These cookies remember your preferences (such as language or theme settings) to provide a more personalized experience.
 - **Advertising Cookies:** We use the LinkedIn Insight Tag to measure the results of our LinkedIn ads. It lets LinkedIn set cookies in your browser. Visitors from the European Union, the European Economic Area, the United Kingdom and Switzerland are asked first, and the tag loads only if they accept. Elsewhere, it loads by default. These cookies are non-essential.
 
-One choice in the cookie banner covers both analytics and advertising cookies. It is kept in a first-party cookie for about six months, and you can change it at any time with "Cookie settings" in the Website footer.
+One choice in the cookie banner covers both analytics and advertising cookies. It is kept in a first-party cookie for about six months, and you can change it at any time with "Cookie settings" in the Website footer. For visitors outside those regions, a second first-party cookie remembers for the same period that they do not need to be asked.
 
 The Desktop App and Cloud Service do not use cookies for tracking or analytics purposes. We never place Personally Identifiable Information in Cookies.
 
