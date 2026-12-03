@@ -569,3 +569,19 @@ test("a run requests an off connector, grants an exact tool once, then a manager
   await releaseRun?.()
   releaseRun = undefined
 })
+
+test("OpenWork operation policy applies to OpenWork routes and skips native OAuth connector operations", async () => {
+  const { OPENWORK_CONNECTION_ID, shouldCheckOpenWorkOperationPolicy } = await import("../../src/personal-agents/builtin-connection.js")
+  const gwsWrite = { path: "/v1/capabilities/google-workspace/calendar-events" }
+  const m365Write = { path: "/v1/capabilities/microsoft-365/mail/send" }
+  const agentWrite = { path: "/v1/personal-agents" }
+
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite, connection: { id: "google-workspace" } }), false)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: m365Write, connection: { id: "microsoft-365" } }), false)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite, connection: { id: "emc_01customgoogle" } }), false)
+
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite }), true)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite, connection: { id: OPENWORK_CONNECTION_ID } }), true)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: agentWrite }), true)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: agentWrite, connection: { id: "google-workspace" } }), true)
+})

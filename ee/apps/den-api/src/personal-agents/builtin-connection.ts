@@ -24,6 +24,18 @@ export function isBuiltInAgentConnection(connectionId: string): boolean {
     || Object.hasOwn(NATIVE_OAUTH_PROVIDERS, connectionId)
 }
 
+const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS)
+  .map((providerKey) => `/v1/capabilities/${providerKey}/`)
+
+export function shouldCheckOpenWorkOperationPolicy(input: {
+  operation: Pick<OpenWorkOperation, "path">
+  connection?: { id: string }
+}): boolean {
+  const connectionId = input.connection?.id ?? OPENWORK_CONNECTION_ID
+  if (connectionId === OPENWORK_CONNECTION_ID) return true
+  return !NATIVE_CAPABILITY_PATH_PREFIXES.some((prefix) => input.operation.path.startsWith(prefix))
+}
+
 export async function personalAgentOperationRefusal(input: {
   scopes: ReadonlySet<string>
   organizationId: string
@@ -37,8 +49,10 @@ export async function personalAgentOperationRefusal(input: {
   const context = await personalAgentExecutionContext(execution, input.organizationId, undefined, execution.kind === "chat" ? input.userId : undefined)
   if (!context) return personalAgentPolicyRefusal("This run is no longer active or no longer has access to this agent.")
   if (context.paused) return personalAgentPolicyRefusal("An admin paused this agent.")
-  const widening = widensAgentAccess(input.operation, input.toolInput, context.agentId)
-  if (widening) return personalAgentPolicyRefusal(widening)
+  if (shouldCheckOpenWorkOperationPolicy(input)) {
+    const widening = widensAgentAccess(input.operation, input.toolInput, context.agentId)
+    if (widening) return personalAgentPolicyRefusal(widening)
+  }
   return toolPermissionRefusal({
     scopes: input.scopes,
     connection: { ...(input.connection ?? { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME }), organizationId: input.organizationId },
