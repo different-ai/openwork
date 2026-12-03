@@ -29,17 +29,16 @@ import {
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { isElectronRuntime } from "@/app/lib/runtime-env"
-import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types"
+import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
 import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
-import { presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error"
+import { isSessionInterruption, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { messageAutoAccessWall } from "@/app/lib/inference-access"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
 import { OpenWorkModelsLimitCard } from "@/react-app/domains/cloud/usage-limit-card"
-import type { OpenWorkModelsLimit } from "@/react-app/domains/cloud/usage-limit-state"
 import { rejectedRecoveryFromMessage } from "@/react-app/domains/session/sync/rejected-turn"
 import { replyModelLabel, replyModelProvider } from "@/react-app/domains/session/sync/reply-model"
 import { ProviderIcon } from "@/react-app/design-system/provider-icon"
@@ -1106,24 +1105,11 @@ type MessageComponentProps = {
 const MessageComponent = React.memo(
   ({ message, isLastMessage, isStreaming, isLastStep, hideReasoning }: MessageComponentProps) => {
     if (isSessionErrorMessage(message)) {
-      const presentation = sessionErrorPresentationFromUIMessage(message)
-      if (presentation?.autoAccessWall) return <TranscriptAutoAccessNotice wall={presentation.autoAccessWall} />
-      const errorMessage = (
-        <ErrorMessage
-          error={getMessagesText([message]) || "Session failed"}
-          description={presentation?.description}
-          showDescriptionOnResume={presentation?.kind !== "aborted" && presentation?.kind !== "provider-timeout"}
-          resumePrompt={presentation?.recoveryPrompt}
-          canRetry={isLastMessage && !isStreaming}
-          technicalDetails={presentation?.technicalDetails}
-          showConnect={presentation?.kind === "gateway-auth-required" || presentation?.kind === "provider-credentials"}
-          gatewayAuthorization={presentation?.gatewayAuthorization}
-          gatewaySelectionRequired={presentation?.kind === "gateway-selection-required"}
-          changeModel={presentation !== null && ["provider-access-denied", "provider-unavailable", "provider-unreachable", "model-unavailable", "rate-limited", "gateway-usage-limit", "conversation-too-long", "attachment-unsupported"].includes(presentation.kind)}
-        />
-      )
-      if (presentation?.openworkModelsLimit) return <TranscriptOpenWorkModelsLimit limit={presentation.openworkModelsLimit} />
-      return errorMessage
+      return <ErrorMessage
+        error={getMessagesText([message]) || "Session failed"}
+        presentation={sessionErrorPresentationFromUIMessage(message)}
+        canRetry={isLastMessage && !isStreaming}
+      />
     }
 
     const backgroundShellNotice = backgroundShellNoticeFromMessage(message)
@@ -1152,16 +1138,6 @@ const MessageComponent = React.memo(
     )
   }
 )
-
-function TranscriptOpenWorkModelsLimit({ limit }: { limit: OpenWorkModelsLimit }) {
-  const { sessionId } = useMessageList()
-  return <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10"><OpenWorkModelsLimitCard limit={limit} sessionId={sessionId} /></div>
-}
-
-function TranscriptAutoAccessNotice({ wall }: { wall: NonNullable<ReturnType<typeof messageAutoAccessWall>> }) {
-  const { sessionId, workspaceId } = useMessageList()
-  return <div className="mx-auto w-full max-w-3xl px-2 md:px-10"><AutoAccessNotice wall={wall} sessionId={sessionId} workspaceId={workspaceId} /></div>
-}
 
 MessageComponent.displayName = "MessageComponent"
 
@@ -1234,47 +1210,35 @@ const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: 
 
 ReconnectingMessage.displayName = "ReconnectingMessage"
 
-interface ErrorMessageProps {
-  error: string | null
-  description?: string | null
-  showDescriptionOnResume?: boolean
-  resumePrompt?: string | null
+function ErrorMessage({ error, presentation, canRetry = false }: {
+  error: string
+  presentation?: OpencodeSessionErrorPresentation | null
   canRetry?: boolean
-  technicalDetails?: string | null
-  showConnect?: boolean
-  gatewayAuthorization?: GatewayModelAuthorization
-  gatewaySelectionRequired?: boolean
-  changeModel?: boolean
-}
-
-function ErrorMessage({ error, description, showDescriptionOnResume, resumePrompt, canRetry = true, technicalDetails, showConnect, gatewayAuthorization, gatewaySelectionRequired, changeModel }: ErrorMessageProps) {
-  const { onResumeInterrupted, dispatchAction, sessionId } = useMessageList()
-  const selection = error?.includes("gateway_selection_required") ? presentOpencodeSessionError(error) : null
-  const displayError = selection?.title ?? error
-  const displayDescription = selection?.description ?? description
-  const displayTechnicalDetails = selection?.technicalDetails ?? technicalDetails
-  const resumable = Boolean(resumePrompt && onResumeInterrupted)
+}) {
+  const { onResumeInterrupted, dispatchAction, sessionId, workspaceId, readOnly } = useMessageList()
+  const display = presentation ?? presentOpencodeSessionError(error)
+  const prompt = display.recoveryPrompt
+  const onRetry = canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
+  if (display.autoAccessWall) {
+    return <div className="mx-auto w-full max-w-3xl px-2 md:px-10"><AutoAccessNotice wall={display.autoAccessWall} sessionId={sessionId} workspaceId={workspaceId} onRetry={onRetry} /></div>
+  }
+  if (display.openworkModelsLimit) {
+    return <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10"><OpenWorkModelsLimitCard limit={display.openworkModelsLimit} sessionId={sessionId} onRetry={onRetry} /></div>
+  }
+  const interrupted = isSessionInterruption(display.kind)
+  const action = readOnly ? null : sessionErrorAction(display)
   return (
-    <TaskRecovery title={displayError ?? "Task failed"} state={resumable ? "paused" : "failed"}
-      testId={resumable ? "session-error-interrupted" : undefined}
-      description={showDescriptionOnResume && displayDescription
-        ? <span data-testid="session-error-interruption-warning">{displayDescription}</span>
-        : !resumePrompt ? displayDescription : null}
-      technicalDetails={displayTechnicalDetails}
-      onRetry={canRetry && resumable && resumePrompt ? () => onResumeInterrupted?.(resumePrompt) : undefined}
+    <TaskRecovery title={display.title} state={interrupted ? "paused" : "failed"}
+      testId={interrupted ? "session-error-interrupted" : undefined}
+      description={interrupted ? display.kind === "provider-incomplete" && display.description
+        ? <span data-testid="session-error-interruption-warning">{display.description}</span>
+        : null : display.description}
+      technicalDetails={display.technicalDetails}
+      onRetry={onRetry}
       retryTestId="session-error-resume"
-      actions={gatewaySelectionRequired || selection || changeModel || showConnect ? <>
-        {gatewaySelectionRequired || selection ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-selection"
-          onClick={() => openAlternativeModelPicker(sessionId)}>
-          Choose group and credential set
-        </Button> : null}
-        {changeModel && !gatewaySelectionRequired && !selection ? <Button variant="ghost" size="xs"
-          onClick={() => openAlternativeModelPicker(sessionId)}>Change model</Button> : null}
-        {showConnect ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-connect"
-          onClick={() => dispatchAction(gatewayAuthorization
-            ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
-            : { target: "settings", action: "open", section: "providers" })}>Connect</Button> : null}
-      </> : null} />
+      actions={action ? <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
+        ? () => openAlternativeModelPicker(sessionId)
+        : () => dispatchAction(action.request)}>{action.label}</Button> : null} />
   )
 }
 

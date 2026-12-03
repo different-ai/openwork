@@ -153,24 +153,32 @@ function AutoAccessFooterContent({ available, syncing = false }: { available: bo
   </div>;
 }
 
-function FreeAutoLimitCard({ wall, sessionId, workspaceId, recovery }: { wall: AutoAccessWall; sessionId: string; workspaceId?: string; recovery?: { owner: RejectedTurnOwner; id: string } }) {
+type AutoAccessNoticeProps = {
+  wall: AutoAccessWall;
+  sessionId: string;
+  workspaceId?: string;
+  recovery?: { owner: RejectedTurnOwner; id: string };
+  onRetry?: () => void;
+};
+
+function FreeAutoLimitCard({ wall, sessionId, workspaceId, recovery, onRetry }: AutoAccessNoticeProps) {
   const viewer = useUsageLimitViewer();
   const signIn = useCloudSignIn();
   const navigate = useUsageLimitNavigation(sessionId, viewer);
   const back = autoResetPhrase(wall.resetsAt);
   return <div data-testid="auto-access-wall" data-state={wall.state}>
-    <UsageLimitCard testId="usage-limit-card" kind="free_auto" title="You’ve used OpenWork Free for now"
+    <UsageLimitCard testId="usage-limit-card" kind="free_auto" title="You’ve used OpenWork Free for now" onRetry={onRetry}
       reset={back && wall.resetsAt ? <time dateTime={wall.resetsAt} title={new Date(wall.resetsAt).toLocaleString()}>Back {back}</time> : null}
       actions={<UsageLimitActions actions={usageLimitActions("free_auto", viewer)} onAction={(id) => navigate(id, () => openAutoSignIn(recovery, signIn, { workspaceId, sessionId }))} />} />
   </div>;
 }
 
-export function AutoAccessNotice(props: { wall: AutoAccessWall; sessionId: string; workspaceId?: string; recovery?: { owner: RejectedTurnOwner; id: string } }) {
-  if (props.wall.state === "limit") return <FreeAutoLimitCard wall={props.wall} sessionId={props.sessionId} workspaceId={props.workspaceId} recovery={props.recovery} />;
+export function AutoAccessNotice(props: AutoAccessNoticeProps) {
+  if (props.wall.state === "limit") return <FreeAutoLimitCard {...props} />;
   return <AutoAccessWallNotice {...props} />;
 }
 
-function AutoAccessWallNotice({ wall, sessionId, workspaceId, recovery }: { wall: AutoAccessWall; sessionId: string; workspaceId?: string; recovery?: { owner: RejectedTurnOwner; id: string } }) {
+function AutoAccessWallNotice({ wall, sessionId, workspaceId, recovery, onRetry }: AutoAccessNoticeProps) {
   const auth = useDenAuth();
   const signIn = useCloudSignIn();
   const copy = autoWallCopy(wall, auth.isSignedIn);
@@ -178,6 +186,7 @@ function AutoAccessWallNotice({ wall, sessionId, workspaceId, recovery }: { wall
     && wall.code !== "free_not_enrolled" && wall.code !== "managed_models_disabled_for_dpa";
   return <div data-testid="auto-access-wall" data-state={wall.state}>
     <TaskRecovery compact state="paused" title={copy.title} description={copy.detail} technicalDetails={copy.technicalDetails}
+      onRetry={onRetry} retryTestId="session-error-resume"
       actions={<>
         {wall.code === "email_verification_required" && auth.user?.email && <FreeEmailVerification key={auth.user.id} email={auth.user.email} />}
         {offerSignIn ? <Button size="xs" variant="outline" onClick={() => openAutoSignIn(recovery, signIn, { workspaceId, sessionId })}>Sign in</Button> : null}

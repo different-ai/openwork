@@ -20,7 +20,7 @@ import {
 import { useGatewayUsage } from "./use-gateway-usage";
 import { GatewayMemberUsageSections, UsageSettingsSection } from "./gateway-member-usage-section";
 import { gatewayApprovalKey, useGatewayApprovalDismissals } from "./gateway-usage-approval-store";
-import { UsageLimitCard, UsageLimitLocked, useUsageLimitViewer } from "./usage-limit-card";
+import { UsageLimitCard, UsageLimitLocked, UsageLimitRetry, useUsageLimitViewer } from "./usage-limit-card";
 import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
@@ -86,12 +86,13 @@ export function GatewayIncreaseForm({ pending, error, onSubmit, onCancel }: {
   );
 }
 
-export function GatewayUsageNotice({ state, status, stale, providerName = null, canSwitchProvider = false, sessionId, messageSaved = false }: {
+export function GatewayUsageNotice({ state, status, stale, providerName = null, canSwitchProvider = false, sessionId, messageSaved = false, onRetry }: {
   state: "blocked" | "over_limit"; status: GatewayUsageStatus; stale: boolean;
   providerName?: string | null;
   canSwitchProvider?: boolean;
   sessionId?: string;
   messageSaved?: boolean;
+  onRetry?: () => void;
 }) {
   const navigate = useNavigate();
   const platform = usePlatform();
@@ -115,13 +116,14 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
     );
   }
 
+  const retry = onRetry ? <UsageLimitRetry onRetry={onRetry} /> : null;
   const pendingBucket = buckets.find((item) => item.resetRequestStatus === "pending");
   if (pendingBucket) {
     return (
       <ComposerNoticeCard testId="gateway-usage-notice" icon={<Clock />}
         title={`Asked for ${formatGatewayMoney(gatewayIncreaseMicroUsd(pendingBucket))} more ${gatewayPeriodLabels[pendingBucket.timeframe].toLowerCase()}${forProvider}`}
         detail={staleNote ?? <>Waiting for an admin{switchNote ? "." : null}{switchNote}</>}
-        actions={seeUsage} />
+        actions={<>{seeUsage}{retry}</>} />
     );
   }
 
@@ -131,7 +133,7 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
     return (
       <ComposerNoticeCard testId="gateway-usage-notice" icon={<LockKeyhole />}
         title={`Ask for ${amount} more ${gatewayPeriodLabels[askable.timeframe].toLowerCase()}${forProvider}`}
-        detail="An admin reviews it">
+        detail="An admin reviews it" actions={retry}>
         <div className="ps-7">
           <GatewayIncreaseForm pending={usage.reset.isPending} error={usage.reset.isError}
             onCancel={() => { usage.reset.reset(); setAsking(false); }}
@@ -142,7 +144,7 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
   }
 
   return (
-    <UsageLimitCard testId="gateway-usage-notice" kind="gateway_budget" saved={messageSaved}
+    <UsageLimitCard testId="gateway-usage-notice" kind="gateway_budget" saved={messageSaved} onRetry={onRetry}
       title={`You’ve used ${gatewayPeriodPossessives[bucket.timeframe]} ${formatGatewayMoney(bucket.allowanceMicroUsd)}${forProvider}`}
       reset={staleNote ?? <><GatewayResetTime value={bucket.resetAt} />{switchNote}</>}
       actions={<>

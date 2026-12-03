@@ -54,7 +54,7 @@
     "apps/app/src/react-app/domains/cloud/sign-in-handoff-notice.tsx": 1,
     "apps/app/src/react-app/domains/cloud/usage-limit-card.tsx": 1,
     "apps/app/src/react-app/domains/cloud/use-cloud-provider-auto-sync.ts": 2,
-    "apps/app/src/react-app/domains/cloud/use-gateway-usage.ts": 4,
+    "apps/app/src/react-app/domains/cloud/use-gateway-usage.ts": 3,
     "apps/app/src/react-app/domains/cloud/use-member-activity-sync.ts": 1,
     "apps/app/src/react-app/domains/connections/mcp-auth-modal.tsx": 3,
     "apps/app/src/react-app/domains/connections/member-api-key-dialog.tsx": 1,

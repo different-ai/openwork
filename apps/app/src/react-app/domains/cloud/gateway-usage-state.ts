@@ -91,6 +91,16 @@ export function corroboratesGatewayUsageError(evidence: GatewayUsageErrorEvidenc
   ));
 }
 
+export function gatewayUsageNoticeCoversError(input: {
+  notice: ReturnType<typeof gatewayUsageNoticeState>;
+  status?: GatewayUsageStatus;
+  evidence?: GatewayUsageErrorEvidence | null;
+  rateLimited?: boolean;
+}): boolean {
+  if (input.notice !== "blocked" || !input.status?.buckets.some((bucket) => bucket.hardLimit && bucket.usedMicroUsd >= bucket.allowanceMicroUsd)) return false;
+  return input.evidence ? corroboratesGatewayUsageError(input.evidence, input.status) : input.rateLimited === true;
+}
+
 export function allGatewayUsageBuckets(status: Pick<GatewayUsageStatus, "buckets" | "providers">): GatewayUsageBucket[] {
   return [...status.buckets, ...(status.providers ?? []).flatMap((provider) => provider.buckets)];
 }
