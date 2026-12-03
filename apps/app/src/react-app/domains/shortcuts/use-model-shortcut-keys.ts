@@ -13,9 +13,22 @@ import { usePlatform } from "@/react-app/kernel/platform";
 import { hasSessionNumberShortcutOwner } from "@/react-app/shell/session-number-shortcuts";
 
 import { useModelShortcutsStore, shortcutForKeys, type Shortcut } from "./model-shortcuts-store";
-import { chordFromEvent, formatChord, keyFromEvent, resolveShortcutOs, type ShortcutOs } from "./shortcut-keys";
+import {
+  chordFromEvent,
+  formatChord,
+  isModifierHoldBinding,
+  isModifierHoldSupportedOnOs,
+  keyFromEvent,
+  matchesModifierHoldKey,
+  modifierHoldFromEvent,
+  modifierHoldStillPressed,
+  resolveShortcutOs,
+  type ModifierHoldBinding,
+  type ShortcutOs,
+} from "./shortcut-keys";
 
 export const SHORTCUT_RECORDER_ATTRIBUTE = "data-shortcut-recorder";
+export const MODIFIER_HOLD_DELAY_MS = 180;
 
 let holdIdSequence = 0;
 
@@ -26,12 +39,27 @@ type RequiredModifiers = {
   shift: boolean;
 };
 
-type ActiveHold = {
+type ActiveChordHold = {
+  kind: "chord";
   holdId: number;
   chord: string;
   primaryKey: string;
   primaryCode: string | null;
   required: RequiredModifiers;
+};
+
+type ActiveModifierHold = {
+  kind: "modifier";
+  holdId: number;
+  chord: ModifierHoldBinding;
+  modifierBinding: ModifierHoldBinding;
+};
+
+type ActiveHold = ActiveChordHold | ActiveModifierHold;
+
+type PendingModifierHold = {
+  binding: ModifierHoldBinding;
+  timer: ReturnType<typeof setTimeout>;
 };
 
 function recorderActive(target: EventTarget | null) {
@@ -50,12 +78,17 @@ function isExternalEditable(target: EventTarget | null): boolean {
   return editable.getAttribute("contenteditable") !== "false";
 }
 
-function canStartHold(event: KeyboardEvent): boolean {
+function canStartHoldAtTarget(target: EventTarget | null): boolean {
   if (typeof document === "undefined") return false;
-  if (recorderActive(event.target)) return false;
+  if (document.visibilityState === "hidden") return false;
+  if (recorderActive(target)) return false;
   if (hasSessionNumberShortcutOwner(document)) return false;
-  if (isExternalEditable(event.target) || isExternalEditable(document.activeElement)) return false;
+  if (isExternalEditable(target) || isExternalEditable(document.activeElement)) return false;
   return true;
+}
+
+function canStartHold(event: KeyboardEvent): boolean {
+  return canStartHoldAtTarget(event.target);
 }
 
 function parseHoldChord(chord: string, os: ShortcutOs): { primaryKey: string; required: RequiredModifiers } | null {
@@ -86,7 +119,7 @@ function missingRequiredModifier(
   );
 }
 
-function releasedHoldKey(event: KeyboardEvent, active: ActiveHold): boolean {
+function releasedHoldKey(event: KeyboardEvent, active: ActiveChordHold): boolean {
   if (active.primaryCode && event.code && event.code === active.primaryCode) return true;
   const key = keyFromEvent(event);
   if (key && key === active.primaryKey) return true;
@@ -107,6 +140,14 @@ export function useModelShortcutKeys(
   const pushToTalkEnabled = Boolean(options?.pushToTalkEnabled);
   const holdChord = useActionShortcutsStore((state) => actionKeys(state, "dictation.hold"));
   const activeHoldRef = useRef<ActiveHold | null>(null);
+  const pendingModifierHoldRef = useRef<PendingModifierHold | null>(null);
+
+  const clearPendingModifierHold = () => {
+    const pending = pendingModifierHoldRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingModifierHoldRef.current = null;
+  };
 
   const finishActiveHold = (phase: "end" | "cancel") => {
     const active = activeHoldRef.current;
@@ -115,10 +156,60 @@ export function useModelShortcutKeys(
     dispatchDictationHold({ phase, holdId: active.holdId });
   };
 
+  const startPendingModifierHold = useEffectEvent((pending: PendingModifierHold) => {
+    if (pendingModifierHoldRef.current !== pending) return;
+    pendingModifierHoldRef.current = null;
+    if (!pushToTalkEnabled || holdChord !== pending.binding || !isModifierHoldSupportedOnOs(pending.binding, os)) {
+      return;
+    }
+    if (activeHoldRef.current) return;
+    if (!canStartHoldAtTarget(document.activeElement)) return;
+    holdIdSequence += 1;
+    const holdId = holdIdSequence;
+    const started = dispatchDictationHold({ phase: "start", holdId });
+    if (!started) return;
+    activeHoldRef.current = {
+      kind: "modifier",
+      holdId,
+      chord: pending.binding,
+      modifierBinding: pending.binding,
+    };
+    try { markFeatureUsed("dictationPushToTalk"); } catch {}
+  });
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-    if (activeHoldRef.current && event.key !== "Escape" && missingRequiredModifier(event, activeHoldRef.current.required)) {
-      finishActiveHold("end");
+    const pending = pendingModifierHoldRef.current;
+    if (pending) {
+      if (event.repeat && matchesModifierHoldKey(event, pending.binding)) return;
+      clearPendingModifierHold();
+    }
+    const active = activeHoldRef.current;
+    if (active) {
+      if (active.kind === "modifier") {
+        if (event.repeat && matchesModifierHoldKey(event, active.modifierBinding)) return;
+        if (event.key !== "Escape" && !modifierHoldStillPressed(event, active.modifierBinding)) {
+          finishActiveHold("end");
+        }
+      } else if (event.key !== "Escape" && missingRequiredModifier(event, active.required)) {
+        finishActiveHold("end");
+      }
+    }
+    if (pushToTalkEnabled && holdChord && isModifierHoldBinding(holdChord) && isModifierHoldSupportedOnOs(holdChord, os)) {
+      if (
+        !activeHoldRef.current
+        && !pendingModifierHoldRef.current
+        && !event.repeat
+        && modifierHoldFromEvent(event, os) === holdChord
+      ) {
+        if (canStartHold(event)) {
+          const nextPending: PendingModifierHold = {
+            binding: holdChord,
+            timer: setTimeout(() => startPendingModifierHold(nextPending), MODIFIER_HOLD_DELAY_MS),
+          };
+          pendingModifierHoldRef.current = nextPending;
+        }
+        return;
+      }
     }
     if (!event.metaKey && !event.ctrlKey) return;
     const chord = chordFromEvent(event, os);
@@ -141,6 +232,7 @@ export function useModelShortcutKeys(
       const started = dispatchDictationHold({ phase: "start", holdId });
       if (!started) return;
       activeHoldRef.current = {
+        kind: "chord",
         holdId,
         chord: holdChord,
         primaryKey: parsed.primaryKey,
@@ -172,30 +264,53 @@ export function useModelShortcutKeys(
   });
 
   const handleKeyUp = useEffectEvent((event: KeyboardEvent) => {
+    const pending = pendingModifierHoldRef.current;
+    if (pending && matchesModifierHoldKey(event, pending.binding)) {
+      clearPendingModifierHold();
+    }
     const active = activeHoldRef.current;
     if (!active) return;
+    if (active.kind === "modifier") {
+      if (matchesModifierHoldKey(event, active.modifierBinding)) finishActiveHold("end");
+      return;
+    }
     if (releasedHoldKey(event, active)) finishActiveHold("end");
   });
 
   const handlePointerModifierCheck = useEffectEvent((event: MouseEvent) => {
+    const pending = pendingModifierHoldRef.current;
+    if (pending && !modifierHoldStillPressed(event, pending.binding)) {
+      clearPendingModifierHold();
+    }
     const active = activeHoldRef.current;
     if (!active) return;
+    if (active.kind === "modifier") {
+      if (!modifierHoldStillPressed(event, active.modifierBinding)) finishActiveHold("end");
+      return;
+    }
     if (missingRequiredModifier(event, active.required)) finishActiveHold("end");
   });
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event);
     const onKeyUp = (event: KeyboardEvent) => handleKeyUp(event);
-    const onBlur = () => finishActiveHold("end");
+    const onBlur = () => {
+      clearPendingModifierHold();
+      finishActiveHold("end");
+    };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") finishActiveHold("cancel");
+      if (document.visibilityState === "hidden") {
+        clearPendingModifierHold();
+        finishActiveHold("cancel");
+      }
     };
     const onPointerCheck = (event: MouseEvent) => handlePointerModifierCheck(event);
     const unsubscribeShortcuts = useActionShortcutsStore.subscribe((state) => {
-      const active = activeHoldRef.current;
-      if (!active) return;
       const nextHoldChord = actionKeys(state, "dictation.hold");
-      if (!nextHoldChord || active.chord !== nextHoldChord) finishActiveHold("cancel");
+      const pending = pendingModifierHoldRef.current;
+      if (pending && nextHoldChord !== pending.binding) clearPendingModifierHold();
+      const active = activeHoldRef.current;
+      if (active && (!nextHoldChord || active.chord !== nextHoldChord)) finishActiveHold("cancel");
     });
 
     window.addEventListener("keydown", onKeyDown, true);
@@ -212,6 +327,7 @@ export function useModelShortcutKeys(
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("mousemove", onPointerCheck);
       window.removeEventListener("pointerdown", onPointerCheck, true);
+      clearPendingModifierHold();
       finishActiveHold("cancel");
     };
   }, [os, pushToTalkEnabled]);
