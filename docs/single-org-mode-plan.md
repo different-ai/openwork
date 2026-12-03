@@ -411,13 +411,13 @@ Validation update on 2026-07-05:
     `evals/results/2026-07-05T15-25-15-884Z/fraimz.html`.
 9. Native `helm version --short` failed because Helm is not installed locally.
    Helm validation was completed through OrbStack Docker instead:
-   - `docker run --rm -v /Users/omar/code/openwork/packaging/helm/openwork-ee:/chart:ro alpine/helm:3.15.4 version --short`
+   - `docker run --rm -v "$PWD/packaging/helm/openwork-ee":/chart:ro alpine/helm:3.15.4 version --short`
      returned `v3.15.4+gfa9efb0`.
-   - `docker run --rm -v /Users/omar/code/openwork/packaging/helm/openwork-ee:/chart:ro alpine/helm:3.15.4 lint /chart --set image.tag=test`
+   - `docker run --rm -v "$PWD/packaging/helm/openwork-ee":/chart:ro alpine/helm:3.15.4 lint /chart --set image.tag=test`
      passed with 0 chart failures.
-   - `docker run --rm -v /Users/omar/code/openwork/packaging/helm/openwork-ee:/chart:ro alpine/helm:3.15.4 template openwork-ee /chart --set image.tag=test --show-only templates/configmap.yaml`
+   - `docker run --rm -v "$PWD/packaging/helm/openwork-ee":/chart:ro alpine/helm:3.15.4 template openwork-ee /chart --set image.tag=test --show-only templates/configmap.yaml`
      rendered `DEN_ORG_MODE: "single_org"` and singleton settings.
-   - `docker run --rm -v /Users/omar/code/openwork/packaging/helm/openwork-ee:/chart:ro alpine/helm:3.15.4 template openwork-ee /chart --set image.tag=test --set config.tenancy.mode=multi_org --show-only templates/configmap.yaml`
+   - `docker run --rm -v "$PWD/packaging/helm/openwork-ee":/chart:ro alpine/helm:3.15.4 template openwork-ee /chart --set image.tag=test --set config.tenancy.mode=multi_org --show-only templates/configmap.yaml`
      rendered `DEN_ORG_MODE: "multi_org"`.
 
 ## Orchestration Plan
