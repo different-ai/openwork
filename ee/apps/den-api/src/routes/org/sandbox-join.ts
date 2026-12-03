@@ -25,6 +25,7 @@ export function registerOrgSandboxJoinRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/sandbox-join/preview",
     describeRoute({
+      "x-mcp": false,
       tags: ["Sandbox organizations"],
       security: [],
       summary: "Preview a sandbox join link",
@@ -53,6 +54,7 @@ export function registerOrgSandboxJoinRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/sandbox-join",
     describeRoute({
+      "x-mcp": false,
       tags: ["Sandbox organizations"],
       security: [{ bearerAuth: [] }],
       summary: "Join a sandbox organization",

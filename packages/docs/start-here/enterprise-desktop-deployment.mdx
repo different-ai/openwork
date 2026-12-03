@@ -61,6 +61,7 @@ Deployment details worth knowing:
 ## What you do not push through MDM
 
 - **Activation.** The app writes `enterpriseActivation` into `desktop-bootstrap.json` only after a signed activation claim verifies. Do not provision this record yourself; a hand-written entry is not proof of a provisioned tenant, and the app treats it as incomplete.
+- **Separate web and API origins.** Desktop records the API URL from the verified Connect handoff, not from editable bootstrap settings. On an older activation that recorded only the web URL, run a fresh Connect handoff to enable artifact access through a separate API origin. Same-origin installations do not need to reactivate.
 - **Certificates.** The desktop builds its trust bundle from the OS trust stores — Windows machine and user Root/CA stores, and the macOS administrator-controlled System keychains. Deploy enterprise CAs the way you already do; no OpenWork-specific certificate file exists. See [Certificate trust and proxies](/start-here/certificate-trust-and-proxies).
 - **Allowed desktop versions.** An organization setting delivered by your Den server after sign-in; the app's updater only installs versions on the list — no MDM scripting. Manage it in the organization settings.
 - **Desktop policies.** Feature restrictions for the desktop app are temporarily not enforced while they are redesigned; they stay saved in Den.

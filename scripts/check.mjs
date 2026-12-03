@@ -36,6 +36,7 @@ export const CHECKS = [
       "apps/desktop/electron/floating-view-window.test.mjs",
       "apps/desktop/electron/context-menu.test.mjs",
       "apps/desktop/electron/client-certificates.test.mjs",
+      "apps/desktop/electron/desktop-analytics.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
     fix: "Fix the Electron main-process updater, permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",

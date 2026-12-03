@@ -16,7 +16,7 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
   busy: boolean;
   onDecide: (decision: Decision) => void;
   children?: ReactNode;
-  turnOn?: { label: string; run: () => void };
+  turnOn?: { label: string; run: () => void; primary?: boolean };
   chooseTools?: { label: string; run: () => void };
   icon?: ReactNode;
   eyebrow?: string;
@@ -38,6 +38,7 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
         {choice === "deny" ? t("agents.permission_ask_deny") : choice === "always_allow" ? t("agents.permission_ask_always") : t("agents.permission_ask_once")}
       </Button>
     ))}
+    {turnOn?.primary && <Button type="button" size="sm" variant="default" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
     {chooseTools && <Button type="button" size="sm" variant="default" data-agent-ask-choose-tools disabled={busy} onClick={chooseTools.run}>{chooseTools.label}</Button>}
   </>;
   if (variant === "composer") return (
@@ -58,7 +59,7 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
       <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
         <div className="me-auto flex flex-wrap items-center gap-x-3 gap-y-1">
           {details && <Button type="button" size="sm" variant="link" className="h-auto p-0 text-[12px] text-dls-secondary" data-agent-ask-details disabled={busy} onClick={details.run}>{details.label}</Button>}
-          {turnOn && <Button type="button" size="sm" variant="link" className="h-auto p-0 text-[12px] text-dls-secondary" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
+          {turnOn && !turnOn.primary && <Button type="button" size="sm" variant="link" className="h-auto p-0 text-[12px] text-dls-secondary" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
         </div>
         {actions}
       </div>
@@ -74,7 +75,7 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
       {line && <p className="mt-1 text-xs text-dls-secondary">{line}</p>}
       <div className={dock ? "ml-auto flex flex-wrap justify-end gap-2" : "mt-3 flex flex-wrap justify-end gap-2"}>
         {actions}
-        {turnOn && <Button type="button" size="sm" variant="outline" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
+        {turnOn && !turnOn.primary && <Button type="button" size="sm" variant="outline" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
       </div>
       {children}
     </div>

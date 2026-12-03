@@ -147,6 +147,7 @@ async function readCompanyWorkspaces(domains: string[], now: Date) {
 
 export function registerAdminSignupCompaniesRoute<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
   app.get("/v1/admin/opportunities/companies", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Group signups by company email domain",
     description: "Platform-admin-only, paginated. Groups accounts with a verified, non-personal email domain across every organization they joined: signups, first signup, latest sign-in still on record, organizations, people observed using the app in the last 30 days, highest stored plan, current paid subscription, and whether a platform admin recorded outreach for any of those organizations. Defaults to active companies nobody has contacted. A domain does not establish employment and organizations are never merged. No content, credentials, Stripe calls or external enrichment.",
     responses: { 200: jsonResponse("Signup companies returned.", adminSignupCompaniesSchema),

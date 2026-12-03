@@ -91,6 +91,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFile",
     summary: "Download a file created in your private chat with an agent",
     description: "Streams one kept artifact file produced in the signed-in member's standing chat with the agent.",
@@ -126,6 +127,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId/preview`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFilePreview",
     summary: "Read the rendered page preview manifest for an agent chat file",
     description: "Returns the rendered page count and dimensions for a PDF, document, or slide deck created in the signed-in member's standing chat.",
@@ -143,6 +145,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId/preview/:page`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFilePreviewPage",
     summary: "Read one rendered preview page image for an agent chat file",
     description: "Streams a rendered PNG page image for a PDF, document, or slide deck created in the signed-in member's standing chat.",
@@ -174,6 +177,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/apps/:appId/open`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "openPersonalAgentStandingChatApp",
     summary: "Open an interactive OpenWork artifact from an agent chat",
     description: "Loads an interactive OpenWork artifact's HTML and initial launch result as the signed-in member.",
@@ -203,6 +207,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/apps/:appId/call`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "callPersonalAgentStandingChatApp",
     summary: "Call a tool exposed by an interactive OpenWork artifact from an agent chat",
     description: "Executes one tool exposed by an OpenWork artifact as the signed-in member.",
@@ -236,6 +241,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/desktop/viewer`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "openPersonalAgentStandingChatDesktopViewer",
     summary: "Open the live cloud browser or computer viewer for an agent chat",
     description: "Returns a signed live viewer URL (WebSocket screencast / noVNC) or paused state for the agent's cloud computer.",
@@ -257,6 +263,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/desktop/action`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "runPersonalAgentStandingChatDesktopAction",
     summary: "Control the cloud computer for an agent chat",
     description: "Resumes, pauses, hands back control, or rebuilds the agent's cloud computer.",
@@ -277,6 +284,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/stop`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "stopPersonalAgentStandingChatTurn",
     summary: "Stop the active turn in your private chat with an agent",
     description: "Aborts any running turn in the signed-in member's standing chat with the agent.",

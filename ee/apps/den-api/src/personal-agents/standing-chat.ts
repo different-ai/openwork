@@ -24,6 +24,7 @@ import { personalAgentComputerEnabledForAgent, personalAgentComputerOn } from ".
 import { readPersonalAgentNotes } from "./memory.js"
 import { PERSONAL_AGENT_CHAT_TIMEOUT_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
 import { standingChatDesktopActivity } from "./standing-chat-desktop.js"
+import { handBackStandingChatDesktop, openStandingChatDesktopSession, viewerStopsTurn } from "./standing-chat-desktop-control.js"
 import { standingChatOutputs } from "./standing-chat-outputs.js"
 import { standingChatParts } from "./standing-chat-parts.js"
 
@@ -124,7 +125,6 @@ export async function downloadStandingChatFilePreviewPage(actor: Actor, agent: P
 }
 
 const DESKTOP_VIEWS = ["browser", "computer"] as const
-const autoRebuilds = new Map<string, Promise<{ ok: boolean; error: string }>>()
 
 async function ensureStandingChatConversation(actor: Actor, agent: PersonalAgentAccess) {
   const id = createDenTypeId("personalAgentChat")
@@ -190,36 +190,9 @@ export async function openStandingChatDesktopViewer(
     strict: true,
   })
   if (!prepared.ok) return { ok: false, status: 409, error: prepared.error }
-  if (input.control) await stopStandingChatTurn(actor, agent)
-  const existing = await client.readSession(session, { turns: 1, limit: 1, outputs: "none", expectedOwner: runnerOwner(actor) }).catch(() => null)
-  const canRebuild = !existing?.ok || existing.value.status !== "busy"
-  const rebuildOutdated = () => {
-    let rebuilding = autoRebuilds.get(session)
-    if (!rebuilding) {
-      rebuilding = client.desktopAction(session, "rebuild").finally(() => autoRebuilds.delete(session))
-      autoRebuilds.set(session, rebuilding)
-    }
-    return rebuilding
-  }
-  const open = () => client.desktopViewer(session, { view: input.view, control: input.control, origin: input.origin })
-  let result = await open()
-  if (!result.ok && result.error === "desktop_unavailable") {
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    result = await open()
-  }
-  if (input.wake && result.ok && result.value.state === "paused") {
-    let resumed = await client.desktopAction(session, "resume")
-    if (!resumed.ok && resumed.error === "desktop_outdated" && canRebuild) resumed = await rebuildOutdated()
-    if (!resumed.ok) return { ok: false, status: 409, error: resumed.error }
-    result = await open()
-  }
-  if (!result.ok && result.error === "desktop_outdated" && canRebuild) {
-    const rebuilt = await rebuildOutdated()
-    if (!rebuilt.ok) return { ok: false, status: 409, error: rebuilt.error }
-    result = await open()
-  }
-  if (!result.ok) return { ok: false, status: 409, error: result.error }
-  return { ok: true, data: result.value }
+  if (viewerStopsTurn(input)) await stopStandingChatTurn(actor, agent)
+  const result = await openStandingChatDesktopSession(client, session, runnerOwner(actor), input)
+  return result.ok ? result : { ok: false, status: 409, error: result.error }
 }
 
 export async function runStandingChatDesktopAction(
@@ -363,6 +336,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     if (!context || context.paused) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
     const modelAccess = await cloudAgentGatewayAccess(actor, model)
     if (!modelAccess) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (input.handBack && desktopOn) await handBackStandingChatDesktop(client, session)
     const { token } = await mintHeadlessRunMcpToken({ ...actor, ttlMs: PERSONAL_AGENT_CHAT_TIMEOUT_MS, scopes: [personalAgentChatTurnScope(turn.id)] })
     dispatched = true
     const sent = await client.sendAgentChatTurn({

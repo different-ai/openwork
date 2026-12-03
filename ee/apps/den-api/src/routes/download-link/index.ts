@@ -57,6 +57,7 @@ export function registerDownloadLinkRoutes<T extends Env>(app: Hono<T>) {
   app.post(
     "/v1/download-link",
     describeRoute({
+      "x-mcp": false,
       tags: ["System"],
       security: [],
       summary: "Email someone the OpenWork desktop download link",

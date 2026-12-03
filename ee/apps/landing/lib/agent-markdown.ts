@@ -11,7 +11,7 @@ const home = `# OpenWork
 ## What it is
 
 - Free, open-source desktop app for macOS, Windows, and Linux
-- Any model or provider: Claude, GPT, Gemini, Mistral, local models, and 50+ providers
+- Any model or provider: Claude, GPT, Gemini, Mistral, and 50+ providers
 - Chat on files, browser automation, scheduled tasks, skills, and Anthropic-compatible plugins
 - OpenWork Connect: one MCP gateway URL for org-wide skills, servers, roles, and policies
 - OpenWork Web in alpha; central management and private deployment options for teams
@@ -34,7 +34,7 @@ const home = `# OpenWork
 
 - **vs Claude Cowork** — feature parity without model or vendor lock-in, plus an MCP gateway usable from any compatible client
 - **vs Codex** — general knowledge work on files (not only coding), model and provider agnostic
-- **vs ChatGPT Desktop** — agents act on local files and tools (MCP, plugins, skills) with guardrails; the setup is shareable and self-hostable
+- **vs ChatGPT Desktop** — agents act on your files and tools (MCP, plugins, skills) with guardrails; the setup is shareable and self-hostable
 
 ## FAQ
 
@@ -45,10 +45,10 @@ A free, open-source desktop app (macOS, Windows, Linux) for doing work with AI a
 Yes — the desktop app is free and open source with bring-your-own keys. On OpenWork Cloud, the Free plan covers up to 5 users and Team is \\$10 per user/mo; self-hosting is free for organizations up to 5 users; Enterprise is custom.
 
 ### Which models does it support?
-Any model OpenCode supports: OpenAI, Anthropic, Google, local models — 50+ providers.
+Any model OpenCode supports: OpenAI, Anthropic, Google, and more, across 50+ providers.
 
 ### Does it send files to the cloud?
-No. Desktop mode keeps files local; prompts go directly to your chosen LLM provider. Cloud workers are optional.
+No. Desktop mode keeps files on your computer; prompts go directly to your chosen LLM provider. Cloud workers are optional.
 
 ## For agents
 
@@ -108,7 +108,7 @@ OpenWork helps manage shadow AI by giving employees a sanctioned path. It govern
 
 OpenWork and OpenCode with the opencode-openwork plugin can use company AI gateway models. Claude Code, Codex, and Cursor can use shared skills and connections through the MCP gateway, and company models with an AI Gateway API key. Adding MCP alone does not route model traffic.
 
-In local desktop mode, files and workspace processing stay on the employee's PC. SSO configuration and model traffic leave the device; prompts, responses, and file context can include company data. Analytics, diagnostics, updates, optional cloud workers, and connected services have separate data flows.
+In desktop mode, files and workspace processing stay on the employee's PC. SSO configuration and model traffic leave the device; prompts, responses, and file context can include company data. Analytics, diagnostics, updates, optional cloud workers, and connected services have separate data flows.
 
 A proposed 30-day evaluation starts with per-user installation and a small pilot, tests identity, permissions, provider routing, and data flows, then informs phased expansion to a few hundred seats if appropriate. Agree scope, support, timeline, and commercial terms with the team.
 
@@ -127,7 +127,7 @@ A proposed 30-day evaluation starts with per-user installation and a small pilot
 
 ## Deployment models
 
-- Self-hosted desktop app — data stays local, bring your own keys
+- Self-hosted desktop app — bring your own keys
 - Cloud workers — managed by OpenWork, sandbox infrastructure via Daytona (EU)
 
 ## Next step
@@ -189,7 +189,7 @@ Each \`/download/<platform>\` URL redirects to the installer in the latest stabl
 ## First run
 
 1. Open OpenWork and pick a folder it may work in.
-2. Choose a model: sign in with ChatGPT, add an API key, or use a local model.
+2. Choose a model: sign in with ChatGPT or add an API key.
 3. Run a task, for example "Summarize this folder."
 
 ## Joining a team?
@@ -273,7 +273,7 @@ OpenAI, Anthropic, Google Gemini, Google Vertex AI (including Claude on Vertex),
 
 const desktop = `# OpenWork Desktop
 
-> A free, open-source AI agent app for your own files, on macOS, Windows, and Linux. Any model. Your files stay on your computer. No account needed.
+> A free, open-source AI agent app for your own files, on macOS, Windows, and Linux. Any model. No account needed.
 
 Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \`openwork\` is a different project.
 
@@ -283,10 +283,10 @@ Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \
 - Skills and Anthropic-compatible plugins
 - Automations that run on a schedule (needs an OpenWork Cloud sign-in)
 - A built-in browser the agent can drive
-- Any model: Claude, GPT, Gemini, Mistral, or a local model through Ollama or LM Studio; 50+ providers
+- Any model: Claude, GPT, Gemini, Mistral, and more; 50+ providers
 - MCP servers for the services you use
 
-## Local first
+## Your files and data
 
 - Files stay on your computer; prompts go directly to the model provider you choose
 - Works signed out: chat on files, your own models, workspace skills, your own MCP servers
@@ -307,7 +307,7 @@ Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \
 ## First run
 
 1. Open OpenWork and pick a folder it may work in.
-2. Choose a model: sign in with ChatGPT, add an API key, or use a local model.
+2. Choose a model: sign in with ChatGPT or add an API key.
 3. Run a task, for example "Summarize this folder."
 
 ## For teams

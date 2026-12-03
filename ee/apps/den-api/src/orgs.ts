@@ -36,7 +36,8 @@ import {
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { revokeOrganizationApiKeysForMember } from "./api-keys.js"
-import { appendDomainChanges } from "./audit/domain/legacy.js"
+import { appendDomainChanges, writeLegacyOrChangesInTx } from "./audit/domain/legacy.js"
+import { ORGANIZATION_AUDIT_ACTIONS } from "./audit-events.js"
 import { memberOwnershipTransferredEvent, memberRemovedEvent, memberRoleUpdatedEvent } from "./audit/domain/members.js"
 import { currentAuditChangeCapture } from "./audit/request-capture.js"
 import { cache } from "./cache.js"
@@ -616,6 +617,82 @@ export async function acceptPendingInvitationForBootstrapMembership(input: {
 
   const accepted = await acceptInvitation(invitation, input.userId, { fallbackRole: input.defaultRole })
   return accepted?.status === "accepted" ? accepted.member : null
+}
+
+export type ScimInvitationClaim = { memberId: MemberId; invitationId: InvitationRow["id"] }
+
+export async function claimPendingInvitationForScimUser(input: {
+  organizationId: OrgId
+  userId: UserId
+  email: string
+}): Promise<ScimInvitationClaim | null> {
+  const email = input.email.trim().toLowerCase()
+  if (!email) return null
+
+  const now = new Date()
+  const [invitation] = await db.$primary
+    .select()
+    .from(InvitationTable)
+    .where(and(
+      eq(InvitationTable.organizationId, input.organizationId),
+      eq(InvitationTable.status, "pending"),
+      gt(InvitationTable.expiresAt, now),
+      sql`lower(${InvitationTable.email}) = ${email}`,
+    ))
+    .limit(1)
+  if (!invitation) return null
+
+  return withOrganizationMembershipUsageMutation(input.organizationId, async (tx) => {
+    const [currentInvitation] = await tx
+      .select()
+      .from(InvitationTable)
+      .where(and(eq(InvitationTable.id, invitation.id), eq(InvitationTable.organizationId, input.organizationId)))
+      .for("update")
+    if (!currentInvitation || getInvitationStatus(currentInvitation) !== "pending") return null
+
+    const [placeholder] = await tx
+      .select()
+      .from(MemberTable)
+      .where(and(
+        eq(MemberTable.organizationId, input.organizationId),
+        eq(MemberTable.inviteId, currentInvitation.id),
+        isNull(MemberTable.userId),
+        isNull(MemberTable.removedAt),
+      ))
+      .limit(1)
+      .for("update")
+    if (!placeholder) return null
+
+    const [provisioned] = await tx
+      .select()
+      .from(MemberTable)
+      .where(and(eq(MemberTable.organizationId, input.organizationId), eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt)))
+      .limit(1)
+      .for("update")
+    if (!provisioned || provisioned.id === placeholder.id) return null
+
+    await moveUsageMemberAssignments(tx, input.organizationId, provisioned.id, placeholder.id)
+    await tx.delete(MemberTable).where(eq(MemberTable.id, provisioned.id))
+    await tx
+      .update(MemberTable)
+      .set({ userId: input.userId, role: provisioned.role, joinedAt: provisioned.joinedAt ?? now })
+      .where(eq(MemberTable.id, placeholder.id))
+    await tx
+      .update(InvitationTable)
+      .set({ status: "accepted" })
+      .where(and(eq(InvitationTable.id, currentInvitation.id), eq(InvitationTable.status, "pending")))
+    await writeLegacyOrChangesInTx(tx, null, {
+      organizationId: input.organizationId,
+      actorUserId: input.userId,
+      action: ORGANIZATION_AUDIT_ACTIONS.scimMemberClaimed,
+      payload: { memberId: placeholder.id, invitationId: currentInvitation.id, replacedMemberId: provisioned.id },
+    }, [])
+    return { memberId: placeholder.id, invitationId: currentInvitation.id }
+  }, async (tx) => (await tx
+    .select({ id: MemberTable.id })
+    .from(MemberTable)
+    .where(and(eq(MemberTable.organizationId, input.organizationId), or(eq(MemberTable.userId, input.userId), eq(MemberTable.inviteId, invitation.id)))))
+    .map((row) => row.id))
 }
 
 export async function reconcilePendingInvitationsForUser(userId: UserId) {

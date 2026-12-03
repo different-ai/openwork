@@ -177,7 +177,11 @@ export class Computers {
   private async view(desktop: Desktop, sessionId: string, input: { view: DesktopView; control: boolean; origin: string }) {
     const box = await this.vm(sessionId)
     this.seen.take(box)
-    try { return { state: "connected" as const, ...await desktop.viewer(await this.startDesktop(sessionId, box, 0, false), input) } }
+    try {
+      const { refused, ...viewer } = await desktop.viewer(await this.startDesktop(sessionId, box, 0, false), input)
+      if (Object.keys(refused).length) console.warn(`[headless-computer] viewer streams refused ${JSON.stringify({ sessionId, refused })}`)
+      return { state: "connected" as const, ...viewer }
+    }
     finally { this.release(sessionId) }
   }
 

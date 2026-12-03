@@ -39,7 +39,7 @@ function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex")
 }
 
-function emailDeliveryConfigured() {
+export function emailDeliveryConfigured() {
   return Boolean(env.email.from && (env.resend.apiKey || env.smtp.host)) || env.devMode
 }
 
@@ -60,12 +60,12 @@ export async function recordLifecycleUnsubscribe(email: string) {
   })
 }
 
-async function reserve(kind: string, subjectKey: string, recipient: string) {
+export async function reserveLifecycleEmail(kind: string, subjectKey: string, recipient: string) {
   const result = await db.insert(LifecycleEmailTable).ignore().values({ kind, subjectKey, recipient, status: "sending" })
   return automationAffectedRows(result) > 0
 }
 
-async function settle(kind: string, subjectKey: string, outcome: { ok: true } | { ok: false; error: unknown }) {
+export async function settleLifecycleEmail(kind: string, subjectKey: string, outcome: { ok: true } | { ok: false; error: unknown }) {
   await db
     .update(LifecycleEmailTable)
     .set(outcome.ok
@@ -74,7 +74,7 @@ async function settle(kind: string, subjectKey: string, outcome: { ok: true } | 
     .where(and(eq(LifecycleEmailTable.kind, kind), eq(LifecycleEmailTable.subjectKey, subjectKey)))
 }
 
-function notUnsubscribed(emailColumn: typeof AuthUserTable.email | typeof WorkspaceBootstrapTable.ownerEmail) {
+export function notUnsubscribed(emailColumn: typeof AuthUserTable.email | typeof WorkspaceBootstrapTable.ownerEmail) {
   return notExists(
     db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
       eq(LifecycleEmailTable.kind, LIFECYCLE_EMAIL_KINDS.unsubscribe),
@@ -120,7 +120,7 @@ async function sendClaimReminders(now: Date) {
   for (const row of rows) {
     const email = row.ownerEmail ? normalizeEmailAddress(row.ownerEmail) : ""
     if (!email || !isClaimReminderDue({ createdAt: row.createdAt, expiresAt: row.expiresAt, now })) continue
-    if (!(await reserve(kind, row.bootstrapId, email))) continue
+    if (!(await reserveLifecycleEmail(kind, row.bootstrapId, email))) continue
 
     try {
       const token = randomBytes(32).toString("base64url")
@@ -142,10 +142,10 @@ async function sendClaimReminders(now: Date) {
           expiresAtLabel: formatExpiryLabel(row.expiresAt),
         },
       })
-      await settle(kind, row.bootstrapId, { ok: true })
+      await settleLifecycleEmail(kind, row.bootstrapId, { ok: true })
       sent += 1
     } catch (error) {
-      await settle(kind, row.bootstrapId, { ok: false, error })
+      await settleLifecycleEmail(kind, row.bootstrapId, { ok: false, error })
       logger.warn("claim reminder failed", { bootstrap_id: row.bootstrapId, error })
     }
   }
@@ -194,7 +194,7 @@ async function sendTeamNudges(now: Date) {
       invitationCount: Number(row.invitationCount),
     })
     if (!email || !due) continue
-    if (!(await reserve(kind, row.organizationId, email))) continue
+    if (!(await reserveLifecycleEmail(kind, row.organizationId, email))) continue
 
     try {
       const unsubscribeLink = lifecycleUnsubscribeUrl(email)
@@ -213,10 +213,10 @@ async function sendTeamNudges(now: Date) {
           "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
         },
       })
-      await settle(kind, row.organizationId, { ok: true })
+      await settleLifecycleEmail(kind, row.organizationId, { ok: true })
       sent += 1
     } catch (error) {
-      await settle(kind, row.organizationId, { ok: false, error })
+      await settleLifecycleEmail(kind, row.organizationId, { ok: false, error })
       logger.warn("team nudge failed", { organization_id: row.organizationId, error })
     }
   }

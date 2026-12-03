@@ -1,3 +1,4 @@
+import { connectorResultFailure, markConnectorFailure } from "../observability/connector-outcome.js"
 import { personalAgentOperationRefusal } from "../personal-agents/builtin-connection.js"
 import { createInternalCapabilityConnectorHeader, createInternalMcpPrincipalHeader, INTERNAL_CAPABILITY_CONNECTOR_HEADER } from "../session.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
@@ -127,13 +128,13 @@ export async function invokeMcpOperation(input: {
     toolInput: { path: input.toolInput.path, body: normalizeToolBody(input.toolInput.body) },
     ...(input.nativeConnectionId ? { connection: { id: input.nativeConnectionId, name: input.nativeConnectionName ?? input.nativeConnectionId } } : {}),
   })
-  if (refusal) return { isError: true, content: [{ type: "text", text: JSON.stringify(refusal) }], payload: refusal }
+  if (refusal) return markConnectorFailure({ isError: true, content: [{ type: "text", text: JSON.stringify(refusal) }], payload: refusal }, "policy_block")
   const requiredScope = requiredScopeForMethod(input.operation.method)
   if (!input.principal.scopes.has(requiredScope)) {
-    return {
+    return markConnectorFailure({
       isError: true,
       content: [{ type: "text" as const, text: JSON.stringify({ error: "insufficient_mcp_scope", requiredScope }) }],
-    }
+    }, "policy_block")
   }
 
   let request: Request
@@ -150,9 +151,13 @@ export async function invokeMcpOperation(input: {
   const contentType = response.headers.get("content-type") ?? ""
   const payload = contentType.includes("application/json") ? await response.json() : await response.text()
 
-  return {
+  const result = {
     isError: response.status >= 400,
     content: await buildRestToolContent(payload),
     ...(input.includePayload ? { payload } : {}),
   }
+  if (!input.nativeConnectionId) return result
+  const failure = connectorResultFailure(payload)
+    ?? (response.status === 401 ? "needs_reauthorization" : response.status === 504 ? "timeout" : response.status >= 502 ? "provider_error" : null)
+  return failure ? markConnectorFailure(result, failure) : result
 }

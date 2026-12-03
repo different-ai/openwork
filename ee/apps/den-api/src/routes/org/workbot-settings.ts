@@ -192,6 +192,7 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
   app.get(
     "/v1/org/workbot-settings/proactive",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the settings for members' agents",
       description:
@@ -219,6 +220,7 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
   app.get(
     "/v1/org/workbot-settings/proactive/health",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get how members' agents are doing",
       description:
@@ -256,6 +258,7 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
   app.get(
     "/v1/org/workbot-settings/proactive/sources/:connectionId/tools",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the tools members' agents may use on a connection",
       description:
@@ -290,6 +293,7 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
   app.put(
     "/v1/org/workbot-settings/proactive",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Change the settings for members' agents",
       description:
@@ -363,6 +367,7 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
   app.get(
     "/v1/org/workbot-settings",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get Workbot settings",
       description:
@@ -389,6 +394,7 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
   app.put(
     "/v1/org/workbot-settings",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Change Workbot settings",
       description:

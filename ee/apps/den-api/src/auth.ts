@@ -129,7 +129,8 @@ import { extendOAuthProvider, oauthProvider } from "@better-auth/oauth-provider"
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getOAuthState } from "better-auth/api";
+import { correlateSocialCallbackAttempt, setAuthAttemptReason } from "./routes/auth/attempt-outcome.js";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { deleteSessionCookie } from "better-auth/cookies";
 import { and, eq, gt, sql } from "@openwork-ee/den-db/drizzle";
@@ -1277,6 +1278,7 @@ export const auth = betterAuth({
         const bootstrapGrant = readInitialAdminBootstrapGrantFromBody(ctx.body);
         const violation = invitationAllowsSignup || bootstrapGrant ? null : await getSingleOrgEmailSignupPolicyViolation(email);
         if (violation) {
+          setAuthAttemptReason(violation.error);
           throw new APIError("FORBIDDEN", { message: violation.message });
         }
       }
@@ -1290,6 +1292,7 @@ export const auth = betterAuth({
         return;
       }
 
+      setAuthAttemptReason("sso_required");
       throw new APIError("FORBIDDEN", {
         message: "This account is managed by an organization. Use SSO to sign in.",
       });
@@ -1388,6 +1391,9 @@ export const auth = betterAuth({
         return;
       }
 
+      const oauthState = await getOAuthState();
+      correlateSocialCallbackAttempt(oauthState?.den_callback_attempt_id);
+
       const newSession = ctx.context.newSession;
       if (!newSession) {
         return;
@@ -1407,6 +1413,7 @@ export const auth = betterAuth({
       await ctx.context.internalAdapter.deleteSession(newSession.session.token);
       await cache.auth.revokeSession(newSession.session.token);
       deleteSessionCookie(ctx);
+      setAuthAttemptReason("sso_required");
       throw ctx.redirect(getEnterpriseAuthRedirectUrl({
         signInPath: requirement.signInPath,
         email: newSession.user.email,
@@ -1520,6 +1527,7 @@ export const auth = betterAuth({
     enabled: true,
     autoSignIn: true,
     requireEmailVerification: env.requireEmailVerification,
+    onExistingUserSignUp: async () => { setAuthAttemptReason("user_already_exists"); },
     revokeSessionsOnPasswordReset: true,
     async sendResetPassword({ user, url }) {
       await sendEmail({

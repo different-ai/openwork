@@ -699,6 +699,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/invitations",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       summary: "Create organization invitation",
       description: "Creates or refreshes a pending organization invitation for an email address and sends the invite email. Returns 502 when the invitation is saved but no email could be sent, including when the deployment has no email service: the invitation and its link stay valid, so tell the user it is saved and offer the invite link (GET /v1/invitations/:invitationId/link) or sending again. Returns 402 with billingUrl when a Free workspace has used its free users: give the user billingUrl to start seat billing, then invite again. Returns 409 org_limit_reached when a Team or Enterprise plan set by OpenWork is full: OpenWork must add seats.",
@@ -724,6 +725,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/invitations/:invitationId/cancel",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       summary: "Cancel organization invitation",
       description: "Cancels a pending organization invitation so the invite link can no longer be used.",
@@ -744,6 +746,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/invitations/:invitationId/link",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       summary: "Get organization invitation link",
       description: "Returns the join link of a pending invitation so it can be shared directly. The link contains a bearer join token, so it needs the same permissions as resending the invitation: Invite people, Change member roles for a non-member role, and Manage Admin teams when the invitation carries Admin team access.",

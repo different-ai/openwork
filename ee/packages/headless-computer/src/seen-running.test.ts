@@ -219,3 +219,17 @@ test("an idle check asks the provider itself, and runs nothing on a computer pau
   assert.equal(f.sent(""), sent, "a command would wake the paused computer")
   assert.equal(f.provider.fake.count("start"), 0)
 })
+
+test("streams the computer refused since the last view reach the runner log, never the viewer", async t => {
+  const f = fixture(t, {
+    onRun: spec => spec.command.includes("call '/viewer'")
+      ? { exitCode: 0, stdout: JSON.stringify({ token: "t".repeat(43), paused: false, refused: { origin: 3 } }), stderr: "" }
+      : undefined,
+  })
+  const warnings: string[] = []
+  t.mock.method(console, "warn", (line: unknown) => { warnings.push(String(line)) })
+  const viewer = await f.computers.desktopViewer(SESSION, VIEW)
+  assert.equal(viewer.state, "connected")
+  assert.equal("refused" in viewer, false)
+  assert.deepEqual(warnings, [`[headless-computer] viewer streams refused ${JSON.stringify({ sessionId: SESSION, refused: { origin: 3 } })}`])
+})

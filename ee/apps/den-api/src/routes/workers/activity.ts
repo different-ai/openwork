@@ -34,6 +34,7 @@ export function registerWorkerActivityRoutes<T extends { Variables: WorkerRouteV
   app.post(
     "/v1/workers/:id/activity-heartbeat",
     describeRoute({
+      "x-mcp": true,
       tags: ["Workers", "Worker Activity"],
       security: [{ workerHeartbeatToken: [] }],
       summary: "Record worker heartbeat",

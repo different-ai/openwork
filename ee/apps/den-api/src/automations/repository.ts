@@ -52,6 +52,7 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
+import { emitScheduledOutcome } from "./outcome.js"
 import { automationAffectedRows, automationUpdateChangedRows } from "./update-result.js"
 import { cloudArtifactStateUpdate } from "./cloud-artifact-state.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
@@ -607,7 +608,7 @@ export class DenAutomationRepository implements AutomationRepository {
     triggerContext?: AutomationRunTriggerContext | null
     actingMemberId?: string
   }): Promise<AutomationClaimResult> {
-    return db.transaction(async (tx) => {
+    const result = await db.transaction<AutomationClaimResult>(async (tx) => {
       const locked = await tx.select().from(AutomationTable)
         .where(eq(AutomationTable.id, normalizeAutomationId(input.automation.id))).limit(1).for("update")
       const [current] = locked
@@ -710,6 +711,8 @@ export class DenAutomationRepository implements AutomationRepository {
         ? { kind: "overlap", run: mapRun(runRows[0]) }
         : { kind: "claimed", run: mapRun(runRows[0]), revision }
     })
+    if (result.kind === "overlap") emitScheduledOutcome({ trigger: result.run.trigger, executionTarget: result.run.executionTarget, result: "skipped", reason: "overlap" })
+    return result
   }
 
   async recordSkippedManual(input: {
@@ -1066,7 +1069,7 @@ export class DenAutomationRepository implements AutomationRepository {
   }
 
   async complete(input: Parameters<AutomationRepository["complete"]>[0]): Promise<AutomationRun> {
-    return db.transaction(async (tx) => {
+    const transition = await db.transaction(async (tx) => {
       const rows = await tx.select().from(AutomationRunTable).where(and(
         eq(AutomationRunTable.id, normalizeRunId(input.runId)),
         eq(AutomationRunTable.lease_owner, input.leaseOwner),
@@ -1076,7 +1079,7 @@ export class DenAutomationRepository implements AutomationRepository {
       if (!current) throw new Error("automation_run_complete_lease_lost")
       if (["succeeded", "failed", "cancelled", "skipped"].includes(current.status)) {
         if (current.status !== input.status) throw new Error("automation_run_terminal_result_conflict")
-        return mapRun(current)
+        return { run: mapRun(current), transitioned: false }
       }
       if (current.status !== "running" || !current.lease_expires_at || current.lease_expires_at.getTime() <= input.now) {
         throw new Error("automation_run_complete_lease_lost")
@@ -1103,8 +1106,11 @@ export class DenAutomationRepository implements AutomationRepository {
       const completed = await tx.select().from(AutomationRunTable)
         .where(eq(AutomationRunTable.id, normalizeRunId(input.runId))).limit(1)
       if (!completed[0] || completed[0].status !== input.status) throw new Error("automation_run_complete_lease_lost")
-      return mapRun(completed[0])
+      return { run: mapRun(completed[0]), transitioned: true }
     })
+    const { run } = transition
+    if (transition.transitioned) emitScheduledOutcome({ trigger: run.trigger, executionTarget: run.executionTarget, result: run.status, reason: run.error?.code })
+    return run
   }
 
   async recoverExpiredLeases(input: Parameters<AutomationRepository["recoverExpiredLeases"]>[0]): Promise<AutomationRun[]> {
@@ -1115,7 +1121,7 @@ export class DenAutomationRepository implements AutomationRepository {
     for (const run of rows) {
       if (!run.lease_owner) continue
       const retry = run.attempt_count < AUTOMATION_MAXIMUM_ATTEMPTS
-      await db.update(AutomationRunTable).set({
+      const result = await db.update(AutomationRunTable).set({
         status: retry ? "queued" : "failed",
         lease_owner: null,
         lease_expires_at: null,
@@ -1132,9 +1138,11 @@ export class DenAutomationRepository implements AutomationRepository {
         updated_at: new Date(input.now),
       }).where(and(
         eq(AutomationRunTable.id, run.id),
+        inArray(AutomationRunTable.status, ["claimed", "running"]),
         eq(AutomationRunTable.lease_owner, run.lease_owner),
         lt(AutomationRunTable.lease_expires_at, new Date(input.now)),
       ))
+      if (!retry && automationUpdateChangedRows(result)) emitScheduledOutcome({ trigger: run.trigger, executionTarget: run.execution_target, result: "failed", reason: "lease_lost" })
     }
     return rows.map(mapRun)
   }
@@ -1585,7 +1593,7 @@ export class DenAutomationRepository implements AutomationRepository {
     message: string
     now: number
   }): Promise<void> {
-    await db.update(AutomationRunTable).set({
+    const result = await db.update(AutomationRunTable).set({
       status: "skipped",
       error: { code: input.code, message: input.message, retryable: false },
       result_summary: input.message,
@@ -1597,6 +1605,10 @@ export class DenAutomationRepository implements AutomationRepository {
       eq(AutomationRunTable.id, normalizeRunId(input.runId)),
       inArray(AutomationRunTable.status, ["queued", "running"]),
     ))
+    if (automationUpdateChangedRows(result)) {
+      const run = await this.runById(input.runId)
+      if (run) emitScheduledOutcome({ trigger: run.trigger, executionTarget: run.executionTarget, result: "skipped", reason: input.code })
+    }
   }
 
   async desktopRunnerLastSeenAt(input: { organizationId: string; ownerMemberId: string }): Promise<number | null> {
@@ -1732,7 +1744,7 @@ export class DenAutomationRepository implements AutomationRepository {
         pinnedWorkspace: runWorkspaceId({ executionTarget: revisionTarget, workspaceId }, "desktop") !== null,
         now: input.now,
       })
-      await db.update(AutomationRunTable).set({
+      const result = await db.update(AutomationRunTable).set({
         status,
         error: {
           code,
@@ -1748,6 +1760,7 @@ export class DenAutomationRepository implements AutomationRepository {
         eq(AutomationRunTable.attempt_count, run.attempt_count),
         lte(AutomationRunTable.claim_deadline_at, new Date(input.now)),
       ))
+      if (automationUpdateChangedRows(result)) emitScheduledOutcome({ trigger: run.trigger, executionTarget: run.execution_target, result: status, reason: code })
       const confirmed = await db.$primary.select({ status: AutomationRunTable.status, error: AutomationRunTable.error })
         .from(AutomationRunTable).where(eq(AutomationRunTable.id, run.id)).limit(1)
       if (confirmed[0]?.status === status && confirmed[0].error?.code === code) {

@@ -9,13 +9,13 @@ export const MIGRATION_GUIDE_PATH = "/docs/start-here/migrate-from-claude-cowork
 export const claudeCoworkAlternativeHeading = "The free, open-source alternative to Claude Cowork";
 
 export const claudeCoworkAlternativeAnswer =
-  "Any model, your own keys, files that stay on your machine. Free for macOS, Windows, and Linux.";
+  "Any model, your own keys. Free for macOS, Windows, and Linux.";
 
 export const alternativeCards: CompareCard[] = [
   {
     icon: "cpu",
-    title: "Run local models with Ollama or LM Studio",
-    link: { label: "Add a local model", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
+    title: "Use Claude, GPT, Gemini, or any of 50+ providers",
+    link: { label: "Add a custom model", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
   },
   {
     icon: "key",
@@ -169,15 +169,11 @@ export const recentWork: RecentWork[] = [
 export const claudeCoworkAlternativeFaq: FaqEntry[] = [
   {
     question: "What are the best Claude Cowork alternatives?",
-    answer: `OpenWork, ${otherAlternatives.map((item) => item.name).join(", ")}. OpenWork, Eigent, and CoWork OS are open source and run on your own machine; Copilot Cowork, ChatGPT Work, and Gemini Spark come with a suite you may already pay for; Dust and Lindy are hosted assistants.`
+    answer: `OpenWork, ${otherAlternatives.map((item) => item.name).join(", ")}. OpenWork, Eigent, and CoWork OS are open-source desktop apps; Copilot Cowork, ChatGPT Work, and Gemini Spark come with a suite you may already pay for; Dust and Lindy are hosted assistants.`
   },
   {
     question: "Is there a free alternative to Claude Cowork?",
     answer: "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux."
-  },
-  {
-    question: "Does OpenWork work with local models?",
-    answer: "Yes. Use Ollama, LM Studio, or any OpenAI-compatible server, and nothing leaves your computer."
   },
   {
     question: "Can I use my own API key or AI gateway?",
@@ -189,7 +185,7 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
   },
   {
     question: "Do my files stay on my computer?",
-    answer: "Yes. In desktop mode files stay local and prompts go straight to the provider you pick."
+    answer: "Yes. In desktop mode files stay on your computer and prompts go straight to the provider you pick."
   },
   {
     question: "How do I migrate from Claude Cowork?",

@@ -12,6 +12,71 @@ index 702a490bb177561d76fc3e9fff2758be3489ef44..c3c643d3db8cb5701dfaaf8ed762d1c0
      }
      toString() {
          return `/${this.regex.source}/${this.regex.flags}`;
+diff --git a/dist/stdlib/date.js b/dist/stdlib/date.js
+index 4503d552de17f58d0ee4b21a68e20ab9c6a560d2..5e978f0b0e8e03cfc3ca62f6cbbcb78c936992fd 100644
+--- a/dist/stdlib/date.js
++++ b/dist/stdlib/date.js
+@@ -1,7 +1,8 @@
++import { Slice } from "../interpreter/runner.js";
+ import { constructor, methods, prototypeFrom, receiver } from "../interpreter/native.js";
+-import { rangeError } from "../interpreter/model.js";
+-import { DateObj, Obj, coerceToNumber, coerceToString } from "../interpreter/objects.js";
+-import { toPrimitive, toPrimitiveNumber } from "../interpreter/callback.js";
++import { rangeError, typeError } from "../interpreter/model.js";
++import { DateObj, Obj, get, coerceToNumber, coerceToString } from "../interpreter/objects.js";
++import { toPrimitive, toPrimitiveNumber, toPrimitiveString } from "../interpreter/callback.js";
+ function* constructDate(ctx, args, proto) {
+     if (args.length === 0)
+         return new DateObj(proto, Date.now());
+@@ -109,7 +110,47 @@ export const dateGlobal = (ctx) => {
+         ...["toLocaleString", "toLocaleDateString", "toLocaleTimeString"].map((name) => [
+             name,
+             0,
+-            (thisValue) => new Date(self(thisValue, name).time)[name]("en-US", { timeZone: "UTC" }),
++            function* (thisValue, args) {
++                const hosted = new Date(self(thisValue, name).time);
++                if (Number.isNaN(hosted.getTime())) return "Invalid Date";
++                // Copy only locale inputs; interpreter objects must never reach native Intl.
++                let locales = args[0];
++                if (locales instanceof Obj) {
++                    const length = yield* toPrimitiveNumber(ctx, get(locales, "length"));
++                    const items = [];
++                    for (let index = 0; index < Math.min(Math.max(Math.floor(length) || 0, 0), Number.MAX_SAFE_INTEGER); index++) {
++                        if (ctx.runner.tick()) yield Slice;
++                        const item = get(locales, String(index));
++                        if (item !== undefined) items.push(yield* toPrimitiveString(ctx, item));
++                    }
++                    locales = items;
++                }
++                if (locales === undefined) locales = "en-US";
++                if (locales !== null && typeof locales === "object" && !Array.isArray(locales))
++                    throw typeError("Invalid locales.");
++                const options = Object.create(null);
++                const supplied = args[1];
++                if (supplied === null) throw typeError("Cannot convert null to options.");
++                const strings = ["localeMatcher", "calendar", "numberingSystem", "hourCycle", "timeZone", "weekday", "era", "year", "month", "day", "dayPeriod", "hour", "minute", "second", "timeZoneName", "formatMatcher", "dateStyle", "timeStyle"];
++                if (supplied instanceof Obj) {
++                    for (const key of strings) {
++                        const value = get(supplied, key);
++                        if (value !== undefined) options[key] = yield* toPrimitiveString(ctx, value);
++                    }
++                    const hour12 = get(supplied, "hour12");
++                    if (hour12 !== undefined) options.hour12 = Boolean(hour12);
++                    const digits = get(supplied, "fractionalSecondDigits");
++                    if (digits !== undefined) options.fractionalSecondDigits = yield* toPrimitiveNumber(ctx, digits);
++                }
++                if (options.timeZone === undefined) options.timeZone = "UTC";
++                try {
++                    return hosted[name](locales, options);
++                } catch (error) {
++                    if (error instanceof RangeError) throw rangeError(error.message);
++                    if (error instanceof TypeError) throw typeError(error.message);
++                    throw error;
++                }
++            },
+         ]),
+         ...getters.map((name) => [name, 0, (thisValue) => new Date(self(thisValue, name).time)[name]()]),
+         ...setters.map(([name, length]) => [
 diff --git a/dist/stdlib/regexp.js b/dist/stdlib/regexp.js
 index 4caa44f962e5bcd6d84788a86b2fdd8d1c925779..a17e5a294bf37d0a176edc52982f88b1c4bb008b 100644
 --- a/dist/stdlib/regexp.js

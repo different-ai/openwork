@@ -74,7 +74,7 @@ function AgentDockApproval({ sessionId, onApprovalAllowed }: { sessionId: string
   return <>
     {request && <div data-composer-interaction="permission" className="px-4">
       <AgentToolDecision key={agentChatKey(runtime, request.id)} runtime={runtime} agent={agent} request={request}
-        onChooseTools={() => useAgentChatStore.getState().setPanel(agentChatKey(chat, chat.sessionId), "settings")}
+        onChooseTools={() => useAgentChatStore.getState().setPanel(agentChatKey(chat, chat.sessionId), "settings", request.connectionId === "skills" ? "skills" : "connectors")}
         onDecided={(allowed) => {
           if (!request.requestedByCaller) return;
           if (!request.runId) {

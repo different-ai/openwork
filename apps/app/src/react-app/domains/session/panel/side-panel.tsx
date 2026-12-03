@@ -22,6 +22,7 @@ import { AGENT_VIEWPORTS, DEFAULT_AGENT_VIEWPORT, type AgentViewportKey } from "
 
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
+import { SidePaneCard, SidePanePage, SidePaneTabs, SidePaneTitlebar, SidePaneToolbar } from "@/react-app/design-system/side-pane-frame";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { TaskRecovery } from "@/components/chat/task-recovery";
@@ -373,7 +374,7 @@ export function BrowserPanelContent({
     <>
       {failure?.owner === failureOwner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
         actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
-      <div data-browser-toolbar className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2 mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+      <SidePaneToolbar>
         {isAvailable ? (
           <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
             <Tooltip>
@@ -556,13 +557,13 @@ export function BrowserPanelContent({
             <X />
           </Button>
         )}
-      </div>
+      </SidePaneToolbar>
       {tab.loadError && !pageFailure && !blockedSite ? (
         <div data-browser-shortcut-tab={tab.id} role="alert" className="shrink-0 border-b border-border bg-muted px-3 py-2 text-xs">
           {tab.loadError.message}
         </div>
       ) : null}
-      <div data-browser-page className="relative min-h-0 flex-1 overflow-hidden">
+      <SidePanePage>
         {isAvailable ? (
           <div ref={contentRef} data-browser-shortcut-tab={tab.id} className={`h-full overflow-hidden${tab.agentViewport ? " bg-muted" : ""}`}>
             {blockedSite && !suspended ? (
@@ -585,7 +586,7 @@ export function BrowserPanelContent({
             ) : null}
           </div>
         ) : null}
-      </div>
+      </SidePanePage>
     </>
   );
 }
@@ -806,10 +807,8 @@ export function SidePanel({
           event.stopPropagation();
         }}
       >
-        {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <div data-panel-titlebar-row={titlebar ? "" : undefined} className={cn("shrink-0", titlebar ? null : "border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150")}>
-          <div data-panel-titlebar={titlebar ? "" : undefined} className={cn("flex items-center gap-1", titlebar ? "window-titlebar pe-2 electron:titlebar-drag [&_[data-panel-tab-active=true]]:bg-dls-surface [&_[data-panel-tab-active=true]]:shadow-sm" : "h-10 border-b border-border/60 px-2")}>
-            {titlebar ? <span data-panel-titlebar-separator aria-hidden="true" className="me-1 h-4 w-px shrink-0 bg-foreground/20" /> : null}
-            <div className={cn("no-scrollbar min-w-0 overflow-x-auto", titlebar ? "titlebar-no-drag" : "flex-1")}>
+        {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <SidePaneTitlebar titlebar={Boolean(titlebar)} onClose={onClose}>
+            <SidePaneTabs titlebar={Boolean(titlebar)}>
               <PanelTabList
                 values={tabs.map((tab) => tab.id)}
                 onReorder={reorderTabs}
@@ -824,7 +823,7 @@ export function SidePanel({
                   />
                 ))}
               </PanelTabList>
-            </div>
+            </SidePaneTabs>
             {!activeTab ? <span className="sr-only">Panel destinations</span> : null}
             {activeTab && (isBrowserAvailable || compactChrome) ? (
               <Tooltip>
@@ -855,21 +854,8 @@ export function SidePanel({
                 <X />
               </Button>
             ) : null}
-            {titlebar ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="ms-auto rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag"
-                onClick={onClose}
-                aria-label="Close side panel"
-                title="Close side panel"
-              >
-                <PanelRight />
-              </Button>
-            ) : null}
-          </div>
-        </div> : null}
-        <div data-panel-card={titlebar ? "" : undefined} className={titlebar ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-r-[14px] border border-border bg-dls-surface [&_[data-browser-toolbar]]:!bg-transparent [&_[data-browser-toolbar]]:[backdrop-filter:none]! [&_[data-browser-page]]:mx-1.5 [&_[data-browser-page]]:mb-1.5" : "contents"}>
+        </SidePaneTitlebar> : null}
+        <SidePaneCard titlebar={Boolean(titlebar)}>
         {!activeTab ? (
           <PanelEmpty
             view={emptyView}
@@ -939,7 +925,7 @@ export function SidePanel({
             />
           </div>
         ) : null}
-        </div>
+        </SidePaneCard>
       </div>
     </TooltipProvider>
   );

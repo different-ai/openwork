@@ -36,6 +36,24 @@ export const HARNESS_FEEDBACK_AGENT_TOOLS = [
   { name: "harness-feedback:issue", title: "Read an OpenWork harness issue", annotations: { readOnlyHint: true } },
 ] as const
 
+export const SUPPORT_TRIAGE_AGENT_TOOLS = [
+  { name: "support-triage:threads", title: "List triaged support threads", annotations: { readOnlyHint: true } },
+] as const
+
+export const SLACK_DM_AGENT_TOOLS = [
+  { name: "slack_send_as_bot", title: "Send you a Slack message", annotations: { readOnlyHint: false } },
+] as const
+
+export async function personalAgentSlackDmOffered(organizationId: string, userId?: string): Promise<boolean> {
+  const orgId = normalizeDenTypeId("organization", organizationId)
+  const options = userId ? { userId } : undefined
+  const [slackDm, personalAgents] = await Promise.all([
+    organizationFeatureEnabled(orgId, "agentSlackDm", options),
+    organizationFeatureEnabled(orgId, "personalAgents", options),
+  ])
+  return slackDm && personalAgents
+}
+
 export async function personalAgentCloudCodingOffered(organizationId: string, userId?: string): Promise<boolean> {
   const orgId = normalizeDenTypeId("organization", organizationId)
   const options = userId ? { userId } : undefined

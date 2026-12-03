@@ -69,6 +69,14 @@ test("a member's sidebar is Home and Workbot; their own pages stay findable by s
   assert.deepEqual(personal.items.map((item) => item.label), ["My bot", "My Library", "My Automations", "My Computers", "My Usage", "OpenWork Web"]);
 });
 
+test("Workbot in the sidebar opens the chat, or your Workbot settings once that page is on", () => {
+  const workbotHref = (workbotSettingsPage: boolean) => buildDashboardNavSections({
+    orgSlug: "acme", access: getOrgAccessFlags("member", false, []), capabilities, orgMode: "multi_org", runtimeConfigLoaded: true, organizationId: "org_1", workbotSettingsPage,
+  }).find((section) => section.label === "Work")?.items.find((item) => item.label === "Workbot")?.href;
+  assert.equal(workbotHref(false), "/workbot?organizationId=org_1");
+  assert.equal(workbotHref(true), "/dashboard/my-bot");
+});
+
 test("an admin's Home carries no sign-in count: the overview already shows it", () => {
   const sections = buildDashboardNavSections({
     orgSlug: "acme", access: getOrgAccessFlags("owner", true, []), capabilities, orgMode: "multi_org", runtimeConfigLoaded: true, libraryNeedsSignIn: 2,

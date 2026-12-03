@@ -148,7 +148,7 @@ export const guides: Guide[] = [
         bullets: [
           "Same engine: OpenWork runs OpenCode under the hood on macOS, Windows, and Linux.",
           "Same files: SKILL.md skills, MCP servers, and opencode.json or opencode.jsonc config work in both.",
-          "Same models: any of the 50+ providers OpenCode supports, including local models.",
+          "Same models: any of the 50+ providers OpenCode supports.",
           "Shared access: the plugin exposes only the organization models and connections granted to the signed-in member."
         ]
       },
@@ -380,7 +380,7 @@ export const guides: Guide[] = [
   {
     slug: "ollama",
     label: "OpenWork with Ollama",
-    title: "How to use OpenWork with Ollama and local models",
+    title: "How to use OpenWork with Ollama and LM Studio",
     description:
       "OpenWork has a built-in Ollama screen. Pull a model, add it to your workspace, and run AI agents on your files with no API key and nothing leaving your computer.",
     heading: "How does OpenWork work with Ollama?",
@@ -391,7 +391,7 @@ export const guides: Guide[] = [
       "Ollama address: http://localhost:11434",
       "LM Studio address: http://localhost:1234/v1",
       "No API key or account needed",
-      "$0 OpenWork cost for local models"
+      "$0 OpenWork cost for Ollama models"
     ],
     sections: [
       {
@@ -422,9 +422,9 @@ export const guides: Guide[] = [
       },
       {
         id: "other-local",
-        heading: "LM Studio, llama.cpp, vLLM, and other local servers",
+        heading: "LM Studio, llama.cpp, vLLM, and other model servers",
         paragraphs: [
-          "Any local server with an OpenAI-compatible API works. Add it to opencode.jsonc in your workspace folder, then run Reload OpenCode config."
+          "Any server with an OpenAI-compatible API works. Add it to opencode.jsonc in your workspace folder, then run Reload OpenCode config."
         ],
         steps: [
           {
@@ -434,7 +434,7 @@ export const guides: Guide[] = [
   "provider": {
     "lmstudio": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "LM Studio (local)",
+      "name": "LM Studio",
       "options": { "baseURL": "http://localhost:1234/v1" },
       "models": { "qwen2.5-7b-instruct": { "name": "Qwen 2.5 7B Instruct" } }
     }
@@ -447,21 +447,21 @@ export const guides: Guide[] = [
         id: "pick-a-model",
         heading: "Pick a model that can use tools",
         paragraphs: [
-          "OpenWork is an agent: it reads files, runs tools, and calls MCP servers. Small local models chat well but often struggle with tools. If a task stalls, try a larger model or one built for tool calling, and keep a cloud model connected for long tasks."
+          "OpenWork is an agent: it reads files, runs tools, and calls MCP servers. Small models chat well but often struggle with tools. If a task stalls, try a larger model or one built for tool calling, and keep a cloud model connected for long tasks."
         ]
       },
       {
         id: "teams",
-        heading: "Local and self-hosted models for a team",
+        heading: "Self-hosted models for a team",
         bullets: [
           "Share one self-hosted model: run Ollama or vLLM behind an endpoint your team can reach, and add it once in OpenWork Cloud as a custom provider. It shows up on everyone's desktop.",
           "Route it through the AI Gateway to choose who can use it and count usage per person.",
-          "Want only approved models? Admins can turn on Only models you provide, which stops people adding their own providers, including local ones."
+          "Want only approved models? Admins can turn on Only models you provide, which stops people adding their own providers, including Ollama."
         ]
       }
     ],
     cards: [
-      { icon: "cpu", title: "Full local model guide", link: { label: "Use local models", href: "/docs/start-here/connect-your-stack/use-local-models" } },
+      { icon: "cpu", title: "Full Ollama and LM Studio guide", link: { label: "Use Ollama or LM Studio", href: "/docs/start-here/connect-your-stack/use-local-models" } },
       { icon: "key", title: "Add a custom LLM or gateway", link: { label: "Custom LLM", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" } },
       { icon: "users", title: "Share a self-hosted model with your team", link: { label: "Custom provider", href: "/docs/cloud/share-with-your-team/custom-llm-provider" } },
       { icon: "monitor", title: "Get the app", link: { label: "Download", href: "/download" } }
@@ -469,11 +469,11 @@ export const guides: Guide[] = [
     faq: [
       {
         question: "Is OpenWork free with Ollama?",
-        answer: "Yes. OpenWork is free and open source, and a local model adds no OpenWork cost. You only need a computer that can run the model."
+        answer: "Yes. OpenWork is free and open source, and an Ollama model adds no OpenWork cost. You only need a computer that can run the model."
       },
       {
         question: "Does anything leave my computer with Ollama?",
-        answer: "Model inference goes to Ollama on your computer. Web tools, connectors, updates, and other enabled services can still make network requests; local inference is not a guarantee that the whole app is offline."
+        answer: "Model inference goes to Ollama on your computer. Web tools, connectors, updates, and other enabled services can still make network requests; running the model on your computer is not a guarantee that the whole app is offline."
       },
       {
         question: "Which Ollama model should I use?",
@@ -489,10 +489,10 @@ export const guides: Guide[] = [
       }
     ],
     cta: {
-      heading: "AI agents on your files. Fully local.",
+      heading: "AI agents on your files, with Ollama.",
       sub: "Free, open source, and private by default.",
       primary: { label: "Download OpenWork free", href: "/download" },
-      secondary: { label: "Local model guide", href: "/docs/start-here/connect-your-stack/use-local-models" }
+      secondary: { label: "Ollama and LM Studio guide", href: "/docs/start-here/connect-your-stack/use-local-models" }
     }
   },
   {
@@ -555,7 +555,7 @@ export const guides: Guide[] = [
         heading: "Use cheaper models where they're good enough",
         bullets: [
           "OpenWork Models gives your team hand-picked open models, such as GLM, Kimi, and DeepSeek, for $10 per user per month, with no API keys to manage.",
-          "Local models through Ollama or LM Studio cost nothing per token.",
+          "Models you run through Ollama or LM Studio cost nothing per token.",
           "Grant expensive models only to the teams that need them, and turn on Only models you provide so nobody adds a personal key.",
           "Already run LiteLLM? Connect it to OpenWork and keep its budgets."
         ],
@@ -699,7 +699,7 @@ export const guides: Guide[] = [
           "Put provider keys under the organization, so spend is in one place instead of on personal cards.",
           "Set a daily, weekly, or monthly spend limit for everyone, a team, or one person.",
           "Review usage by model, team, or person, and grant the most expensive models only to the teams that need them.",
-          "Use local models for work that can run on a laptop. They cost nothing per token."
+          "Use Ollama models for work that can run on a laptop. They cost nothing per token."
         ]
       }
     ],
@@ -832,7 +832,7 @@ export const guides: Guide[] = [
         heading: "A free, open-source alternative",
         paragraphs: [
           "OpenWork is a free, open-source desktop app for the same kind of work: agents on your files, skills, scheduled tasks, and browser automation. It runs on macOS, Windows, and Linux with any model, including Claude.",
-          "The cost works differently. With your own API key you pay your model provider per token, and with a local model you pay nothing per token. Heavy use of a frontier model on a key can cost more than a flat plan, which is why teams pair OpenWork with cheaper models, skills, and spend limits."
+          "The cost works differently. With your own API key you pay your model provider per token, and with an Ollama model you pay nothing per token. Heavy use of a frontier model on a key can cost more than a flat plan, which is why teams pair OpenWork with cheaper models, skills, and spend limits."
         ],
         bullets: [
           "Desktop app: free, with no account needed.",
@@ -874,12 +874,12 @@ export const guides: Guide[] = [
       {
         question: "Is there a free alternative to Claude Cowork?",
         answer:
-          "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux that works with any model, including local ones."
+          "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux that works with any model."
       }
     ],
     cta: {
       heading: "The same kind of work, on any model.",
-      sub: "Free and open source, with your own keys or local models.",
+      sub: "Free and open source, with your own keys.",
       primary: { label: "Download OpenWork free", href: "/download" },
       secondary: { label: "Compare with Claude Cowork", href: "/alternatives/claude-cowork" }
     }
@@ -889,10 +889,10 @@ export const guides: Guide[] = [
     label: "Self-hosted AI agent",
     title: "Self-hosted AI agent: run OpenWork on your own infrastructure",
     description:
-      "Run an AI agent on your own computers, models, and cloud. OpenWork is a free desktop app with local models and a Helm chart for AWS, Azure, and Google Cloud.",
+      "Run an AI agent on your own computers, models, and cloud. OpenWork is a free desktop app and a Helm chart for AWS, Azure, and Google Cloud.",
     heading: "How do you run a self-hosted AI agent?",
     answer:
-      "Run the agent on each person's computer, point it at a model you control, and host sign-in, teams, and access in your own cloud. OpenWork covers all three: a free open-source desktop app, local or private models, and a Helm chart for AWS, Azure, and Google Cloud.",
+      "Run the agent on each person's computer, point it at a model you control, and host sign-in, teams, and access in your own cloud. OpenWork covers all three: a free open-source desktop app, private models, and a Helm chart for AWS, Azure, and Google Cloud.",
     updated: "2026-11-27",
     keyFacts: [
       "Desktop app: MIT license, macOS, Windows, and Linux",
@@ -935,7 +935,7 @@ export const guides: Guide[] = [
             body: "Install the desktop app for macOS, Windows, or Linux. No account is needed."
           },
           {
-            title: "Add a local model",
+            title: "Add an Ollama model",
             body: "Start Ollama, open Settings › Ollama in OpenWork, pick or pull a model, and click Add to workspace.",
             code: "ollama pull qwen2.5-coder:7b"
           },
@@ -1028,7 +1028,7 @@ export const guides: Guide[] = [
       {
         question: "Can I self-host an AI agent for free?",
         answer:
-          "Yes. The OpenWork desktop app is free and open source, and a local model adds no cost per token. Self-hosting the team control plane is free for organizations of up to 5 users."
+          "Yes. The OpenWork desktop app is free and open source. Self-hosting the team control plane is free for organizations of up to 5 users."
       },
       {
         question: "Which models work with a self-hosted AI agent?",
@@ -1038,7 +1038,7 @@ export const guides: Guide[] = [
       {
         question: "Does a self-hosted AI agent work offline?",
         answer:
-          "Chat on your files works offline once a local model is downloaded. Web tools and online connectors need a network."
+          "Chat on your files works offline once an Ollama model is downloaded. Web tools and online connectors need a network."
       },
       {
         question: "Can OpenWork run in an air-gapped environment?",
@@ -1322,7 +1322,7 @@ export const guides: Guide[] = [
             [
               "Desktop Automation",
               "Your computer, in the app's current workspace",
-              "Work that needs your local files",
+              "Work that needs the files on your computer",
               "Runs only while the desktop app is open and signed in"
             ],
             [
@@ -1448,7 +1448,7 @@ export const guides: Guide[] = [
       },
       {
         question: "Which models can run scheduled work in OpenWork?",
-        answer: "You choose the model when you create an Automation. OpenWork works with any model you connect, including local ones on the desktop."
+        answer: "You choose the model when you create an Automation. OpenWork works with any model you connect."
       }
     ],
     cta: {
@@ -1538,7 +1538,7 @@ export const guides: Guide[] = [
     cards: [
       { icon: "migrate", title: "Compare OpenWork with Claude Cowork", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } },
       { icon: "key", title: "Use Claude with your own key", link: { label: "Add an Anthropic API key", href: "/docs/start-here/connect-your-stack/add-anthropic-api-key" } },
-      { icon: "cpu", title: "Run an open-weight model locally", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
+      { icon: "cpu", title: "Run an open-weight model", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
       { icon: "monitor", title: "Get the app", link: { label: "Download", href: "/download" } }
     ],
     faq: [
@@ -1642,7 +1642,7 @@ ${guide.cards.map((card) => `- ${card.title}: [${card.link.label}](${absolute(ca
 export function guidesIndexMarkdown(): string {
   return `# OpenWork guides
 
-> Short answers about OpenWork with OpenCode, MCP clients, and local models, plus self-hosting, artifacts, persistent agents, Claude Cowork pricing, and how to spend less on LLMs.
+> Short answers about OpenWork with OpenCode, MCP clients, and Ollama, plus self-hosting, artifacts, persistent agents, Claude Cowork pricing, and how to spend less on LLMs.
 
 ${guides.map((guide) => `- [${guide.heading}](${SITE_URL}${guidePath(guide)}) — ${guide.answer}`).join("\n")}
 `;

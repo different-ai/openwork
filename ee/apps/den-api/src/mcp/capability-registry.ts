@@ -15,7 +15,7 @@ import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
 import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterPersonalAgents } from "./catalog-availability.js"
 import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
-import { personalAgentConnectionToolFilter, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
+import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { isLimitedAgentRun, LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "./workbot-turn-limits.js"
@@ -88,6 +88,7 @@ import { followRemoteSession } from "./remote-session-events.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import {
+  AGENT_SLACK_DM_ONLY_MESSAGE,
   executeSlackSendAsBot,
   isSlackSendAsBotCapabilityName,
   searchSlackSendAsBotCapability,
@@ -160,6 +161,7 @@ export type CapabilityRegistryContext = {
   slackRichMessagesEnabled?: boolean
   conversationMentionsEnabled?: boolean
   agentCloudCodingEnabled?: boolean
+  agentSlackDmEnabled?: boolean
   limitedAgentRun: boolean
   agentExecution: boolean
   agentToolFilter: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
@@ -182,7 +184,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding" | "agentSlackDm">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -233,6 +235,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
     conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
     agentCloudCodingEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.cloudCoding),
+    agentSlackDmEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.agentSlackDm),
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,
@@ -269,8 +272,16 @@ export function workflowExecutionAudit(ctx: Pick<CapabilityRegistryContext, "aud
   })
 }
 
-export function slackSendAsBotAvailable(ctx: Pick<CapabilityRegistryContext, "member" | "principal">): boolean {
+export function slackSendAsBotAvailable(ctx: Pick<CapabilityRegistryContext, "member" | "principal" | "agentExecution" | "agentSlackDmEnabled">): boolean {
+  if (ctx.agentExecution && ctx.agentSlackDmEnabled !== true) return false
   return ctx.member !== null && ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)
+}
+
+const SLACK_DM_AGENT_TOOL = SLACK_DM_AGENT_TOOLS[0]
+
+function slackSendAsBotTarget(body: unknown): unknown {
+  const normalized = normalizeToolBody(body)
+  return typeof normalized === "object" && normalized !== null && !Array.isArray(normalized) && "target" in normalized ? normalized.target : undefined
 }
 
 const remoteSessionAuditActions: Partial<Record<RemoteSessionAction, AuditServiceActionName>> = {
@@ -887,11 +898,30 @@ const slackSendAsBotSource: CapabilitySource = {
   parseName: (name) => isSlackSendAsBotCapabilityName(name) ? { kind: "slackSendAsBot", name } : null,
   search: async (ctx, query) => {
     if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || !slackSendAsBotAvailable(ctx)) return []
+    if (ctx.agentExecution) {
+      const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+      if (!visible?.(SLACK_DM_AGENT_TOOL.name)) return []
+    }
     return searchSlackSendAsBotCapability(query, { rich: ctx.slackRichMessagesEnabled === true })
   },
   enumerate: () => Promise.resolve([]),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "slackSendAsBot")) return unknownCapabilityResult(input.name)
+    if (ctx.agentExecution) {
+      if (!slackSendAsBotAvailable(ctx) || !ctx.member) return unknownCapabilityResult(input.name)
+      if (slackSendAsBotTarget(input.body) !== "me") {
+        return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+      }
+      const refusal = await toolPermissionRefusal({
+        scopes: ctx.principal.scopes,
+        connection: { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, organizationId: ctx.organizationId },
+        tool: SLACK_DM_AGENT_TOOL,
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
+      })
+      if (refusal) return capabilityErrorResult(refusal)
+    }
     const run = () => executeSlackSendAsBot({
       organizationId: ctx.organizationId,
       userId: ctx.principal.userId,
@@ -1049,8 +1079,9 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
   }
 }
 
-function capabilityHasNoApprovalPath(parsed: ParsedCapability, ctx: Pick<CapabilityRegistryContext, "agentCloudCodingEnabled">): boolean {
-  if (parsed.kind === "admin" || parsed.kind === "slackSendAsBot") return true
+function capabilityHasNoApprovalPath(parsed: ParsedCapability, ctx: Pick<CapabilityRegistryContext, "agentCloudCodingEnabled" | "agentSlackDmEnabled">): boolean {
+  if (parsed.kind === "admin") return true
+  if (parsed.kind === "slackSendAsBot") return ctx.agentSlackDmEnabled !== true
   if (parsed.kind === "computers") return parsed.name !== "computers:list"
   if (parsed.kind === "cloudCoding") return ctx.agentCloudCodingEnabled === true ? false : parsed.action === "start"
   return parsed.kind === "remoteSession" && !["read", "list", "targets", "status", "attach"].includes(parsed.action)
