@@ -2,9 +2,6 @@ import { createHash, createHmac } from "node:crypto"
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { RateLimitTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { ZxcvbnFactory } from "@zxcvbn-ts/core"
-import { adjacencyGraphs, dictionary as commonPasswordDictionary } from "@zxcvbn-ts/language-common"
-import { dictionary as englishPasswordDictionary, translations as englishPasswordTranslations } from "@zxcvbn-ts/language-en"
 import { db } from "./db.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
@@ -43,15 +40,6 @@ type PasswordPolicyViolation = {
   error: string
   message: string
 }
-
-const passwordStrengthEstimator = new ZxcvbnFactory({
-  translations: englishPasswordTranslations,
-  graphs: adjacencyGraphs,
-  dictionary: {
-    ...commonPasswordDictionary,
-    ...englishPasswordDictionary,
-  },
-})
 
 function normalizedPath(request: Request) {
   const path = new URL(request.url).pathname
@@ -393,6 +381,7 @@ export async function getWeakPasswordResponse(request: Request) {
     return null
   }
 
+  const { passwordStrengthEstimator } = await import("./password-strength.js")
   const result = passwordStrengthEstimator.check(input.password, input.userInputs)
   if (result.score >= MIN_PASSWORD_STRENGTH_SCORE) {
     return null
