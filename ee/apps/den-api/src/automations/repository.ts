@@ -562,8 +562,9 @@ export class DenAutomationRepository implements AutomationRepository {
     const current = await this.get(input)
     if (!current) return null
     if (current.automation.agentId) await input.beforeAgentStateChange?.(current.automation)
-    const same = current.automation.state === input.state
-    if (!same) {
+    const alreadySuspended = current.automation.agentId && current.automation.state === "needs_attention"
+      && current.automation.needsAttentionReason?.code === "owner_membership_lost" && input.state === "inactive"
+    if (current.automation.state !== input.state && !alreadySuspended) {
       await (input.tx ?? db).update(AutomationTable).set({
         state: input.state,
         next_due_at: input.state === "active"
@@ -610,7 +611,7 @@ export class DenAutomationRepository implements AutomationRepository {
     actingMemberId?: string
     listenerDelivery?: boolean
   }): Promise<AutomationClaimResult> {
-    const result = await db.transaction<AutomationClaimResult | null>(async (tx) => {
+    const result = await db.transaction<AutomationClaimResult | "automation_not_active" | "automation_owner_inactive">(async (tx) => {
       const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
       const organizationId = normalizeOrganizationId(input.automation.organizationId)
       const actingMemberId = input.actingMemberId ? normalizeMemberId(input.actingMemberId) : ownerMemberId
@@ -625,16 +626,15 @@ export class DenAutomationRepository implements AutomationRepository {
       const [current] = locked
       if (!current) throw new Error("automation_not_active")
       const ownershipChanged = current.owner_member_id !== ownerMemberId || current.organization_id !== organizationId
-      if (current.agent_id && ownershipChanged) return null
+      if (current.agent_id && ownershipChanged) return "automation_not_active"
       if (ownerBound && !activeOwner) {
         await suspendDepartedOwnerRoutines(tx, { organizationId, ownerMemberId, now: new Date(input.now), automationId: current.id })
-        return null
+        return "automation_owner_inactive"
       }
       const currentState = current.state
-      const manual = input.trigger === "manual" && (!current.agent_id || !background)
-      const collaboratorOnSuspendedSchedule = current.agent_id && actingMemberId !== current.owner_member_id
-        && currentState === "needs_attention" && current.needs_attention_reason?.code === "owner_membership_lost"
-      const canRun = currentState === "active" || (manual && (currentState === "inactive" || collaboratorOnSuspendedSchedule))
+      const suspendedSchedule = current.agent_id && currentState === "needs_attention" && current.needs_attention_reason?.code === "owner_membership_lost"
+      const canRun = currentState === "active" || (input.trigger === "manual"
+        && (currentState === "inactive" || (suspendedSchedule && !input.listenerDelivery)))
       if (!canRun) throw new Error("automation_not_active")
       const repinned = locked[0]?.agent_id && locked[0].current_revision_id !== input.revision.id
         ? await tx.select().from(AutomationRevisionTable)
@@ -729,7 +729,7 @@ export class DenAutomationRepository implements AutomationRepository {
         ? { kind: "overlap", run: mapRun(runRows[0]) }
         : { kind: "claimed", run: mapRun(runRows[0]), revision }
     })
-    if (!result) throw new Error("automation_not_active")
+    if (typeof result === "string") throw new Error(result)
     if (result.kind === "overlap") emitScheduledOutcome({ trigger: result.run.trigger, executionTarget: result.run.executionTarget, result: "skipped", reason: "overlap" })
     return result
   }
@@ -1949,6 +1949,7 @@ export async function suspendDepartedOwnerRoutines(tx: AutomationTransaction, in
   ownerMemberId: AutomationRow["owner_member_id"]
   now: Date
   automationId?: AutomationRow["id"]
+  agentId?: NonNullable<AutomationRow["agent_id"]>
 }) {
   await tx.update(AutomationTable).set({
     state: "needs_attention",
@@ -1965,6 +1966,7 @@ export async function suspendDepartedOwnerRoutines(tx: AutomationTransaction, in
     isNotNull(AutomationTable.agent_id),
     eq(AutomationTable.state, "active"),
     input.automationId ? eq(AutomationTable.id, input.automationId) : undefined,
+    input.agentId ? eq(AutomationTable.agent_id, input.agentId) : undefined,
   ))
 }
 
