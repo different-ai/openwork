@@ -96,6 +96,13 @@ async function ownerUserId(scope: OwnerScope) {
   return members[0]?.userId ?? null
 }
 
+function defaultPollIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DEN_HEADLESS_RUNNER_POLL_INTERVAL_MS?.trim()
+  if (!raw) return POLL_INTERVAL_MS
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : POLL_INTERVAL_MS
+}
+
 function defaultDeps(): HeadlessAgentExecutorDeps {
   const runner = defaultHeadlessRunnerDeps(process.env, { indexKind: "automation" })
   return {
@@ -107,7 +114,7 @@ function defaultDeps(): HeadlessAgentExecutorDeps {
     gatewayCatalog: cloudAgentGatewayCatalog,
     stepTurns: async () => true,
     sleep: abortableSleep,
-    pollIntervalMs: POLL_INTERVAL_MS,
+    pollIntervalMs: defaultPollIntervalMs(),
   }
 }
 

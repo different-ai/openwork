@@ -43,6 +43,7 @@ export function registerOrgActivityRoutes<T extends { Variables: OrgRouteVariabl
   app.get(
     "/v1/org/activity",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get recent dashboard activity",
       description: [

@@ -516,7 +516,7 @@ export function RemoteDesktopScreen({
   const taskFrameKey = adapterFrameKey(adapter, view, frameTask);
   const [denied, setDenied] = useState(() => viewFramesDenied(viewKey));
   const deniedRef = useRef(denied);
-  const [snapshot, setSnapshot] = useState(() => (previewEnabled ? lastFrame(taskFrameKey) : null));
+  const [snapshot, setSnapshot] = useState(() => (previewEnabled ? lastFrame(taskFrameKey) ?? lastFrame(viewKey) : null));
   const captureKey = useRef(viewKey);
   captureKey.current = adapterFrameKey(adapter, view, task?.status === "working" ? frameTask : undefined);
 

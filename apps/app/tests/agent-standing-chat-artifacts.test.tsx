@@ -191,6 +191,56 @@ describe("personal agent standing-chat artifacts", () => {
     expect(container.querySelector("[data-agent-artifact-panel]")).toBeNull();
   });
 
+  test("coming back to a chat whose browser task failed reopens the live browser, not the old failure", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const viewerCalls: string[] = [];
+    const runtime = makeRuntime({
+      openPersonalAgentThreadDesktopViewer: async (_orgId, _agentId, input) => {
+        viewerCalls.push(input.view);
+        return { ok: true, data: { state: "paused" } };
+      },
+    });
+    const desktopActivity = {
+      views: ["browser" as const],
+      status: "failed" as const,
+      summary: "Opened linkedin.com/login",
+      reason: "The browser task couldn't finish.",
+      pages: [{ id: "p1", url: "https://www.linkedin.com/login", title: "linkedin.com/login" }],
+    };
+    const turns = [makeTurn({ desktop: desktopActivity })];
+    const render = async () => {
+      container ??= document.body.appendChild(document.createElement("div"));
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <AgentArtifactSurface runtime={runtime} agentId="pga_sales" sessionId="ses_sales" agentName="Sales Coach" turns={turns} enabled desktopEnabled>
+              <AgentDesktopCards turnId="turn-1" title="Open LinkedIn" activity={desktopActivity} watchable />
+            </AgentArtifactSurface>
+            <WindowRightPane />
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    await render();
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>('[data-remote-browser-card="failed"] button')?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const pane = () => container?.querySelector('[data-agent-desktop-panel="browser"]');
+    expect(pane()).not.toBeNull();
+    expect(pane()?.textContent).not.toContain("couldn't finish");
+
+    await act(async () => root?.unmount());
+    root = null;
+    await render();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(pane()).not.toBeNull();
+    expect(pane()?.textContent).not.toContain("couldn't finish");
+    expect(viewerCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
   test("renders Workbot-style browser cards and opens the live Browser/Computer viewer beside the chat", async () => {
     const { createRoot } = await import("react-dom/client");
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

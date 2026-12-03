@@ -1,27 +1,4 @@
 const BLOCKED_TAGS = new Set(["Admin", "Authentication", "System", "Webhooks"])
-const SAFE_INCLUDED_TAGS = new Set([
-  "Users",
-  "Organizations",
-  "Invitations",
-  "API Keys",
-  "Members",
-  "Permissions",
-  "Teams",
-  "Templates",
-  "LLM Providers",
-  "Workers",
-  "Worker Activity",
-  "Config Objects",
-  "Plugins",
-  "Marketplaces",
-  "Connectors",
-  "Desktop Policies",
-  "GitHub",
-  "Capability Sources",
-  "Automations",
-  "Codemode Runs",
-  "Workflows",
-])
 
 const BLOCKED_OPERATION_IDS = new Set([
   "postApiKeys",
@@ -52,8 +29,7 @@ export function isMcpOperationAllowed(input: {
   path: string
   operation: OpenApiOperation
 }) {
-  const explicit = input.operation["x-mcp"]
-  if (explicit === false || explicit === "false") {
+  if (input.operation["x-mcp"] !== true) {
     return false
   }
 
@@ -71,11 +47,7 @@ export function isMcpOperationAllowed(input: {
     return false
   }
 
-  if (explicit === true || explicit === "true") {
-    return true
-  }
-
-  return tags.some((tag) => SAFE_INCLUDED_TAGS.has(tag))
+  return true
 }
 
 export function requiredScopeForMethod(method: string) {

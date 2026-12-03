@@ -45,6 +45,7 @@ const protectedResourceMetadataSchema = z.object({
 
 export function protectedResourceMetadataRoute(route: "mcp" | "agent" | "admin") {
   return describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: `Get OAuth protected resource metadata for /${route === "mcp" ? "mcp" : `mcp/${route}`}`,

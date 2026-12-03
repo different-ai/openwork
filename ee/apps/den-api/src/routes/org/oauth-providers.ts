@@ -410,6 +410,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/oauth-providers/:providerId/client",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Save an org's OAuth client for a provider",
       description: "Requires the Manage OAuth apps permission. Lets an org bring its own OAuth app (client id + secret) for a native provider such as google-workspace, instead of relying on an OpenWork-owned client.",
@@ -430,6 +431,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/oauth-providers/:providerId/client",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Get an org's OAuth client configuration for a provider",
       description: "Requires the View OAuth apps permission and a sign-in within the last 24 hours. Returns setup status, the saved OAuth client id when configured, selected permission features, the callback redirect URI, and the full scope list members will be asked to approve. Never returns the client secret.",
@@ -474,6 +476,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/oauth-providers/:providerId/api-check",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Check which Google APIs a Google Workspace connector can reach",
       description: "Requires the View OAuth apps permission and a sign-in within the last 24 hours. For each Google API the connector's saved permissions call, makes one read with the caller's own sign-in on this connector and reports whether the API is turned on in the Google Cloud project that owns the OAuth client, with Google's link to turn it on. Returns no Google content. Without a sign-in, lists the APIs as unchecked.",
@@ -518,6 +521,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/oauth-providers/:providerId/connect/start",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Begin connecting the calling member's account for a provider",
       description: "Returns an authorize URL to redirect the member's browser to. Requires the org to have already saved an OAuth client for this provider.",
@@ -573,6 +577,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
     app.get(
       `/v1/mcp-connections/${provider.providerId}/connect/start`,
       describeRoute({
+        "x-mcp": false,
         tags: ["Authentication"],
         summary: `Begin connecting the calling member to ${provider.displayName}`,
         description: "Native-provider twin of the external MCP connect/start route: returns an authorize URL for the browser, using the OAuth client the org saved for this provider.",
@@ -619,6 +624,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/oauth-providers/:providerId/connect/callback",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "OAuth callback for a provider",
@@ -834,6 +840,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/oauth-providers/:providerId/status",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Check whether the calling member has connected a provider",
       description: "Read-only. Never returns a token — only whether a connection exists and which scopes/account it covers. Safe to expose to a harness so it can detect \"not connected\" and tell the human what to do.",
@@ -880,6 +887,7 @@ export function registerOAuthProviderRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/oauth-providers/:providerId/disconnect",
     describeRoute({
+      "x-mcp": false,
       tags: ["Capability Sources"],
       summary: "Disconnect the calling member's account for a provider",
       description: "Removes the stored credential. Mutation — intentionally kept out of the agent-callable MCP surface (see policy.ts BLOCKED_OPERATION_IDS).",
