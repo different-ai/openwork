@@ -651,6 +651,7 @@ export default {
   "settings.updates_desktop_only": "การอัปเดตใช้งานได้เฉพาะในแอปเดสก์ท็อป",
   "settings.updates_managed_by_it": "ทีมไอทีของคุณเป็นผู้จัดการการอัปเดต",
   "settings.updates_policy_install_deferred": "ไม่ได้ติดตั้งการอัปเดตเนื่องจาก OpenWork ไม่สามารถตรวจสอบนโยบายของอุปกรณ์ได้",
+  "settings.updates_policy_unreadable": "OpenWork ไม่สามารถอ่านนโยบายการอัปเดตของอุปกรณ์นี้ได้ โปรดติดต่อผู้ดูแลระบบไอที",
   "settings.updates_policy_read_error": "ตรวจสอบนโยบายการอัปเดตของอุปกรณ์นี้ไม่ได้ OpenWork จะลองอีกครั้ง",
   "settings.updates_policy_pending": "การอัปเดตจะพร้อมใช้งานเมื่อเชื่อมต่อกับองค์กรของคุณแล้ว",
   "settings.updates_via_device_policy": "ผ่านนโยบายของอุปกรณ์",

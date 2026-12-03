@@ -651,6 +651,7 @@ export default {
   "settings.updates_desktop_only": "アップデートはデスクトップアプリでのみ利用可能です。",
   "settings.updates_managed_by_it": "アップデートは IT チームが管理しています",
   "settings.updates_policy_install_deferred": "OpenWork がデバイスポリシーを確認できなかったため、アップデートはインストールされませんでした。",
+  "settings.updates_policy_unreadable": "OpenWork はこのデバイスのアップデートポリシーを読み取れませんでした。IT 管理者にお問い合わせください。",
   "settings.updates_policy_read_error": "このデバイスのアップデートポリシーを確認できませんでした。OpenWork が再試行します。",
   "settings.updates_policy_pending": "所属組織への接続が完了すると、アップデートを利用できます",
   "settings.updates_via_device_policy": "デバイスポリシーによる設定",

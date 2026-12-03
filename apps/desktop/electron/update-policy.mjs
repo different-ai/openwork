@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 
+export const UPDATE_POLICY_UNREADABLE_MESSAGE = "OpenWork couldn’t read this device’s update policy. Contact your IT administrator.";
 export const UPDATE_POLICY_READ_ERROR_MESSAGE = "Couldn’t verify this device’s update policy. OpenWork will try again.";
 export const UPDATE_POLICY_PENDING_MESSAGE = "Updates will be available after your organization is connected";
 

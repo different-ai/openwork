@@ -72,13 +72,13 @@ export function classifyUpdateError(stage, error, targetVersion, attemptId = nul
 export function createPendingUpdateMarker(getDirectory, enabled, filename = markerFilename) {
   const file = () => path.join(getDirectory(), filename);
   return {
-    write(currentVersion, targetVersion, trigger) {
+    write(currentVersion, targetVersion, trigger, details = undefined) {
       const attemptId = randomUUID();
       if (enabled && targetVersion && currentVersion !== targetVersion) {
         try {
           const marker = file();
           mkdirSync(path.dirname(marker), { recursive: true });
-          writeFileSync(`${marker}.tmp`, JSON.stringify({ currentVersion, targetVersion, trigger, attemptId }), { mode: 0o600 });
+          writeFileSync(`${marker}.tmp`, JSON.stringify({ currentVersion, targetVersion, trigger, attemptId, details }), { mode: 0o600 });
           renameSync(`${marker}.tmp`, marker);
         } catch { }
       }

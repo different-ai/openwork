@@ -650,6 +650,7 @@ export default {
   "settings.updates_desktop_only": "Les actualitzacions només estan disponibles a l'app d'escriptori.",
   "settings.updates_managed_by_it": "El vostre equip de TI gestiona les actualitzacions",
   "settings.updates_policy_install_deferred": "L’actualització no s’ha instal·lat perquè OpenWork no ha pogut verificar la política del dispositiu.",
+  "settings.updates_policy_unreadable": "OpenWork no ha pogut llegir la política d’actualitzacions del dispositiu. Contacteu amb l’administrador de TI.",
   "settings.updates_policy_read_error": "No s’ha pogut verificar la política d’actualitzacions del dispositiu. OpenWork ho tornarà a provar.",
   "settings.updates_policy_pending": "Les actualitzacions estaran disponibles quan la vostra organització estigui connectada",
   "settings.updates_via_device_policy": "mitjançant la política del dispositiu",

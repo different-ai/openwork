@@ -2299,6 +2299,7 @@ export default {
   "settings.updates_desktop_only": "Gli aggiornamenti sono disponibili solo nell'app desktop.",
   "settings.updates_managed_by_it": "Il tuo team IT gestisce gli aggiornamenti",
   "settings.updates_policy_install_deferred": "L’aggiornamento non è stato installato perché OpenWork non ha potuto verificare i criteri del dispositivo.",
+  "settings.updates_policy_unreadable": "OpenWork non ha potuto leggere i criteri di aggiornamento del dispositivo. Contatta l’amministratore IT.",
   "settings.updates_policy_read_error": "Impossibile verificare i criteri di aggiornamento del dispositivo. OpenWork riproverà.",
   "settings.updates_policy_pending": "Gli aggiornamenti saranno disponibili quando la tua organizzazione sarà connessa",
   "settings.updates_via_device_policy": "tramite i criteri del dispositivo",

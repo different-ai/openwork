@@ -62,7 +62,7 @@ export type UpdatesViewProps = {
   busy: boolean;
   webDeployment: boolean;
   appVersion: string | null;
-  updateEnv: { deferredInstall?: boolean; policyReadError?: "timeout" | "unreadable"; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
+  updateEnv: { deferredInstall?: "timeout" | "unreadable"; policyReadError?: "timeout" | "unreadable"; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
   updateAutoCheck: boolean;
   toggleUpdateAutoCheck: () => void;
   updateAutoDownload: boolean;
@@ -157,7 +157,7 @@ export function UpdatesView(props: UpdatesViewProps) {
           <Alert data-testid={policyUnreadable ? "updates-policy-read-error" : policyPending ? "updates-policy-pending" : "updates-managed"}>
             {updatesManaged ? <Lock aria-hidden="true" /> : null}
             <AlertDescription>
-              {policyUnreadable ? t("settings.updates_policy_read_error") : policyPending ? t("settings.updates_policy_pending") : (
+              {policyUnreadable ? t(props.updateEnv?.policyReadError === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable") : policyPending ? t("settings.updates_policy_pending") : (
                 <>
                   {t("settings.updates_managed_by_it")}
                   {props.updateEnv?.policySource === "device" ? ` (${t("settings.updates_via_device_policy")})` : null}
@@ -174,7 +174,7 @@ export function UpdatesView(props: UpdatesViewProps) {
   return (
     <LayoutStack>
       {!props.webDeployment && props.updateEnv?.deferredInstall && updateState !== "ready" ? (
-        <Alert><AlertDescription>{t("settings.updates_policy_install_deferred")}</AlertDescription></Alert>
+        <Alert><AlertDescription>{t(props.updateEnv.deferredInstall === "timeout" ? "settings.updates_policy_install_deferred" : "settings.updates_policy_unreadable")}</AlertDescription></Alert>
       ) : null}
       <LayoutSectionItem>
         <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">

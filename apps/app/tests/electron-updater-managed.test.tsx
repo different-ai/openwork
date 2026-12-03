@@ -24,7 +24,7 @@ describe("IT-managed desktop updates UI and state", () => {
   let host: HTMLDivElement;
   let updater: Updater;
   let managed: boolean;
-  let policyTimedOut: boolean;
+  let policyReadError: "timeout" | "unreadable" | undefined;
   let stagedVersion: string | null;
   let policySource: "device" | "den";
   let offline: boolean;
@@ -82,7 +82,7 @@ describe("IT-managed desktop updates UI and state", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     process.env.DEV = "true";
     managed = false;
-    policyTimedOut = false;
+    policyReadError = undefined;
     stagedVersion = null;
     policySource = "device";
     offline = false;
@@ -110,7 +110,7 @@ describe("IT-managed desktop updates UI and state", () => {
         feedUrl: "https://github.com/different-ai/openwork/releases/latest/download",
         managed,
         stagedVersion,
-        ...(policyTimedOut ? { policyReadError: "timeout" as const } : {}),
+        policyReadError,
         policySource: managed ? policySource : null,
       }),
       setChannel: async (channel) => {
@@ -284,19 +284,28 @@ describe("IT-managed desktop updates UI and state", () => {
     await act(async () => { root.render(createElement(Harness)); });
     await act(async () => { button("Check now")?.click(); });
     expect(updater.updateStatus).toMatchObject({ state: "ready" });
-    policyTimedOut = true;
+    policyReadError = "timeout";
     stagedVersion = nextVersion;
     desktopConfig = { desktopUpdatePolicy: { mode: "in_app", organizationId: "org", memberId: "member" } };
     await act(async () => { root.render(createElement(Harness)); });
     expect(host.querySelector('[data-testid="updates-policy-read-error"]')?.textContent).toContain("Couldn’t verify this device’s update policy");
     expect(host.querySelector('[data-testid="updates-managed"]')).toBeNull();
     expect(button("Install & restart")).toBeNull();
-    policyTimedOut = false;
+    policyReadError = undefined;
     desktopConfig = {};
     await act(async () => { root.render(createElement(Harness)); });
     expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
     expect(button("Install & restart")).not.toBeNull();
     expect(downloads).toBe(1);
+  });
+
+  test("an unreadable policy gives IT guidance rather than promising a transient retry", async () => {
+    policyReadError = "unreadable";
+    await act(async () => { root.render(createElement(Harness)); });
+    const notice = host.querySelector('[data-testid="updates-policy-read-error"]')?.textContent;
+    expect(notice).toContain("Contact your IT administrator.");
+    expect(notice).not.toContain("will try again");
+    expect(host.querySelector('[data-testid="updates-managed"]')).toBeNull();
   });
 
   test("keeps unmanaged self-update flow intact when policy is off", async () => {

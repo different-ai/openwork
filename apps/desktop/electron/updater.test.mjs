@@ -1060,6 +1060,32 @@ describe("enableSquirrelDirectContentsWrite", () => {
 });
 
 describe("macOS native staging", () => {
+  it("cleans a ShipIt request written by in-flight staging while blocked quit is waiting", async () => {
+    let unreadable = false;
+    const readFailure = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "unreadable" });
+    const { tempDir, controls, handlers, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
+      version: "0.17.1", platform: "darwin", manualNativeStaging: true,
+      readManagedUpdatePolicy: async () => unreadable ? readFailure : { managed: false, mode: "self", source: null },
+    });
+    try {
+      const started = once(nativeUpdater, "checking-for-update");
+      const download = handlers.get("openwork:updater:download")();
+      await started;
+      unreadable = true;
+      const quitting = controls.prepareForQuit();
+      const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
+      await mkdir(cache, { recursive: true });
+      const request = path.join(cache, "ShipItState.plist");
+      await writeFile(request, "late native request");
+      finishNativeStage();
+      await quitting;
+      assert.equal((await download).ok, false);
+      assert.equal(existsSync(request), false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("waits beyond ZIP completion and the wrapper event before allowing install", async () => {
     const { tempDir, handlers, updater, nativeUpdater, finishNativeStage, calls, userDefaultWrites } = await registerFakeUpdaterIpc({
       version: "0.17.1", platform: "darwin", manualNativeStaging: true,
@@ -2122,14 +2148,82 @@ describe("Windows update policy read recovery", () => {
   const timeout = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "timeout" });
   const allowed = /** @type {const} */ ({ managed: false, mode: "self", source: null });
 
-  async function fixture(t) {
-    /** @type {{ read: () => Promise<typeof allowed | typeof timeout> }} */
+  async function fixture(t, env = undefined) {
+    /** @type {{ read: () => Promise<typeof allowed | typeof timeout | { managed: true, mode: "managed", source: string }> }} */
     const state = { read: async () => allowed };
-    const native = await registerFakeUpdaterIpc({ version: "0.18.0", platform: "win32", readManagedUpdatePolicy: () => state.read() });
+    const native = await registerFakeUpdaterIpc({ version: "0.18.0", platform: "win32", env, readManagedUpdatePolicy: () => state.read() });
     t.after(() => rm(native.tempDir, { recursive: true, force: true }));
     const run = name => native.handlers.get(`openwork:updater:${name}`)();
     return { ...native, state, run };
   }
+
+  it("surfaces a detached startup timeout even if the first renderer poll reads successfully", async t => {
+    const { state, controls, run } = await fixture(t);
+    state.read = async () => timeout;
+    assert.equal(await controls.ensureAutoUpdater(), null);
+    state.read = async () => allowed;
+    assert.equal((await run("getChannel")).policyReadError, "timeout");
+    assert.equal((await run("getChannel")).policyReadError, undefined);
+  });
+
+  it("coalesces concurrent policy polls, not a later verification", async t => {
+    const { state, run } = await fixture(t);
+    const first = Promise.withResolvers();
+    let reads = 0;
+    state.read = () => ++reads === 1 ? first.promise : Promise.resolve(allowed);
+    const a = run("getChannel");
+    const b = run("getChannel");
+    first.resolve(timeout);
+    assert.equal((await a).policyReadError, "timeout");
+    assert.equal((await b).policyReadError, "timeout");
+    assert.equal(reads, 1);
+    assert.equal((await run("getChannel")).policyReadError, undefined);
+    assert.equal(reads, 2);
+  });
+
+  it("the packaged timeout fixture can block once but cannot relax managed policy", async t => {
+    const { state, controls, run, calls } = await fixture(t, { OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT: "startup,channel,quit" });
+    assert.equal(await controls.ensureAutoUpdater(), null);
+    const managed = /** @type {const} */ ({ managed: true, mode: "managed", source: "fixture" });
+    state.read = async () => managed;
+    assert.partialDeepStrictEqual(await run("getChannel"), { managed: true, policySource: "device" });
+    assert.equal((await run("download")).ok, false);
+    assert.deepEqual(calls, []);
+  });
+
+  it("does not restore a retained stage whose package disappeared during a timeout", async t => {
+    const { state, run, updater, tempDir } = await fixture(t);
+    const file = path.join(tempDir, "update.exe");
+    await writeFile(file, "installer fixture");
+    updater.downloadUpdate = async () => [file];
+    assert.equal((await run("check")).available, true);
+    assert.equal((await run("download")).ok, true);
+    state.read = async () => timeout;
+    assert.equal((await run("getChannel")).policyReadError, "timeout");
+    await rm(file);
+    state.read = async () => allowed;
+    assert.equal((await run("getChannel")).stagedVersion, null);
+    assert.equal((await run("installAndRestart")).reason, "update-not-downloaded");
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
+
+  it("records a quit deferral before a slow read can outlive the stop deadline", async t => {
+    const { state, run, updater, controls, tempDir } = await fixture(t);
+    await run("check");
+    await run("download");
+    const slow = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    state.read = () => { started.resolve(); return slow.promise; };
+    let stopping = true;
+    const quit = controls.prepareForQuit(() => stopping);
+    await started.promise;
+    stopping = false;
+    const deferred = JSON.parse(await readFile(path.join(tempDir, "userData", "electron-updater-deferred.v1.json"), "utf8"));
+    assert.deepEqual(deferred.details, { policyReadError: "timeout" });
+    slow.resolve(allowed);
+    await quit;
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
 
   it("returns the policy error even if the read fails inside initialization", async t => {
     const { state, run, calls } = await fixture(t);

@@ -129,16 +129,16 @@ async function stageOnboardingUpdate(
   let targetVersion: string | undefined;
   let downloadAttempt: ReturnType<typeof updateAnalytics.attempt> | undefined;
   let policyReadFailed = false;
-  const rejectUnreadable = () => {
+  const rejectUnreadable = (reason: "timeout" | "unreadable") => {
     policyReadFailed = true;
-    throw new Error(t("settings.updates_policy_read_error"));
+    throw new Error(t(reason === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable"));
   };
   try {
     const channelState = await updater.getChannel();
     currentVersion = channelState.currentVersion;
     if (channelState.policyReadError) {
       updateAnalytics.checkFailed(currentVersion, check, channelState);
-      rejectUnreadable();
+      rejectUnreadable(channelState.policyReadError);
     }
     if (channelState.managed || channelState.pending) {
       updateAnalytics.checked(currentVersion, check, "blocked");
@@ -148,7 +148,11 @@ async function stageOnboardingUpdate(
       channelState.channel === "alpha" &&
       !isAlphaChannelAllowedByDesktopConfig(desktopConfig)
     ) {
-      await updater.setChannel?.("stable");
+      const stable = await updater.setChannel?.("stable");
+      if (stable?.policyReadError) {
+        updateAnalytics.checkFailed(currentVersion, check, stable);
+        rejectUnreadable(stable.policyReadError);
+      }
       updateAnalytics.checked(currentVersion, check, "blocked");
       return null;
     }
@@ -169,7 +173,7 @@ async function stageOnboardingUpdate(
     const update = await updater.check(channelState.channel, targetVersion);
     if (update.policyReadError) {
       updateAnalytics.checkFailed(currentVersion, check, update, { target: targetVersion });
-      rejectUnreadable();
+      rejectUnreadable(update.policyReadError);
     }
     if (update.managed || update.pending || update.reason === "managed" || update.reason === "policy-pending") {
       updateAnalytics.checked(currentVersion, check, "blocked");
@@ -200,7 +204,7 @@ async function stageOnboardingUpdate(
     const download = await updater.download();
     if (!download.ok) {
       updateAnalytics.failed(currentVersion, "download", downloadAttempt, download);
-      if (download.policyReadError) rejectUnreadable();
+      if (download.policyReadError) rejectUnreadable(download.policyReadError);
       return null;
     }
     updateAnalytics.staged(currentVersion, downloadAttempt, download, update.latestVersion);
@@ -784,7 +788,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
           ? {}
           : { target: targetVersion, reason: "bridge_unavailable", responsible: "openwork" });
         if (result?.policyReadError) {
-          setBrandingRestart({ ...brandingRestart, warning: t("settings.updates_policy_read_error") });
+          setBrandingRestart({ ...brandingRestart, warning: t(result.policyReadError === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable") });
           return;
         }
       } catch (error) {

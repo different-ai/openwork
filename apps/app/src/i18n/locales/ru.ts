@@ -758,6 +758,7 @@ export default {
   "settings.updates_desktop_only": "Обновления доступны только в настольном приложении.",
   "settings.updates_managed_by_it": "Обновлениями управляет ваша ИТ-служба",
   "settings.updates_policy_install_deferred": "Обновление не установлено: OpenWork не удалось проверить политику устройства.",
+  "settings.updates_policy_unreadable": "OpenWork не удалось прочитать политику обновлений этого устройства. Обратитесь к ИТ-администратору.",
   "settings.updates_policy_read_error": "Не удалось проверить политику обновлений этого устройства. OpenWork повторит попытку.",
   "settings.updates_policy_pending": "Обновления станут доступны после подключения вашей организации",
   "settings.updates_via_device_policy": "согласно политике устройства",
