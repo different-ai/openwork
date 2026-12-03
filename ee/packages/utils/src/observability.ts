@@ -382,7 +382,7 @@ function parseOtelConfig(env: ObservabilityEnv): OTelObservabilityConfig {
 }
 
 export function shouldRegisterSentryEsmLoaderHooks(env: ObservabilityEnv, random = Math.random): boolean {
-  const mode = envValue(env, "DEN_SENTRY_ESM_HOOK_MODE") ?? "always_on"
+  const mode = envValue(env, "DEN_SENTRY_ESM_HOOK_MODE") ?? "sampled"
   switch (mode) {
     case "always_on":
       return true

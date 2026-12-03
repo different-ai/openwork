@@ -2,9 +2,14 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { shouldRegisterSentryEsmLoaderHooks } from "@openwork-ee/utils/observability"
 
-test("the default and explicit hook modes do not sample", () => {
+test("the default samples one eighth of process startups, unless the replica rate is overridden", () => {
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({}, () => 0.124), true)
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({}, () => 0.125), false)
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({ DEN_SENTRY_ESM_HOOK_SAMPLE_RATE: "0" }, () => 0), false)
+})
+
+test("fixed hook modes do not sample", () => {
   const unexpectedDraw = () => assert.fail("fixed modes must not draw a sample")
-  assert.equal(shouldRegisterSentryEsmLoaderHooks({}, unexpectedDraw), true)
   assert.equal(shouldRegisterSentryEsmLoaderHooks({ DEN_SENTRY_ESM_HOOK_MODE: "always_on" }, unexpectedDraw), true)
   assert.equal(shouldRegisterSentryEsmLoaderHooks({ DEN_SENTRY_ESM_HOOK_MODE: "always_off" }, unexpectedDraw), false)
 })
