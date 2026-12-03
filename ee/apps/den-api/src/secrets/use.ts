@@ -15,6 +15,7 @@ import {
 } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
+import { keysetAfter, keysetPage, type KeysetCursor } from "../list-pagination.js"
 import { orgSecretTableMissing } from "./cleanup.js"
 import { recordOrgSecretUse } from "./use-log.js"
 import {
@@ -437,7 +438,8 @@ export async function listOrgSecretActivity(input: {
   secretIdOrName?: string
   memberId?: MemberId
   limit?: number
-}): Promise<{ ok: true; activity: OrgSecretActivityEntry[] } | { ok: false; failure: OrgSecretUseFailure }> {
+  cursor?: KeysetCursor
+}): Promise<{ ok: true; activity: OrgSecretActivityEntry[]; nextCursor: string | null } | { ok: false; failure: OrgSecretUseFailure }> {
   let secretId: SecretId | null = null
   if (input.secretIdOrName) {
     const meta = await readSecretMetadataByIdOrName(input.organizationId, input.secretIdOrName)
@@ -491,17 +493,20 @@ export async function listOrgSecretActivity(input: {
           eq(OrgSecretUseTable.organization_id, input.organizationId),
           ...(secretId ? [eq(OrgSecretUseTable.secret_id, secretId)] : []),
           ...(input.memberId ? [eq(OrgSecretUseTable.member_id, input.memberId)] : []),
+          ...(input.cursor ? [keysetAfter({ at: OrgSecretUseTable.created_at, id: OrgSecretUseTable.id }, input.cursor)] : []),
         ),
       )
       .orderBy(desc(OrgSecretUseTable.created_at), desc(OrgSecretUseTable.id))
-      .limit(limit)
+      .limit(limit + 1)
   } catch (error) {
     if (!orgSecretTableMissing(error)) throw error
   }
 
+  const page = keysetPage(rows, limit, (row) => ({ at: row.createdAt, id: row.id }))
   return {
     ok: true,
-    activity: rows.map((row) => ({
+    nextCursor: page.nextCursor,
+    activity: page.items.map((row) => ({
       id: row.id,
       at: row.createdAt.toISOString(),
       secretId: row.secretId,

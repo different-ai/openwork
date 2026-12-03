@@ -6,6 +6,7 @@ import type { Notification, NotificationDestination, NotificationLevel } from "@
 import { NOTIFICATION_TITLE_MAX, sendNotificationSchema } from "@openwork/types/den/notifications"
 import type { z } from "zod"
 import { db } from "../db.js"
+import { keysetAfter, keysetPage, type KeysetCursor } from "../list-pagination.js"
 import { sendWorkbotDirectMessage, type WorkbotDirectMessageResult } from "../slack-assistant/direct-message.js"
 import { checkFixedWindowRateLimit } from "../utils/rate-limit.js"
 import { sendEmail } from "../utils/email/send-email.js"
@@ -210,12 +211,18 @@ async function findByDedupeKey(recipient: NotificationRecipient, dedupeKey: stri
   return row ?? null
 }
 
-export async function listMemberNotifications(recipient: Pick<NotificationRecipient, "organizationId" | "memberId">, limit: number): Promise<Notification[]> {
+export async function listMemberNotifications(
+  recipient: Pick<NotificationRecipient, "organizationId" | "memberId">,
+  limit: number,
+  cursor?: KeysetCursor,
+): Promise<{ notifications: Notification[]; nextCursor: string | null }> {
   const rows = await db.select().from(MemberNotificationTable).where(and(
     eq(MemberNotificationTable.organization_id, recipient.organizationId),
     eq(MemberNotificationTable.member_id, recipient.memberId),
-  )).orderBy(desc(MemberNotificationTable.created_at)).limit(limit)
-  return rows.map(notificationView)
+    cursor ? keysetAfter({ at: MemberNotificationTable.created_at, id: MemberNotificationTable.id }, cursor) : undefined,
+  )).orderBy(desc(MemberNotificationTable.created_at), desc(MemberNotificationTable.id)).limit(limit + 1)
+  const page = keysetPage(rows, limit, (row) => ({ at: row.created_at, id: row.id }))
+  return { notifications: page.items.map(notificationView), nextCursor: page.nextCursor }
 }
 
 export async function claimDesktopNotification(recipient: Pick<NotificationRecipient, "organizationId" | "memberId">, id: string): Promise<boolean | null> {

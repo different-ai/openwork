@@ -85,6 +85,18 @@ test("named destinations are followed exactly and report why one could not be us
   assert.equal(listDevEmails("notification").at(0)?.subject, "Deploy finished")
 })
 
+test("the list pages newest first with cursor and nextCursor", async () => {
+  const all = notificationListSchema.parse((await asDana("GET", "/v1/notifications")).body)
+  assert.ok(all.notifications.length >= 3, "earlier tests stored at least three")
+  assert.equal(all.nextCursor, null)
+  const first = notificationListSchema.parse((await asDana("GET", "/v1/notifications?limit=2")).body)
+  assert.deepEqual(first.notifications.map((entry) => entry.id), all.notifications.slice(0, 2).map((entry) => entry.id))
+  assert.ok(first.nextCursor)
+  const next = notificationListSchema.parse((await asDana("GET", `/v1/notifications?limit=2&cursor=${first.nextCursor}`)).body)
+  assert.deepEqual(next.notifications.map((entry) => entry.id), all.notifications.slice(2, 4).map((entry) => entry.id))
+  assert.equal((await asDana("GET", "/v1/notifications?cursor=not*a*cursor")).status, 400)
+})
+
 test("an interrupt with no desktop online falls back to Slack, then email", async () => {
   const { notification } = sent(await send({ message: "Your push approval expires in an hour", level: "interrupt", link: "https://app.acme.test/approvals/1" }, asSam))
   assert.deepEqual(notification.deliveries, [
