@@ -1730,6 +1730,13 @@
       "when": 1796254480673,
       "tag": "0247_org_secret_logins_and_use",
       "breakpoints": true
+    },
+    {
+      "idx": 248,
+      "version": "5",
+      "when": 1796258640565,
+      "tag": "0248_gateway_rollup_http_outcome",
+      "breakpoints": true
     }
   ]
 }

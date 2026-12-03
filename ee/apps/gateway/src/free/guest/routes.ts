@@ -144,7 +144,7 @@ export function registerAnonymousInferenceRoutes(app: Hono, dependencies = defau
     if (auth.versionError) return versionResponse(auth.versionError)
     const prepared = prepareFreeRequest(parsed.value, config, freeSafetyIdentifier(auth.principal), c.req.path === DESKTOP_FREE_RESPONSES_PATH ? "responses" : "chat")
     return dispatchFreeCompletion({ config, store, fetch: dependencies.fetch, principal: auth.principal,
-      prepared, signal, controller })
+      prepared, signal, controller, request: c.req.raw })
   }))
   app.all("/api/anonymous", () => desktopFreeGateError(404, "not_found"))
   app.all("/api/anonymous/*", () => desktopFreeGateError(404, "not_found"))

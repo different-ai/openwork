@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { randomUUID } from "node:crypto"
 
 export type StreamHooks = {
   chunk(value: Uint8Array): void
@@ -225,7 +225,7 @@ export async function readBoundedBody(request: Pick<Request, "body" | "signal">,
 }
 
 export function buildRequestId() {
-  return createHash("sha256").update(`${Date.now()}:${Math.random()}`).digest("hex").slice(0, 32)
+  return randomUUID().replaceAll("-", "")
 }
 
 export function isJsonContentType(contentType: string | null) {
