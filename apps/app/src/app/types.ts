@@ -28,6 +28,8 @@ export type SidebarSessionItem = {
   time?: {
     updated?: number | null;
     created?: number | null;
+    busy?: number | null;
+    idle?: number | null;
     archived?: number | null;
   };
   directory?: string | null;

@@ -590,6 +590,8 @@ export function engineCanArchive(version: string | undefined): boolean {
   return major > 2 || (major === 2 && Number(match[2]) >= 1);
 }
 
+type OpenworkSessionTime = Session["time"] & { busy?: number; idle?: number };
+
 function mapV2Session(value: unknown, directory: string | undefined, eventCreated?: number, showArchived = false): Session | null {
   const data = responseData(value);
   if (!isRecord(data)) return null;
@@ -601,6 +603,15 @@ function mapV2Session(value: unknown, directory: string | undefined, eventCreate
   const created = readNumber(time, "created") ?? readNumber(source, "created") ?? eventCreated ?? 0;
   const updated = readNumber(time, "updated") ?? readNumber(source, "updated") ?? created;
   const archived = showArchived ? readNumber(time, "archived") : undefined;
+  const busy = readNumber(time, "busy");
+  const idle = readNumber(time, "idle");
+  const mappedTime: OpenworkSessionTime = {
+    created,
+    updated,
+    ...(archived === undefined ? {} : { archived }),
+    ...(busy !== undefined && busy > 0 ? { busy } : {}),
+    ...(idle !== undefined && idle > 0 ? { idle } : {}),
+  };
   const parentID = readString(source, "parentID");
   const model = readRecord(source, "model");
   const modelID = readString(model, "id") ?? readString(model, "modelID");
@@ -615,7 +626,7 @@ function mapV2Session(value: unknown, directory: string | undefined, eventCreate
     directory: readString(source, "openworkHomeDirectory") ?? readString(source, "directory") ?? readString(location, "directory") ?? directory ?? "",
     title: readString(source, "title") || `New session - ${new Date(created).toISOString()}`,
     version: readString(source, "version") ?? "v2",
-    time: { created, updated, ...(archived === undefined ? {} : { archived }) },
+    time: mappedTime,
     ...(parentID ? { parentID } : {}),
     ...(providerID && modelID ? {
       model: { providerID, id: modelID, ...(variant ? { variant } : {}) },
