@@ -29,7 +29,7 @@ import { TextTechnicalDetails } from "./text-activity-details"
 import { splitSentence } from "@/lib/text-activity"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 
 type CapabilityCallLineProps = ChatToolReconnectCallbacks & {
   part: DynamicToolUIPart

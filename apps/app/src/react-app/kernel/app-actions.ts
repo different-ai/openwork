@@ -1,10 +1,34 @@
 import { z } from "zod";
 import { create } from "zustand";
 
-type ShortcutOs = "macos" | "other";
+export type ShortcutOs = "macos" | "other";
+
+export const MODIFIER_HOLD_BINDINGS = [
+  "Hold:AltRight",
+  "Hold:AltLeft",
+  "Hold:MetaRight",
+  "Hold:ControlLeft",
+  "Hold:ControlRight",
+] as const;
+export type ModifierHoldBinding = (typeof MODIFIER_HOLD_BINDINGS)[number];
+
+const MODIFIER_HOLD_SET: ReadonlySet<string> = new Set(MODIFIER_HOLD_BINDINGS);
+
+export function isModifierHoldBinding(binding: string): binding is ModifierHoldBinding {
+  return MODIFIER_HOLD_SET.has(binding);
+}
+
+export function isModifierHoldSupportedOnOs(binding: ModifierHoldBinding, os: ShortcutOs): boolean {
+  if (os === "macos") return true;
+  return binding === "Hold:ControlRight";
+}
 
 export const ACTION_SHORTCUTS_STORAGE_KEY = "openwork.shortcuts.actions.v1";
 export const APP_ACTION_EVENT = "openwork:app-action";
+export const DICTATION_HOLD_EVENT = "openwork:dictation-hold";
+
+export type DictationHoldPhase = "start" | "end" | "cancel";
+export type DictationHoldDetail = { phase: DictationHoldPhase; holdId: number };
 
 export const APP_ACTION_IDS = [
   "command-palette.toggle",
@@ -16,6 +40,7 @@ export const APP_ACTION_IDS = [
   "panel.toggle",
   "browser.open",
   "dictation.toggle",
+  "dictation.hold",
   "settings.computer",
 ] as const;
 
@@ -27,6 +52,7 @@ export type AppActionDefinition = {
   keywords: string[];
   defaultKeys: string | null;
   fixedKeys?: { chord: string; source: string };
+  mode?: "trigger" | "hold";
 };
 
 export const APP_ACTIONS: readonly AppActionDefinition[] = [
@@ -39,6 +65,7 @@ export const APP_ACTIONS: readonly AppActionDefinition[] = [
   { id: "panel.toggle", label: "Show or hide right panel", keywords: ["right panel", "side panel", "files", "browser", "library"], defaultKeys: null },
   { id: "browser.open", label: "Open browser", keywords: ["browser", "web", "new tab", "website"], defaultKeys: null },
   { id: "dictation.toggle", label: "Start or stop dictation", keywords: ["microphone", "mic", "voice", "dictate", "speech", "talk"], defaultKeys: null },
+  { id: "dictation.hold", label: "Hold to dictate", keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
   { id: "settings.computer", label: "Computer use settings", keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
 ];
 
@@ -70,10 +97,15 @@ export function parseActionShortcuts(raw: unknown): ActionShortcutState {
   const overrides: Partial<Record<AppActionId, string | null>> = {};
   for (const [id, keys] of Object.entries(parsed.data.overrides)) {
     const known = appActionId.safeParse(id);
-    if (known.success) overrides[known.data] = keys;
+    if (!known.success) continue;
+    if (typeof keys === "string" && keys.startsWith("Hold:")) {
+      if (appActionDefinition(known.data).mode !== "hold" || !isModifierHoldBinding(keys)) continue;
+    }
+    overrides[known.data] = keys;
   }
   const seen = new Set<string>();
   const skills = parsed.data.skills.filter((entry) => {
+    if (entry.keys.startsWith("Hold:")) return false;
     if (seen.has(entry.keys) || seen.has(`id:${entry.id}`)) return false;
     seen.add(entry.keys);
     seen.add(`id:${entry.id}`);
@@ -92,10 +124,22 @@ export type ResolvedBindings = {
   silenced: Set<string>;
 };
 
-export function resolveActionBindings(state: ActionShortcutState): ResolvedBindings {
+export function isActionEnabled(
+  definition: AppActionDefinition,
+  options?: { pushToTalkEnabled?: boolean },
+): boolean {
+  if (definition.id === "dictation.hold" && options?.pushToTalkEnabled === false) return false;
+  return true;
+}
+
+export function resolveActionBindings(
+  state: ActionShortcutState,
+  options?: { pushToTalkEnabled?: boolean },
+): ResolvedBindings {
   const byChord = new Map<string, ShortcutTarget>();
   const silenced = new Set<string>();
   for (const definition of APP_ACTIONS) {
+    if (!isActionEnabled(definition, options)) continue;
     const keys = actionKeys(state, definition.id);
     if (definition.defaultKeys && keys !== definition.defaultKeys) silenced.add(definition.defaultKeys);
     if (keys && keys !== definition.defaultKeys) byChord.set(keys, { type: "app", actionId: definition.id });
@@ -106,25 +150,40 @@ export function resolveActionBindings(state: ActionShortcutState): ResolvedBindi
 }
 
 const EDITING_KEYS = new Set(["A", "C", "V", "X", "Z", "Y", "Q", "W", "H", "M", "F", "R", "T", "L", "P", "S", "O", "=", "-", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "Backspace", "Delete", "Enter", "Tab", "Escape"]);
+const HOLD_RESERVED_KEYS = new Set(["Escape", "Enter", "Tab", "Backspace", "Delete"]);
 
 export type ActionChordProblem =
   | { kind: "needs_modifier" }
+  | { kind: "unsupported_modifier" }
   | { kind: "reserved" }
   | { kind: "taken"; label: string };
 
-export function actionChordProblem(input: {
-  chord: string;
-  state: ActionShortcutState;
-  takenElsewhere: ReadonlyArray<{ chord: string; label: string }>;
-  ignore: { actionId?: AppActionId; skillId?: string };
-}): ActionChordProblem | null {
-  const parts = input.chord.split("+").filter(Boolean);
-  const key = parts.pop() ?? "";
-  const modifiers = new Set(parts);
-  if (!key || (!modifiers.has("Mod") && !modifiers.has("Ctrl"))) return { kind: "needs_modifier" };
-  const onlyPrimary = !modifiers.has("Alt") && !modifiers.has("Shift");
-  if (onlyPrimary && EDITING_KEYS.has(key)) return { kind: "reserved" };
+export function actionChordProblem(
+  input: {
+    chord: string;
+    state: ActionShortcutState;
+    takenElsewhere: ReadonlyArray<{ chord: string; label: string }>;
+    ignore: { actionId?: AppActionId; skillId?: string };
+  },
+  options?: { pushToTalkEnabled?: boolean; os?: ShortcutOs },
+): ActionChordProblem | null {
+  const targetDefinition = input.ignore.actionId ? appActionDefinition(input.ignore.actionId) : null;
+  if (isModifierHoldBinding(input.chord)) {
+    if (targetDefinition?.mode !== "hold") return { kind: "needs_modifier" };
+    if (options?.os && !isModifierHoldSupportedOnOs(input.chord, options.os)) {
+      return { kind: "unsupported_modifier" };
+    }
+  } else {
+    const parts = input.chord.split("+").filter(Boolean);
+    const key = parts.pop() ?? "";
+    const modifiers = new Set(parts);
+    if (!key || (!modifiers.has("Mod") && !modifiers.has("Ctrl"))) return { kind: "needs_modifier" };
+    if (targetDefinition?.mode === "hold" && HOLD_RESERVED_KEYS.has(key)) return { kind: "reserved" };
+    const onlyPrimary = !modifiers.has("Alt") && !modifiers.has("Shift");
+    if (onlyPrimary && EDITING_KEYS.has(key)) return { kind: "reserved" };
+  }
   for (const definition of APP_ACTIONS) {
+    if (!isActionEnabled(definition, options)) continue;
     if (definition.id === input.ignore.actionId) continue;
     if (actionKeys(input.state, definition.id) === input.chord || definition.fixedKeys?.chord === input.chord) {
       return { kind: "taken", label: definition.label };
@@ -140,6 +199,10 @@ export function actionChordProblemMessage(problem: ActionChordProblem, os: Short
   switch (problem.kind) {
     case "needs_modifier":
       return os === "macos" ? "Use ⌘ or ⌃ with a key, like ⌥⌘P." : "Use Ctrl with a key, like Ctrl+Alt+P.";
+    case "unsupported_modifier":
+      return os === "macos"
+        ? "Use Right ⌥, Left ⌥, Right ⌘, or ⌃ alone, or combine ⌘ or ⌃ with a key."
+        : "Use Right Ctrl alone, or combine Ctrl with a key.";
     case "reserved":
       return "That key is used for editing or switching sessions. Add ⌥ or ⇧.";
     case "taken":
@@ -226,4 +289,20 @@ export function appActionFromEvent(event: Event): ShortcutTarget | null {
     if (id.success) return { type: "app", actionId: id.data };
   }
   return null;
+}
+
+export function dispatchDictationHold(detail: DictationHoldDetail): boolean {
+  const event = new CustomEvent<DictationHoldDetail>(DICTATION_HOLD_EVENT, { detail, cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+export function dictationHoldFromEvent(event: Event): DictationHoldDetail | null {
+  if (!(event instanceof CustomEvent)) return null;
+  const detail: unknown = event.detail;
+  if (!detail || typeof detail !== "object" || !("phase" in detail) || !("holdId" in detail)) return null;
+  const { phase, holdId } = detail;
+  if (phase !== "start" && phase !== "end" && phase !== "cancel") return null;
+  if (typeof holdId !== "number" || !Number.isSafeInteger(holdId) || holdId <= 0) return null;
+  return { phase, holdId };
 }

@@ -218,6 +218,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user",
       description: "Returns the currently authenticated user and active session details for the caller.",
@@ -253,6 +254,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/orgs",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "List current user's organizations",
       description: "Lists the organizations visible to the current user and marks which organization is currently active.",
@@ -279,6 +281,8 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/sso-sign-in",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Users"],
       summary: "List current user's organization SSO sign-ins",
       description: "Lists the signed-in person's organizations that have ready SSO (enabled connection on a verified domain), with each organization's SSO sign-in URL and whether only SSO may sign in there. Used to confirm identity before sensitive changes; unlike the sign-in page's email preflight it includes SSO that is offered but not required.",
@@ -303,6 +307,8 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/invitations",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Users"],
       summary: "List current user's pending invitations",
       description: "Lists unexpired invitations sent to the signed-in person's verified email for organizations they have not joined yet. Always empty for an unverified email, whatever the deployment's verification setting. Accept one with POST /v1/orgs/invitations/accept.",
@@ -345,6 +351,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.post(
     "/v1/me/send-download-link",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Send current user the OpenWork desktop download link",
       description: "Emails the authenticated user a link to download the OpenWork desktop app.",
@@ -402,6 +409,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.patch(
     "/v1/me/profile",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Update current user profile",
       description: "Updates the signed-in user's display name.",
@@ -497,6 +505,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/prompts",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user's prompts",
       description: "Returns the system prompts that apply to the caller in their active organization, in the order desktops append them to OpenWork's instructions: prompts for everyone, then each of the caller's teams' prompts by team name, then prompts assigned to the caller. Desktops read it with their provider sync.",
@@ -574,9 +583,10 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/desktop-config",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user's desktop config",
-      description: "Returns the authenticated desktop app restrictions for the caller's active organization, including the caller's agent permissions as ordered OpenCode permission rules and the model new chats start with (defaultModel, applied by OpenCode v2 desktops only) when the organization has chosen one the caller can use. Computer use, Mac app scripting and outside-folder rules follow the organization's agent permission settings. X-OpenWork-Browser-Upload-Permissions: 1 clients receive browserUploadPermissions with the verified organization and member scope, and the organization's browser_upload rules. Older clients receive a conservative website block when an active managed upload rule cannot be enforced. X-OpenWork-Sandbox-Only: 1 clients receive the organization's host_execution rule (sandbox-only when it denies); other clients receive blocks for commands, file edits, outside folders, computer use, local MCP servers and websites while it is required, whether or not the sandbox rollout is on. Clients that send X-OpenWork-Sandbox-Modes: 1 also receive sandbox_opt_out rules for the Use OpenWork Sandbox requirement. Clients that send X-OpenWork-Mcp-Skill-Permissions: 1 also receive mcp_skill rules for skills from MCP servers.",
+      description: "Returns the authenticated desktop app restrictions for the caller's active organization, including the organization-scoped desktop update mode and the caller's agent permissions as ordered OpenCode permission rules and the model new chats start with (defaultModel, applied by OpenCode v2 desktops only) when the organization has chosen one the caller can use. Computer use, Mac app scripting and outside-folder rules follow the organization's agent permission settings. X-OpenWork-Browser-Upload-Permissions: 1 clients receive browserUploadPermissions with the verified organization and member scope, and the organization's browser_upload rules. Older clients receive a conservative website block when an active managed upload rule cannot be enforced. X-OpenWork-Sandbox-Only: 1 clients receive the organization's host_execution rule (sandbox-only when it denies); other clients receive blocks for commands, file edits, outside folders, computer use, local MCP servers and websites while it is required, whether or not the sandbox rollout is on. Clients that send X-OpenWork-Sandbox-Modes: 1 also receive sandbox_opt_out rules for the Use OpenWork Sandbox requirement. Clients that send X-OpenWork-Mcp-Skill-Permissions: 1 also receive mcp_skill rules for skills from MCP servers.",
       responses: {
         200: jsonResponse("Current user desktop config returned successfully.", meDesktopConfigResponseSchema),
         401: jsonResponse("The caller must be signed in to read desktop config.", unauthorizedSchema),
@@ -637,6 +647,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
 
       return c.json({
         ...desktopPolicy,
+        desktopUpdatePolicy: { mode: metadata.desktopUpdateMode === "managed" ? "managed" : "in_app", organizationId: organization.id, memberId: currentMember.id },
         allowLocalModels: desktopPolicy.allowLocalModels,
         automationsEnabled: env.automations.enabled && (automations.desktop || automations.cloud),
         desktopAutomationsEnabled: automations.desktop,

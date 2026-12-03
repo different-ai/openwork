@@ -227,7 +227,7 @@ import {
   hasComposerAutoSend,
 } from "./composer-auto-send";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
-import { buildConnectorToolIdentities } from "@/react-app/domains/connections/connector-tool-identity";
+import { buildConnectorToolIdentities } from "@/react-app/kernel/connector-tool-identity";
 
 const NO_WAITING_FOLLOW_UPS: readonly string[] = [];
 
@@ -2733,6 +2733,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     await handleSend(undefined, true);
   }, [autoSending, handleQueue, handleSend, props.sessionId, sessionOwner]);
 
+  const reorderQueuedItems = useCallback((ids: string[]) => {
+    reorderQueuedDrafts(props.sessionId, ids);
+  }, [props.sessionId, reorderQueuedDrafts]);
+
   const removeQueuedDraft = useCallback((id: string) => {
     const target = queuedItems.find((item) => item.id === id);
     removeQueuedDraftFromStore(props.sessionId, id);
@@ -4173,8 +4177,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   <QueuedMessagesPanel
                     items={queuedItems}
                     onRemove={removeQueuedDraft}
-                    onSendNow={(id) => void sendQueuedDraftNow(id)}
-                    onReorder={(ids) => reorderQueuedDrafts(props.sessionId, ids)}
+                    onSendNow={sendQueuedDraftNow}
+                    onReorder={reorderQueuedItems}
                     onEdit={editQueuedDraft}
                     sending={sendingQueued}
                     sendingId={sendingQueuedId}

@@ -45,6 +45,7 @@ const noStore: MiddlewareHandler = async (c, next) => { c.header("cache-control"
 export function registerAdminSupportTriageRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>,
   { plainFetch }: { plainFetch?: typeof fetch } = {}) {
   app.get(`${root}/settings`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Get support triage settings",
     description: "Returns when support triage was turned on and whether the Plain key and the evaluation service are configured. The Plain key is never returned.",
@@ -54,6 +55,7 @@ export function registerAdminSupportTriageRoutes<T extends { Variables: AuthCont
   })
 
   app.put(`${root}/settings`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Update support triage settings",
     description: "Saves the Plain API key, or turns support triage on or off. Turning it on starts triage only for threads created after that moment. Clearing the Plain key turns triage off.",
@@ -77,6 +79,7 @@ export function registerAdminSupportTriageRoutes<T extends { Variables: AuthCont
   })
 
   app.post(`${root}/plain/test`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Test the Plain connection",
     description: "Checks that the given Plain API key, or the saved one, reaches a Plain workspace. It doesn't check write permissions.",
@@ -100,6 +103,7 @@ export function registerAdminSupportTriageRoutes<T extends { Variables: AuthCont
   })
 
   app.get(`${root}/threads`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "List triaged support threads",
     description: "Lists the Plain threads support triage has seen, newest first, with their category, processing status and a link to the thread in Plain. Filter by category to find threads that need review.",

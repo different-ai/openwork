@@ -28,6 +28,7 @@ export function registerDeprecatedMemoryRoutes<T extends { Variables: AuthContex
   app.get(
     "/v1/memory",
     describeRoute({
+      "x-mcp": false,
       tags: ["Deprecated"],
       deprecated: true,
       summary: "List saved memories (removed feature)",
@@ -44,6 +45,7 @@ export function registerDeprecatedMemoryRoutes<T extends { Variables: AuthContex
   app.get(
     "/v1/memory/search",
     describeRoute({
+      "x-mcp": false,
       tags: ["Deprecated"],
       deprecated: true,
       summary: "Search saved memories (removed feature)",
@@ -60,6 +62,7 @@ export function registerDeprecatedMemoryRoutes<T extends { Variables: AuthContex
   app.delete(
     "/v1/memory/:id",
     describeRoute({
+      "x-mcp": false,
       tags: ["Deprecated"],
       deprecated: true,
       summary: "Delete a saved memory (removed feature)",
@@ -76,6 +79,7 @@ export function registerDeprecatedMemoryRoutes<T extends { Variables: AuthContex
   app.post(
     "/v1/memory",
     describeRoute({
+      "x-mcp": false,
       tags: ["Deprecated"],
       security: [],
       deprecated: true,

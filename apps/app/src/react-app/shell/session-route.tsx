@@ -3046,9 +3046,10 @@ export function SessionRoute() {
     else apply();
   }, [local.prefs.defaultModel, modelPicker.actionOptions, modelVariantValue, newTaskModel, newTaskVariant, changeNewTaskModel, resolveModelAvailability]);
   applyModelShortcutRef.current = applyModelShortcut;
+  const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
   const runShortcutTargetRef = useRef<(target: ShortcutTarget) => void>(() => {});
   const runShortcutTarget = useCallback((target: ShortcutTarget) => runShortcutTargetRef.current(target), []);
-  useModelShortcutKeys(applyModelShortcut, runShortcutTarget);
+  useModelShortcutKeys(applyModelShortcut, runShortcutTarget, { pushToTalkEnabled });
 
   const toggleFastMode = useCallback(() => {
     const target = captureFavoriteModelTarget(useWorkbenchStore.getState(), favoriteModelScope.current);

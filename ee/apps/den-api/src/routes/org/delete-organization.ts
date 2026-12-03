@@ -424,6 +424,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
     "/v1/org",
     orgRoleRoute(["owner"]),
     describeRoute({
+      "x-mcp": false,
       tags: ["Organizations"],
       summary: "Delete organization",
       description: "Permanently deletes the active organization and its organization-scoped data. Owners must have a fresh privileged session.",

@@ -131,6 +131,7 @@ export function registerAdminOpportunitiesRoute<T extends { Variables: AuthConte
   registerAdminOpportunityAccountRoutes(app)
   registerAdminSignupCompaniesRoute(app)
   app.get("/v1/admin/opportunities", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Find organizations with observed app adoption",
     description: "Platform-admin-only, server-paginated organization signals. Defaults to two joined human users and observed organization-scoped telemetry in the last 30 days, most recent first. Company-email signals use verified addresses excluding known personal providers; they do not establish employment. Cloud setup counts active, non-deleted skill and MCP metadata. Billing is the stored plan tier and recorded subscription status; outreach is what platform admins recorded. Missing telemetry does not imply inactivity. No content, credentials, Stripe calls or external enrichment.",
     responses: { 200: jsonResponse("Organization opportunities returned.", adminOpportunitiesSchema),

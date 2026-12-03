@@ -119,6 +119,7 @@ import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/rea
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { CloudAccountView } from "@/react-app/domains/settings/pages/cloud-account-view";
 import {
   connectPluginsForComposer,
@@ -496,6 +497,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   routeWorkspaceIdRef.current = routeWorkspaceId;
   const local = useLocal();
   const platform = usePlatform();
+  const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
   const checkDesktopRestriction = useCheckDesktopRestriction();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
@@ -2720,6 +2722,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             baseUrl={chatEngine.baseUrl}
             pickerOptions={modelPicker.options}
             directory={selectedWorkspaceRoot}
+            pushToTalkEnabled={pushToTalkEnabled}
             onOpenProviders={() => navigateSettingsPath("ai")}
           />
         );

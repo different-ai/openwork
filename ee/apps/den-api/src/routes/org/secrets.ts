@@ -211,6 +211,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.get(
     base,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "listOrganizationSecrets",
       summary: "List write-only organization secrets",
@@ -236,6 +237,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     base,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "createOrganizationSecret",
       summary: "Store a write-only organization secret",
@@ -285,6 +287,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.get(
     `${base}/:secretId`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "getOrganizationSecret",
       summary: "Read metadata, blind-use principals, and rules of one secret",
@@ -312,6 +315,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.put(
     `${base}/:secretId/value`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "rotateOrganizationSecretValue",
       summary: "Replace the value of an existing secret",
@@ -349,6 +353,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.delete(
     `${base}/:secretId`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "deleteOrganizationSecret",
       summary: "Remove an organization secret",
@@ -381,6 +386,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     `${base}/:secretId/blind-use`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "allowOrganizationSecretBlindUse",
       summary: "Allow blind use of a secret for everyone, teams, members, or agents",
@@ -421,6 +427,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     `${base}/:secretId/blind-use/revoke`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "revokeOrganizationSecretBlindUse",
       summary: "Revoke blind use of a secret",
@@ -459,6 +466,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.put(
     `${base}/:secretId/rules`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "setOrganizationSecretRule",
       summary: "Set an Allow, Ask, or Block rule for a secret",
@@ -498,6 +506,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.delete(
     `${base}/:secretId/rules/:subjectKind/:subjectId`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "deleteOrganizationSecretRule",
       summary: "Clear an Allow, Ask, or Block rule on a secret",
@@ -533,6 +542,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     `${base}/:secretId/http-request`,
     describeRoute({
+      "x-mcp": false,
       tags: ["Secrets"],
       operationId: "brokerHttpRequestWithOrganizationSecret",
       summary: "Send an HTTPS request with an API key added in OpenWork Cloud",

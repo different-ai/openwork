@@ -29,8 +29,8 @@ const sentSchema = z.object({ sent: z.literal(true) }).meta({ ref: "CloudCodingE
 const errorSchema = z.object({ error: z.string(), message: z.string() })
 type Outcome = (typeof CLOUD_CODING_CALLBACK_OUTCOMES)[number]
 
-function docs(summary: string, description: string, schema?: z.ZodType) {
-  return describeRoute({ tags: ["Organizations"], summary, description, responses: {
+function docs(summary: string, description: string, schema?: z.ZodType, mcpReason?: string) {
+  return describeRoute({ "x-mcp": mcpReason === undefined, "x-mcp-reason": mcpReason, tags: ["Organizations"], summary, description, responses: {
     ...(schema ? { 200: jsonResponse(summary, schema) } : { 204: emptyResponse(summary) }),
     400: jsonResponse("Check the information you entered.", invalidRequestSchema),
     401: jsonResponse("Sign in to continue.", unauthorizedSchema),
@@ -116,7 +116,7 @@ export function registerCloudCodingRoutes<T extends { Variables: OrgRouteVariabl
     return c.json(await cloudCodingOverview({ ...input, canManage: true }))
   })
 
-  app.post("/v1/cloud-coding/github/install/start", docs("Start connecting GitHub", "Connects an existing installation when possible or returns the address of the next GitHub setup step.", cloudCodingRedirectSchema), noStore, orgMemberRoute(), feature, manage, jsonValidator(cloudCodingInstallStartInputSchema), async c => {
+  app.post("/v1/cloud-coding/github/install/start", docs("Start connecting GitHub", "Connects an existing installation when possible or returns the address of the next GitHub setup step.", cloudCodingRedirectSchema, "github_browser_flow"), noStore, orgMemberRoute(), feature, manage, jsonValidator(cloudCodingInstallStartInputSchema), async c => {
     const config = cloudCodingAppConfig()
     if (!config) return notConfigured(c)
     const input = actor(c.get("organizationContext"))
@@ -163,7 +163,7 @@ export function registerCloudCodingRoutes<T extends { Variables: OrgRouteVariabl
     return c.json(await cloudCodingOverview({ ...input, canManage: true }))
   })
 
-  app.post("/v1/cloud-coding/github/link/start", docs("Start linking your GitHub account", "Returns the GitHub authorization page for the signed-in member.", cloudCodingRedirectSchema), noStore, orgMemberRoute(), feature, async c => {
+  app.post("/v1/cloud-coding/github/link/start", docs("Start linking your GitHub account", "Returns the GitHub authorization page for the signed-in member.", cloudCodingRedirectSchema, "github_browser_flow"), noStore, orgMemberRoute(), feature, async c => {
     const input = actor(c.get("organizationContext"))
     const { readiness } = await getCloudCodingReadiness(input)
     const config = cloudCodingAppConfig()
@@ -181,7 +181,7 @@ export function registerCloudCodingRoutes<T extends { Variables: OrgRouteVariabl
     return c.body(null, 204)
   })
 
-  app.post(callbackPath, docs("Finish GitHub authorization", "Completes GitHub authorization for the signed-in member and organization that started it.", cloudCodingGithubCallbackResultSchema), noStore, orgMemberRoute(), feature, jsonValidator(cloudCodingGithubCallbackInputSchema), async c => {
+  app.post(callbackPath, docs("Finish GitHub authorization", "Completes GitHub authorization for the signed-in member and organization that started it.", cloudCodingGithubCallbackResultSchema, "github_browser_flow"), noStore, orgMemberRoute(), feature, jsonValidator(cloudCodingGithubCallbackInputSchema), async c => {
     const session = c.get("session")
     if (!session || session.id === "mcp_internal" || c.get("apiKey")) {
       return c.json({ error: "unauthorized", message: "Sign in to OpenWork to finish linking GitHub." }, 401)
@@ -233,7 +233,7 @@ export function registerCloudCodingRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ sent: true })
   })
 
-  app.post("/v1/cloud-coding/admin-requests", docs("Ask an admin for Cloud coding access", "Emails the organization’s owners and admins on behalf of the signed-in member.", sentSchema), noStore, orgMemberRoute(), feature, async c => {
+  app.post("/v1/cloud-coding/admin-requests", docs("Ask an admin for Cloud coding access", "Emails the organization’s owners and admins on behalf of the signed-in member.", sentSchema, "signed_in_member_only"), noStore, orgMemberRoute(), feature, async c => {
     const input = actor(c.get("organizationContext"))
     if (!await sendCloudCodingAdminRequest(input)) return c.json({ error: "admin_not_found", message: "No organization admin is available to receive your request." }, 409)
     await db.transaction(tx => recordCloudCodingEvent(c, tx, "cloud_coding.admin_request.sent", input))

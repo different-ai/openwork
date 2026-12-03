@@ -234,14 +234,24 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
     const current = state.queuedDrafts[sessionId];
     if (!current || current.length === 0) return state;
     if (ids.length !== current.length) return state;
+    if (current.every((item, index) => item.id === ids[index])) return state;
     const byId = new Map(current.map((item) => [item.id, item]));
     const next: QueuedComposerItem[] = [];
     for (const id of ids) {
       const item = byId.get(id);
       if (!item) return state;
+      byId.delete(id);
       next.push(item);
     }
-    return { queuedDrafts: { ...state.queuedDrafts, [sessionId]: next } };
+    const requested = next.filter((item) => item.steer);
+    const pending = next.filter((item) => !item.steer);
+    const prioritized = [...requested, ...pending];
+    if (current.every((item, index) => item === prioritized[index])) return state;
+    for (const item of requested) queuedSteerOrder = Math.max(queuedSteerOrder, item.steer?.order ?? 0);
+    const reordered = prioritized.map((item) => item.steer
+      ? { ...item, steer: { ...item.steer, order: ++queuedSteerOrder } }
+      : item);
+    return { queuedDrafts: { ...state.queuedDrafts, [sessionId]: reordered } };
   }),
   clearQueuedDrafts: (sessionId) => set((state) => {
     if (!state.queuedDrafts[sessionId]) return state;
@@ -282,11 +292,15 @@ export function getComposerQueuedDrafts(state: ComposerStateStore, sessionId: st
   return state.queuedDrafts[sessionId] ?? EMPTY_QUEUED_DRAFTS;
 }
 
+export function splitQueuedDraftsByPriority(items: readonly QueuedComposerItem[]) {
+  const requested = items.filter((item) => item.steer).sort((left, right) => (left.steer?.order ?? 0) - (right.steer?.order ?? 0));
+  const pending = items.filter((item) => !item.steer);
+  return { requested, pending };
+}
+
 export function getNextComposerQueuedDraft(state: ComposerStateStore, sessionId: string, owner: string | undefined, generation: number): QueuedComposerItem | undefined {
-  const eligible = getComposerQueuedDrafts(state, sessionId).filter((item) =>
-    !item.steer || (item.steer.owner === owner && item.steer.generation === generation));
-  const requested = eligible.filter((item) => item.steer).sort((left, right) => (left.steer?.order ?? 0) - (right.steer?.order ?? 0));
-  return requested[0] ?? eligible[0];
+  const { requested, pending } = splitQueuedDraftsByPriority(getComposerQueuedDrafts(state, sessionId));
+  return requested.find((item) => item.steer?.owner === owner && item.steer?.generation === generation) ?? pending[0];
 }
 
 export function getComposerRevertMessageId(state: ComposerStateStore, sessionId: string): string | null {

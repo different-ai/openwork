@@ -36,7 +36,7 @@ export function useAppActionPaletteItems(input: {
       close();
       run(target);
     };
-    const actions = APP_ACTIONS.filter((definition) => !ALREADY_IN_PALETTE.has(definition.id))
+    const actions = APP_ACTIONS.filter((definition) => !ALREADY_IN_PALETTE.has(definition.id) && definition.mode !== "hold")
       .map<PaletteItem>((definition) => {
         const keys = actionKeys(state, definition.id) ?? definition.fixedKeys?.chord ?? null;
         const shortcut = keys ? formatChord(keys, os) : undefined;

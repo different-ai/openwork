@@ -884,6 +884,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.use("/api/auth/sso/saml2/callback/*", samlResponsePolicyMiddleware)
   app.use("/api/auth/sso/saml2/sp/acs/*", samlResponsePolicyMiddleware)
   const oauthAuthorizationServerMetadataRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OAuth authorization server metadata",
@@ -891,6 +892,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("Authorization server metadata (RFC 8414).", emptyObjectSchema) },
   })
   const openIdConfigurationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OpenID Connect discovery document",
@@ -898,6 +900,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("OpenID Connect discovery document.", emptyObjectSchema) },
   })
   const dynamicClientRegistrationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Register an OAuth client dynamically",
@@ -919,6 +922,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/api/auth/oauth2/authorize",
     describeRoute({
+      "x-mcp": false,
       tags: ["OAuth"],
       security: [],
       summary: "Start an OAuth authorization request",
@@ -942,6 +946,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/bootstrap/status",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Check initial administrator bootstrap availability",
@@ -960,6 +965,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.post(
     "/v1/auth/bootstrap/verify",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Verify an initial administrator setup code",
@@ -1000,6 +1006,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/sso-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "List an organization's SSO sign-in options",
@@ -1034,6 +1041,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/login-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Resolve deterministic login option",
