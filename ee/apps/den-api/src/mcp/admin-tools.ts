@@ -1,13 +1,13 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
-import { eq, or, sql, type SQL } from "@openwork-ee/den-db/drizzle"
-import { OrganizationTable } from "@openwork-ee/den-db/schema"
+import { and, eq, isNull, or, sql, type SQL } from "@openwork-ee/den-db/drizzle"
+import { MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { z } from "zod"
 import { db } from "../db.js"
 import { getDesktopReleaseMetadata } from "../desktop-releases.js"
 import { env } from "../env.js"
 import { adminOrganizationPlanInputSchema, setOrganizationPlanByAdmin } from "../admin-organization-plan.js"
-import { readFeatureRollouts } from "@openwork-ee/den-db/organization-features"
-import { updateFeatureRollout, updateOrganizationFeatureOverrides } from "../features.js"
+import { readFeatureRollouts, readMemberFeatureOverrides, readOrganizationFeatureOverrides } from "@openwork-ee/den-db/organization-features"
+import { updateFeatureRollout, updateMemberFeatureOverrides, updateOrganizationFeatureOverrides } from "../features.js"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { SANDBOX_MAX_CREDIT_USD, SANDBOX_MAX_DAYS, SANDBOX_MAX_MEMBERS, SANDBOX_MAX_MODELS, sandboxCreateInputSchema } from "@openwork/types/den/sandbox-organizations"
 import { closeSandbox, createSandbox, extendSandbox, listSandboxes, sandboxDefaults, setSandboxCredit } from "../sandbox-organizations.js"
@@ -31,7 +31,7 @@ import { buildRetentionCohorts } from "../admin-metrics/definitions.js"
 import { readTaskUserWindows } from "../admin-metrics/metrics.js"
 import { normalizeRows } from "../admin-metrics/sql.js"
 
-export const DEN_ADMIN_MCP_VERSION = "0.12.0"
+export const DEN_ADMIN_MCP_VERSION = "0.13.0"
 
 const QUERY_TIMEOUT_MS = 15_000
 const DATABASE_TIME_LIMIT_MS = QUERY_TIMEOUT_MS - 1_000
@@ -471,6 +471,63 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
             rollouts: await readFeatureRollouts(db),
             overrides,
           }).enabled,
+        }
+      }),
+  )
+
+  server.registerTool(
+    "den_set_member_capability",
+    {
+      description:
+        "Admin write tool: turn one feature on or off for one active organization member, without changing the organization or other members. enabled=null clears the member override to inherit the organization state, including for unavailable features. Deployment restrictions, kill switches and operator locks still win. bedrockGuardrails and toolPermissions are organization policies: use den_set_org_capability for non-null settings. Returns the effective state, member override and inherited organization state.",
+      inputSchema: z.object({
+        organizationId: z.string().refine((value) => isDenTypeId("organization", value), "Invalid organization id").describe("Organization id, e.g. org_..."),
+        memberId: z.string().refine((value) => isDenTypeId("member", value), "Invalid member id").describe("Active organization membership id, e.g. om_... (not a user id)"),
+        capability: featureKeySchema.describe("Feature to set (see packages/features/src/registry.ts)"),
+        enabled: z.boolean().nullable().describe("true or false, or null to inherit the organization setting"),
+      }),
+    },
+    async ({ organizationId, memberId, capability, enabled }) =>
+      writeScopeMissing("den_set_member_capability") ?? run(async () => {
+        const actor = requireAdmin()
+        if (enabled !== null && !featureAvailableOn(capability, env.features.deployment)) {
+          throw new Error(`${capability} is not part of this deployment.`)
+        }
+        const organizationOnly = capability === "bedrockGuardrails" || capability === "toolPermissions"
+        if (enabled !== null && organizationOnly) {
+          throw new Error(`${capability} is an organization policy. Use den_set_org_capability.`)
+        }
+        const orgId = normalizeDenTypeId("organization", organizationId)
+        const id = normalizeDenTypeId("member", memberId)
+        const [organization] = await db.select({ id: OrganizationTable.id, name: OrganizationTable.name, slug: OrganizationTable.slug })
+          .from(OrganizationTable).where(eq(OrganizationTable.id, orgId)).limit(1)
+        if (!organization) throw new Error(`No organization found for ${organizationId}`)
+        const activeMember = () => db.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+          eq(MemberTable.id, id), eq(MemberTable.organizationId, orgId), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false),
+        )).limit(1)
+        const [member] = await activeMember()
+        if (!member?.userId) throw new Error("Active organization member not found.")
+        await runPlatformAdminServiceAction("organization.member.capability.set", actor, organization, async () => {
+          const saved = await updateMemberFeatureOverrides({ organizationId: orgId, memberId: id, changes: { [capability]: enabled }, setByUserId: actor.userId })
+          if (!saved) throw new Error("Active organization member not found.")
+        })
+        const [currentMember] = await activeMember()
+        if (!currentMember?.userId) throw new Error("Active organization member not found.")
+        const [rollouts, overrides, memberOverrides] = await Promise.all([
+          readFeatureRollouts(db), readOrganizationFeatureOverrides(db, orgId), readMemberFeatureOverrides(db, orgId, currentMember.userId),
+        ])
+        const context = { ...env.features, rollouts, overrides }
+        const inherited = resolveFeature(capability, context)
+        const state = organizationOnly ? inherited : resolveFeature(capability, { ...context, memberOverrides })
+        return {
+          ok: true,
+          organization,
+          memberId: id,
+          capability,
+          ...state,
+          everyone: inherited.enabled,
+          override: memberOverrides[capability] ?? null,
+          inherited,
         }
       }),
   )

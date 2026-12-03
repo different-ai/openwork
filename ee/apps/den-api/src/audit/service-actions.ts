@@ -166,6 +166,11 @@ export const auditServiceActionDeclarations = [
     tools: ["den_set_org_capability", "admin:den_set_org_capability"], callSites: ["src/mcp/admin-tools.ts:den_set_org_capability → updateOrganizationFeatureOverrides"],
     notes: "Platform-admin MCP tool: sets or clears one organization feature override (organization_feature). Tenant is the verified argument organization; actor is the platform admin user. REST equivalent organization.capabilities.update. The deployment-wide den_set_feature_rollout tool changes no organization's data and is not a tenant service action (see the notes on PUT /v1/admin/features/:key).",
   },
+  {
+    action: "organization.member.capability.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
+    tools: ["den_set_member_capability", "admin:den_set_member_capability"], callSites: ["src/mcp/admin-tools.ts:den_set_member_capability → updateMemberFeatureOverrides"],
+    notes: "Platform-admin MCP tool: sets or clears one active member's feature override (member_feature). Tenant is the verified argument organization; actor is the platform admin user without a member id. Membership is revalidated under a transaction lock; feature_change records the target member, feature and setting. REST equivalent member.capabilities.update.",
+  },
 ] as const satisfies readonly AuditServiceActionDeclaration[]
 
 export type AuditServiceActionName = typeof auditServiceActionDeclarations[number]["action"]
