@@ -122,6 +122,7 @@ export async function removeMemberUsageAssignments(
     memberIds: readonly MemberId[]
     actorId?: MemberId | null
     now?: Date
+    removedMemberLabels?: ReadonlyMap<MemberId, ReadonlyArray<string | null | undefined>>
   },
 ): Promise<RemoveMemberUsageAssignmentsResult> {
   const uniqueMemberIds = [...new Set(input.memberIds)].sort()
@@ -263,7 +264,8 @@ export async function removeMemberUsageAssignments(
       if (!row.memberId || seenMembers.has(row.memberId)) continue
       seenMembers.add(row.memberId)
       const info = memberById.get(row.memberId)
-      const labels = [info?.userName, info?.userEmail, info?.invitationEmail]
+      const extraLabels = input.removedMemberLabels?.get(row.memberId) ?? []
+      const labels = [info?.userName, info?.userEmail, info?.invitationEmail, ...extraLabels]
       const active =
         !removingMemberIdSet.has(row.memberId) &&
         info !== undefined &&
