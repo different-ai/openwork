@@ -6,7 +6,7 @@ type SessionGroupLike = { workspace: { id: string }; sessions: readonly SessionL
 
 export function withSideChatActivity(
   statusById: Readonly<Record<string, string>>,
-  sideChats: Readonly<Record<string, WorkbenchSessionTab>>,
+  sideChats: Readonly<Record<string, readonly WorkbenchSessionTab[]>>,
   groups: readonly SessionGroupLike[],
 ): Readonly<Record<string, string>> {
   const activeIds = new Set(groups.flatMap((group) => group.sessions
@@ -16,11 +16,10 @@ export function withSideChatActivity(
   for (const group of groups) {
     for (const session of group.sessions) {
       if (isSessionArchived(session)) continue;
-      const chat = sideChats[workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })];
-      if (!chat || !activeIds.has(workbenchSessionKey(chat))) continue;
+      const chats = sideChats[workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })] ?? [];
       const own = statusById[session.id];
       if (own === "error" || isNeedsAttentionSessionStatus(own) || isActiveWorkSessionStatus(own)) continue;
-      if (!isActiveWorkSessionStatus(statusById[chat.sessionId])) continue;
+      if (!chats.some((chat) => activeIds.has(workbenchSessionKey(chat)) && isActiveWorkSessionStatus(statusById[chat.sessionId]))) continue;
       next ??= { ...statusById };
       next[session.id] = "thinking";
     }

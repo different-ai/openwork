@@ -10,13 +10,20 @@ const group = (workspaceId: string, ids: string[], archived: string[] = []) => (
   sessions: ids.map((id) => ({ id, title: id, time: archived.includes(id) ? { archived: 1 } : {} })),
 }) as Parameters<typeof withSideChatActivity>[2][number];
 const key = (workspaceId: string, sessionId: string) => JSON.stringify([workspaceId, sessionId]);
-const side = (workspaceId: string, sessionId: string) => ({ workspaceId, sessionId });
+const side = (workspaceId: string, sessionId: string) => [{ workspaceId, sessionId }];
 
 describe("side chat sidebar status", () => {
   test("an attached side chat's work shows on its idle main chat, across workspaces", () => {
     const groups = [group("a", ["main"]), group("b", ["side"])];
     expect(withSideChatActivity({ main: "idle", side: "responding" }, { [key("a", "main")]: side("b", "side") }, groups).main).toBe("thinking");
     expect(withSideChatActivity({ side: "thinking" }, { [key("a", "main")]: side("b", "side") }, groups).main).toBe("thinking");
+  });
+
+  test("work in any of several open side chats shows on the main chat", () => {
+    const groups = [group("a", ["main", "one", "two"])];
+    const chats = { [key("a", "main")]: [{ workspaceId: "a", sessionId: "one" }, { workspaceId: "a", sessionId: "two" }] };
+    expect(withSideChatActivity({ main: "idle", one: "idle", two: "responding" }, chats, groups).main).toBe("thinking");
+    expect(withSideChatActivity({ main: "idle", one: "idle", two: "idle" }, chats, groups).main).toBe("idle");
   });
 
   test("the main chat keeps its own work, error or request", () => {

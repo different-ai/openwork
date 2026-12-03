@@ -7,7 +7,7 @@ import { usePendingConversationStore } from "./pending-conversation-store";
 import { PendingConversationView } from "./pending-conversation";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { APP_ACTION_EVENT, appActionFromEvent } from "@/react-app/kernel/app-actions";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { usePanelRef } from "react-resizable-panels";
 import { DesktopUpdateButton } from "../../settings/state/desktop-updater-provider";
 import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Cloud, FileText, Laptop, Globe, Maximize2, MoreHorizontal, PanelRight, TextSearch, X, Zap } from "lucide-react";
@@ -56,7 +56,7 @@ import { Input } from "@/components/ui/input";
 import { ConfirmModal } from "../../../design-system/modals/confirm-modal";
 import { useDenAuth } from "../../cloud/den-auth-provider";
 import { panelSessionForChatItem, panelSessionForWorkbench } from "./workbench-panel-session";
-import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, SECONDARY_PANEL_ID } from "./workbench-panel-group";
+import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbench-panel-group";
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
@@ -132,7 +132,7 @@ import {
   type ConversationTabHistory,
   type ConversationHistoryDirection,
 } from "./conversation-tab-history";
-import { useRouteWorkbench, useWorkbenchStore, type WorkbenchSessionTab } from "./workbench-store";
+import { useRouteWorkbench, useWorkbenchStore, workbenchSideChatsOf, type WorkbenchSessionTab } from "./workbench-store";
 import { isSameWorkbenchSession } from "./workbench-store";
 import { ReactSessionRuntime } from "../sync/runtime-sync";
 import type { SessionWaitingKind } from "../status/session-activity-store";
@@ -512,7 +512,9 @@ export function SessionPage(props: SessionPageProps) {
     tabs: sessionTabs,
     secondary: splitSession,
     focusedPane: focusedWorkbenchPane,
+    sideChats: workbenchSideChats,
   } = useRouteWorkbench(workbenchInput);
+  const sidePanes = workbenchSideChatsOf({ sideChats: workbenchSideChats }, workbenchPrimary);
   const splitPanelOpen = useUiStateStore((state) => (
     splitSession ? state.sidePanelState[getSidePanelSessionKey(splitSession.sessionId)] != null : false
   ));
@@ -585,7 +587,6 @@ export function SessionPage(props: SessionPageProps) {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [sessionActionTarget, setSessionActionTarget] = useState<SessionActionTarget | null>(null);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
-  const pendingSideConversation = splitSession?.pendingConversationId ? pendingConversations[splitSession.pendingConversationId] : undefined;
   const [narrowPane, setNarrowPane] = useState<NarrowSessionPane>("chat");
   const narrowPaneNavigationRef = useRef<HTMLElement>(null);
   const artifactSurfaceVisible = Boolean(props.retainedArtifactSlot?.active)
@@ -596,6 +597,8 @@ export function SessionPage(props: SessionPageProps) {
   const openWorkbenchTab = useWorkbenchStore((state) => state.openTab);
   const setWorkbenchSplit = useWorkbenchStore((state) => state.setSplit);
   const focusWorkbenchPane = useWorkbenchStore((state) => state.focusPane);
+  const focusSideChat = useWorkbenchStore((state) => state.focusSideChat);
+  const removeSideChat = useWorkbenchStore((state) => state.removeSideChat);
   const historySessionId = props.historySessionId ?? props.selectedSessionId;
   const [conversationHistory, setConversationHistory] = useState(() => (
     createConversationTabHistory(props.selectedWorkspaceId, historySessionId)
@@ -1185,16 +1188,13 @@ export function SessionPage(props: SessionPageProps) {
     content: <SideQuestionPanel key={sideChatSessionId} sessionId={sideChatSessionId} endpoint={sideQuestionEndpoint} />,
     onOpen: () => showSideChatTab(sideChatSessionId),
   } : undefined, [sideChatSessionId, sideQuestionEndpoint]);
-  const splitWorkspaceTitle = splitSession
-    ? splitSession.workspaceTitle ?? workspaceTitleForId(props.sidebar.workspaceSessionGroups, splitSession.workspaceId)
-    : "";
-  const splitPaneRuntime: SessionPagePaneRuntime | null = (() => {
-    if (!splitSession) return null;
-    if (splitSession.workspaceId !== props.selectedWorkspaceId) {
-      return props.resolvePaneRuntime?.(splitSession) ?? {
+  const paneRuntimeFor = (pane: WorkbenchSessionTab): SessionPagePaneRuntime => {
+    const paneWorkspaceTitle = pane.workspaceTitle ?? workspaceTitleForId(props.sidebar.workspaceSessionGroups, pane.workspaceId);
+    if (pane.workspaceId !== props.selectedWorkspaceId) {
+      return props.resolvePaneRuntime?.(pane) ?? {
         status: "unavailable",
-        workspaceId: splitSession.workspaceId,
-        workspaceTitle: splitWorkspaceTitle,
+        workspaceId: pane.workspaceId,
+        workspaceTitle: paneWorkspaceTitle,
         message: "This workspace does not have a connected runtime.",
       };
     }
@@ -1207,8 +1207,8 @@ export function SessionPage(props: SessionPageProps) {
     ) {
       return {
         status: "ready",
-        workspaceId: splitSession.workspaceId,
-        workspaceTitle: splitWorkspaceTitle,
+        workspaceId: pane.workspaceId,
+        workspaceTitle: paneWorkspaceTitle,
         workspaceRoot: props.selectedWorkspaceRoot,
         workspaceType: props.selectedWorkspaceDisplay.workspaceType,
         runtimeWorkspaceId: props.runtimeWorkspaceId,
@@ -1221,11 +1221,15 @@ export function SessionPage(props: SessionPageProps) {
     }
     return {
       status: "unavailable",
-      workspaceId: splitSession.workspaceId,
-      workspaceTitle: splitWorkspaceTitle,
+      workspaceId: pane.workspaceId,
+      workspaceTitle: paneWorkspaceTitle,
       message: selectedWorkspaceErrorMessage || "This workspace is disconnected.",
     };
-  })();
+  };
+  const splitPaneRuntime = splitSession ? paneRuntimeFor(splitSession) : null;
+  const visibleSidePanes = isMobile
+    ? narrowPane === "split" && splitSession ? [splitSession] : []
+    : sidePanes;
   const narrowPaneOptions = useMemo<NarrowPaneOption[]>(() => {
     const options: NarrowPaneOption[] = [{ id: "chat", label: "Chat" }];
     if (splitSession) options.push({ id: "split", label: t("session_management.split_view") });
@@ -1289,7 +1293,8 @@ export function SessionPage(props: SessionPageProps) {
     openSessionReference(reference, workbench, {
       openTab: workbench.openTab,
       focusPane: workbench.focusPane,
-      setSplit: workbench.setSplit,
+      focusSideChat: workbench.focusSideChat,
+      navigateSplit: workbench.navigateSplit,
       onOpenSession: props.sidebar.onOpenSession,
     });
   }, [props.sidebar.onOpenSession]);
@@ -1298,11 +1303,131 @@ export function SessionPage(props: SessionPageProps) {
     setWorkbenchSplit(null);
   }, [setWorkbenchSplit]);
 
+  const expandSideChat = useCallback((pane: WorkbenchSessionTab) => {
+    if (pane.draftDestination) return;
+    removeSideChat(pane);
+    openSessionTab(pane.workspaceId, pane.sessionId);
+  }, [openSessionTab, removeSideChat]);
+
   const closePrimaryWorkbenchPane = useCallback(() => {
-    if (!splitSession || splitSession.draftDestination) return;
-    setWorkbenchSplit(null);
-    openSessionTab(splitSession.workspaceId, splitSession.sessionId);
-  }, [openSessionTab, setWorkbenchSplit, splitSession]);
+    if (splitSession) expandSideChat(splitSession);
+  }, [expandSideChat, splitSession]);
+
+  const navigateSideChat = useCallback((pane: WorkbenchSessionTab, target: { workspaceId: string; sessionId: string }) => {
+    const workbench = useWorkbenchStore.getState();
+    workbench.replaceSideChat(pane, target);
+    workbench.focusSideChat(target);
+  }, []);
+
+  const renderSideChatPane = (pane: WorkbenchSessionTab) => {
+    const paneRuntime = paneRuntimeFor(pane);
+    if (!paneRuntime) return null;
+    const paneFocused = activeWorkbenchPane === "secondary" && isSameWorkbenchSession(splitSession, pane);
+    const panePending = pane.pendingConversationId ? pendingConversations[pane.pendingConversationId] : undefined;
+    return (
+      <Fragment key={sideChatPanelId(pane)}>
+                        {!isMobile ? <ResizableHandle /> : null}
+                        <ResizablePanel
+                          id={sideChatPanelId(pane)}
+                          minSize={isMobile ? "0px" : "260px"}
+                          className="min-h-0 min-w-0"
+                          data-workbench-pane="secondary"
+                          data-workbench-workspace-id={pane.workspaceId}
+                          data-workbench-pane-focused={paneFocused ? "true" : undefined}
+                          onPointerDown={() => focusSideChat(pane)}
+                          onFocusCapture={() => focusSideChat(pane)}
+                        >
+                          <div className="flex h-full min-h-0 flex-col">
+                            <WorkbenchPaneHeader
+                              pane="secondary"
+                              session={pane}
+                              workspaceTitle={paneRuntime.workspaceTitle}
+                              showWorkspace={crossWorkspaceSplit}
+                              focused={paneFocused}
+                              onFocus={() => focusSideChat(pane)}
+                              onClose={() => removeSideChat(pane)}
+                              onExpand={pane.draftDestination ? undefined : () => expandSideChat(pane)}
+                              status={props.sidebar.sessionStatusById[pane.sessionId]}
+                              attentionLabel={props.sidebar.sessionAttentionLabelById?.[pane.sessionId]}
+                            />
+                            {panePending && panePending.scope === props.newTaskComposer?.draftScope ? (
+                              <PendingConversationView conversation={panePending} composer={props.newTaskComposer ?? null} />
+                            ) : pane.draftDestination && props.newTaskComposer ? (
+                              <div className="min-h-0 flex-1 overflow-y-auto py-6">
+                                <SessionEmptyHero
+                                  key={pane.sessionId}
+                                  providerCount={providerCount}
+                                  onRunTask={(prompt, attachments, handoff) => props.sidebar.onCreateTaskWithPrompt?.(pane.workspaceId, prompt, attachments, handoff)}
+                                  onOpenProviderAuth={props.onOpenProviderAuth}
+                                  composer={{
+                                    ...props.newTaskComposer,
+                                    draftOwnerKey: newSessionDraftOwnerKey(props.newTaskComposer.draftScope, pane.draftDestination),
+                                    draftSessionId: pane.sessionId,
+                                    destination: pane.draftDestination,
+                                  }}
+                                />
+                              </div>
+                            ) : paneRuntime.status === "ready" ? (
+                              <div className="min-h-0 flex-1">
+                                <SplitSessionSurface
+                                  {...paneRuntime.surface}
+                                  metadataCallbacks={props.createWorkspaceSessionMetadataCallbacks?.({
+                                    workspaceId: pane.workspaceId,
+                                    runtimeWorkspaceId: paneRuntime.runtimeWorkspaceId,
+                                    opencodeBaseUrl: paneRuntime.opencodeBaseUrl,
+                                    openworkToken: paneRuntime.openworkToken,
+                                  })}
+                                  client={paneRuntime.client}
+                                  environmentClient={paneRuntime.environmentClient}
+                                  workspaceId={paneRuntime.runtimeWorkspaceId}
+                                  workspaceRoot={paneRuntime.workspaceRoot}
+                                  sandboxBackend={paneRuntime.sandboxBackend}
+                                  sessionId={pane.sessionId}
+                                  archived={archivedInWorkspace(pane.workspaceId, pane.sessionId)}
+                                  onRestoreSession={async () => { await props.onArchiveSession?.(pane.sessionId, false, pane.workspaceId); }}
+                                  isControlTarget={paneFocused}
+                                  chatPane="secondary"
+                                  opencodeBaseUrl={paneRuntime.opencodeBaseUrl}
+                                  openworkToken={paneRuntime.openworkToken}
+                                  onOpenTarget={(target, options, sourceSessionId) => openTargetForRuntime({
+                                    client: paneRuntime.client,
+                                    runtimeWorkspaceId: paneRuntime.runtimeWorkspaceId,
+                                    workspaceRoot: paneRuntime.workspaceRoot,
+                                    workspaceType: paneRuntime.workspaceType,
+                                    sandboxBackend: paneRuntime.sandboxBackend,
+                                  }, target, options, sourceSessionId)}
+                                  sessionTitle={pane.title}
+                                  onOpenSubagentSession={(sessionId) => {
+                                    openWorkbenchTab({ workspaceId: pane.workspaceId, sessionId,
+                                      title: sessionTitleForId(props.sidebar.workspaceSessionGroups, sessionId, pane.workspaceId) });
+                                    navigateSideChat(pane, { workspaceId: pane.workspaceId, sessionId });
+                                  }}
+                                  onReturnToParent={() => {
+                                    const scope = JSON.stringify([paneRuntime.opencodeBaseUrl, paneRuntime.runtimeWorkspaceId, paneRuntime.surface.draftScope]);
+                                    const origin = childOrigin(scope, pane.sessionId);
+                                    const nativeParent = props.sidebar.workspaceSessionGroups.find(group => group.workspace.id === pane.workspaceId)?.sessions.find(session => session.id === pane.sessionId)?.parentID;
+                                    const parent = origin?.parentId ?? nativeParent;
+                                    if (parent) { openWorkbenchTab({ workspaceId: pane.workspaceId, sessionId: parent,
+                                      title: origin?.title ?? sessionTitleForId(props.sidebar.workspaceSessionGroups, parent, pane.workspaceId) });
+                                      navigateSideChat(pane, { workspaceId: pane.workspaceId, sessionId: parent }); }
+                                  }}
+                                />
+                              </div>
+                            ) : (
+                              <UnavailableWorkbenchPane
+                                workspaceTitle={paneRuntime.workspaceTitle}
+                                message={paneRuntime.message}
+                                onRetry={() => void Promise.resolve(
+                                  props.sidebar.onRetryWorkspace(paneRuntime.workspaceId),
+                                )}
+                                onClose={() => removeSideChat(pane)}
+                              />
+                            )}
+                          </div>
+                        </ResizablePanel>
+      </Fragment>
+    );
+  };
 
   const openSubagentSession = useCallback((sessionId: string) => {
     const workspaceId = props.runtimeWorkspaceId ?? props.selectedWorkspaceId;
@@ -1797,7 +1922,6 @@ export function SessionPage(props: SessionPageProps) {
           sessionAttentionLabelById={props.sidebar.sessionAttentionLabelById}
           sessionAttentionSourceById={props.sidebar.sessionAttentionSourceById}
           sessionAttentionKindById={props.sidebar.sessionAttentionKindById}
-          sessionTreeEnabled={true}
           connectingWorkspaceId={props.sidebar.connectingWorkspaceId}
           workspaceConnectionStateById={props.sidebar.workspaceConnectionStateById}
           newTaskDisabled={props.sidebar.newTaskDisabled}
@@ -1986,7 +2110,7 @@ export function SessionPage(props: SessionPageProps) {
                       props.surface.draftScope, reactSessionBaseUrl, props.runtimeWorkspaceId,
                     ]) : null}
                     primaryVisible={!isMobile || narrowPane === "chat"}
-                    secondaryVisible={Boolean(canRenderSplitSurface && splitSession && splitPaneRuntime && (!isMobile || narrowPane === "split"))}
+                    sidePaneIds={canRenderSplitSurface ? visibleSidePanes.map(sideChatPanelId) : []}
                   >
                     {!isMobile || narrowPane === "chat" ? (
                       <ResizablePanel
@@ -2048,111 +2172,7 @@ export function SessionPage(props: SessionPageProps) {
                       </div>
                       </ResizablePanel>
                     ) : null}
-                    {canRenderSplitSurface && splitSession && splitPaneRuntime && (!isMobile || narrowPane === "split") ? (
-                      <>
-                        {!isMobile ? <ResizableHandle /> : null}
-                        <ResizablePanel
-                          id={SECONDARY_PANEL_ID}
-                          minSize={isMobile ? "0px" : "320px"}
-                          className="min-h-0 min-w-0"
-                          data-workbench-pane="secondary"
-                          data-workbench-workspace-id={splitSession.workspaceId}
-                          data-workbench-pane-focused={activeWorkbenchPane === "secondary" ? "true" : undefined}
-                          onPointerDown={() => focusWorkbenchPane("secondary")}
-                          onFocusCapture={() => focusWorkbenchPane("secondary")}
-                        >
-                          <div className="flex h-full min-h-0 flex-col">
-                            <WorkbenchPaneHeader
-                              pane="secondary"
-                              session={splitSession}
-                              workspaceTitle={splitPaneRuntime.workspaceTitle}
-                              showWorkspace={crossWorkspaceSplit}
-                              focused={activeWorkbenchPane === "secondary"}
-                              onFocus={() => focusWorkbenchPane("secondary")}
-                              onClose={closeSecondaryWorkbenchPane}
-                              onExpand={splitSession.draftDestination ? undefined : closePrimaryWorkbenchPane}
-                              status={props.sidebar.sessionStatusById[splitSession.sessionId]}
-                              attentionLabel={props.sidebar.sessionAttentionLabelById?.[splitSession.sessionId]}
-                            />
-                            {pendingSideConversation && pendingSideConversation.scope === props.newTaskComposer?.draftScope ? (
-                              <PendingConversationView conversation={pendingSideConversation} composer={props.newTaskComposer ?? null} />
-                            ) : splitSession.draftDestination && props.newTaskComposer ? (
-                              <div className="min-h-0 flex-1 overflow-y-auto py-6">
-                                <SessionEmptyHero
-                                  key={splitSession.sessionId}
-                                  providerCount={providerCount}
-                                  onRunTask={(prompt, attachments, handoff) => props.sidebar.onCreateTaskWithPrompt?.(splitSession.workspaceId, prompt, attachments, handoff)}
-                                  onOpenProviderAuth={props.onOpenProviderAuth}
-                                  composer={{
-                                    ...props.newTaskComposer,
-                                    draftOwnerKey: newSessionDraftOwnerKey(props.newTaskComposer.draftScope, splitSession.draftDestination),
-                                    draftSessionId: splitSession.sessionId,
-                                    destination: splitSession.draftDestination,
-                                  }}
-                                />
-                              </div>
-                            ) : splitPaneRuntime.status === "ready" ? (
-                              <div className="min-h-0 flex-1">
-                                <SplitSessionSurface
-                                  {...splitPaneRuntime.surface}
-                                  metadataCallbacks={props.createWorkspaceSessionMetadataCallbacks?.({
-                                    workspaceId: splitSession.workspaceId,
-                                    runtimeWorkspaceId: splitPaneRuntime.runtimeWorkspaceId,
-                                    opencodeBaseUrl: splitPaneRuntime.opencodeBaseUrl,
-                                    openworkToken: splitPaneRuntime.openworkToken,
-                                  })}
-                                  client={splitPaneRuntime.client}
-                                  environmentClient={splitPaneRuntime.environmentClient}
-                                  workspaceId={splitPaneRuntime.runtimeWorkspaceId}
-                                  workspaceRoot={splitPaneRuntime.workspaceRoot}
-                                  sandboxBackend={splitPaneRuntime.sandboxBackend}
-                                  sessionId={splitSession.sessionId}
-                                  archived={archivedInWorkspace(splitSession.workspaceId, splitSession.sessionId)}
-                                  onRestoreSession={async () => { await props.onArchiveSession?.(splitSession.sessionId, false, splitSession.workspaceId); }}
-                                  isControlTarget={activeWorkbenchPane === "secondary"}
-                                  chatPane="secondary"
-                                  opencodeBaseUrl={splitPaneRuntime.opencodeBaseUrl}
-                                  openworkToken={splitPaneRuntime.openworkToken}
-                                  onOpenTarget={(target, options, sourceSessionId) => openTargetForRuntime({
-                                    client: splitPaneRuntime.client,
-                                    runtimeWorkspaceId: splitPaneRuntime.runtimeWorkspaceId,
-                                    workspaceRoot: splitPaneRuntime.workspaceRoot,
-                                    workspaceType: splitPaneRuntime.workspaceType,
-                                    sandboxBackend: splitPaneRuntime.sandboxBackend,
-                                  }, target, options, sourceSessionId)}
-                                  sessionTitle={splitSession.title}
-                                  onOpenSubagentSession={(sessionId) => {
-                                    openWorkbenchTab({ workspaceId: splitSession.workspaceId, sessionId,
-                                      title: sessionTitleForId(props.sidebar.workspaceSessionGroups, sessionId, splitSession.workspaceId) });
-                                    setWorkbenchSplit({ workspaceId: splitSession.workspaceId, sessionId });
-                                    focusWorkbenchPane("secondary");
-                                  }}
-                                  onReturnToParent={() => {
-                                    const scope = JSON.stringify([splitPaneRuntime.opencodeBaseUrl, splitPaneRuntime.runtimeWorkspaceId, splitPaneRuntime.surface.draftScope]);
-                                    const origin = childOrigin(scope, splitSession.sessionId);
-                                    const nativeParent = props.sidebar.workspaceSessionGroups.find(group => group.workspace.id === splitSession.workspaceId)?.sessions.find(session => session.id === splitSession.sessionId)?.parentID;
-                                    const parent = origin?.parentId ?? nativeParent;
-                                    if (parent) { openWorkbenchTab({ workspaceId: splitSession.workspaceId, sessionId: parent,
-                                      title: origin?.title ?? sessionTitleForId(props.sidebar.workspaceSessionGroups, parent, splitSession.workspaceId) });
-                                      setWorkbenchSplit({ workspaceId: splitSession.workspaceId, sessionId: parent });
-                                      focusWorkbenchPane("secondary"); }
-                                  }}
-                                />
-                              </div>
-                            ) : (
-                              <UnavailableWorkbenchPane
-                                workspaceTitle={splitPaneRuntime.workspaceTitle}
-                                message={splitPaneRuntime.message}
-                                onRetry={() => void Promise.resolve(
-                                  props.sidebar.onRetryWorkspace(splitPaneRuntime.workspaceId),
-                                )}
-                                onClose={closeSecondaryWorkbenchPane}
-                              />
-                            )}
-                          </div>
-                        </ResizablePanel>
-                      </>
-                    ) : null}
+                    {canRenderSplitSurface ? visibleSidePanes.map(renderSideChatPane) : null}
                   </WorkbenchPanelGroup>
                 </div>
               ) : null}
