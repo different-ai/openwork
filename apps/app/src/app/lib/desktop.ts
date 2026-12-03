@@ -46,6 +46,7 @@ import type {
   NukeManifestPreview,
   NukeOptions,
   NukeReceipt,
+  UpdaterEnvironment,
   WorkspaceList,
 } from "./desktop-types";
 import type {
@@ -182,17 +183,26 @@ declare global {
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         setChannel?: (channel: "stable" | "alpha") => Promise<{
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
           unsupportedOs?: boolean;
           minimumSystemVersion?: string | null;
           minimumMacOSVersion?: string | null;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -203,8 +213,8 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
+        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;

@@ -333,6 +333,10 @@ function canonicalizeSidecars(context) {
 
 async function afterPack(context) {
   verifyRuntimeDependencies(context);
+  const { buildEpoch } = JSON.parse(asar.extractFile(resolveAppAsarPath(context), asarLookupPath("electron/generated/openwork-build-info.json")).toString("utf8"));
+  if (typeof buildEpoch !== "string" || !Number.isFinite(Date.parse(buildEpoch)) || new Date(buildEpoch).toISOString() !== buildEpoch) {
+    throw new Error("Packaged build info must contain a valid build timestamp");
+  }
   canonicalizeSidecars(context);
   signComputerUseHelper(context);
   await signMicrosandboxRuntime(context);
