@@ -104,7 +104,7 @@ export function isOpenWorkTrueFoundryToken(name: string, providerTag: string): b
 }
 
 export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchImpl: TrueFoundryFetch = createInferenceEgressFetch()) {
-  type Options = { method?: "GET" | "POST" | "DELETE"; body?: JsonRecord; base?: "control" | "gateway" }
+  type Options = { method?: "GET" | "POST" | "DELETE"; body?: JsonRecord; base?: "control" | "gateway"; signal?: AbortSignal }
   async function request(path: string, key: string, options: Options = {}): Promise<{ status: number; body: unknown }> {
     const base = options.base === "gateway" ? endpoints.gatewayBaseUrl : endpoints.controlPlaneUrl
     let response: Response
@@ -114,7 +114,7 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
         headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(options.body ? { "content-type": "application/json" } : {}) },
         ...(options.body ? { body: JSON.stringify(options.body) } : {}),
         redirect: "error",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: options.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
     } catch {
       throw new TrueFoundryError("unreachable", "OpenWork could not reach TrueFoundry. Check the address and that it accepts connections from OpenWork.")
@@ -154,10 +154,26 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
 
   async function listVirtualModelTargets(adminKey: string): Promise<Map<string, readonly string[]>> {
     const path = "/api/svc/v1/provider-integrations?type=model&limit=1000"
-    const { status, body } = await request(path, adminKey)
-    if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) return new Map()
-    if (isRecord(body.pagination) && typeof body.pagination.total === "number" && body.pagination.total > body.data.length) return new Map()
-    return readVirtualModelTargets(body.data)
+    const aliases = new Map<string, readonly string[]>()
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    let offset = 0
+    let total: number | undefined
+    do {
+      const { status, body } = await request(offset ? `${path}&offset=${offset}` : path, adminKey, { signal })
+      if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) return new Map()
+      if (offset === 0 && body.pagination == null) {
+        addVirtualModelTargets(aliases, body.data)
+        return aliases
+      }
+      const page = body.pagination
+      if (!isRecord(page) || typeof page.total !== "number" || !Number.isSafeInteger(page.total)
+        || (page.offset != null && page.offset !== offset) || (total !== undefined && total !== page.total)) return new Map()
+      total = page.total
+      offset += body.data.length
+      if (offset > total || (!body.data.length && offset < total)) return new Map()
+      addVirtualModelTargets(aliases, body.data)
+    } while (offset < total)
+    return aliases
   }
 
   async function requireAdmin(adminKey: string): Promise<void> {
@@ -251,8 +267,7 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
 
 export type TrueFoundryClient = ReturnType<typeof createTrueFoundryClient>
 
-function readVirtualModelTargets(rows: readonly unknown[]): Map<string, readonly string[]> {
-  const aliases = new Map<string, readonly string[]>()
+function addVirtualModelTargets(aliases: Map<string, readonly string[]>, rows: readonly unknown[]): void {
   for (const row of rows) {
     if (!isRecord(row) || !isRecord(row.manifest) || row.manifest.type !== "integration/model/virtual") continue
     const manifest = row.manifest
@@ -275,7 +290,6 @@ function readVirtualModelTargets(rows: readonly unknown[]): Map<string, readonly
       if (id) aliases.set(id, aliases.has(id) || targets.length !== entries.length ? [] : targets)
     }
   }
-  return aliases
 }
 
 export async function planTrueFoundryCatalog(
