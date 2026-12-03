@@ -17,6 +17,12 @@ export type TeamNudgeEmailProps = {
   unsubscribeLink: string
 }
 
+export type SandboxTrialEndedEmailProps = {
+  organizationName: string
+  bookingLink?: string
+  unsubscribeLink: string
+}
+
 export function ClaimReminderEmail({ organizationName, claimLink, expiresAtLabel }: ClaimReminderEmailProps) {
   return (
     <ReminderLayout
@@ -56,6 +62,33 @@ export function TeamNudgeEmail({ organizationName, membersLink, mcpUrl, mcpDocsL
       <Text style={styles.fallback}>
         Using Claude, ChatGPT or Cursor as a team? Add <span style={styles.code}>{mcpUrl}</span> once as an organization connector and each person signs in with their OpenWork account. <Link href={mcpDocsLink} style={styles.inlineLink}>How to add it</Link>
       </Text>
+    </ReminderLayout>
+  )
+}
+
+export function SandboxTrialEndedEmail({ organizationName, bookingLink, unsubscribeLink }: SandboxTrialEndedEmailProps) {
+  return (
+    <ReminderLayout
+      preview={`The models included with ${organizationName} have stopped working`}
+      footer={
+        <>
+          You received this because you joined {organizationName} on OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from these reminders</Link>
+        </>
+      }
+    >
+      <Heading style={styles.heading}>Your {organizationName} trial has ended</Heading>
+      <Text style={styles.text}>
+        The models included with the trial have stopped working in <span style={styles.strong}>{organizationName}</span>. Your conversations, skills and settings are still there.
+      </Text>
+      {bookingLink ? (
+        <>
+          <Text style={styles.text}>Book a call and we&apos;ll set up what comes next with you.</Text>
+          <Button href={bookingLink} style={styles.button}>Book a call</Button>
+          <Fallback link={bookingLink} />
+        </>
+      ) : (
+        <Text style={styles.text}>Ask the person who set up your trial to reopen it.</Text>
+      )}
     </ReminderLayout>
   )
 }
