@@ -381,6 +381,23 @@ function parseOtelConfig(env: ObservabilityEnv): OTelObservabilityConfig {
   }
 }
 
+export function shouldRegisterSentryEsmLoaderHooks(env: ObservabilityEnv, random = Math.random): boolean {
+  const mode = envValue(env, "DEN_SENTRY_ESM_HOOK_MODE") ?? "always_on"
+  switch (mode) {
+    case "always_on":
+      return true
+    case "always_off":
+      return false
+    case "sampled": {
+      const key = "DEN_SENTRY_ESM_HOOK_SAMPLE_RATE"
+      const rate = parseUnitInterval(envValue(env, key) ?? "0.125", key)
+      return random() < rate
+    }
+    default:
+      throw new ObservabilityConfigError("must be always_on, always_off, or sampled", "DEN_SENTRY_ESM_HOOK_MODE")
+  }
+}
+
 function parseSentryConfig(env: ObservabilityEnv): SentryObservabilityConfig {
   const dsn = envValue(env, "SENTRY_DSN")
   if (dsn === undefined) {
