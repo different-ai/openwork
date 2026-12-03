@@ -128,6 +128,7 @@ export default {
   "composer.queued_send_now_hint": "Send this message now instead of waiting for the agent to finish",
   "composer.queued_send_requested": "Send requested",
   "composer.queued_reorder": "Drag to reorder",
+  "composer.queued_reorder_message": "Reorder queued message {position}",
   "composer.queued_edit": "Edit queued message",
   "composer.queue_restored_as_draft_one": "1 message waiting to be sent was kept as a draft during the restart. Review it and send it when you're ready.",
   "composer.queue_restored_as_draft_other": "{count} messages waiting to be sent were kept as a draft during the restart. Review them and send when you're ready.",

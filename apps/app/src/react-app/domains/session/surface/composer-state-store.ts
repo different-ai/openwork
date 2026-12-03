@@ -234,11 +234,13 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
     const current = state.queuedDrafts[sessionId];
     if (!current || current.length === 0) return state;
     if (ids.length !== current.length) return state;
+    if (current.every((item, index) => item.id === ids[index])) return state;
     const byId = new Map(current.map((item) => [item.id, item]));
     const next: QueuedComposerItem[] = [];
     for (const id of ids) {
       const item = byId.get(id);
       if (!item) return state;
+      byId.delete(id);
       next.push(item);
     }
     return { queuedDrafts: { ...state.queuedDrafts, [sessionId]: next } };
