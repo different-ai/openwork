@@ -11,8 +11,6 @@ import {
   type SessionListItem,
 } from "./utils";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 export type FeedEntry = {
   group: WorkspaceSessionGroup;
   session: SessionListItem;
@@ -115,6 +113,10 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   const midnight = new Date(context.now);
   midnight.setHours(0, 0, 0, 0);
   const today = midnight.getTime();
+  const yesterday = new Date(midnight);
+  yesterday.setDate(yesterday.getDate() - 1);
+  yesterday.setHours(0, 0, 0, 0);
+  const yesterdayStart = yesterday.getTime();
   const isActive = (sessionId: string) => {
     const status = context.statusById?.[sessionId];
     return isActiveWorkSessionStatus(status) || isNeedsAttentionSessionStatus(status) || context.unreadIds.has(sessionId);
@@ -125,7 +127,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
       return isActive(session.id) ? "active" : "inactive";
     }
     const at = timeOf(session);
-    return at >= today ? "today" : at >= today - DAY_MS ? "yesterday" : "earlier";
+    return at >= today ? "today" : at >= yesterdayStart ? "yesterday" : "earlier";
   };
   const bySection = new Map(SECTION_ORDER[context.groupBy].map((section): [FeedSection, FeedEntry[]] => [section, []]));
   for (const entry of listed) bySection.get(sectionOf(entry))?.push(entry);
