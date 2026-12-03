@@ -114,6 +114,7 @@ import {
 import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error";
 import { createSessionErrorUIMessage } from "@/react-app/domains/session/sync/usechat-adapter";
 import { TaskRecovery } from "@/components/chat/task-recovery";
+import { createFailureScenarioEvalMessages, createLiveFailureEvalMessages, FAILURE_SCENARIOS, isFailureScenario, LIVE_FAILURE_STEPS } from "./failure-scenario-eval-messages";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
@@ -1931,6 +1932,32 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
   }, [props.sessionId, setError]);
   useControlAction(props.isControlTarget ? seedSessionErrorControlAction : null);
+  const seedFailureScenarioControlAction = useMemo<OpenworkControlAction | null>(() => {
+    if (!import.meta.env.DEV) return null;
+
+    return {
+      id: "eval.failure_scenario.seed",
+      label: "Seed a failed or recovered turn",
+      description: "Dev-only eval hook that renders failed steps and session errors through the live transcript path.",
+      sideEffect: "mutation",
+      disabled: !props.sessionId,
+      args: [
+        { name: "scenario", type: "string", description: FAILURE_SCENARIOS.join(", ") },
+        { name: "step", type: "number", description: `For live: 1-${LIVE_FAILURE_STEPS} while running, higher once finished.` },
+      ],
+      execute: (args) => {
+        const scenario = args && typeof args === "object" && "scenario" in args ? args.scenario : null;
+        if (!isFailureScenario(scenario)) throw new Error(`Unsupported scenario: ${String(scenario)}`);
+        setError(null);
+        const step = args && typeof args === "object" && "step" in args && typeof args.step === "number" ? args.step : null;
+        const live = scenario === "live" && step !== null ? createLiveFailureEvalMessages(props.sessionId, step) : null;
+        setEvalMarkdownMessages(live?.messages ?? createFailureScenarioEvalMessages(props.sessionId, scenario));
+        useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, live?.running ? { type: "busy" } : { type: "idle" });
+        return { ok: true, scenario };
+      },
+    };
+  }, [props.sessionId, props.workspaceId, setError]);
+  useControlAction(props.isControlTarget ? seedFailureScenarioControlAction : null);
   const seedSessionLifecycleControlAction = useMemo<OpenworkControlAction | null>(() => {
     if (!import.meta.env.DEV) return null;
 
