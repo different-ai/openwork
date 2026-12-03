@@ -1538,7 +1538,7 @@ export const guides: Guide[] = [
     cards: [
       { icon: "migrate", title: "Compare OpenWork with Claude Cowork", link: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" } },
       { icon: "key", title: "Use Claude with your own key", link: { label: "Add an Anthropic API key", href: "/docs/start-here/connect-your-stack/add-anthropic-api-key" } },
-      { icon: "cpu", title: "Run an open-weight model", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
+      { icon: "cpu", title: "Run an open-weight model", link: { label: "Open-source Claude alternatives", href: "/alternatives/open-source-claude" } },
       { icon: "monitor", title: "Get the app", link: { label: "Download", href: "/download" } }
     ],
     faq: [

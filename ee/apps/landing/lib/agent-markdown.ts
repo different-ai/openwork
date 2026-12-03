@@ -3,6 +3,7 @@ import { shadowAiMarkdown } from "./shadow-ai"
 import { claudeCowork3pMarkdown } from "./claude-cowork-3p"
 import { claudeCoworkAlternativeMarkdown } from "./claude-cowork-alternative"
 import { claudeDesktopAlternativeMarkdown } from "./claude-desktop-alternative"
+import { openSourceClaudeMarkdown } from "./open-source-claude-alternatives"
 import { GUIDES_PATH, guideMarkdown, guidePath, guides, guidesIndexMarkdown } from "./guides"
 
 const home = `# OpenWork
@@ -386,6 +387,7 @@ export const agentMarkdown: Record<string, string> = {
   "/alternatives/claude-cowork": claudeCoworkAlternativeMarkdown,
   "/alternatives/claude-desktop": claudeDesktopAlternativeMarkdown,
   "/alternatives/claude-cowork-3p": claudeCowork3pMarkdown,
+  "/alternatives/open-source-claude": openSourceClaudeMarkdown,
   [GUIDES_PATH]: guidesIndexMarkdown(),
   ...Object.fromEntries(guides.map((guide) => [guidePath(guide), guideMarkdown(guide)])),
 }
