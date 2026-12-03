@@ -171,6 +171,8 @@ The current Windows NSIS package installs per user under `%LOCALAPPDATA%`. It do
 
 Configure update policy separately. Use Group Policy or a 64-bit Intune script or Remediation running as SYSTEM to set the `REG_SZ` value `OpenWorkUpdateMode` to `managed` under `HKLM\SOFTWARE\Policies\OpenWork`. There is no built-in Intune Policy CSP OMA-URI for this custom registry value. Prefer `HKLM` for enforcement: it takes precedence over `HKCU\SOFTWARE\Policies\OpenWork`, which is user-scoped and should not be relied on as tamper-resistant.
 
+`OpenWorkUpdateMode` must be a `REG_SZ` string. `REG_EXPAND_SZ` and `REG_DWORD` values do not apply a device policy, so OpenWork follows Den or its normal update behavior instead.
+
 Example `.reg` file (for Group Policy Preferences or imaging):
 
 ```reg

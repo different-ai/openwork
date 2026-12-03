@@ -168,14 +168,24 @@ function parseRegistryListing(stdout, registryPath) {
   return { children, policy };
 }
 
+async function listWindowsRegistry(regExe, registryPath, execReg, deadline) {
+  for (let attempt = 0; ; attempt++) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new Error("Windows registry read timed out");
+    try {
+      const { stdout } = await execReg(regExe, ["query", registryPath, "/reg:64"], {
+        timeout: Math.min(WINDOWS_REGISTRY_QUERY_TIMEOUT_MS, remaining), windowsHide: true,
+      });
+      return parseRegistryListing(stdout, registryPath);
+    } catch (error) {
+      if (attempt !== 0 || error?.killed !== true || error.signal !== "SIGTERM") throw error;
+    }
+  }
+}
+
 async function queryWindowsRegistry(regExe, registryPath, execReg, deadline) {
-  const remaining = deadline - performance.now();
-  if (remaining <= 0) throw new Error("Windows registry read timed out");
   try {
-    const { stdout } = await execReg(regExe, ["query", registryPath, "/reg:64"], {
-      timeout: Math.min(WINDOWS_REGISTRY_QUERY_TIMEOUT_MS, Math.ceil(remaining)), windowsHide: true,
-    });
-    return parseRegistryListing(stdout, registryPath);
+    return await listWindowsRegistry(regExe, registryPath, execReg, deadline);
   } catch (error) {
     const parentEnd = registryPath.lastIndexOf("\\");
     // Exit 1 is ambiguous. Only a successful ancestor listing can prove absence.

@@ -315,14 +315,51 @@ describe("readWindowsManagedUpdatePolicy", () => {
     assert.match(warnings[0], /blocking updates.*registry listing/);
   });
 
-  for (const [result, reason] of [
-    [Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" }), /timed out/],
+  it("retries a timeout once with the same key and uses the successful policy", async () => {
+    let attempts = 0;
+    const warnings = [];
+    const policy = await readWindowsManagedUpdatePolicy({
+      platform: "win32", warn: message => warnings.push(message),
+      execReg: async (_file, args) => {
+        assert.deepEqual(args, ["query", machine, "/reg:64"]);
+        if (++attempts === 1) throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" });
+        return { stdout: listing(machine, "    OpenWorkUpdateMode    REG_SZ    in_app") };
+      },
+    });
+    assert.equal(attempts, 2);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(policy, { managed: false, mode: "in_app", source: machine });
+  });
+
+  it("caps a retry to the time remaining in the shared read budget", async t => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const timeouts = [];
+    const policy = await readWindowsManagedUpdatePolicy({
+      platform: "win32", warn: () => {},
+      execReg: async (_file, args, options) => {
+        timeouts.push(options.timeout);
+        if (args[1] === machine) {
+          now = 4_000;
+          return { stdout: listing(machine) };
+        }
+        now += options.timeout;
+        throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" });
+      },
+    });
+    assert.deepEqual(timeouts, [1_500, 1_500, 500]);
+    assert.equal(now, 6_000);
+    assert.equal(policy.managed, true);
+  });
+
+  for (const [result, reason, attempts = 1] of [
+    [Object.assign(new Error("two consecutive timeouts"), { killed: true, signal: "SIGTERM" }), /timed out/, 2],
     [Object.assign(new Error("unexpected exit"), { code: 2 }), /read or validate/],
     ["unrecognized output", /read or validate/],
     [listing(machine, "    OpenWorkUpdateMode    damaged row"), /read or validate/],
   ]) {
     it(`blocks on ${result instanceof Error ? result.message : "garbled exit-0 output"}`, async () => {
-      const { policy, warnings } = await probe(new Map([[machine, result]]), [machine]);
+      const { policy, warnings } = await probe(new Map([[machine, result]]), Array(attempts).fill(machine));
       assert.equal(policy.managed, true);
       assert.match(warnings[0], reason);
     });
