@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import type { ModelsDevModel, ModelsDevProvider } from "./models-dev.js"
 
@@ -70,14 +71,16 @@ export function matchInProvider(name: string, models: readonly ModelsDevModel[])
   return null
 }
 
-export function matchTrueFoundryModel(id: string, providers: readonly ModelsDevProvider[]): { provider: ModelsDevProvider; model: ModelsDevModel } | null {
+export function matchTrueFoundryModel(id: string, providers: readonly ModelsDevProvider[], exact = false): { provider: ModelsDevProvider; model: ModelsDevModel } | null {
   const { account, model } = splitTrueFoundryModelId(id)
   if (!model) return null
   const byId = new Map(providers.map((provider) => [provider.id, provider]))
   for (const providerId of trueFoundrySearchOrder(account, providers)) {
     const provider = byId.get(providerId)
     if (!provider) continue
-    const found = matchInProvider(model, provider.models) ?? (account ? provider.models.find((entry) => entry.id === id) ?? null : null)
+    const found = exact
+      ? provider.models.find((entry) => entry.id === id || entry.id === model)
+      : matchInProvider(model, provider.models) ?? (account ? provider.models.find((entry) => entry.id === id) ?? null : null)
     if (found) return { provider, model: found }
   }
   return null
@@ -87,6 +90,20 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
   if (!match) return { id, name: id, tool_call: true, modalities: { input: ["text"], output: ["text"] } }
   const facts = Object.fromEntries([...COPIED_FACTS, ...PRICE_FACTS].flatMap((key) => match.model.config[key] === undefined ? [] : [[key, match.model.config[key]]]))
   return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, id, name: match.model.name }
+}
+
+// For a route, only advertise facts common to every verified target. Keep
+// the upstream alias as both the routing ID and a distinct picker label.
+export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
+  const base = trueFoundryModelConfig(id, null)
+  const configs = targets.map((target) => matchTrueFoundryModel(target, providers, true)?.model.config)
+  const first = configs[0]
+  if (!first || !configs.every((config) => config !== undefined)) return base
+  const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
+    const value = first[key]
+    return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
+  }))
+  return { ...base, tool_call: configs.every((config) => config.tool_call === true), ...common }
 }
 
 export function servedTrueFoundryModel<T extends { config: JsonRecord }>(model: T, trackUsageCosts: boolean): T {
