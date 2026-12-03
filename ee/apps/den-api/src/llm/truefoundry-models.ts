@@ -99,15 +99,12 @@ export function trueFoundryVirtualModelConfig(id: string, targets: readonly stri
     )
   })
   const configs = matches.flat()
-  const first = configs[0]
-  if (!first || matches.some((group) => group.length === 0)) {
-    return configs.some((config) => config.tool_call === false) ? { ...base, tool_call: false } : base
-  }
+  const first = matches.every((group) => group.length > 0) ? configs[0] : undefined
   const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
-    const value = first[key]
+    const value = first?.[key]
     return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
   }))
-  return { ...base, tool_call: configs.every((config) => config.tool_call === true), ...common }
+  return { ...base, ...common, tool_call: !configs.some((config) => config.tool_call === false) }
 }
 
 export function servedTrueFoundryModel<T extends { config: JsonRecord }>(model: T, trackUsageCosts: boolean): T {

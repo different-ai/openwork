@@ -97,14 +97,29 @@ test("does not request integration metadata for direct models", async () => {
   assert.equal(calls.length, 2)
 })
 
-test("an unresolved target cannot turn a text-only route into a tool-capable route", async () => {
+test("virtual routes keep tool calls available unless a matching model explicitly rules them out", async () => {
+  const modalities = { input: ["text"], output: ["text"] }
   const providers = [{ ...catalog[0]!, models: [
-    { id: "text-only", name: "Text only", config: { tool_call: false } },
+    { id: "supports-tools", name: "Supports tools", config: { modalities, tool_call: true } },
+    { id: "no-tools", name: "No tools", config: { modalities, tool_call: false } },
+    { id: "unspecified", name: "Unspecified", config: { modalities } },
   ] }]
-  for (const targets of [["openai/text-only", "custom/missing"], ["custom/missing", "openai/text-only"]]) {
-    const { client } = fixture([virtualRow("routes/chat")], [integration("chat", targets.map((target) => ({ target })))])
+  const cases: [string[], boolean][] = [
+    [["supports-tools"], true],
+    [["missing"], true],
+    [["supports-tools", "missing"], true],
+    [["unspecified"], true],
+    [["supports-tools", "unspecified"], true],
+    [["no-tools", "unspecified"], false],
+    [["no-tools", "supports-tools"], false],
+    [["no-tools", "missing"], false],
+    [["missing", "no-tools"], false],
+  ]
+  for (const [targets, expected] of cases) {
+    const { client } = fixture([virtualRow("routes/chat")], [integration("chat", targets.map((id) => ({ target: `account/${id}` })))])
     const [alias] = await planTrueFoundryCatalog(client, "admin-test-key", async () => providers)
-    assert.equal(alias?.config.tool_call, false)
+    assert.equal(alias?.id, "routes/chat")
+    assert.equal(alias?.config.tool_call, expected, targets.join(" + "))
   }
 })
 
