@@ -69,6 +69,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   mcp("ALL", "/mcp/public/apps/:appIdOrName", "mcp_public.app.server"),
   mcp("GET", "/mcp/.well-known/oauth-protected-resource", "mcp.protected_resource.read"),
   mcp("GET", "/mcp/agent/.well-known/oauth-protected-resource", "mcp_agent.protected_resource.read"),
+  mcp("GET", "/mcp/agent/connections/:connectionId/.well-known/oauth-protected-resource", "mcp_agent.connection.protected_resource.read"),
   mcp("GET", "/mcp/admin/.well-known/oauth-protected-resource", "mcp_admin.protected_resource.read"),
 
   operational("/", "service.root"),
@@ -84,6 +85,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   highVolume("/.well-known/oauth-protected-resource", "discovery.oauth_protected_resource.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/oauth-protected-resource/mcp", "discovery.oauth_protected_resource.mcp.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/oauth-protected-resource/mcp/agent", "discovery.oauth_protected_resource.mcp_agent.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/oauth-protected-resource/mcp/agent/connections/:connectionId", "discovery.oauth_protected_resource.mcp_agent_connection.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/oauth-protected-resource/mcp/admin", "discovery.oauth_protected_resource.mcp_admin.read", "platform.discovery", "discovery_document"),
   highVolume("/oauth/client-metadata.json", "discovery.oauth_client_metadata.read", "platform.discovery", "discovery_document"),
   highVolume("/docs", "api_docs.read", "platform.discovery", "api_document"),

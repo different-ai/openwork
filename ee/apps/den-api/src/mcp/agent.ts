@@ -19,7 +19,7 @@ import {
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { openworkCloudMcpConnectionActionSchema } from "@openwork/types/den/mcp-connection-action"
-import type { Hono } from "hono"
+import type { Context, Hono } from "hono"
 import type { RequestIdVariables } from "hono/request-id"
 import { z } from "zod"
 import { connectorCatalogSchema, type ConnectorCatalog } from "@openwork/types/connection-action-app"
@@ -35,6 +35,7 @@ import { AGENT_NOTE_PROGRESS_TOOL_NAME, AGENT_REMEMBER_TOOL_NAME, AGENT_UPDATE_S
 import { AGENT_CONNECTOR_REQUEST_TOOL_NAME, registerAgentConnectorRequestTool } from "./agent-connector-request.js"
 import { HARNESS_FEEDBACK_INSTRUCTIONS, harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getCatalog, protectedResourceMetadata, protectedResourceMetadataRoute } from "./index.js"
+import { MCP_CONNECTION_ID_PATTERN } from "./resource.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
 import { createScopedAgentMcpHttpHandlers, type AgentMcpAudience } from "./agent-http.js"
 import { remoteSessionDirectTools } from "./remote-session-tools.js"
@@ -522,6 +523,13 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     c.json(protectedResourceMetadata(c.req.raw, "agent")))
   app.get("/mcp/agent/.well-known/oauth-protected-resource", protectedResourceMetadataRoute("agent"), publicRoute, (c) =>
     c.json(protectedResourceMetadata(c.req.raw, "agent")))
+  const connectionMetadata = (c: Context) => {
+    const connectionId = c.req.param("connectionId") ?? ""
+    if (!MCP_CONNECTION_ID_PATTERN.test(connectionId)) return c.json({ error: "not_found" }, 404)
+    return c.json(protectedResourceMetadata(c.req.raw, "agent", connectionId))
+  }
+  app.get("/.well-known/oauth-protected-resource/mcp/agent/connections/:connectionId", protectedResourceMetadataRoute("agent"), publicRoute, connectionMetadata)
+  app.get("/mcp/agent/connections/:connectionId/.well-known/oauth-protected-resource", protectedResourceMetadataRoute("agent"), publicRoute, connectionMetadata)
 
   app.all("/mcp/agent", tokenRoute, async (c) => {
     const requestIdValue = c.get("requestId")

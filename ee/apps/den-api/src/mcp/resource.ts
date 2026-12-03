@@ -29,6 +29,17 @@ export function mcpEndpointResource(resource: string, endpoint: "agent" | "admin
   return `${resource.replace(/\/+$/, "")}/${endpoint}`
 }
 
+export const MCP_CONNECTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+export function mcpConnectionResource(agentResource: string, connectionId: string): string {
+  return `${agentResource.replace(/\/+$/, "")}/connections/${connectionId}`
+}
+
+export function mcpConnectionParentResource(resource: string): string | null {
+  const match = /^(.+\/agent)\/connections\/([^/]+)$/.exec(resource.replace(/\/+$/, ""))
+  return match?.[1] && match[2] && MCP_CONNECTION_ID_PATTERN.test(match[2]) ? match[1] : null
+}
+
 export function deriveDenMcpAgentResource(input: { apiPublicUrl: string | undefined; mcpResource: string }): string {
   const base = input.apiPublicUrl ? `${input.apiPublicUrl.replace(/\/+$/, "")}/mcp` : input.mcpResource
   return mcpEndpointResource(base, "agent")

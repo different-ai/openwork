@@ -65,6 +65,7 @@ export const MCP_CONSUMPTION_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "ALL", path: "/mcp/public/apps/:appIdOrName", reason: "An App marked public, consumed without sign-in: it serves only the App's current revision and has no tools, so it changes nothing. Marking an App public is an App write through create_app or update_app, audited at the service layer." },
   { method: "GET", path: "/mcp/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume /mcp." },
   { method: "GET", path: "/mcp/agent/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume /mcp/agent." },
+  { method: "GET", path: "/mcp/agent/connections/:connectionId/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume one connection or artifact address; it does not reveal whether the connection exists." },
   { method: "GET", path: "/mcp/admin/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume /mcp/admin." },
 ]
 
@@ -91,6 +92,7 @@ export const HIGH_VOLUME_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "GET", path: "/.well-known/oauth-protected-resource", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by OAuth and MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/agent", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/agent/connections/:connectionId", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata for one connection or artifact address, polled by MCP clients; it does not reveal whether the connection exists." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/admin", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
   { method: "GET", path: "/oauth/client-metadata.json", reason: "Not audited. Public static OAuth client metadata document." },
   { method: "GET", path: "/docs", reason: "Not audited. Public static API documentation page." },

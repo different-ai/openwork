@@ -20,7 +20,7 @@ import { db } from "../db.js"
 import { env } from "../env.js"
 import { publicRequestUrl } from "../request-url.js"
 import { DEN_JWT_SIGNING_ALGORITHM, getDenAuthIssuer } from "./jwt-policy.js"
-import { mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFromRequest, type McpResourceRoute } from "./resource.js"
+import { MCP_CONNECTION_ID_PATTERN, mcpConnectionResource, mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFromRequest, type McpResourceRoute } from "./resource.js"
 import { DEN_MCP_REQUESTED_SCOPE } from "./scopes.js"
 import { getMcpGrantLiveness } from "./grant-liveness.js"
 import { getMcpSessionLiveness } from "./session-liveness.js"
@@ -59,13 +59,16 @@ export function getMcpResourceUrl(request: Request) {
   return resolveMcpResourceFromRequest(publicRequestUrl(request).toString(), DEN_MCP_FIRST_PARTY_RESOURCES, DEN_MCP_RESOURCE)
 }
 
-export function getMcpResourceContext(request: Request, route: McpResourceRoute, requestId?: string): McpAuthResourceContext {
+export function getMcpResourceContext(request: Request, route: McpResourceRoute, requestId?: string, options: { connectionId?: string } = {}): McpAuthResourceContext {
   const parentResource = getMcpResourceUrl(request)
-  const resourceUrl = mcpRouteResource({
+  const routeResource = mcpRouteResource({
     route,
     parentResource,
     agentResource: DEN_MCP_OAUTH_RESOURCE,
   })
+  const resourceUrl = route === "agent" && options.connectionId && MCP_CONNECTION_ID_PATTERN.test(options.connectionId)
+    ? mcpConnectionResource(routeResource, options.connectionId)
+    : routeResource
   return {
     route,
     resourceUrl,

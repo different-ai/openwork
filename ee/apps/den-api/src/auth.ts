@@ -31,7 +31,7 @@ import {
   McpRefreshGrantRevokedError,
   type McpRefreshGrantRow,
 } from "./mcp/refresh-grant-liveness.js";
-import { deriveDenMcpAgentResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
+import { deriveDenMcpAgentResource, deriveDenMcpResource, mcpConnectionParentResource, mcpEndpointResource } from "./mcp/resource.js";
 import { getDenAuthIssuer, getDenJwtOptions } from "./mcp/jwt-policy.js";
 import {
   addRequestedMcpClientScopes,
@@ -240,7 +240,9 @@ export function normalizeMcpOAuthResource(resource: string): string | null {
   if (normalized === DEN_MCP_OAUTH_RESOURCE) {
     return DEN_MCP_OAUTH_RESOURCE;
   }
-  return DEN_MCP_FIRST_PARTY_RESOURCES.includes(normalized) ? DEN_MCP_OAUTH_RESOURCE : null;
+  if (DEN_MCP_FIRST_PARTY_RESOURCES.includes(normalized)) return DEN_MCP_OAUTH_RESOURCE;
+  const parent = mcpConnectionParentResource(normalized);
+  return parent && (parent === DEN_MCP_OAUTH_RESOURCE || DEN_MCP_FIRST_PARTY_RESOURCES.includes(parent)) ? DEN_MCP_OAUTH_RESOURCE : null;
 }
 
 type AuthMemberHookRow = typeof schema.MemberTable.$inferSelect;

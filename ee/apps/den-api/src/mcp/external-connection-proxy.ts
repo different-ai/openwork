@@ -506,7 +506,7 @@ export async function handleExternalConnectionProxyRequest(input: {
 }
 
 export type ExternalConnectionProxyRouteDeps = {
-  verify: (request: Request, requestId: string) => Promise<McpPrincipal | Response>
+  verify: (request: Request, requestId: string, connectionId: string) => Promise<McpPrincipal | Response>
   member: typeof resolveMcpMemberIdentity
   connection: typeof getExternalMcpConnection
   granted: typeof memberCanUseExternalMcpConnection
@@ -515,7 +515,7 @@ export type ExternalConnectionProxyRouteDeps = {
 }
 
 export const EXTERNAL_CONNECTION_PROXY_ROUTE_DEPS: ExternalConnectionProxyRouteDeps = {
-  verify: (request, requestId) => verifyMcpRequest(request.headers, getMcpResourceContext(request, "agent", requestId)),
+  verify: (request, requestId, connectionId) => verifyMcpRequest(request.headers, getMcpResourceContext(request, "agent", requestId, { connectionId })),
   member: resolveMcpMemberIdentity,
   connection: getExternalMcpConnection,
   granted: memberCanUseExternalMcpConnection,
@@ -536,7 +536,7 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
       const page = await appSiteResponse({ appIdOrName: c.req.param("connectionId"), publicOnly: false })
       if (page) return page
     }
-    const principal = await deps.verify(c.req.raw, requestId)
+    const principal = await deps.verify(c.req.raw, requestId, c.req.param("connectionId"))
     if (principal instanceof Response) return principal
 
     const preflightResponse = await preflightMcpJsonRpcRequest(c.req.raw, requestId)

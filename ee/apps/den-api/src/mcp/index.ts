@@ -54,8 +54,8 @@ export function protectedResourceMetadataRoute(route: "mcp" | "agent" | "admin")
   })
 }
 
-export function protectedResourceMetadata(request: Request, route: "mcp" | "agent" | "admin" = "mcp") {
-  const resource = getMcpResourceContext(request, route).resourceUrl
+export function protectedResourceMetadata(request: Request, route: "mcp" | "agent" | "admin" = "mcp", connectionId?: string) {
+  const resource = getMcpResourceContext(request, route, undefined, { connectionId }).resourceUrl
   return {
     resource,
     authorization_servers: [getDenAuthIssuer(env.betterAuthUrl)],
