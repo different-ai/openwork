@@ -434,7 +434,7 @@ export type ComputerCrewMember = {
   app: string | null;
   state: "working" | "waiting" | "paused" | "done";
   intent: string | null;
-  frame?: { mimeType: "image/png"; data: string; width: number; height: number };
+  frame?: { mimeType: "image/jpeg"; data: string; width: number; height: number };
 };
 
 /** Settings: the computer every chat uses and whether it is set up. */
@@ -481,7 +481,7 @@ export type ComputerPresentation = {
   mode?: string;
   status?: string;
   canContinue?: boolean;
-  frame?: { sequence: number; capturedAt: number; width: number; height: number; mimeType: "image/png"; data: string };
+  frame?: { sequence: number; capturedAt: number; width: number; height: number; mimeType: "image/jpeg"; data: string };
   inputs: { sequence: number; at: number; action: string; phase: string; x?: number; y?: number }[];
 };
 
@@ -541,7 +541,6 @@ export type DesktopCommandMap = {
   computerDevices: { args: []; result: ComputerDevicesSnapshot };
   desktopDeviceIdentity: { args: []; result: DesktopDeviceIdentity };
   computerPresentation: { args: [sessionId: string, visible: boolean]; result: ComputerPresentation | null };
-  computerFollow: { args: [sessionId: string, watching: boolean]; result: void };
   computerInteract: {
     args: [input: { sessionId: string; id: string; action: "takeover" | "resume" }];
     result: void;
