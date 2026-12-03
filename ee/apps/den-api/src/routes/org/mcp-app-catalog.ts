@@ -199,6 +199,7 @@ export function registerOrgMcpAppCatalogRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/mcp-apps",
     describeRoute({
+      "x-mcp": false,
       tags: ["Artifacts"],
       summary: "List artifacts built in OpenWork",
       description: "Lists the artifacts built in OpenWork that the calling member can use, in the same element shape connection MCP Apps use, so OpenWork can list them in Artifacts. Each element opens the artifact through its own MCP server with open_app. Members see an App only when its Plugin is shared with them. Empty when Apps built in OpenWork are turned off.",

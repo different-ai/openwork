@@ -50,9 +50,7 @@ export async function readActivatedEnterpriseDenOrigins(options?: {
     if (typeof activation.activatedAt !== "string" || !activation.activatedAt.trim()) return null;
     const webOrigin = exactEnterpriseOrigin(activation.denBaseUrl);
     if (!webOrigin) return null;
-    const apiOrigin = exactEnterpriseOrigin(data.baseUrl) === webOrigin
-      ? exactEnterpriseOrigin(data.apiBaseUrl)
-      : null;
+    const apiOrigin = exactEnterpriseOrigin(activation.denApiBaseUrl);
     return { webOrigin, apiOrigin: apiOrigin && apiOrigin !== webOrigin ? apiOrigin : null };
   } catch {
     options?.signal?.throwIfAborted();

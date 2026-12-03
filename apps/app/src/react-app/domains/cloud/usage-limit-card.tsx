@@ -46,7 +46,7 @@ export function useUsageLimitViewer(): UsageLimitViewer & { workspaceName: strin
   };
 }
 
-export function UsageLimitCard({ testId, kind, title, reset, saved = true, actions, children }: {
+export function UsageLimitCard({ testId, kind, title, reset, saved = true, actions, children, onRetry }: {
   testId: string;
   kind: string;
   title: ReactNode;
@@ -54,6 +54,7 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
   saved?: boolean;
   actions: ReactNode;
   children?: ReactNode;
+  onRetry?: () => void;
 }) {
   return (
     <section role="status" data-testid={testId} data-kind={kind} className="not-prose mx-auto mb-2 flex w-full max-w-3xl flex-col gap-2.5 rounded-[14px] border border-border bg-background px-4 py-3">
@@ -65,9 +66,14 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
         </p>
       </div>
       {children}
-      <div className="flex flex-wrap items-center gap-1.5">{actions}</div>
+      <div className="flex flex-wrap items-center gap-1.5">{actions}{onRetry ? <UsageLimitRetry onRetry={onRetry} /> : null}</div>
     </section>
   );
+}
+
+export function UsageLimitRetry({ onRetry }: { onRetry: () => void }) {
+  const label = "Retry task";
+  return <Button size="sm" variant="ghost" aria-label={label} title={label} data-testid="session-error-resume" onClick={onRetry}>Retry</Button>;
 }
 
 export function UsageLimitLocked({ label, reason }: { label: string; reason: string }) {
@@ -102,12 +108,12 @@ export function useUsageLimitNavigation(sessionId: string, viewer: { signedIn: b
   };
 }
 
-export function OpenWorkModelsLimitCard({ limit, sessionId }: { limit: OpenWorkModelsLimit; sessionId: string }) {
+export function OpenWorkModelsLimitCard({ limit, sessionId, onRetry }: { limit: OpenWorkModelsLimit; sessionId: string; onRetry?: () => void }) {
   const viewer = useUsageLimitViewer();
   const navigate = useUsageLimitNavigation(sessionId, viewer);
   const copy = openWorkModelsLimitCopy(limit, viewer.workspaceName);
   return (
-    <UsageLimitCard testId="usage-limit-card" kind="models_allowance" title={copy.title}
+    <UsageLimitCard testId="usage-limit-card" kind="models_allowance" title={copy.title} onRetry={onRetry}
       reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString() : undefined}>{copy.reset}</time> : null}
       actions={<UsageLimitActions actions={usageLimitActions("models_allowance", viewer)} onAction={(id) => navigate(id)} />} />
   );

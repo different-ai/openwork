@@ -63,6 +63,7 @@ import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js
 import { registerOrgAutomationSettingsRoutes } from "./automation-settings.js"
 import { registerOrgRemoteSessionSettingsRoutes } from "./remote-session-settings.js"
 import { registerOrgGatewayApiKeyRoutes } from "./gateway-api-keys.js"
+import { registerMyOrgSecretRoutes } from "./my-secrets.js"
 import { registerOrgSecretRoutes } from "./secrets.js"
 
 const LEGACY_ORG_PATH_PREFIX = "/v1/orgs/"
@@ -153,6 +154,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgAutoRouterRoutes(app)
   registerOrgPromptRoutes(app)
   registerOrgSecretRoutes(app)
+  registerMyOrgSecretRoutes(app)
 
   app.all("/v1/orgs/:orgId/*", delegatedRoute, async (c) => {
     const url = new URL(c.req.raw.url)

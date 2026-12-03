@@ -4,6 +4,7 @@ import type { AppLogger } from "./logger.js"
 import { appLogger } from "./logger.js"
 import { countDbQueries } from "./db-query-count.js"
 import { withRequestReads } from "../request-reads.js"
+import { countOutcome, httpOutcome } from "./outcome-metrics.js"
 import { normalizedHonoRoute } from "./hono-route.js"
 import { attachRequestContext, getRuntimeState } from "./runtime.js"
 import { sanitizeExceptionForTelemetry, sanitizeText } from "./safe-fields.js"
@@ -66,7 +67,10 @@ export function createRequestAccessLogMiddleware(logger: AppLogger = appLogger.c
         http_route: route,
         http_status_code: status,
       })
+      const outcome = httpOutcome(status)
+      countOutcome("openwork.den.requests", { http_route: route, ...outcome })
       logger.info("request completed", {
+        ...outcome,
         request_id: typeof requestId === "string" ? requestId : undefined,
         http_method: c.req.method,
         http_route: route,

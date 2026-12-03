@@ -337,6 +337,7 @@ export function AuthPanel({
     authError,
     signupPasswordFeedback,
     user,
+    sessionHydrated,
     desktopAuthRequested,
     setupPending,
     desktopRedirectUrl,
@@ -346,6 +347,8 @@ export function AuthPanel({
     submitAuth,
     submitVerificationCode,
     resendVerificationCode,
+    trackAuthFormShown,
+    requestLoginOptions,
     cancelVerification,
     beginSocialAuth,
     resolveUserLandingRoute,
@@ -562,7 +565,7 @@ export function AuthPanel({
       setAuthName("");
 
       try {
-        const { response, payload } = await requestJson(getLoginOptionsPath(trimmedEmail), { method: "GET" }, 12000);
+        const { response, payload } = await requestLoginOptions(getLoginOptionsPath(trimmedEmail), visibleAuthMode);
         if (superseded()) {
           return;
         }
@@ -592,7 +595,7 @@ export function AuthPanel({
     }
 
     void resolvePrefilledLoginOption();
-  }, [emailFirstFlow, emailFirstInvite, prefillKey, prefilledEmail, resolveEmailFirstOnPrefill, setAuthMode, setAuthName, setEmail, setPassword]);
+  }, [emailFirstFlow, emailFirstInvite, prefillKey, prefilledEmail, resolveEmailFirstOnPrefill, setAuthMode, setAuthName, setEmail, setPassword, requestLoginOptions, visibleAuthMode]);
 
   const switchMode = (mode: AuthMode) => {
     if (mode === authMode && !passwordResetRequested) {
@@ -657,7 +660,7 @@ export function AuthPanel({
     setAuthName("");
 
     try {
-      const { response, payload } = await requestJson(getLoginOptionsPath(trimmedEmail), { method: "GET" }, 12000);
+      const { response, payload } = await requestLoginOptions(getLoginOptionsPath(trimmedEmail), visibleAuthMode);
       if (!response.ok) {
         setLoginOptionError(getErrorMessage(payload, response.status === 403 ? "We could not verify this sign-in attempt. Please refresh and try again." : `Could not check sign-in options (${response.status}).`));
         return;
@@ -734,6 +737,20 @@ export function AuthPanel({
   const emailFirstPanelActive = emailFirstFlow && !isSingleOrgSsoMode && !verificationRequired && !isPasswordResetRequest;
   const emailFirstFormBusy = loginOptionBusy || authBusy || desktopRedirectBusy;
   const waitingForPrefilledLoginOption = resolveEmailFirstOnPrefill && Boolean(prefilledEmail?.trim()) && !loginOption;
+
+  const lastShownModeRef = useRef<AuthMode | null>(null);
+  useEffect(() => {
+    if (user || isSignedInWithDesktopHandoff || verificationRequired || isPasswordResetRequest) {
+      lastShownModeRef.current = null;
+      return;
+    }
+    if (!sessionHydrated || !runtimeConfigLoaded || rememberedSignInPending || waitingForPrefilledLoginOption) return;
+    const mode = isSingleOrgSsoMode ? "sign-in" : visibleAuthMode;
+    if (lastShownModeRef.current === mode) return;
+    lastShownModeRef.current = mode;
+    trackAuthFormShown(mode);
+  }, [isPasswordResetRequest, isSignedInWithDesktopHandoff, isSingleOrgSsoMode, rememberedSignInPending,
+    runtimeConfigLoaded, sessionHydrated, trackAuthFormShown, user, verificationRequired, visibleAuthMode, waitingForPrefilledLoginOption]);
 
   if (isSignedInWithDesktopHandoff) {
     return (

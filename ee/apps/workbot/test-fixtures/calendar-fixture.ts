@@ -16,9 +16,9 @@ for (let offset = -7; offset <= 7; offset++) {
   if (weekday === 0) { if (offset >= 0) MEETINGS.push([offset, 17, 17.5, "Week planning"]); continue }
   if (weekday === 6) continue
   MEETINGS.push([offset, 9.5, 10, "Engineering Sync"])
-  if (weekday === 1) MEETINGS.push([offset, 11, 11.5, "1:1 Omar"], [offset, 14, 15, "Product review"], [offset, 16, 16.5, "Candidate interview"])
+  if (weekday === 1) MEETINGS.push([offset, 11, 11.5, "1:1 Priya"], [offset, 14, 15, "Product review"], [offset, 16, 16.5, "Candidate interview"])
   if (weekday === 2) MEETINGS.push([offset, 10.5, 11.25, "Pilot check-in"], [offset, 13, 13.5, "Lunch with Jalil"], [offset, 15, 16, "Roadmap planning"])
-  if (weekday === 3) MEETINGS.push([offset, 12, 13, "Design review: Calendar"], [offset, 15, 15.5, "30 min intro call"], [offset, 16.5, 17, "1:1 Omar"])
+  if (weekday === 3) MEETINGS.push([offset, 12, 13, "Design review: Calendar"], [offset, 15, 15.5, "30 min intro call"], [offset, 16.5, 17, "1:1 Priya"])
   if (weekday === 4) MEETINGS.push([offset, 11, 11.75, "Pilot check-in"], [offset, 13, 13.5, "1:1 Jalil"], [offset, 16, 17, "Open office hours"])
   if (weekday === 5) MEETINGS.push([offset, 10, 10.5, "Metrics review"], [offset, 12.5, 13.5, "Team lunch"], [offset, 15, 16, "Demo day"])
 }
@@ -30,7 +30,7 @@ export function fixtureMeetings(from: number, to: number) {
   const events = [
     ...MEETINGS.map(([offset, start, end, title], index) => ({
       id: `evt_${offset}_${index}`, summary: title, description: "", location: "", start: iso(at(offset, start)), end: iso(at(offset, end)),
-      status: "confirmed", htmlLink: "https://calendar.google.com/", attendees: ["sam@example.test", "omar@example.test"], meetLink: "https://meet.google.com/abc-defg-hij",
+      status: "confirmed", htmlLink: "https://calendar.google.com/", attendees: ["sam@example.test", "priya@example.test"], meetLink: "https://meet.google.com/abc-defg-hij",
     })),
     ...Array.from({ length: 15 }, (_, index) => index - 7).filter((offset) => { const day = new Date(at(offset, 0)).getDay(); return day > 0 && day < 6 }).map((offset) => ({
       id: `loc_${offset}`, summary: new Date(at(offset, 0)).getDay() % 2 ? "Office" : "Home", description: "", location: "", start: dateOnly(offset), end: dateOnly(offset + 1),

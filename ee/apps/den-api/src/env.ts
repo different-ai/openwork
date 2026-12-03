@@ -142,6 +142,7 @@ const EnvSchema = z.object({
   WORKER_ACTIVITY_BASE_URL: z.string().optional(),
   DEN_AUTOMATIONS_ENABLED: z.string().optional(),
   DEN_SANDBOX_WORKPLACE_URL: z.string().optional(),
+  DEN_SANDBOX_BOOKING_URL: z.string().optional(),
   DEN_SANDBOX_GATEWAY_PROVIDER: z.string().optional(),
   DEN_SANDBOX_GATEWAY_MODELS: z.string().optional(),
   DEN_SANDBOX_GATEWAY_API_KEY: z.string().optional(),
@@ -686,6 +687,8 @@ const readReplicaCredentials = readReplicaCredentialsFromEnv(parsed)
 
 const sandboxWorkplaceUrl = optionalString(parsed.DEN_SANDBOX_WORKPLACE_URL)
   ?? (featureEnvironment.deployment === "cloud" ? "https://open-workplace-workshop.onrender.com" : null)
+const sandboxBookingUrl = optionalString(parsed.DEN_SANDBOX_BOOKING_URL)
+  ?? (featureEnvironment.deployment === "cloud" ? "https://openworklabs.com/enterprise#book" : null)
 const sandboxGatewayApiKey = optionalString(parsed.DEN_SANDBOX_GATEWAY_API_KEY)
 const sandboxGatewayProvider = optionalString(parsed.DEN_SANDBOX_GATEWAY_PROVIDER) ?? (sandboxGatewayApiKey ? "openai" : "openrouter")
 const sandboxMintsOpenRouterKeys = !sandboxGatewayApiKey && sandboxGatewayProvider === "openrouter" && Boolean(optionalString(parsed.OPENROUTER_MANAGEMENT_API_KEY))
@@ -884,6 +887,7 @@ export const env = {
   dashboardsEnabled,
   sandbox: {
     workplaceUrl: sandboxWorkplaceUrl,
+    bookingUrl: sandboxBookingUrl,
     gateway: sandboxGatewayApiKey || sandboxMintsOpenRouterKeys
       ? {
           providerId: sandboxGatewayProvider,

@@ -1,3 +1,4 @@
+import { modelFamily, requestOutcome } from "./request-outcome.js"
 import { GatewayRequestLogTable } from "@openwork-ee/den-db"
 import { GatewayUsageError, startGatewayUsageLog, safeUsageDatabaseCode, type GatewayUsageSnapshot } from "@openwork-ee/den-db/gateway-usage-limits"
 import { eq, sql } from "@openwork-ee/den-db/drizzle"
@@ -76,6 +77,7 @@ export type RequestLogRecorderDependencies = {
   reporter: InferenceReporter
   now?: () => Date
   pricing?: PricingCatalog
+  request?: Request
   startDeadlineMs?: number
 }
 
@@ -224,6 +226,13 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
     start(input) {
       if (started) return
       started = input
+      if (dependencies.request) {
+        const state = requestOutcome(dependencies.request)
+        state.protocol = input.protocol
+        state.routeFamily ??= input.route
+        state.modelFamily = modelFamily(input.upstreamModel ?? input.requestedModel)
+        state.streamed = input.stream
+      }
       startedAt = input.startedAt ?? now()
       pending = {
         id: createDenTypeId("inferenceRequestLog"),
@@ -266,6 +275,13 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       if (finishWrite) return finishWrite
       if (finished || !started || !startedAt || !pending) return Promise.resolve()
       finished = true
+      const state = dependencies.request && requestOutcome(dependencies.request)
+      const outcome = input.outcome === "ok" && usage?.streamError ? "upstream_error" : input.outcome
+      if (state) {
+        state.outcome = outcome
+        state.errorCode = input.errorCode ?? usage?.streamError
+        if (usage?.upstreamModel) state.modelFamily = modelFamily(usage.upstreamModel)
+      }
       let pricing: PricingCatalog
       try { pricing = started.pricing ?? dependencies.pricing ?? loadPricingCatalogFromFile() } catch {
         report("request_log_pricing_unavailable")
@@ -294,8 +310,8 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         requested_model: started.requestedModel,
         upstream_model: upstreamModel,
         stream: started.stream,
-        status: input.status,
-        outcome: input.outcome === "ok" && usage?.streamError ? "upstream_error" : input.outcome,
+        status: state ? state.committedStatus ?? input.status : input.status,
+        outcome,
         error_code: input.errorCode ?? usage?.streamError ?? null,
         input_tokens: usage?.inputTokens ?? null,
         output_tokens: usage?.outputTokens ?? null,

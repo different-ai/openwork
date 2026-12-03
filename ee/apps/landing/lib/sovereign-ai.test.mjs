@@ -8,8 +8,11 @@ import {
   sovereigntyDefaultSetup,
   sovereigntyHostingOptions,
   sovereigntyModelOptions,
-  sovereigntyObjectives
+  sovereigntyObjectives,
+  sovereignRollout
 } from "./sovereign-ai.ts";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const setups = sovereigntyHostingOptions.flatMap(({ value: hosting }) => sovereigntyModelOptions.map(({ value: models }) => ({ hosting, models })));
 
@@ -56,5 +59,16 @@ test("the default and best setup are selectable, and the best leaves honest gaps
     const percent = sovereigntyCoverage(setup).percent;
     assert.ok(best >= percent);
     assert.equal(percent + (best - percent) + (100 - best), 100, "the summary always adds up to 100%");
+  }
+});
+
+test("every rollout step links only to docs pages that exist", () => {
+  const docs = fileURLToPath(new URL("../../../../packages/docs/", import.meta.url));
+  for (const phase of sovereignRollout) {
+    assert.ok(phase.steps.length > 0 && phase.links.length > 0, phase.title);
+    for (const { href } of phase.links) {
+      assert.match(href, /^\/docs\//, href);
+      assert.ok(existsSync(`${docs}${href.slice("/docs/".length)}.mdx`), `${href} has no docs page`);
+    }
   }
 });

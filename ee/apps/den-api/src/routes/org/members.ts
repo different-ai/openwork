@@ -148,6 +148,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     "/v1/members/:memberId/openwork-web",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Turn OpenWork Web on or off for a member",
       description: "Chooses whether a member or pending invitation has OpenWork Web. The organization's OpenWork Web subscription bills only the people who have it, so the Stripe quantity follows each change, prorated on the next invoice. Requires permission to manage members. The organization subscription and each member's assigned Web entitlement still apply.",
@@ -213,6 +214,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     "/v1/members/:memberId/role",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Update member role",
       description: "Changes the role assigned to a specific organization member.",
@@ -233,6 +235,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     "/v1/members/:memberId/transfer-ownership",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Transfer workspace ownership",
       description: "Transfers the protected workspace owner role to another active admin member.",
@@ -297,6 +300,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.delete(
     "/v1/members/:memberId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Remove organization member",
       description: "Removes a member from an organization while protecting the owner role from deletion.",

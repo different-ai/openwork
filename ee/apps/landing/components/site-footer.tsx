@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CookieSettingsButton } from "./ad-consent";
 import { OpenCodeLogo } from "./opencode-logo";
 import { SocTypeIIBadge } from "./soc-type-ii-badge";
 import { TRUST_CENTER_URL } from "../lib/trust-center";
@@ -42,7 +43,7 @@ export function SiteFooter() {
             Guides
           </Link>
           <Link href="/alternatives/claude-cowork" className="whitespace-nowrap transition-colors hover:text-gray-800">
-            Claude Cowork alternative
+            Claude Cowork alternatives
           </Link>
           <Link href="/shadow-ai" className="whitespace-nowrap transition-colors hover:text-gray-800">
             Shadow AI governance
@@ -70,6 +71,7 @@ export function SiteFooter() {
           <Link href="/terms" className="whitespace-nowrap transition-colors hover:text-gray-800">
             Terms
           </Link>
+          <CookieSettingsButton className="whitespace-nowrap transition-colors hover:text-gray-800" />
           <div className="whitespace-nowrap">© 2026 Different AI</div>
         </div>
 

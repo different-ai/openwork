@@ -8,51 +8,38 @@ import { DenInput } from "../../../app/(den)/_components/ui/input";
 import { DenNotice } from "../../../app/(den)/_components/ui/notice";
 import { DenSelect } from "../../../app/(den)/_components/ui/select";
 import { DenSwitch } from "../../../app/(den)/_components/ui/switch";
-import { LinearTeamSetting, linearSettingsSchema } from "../linear-team-setting";
 import { sendAdmin } from "../admin-request";
 import { useAdminReport } from "../use-admin-report";
 import { categoryLabels, parseThreads, TriageThreadExample, TriageThreads } from "./threads";
 
 const root = "/v1/admin/support-triage";
 const limit = 25;
-const settingsSchema = linearSettingsSchema.extend({ enabledAt: z.string().nullable(), plainConfigured: z.boolean(), slackConfigured: z.boolean(), leadsSlackConfigured: z.boolean(), jevConfigured: z.boolean() });
+const settingsSchema = z.object({ enabledAt: z.string().nullable(), plainConfigured: z.boolean(), jevConfigured: z.boolean() });
 const parseSettings = (payload: unknown) => settingsSchema.safeParse(payload).data ?? null;
 const plainPermissions = ["thread:read", "thread:setPriority", "thread:setStatus", "customer:read", "timeline:read", "workspace:read",
   "labelType:read", "labelType:create", "label:create", "label:read"];
 
-const credentials = {
-  plain: { label: "Plain API key", field: "plainApiKey", testPath: "/plain/test", cleared: "Plain key cleared. Triage is off.", hint: null },
-  slack: { label: "Bugs Slack webhook", field: "slackWebhookUrl", testPath: "/slack/test", cleared: "Bugs Slack webhook cleared.",
-    hint: "Product bugs post here. Enterprise leads also post here unless a leads webhook is saved." },
-  leads: { label: "Leads Slack webhook", field: "leadsSlackWebhookUrl", testPath: "/slack/leads/test", cleared: "Leads Slack webhook cleared. Enterprise leads post to the bugs webhook.",
-    hint: "Enterprise leads post here. Leave empty to send them to the bugs webhook." },
-} as const;
-
-function CredentialSetting({ kind, configured, disabled, run }: { kind: keyof typeof credentials; configured: boolean; disabled: boolean;
+function PlainKeySetting({ configured, disabled, run }: { configured: boolean; disabled: boolean;
   run: (method: "PUT" | "POST", path: string, body: unknown, success: string) => Promise<boolean> }) {
   const [value, setValue] = useState("");
-  const plain = kind === "plain";
-  const { label, field, testPath, cleared, hint } = credentials[kind];
-  const test = plain ? "Test connection" : "Send test message";
   return <details className="group border-b border-border py-2">
     <summary className="flex min-h-8 cursor-pointer list-none items-center justify-between gap-3 text-sm [&::-webkit-details-marker]:hidden">
-      <span className="flex items-center gap-2"><span aria-hidden className="inline-block transition-transform group-open:rotate-90 motion-reduce:transition-none">›</span>{label}</span>
-      <span className="text-muted-foreground">{configured ? "Saved" : plain ? "Not set up" : "Optional"}</span>
+      <span className="flex items-center gap-2"><span aria-hidden className="inline-block transition-transform group-open:rotate-90 motion-reduce:transition-none">›</span>Plain API key</span>
+      <span className="text-muted-foreground">{configured ? "Saved" : "Not set up"}</span>
     </summary>
     <form className="space-y-2 pb-2 pl-4 pt-2" onSubmit={(event) => {
       event.preventDefault();
-      if (value.trim() && !disabled) void run("PUT", "/settings", { [field]: value.trim() }, `${label} saved.`).then((ok) => { if (ok) setValue(""); });
+      if (value.trim() && !disabled) void run("PUT", "/settings", { plainApiKey: value.trim() }, "Plain API key saved.").then((ok) => { if (ok) setValue(""); });
     }}>
-      <DenInput aria-label={label} type="password" autoComplete="new-password" spellCheck={false} maxLength={2048} value={value}
-        disabled={disabled} onChange={(event) => setValue(event.target.value)} placeholder={configured ? `Replace ${label.toLowerCase()}` : `Paste ${label.toLowerCase()}`} />
-      {plain ? <p className="text-xs text-muted-foreground">Permissions: {plainPermissions.map((permission, index) => <span key={permission}>{index ? ", " : ""}<code>{permission}</code></span>)}.</p>
-        : <p className="text-xs text-muted-foreground">{hint}</p>}
+      <DenInput aria-label="Plain API key" type="password" autoComplete="new-password" spellCheck={false} maxLength={2048} value={value}
+        disabled={disabled} onChange={(event) => setValue(event.target.value)} placeholder={configured ? "Replace the Plain API key" : "Paste a Plain API key"} />
+      <p className="text-xs text-muted-foreground">Permissions: {plainPermissions.map((permission, index) => <span key={permission}>{index ? ", " : ""}<code>{permission}</code></span>)}.</p>
       <div className="flex flex-wrap gap-2">
-        <DenButton type="submit" size="sm" variant="secondary" disabled={disabled || !value.trim()}>Save {plain ? "key" : "webhook"}</DenButton>
+        <DenButton type="submit" size="sm" variant="secondary" disabled={disabled || !value.trim()}>Save key</DenButton>
         <DenButton type="button" size="sm" variant="ghost" disabled={disabled || (!configured && !value.trim())}
-          onClick={() => void run("POST", testPath, value.trim() ? { [field]: value.trim() } : {}, plain ? "Plain connection verified." : "Test message sent.")}>{test}</DenButton>
+          onClick={() => void run("POST", "/plain/test", value.trim() ? { plainApiKey: value.trim() } : {}, "Plain connection verified.")}>Test connection</DenButton>
         {configured ? <DenButton type="button" size="sm" variant="ghost" disabled={disabled}
-          onClick={() => void run("PUT", "/settings", { [field]: null }, cleared).then((ok) => { if (ok) setValue(""); })}>Clear {plain ? "key" : "webhook"}</DenButton> : null}
+          onClick={() => void run("PUT", "/settings", { plainApiKey: null }, "Plain key cleared. Triage is off.").then((ok) => { if (ok) setValue(""); })}>Clear key</DenButton> : null}
       </div>
     </form>
   </details>;
@@ -128,13 +115,7 @@ export function SupportTriagePage() {
           <DenSwitch checked={Boolean(data.enabledAt)} disabled={disabled || (!data.enabledAt && (!data.jevConfigured || !data.plainConfigured))}
             aria-label="Enable support triage" aria-describedby="triage-readiness" onChange={(enabled) => void run("PUT", "/settings", { enabled }, enabled ? "Triage enabled." : "Triage turned off.")} />
         </div>
-        <CredentialSetting kind="plain" configured={data.plainConfigured} disabled={disabled} run={run} />
-        <CredentialSetting kind="slack" configured={data.slackConfigured} disabled={disabled} run={run} />
-        <CredentialSetting kind="leads" configured={data.leadsSlackConfigured} disabled={disabled} run={run} />
-        <div className="border-b border-border py-2">
-          <LinearTeamSetting root={root} settings={data} disabled={disabled}
-            save={(teamId) => run("PUT", "/settings/linear", { teamId }, teamId ? "Linear team saved." : "Linear team cleared.")} />
-        </div>
+        <PlainKeySetting configured={data.plainConfigured} disabled={disabled} run={run} />
         <div id="triage-readiness" className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-border py-1 text-sm">
           <span>Jev classification</span>
           {data.jevConfigured ? <span className="text-muted-foreground">Configured</span> : <span className="inline-flex items-center gap-1.5 text-muted-foreground"><LockKeyhole className="size-4" aria-hidden />Deployment operator must configure Jev</span>}

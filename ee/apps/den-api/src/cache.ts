@@ -6,6 +6,7 @@ import { isFeatureKey, type FeatureOverrides, type FeatureRollouts } from "@open
 import { normalizeDenTypeId, type DenTypeId, type DenTypeIdName } from "@openwork-ee/utils/typeid"
 import { createHash } from "node:crypto"
 import Redis from "ioredis"
+import { z } from "zod"
 import { db } from "./db.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
@@ -1530,8 +1531,34 @@ async function bumpInventoryRevisions(organizationIds: string[], options: { prov
 
 const MCP_APP_LAUNCH_DATA_TTL_SECONDS = 5 * 60
 const MAX_MCP_APP_LAUNCH_DATA_BYTES = 256 * 1024
+const AGENT_CONNECTION_TOOLS_TTL_SECONDS = 24 * 60 * 60
+const MAX_AGENT_CONNECTION_TOOLS_BYTES = 512 * 1024
+const agentConnectionToolsSchema = z.object({
+  savedAt: z.number().int().nonnegative(),
+  tools: z.array(z.object({ name: z.string().max(256), title: z.string().max(256), write: z.boolean() }).strict()).max(2_000),
+}).strict()
+export type AgentConnectionToolsSnapshot = z.infer<typeof agentConnectionToolsSchema>
 
 export const cache = {
+  agentConnectionTools: {
+    async load(key: string): Promise<AgentConnectionToolsSnapshot | null> {
+      const redis = readyRedisForRead()
+      if (!redis || !/^[a-f0-9]{64}$/.test(key)) return null
+      try {
+        const raw = await redis.get(`cache:agent-connection-tools:v1:${key}`)
+        if (!raw || raw.length > MAX_AGENT_CONNECTION_TOOLS_BYTES) return null
+        const parsed = agentConnectionToolsSchema.safeParse(JSON.parse(raw))
+        return parsed.success ? parsed.data : null
+      } catch { return null }
+    },
+    async save(key: string, snapshot: AgentConnectionToolsSnapshot): Promise<void> {
+      if (!activeRedisClient || !/^[a-f0-9]{64}$/.test(key)) return
+      try {
+        const raw = JSON.stringify(snapshot)
+        if (raw.length <= MAX_AGENT_CONNECTION_TOOLS_BYTES) await activeRedisClient.set(`cache:agent-connection-tools:v1:${key}`, raw, "EX", AGENT_CONNECTION_TOOLS_TTL_SECONDS)
+      } catch {}
+    },
+  },
   mcpAppLaunchData: {
     async load(key: string): Promise<unknown> {
       const redis = readyRedisForRead()

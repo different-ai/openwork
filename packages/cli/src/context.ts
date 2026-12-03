@@ -69,16 +69,20 @@ export type Flags = {
   lock: boolean
   unlock: boolean
   pending: boolean
-  host?: string
-  connector?: string
-  command?: string
-  boundary?: string
+  mine: boolean
+  api?: string
+  login?: string
+  program?: string
+  env?: string
+  username?: string
+  data?: string
   header?: string
   prefix?: string
-  envVar?: string
   rule?: string
-  challenge?: string
-  approval?: string
+  link?: string
+  via?: string
+  key?: string
+  urgent?: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

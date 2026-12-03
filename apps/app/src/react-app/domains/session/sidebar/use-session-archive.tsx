@@ -4,8 +4,10 @@ import { Archive, ArchiveRestore } from "lucide-react";
 
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { hasTerminalSessionReply, holdSessionWork, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop } from "@/app/lib/opencode-interruption";
+import { observeTaskTurnSnapshot, taskTurns, taskTurnScope, withTaskTurnInterruption } from "../sync/task-turn-analytics";
 import { setSessionArchived } from "@/app/lib/opencode-session";
-import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
+import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
 import { readSessionTree } from "@/app/lib/session-ownership";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -55,6 +57,19 @@ function archiveClient(endpoint: ResolvedWorkspaceEndpoint, directory: string) {
   return isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)
     ? createClientV2(endpoint.opencodeBaseUrl, directory, { token: endpoint.token })
     : createClient(endpoint.opencodeBaseUrl, directory, { token: endpoint.token, mode: "openwork" }, { desktopTransport: "main" });
+}
+
+function inferV2ReplyParents(sessionId: string, chronologicalPage: OpenworkSessionHistory["messages"]) {
+  let precedingUserID: string | undefined;
+  return chronologicalPage.map(message => {
+    const { info } = message;
+    if (info.sessionID !== sessionId) return message;
+    if (info.role === "user") precedingUserID = info.id;
+    if (info.role === "assistant" && info.finish && !info.parentID && precedingUserID) {
+      return { ...message, info: { ...info, parentID: precedingUserID } };
+    }
+    return message;
+  });
 }
 
 export function useSessionArchive(input: {
@@ -242,12 +257,13 @@ export function useSessionArchive(input: {
     };
     const stop = (id: string) => {
       const phase = getQueuedDrainState(id).phase;
-      return interruptSessionTurn(baseUrl, client, id, workspace.path, {
-        timeoutMs: Math.max(1, deadline - Date.now()),
-        admissionUnknown: phase.kind === "admission_unknown",
-        admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
-        onStopped: () => { if (!signal.aborted) dispatchQueuedDrain(id, { type: "stop_confirmed" }); },
-      });
+      return withTaskTurnInterruption(baseUrl, id, "stopped", () =>
+        interruptSessionTurn(baseUrl, client, id, workspace.path, {
+          timeoutMs: Math.max(1, deadline - Date.now()),
+          admissionUnknown: phase.kind === "admission_unknown",
+          admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
+          onStopped: () => { if (!signal.aborted) dispatchQueuedDrain(id, { type: "stop_confirmed" }); },
+        }));
     };
     let archived = false;
     let patch: ReturnType<typeof setSessionArchived> | undefined;
@@ -281,7 +297,61 @@ export function useSessionArchive(input: {
         closeDialog(refusal("self_archive_while_working"));
         return;
       }
+      type Interaction = { sessionID: string; tool?: { messageID: string; callID: string } };
+      type Observation = { id: string; messages: OpenworkSessionHistory["messages"]; hasPermissionV2: boolean };
+      const isWorking = (
+        { id, messages, hasPermissionV2 }: Observation,
+        status: NonNullable<OpenworkSessionHistory["status"]>,
+        observedAt: number,
+        permissions: readonly Interaction[],
+        questions: readonly Interaction[],
+      ) => {
+        const idle = status.type === "idle";
+        observeTaskTurnSnapshot(baseUrl, { session: { id }, messages, status });
+        const phase = getQueuedDrainState(id).phase;
+        const terminalObserved = "messageID" in phase && Boolean(phase.messageID && hasTerminalSessionReply(messages, id, phase.messageID));
+        if (idle && phase.kind === "admission_unknown" && terminalObserved) {
+          dispatchQueuedDrain(id, { type: "admission_observed", itemId: phase.itemId, messageID: phase.messageID, at: observedAt });
+        }
+        if (idle) dispatchQueuedDrain(id, { type: "idle_reconciled", observedAt, terminalObserved });
+        else dispatchQueuedDrain(id, { type: "busy_observed" });
+        const terminal = terminalToolCallIds(messages);
+        const unanswered = (request: Interaction) => request.sessionID === id && !isOrphanedInteraction(request.tool, terminal);
+        return !idle || hasPermissionV2 || permissions.some(unanswered) || questions.some(unanswered) || localWork(id)
+          || sessionHasPendingSubmission(baseUrl, id, messages) || sessionNeedsStop(baseUrl, id)
+          || hasPendingQueuedAdmission(getQueuedDrainState(id))
+          || [workspace.id, endpoint.workspaceId].some(workspaceId =>
+            useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[id]?.compacting);
+      };
       const readWorking = async () => {
+        if (isOpencodeV2Client(client)) {
+          const observedAt = Date.now();
+          const statuses = unwrap(await bounded(client.session.status({ directory: workspace.path }, options)));
+          const readSession = async (id: string) => {
+            const status = statuses[id] ?? { type: "idle" };
+            const [permissionV2, questions] = await bounded(Promise.all([
+              client.v2.session.permission.list({ sessionID: id }, options),
+              client.listSessionQuestions({ sessionID: id }, options).then(unwrap),
+            ]));
+            if (permissionV2.error && permissionV2.response?.status !== 404) unwrap(permissionV2);
+            const hasPermissionV2 = !permissionV2.error && unwrap(permissionV2).data.length > 0;
+            const phase = getQueuedDrainState(id).phase;
+            const needsMessages = status.type === "idle" && !hasPermissionV2 && (
+              ("messageID" in phase && Boolean(phase.messageID)) || sessionHasPendingSubmission(baseUrl, id)
+              || questions.length > 0 || taskTurns.hasOpen(taskTurnScope(baseUrl, id))
+            );
+            const page = needsMessages
+              ? await bounded(client.session.messages({ sessionID: id, directory: workspace.path, limit: 200 }, options).then(unwrap))
+              : [];
+            return { id, status, messages: inferV2ReplyParents(id, page), hasPermissionV2, questions };
+          };
+          const observations: Awaited<ReturnType<typeof readSession>>[] = [];
+          for (let index = 0; index < ids.length; index += 4) {
+            observations.push(...await bounded(Promise.all(ids.slice(index, index + 4).map(readSession))));
+          }
+          return observations.filter(observation => isWorking(observation, observation.status, observedAt, [], observation.questions));
+        }
+
         const [permissions, questions] = await bounded(Promise.all([
           client.permission.list({ directory: workspace.path }, options).then(unwrap),
           client.question.list({ directory: workspace.path }, options).then(unwrap),
@@ -292,28 +362,12 @@ export function useSessionArchive(input: {
             client.v2.session.permission.list({ sessionID: id }, options),
           ]));
           if (permissionV2.error && permissionV2.response?.status !== 404) unwrap(permissionV2);
-          return { id, messages, permissionV2: !permissionV2.error && unwrap(permissionV2).data.length > 0 };
+          return { id, messages, hasPermissionV2: !permissionV2.error && unwrap(permissionV2).data.length > 0 };
         })));
         const observedAt = Date.now();
         const statuses = unwrap(await bounded(client.session.status({ directory: workspace.path }, options)));
-        return observations.filter(({ id, messages, permissionV2 }) => {
-          const idle = !statuses[id] || statuses[id].type === "idle";
-          const phase = getQueuedDrainState(id).phase;
-          const terminalObserved = "messageID" in phase && Boolean(phase.messageID && hasTerminalSessionReply(messages, id, phase.messageID));
-          if (idle && phase.kind === "admission_unknown" && terminalObserved) {
-            dispatchQueuedDrain(id, { type: "admission_observed", itemId: phase.itemId, messageID: phase.messageID, at: observedAt });
-          }
-          if (idle) dispatchQueuedDrain(id, { type: "idle_reconciled", observedAt, terminalObserved });
-          else dispatchQueuedDrain(id, { type: "busy_observed" });
-          const terminal = terminalToolCallIds(messages);
-          const unanswered = (request: { sessionID: string; tool?: { messageID: string; callID: string } }) =>
-            request.sessionID === id && !isOrphanedInteraction(request.tool, terminal);
-          return !idle || permissionV2 || permissions.some(unanswered) || questions.some(unanswered) || localWork(id)
-            || sessionHasPendingSubmission(baseUrl, id, messages) || sessionNeedsStop(baseUrl, id)
-            || hasPendingQueuedAdmission(getQueuedDrainState(id))
-            || [workspace.id, endpoint.workspaceId].some(workspaceId =>
-              useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[id]?.compacting);
-        });
+        return observations.filter(observation =>
+          isWorking(observation, statuses[observation.id] ?? { type: "idle" }, observedAt, permissions, questions));
       };
       if (!confirmed && (await bounded(readWorking())).length > 0) {
         askUser();

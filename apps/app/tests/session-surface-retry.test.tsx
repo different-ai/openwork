@@ -1,0 +1,186 @@
+/** @jsxImportSource react */
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import type { UIMessage } from "ai";
+import type { ComposerDraft } from "../src/app/types";
+import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
+
+GlobalRegistrator.register({ url: "https://web.example/" });
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+const { TooltipProvider } = await import("../src/components/ui/tooltip");
+const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
+const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
+const { LocalProvider } = await import("../src/react-app/kernel/local-provider");
+const { ShellConfigProvider } = await import("../src/react-app/shell/shell-config");
+const { WorkspaceProvider } = await import("../src/react-app/shell/workspace-provider");
+const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider");
+const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
+const { IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE } = await import("../src/react-app/domains/connections/cloud-mcp-submit-readiness");
+const { useComposerStateStore } = await import("../src/react-app/domains/session/surface/composer-state-store");
+const native = await import("../src/app/lib/opencode-session-native");
+const nativeSnapshot = (id: string): OpenworkSessionHistory => ({
+  session: { id, title: "Retry test", version: "1", time: { created: 1, updated: 1 } }, messages: [],
+});
+mock.module("../src/app/lib/opencode-session-native", () => ({
+  ...native,
+  composeNativeSessionHistory: async (_: unknown, id: string) => nativeSnapshot(id),
+  composeNativeSessionHistoryWithRetry: async (_: unknown, target: () => { sessionId: string }) => nativeSnapshot(target().sessionId),
+  getNativeSession: async (_: unknown, id: string) => nativeSnapshot(id).session,
+  getNativeSessionMessages: async () => [],
+}));
+const { SessionSurface } = await import("../src/react-app/domains/session/surface/session-surface");
+const { transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
+const { createSessionErrorUIMessage } = await import("../src/react-app/domains/session/sync/usechat-adapter");
+const { interruptedTaskRecoveryPrompt, presentOpencodeSessionError } = await import("../src/react-app/domains/session/sync/session-error");
+const { PromptAdmissionUnknownError } = await import("../src/app/lib/opencode");
+const originalFetch = globalThis.fetch;
+const platform = createDefaultPlatform();
+const noop = () => {};
+let mounted: { root: Root; host: HTMLElement; queries: QueryClient } | undefined;
+let nextSession = 0;
+
+afterEach(async () => {
+  if (mounted) {
+    const { root, host, queries } = mounted;
+    await act(async () => root.unmount());
+    queries.clear();
+    host.remove();
+    mounted = undefined;
+  }
+  globalThis.fetch = originalFetch;
+  useComposerStateStore.setState({ sessions: {}, failedDrafts: {}, pendingMessages: {}, queuedDrafts: {} });
+});
+afterAll(() => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
+  GlobalRegistrator.unregister();
+});
+
+const draftText = "Retry this message exactly once";
+const otherText = "Keep this newer draft";
+const retrySelector = '[data-testid="session-error-card"] [data-testid="session-error-resume"]';
+const sendSelector = 'button[aria-label="Run task"]';
+
+async function openSurface() {
+  globalThis.fetch = async () => Response.json({ pendingChanges: false });
+  const sessionId = `ses_retry_surface_${++nextSession}`;
+  const baseUrl = "https://fixture.example";
+  const client = createOpenworkServerClient({ baseUrl, token: "fixture-token" });
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted = { root, host, queries };
+  const attempts: ComposerDraft[] = [];
+  type Sent = { outcome: "sent"; bypassed: boolean };
+  const submissions: ReturnType<typeof Promise.withResolvers<Sent>>[] = [];
+  await act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
+    <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
+    <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
+      <SessionSurface client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={sessionId} draftScope="fixture-scope"
+        isControlTarget={false} archived={false} opencodeBaseUrl={`${baseUrl}/workspace/workspace_fixture/opencode`} openworkToken="fixture-token"
+        developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={{ providerID: "fixture", modelID: "fixture" }}
+        onModelClick={noop} onModelPickerOpenChange={noop} onModelChange={noop} onOpenConnect={noop} onDraftChange={noop}
+        onSendDraft={(draft) => { attempts.push(draft); const request = Promise.withResolvers<Sent>(); submissions.push(request); return request.promise; }}
+        cloudMcpSubmissionState={IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE} attachmentsEnabled attachmentsDisabledReason={null}
+        modelVariantLabel="Default" modelVariant={null} onModelVariantChange={noop} agentLabel="Default" selectedAgent={null}
+        listAgents={async () => []} onSelectAgent={noop} listCommands={async () => []} recentFiles={[]} searchFiles={async () => []} />
+    </WorkspaceProvider>
+    </TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider></DenAuthProvider></PlatformProvider>
+  </QueryClientProvider></MemoryRouter>));
+  const edit = async (text: string) => { await act(async () => useComposerStateStore.getState().setDraft(sessionId, text)); };
+  const click = async (selector: string) => {
+    const button = host.querySelector<HTMLButtonElement>(selector);
+    if (!button || button.disabled) throw new Error(`Expected actionable ${selector}: ${host.textContent}`);
+    await act(async () => button.click());
+  };
+  const finish = async (succeed: boolean, failure = new Error("You have reached your AI Gateway usage limit.")) => {
+    const request = submissions.shift();
+    if (!request) throw new Error("Expected a pending submit");
+    await act(async () => {
+      if (succeed) request.resolve({ outcome: "sent", bypassed: false });
+      else request.reject(failure);
+    });
+  };
+  const seedFailedTurn = async () => {
+    const user: UIMessage = { id: "msg_original", role: "user", parts: [{ type: "text", text: draftText }] };
+    const failed = createSessionErrorUIMessage("msg_failed", presentOpencodeSessionError({ name: "TimeoutError" }));
+    await act(async () => { queries.setQueryData(transcriptKey("workspace_fixture", sessionId), [user, failed]); });
+  };
+  const state = () => {
+    const value = useComposerStateStore.getState();
+    return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
+  };
+  return { host, attempts, edit, click, finish, state, seedFailedTurn };
+}
+
+for (const newerDraft of [false, true]) for (const retrySucceeds of [false, true]) {
+  test(`session surface retries ${newerDraft ? "a stored failed draft" : "a restored composer"} with ${retrySucceeds ? "success" : "a second failure"}`, async () => {
+    const surface = await openSurface();
+    await surface.edit(draftText);
+    await surface.click(sendSelector);
+    if (newerDraft) await surface.edit(otherText);
+    await surface.finish(false);
+    expect(surface.state()).toEqual({ composer: newerDraft ? otherText : draftText, failed: newerDraft ? [draftText] : [] });
+    await surface.click(retrySelector);
+    expect(surface.state()).toEqual({ composer: newerDraft ? otherText : "", failed: [] });
+    expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText, draftText]);
+    await surface.finish(retrySucceeds);
+    expect(surface.attempts).toHaveLength(2);
+    expect(surface.state()).toEqual({ composer: newerDraft ? otherText : retrySucceeds ? "" : draftText,
+      failed: newerDraft && !retrySucceeds ? [draftText] : [] });
+  });
+}
+
+test("editing a restored composer removes Retry and sends only the edited draft", async () => {
+  const surface = await openSurface();
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  await surface.finish(false);
+  await surface.edit(otherText);
+  expect(surface.host.querySelector(retrySelector)).toBeNull();
+  await surface.click(sendSelector);
+  await surface.finish(true);
+  expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText, otherText]);
+  expect(surface.state()).toEqual({ composer: "", failed: [] });
+});
+
+test("group assignment Retry sends the unsent draft, never a continuation prompt", async () => {
+  const surface = await openSurface();
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  const failure = new Error("The group could not be assigned.");
+  failure.name = "SessionGroupAssignmentError";
+  await surface.finish(false, failure);
+  expect(surface.host.querySelector('[data-testid="session-error-card"]')?.textContent).toContain("Retry sending to finish assigning the group");
+  await surface.click(retrySelector);
+  await surface.finish(true);
+  expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText, draftText]);
+  expect(surface.state()).toEqual({ composer: "", failed: [] });
+});
+
+for (const knownFailure of [true, false]) {
+  test(`a ${knownFailure ? "rejected" : "unconfirmed"} resume ${knownFailure ? "can retry the same prompt" : "cannot be resent"}`, async () => {
+    const surface = await openSurface();
+    await surface.seedFailedTurn();
+    await surface.click('[data-testid="session-error-resume"]');
+    if (knownFailure) {
+      await surface.finish(false);
+      expect(surface.host.querySelectorAll('[data-testid="session-error-resume"]')).toHaveLength(1);
+      expect(surface.host.querySelector(retrySelector)?.getAttribute("aria-label")).toBe("Retry task");
+      await surface.click(retrySelector);
+      await surface.finish(true);
+    } else {
+      await surface.finish(false, new PromptAdmissionUnknownError({ messageID: surface.attempts[0]?.messageId }));
+      expect(surface.host.querySelector('[data-testid="session-error-resume"]')).toBeNull();
+    }
+    expect(surface.attempts.map((attempt) => attempt.text)).toEqual(knownFailure
+      ? [interruptedTaskRecoveryPrompt, interruptedTaskRecoveryPrompt] : [interruptedTaskRecoveryPrompt]);
+    expect(surface.state()).toEqual({ composer: "", failed: [] });
+  });
+}

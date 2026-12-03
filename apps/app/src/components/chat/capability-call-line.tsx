@@ -29,7 +29,7 @@ import { TextTechnicalDetails } from "./text-activity-details"
 import { splitSentence } from "@/lib/text-activity"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 
 type CapabilityCallLineProps = ChatToolReconnectCallbacks & {
   part: DynamicToolUIPart
@@ -174,10 +174,19 @@ function scriptSource(input: unknown): { code: string } | null {
   return typeof code === "string" ? { code: code.trim() } : null
 }
 
+function hasInput(input: unknown): boolean {
+  return input !== undefined && input !== null && !(typeof input === "object" && Object.keys(input).length === 0)
+}
+
+export function hasTechnicalDetails(part: DynamicToolUIPart): boolean {
+  return Boolean(part.state === "output-error" && part.errorText.trim()) || hasInput(part.input)
+    || ("output" in part && part.output !== undefined && part.output !== null && part.output !== "")
+}
+
 export function TechnicalDetailsPanel({ part }: { part: DynamicToolUIPart }) {
   const script = scriptSource(part.input)
 
-  const input = part.input !== undefined && part.input !== null && !(typeof part.input === "object" && Object.keys(part.input).length === 0)
+  const input = hasInput(part.input)
   return (
     <div className="mt-1.5">
       <TextTechnicalDetails>
@@ -190,6 +199,10 @@ export function TechnicalDetailsPanel({ part }: { part: DynamicToolUIPart }) {
       </TextTechnicalDetails>
     </div>
   )
+}
+
+function RepeatCount({ count }: { count: number }) {
+  return <span data-capability-repeat={count} className="shrink-0 text-xs tabular-nums text-muted-foreground">{count} times</span>
 }
 
 export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: {
@@ -295,7 +308,8 @@ export function CapabilityCallLine({
         <div className={RAIL_LINE}>
           <TextSentenceLine {...splitSentence(label)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone="failed" className="shrink-0" />
           {quietReason ? <span data-capability-failure-reason className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={quietReason}>{quietReason}</span> : null}
-          <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={label} alwaysVisible />
+          {repeat > 1 ? <RepeatCount count={repeat} /> : null}
+          {hasTechnicalDetails(part) ? <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={label} alwaysVisible /> : null}
         </div>
         {open ? <TechnicalDetailsPanel part={part} /> : null}
       </div>
@@ -313,7 +327,8 @@ export function CapabilityCallLine({
       <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
         <div className="flex min-h-6.5 min-w-0 items-center gap-2 text-sm">
           <TextSentenceLine {...splitSentence(failureLabel)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone="failed" />
-          <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={failureLabel} alwaysVisible />
+          {repeat > 1 ? <RepeatCount count={repeat} /> : null}
+          {hasTechnicalDetails(part) ? <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={failureLabel} alwaysVisible /> : null}
         </div>
         {reason || (reconnectAction && onReconnect) ? (
           <div className="flex min-w-0 items-center gap-3 pb-1 text-xs text-muted-foreground">
@@ -359,7 +374,7 @@ export function CapabilityCallLine({
     <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
       <div className={RAIL_LINE}>
         <TextSentenceLine {...splitSentence(line)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone={shimmer && inFlight ? "running" : "normal"} />
-        {repeat > 1 ? <span className="shrink-0 text-xs text-muted-foreground">{repeat} times</span> : null}
+        {repeat > 1 ? <RepeatCount count={repeat} /> : null}
         <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={line} />
       </div>
       {open ? <TechnicalDetailsPanel part={part} /> : null}

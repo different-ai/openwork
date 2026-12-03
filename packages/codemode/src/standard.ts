@@ -17,6 +17,8 @@ export type Limits = { timeoutMs: number; maxToolCalls: number; maxOutputBytes: 
 function engineTool(definition: Definition): EngineTool.Tool {
   return EngineTool.make({
     description: definition.description,
+    ...(definition.metadata !== undefined ? { metadata: definition.metadata } : {}),
+    ...(definition.unavailableReason !== undefined ? { unavailableReason: definition.unavailableReason } : {}),
     input: definition.input,
     output: definition.output ?? {},
     execute: (input) => Effect.catchCause(definition.run(input), (cause) => {

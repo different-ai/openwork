@@ -7,7 +7,7 @@ const OUTPUT_HINTS: ReadonlyArray<readonly [string, string]> = [
   ["\"pasted\"", "A paste uses only what you copied in this chat, never the person's clipboard, and you never see its contents: check the result in the observation. To carry on with a file saved in another app, open it with computer_open and file instead."],
 ];
 
-const OPENED_HINT = "Arrange windows side by side only for a two-app task or when the person asks. The computer follows the person's attention on its own, so never ask them to watch or step away. Take over and Stop interrupt input: observe again after Continue and never replay interrupted input.";
+const OPENED_HINT = "Arrange windows side by side only for a two-app task or when the person asks. Take over and Stop interrupt input: observe again after Continue and never replay interrupted input.";
 
 const APP_HINTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/blender/i, "Blender ignores other input: use input real, move the pointer over the viewport or panel before its own shortcuts (shift+a, g, r, s, tab, control or option chords), double_click a number field to type into it, and drag to orbit or move."],

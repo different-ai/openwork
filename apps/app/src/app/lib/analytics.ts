@@ -23,11 +23,13 @@ export type AnalyticsProperties = Record<string, string | number | boolean | nul
 
 type QueuedEvent = {
   event: string;
+  uuid?: string;
   properties: AnalyticsProperties;
   timestamp: string;
 };
 
-const queue: QueuedEvent[] = [];
+const legacyQueue: QueuedEvent[] = [];
+let consentEpoch = 0;
 let initialized = false;
 let launch: ReturnType<typeof recordAnalyticsLaunch> | undefined;
 let sessionId: string | undefined;
@@ -70,58 +72,83 @@ export function getAnalyticsDistinctId(): string {
   }
 }
 
+export function syncAnalyticsPreference(enabled = isAnalyticsEnabled()) {
+  if (typeof window === "undefined") return;
+  const send = enabled && Boolean(POSTHOG_KEY) && telemetryAllowedForInstall();
+  if (!send) {
+    consentEpoch += 1;
+    legacyQueue.length = 0;
+  }
+  try {
+    window.__OPENWORK_ELECTRON__?.analytics?.configure(send ? {
+      host: POSTHOG_HOST, key: POSTHOG_KEY, distinctId: getAnalyticsDistinctId(),
+    } : null);
+  } catch { }
+}
+
 function baseProperties(): AnalyticsProperties {
   initAnalytics();
+  const desktop = typeof window !== "undefined" ? window.__OPENWORK_ELECTRON__ : undefined;
   return {
     app_version: ENV_APP_VERSION || null,
     platform: typeof navigator === "undefined" ? null : navigator.platform || null,
     ...analyticsRuntimeProperties(
-      typeof window === "undefined" ? undefined : window.__OPENWORK_ELECTRON__?.meta,
+      desktop?.meta,
       import.meta.env.VITE_OPENWORK_OFFICIAL_RELEASE === "1",
       typeof navigator === "undefined" ? "" : navigator.platform,
     ),
-    ...(launch ? analyticsLaunchProperties(launch) : {}),
+    ...(launch ? analyticsLaunchProperties(launch, Date.now(), desktop?.analytics?.launchId) : {}),
     $session_id: sessionId ?? null,
     signed_in: signedIn,
   };
+}
+
+function reportEvent(event: string, properties: AnalyticsProperties) {
+  if (!POSTHOG_KEY || !isAnalyticsEnabled()) return;
+  const entry = { event, properties, timestamp: new Date().toISOString(), uuid: globalThis.crypto?.randomUUID?.() };
+  const epoch = consentEpoch;
+  const pushLegacy = () => {
+    if (epoch !== consentEpoch || !isAnalyticsEnabled()) return;
+    legacyQueue.push(entry);
+    if (legacyQueue.length >= MAX_BATCH) void flushAnalytics();
+  };
+  const queuedInDesktop = window.__OPENWORK_ELECTRON__?.analytics?.enqueue(event, properties);
+  if (!queuedInDesktop) {
+    pushLegacy();
+    return;
+  }
+  void queuedInDesktop.then((queued) => {
+    if (queued === false) pushLegacy();
+  }).catch(() => undefined);
 }
 
 export function captureAnalyticsEvent(event: string, properties: AnalyticsProperties = {}) {
   try {
     const eventProperties = { ...baseProperties(), ...properties };
     recordInspectorEvent(`analytics.${event}`, eventProperties);
-    if (!POSTHOG_KEY || !isAnalyticsEnabled()) return;
-
-    queue.push({
-      event,
-      properties: eventProperties,
-      timestamp: new Date().toISOString(),
-    });
-    if (queue.length >= MAX_BATCH) void flushAnalytics();
+    reportEvent(event, eventProperties);
   } catch {
   }
 }
 
 function identify(denUserId: string) {
   if (!POSTHOG_KEY || !isAnalyticsEnabled()) return;
-  queue.push({
-    event: "$identify",
-    properties: {
-      ...baseProperties(),
-      distinct_id: denUserId,
-      $anon_distinct_id: getAnalyticsDistinctId(),
-    },
-    timestamp: new Date().toISOString(),
+  reportEvent("$identify", {
+    ...baseProperties(),
+    distinct_id: denUserId,
+    $anon_distinct_id: getAnalyticsDistinctId(),
   });
 }
 
 export async function flushAnalytics(): Promise<void> {
-  if (queue.length === 0 || !POSTHOG_KEY) return;
+  if (typeof window === "undefined" || !POSTHOG_KEY) return;
   if (!isAnalyticsEnabled()) {
-    queue.length = 0;
+    if (legacyQueue.length) syncAnalyticsPreference(false);
     return;
   }
-  const batch = queue.splice(0, MAX_BATCH);
+  window.__OPENWORK_ELECTRON__?.analytics?.flush();
+  if (!legacyQueue.length) return;
+  const batch = legacyQueue.splice(0, MAX_BATCH);
   const distinctId = getAnalyticsDistinctId();
 
   try {
@@ -133,6 +160,7 @@ export async function flushAnalytics(): Promise<void> {
         api_key: POSTHOG_KEY,
         batch: batch.map((entry) => ({
           event: entry.event,
+          uuid: entry.uuid,
           distinct_id:
             typeof entry.properties.distinct_id === "string"
               ? entry.properties.distinct_id
@@ -162,6 +190,10 @@ export function takeTaskRunStart(sessionId: string): number | null {
 export function initAnalytics() {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
+  syncAnalyticsPreference();
+  window.addEventListener("storage", (event) => {
+    if (event.key === PREFS_STORAGE_KEY || event.key === null) syncAnalyticsPreference();
+  });
   let storage: Storage | undefined;
   try { storage = window.localStorage; } catch { }
   launch = recordAnalyticsLaunch(storage);

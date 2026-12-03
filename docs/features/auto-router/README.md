@@ -5,7 +5,7 @@
 
 - **Retired rollout key:** `autoRouter` (internal names keep "auto": tables `auto_router*`, routes `/v1/org/auto-router*`, provider `openwork-auto`)
 - **Deployments:** cloud and self-hosted, generally available (no flag); Jev is called through TypeSafe's hosted API, so the gateway needs a TypeSafe API key
-- **Author:** OmarMcAdam
+- **Author:** team@openworklabs.com
 
 ## What people get
 

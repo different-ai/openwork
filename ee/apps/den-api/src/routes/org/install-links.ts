@@ -278,6 +278,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/orgs/:organizationId/install-links",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get organization install page (download desktop app, install OpenWork)",
       description: "Download the desktop app and install OpenWork for this organization. Returns installPageUrl, the normal install page: people sign in there and download the desktop app approved for their organization. Creates nothing and carries no token, so the address can be shared freely.",
@@ -297,6 +298,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/me/install-config",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user's install configuration",
       description: "Returns desktop branding, distribution, and approved version for the signed-in member's active organization.",
@@ -324,6 +326,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/me/install/:platform",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Download current user's managed OpenWork desktop",
       description: "Downloads the Cloud or Enterprise artifact approved for the signed-in member's active organization.",
@@ -362,6 +365,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/install-config",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       security: [],
       summary: "Get public install configuration",
@@ -391,6 +395,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/install/:platform",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       security: [],
       summary: "Open the install page",

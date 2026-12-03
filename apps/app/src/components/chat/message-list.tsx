@@ -29,17 +29,16 @@ import {
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { isElectronRuntime } from "@/app/lib/runtime-env"
-import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types"
+import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
 import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
-import { presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error"
+import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { messageAutoAccessWall } from "@/app/lib/inference-access"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
 import { OpenWorkModelsLimitCard } from "@/react-app/domains/cloud/usage-limit-card"
-import type { OpenWorkModelsLimit } from "@/react-app/domains/cloud/usage-limit-state"
 import { rejectedRecoveryFromMessage } from "@/react-app/domains/session/sync/rejected-turn"
 import { replyModelLabel, replyModelProvider } from "@/react-app/domains/session/sync/reply-model"
 import { ProviderIcon } from "@/react-app/design-system/provider-icon"
@@ -65,7 +64,7 @@ import { SkillTool } from "@/components/tools/skill"
 import { TodoWriteTool } from "@/components/tools/todowrite"
 import { WebfetchTool } from "@/components/tools/webfetch"
 import { WebsearchTool } from "@/components/tools/websearch"
-import { useMessageList, useSessionErrorMessage } from "@/components/chat/message-list-provider"
+import { useMessageList, useSessionErrorMessage, type MessageCopyRequest } from "@/components/chat/message-list-provider"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { useSessionReferencesMaybe, type SessionReferences } from "@/components/chat/session-reference-context"
 import { SessionReferenceLink } from "@/components/chat/session-reference-link"
@@ -166,7 +165,7 @@ import { collectComputerSessionHistory, withoutComputerHistory, type ComputerSes
 import { ComputerSessionHistory, desktopSavedFileActions } from "./computer-session-history"
 import { ComputerCrewCard, useComputerCrew } from "./computer-crew"
 import { useComputerSessionHistoryStore } from "./computer-session-history-store"
-import { resolveConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import { resolveConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 
 const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 
@@ -182,7 +181,9 @@ const PinnedQuestionsContext = React.createContext<ReadonlySet<string>>(NO_PINNE
 const NO_PINNED_PROPOSALS: ReadonlySet<string> = new Set()
 const PinnedAutomationProposalsContext = React.createContext<ReadonlySet<string>>(NO_PINNED_PROPOSALS)
 const ParentRunActiveContext = React.createContext(true)
+const RetryableSessionErrorId = React.createContext<string | undefined>(undefined)
 const ComputerHistoryContext = React.createContext<ComputerHistory | null>(null)
+const RenderedReplyProseContext = React.createContext<Map<HTMLElement, string> | null>(null)
 
 function MessageTimestamp({ message, className }: { message: UIMessage; className?: string }) {
   const created = getMessageCreated(message)
@@ -203,6 +204,7 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
 
 interface ToolMessageProps {
   part: ToolUIPart | DynamicToolUIPart
+  repeat?: number
 }
 
 class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }> {
@@ -222,7 +224,7 @@ class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }>
         <div className="text-xs text-muted-foreground">Tool step unavailable</div>
       )
     }
-    return <ToolMessageInner part={this.props.part} />
+    return <ToolMessageInner part={this.props.part} repeat={this.props.repeat} />
   }
 }
 
@@ -252,7 +254,7 @@ function isReservedConnectionQuestionPart(part: ToolUIPart | DynamicToolUIPart):
   return part.type === "dynamic-tool" && /(?:^|_)question$/.test(part.toolName) && isReservedConnectionQuestion(part.input)
 }
 
-const ToolMessageInner = ({ part }: ToolMessageProps) => {
+const ToolMessageInner = ({ part, repeat }: ToolMessageProps) => {
   const { connectorIdentities, onMcpReconnect, onMcpReopenAuthorization, connectionQuestionToolCallId, getConnectionDecision, renderAgentProposal } = useMessageList()
   const pinnedRemoteThreads = React.useContext(PinnedRemoteThreadsContext)
   const pinnedQuestions = React.useContext(PinnedQuestionsContext)
@@ -394,6 +396,7 @@ const ToolMessageInner = ({ part }: ToolMessageProps) => {
         part={part}
         connector={resolveConnectorToolIdentity(part, connectorIdentities)}
         shimmer={isToolPartInFlight(part)}
+        repeat={repeat}
         onReconnect={hasPreservedMcpAppResult(part) ? undefined : onMcpReconnect}
         onReopenAuthorization={onMcpReopenAuthorization}
       />
@@ -424,17 +427,26 @@ function isSilentAppLookup(part: DynamicToolUIPart): boolean {
   return catalogSearch && connectionFromChatToolPart(part, { allowDiscovery: true }) === null
 }
 
-function stepsNeedAttention(items: UIMessageWithIndex[], connectionCards: ReadonlySet<string>): boolean {
+function isFailedStep(part: ToolUIPart | DynamicToolUIPart): boolean {
+  return part.state === "output-error" || (part.type === "dynamic-tool" && openWorkNativeFailure(part) !== null)
+}
+
+export function stepsNeedAttention(items: readonly UIMessageWithIndex[], connectionCards: ReadonlySet<string>, answered: boolean): boolean {
   return items.some(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message) && message.parts.some((part) => {
     if (!isToolUIPart(part)) return false
-    if (part.state === "output-error") return true
-    if (part.type === "dynamic-tool") {
-      if (connectionCards.has(part.toolCallId) || credentialPromptCall(part)) return true
-      if (openWorkNativeFailure(part)) return true
-      if ((codeModeToolCalls(part) ?? []).some((call) => call.state === "output-error" || openWorkNativeFailure(call))) return true
-    }
-    return isQuestionToolPart(part) && isToolPartInFlight(part)
+    if (part.type === "dynamic-tool" && (connectionCards.has(part.toolCallId) || credentialPromptCall(part))) return true
+    if (isQuestionToolPart(part) && isToolPartInFlight(part)) return true
+    if (answered) return false
+    if (isFailedStep(part)) return true
+    return part.type === "dynamic-tool" && (codeModeToolCalls(part) ?? []).some(isFailedStep)
   }))
+}
+
+export function turnAnswered(proseItems: readonly UIMessageWithIndex[]): boolean {
+  const last = proseItems.at(-1)
+  if (!last || isSessionErrorMessage(last.message)) return false
+  return proseItems.some(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message)
+    && message.parts.some((part) => part.type === "text" && part.text.trim().length > 0))
 }
 
 function withoutSilentSteps(messages: UIMessage[]): UIMessage[] {
@@ -634,6 +646,39 @@ function CopyMessageButton({ messages }: CopyMessageButtonProps) {
   )
 }
 
+function renderedAssistantProseSource(
+  messages: readonly UIMessage[],
+  computerHistory: ComputerHistory | null,
+  showThinking: boolean,
+): string {
+  return messages.flatMap((message) => {
+    if (message.role !== "assistant" || isSessionErrorMessage(message)) {
+      return message.parts.flatMap((part) => part.type === "text" && part.text.trim() ? [part.text] : [])
+    }
+    return getAssistantRenderGroups(withoutComputerHistory(message.parts, computerHistory), showThinking)
+      .flatMap((group) => group.kind === "text" && group.text.trim() ? [group.text] : [])
+  }).join("")
+}
+
+function createReplyCopyRequest(
+  items: readonly UIMessageWithIndex[],
+  markdown: string,
+  enabled: boolean,
+  prose: Map<HTMLElement, string> | null,
+  computerHistory: ComputerHistory | null,
+  showThinking: boolean,
+): MessageCopyRequest {
+  const messages = items.map((item) => item.message)
+  return {
+    markdown,
+    source: renderedAssistantProseSource(messages, computerHistory, showThinking),
+    enabled,
+    getProse: messages.every((message) => message.role === "assistant") && prose
+      ? () => [...prose].map(([element, source]) => ({ element, source }))
+      : undefined,
+  }
+}
+
 type AssistantMessageProps = {
   message: UIMessage
   isLastMessage: boolean
@@ -644,8 +689,14 @@ type AssistantMessageProps = {
 
 const AssistantMessage = React.memo(
   ({ message, isStreaming, hideReasoning }: AssistantMessageProps) => {
-    const { showThinking, highlightQuery, onRunCommand, assistantBubbles } = useMessageList()
+    const { showThinking, highlightQuery, onRunCommand, assistantBubbles, portableReplyCopy } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
+    const renderedProse = React.useContext(RenderedReplyProseContext)
+    const registerRenderedMarkdown = React.useCallback((element: HTMLElement, source: string) => {
+      if (!renderedProse) return
+      renderedProse.set(element, source)
+      return () => { renderedProse.delete(element) }
+    }, [renderedProse])
     const assistantRenderGroups = React.useMemo(
       () => {
         const groups = getAssistantRenderGroups(withoutComputerHistory(message.parts, computerHistory), showThinking)
@@ -660,11 +711,18 @@ const AssistantMessage = React.memo(
         data-message-id={message.id}
         data-message-role={message.role}
       >
-        <div className="group flex w-full flex-col gap-0 space-y-2">
+        <div
+          className="group flex w-full flex-col gap-0 space-y-2"
+          onCopy={portableReplyCopy?.enabled ? (event) => {
+            if (portableReplyCopy.copySelection(event.nativeEvent, event.currentTarget, true)) {
+              portableReplyCopy.onPortableCopy?.()
+            }
+          } : undefined}
+        >
           {assistantRenderGroups.map((group, index) => {
             if (group.kind === "text") {
               return (
-                <div key={`text-${index}`} className="flex min-w-0 items-start gap-2">
+                <div key={`text-${index}`} data-assistant-reply-prose="" className="flex min-w-0 items-start gap-2">
                   <MessageContent
                     className={assistantBubbles
                       ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
@@ -673,6 +731,7 @@ const AssistantMessage = React.memo(
                     sessionReferences
                     githubReferences
                     onRunCommand={onRunCommand}
+                    onRenderedMarkdown={portableReplyCopy?.enabled && renderedProse ? registerRenderedMarkdown : undefined}
                     isStreaming={isStreaming}
                     highlightQuery={highlightQuery}
                   >
@@ -712,7 +771,7 @@ const AssistantMessage = React.memo(
 
             return (
               <div key={`tool-${index}`} className="w-full">
-                <ToolMessage part={group.part} />
+                <ToolMessage part={group.part} repeat={group.repeat} />
               </div>
             )
           })}
@@ -1095,24 +1154,11 @@ type MessageComponentProps = {
 const MessageComponent = React.memo(
   ({ message, isLastMessage, isStreaming, isLastStep, hideReasoning }: MessageComponentProps) => {
     if (isSessionErrorMessage(message)) {
-      const presentation = sessionErrorPresentationFromUIMessage(message)
-      if (presentation?.autoAccessWall) return <TranscriptAutoAccessNotice wall={presentation.autoAccessWall} />
-      const errorMessage = (
-        <ErrorMessage
-          error={getMessagesText([message]) || "Session failed"}
-          description={presentation?.description}
-          showDescriptionOnResume={presentation?.kind !== "aborted" && presentation?.kind !== "provider-timeout"}
-          resumePrompt={presentation?.recoveryPrompt}
-          canRetry={isLastMessage && !isStreaming}
-          technicalDetails={presentation?.technicalDetails}
-          showConnect={presentation?.kind === "gateway-auth-required" || presentation?.kind === "provider-credentials"}
-          gatewayAuthorization={presentation?.gatewayAuthorization}
-          gatewaySelectionRequired={presentation?.kind === "gateway-selection-required"}
-          changeModel={presentation !== null && ["provider-access-denied", "provider-unavailable", "provider-unreachable", "model-unavailable", "rate-limited", "gateway-usage-limit", "conversation-too-long", "attachment-unsupported"].includes(presentation.kind)}
-        />
-      )
-      if (presentation?.openworkModelsLimit) return <TranscriptOpenWorkModelsLimit limit={presentation.openworkModelsLimit} />
-      return errorMessage
+      return <ErrorMessage
+        error={getMessagesText([message]) || "Session failed"}
+        presentation={sessionErrorPresentationFromUIMessage(message)}
+        messageId={message.id}
+      />
     }
 
     const backgroundShellNotice = backgroundShellNoticeFromMessage(message)
@@ -1141,16 +1187,6 @@ const MessageComponent = React.memo(
     )
   }
 )
-
-function TranscriptOpenWorkModelsLimit({ limit }: { limit: OpenWorkModelsLimit }) {
-  const { sessionId } = useMessageList()
-  return <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10"><OpenWorkModelsLimitCard limit={limit} sessionId={sessionId} /></div>
-}
-
-function TranscriptAutoAccessNotice({ wall }: { wall: NonNullable<ReturnType<typeof messageAutoAccessWall>> }) {
-  const { sessionId, workspaceId } = useMessageList()
-  return <div className="mx-auto w-full max-w-3xl px-2 md:px-10"><AutoAccessNotice wall={wall} sessionId={sessionId} workspaceId={workspaceId} /></div>
-}
 
 MessageComponent.displayName = "MessageComponent"
 
@@ -1223,47 +1259,40 @@ const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: 
 
 ReconnectingMessage.displayName = "ReconnectingMessage"
 
-interface ErrorMessageProps {
-  error: string | null
-  description?: string | null
-  showDescriptionOnResume?: boolean
-  resumePrompt?: string | null
-  canRetry?: boolean
-  technicalDetails?: string | null
-  showConnect?: boolean
-  gatewayAuthorization?: GatewayModelAuthorization
-  gatewaySelectionRequired?: boolean
-  changeModel?: boolean
-}
-
-function ErrorMessage({ error, description, showDescriptionOnResume, resumePrompt, canRetry = true, technicalDetails, showConnect, gatewayAuthorization, gatewaySelectionRequired, changeModel }: ErrorMessageProps) {
-  const { onResumeInterrupted, dispatchAction, sessionId } = useMessageList()
-  const selection = error?.includes("gateway_selection_required") ? presentOpencodeSessionError(error) : null
-  const displayError = selection?.title ?? error
-  const displayDescription = selection?.description ?? description
-  const displayTechnicalDetails = selection?.technicalDetails ?? technicalDetails
-  const resumable = Boolean(resumePrompt && onResumeInterrupted)
+function ErrorMessage({ error, presentation, messageId }: {
+  error: string
+  presentation?: OpencodeSessionErrorPresentation | null
+  messageId?: string
+}) {
+  const { onResumeInterrupted, dispatchAction, sessionId, workspaceId, readOnly } = useMessageList()
+  const retryableId = React.useContext(RetryableSessionErrorId)
+  const canRetry = Boolean(messageId && messageId === retryableId)
+  const display = legacyGatewaySelectionError(error) ?? presentation ?? presentOpencodeSessionError(error)
+  const prompt = display.recoveryPrompt
+  const onRetry = canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
+  if (display.autoAccessWall) {
+    return <div className="mx-auto w-full max-w-3xl px-2 md:px-10"><AutoAccessNotice wall={display.autoAccessWall} sessionId={sessionId} workspaceId={workspaceId} onRetry={onRetry} /></div>
+  }
+  if (display.openworkModelsLimit) {
+    return <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10"><OpenWorkModelsLimitCard limit={display.openworkModelsLimit} sessionId={sessionId} onRetry={onRetry} /></div>
+  }
+  const interrupted = isSessionInterruption(display.kind)
+  const action = readOnly ? null : sessionErrorAction(display)
+  const remediationFirst = sessionErrorRemediationFirst(display.kind)
+  const remedy = action ? <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
+    ? () => openAlternativeModelPicker(sessionId)
+    : () => dispatchAction(action.request)}>{action.label}</Button> : null
   return (
-    <TaskRecovery title={displayError ?? "Task failed"} state={resumable ? "paused" : "failed"}
-      testId={resumable ? "session-error-interrupted" : undefined}
-      description={showDescriptionOnResume && displayDescription
-        ? <span data-testid="session-error-interruption-warning">{displayDescription}</span>
-        : !resumePrompt ? displayDescription : null}
-      technicalDetails={displayTechnicalDetails}
-      onRetry={canRetry && resumable && resumePrompt ? () => onResumeInterrupted?.(resumePrompt) : undefined}
+    <TaskRecovery title={display.title} state={interrupted ? "paused" : "failed"}
+      testId={interrupted ? "session-error-interrupted" : undefined}
+      description={interrupted ? display.kind === "provider-incomplete" && display.description
+        ? <span data-testid="session-error-interruption-warning">{display.description}</span>
+        : null : display.description}
+      technicalDetails={display.technicalDetails}
+      onRetry={onRetry}
       retryTestId="session-error-resume"
-      actions={gatewaySelectionRequired || selection || changeModel || showConnect ? <>
-        {gatewaySelectionRequired || selection ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-selection"
-          onClick={() => openAlternativeModelPicker(sessionId)}>
-          Choose group and credential set
-        </Button> : null}
-        {changeModel && !gatewaySelectionRequired && !selection ? <Button variant="ghost" size="xs"
-          onClick={() => openAlternativeModelPicker(sessionId)}>Change model</Button> : null}
-        {showConnect ? <Button variant="ghost" size="xs" data-testid="session-error-gateway-connect"
-          onClick={() => dispatchAction(gatewayAuthorization
-            ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
-            : { target: "settings", action: "open", section: "providers" })}>Connect</Button> : null}
-      </> : null} />
+      beforeRetry={remediationFirst ? remedy : null}
+      actions={remediationFirst ? null : remedy} />
   )
 }
 
@@ -1378,7 +1407,7 @@ function CompletedStepRun({ label, count, children }: { label: string; count?: s
     <Collapsible open={open} onOpenChange={setOpen} className="flex w-full flex-col gap-2">
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
-          className="group flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          className="group flex min-h-6 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
           aria-label={`${label}${count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
           data-testid="completed-work-rail"
         >
@@ -1463,7 +1492,8 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal } = useMessageList()
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy } = useMessageList()
+  const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
   const newestAppCalls = React.useMemo(() => new Set(newestAppCallIds.split("\n")), [newestAppCallIds])
   const lastItem = items[items.length - 1]
@@ -1502,10 +1532,13 @@ function MessageGroup({
   const renderableItems = getRenderableMessages(items)
   const lastTextMessage = items.findLast(item => getLastTextPart(item.message))
   const replyText = getMessagesText(renderableItems.map((item) => item.message))
+  const copyRequest = createReplyCopyRequest(items, replyText, Boolean(portableReplyCopy?.enabled), renderedProse, computerHistory, showThinking)
   const replyMenuActions: MenuAction[] = []
   if (lastTextMessage && !isStreaming) {
     if (replyText) replyMenuActions.push(
-      { type: "item", id: "copy", label: "Copy", icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(replyText) },
+      ...(portableReplyCopy
+        ? portableReplyCopy.menuActions(copyRequest)
+        : [{ type: "item" as const, id: "copy", label: "Copy", icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(replyText) }]),
     )
     if (lastRealItem && onForkAtMessage) replyMenuActions.push(
       { type: "item", id: "branch", label: forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat", icon: <Split className="size-4 rotate-90" />, disabled: Boolean(forkingMessageId), onSelect: () => onForkAtMessage(lastRealItem.message.id) },
@@ -1573,7 +1606,7 @@ function MessageGroup({
         : `${stepRowCount} steps`
   const collapseSteps =
     !isLiveGroup && stepItems.length > 0 && stepRowCount >= COLLAPSED_STEP_RUN_MIN_ROWS
-    && !stepsNeedAttention(stepItems, connectionCardParts)
+    && !stepsNeedAttention(stepItems, connectionCardParts, turnAnswered(proseItems))
   const pinnedRemoteThreads = collapseSteps ? remoteThreadStarts : []
   const pinnedRemoteIds = pinnedRemoteThreads.length > 0 ? new Set(pinnedRemoteThreads.map(({ part }) => part.toolCallId)) : NO_PINNED_REMOTE_THREADS
   const answeredQuestions = collapseSteps ? collectAnsweredQuestions(stepItems) : []
@@ -1661,13 +1694,24 @@ function MessageGroup({
       <PinnedAutomationProposalsContext.Provider value={pinnedProposalIds}>
       <ConnectionCardPartsContext.Provider value={connectionCardParts}>
       <ComputerHistoryContext.Provider value={computerHistory}>
+      <RenderedReplyProseContext.Provider value={renderedProse}>
       <ActionContextMenu
         actions={replyMenuActions}
         contentClassName="w-56"
         className="!select-text"
-        render={<div className="flex flex-col gap-2 group/message-group !select-text" style={{ userSelect: "text" }} />}
+        render={(
+          <div
+            className="flex flex-col gap-2 group/message-group !select-text"
+            style={{ userSelect: "text" }}
+            onCopy={portableReplyCopy?.enabled ? (event) => {
+              if (portableReplyCopy.copySelection(event.nativeEvent, event.currentTarget, true, [...renderedProse.keys()])) {
+                portableReplyCopy.onPortableCopy?.()
+              }
+            } : undefined}
+          />
+        )}
       >
-      {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
+      {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
         <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
           <span>{replyWorkedLabel ?? replySummaryLabel}</span>
         </div>
@@ -1723,10 +1767,10 @@ function MessageGroup({
         </div>
       ) : null}
       {lastTextMessage && !isStreaming && (
-        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-2 md:px-8">
+        <div className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8">
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
-            <CopyMessageButton messages={renderableItems.map((item) => item.message)} />
+            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
@@ -1760,6 +1804,7 @@ function MessageGroup({
         </div>
       )}
       </ActionContextMenu>
+      </RenderedReplyProseContext.Provider>
       </ComputerHistoryContext.Provider>
       </ConnectionCardPartsContext.Provider>
       </PinnedAutomationProposalsContext.Provider>
@@ -1923,6 +1968,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
 
   return (
     <CreatedSkillsContext.Provider value={createdSkills}>
+    <RetryableSessionErrorId.Provider value={status === "ready" ? latestSessionErrorMessage(visibleMessages)?.id : undefined}>
     <ParentRunActiveContext.Provider value={appRunActive}>
     <AppPanelLiveContext.Provider value={appPanelLive}>
     <BuiltAppPreviewSync key={sessionId} messages={messages} active={runActive}>
@@ -1995,6 +2041,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
     </BuiltAppPreviewSync>
     </AppPanelLiveContext.Provider>
     </ParentRunActiveContext.Provider>
+    </RetryableSessionErrorId.Provider>
     </CreatedSkillsContext.Provider>
   )
 }

@@ -1,9 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createUpdateAnalytics } from "../../../packages/product-analytics/src/analytics-update.ts";
+import { classifyUpdateError } from "./updater-telemetry.mjs";
+import { createRequire } from "node:module";
+import { resolveUpdatePolicy } from "./update-policy.mjs";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -83,6 +87,7 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
       // autoInstallOnAppQuit starts Squirrel automatically.
       if (platform === "darwin" && updater.autoInstallOnAppQuit) nativeUpdater.checkForUpdates();
     },
+    closeServerIfExists: () => { calls.push("closeServer"); },
     quitAndInstall: () => {
       calls.push("quitAndInstall");
     },
@@ -93,16 +98,23 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }>, env?: Record<string, string | undefined> }} options
  */
 async function registerFakeUpdaterIpc(
-  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "" },
-  { arch = process.arch, runningUnderARM64Translation = false } = {},
+  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), env },
+  {
+    arch = process.arch,
+    runningUnderARM64Translation = false,
+    currentVersion = "0.17.0",
+    tempDir = mkdtempSync(path.join(os.tmpdir(), "openwork-updater-test-")),
+  } = {},
 ) {
-  const tempDir = mkdtempSync(path.join(os.tmpdir(), "openwork-updater-test-"));
   const handlers = new Map();
   const harness = fakeUpdaterHarness({ version, platform, manualNativeStaging });
+  const appEvents = new EventEmitter();
   const userDefaultWrites = [];
+  let loadCount = 0;
+  const resolvedEnv = env ?? { HOME: path.join(tempDir, "home") };
   let directContentsWriteValue = initialDirectContentsWrite;
   const systemPreferences = {
     getUserDefault: (key, type) => {
@@ -134,13 +146,16 @@ async function registerFakeUpdaterIpc(
   const controls = registerIsolatedUpdaterIpc({
     app: {
       isPackaged: true,
-      getVersion: () => "0.17.0",
+      on: appEvents.on.bind(appEvents),
+      getVersion: () => currentVersion,
       runningUnderARM64Translation,
       getPath: (key) => path.join(tempDir, key),
     },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     getMainWindow: () => null,
-    loadAutoUpdater: async () => ({ autoUpdater: harness.updater }),
+    loadAutoUpdater: async () => { loadCount += 1; return { autoUpdater: harness.updater }; },
+    env: resolvedEnv,
+    readManagedUpdatePolicy,
     platform,
     arch,
     ...(osRelease !== undefined ? { osRelease } : {}),
@@ -151,7 +166,7 @@ async function registerFakeUpdaterIpc(
     systemPreferences,
     ...(assertActivation ? { assertActivation } : {}),
   });
-  return { tempDir, handlers, userDefaultWrites, controls, ...harness };
+  return { tempDir, handlers, userDefaultWrites, controls, appEvents, getLoadCount: () => loadCount, shipItCacheDir: path.join(resolvedEnv.HOME ?? path.join(tempDir, "home"), "Library", "Caches", "test.openwork.ShipIt"), ...harness };
 }
 
 describe("staleUpdaterStatePaths", () => {
@@ -589,7 +604,7 @@ describe("installAndRestart", () => {
 
     const install = handlers.get("openwork:updater:installAndRestart");
     assert.equal(typeof install, "function");
-    assert.deepEqual(await install(), {
+    assert.partialDeepStrictEqual(await install(), {
       ok: false,
       reason: "update-not-downloaded",
     });
@@ -597,7 +612,7 @@ describe("installAndRestart", () => {
 });
 
 describe("pre-activation guard", () => {
-  it("rejects check, download, and install without touching the updater while activation is required", async () => {
+  it("blocks check, download, and install without touching the updater while activation is required", async () => {
     let activationRequired = true;
     const { tempDir, handlers, calls, feeds } = await registerFakeUpdaterIpc({
       version: "9.9.9",
@@ -609,9 +624,11 @@ describe("pre-activation guard", () => {
       const check = handlers.get("openwork:updater:check");
       const download = handlers.get("openwork:updater:download");
       const install = handlers.get("openwork:updater:installAndRestart");
-      await assert.rejects(() => check(null, "stable"), /must be activated/, "check must reject before activation");
-      await assert.rejects(() => download(), /must be activated/, "download must reject before activation");
-      await assert.rejects(() => install(), /must be activated/, "installAndRestart must reject before activation");
+      for (const result of [await check(null, "stable"), await download(), await install()]) {
+        assert.match(result.reason, /must be activated/);
+        assert.equal(result.telemetry.failure_reason, "policy_blocked");
+        assert.equal(result.telemetry.responsible, "user_account");
+      }
       // ensureAutoUpdater selects a feed as soon as electron-updater loads, so an
       // empty feed list proves the updater was never even configured.
       assert.deepEqual(feeds, [], "no update feed may be selected before activation");
@@ -620,7 +637,7 @@ describe("pre-activation guard", () => {
       // The same handlers work normally once the installation is activated.
       activationRequired = false;
       assert.equal((await check(null, "stable")).available, true);
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       assert.deepEqual(calls, ["download"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -636,14 +653,14 @@ describe("downloaded update lifecycle", () => {
     });
     try {
       assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       assert.equal(updater.autoInstallOnAppQuit, true);
 
       controls.holdInstallForSessionEnd();
       assert.equal(updater.autoInstallOnAppQuit, false);
 
       // A download that finishes during shutdown must not re-arm install on quit.
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       assert.equal(updater.autoInstallOnAppQuit, false);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -656,7 +673,7 @@ describe("downloaded update lifecycle", () => {
     });
     try {
       assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       controls.holdInstallForSessionEnd();
       assert.equal(updater.autoInstallOnAppQuit, true);
     } finally {
@@ -677,7 +694,7 @@ describe("downloaded update lifecycle", () => {
       assert.equal(typeof install, "function");
 
       assert.equal((await check(null, "stable")).available, true);
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       assert.equal(updater.autoInstallOnAppQuit, true);
       assert.deepEqual(calls, ["download"], "downloading must not quit the app");
       updater.checkForUpdates = async () => {
@@ -686,7 +703,7 @@ describe("downloaded update lifecycle", () => {
       const failedCheck = await check(null, "stable");
       assert.equal(failedCheck.available, false);
       assert.match(failedCheck.reason, /network flake/);
-      assert.deepEqual(await install(), { ok: true });
+      assert.partialDeepStrictEqual(await install(), { ok: true });
       assert.deepEqual(calls, ["download", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -706,11 +723,11 @@ describe("downloaded update lifecycle", () => {
       assert.equal(typeof install, "function");
 
       assert.equal((await check(null, "stable")).available, true);
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       const onError = listeners.get("error");
       assert.equal(typeof onError, "function");
       onError(new Error("network flake"));
-      assert.deepEqual(await install(), { ok: true });
+      assert.partialDeepStrictEqual(await install(), { ok: true });
       assert.deepEqual(calls, ["download", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -730,13 +747,13 @@ describe("downloaded update lifecycle", () => {
       assert.equal(typeof install, "function");
 
       assert.equal((await check(null, "stable")).available, true);
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       updater.checkForUpdates = async () => ({
         updateInfo: { version: "0.17.0" },
       });
       const currentCheck = await check(null, "stable");
       assert.equal(currentCheck.available, false);
-      assert.deepEqual(await install(), {
+      assert.partialDeepStrictEqual(await install(), {
         ok: false,
         reason: "update-not-downloaded",
       });
@@ -753,7 +770,7 @@ describe("metadata-only updater checks", () => {
     });
     try {
       const check = handlers.get("openwork:updater:check");
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       const nativeFeed = nativeUpdater.getFeedURL();
       const autoInstall = updater.autoInstallOnAppQuit;
       updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
@@ -765,7 +782,7 @@ describe("metadata-only updater checks", () => {
       assert.equal(nativeUpdater.getFeedURL(), nativeFeed);
       assert.equal(updater.squirrelDownloadedUpdate, true);
       assert.deepEqual(calls, ["download", "nativeCheck"]);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -779,11 +796,11 @@ describe("metadata-only updater checks", () => {
     try {
       const check = handlers.get("openwork:updater:check");
       const download = handlers.get("openwork:updater:download");
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
       assert.equal((await check(null, "stable", "0.17.2", { preserveStaged: true })).stagedVersion, "0.17.1");
       updater.checkForUpdates = async () => { throw new Error("must use the selected update"); };
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       assert.equal(downloadFeeds.at(-1).url, targetedStableUpdaterFeed("0.17.0", "0.17.2"));
       assert.deepEqual(calls, ["download", "nativeCheck", "download", "nativeCheck"]);
       updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
@@ -799,7 +816,7 @@ describe("metadata-only updater checks", () => {
         version: "0.17.1", platform: "darwin",
       });
       try {
-        assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+        assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
         const nativeFeed = nativeUpdater.getFeedURL();
         updater.checkForUpdates = async () => {
           if (outcome === "error") throw new Error("offline");
@@ -816,7 +833,7 @@ describe("metadata-only updater checks", () => {
           assert.equal(nativeUpdater.getFeedURL(), nativeFeed);
         }
         assert.deepEqual(calls, ["download", "nativeCheck"]);
-        assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+        assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       } finally {
         await rm(tempDir, { recursive: true, force: true });
       }
@@ -829,7 +846,7 @@ describe("metadata-only updater checks", () => {
         version: "0.17.1", platform: "darwin",
       });
       try {
-        assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+        assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
         updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
         const result = await handlers.get("openwork:updater:check")(null, "stable", undefined, options);
         assert.equal(result.available, true);
@@ -837,7 +854,7 @@ describe("metadata-only updater checks", () => {
         assert.equal(updater.autoInstallOnAppQuit, false);
         const recheck = await handlers.get("openwork:updater:check")(null, "stable", undefined, { preserveStaged: true });
         assert.equal(recheck.stagedVersion, null);
-        assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+        assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
           ok: false, reason: "update-not-downloaded",
         });
         assert.deepEqual(calls, ["download", "nativeCheck"]);
@@ -855,10 +872,10 @@ describe("metadata-only updater checks", () => {
       const check = handlers.get("openwork:updater:check");
       assert.equal((await check(null, "stable", undefined, { preserveStaged: true })).stagedVersion, null);
       assert.deepEqual(calls, []);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       await handlers.get("openwork:updater:setChannel")(null, "stable");
       assert.equal((await check(null, "stable", undefined, { preserveStaged: true })).stagedVersion, null);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
         ok: false, reason: "update-not-downloaded",
       });
     } finally {
@@ -874,7 +891,7 @@ describe("metadata-only updater checks", () => {
       const check = handlers.get("openwork:updater:check");
       const download = handlers.get("openwork:updater:download");
       await check(null, "stable", "0.17.1");
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       const nativeFeed = nativeUpdater.getFeedURL();
       const originalFeeds = [...feeds];
       updater.checkForUpdates = async () => { throw new Error("must not check the mismatched channel"); };
@@ -891,9 +908,9 @@ describe("metadata-only updater checks", () => {
         assert.deepEqual(feeds, originalFeeds);
       }
       assert.deepEqual(calls, ["download", "nativeCheck"]);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       assert.equal(feeds.at(-1).url, targetedStableUpdaterFeed("0.17.0", "0.17.1"));
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -907,7 +924,7 @@ describe("metadata-only updater checks", () => {
     try {
       const check = handlers.get("openwork:updater:check");
       assert.equal((await check(null, "alpha")).available, true);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       assert.equal(downloadFeeds.at(-1).url, "https://github.com/different-ai/openwork/releases/download/alpha-macos-latest");
       const nativeFeed = nativeUpdater.getFeedURL();
       const autoInstall = updater.autoInstallOnAppQuit;
@@ -921,7 +938,7 @@ describe("metadata-only updater checks", () => {
       assert.equal(nativeUpdater.getFeedURL(), nativeFeed);
       assert.equal(updater.squirrelDownloadedUpdate, true);
       assert.deepEqual(calls, ["download", "nativeCheck"]);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -1061,7 +1078,7 @@ describe("macOS native staging", () => {
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 2);
       const install = handlers.get("openwork:updater:installAndRestart")();
       finishNativeStage();
-      assert.deepEqual(await download, { ok: true });
+      assert.partialDeepStrictEqual(await download, { ok: true });
       assert.equal(updater.autoInstallOnAppQuit, true);
       assert.deepEqual(await install, { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
@@ -1085,8 +1102,8 @@ describe("macOS native staging", () => {
       version: "0.17.1", platform: "darwin", initialDirectContentsWrite: "0",
     });
     try {
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(userDefaultWrites, []);
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
@@ -1103,9 +1120,12 @@ describe("macOS native staging", () => {
       const download = handlers.get("openwork:updater:download")();
       await started;
       nativeUpdater.emit("error", new Error("native signature validation failed"));
-      assert.deepEqual(await download, { ok: false, reason: "native signature validation failed" });
+      assert.partialDeepStrictEqual(await download, {
+        ok: false, reason: "native signature validation failed",
+        telemetry: { stage: "verify", failure_reason: "signature", targetVersion: "0.17.1" },
+      });
       assert.equal(updater.autoInstallOnAppQuit, false);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
         ok: false, reason: "update-not-downloaded",
       });
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
@@ -1115,8 +1135,8 @@ describe("macOS native staging", () => {
       const retry = handlers.get("openwork:updater:download")();
       await retryStarted;
       finishNativeStage();
-      assert.deepEqual(await retry, { ok: true });
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await retry, { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "download", "nativeCheck", "quitAndInstall"]);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
@@ -1138,11 +1158,12 @@ describe("macOS native staging", () => {
       const result = await pending;
       assert.equal(result.ok, false);
       assert.match(result.reason, /Timed out preparing the macOS update/);
+      assert.partialDeepStrictEqual(result.telemetry, { stage: "stage", failure_reason: "timeout", targetVersion: "0.17.1" });
       assert.equal(updater.autoInstallOnAppQuit, false);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
       finishNativeStage();
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
         ok: false, reason: "update-not-downloaded",
       });
 
@@ -1158,7 +1179,7 @@ describe("macOS native staging", () => {
       assert.equal(downloaded, false);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 2);
       finishNativeStage();
-      assert.deepEqual(await retry, { ok: true });
+      assert.partialDeepStrictEqual(await retry, { ok: true });
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
       assert.equal(calls.includes("quitAndInstall"), false);
@@ -1174,19 +1195,19 @@ describe("macOS native staging", () => {
     try {
       const check = handlers.get("openwork:updater:check");
       const install = handlers.get("openwork:updater:installAndRestart");
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       updater.checkForUpdates = async () => { throw new Error("network flake"); };
       assert.equal((await check(null, "stable")).available, false);
       // Wrapper errors from checks remain informational, not native-stage failures.
       listeners.get("error")(new Error("network flake"));
-      assert.deepEqual(await install(), { ok: true });
+      assert.partialDeepStrictEqual(await install(), { ok: true });
       updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.1" } });
       await check(null, "stable");
-      assert.deepEqual(await install(), { ok: true });
+      assert.partialDeepStrictEqual(await install(), { ok: true });
       updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
       await check(null, "stable");
       assert.equal(updater.autoInstallOnAppQuit, false);
-      assert.deepEqual(await install(), { ok: false, reason: "update-not-downloaded" });
+      assert.partialDeepStrictEqual(await install(), { ok: false, reason: "update-not-downloaded" });
       assert.equal(calls.filter((call) => call === "quitAndInstall").length, 2);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
@@ -1202,15 +1223,15 @@ describe("macOS native staging", () => {
     try {
       delete updater.nativeUpdater;
       const download = handlers.get("openwork:updater:download");
-      assert.deepEqual(await download(), { ok: false, reason: "Native macOS updater is unavailable." });
+      assert.partialDeepStrictEqual(await download(), { ok: false, reason: "Native macOS updater is unavailable." });
       assert.deepEqual(calls, []);
       updater.nativeUpdater = nativeUpdater;
       nativeUpdater.checkForUpdates = () => { throw new Error("native check failed"); };
-      assert.deepEqual(await download(), { ok: false, reason: "native check failed" });
+      assert.partialDeepStrictEqual(await download(), { ok: false, reason: "native check failed" });
       assert.equal(updater.autoInstallOnAppQuit, false);
       assert.equal(nativeUpdater.listenerCount("update-downloaded"), 1);
       assert.equal(nativeUpdater.listenerCount("error"), 1);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
         ok: false, reason: "update-not-downloaded",
       });
     } finally {
@@ -1329,7 +1350,7 @@ describe("release channel changes", () => {
       const download = handlers.get("openwork:updater:download");
 
       assert.equal((await check(null, "alpha")).channel, "alpha");
-      assert.deepEqual(await download(), { ok: true });
+      assert.partialDeepStrictEqual(await download(), { ok: true });
       assert.equal(
         downloadFeeds.at(-1)?.url,
         "https://github.com/different-ai/openwork/releases/download/alpha-macos-latest",
@@ -1495,14 +1516,14 @@ describe("OS version comparison and macOS minimum update gate", () => {
       assert.equal(checkResult.totalBytes, null);
 
       const downloadResult = await handlers.get("openwork:updater:download")();
-      assert.deepEqual(downloadResult, {
+      assert.partialDeepStrictEqual(downloadResult, {
         ok: false,
         reason: UNSUPPORTED_OS_UPDATE_REASON,
         unsupportedOs: true,
       });
       assert.deepEqual(calls, []);
       assert.equal(updater.autoInstallOnAppQuit, false);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
         ok: false,
         reason: "update-not-downloaded",
       });
@@ -1526,7 +1547,7 @@ describe("OS version comparison and macOS minimum update gate", () => {
       const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
       assert.equal(checkResult.available, false);
       assert.equal(checkResult.unsupportedOs, undefined);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), {
         ok: false,
         reason: "No update available.",
       });
@@ -1555,8 +1576,8 @@ describe("OS version comparison and macOS minimum update gate", () => {
       const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
       assert.equal(checkResult.available, true);
       assert.equal(checkResult.unsupportedOs, undefined);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -1577,8 +1598,8 @@ describe("OS version comparison and macOS minimum update gate", () => {
       });
       const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
       assert.equal(checkResult.available, true);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -1593,7 +1614,7 @@ describe("OS version comparison and macOS minimum update gate", () => {
       osRelease: "21.6.0",
     });
     try {
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       updater.checkForUpdates = async () => ({
         isUpdateAvailable: false,
         updateInfo: {
@@ -1607,7 +1628,7 @@ describe("OS version comparison and macOS minimum update gate", () => {
       assert.equal(checkResult.unsupportedOs, true);
       assert.equal(checkResult.stagedVersion, "0.17.1");
       assert.equal(updater.autoInstallOnAppQuit, true);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
@@ -1828,13 +1849,13 @@ describe("OS version comparison and macOS minimum update gate", () => {
       osRelease: "10.0.22621",
     });
     try {
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
       assert.equal(updater.autoInstallOnAppQuit, true);
       updater.checkForUpdates = async () => ({ isUpdateAvailable: false, updateInfo: { version: "0.17.0" } });
       const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
       assert.equal(checkResult.available, false);
       assert.equal(updater.autoInstallOnAppQuit, false);
-      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+      assert.partialDeepStrictEqual(await handlers.get("openwork:updater:installAndRestart")(), {
         ok: false,
         reason: "update-not-downloaded",
       });
@@ -1877,4 +1898,633 @@ describe("OS version comparison and macOS minimum update gate", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+});
+
+describe("update telemetry", () => {
+  it("maps underlying updater errors to bounded details without carrying raw messages", () => {
+    const cases = [
+      ["check", { message: "net::ERR_INTERNET_DISCONNECTED" }, "check", "offline", "user_action"],
+      ["check", { code: "ENOTFOUND" }, "check", "dns", "unknown"],
+      ["download", { message: "net::ERR_CERT_COMMON_NAME_INVALID" }, "download", "tls", "unknown"],
+      ["download", { statusCode: 404 }, "download", "missing_asset", "openwork"],
+      ["check", { statusCode: 503 }, "check", "http_5xx", "provider"],
+      ["download", { code: "ERR_CHECKSUM_MISMATCH" }, "verify", "checksum", "openwork"],
+      ["stage", { code: "OPENWORK_STAGING_TIMEOUT" }, "stage", "timeout", "unknown"],
+      ["stage", { message: "native signature validation failed" }, "verify", "signature", "openwork"],
+      ["stage", { message: "Cannot update while running on a read-only volume" }, "stage", "read_only_location", "user_action"],
+      ["install", { code: "EACCES" }, "install", "permission", "user_action"],
+      ["download", { name: "CancellationError" }, "download", "cancelled", "user_action"],
+      ["download", { message: "unrecognized failure" }, "download", "unknown", "unknown"],
+    ];
+    for (const [stage, error, expectedStage, failure_reason, responsible] of cases) {
+      assert.deepEqual(classifyUpdateError(stage, error, "0.17.1"), {
+        stage: expectedStage, failure_reason, responsible, targetVersion: "0.17.1", attemptId: null,
+      });
+    }
+  });
+
+  it("does not attribute a check failure to an earlier offer, but retains an explicit target", async () => {
+    const { handlers, updater, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1" });
+    try {
+      const check = handlers.get("openwork:updater:check");
+      assert.equal((await check(null, "stable")).available, true);
+      updater.checkForUpdates = async () => { throw new Error("net::ERR_NAME_NOT_RESOLVED"); };
+      const failed = await check(null, "stable");
+      assert.equal(failed.telemetry.targetVersion, null);
+      assert.equal(failed.telemetry.failure_reason, "dns");
+      const targetedFailure = await check(null, "stable", "0.17.2");
+      assert.equal(targetedFailure.telemetry.targetVersion, "0.17.2");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("deduplicates by target, stage, and reason and reports repeats on the next emitted event", () => {
+    const events = [];
+    const analytics = createUpdateAnalytics(() => undefined, (event, props) => events.push({ event, ...props }));
+    const check = analytics.attempt("launch");
+    analytics.offered("0.17.0", check, "0.17.1");
+    const response = { telemetry: { stage: "check", failure_reason: "dns", responsible: "unknown", targetVersion: null } };
+    analytics.checkFailed("0.17.0", check, response, { target: "0.17.1" });
+    analytics.checkFailed("0.17.0", analytics.attempt("focus"), response);
+    analytics.checkFailed("0.17.0", analytics.attempt("interval"), response);
+    assert.deepEqual(events.map(({ event }) => event), ["update_offered", "update_failed", "update_check_finished"]);
+    assert.equal(events[1].target_version, null);
+    assert.equal(events[1].attempt_id, check.id);
+    assert.equal(events[2].attempt_id, check.id);
+    const retry = analytics.attempt("manual");
+    analytics.downloadStarted("0.17.0", retry, "0.17.1");
+    analytics.failed("0.17.0", "download", retry, undefined, { target: "0.17.1", reason: "dns" });
+    assert.equal(events[3].suppressed_failures, 2);
+    assert.equal(events[4].suppressed_failures, undefined);
+    assert.equal(events[4].attempt_id, retry.id);
+  });
+
+  for (const [trigger, runningVersion] of [["quit", "0.17.1"], ["manual", "0.17.0"]]) {
+    it(`verifies the next launch after ${trigger} install`, async () => {
+      const { appEvents, handlers, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "darwin" });
+      try {
+        const getChannel = handlers.get("openwork:updater:getChannel");
+        assert.equal((await getChannel()).pendingInstall, null);
+        await handlers.get("openwork:updater:check")(null, "stable");
+        assert.equal((await handlers.get("openwork:updater:download")()).telemetry.targetVersion, "0.17.1");
+        if (trigger === "quit") appEvents.emit("quit", {}, 0);
+        else assert.equal((await handlers.get("openwork:updater:installAndRestart")()).ok, true);
+        // A renderer reload in the same process is not a launch after install.
+        assert.equal((await getChannel()).pendingInstall, null);
+        const relaunched = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "darwin" }, { tempDir, currentVersion: runningVersion });
+        const state = await relaunched.handlers.get("openwork:updater:getChannel")();
+        assert.equal(state.pendingInstall.trigger, trigger);
+        const events = [];
+        const values = new Map();
+        const storage = {
+          getItem: (key) => values.get(key) ?? null,
+          setItem: (key, value) => values.set(key, value),
+          removeItem: (key) => values.delete(key),
+        };
+        const capture = (event, props) => events.push({ event, ...props });
+        const analytics = createUpdateAnalytics(() => storage, capture);
+        analytics.launched(state.currentVersion, state);
+        analytics.launched(state.currentVersion, state);
+        createUpdateAnalytics(() => storage, capture).launched(state.currentVersion, state);
+        assert.equal(events.length, 1);
+        assert.equal(events[0].attempt_id, state.pendingInstall.attemptId);
+        assert.equal(events[0].target_version, "0.17.1");
+        if (trigger === "quit") {
+          assert.equal(events[0].event, "update_installed");
+          assert.equal(events[0].previous_version, "0.17.0");
+        } else {
+          assert.equal(events[0].event, "update_failed");
+          assert.equal(events[0].reason, "install_failed");
+          assert.equal(events[0].stage, "apply");
+          assert.equal(events[0].failure_reason, "apply_version_mismatch");
+        }
+        const fresh = await registerFakeUpdaterIpc({ version: "0.17.1" }, { tempDir, currentVersion: runningVersion });
+        assert.equal((await fresh.handlers.get("openwork:updater:getChannel")()).pendingInstall, null);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+  it("does not arm apply verification on Windows session end", async () => {
+    const { appEvents, handlers, controls, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "win32" });
+    try {
+      await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal((await handlers.get("openwork:updater:download")()).ok, true);
+      controls.holdInstallForSessionEnd();
+      appEvents.emit("quit", {}, 0);
+      const relaunched = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "win32" }, { tempDir });
+      assert.equal((await relaunched.handlers.get("openwork:updater:getChannel")()).pendingInstall, null);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+});
+
+it("electron-updater 6.8.3 registers its native quit handler only when armed and only once", () => {
+  const require = createRequire(import.meta.url);
+  assert.equal(require("electron-updater/package.json").version, "6.8.3");
+  const { BaseUpdater } = require("electron-updater/out/BaseUpdater.js");
+  const quitHandlers = [];
+  const updater = new BaseUpdater(null, { version: "1.2.3", onQuit: handler => quitHandlers.push(handler) });
+  updater.autoInstallOnAppQuit = false;
+  updater.addQuitHandler();
+  assert.equal(quitHandlers.length, 0);
+  updater.autoInstallOnAppQuit = true;
+  updater.addQuitHandler();
+  updater.addQuitHandler();
+  assert.equal(quitHandlers.length, 1);
+});
+
+for (const platform of ["win32", "linux"]) {
+  async function nativeQuitFixture(t) {
+    const profile = await mkdtemp(path.join(os.tmpdir(), "openwork-native-quit-"));
+    t.after(() => rm(profile, { recursive: true, force: true }));
+    const handlers = new Map();
+    const updater = Object.assign(new EventEmitter(), {
+      autoInstallOnAppQuit: false,
+      quitHook: false,
+      versionOnFeed: "1.2.4",
+      setFeedURL() {},
+      async checkForUpdates() { return { updateInfo: { version: this.versionOnFeed } }; },
+      addQuitHandler() { if (this.autoInstallOnAppQuit) this.quitHook = true; },
+      async downloadUpdate() {
+        assert.equal(this.autoInstallOnAppQuit, false, "download stays disarmed until policy is checked");
+        this.emit("update-downloaded");
+        this.addQuitHandler();
+        assert.equal(this.quitHook, false, "download could not register a quit hook while disarmed");
+      },
+    });
+    const policy = { remote: "in_app", cached: "in_app", refreshes: 0 };
+    const { registerUpdaterIpc: registerIsolatedUpdaterIpc } = await import(`./updater.mjs?native-quit=${++isolatedUpdaterImportId}`);
+    const controls = registerIsolatedUpdaterIpc({
+      platform,
+      distribution: "enterprise",
+      manifestChannel: "enterprise",
+      app: { isPackaged: true, getVersion: () => "1.2.3", getPath: () => profile },
+      ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+      getMainWindow: () => null,
+      loadAutoUpdater: async () => ({ autoUpdater: updater }),
+      readUpdatePolicy: async refresh => {
+        if (refresh) {
+          policy.refreshes++;
+          policy.cached = policy.remote;
+        }
+        return resolveUpdatePolicy(null, policy.cached, "enterprise");
+      },
+    });
+    const check = () => handlers.get("openwork:updater:check")();
+    assert.equal((await check()).available, true);
+    assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true, telemetry: { targetVersion: "1.2.4" } });
+    return { check, download: () => handlers.get("openwork:updater:download")(), controls, policy, updater };
+  }
+
+  it(`${platform}: the first allowed download registers the native quit hook`, async t => {
+    const { controls, updater } = await nativeQuitFixture(t);
+    await controls.prepareForQuit();
+    assert.equal(updater.quitHook && updater.autoInstallOnAppQuit, true);
+  });
+
+  it(`${platform}: a quit deadline leaves the installer disarmed even if policy allows it`, async t => {
+    const { controls, policy, updater } = await nativeQuitFixture(t);
+    let canArm = true;
+    const quitting = controls.prepareForQuit(() => canArm);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    canArm = false;
+    await quitting;
+    assert.equal(policy.refreshes, 1);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
+
+  it(`${platform}: disarms on a no-update recheck and refreshes Den at quit for an armed installer`, async t => {
+    const { check, download, controls, policy, updater } = await nativeQuitFixture(t);
+    assert.equal(updater.autoInstallOnAppQuit, true);
+    updater.versionOnFeed = "1.2.3";
+    assert.equal((await check()).available, false);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    updater.versionOnFeed = "1.2.4";
+    updater.quitHook = false;
+    assert.equal((await check()).available, true);
+    assert.deepEqual(await download(), { ok: true, telemetry: { targetVersion: "1.2.4" } });
+    assert.equal(updater.autoInstallOnAppQuit, true);
+    policy.remote = "managed";
+    assert.equal(policy.refreshes, 0);
+    const quitting = controls.prepareForQuit();
+    assert.equal(updater.autoInstallOnAppQuit, false, "quit disarms synchronously before reading policy");
+    await quitting;
+    assert.equal(policy.refreshes, 1);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
+}
+
+describe("macOS managed update policy", () => {
+  it("never loads electron-updater, writes ShipIt defaults, or touches Squirrel when managed, even before activation and offline", async () => {
+    const {
+      tempDir,
+      handlers,
+      userDefaultWrites,
+      controls,
+      calls,
+      feeds,
+      getLoadCount,
+      shipItCacheDir,
+    } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      assertActivation: () => {
+        throw new Error("Activate this OpenWork Enterprise app first.");
+      },
+      readManagedUpdatePolicy: async () => ({
+        managed: true,
+        mode: "managed",
+        source: "/Library/Managed Preferences/com.differentai.openwork.plist",
+      }),
+    });
+
+    try {
+      await mkdir(shipItCacheDir, { recursive: true });
+      await writeFile(path.join(shipItCacheDir, "ShipItState.plist"), "stale", "utf8");
+
+      assert.equal(await controls.ensureAutoUpdater(), null);
+      assert.equal(existsSync(shipItCacheDir), false, "pre-existing ShipIt cache must be cleared on startup");
+
+      const channelState = await handlers.get("openwork:updater:getChannel")();
+      assert.equal(channelState.managed, true);
+      assert.equal(channelState.policySource, "device");
+      assert.equal(channelState.currentVersion, "0.17.0");
+
+      const setChannelResult = await handlers.get("openwork:updater:setChannel")(null, "alpha");
+      assert.equal(setChannelResult.managed, true);
+      assert.equal(setChannelResult.channel, "stable");
+
+      const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal(checkResult.available, false);
+      assert.equal(checkResult.managed, true);
+      assert.equal(checkResult.reason, "managed");
+      assert.equal(checkResult.policySource, "device");
+
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+
+      assert.equal(getLoadCount(), 0);
+      assert.deepEqual(userDefaultWrites, []);
+      assert.deepEqual(feeds, []);
+      assert.deepEqual(calls, []);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses recovery installer actions when updates are managed", async () => {
+    const userData = await mkdtemp(path.join(os.tmpdir(), "openwork-managed-recovery-"));
+    const handlers = new Map();
+    const opened = [];
+    const quitCalls = [];
+    const artifactContent = Buffer.from("fake-recovery-dmg");
+    const artifact = {
+      version: "1.9.0",
+      channel: "stable",
+      platform: "darwin",
+      arch: "arm64",
+      distribution: "enterprise",
+      url: "https://github.com/different-ai/openwork/releases/download/v1.9.0/openwork-enterprise-mac-arm64-1.9.0.dmg",
+      sha512: createHash("sha512").update(artifactContent).digest("base64"),
+      fileName: "openwork-enterprise-mac-arm64-1.9.0.dmg",
+    };
+    const app = { isPackaged: true, getVersion: () => "2.0.0", getPath: () => userData };
+    try {
+      await recordHealthyVersion(app, "enterprise", "1.9.0");
+      await recordHealthyVersion(app, "enterprise", "2.0.0");
+      await cacheVerifiedRecoveryArtifact({
+        app,
+        artifact,
+        fetchArtifact: async () => new Response(artifactContent, { status: 200 }),
+      });
+
+      isolatedUpdaterImportId += 1;
+      const isolated = await import(`./updater.mjs?managed-recovery=${isolatedUpdaterImportId}`);
+      isolated.registerUpdaterIpc({
+        app,
+        ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+        getMainWindow: () => null,
+        distribution: "enterprise",
+        platform: "darwin",
+        arch: "arm64",
+        env: { HOME: path.join(userData, "home") },
+        shell: { openPath: async (filePath) => { opened.push(filePath); return ""; } },
+        loadAutoUpdater: async () => ({
+          autoUpdater: {
+            on: () => {},
+            setFeedURL: () => {},
+            checkForUpdates: async () => ({ updateInfo: { version: "1.9.0" } }),
+            downloadUpdate: async () => {},
+            quitAndInstall: () => { quitCalls.push("quitAndInstall"); },
+          },
+        }),
+        readManagedUpdatePolicy: async () => ({
+          managed: true,
+          mode: "managed",
+          source: "/Library/Managed Preferences/com.differentai.openwork.plist",
+        }),
+      });
+
+      await handlers.get("openwork:recovery:list")(null, { versions: [], minimumVersion: "1.0.0" });
+      const useResult = await handlers.get("openwork:recovery:use")(null, "1.9.0");
+      assert.deepEqual(useResult, {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "Updates are managed by your IT team",
+      });
+      const restoreResult = await handlers.get("openwork:recovery:restorePrevious")();
+      assert.deepEqual(restoreResult, {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "Updates are managed by your IT team",
+      });
+      assert.deepEqual(opened, []);
+      assert.deepEqual(quitCalls, []);
+    } finally {
+      await rm(userData, { recursive: true, force: true });
+    }
+  });
+
+  it("disarms installAndRestart, preserveStaged check, and quit when policy is applied after an update was already downloaded", async () => {
+    let managed = false;
+    const {
+      tempDir,
+      handlers,
+      updater,
+      calls,
+      userDefaultWrites,
+      controls,
+      shipItCacheDir,
+    } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      readManagedUpdatePolicy: async () => ({
+        managed,
+        mode: managed ? "managed" : "self",
+        source: managed ? "/Library/Managed Preferences/com.differentai.openwork.plist" : null,
+      }),
+    });
+
+    try {
+      const check = handlers.get("openwork:updater:check");
+      const download = handlers.get("openwork:updater:download");
+      const install = handlers.get("openwork:updater:installAndRestart");
+
+      assert.equal((await check(null, "stable")).available, true);
+      assert.deepEqual(await download(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      assert.deepEqual(calls, ["download", "nativeCheck"]);
+      const writesBeforePolicy = userDefaultWrites.length;
+
+      await mkdir(shipItCacheDir, { recursive: true });
+      await writeFile(path.join(shipItCacheDir, "ShipItState.plist"), "staged", "utf8");
+
+      // IT deploys the managed preference after the download already completed.
+      managed = true;
+
+      assert.deepEqual(await install(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.equal(existsSync(shipItCacheDir), false);
+      assert.equal(userDefaultWrites.length, writesBeforePolicy, "must not write ShipIt defaults when managed");
+      assert.equal(calls.includes("quitAndInstall"), false);
+      assert.equal(calls.includes("closeServer"), true);
+
+      // Recreate cache and verify preserveStaged check and prepareForQuit also disarm cleanly.
+      await mkdir(shipItCacheDir, { recursive: true });
+      const checkAfter = await check(null, "stable", undefined, { preserveStaged: true });
+      assert.equal(checkAfter.available, false);
+      assert.equal(checkAfter.managed, true);
+      assert.equal(checkAfter.reason, "managed");
+      assert.equal(checkAfter.stagedVersion, null);
+      assert.equal(existsSync(shipItCacheDir), false);
+
+      await mkdir(shipItCacheDir, { recursive: true });
+      updater.autoInstallOnAppQuit = true;
+      await controls.prepareForQuit();
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.equal(existsSync(shipItCacheDir), false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts before native Squirrel staging if policy turns managed mid-download", async () => {
+    let managed = false;
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      readManagedUpdatePolicy: async () => ({
+        managed,
+        mode: managed ? "managed" : "self",
+        source: managed ? "/Library/Managed Preferences/com.differentai.openwork.plist" : null,
+      }),
+    });
+
+    try {
+      assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
+      const originalDownload = updater.downloadUpdate;
+      updater.downloadUpdate = async () => {
+        await originalDownload();
+        managed = true;
+      };
+
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+        ok: false,
+        managed: true,
+        pending: false,
+        policySource: "device",
+        reason: "managed",
+      });
+      assert.deepEqual(calls, ["download", "closeServer"], "native Squirrel check must never run");
+      assert.equal(updater.autoInstallOnAppQuit, false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves unmanaged macOS self-update behavior when policy is off", async () => {
+    const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+      version: "0.18.0",
+      platform: "darwin",
+      readManagedUpdatePolicy: async () => ({ managed: false, mode: "self", source: null }),
+    });
+
+    try {
+      const channelState = await handlers.get("openwork:updater:getChannel")();
+      assert.equal(channelState.managed, false);
+      assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+      assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("cross-platform managed update policy (Windows and Linux)", () => {
+  for (const [platform, source] of [
+    ["win32", "HKLM\\SOFTWARE\\Policies\\OpenWork"],
+    ["linux", "/etc/openwork/policies.json"],
+  ]) {
+    it(`never loads electron-updater or installs updates when managed on ${platform} (before activation and offline)`, async () => {
+      const {
+        tempDir,
+        handlers,
+        controls,
+        calls,
+        feeds,
+        getLoadCount,
+      } = await registerFakeUpdaterIpc({
+        version: "0.18.0",
+        platform,
+        assertActivation: () => {
+          throw new Error("Activate this OpenWork Enterprise app first.");
+        },
+        readManagedUpdatePolicy: async () => ({
+          managed: true,
+          mode: "managed",
+          source,
+        }),
+      });
+
+      try {
+        assert.equal(await controls.ensureAutoUpdater(), null);
+        assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, true);
+        const checkResult = await handlers.get("openwork:updater:check")(null, "stable");
+        assert.equal(checkResult.available, false);
+        assert.equal(checkResult.managed, true);
+        assert.equal(checkResult.reason, "managed");
+        assert.deepEqual(await handlers.get("openwork:updater:download")(), {
+          ok: false,
+          managed: true,
+          pending: false,
+          policySource: "device",
+          reason: "managed",
+        });
+        assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), {
+          ok: false,
+          managed: true,
+          pending: false,
+          policySource: "device",
+          reason: "managed",
+        });
+        assert.equal(getLoadCount(), 0);
+        assert.deepEqual(feeds, []);
+        assert.deepEqual(calls, []);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it(`disarms installAndRestart, mid-download staging, and quit on ${platform} when policy turns managed after download`, async () => {
+      let managed = false;
+      const { tempDir, handlers, updater, calls, controls } = await registerFakeUpdaterIpc({
+        version: "0.18.0",
+        platform,
+        readManagedUpdatePolicy: async () => ({
+          managed,
+          mode: managed ? "managed" : "self",
+          source: managed ? source : null,
+        }),
+      });
+
+      try {
+        const check = handlers.get("openwork:updater:check");
+        const download = handlers.get("openwork:updater:download");
+        const install = handlers.get("openwork:updater:installAndRestart");
+
+        assert.equal((await check(null, "stable")).available, true);
+        assert.deepEqual(await download(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
+        assert.equal(updater.autoInstallOnAppQuit, true);
+
+        managed = true;
+
+        assert.deepEqual(await install(), { ok: false, managed: true, pending: false, policySource: "device", reason: "managed" });
+        assert.equal(updater.autoInstallOnAppQuit, false);
+        assert.equal(calls.includes("quitAndInstall"), false);
+
+        updater.autoInstallOnAppQuit = true;
+        await controls.prepareForQuit();
+        assert.equal(updater.autoInstallOnAppQuit, false);
+
+        // Policy flipping on mid-download also disarms install-on-quit.
+        managed = false;
+        assert.equal((await check(null, "stable")).available, true);
+        const originalDownload = updater.downloadUpdate;
+        updater.downloadUpdate = async () => {
+          await originalDownload();
+          managed = true;
+        };
+        assert.deepEqual(await download(), { ok: false, managed: true, pending: false, policySource: "device", reason: "managed" });
+        assert.equal(updater.autoInstallOnAppQuit, false);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it(`preserves unmanaged self-update behavior on ${platform}`, async () => {
+      const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+        version: "0.18.0",
+        platform,
+        readManagedUpdatePolicy: async () => ({ managed: false, mode: "self", source: null }),
+      });
+
+      try {
+        assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, false);
+        assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
+        assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
+        assert.equal(updater.autoInstallOnAppQuit, true);
+        assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
+        assert.deepEqual(calls, ["download", "quitAndInstall"]);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+it("device in-app mode does not let an unactivated install check, download, or install", async () => {
+  const fixture = await registerFakeUpdaterIpc({
+    version: "1.2.3",
+    readManagedUpdatePolicy: async () => ({ managed: false, mode: "in_app", source: "fixture" }),
+    assertActivation() { throw new Error("activation required"); },
+  });
+  try {
+    for (const action of ["check", "download", "installAndRestart"]) {
+      const result = await fixture.handlers.get(`openwork:updater:${action}`)();
+      assert.equal(action === "check" ? result.available : result.ok, false);
+      assert.equal(result.reason, "activation required");
+      assert.equal(result.telemetry.failure_reason, "policy_blocked");
+    }
+  } finally {
+    await rm(fixture.tempDir, { recursive: true, force: true });
+  }
 });

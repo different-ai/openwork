@@ -34,9 +34,10 @@ import { saveControlPlaneUrl } from "../settings/cloud/control-plane-url";
 
 export type ForcedSigninPageProps = {
   developerMode: boolean;
+  updateNotice?: string | null;
 };
 
-export function ForcedSigninPage({ developerMode }: ForcedSigninPageProps) {
+export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPageProps) {
   const signinRef = useOnboardingStep("signin");
   const platform = usePlatform();
   const denAuth = useDenAuth();
@@ -275,7 +276,7 @@ export function ForcedSigninPage({ developerMode }: ForcedSigninPageProps) {
       baseUrl={baseUrl}
       baseUrlDraft={baseUrlDraft}
       baseUrlError={baseUrlError}
-      statusMessage={statusMessage}
+      statusMessage={statusMessage ?? updateNotice ?? null}
       signinFallbackUrl={signinFallbackUrl}
       authError={authError ?? denAuth.error}
       authBusy={authBusy}

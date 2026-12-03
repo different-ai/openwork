@@ -21,7 +21,7 @@ import { useSessionModelStore } from "../surface/session-model-store";
 import type { ArchiveSessionOptions, ArchiveSessionOutcome } from "../sidebar/use-session-archive";
 import { useSessionActivityStore } from "../status/session-activity-store";
 import { selectSessionAttention } from "../status/session-attention";
-import { isSameWorkbenchSession, useWorkbenchStore } from "../chat/workbench-store";
+import { isSameWorkbenchSession, useWorkbenchStore, workbenchSideChatsOf } from "../chat/workbench-store";
 import { controlWorkspaceLabel as workspaceLabel, listControlSessions, type ControlSessionLike as SessionLike } from "./list-control-sessions";
 import { sessionTreeQuery } from "./session-tree-query";
 import { SESSION_TREE_QUERY_ID } from "@openwork/types/session-link";
@@ -247,8 +247,8 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
           workbench.focusPane("primary");
           return { ok: true, sessionId, reused: "primary-pane" };
         }
-        if (isSameWorkbenchSession(target, workbench.secondary)) {
-          workbench.focusPane("secondary");
+        if (workbenchSideChatsOf(workbench, workbench.primary).some((chat) => isSameWorkbenchSession(chat, target))) {
+          workbench.focusSideChat(target);
           return { ok: true, sessionId, reused: "secondary-pane" };
         }
       }

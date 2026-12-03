@@ -38,6 +38,20 @@ rules:
       field: security
       function: defined
 
+  ow-operation-x-mcp:
+    description: Every operation must declare boolean `x-mcp`; `x-mcp-reason` is an optional string.
+    severity: error
+    given: "$.paths[*][get,post,put,patch,delete,head,options,trace]"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          required: [x-mcp]
+          properties:
+            x-mcp: { type: boolean }
+            x-mcp-reason: { type: string }
+
   # Protected operations (non-empty security) document at least one 4xx so
   # clients learn the failure envelope. Public health/metadata routes are
   # exempt through their empty security array.

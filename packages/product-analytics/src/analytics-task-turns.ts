@@ -1,0 +1,264 @@
+import type { createRunQualityTracker } from "./analytics-run-quality.js";
+
+const OPEN_TURNS_KEY = "openwork.analytics.openTaskTurns.v1";
+export const taskTurnOrigins = ["composer", "queue", "edit_resend", "steer"] as const;
+export type TaskTurnOrigin = typeof taskTurnOrigins[number];
+export type TaskTurnModel = { providerId: string; modelId: string };
+export type TaskTurnProperties = Record<string, string | number | boolean | null>;
+type Outcome = "send_failed" | "completed" | "errored" | "stopped" | "superseded" | "abandoned";
+type Intent = "stopped" | "superseded";
+type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+type Marker = {
+  turn_id: string;
+  origin: TaskTurnOrigin;
+  startedAt: number;
+  provider_id: string | null;
+  model_id: string | null;
+  is_first_run_on_install: boolean;
+};
+type Turn = {
+  scope: string;
+  messageId: string;
+  marker: Marker;
+  routeModel: TaskTurnModel | undefined;
+  accepted: boolean;
+  hasText: boolean;
+  assistantIds: Set<string>;
+  executionOwner?: string;
+  intent?: { outcome: Intent };
+  earlyFailure?: TaskTurnProperties;
+};
+
+function analyticsModelId(value: unknown) {
+  return typeof value === "string" && /^@?[a-z0-9_.-][a-z0-9_.:/+-]{0,239}$/i.test(value)
+    && !value.includes("://") && !value.startsWith("../") ? value : null;
+}
+
+function readMarkers(raw: string | null | undefined): Marker[] {
+  const value: unknown = JSON.parse(raw ?? "[]");
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown): Marker[] => {
+    if (!item || typeof item !== "object" || !("turn_id" in item) || typeof item.turn_id !== "string"
+      || !/^[0-9a-f-]{36}$/i.test(item.turn_id) || !("startedAt" in item) || typeof item.startedAt !== "number"
+      || !Number.isFinite(item.startedAt) || !("origin" in item)) return [];
+    const origin = taskTurnOrigins.find((candidate) => candidate === item.origin);
+    if (!origin) return [];
+    return [{ turn_id: item.turn_id, origin, startedAt: item.startedAt,
+      provider_id: "provider_id" in item ? analyticsModelId(item.provider_id) : null,
+      model_id: "model_id" in item ? analyticsModelId(item.model_id) : null,
+      is_first_run_on_install: "is_first_run_on_install" in item && item.is_first_run_on_install === true,
+    }];
+  });
+}
+
+export function createTaskTurnTracker(input: {
+  quality: ReturnType<typeof createRunQualityTracker>;
+  storage: () => StorageAccess | undefined;
+  persistEnabled: () => boolean;
+  capture: (event: string, properties: TaskTurnProperties) => void;
+  now?: () => number;
+  uuid?: () => string;
+}) {
+  const now = input.now ?? (() => Date.now());
+  const uuid = input.uuid ?? (() => crypto.randomUUID());
+  const turns = new Map<string, Turn>();
+  const byScope = new Map<string, Map<string, Turn>>();
+  const persisted = new Map<string, Marker>();
+  const active = new Map<string, string>();
+  let recovered = false;
+  const all = (scope: string) => [...(byScope.get(scope)?.values() ?? [])];
+  const current = (scope: string) => turns.get(active.get(scope) ?? "");
+  const execution = (turn: Turn) => [turn, ...all(turn.scope).filter((other) => other.executionOwner === turn.marker.turn_id)];
+  const signal = (scope: string, messageId?: string) => messageId
+    ? byScope.get(scope)?.get(messageId) ?? all(scope).find((turn) => turn.assistantIds.has(messageId))
+    : current(scope);
+  const persist = () => {
+    try {
+      if (!input.persistEnabled()) persisted.clear();
+      const storage = input.storage();
+      if (persisted.size) storage?.setItem(OPEN_TURNS_KEY, JSON.stringify([...persisted.values()]));
+      else storage?.removeItem(OPEN_TURNS_KEY);
+    } catch {}
+  };
+  const properties = ({ startedAt: _, ...marker }: Marker) => marker;
+  const recover = () => {
+    if (recovered) return;
+    recovered = true;
+    try {
+      const storage = input.storage();
+      const raw = storage?.getItem(OPEN_TURNS_KEY);
+      if (!raw) return;
+      storage?.removeItem(OPEN_TURNS_KEY);
+      if (!input.persistEnabled()) return;
+      for (const marker of new Map(readMarkers(raw).map((item) => [item.turn_id, item])).values()) {
+        input.capture("task_run_abandoned", {
+          ...properties(marker), duration_ms: Math.max(0, now() - marker.startedAt), reason: "app_closed", responsible: "unknown",
+        });
+      }
+    } catch {}
+  };
+  const updateModel = (turn: Turn, model?: TaskTurnModel) => {
+    if (model) {
+      turn.marker.provider_id = analyticsModelId(model.providerId) ?? turn.marker.provider_id;
+      turn.marker.model_id = analyticsModelId(model.modelId) ?? turn.marker.model_id;
+    }
+  };
+  const accept = (turn: Turn) => {
+    if (turn.accepted) return;
+    turn.accepted = true;
+    input.capture("task_message_accepted", properties(turn.marker));
+    if (turn.earlyFailure) finish(turn, "errored", turn.earlyFailure);
+  };
+  const remove = (turn: Turn) => {
+    turns.delete(turn.marker.turn_id);
+    const session = byScope.get(turn.scope);
+    session?.delete(turn.messageId);
+    if (!session?.size) {
+      byScope.delete(turn.scope);
+      active.delete(turn.scope);
+    }
+    if (persisted.delete(turn.marker.turn_id)) persist();
+  };
+  const finish = (turn: Turn, outcome: Exclude<Outcome, "abandoned">, details?: TaskTurnProperties) => {
+    if (!turns.has(turn.marker.turn_id)) return null;
+    delete turn.earlyFailure;
+    delete turn.intent;
+    if (outcome === "completed") accept(turn);
+    remove(turn);
+    const quality = input.quality.finish(turn.marker.turn_id, outcome === "completed");
+    const duration = Math.max(0, now() - turn.marker.startedAt);
+    input.capture(outcome === "send_failed" ? "task_send_failed" : `task_run_${outcome}`, {
+      ...quality, ...properties(turn.marker), duration_ms: duration,
+      ...(outcome === "completed" ? { has_text_output: turn.hasText } : {}),
+      ...(outcome === "stopped" || outcome === "superseded" ? { reason: outcome, responsible: "user_action" } : {}),
+      ...details,
+    });
+    return { outcome, duration };
+  };
+  return {
+    recover,
+    hasOpen(scope: string) { return byScope.has(scope); },
+    hasMessage(scope: string, messageId: string) { return byScope.get(scope)?.has(messageId) ?? false; },
+    start(scope: string, messageId: string, origin: TaskTurnOrigin, model: TaskTurnModel | undefined, submission: TaskTurnProperties) {
+      recover();
+      const turnId = uuid();
+      const marker = { turn_id: turnId, origin, startedAt: now(), provider_id: analyticsModelId(model?.providerId),
+        model_id: analyticsModelId(model?.modelId), is_first_run_on_install: input.quality.isFirstRun() };
+      let session = byScope.get(scope);
+      if (!session) byScope.set(scope, session = new Map());
+      const prior = session.get(messageId);
+      if (prior) return prior.marker.turn_id;
+      const turn: Turn = { scope, messageId, marker, routeModel: model, accepted: false, hasText: false, assistantIds: new Set() };
+      turns.set(turnId, turn);
+      session.set(messageId, turn);
+      input.quality.start(turnId);
+      input.capture("task_message_sent", { ...submission, ...properties(marker) });
+      if (input.persistEnabled()) persisted.set(turnId, marker);
+      persist();
+      return turnId;
+    },
+    accept(turnId: string) { const turn = turns.get(turnId); if (turn) accept(turn); },
+    reject(turnId: string, details: TaskTurnProperties) {
+      const turn = turns.get(turnId);
+      if (turn && !turn.accepted) finish(turn, "send_failed", details);
+    },
+    cancelPending(turnId: string) {
+      const turn = turns.get(turnId);
+      if (turn && !turn.accepted) finish(turn, turn.intent?.outcome ?? "stopped");
+    },
+    user(scope: string, messageId: string) { const turn = signal(scope, messageId); if (turn) accept(turn); },
+    delivered(scope: string, messageId: string) {
+      const turn = byScope.get(scope)?.get(messageId);
+      if (!turn) return;
+      const owner = current(scope);
+      if (owner && turn !== owner) turn.executionOwner = owner.marker.turn_id;
+      accept(turn);
+    },
+    notAdmitted(scope: string, messageId: string) {
+      const turn = signal(scope, messageId);
+      if (!turn || turn.accepted) return;
+      finish(turn, "send_failed", turn.earlyFailure ?? {
+        error_kind: "generic", reason: "unknown", responsible: "unknown", http_status: null, error_code: null, gateway_request_id: null,
+      });
+    },
+    running(scope: string, model?: TaskTurnModel, messageId?: string) {
+      const turn = signal(scope, messageId) ?? (!messageId ? all(scope)[0] : undefined);
+      if (!turn) return;
+      active.set(scope, turn.marker.turn_id);
+      updateModel(turn, model);
+    },
+    assistant(scope: string, assistantId: string, parentId?: string, model?: TaskTurnModel) {
+      const turn = parentId ? byScope.get(scope)?.get(parentId) : current(scope);
+      if (!turn) return;
+      turn.assistantIds.add(assistantId);
+      active.set(scope, turn.executionOwner ?? turn.marker.turn_id);
+      if (parentId) accept(turn);
+      for (const participant of execution(turn)) updateModel(participant, model);
+    },
+    output(scope: string, assistantId: string, text: boolean) {
+      const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
+      if (!turn) return false;
+      let first = false;
+      for (const participant of execution(turn)) {
+        if (text) participant.hasText = true;
+        first = input.quality.output(participant.marker.turn_id) || first;
+      }
+      return first;
+    },
+    tool(scope: string, assistantId: string, toolId: string) {
+      const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
+      if (turn) for (const participant of execution(turn)) input.quality.tool(participant.marker.turn_id, toolId);
+    },
+    permission(scope: string, permissionId: string) {
+      const turn = current(scope);
+      if (turn) for (const participant of execution(turn)) input.quality.permission(participant.marker.turn_id, permissionId);
+    },
+    intent(scope: string, outcome: Intent) {
+      const affected = all(scope);
+      const marker = { outcome };
+      for (const turn of affected) turn.intent = marker;
+      return {
+        confirm() {
+          for (const turn of affected) if (turn.intent === marker) finish(turn, outcome);
+        },
+        clear() {
+          for (const turn of affected) if (turn.intent === marker) delete turn.intent;
+        },
+      };
+    },
+    model(scope: string) {
+      return current(scope)?.routeModel;
+    },
+    interrupted(scope: string, messageId?: string) {
+      const turn = signal(scope, messageId);
+      if (!turn) return null;
+      return execution(turn).map((participant) => finish(participant, participant.intent?.outcome ?? "stopped"))[0] ?? null;
+    },
+    complete(scope: string, messageId?: string) {
+      const turn = signal(scope, messageId);
+      if (!turn || turn.intent) return null;
+      return execution(turn).map((participant) => participant.intent ? null : finish(participant, "completed"))[0] ?? null;
+    },
+    completeTurn(turnId: string) {
+      const turn = turns.get(turnId);
+      if (turn && !turn.intent) finish(turn, "completed");
+    },
+    fail(scope: string, classify: (model: TaskTurnModel | undefined, routeModel: TaskTurnModel | undefined) => TaskTurnProperties, options: { messageId?: string; aborted: boolean }) {
+      const observed = signal(scope, options.messageId);
+      const turn = observed ?? (!options.messageId && !active.has(scope) && all(scope).length === 1 ? all(scope)[0] : undefined);
+      if (!turn) return null;
+      return execution(turn).map((participant) => {
+        if (options.aborted && participant.intent) return finish(participant, participant.intent.outcome);
+        const { provider_id: providerId, model_id: modelId } = participant.marker;
+        const details = classify(providerId && modelId ? { providerId, modelId } : undefined, participant.routeModel);
+        if (details.reason === "interrupted" && participant.intent) return finish(participant, participant.intent.outcome);
+        if (!participant.accepted) {
+          participant.earlyFailure = details;
+          return null;
+        }
+        return finish(participant, "errored", details);
+      })[0] ?? null;
+    },
+  };
+}

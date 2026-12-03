@@ -289,6 +289,22 @@ function displayName(model: GatewayModel): string {
   return selection && model.name.endsWith(selection) ? model.name.slice(0, -selection.length) : model.name
 }
 
+const THINKING_BLOCK_BINDING_PACKAGES = new Set([
+  "@opencode/ai/providers/anthropic",
+  "@opencode/ai/providers/google-vertex/messages",
+  "@opencode/ai/providers/amazon-bedrock",
+])
+
+function modelCompatibility(model: GatewayModel, pkg: string): JsonRecord | undefined {
+  const config = model.config
+  const declared = isRecord(config.compatibility) ? config.compatibility : undefined
+  if (declared?.supportsThinkingBlockBinding !== undefined || !THINKING_BLOCK_BINDING_PACKAGES.has(pkg)) return declared
+  const id = model.upstreamModelId ?? readString(config.canonical_model_id) ?? readString(config.id) ?? model.id
+  const version = /(?:^|[./])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(id.toLowerCase())?.groups
+  if (!version || !(Number(version.major) > 5 || (Number(version.major) === 5 && Number(version.minor ?? 0) >= 1))) return declared
+  return { ...declared, supportsThinkingBlockBinding: true }
+}
+
 const STATUSES = new Set(["alpha", "beta", "deprecated", "active"])
 
 export function toModelInfo(provider: GatewayProvider, model: GatewayModel, providerPkg: string): ModelInfo {
@@ -303,6 +319,7 @@ export function toModelInfo(provider: GatewayProvider, model: GatewayModel, prov
   const settings = isRecord(config.options) ? { ...config.options } : undefined
   const efforts = reasoningVariants(pkg, config, model.upstreamModelId)
   const providerNpm = readString(provider.providerConfig.npm)
+  const compatibility = modelCompatibility(model, pkg)
   return {
     id: model.id,
     modelID: readString(config.id) ?? model.id,
@@ -311,6 +328,7 @@ export function toModelInfo(provider: GatewayProvider, model: GatewayModel, prov
     ...(readString(config.family) ? { family: readString(config.family) ?? undefined } : {}),
     ...(pkg !== providerPkg ? { package: pkg } : {}),
     ...(settings && Object.keys(settings).length ? { settings } : {}),
+    ...(compatibility ? { compatibility } : {}),
     ...(stringRecord(config.headers) ? { headers: stringRecord(config.headers) } : {}),
     capabilities: {
       tools: typeof config.tool_call === "boolean" ? config.tool_call : true,

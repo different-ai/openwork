@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
-import { matchTrueFoundryModel, trueFoundryModelConfig } from "./truefoundry-models.js"
+import { matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -13,6 +13,7 @@ export type TrueFoundryEndpoints = {
 
 export type TrueFoundryUser = { id: string; email: string; active: boolean }
 export type TrueFoundryModel = { id: string; name: string; config: JsonRecord }
+type TrueFoundryListedModel = { id: string; virtual: boolean }
 
 export type TrueFoundryErrorCode =
   | "invalid_url"
@@ -103,7 +104,7 @@ export function isOpenWorkTrueFoundryToken(name: string, providerTag: string): b
 }
 
 export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchImpl: TrueFoundryFetch = createInferenceEgressFetch()) {
-  type Options = { method?: "GET" | "POST" | "DELETE"; body?: JsonRecord; base?: "control" | "gateway" }
+  type Options = { method?: "GET" | "POST" | "DELETE"; body?: JsonRecord; base?: "control" | "gateway"; signal?: AbortSignal }
   async function request(path: string, key: string, options: Options = {}): Promise<{ status: number; body: unknown }> {
     const base = options.base === "gateway" ? endpoints.gatewayBaseUrl : endpoints.controlPlaneUrl
     let response: Response
@@ -113,7 +114,7 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
         headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(options.body ? { "content-type": "application/json" } : {}) },
         ...(options.body ? { body: JSON.stringify(options.body) } : {}),
         redirect: "error",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: options.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
     } catch {
       throw new TrueFoundryError("unreachable", "OpenWork could not reach TrueFoundry. Check the address and that it accepts connections from OpenWork.")
@@ -131,16 +132,48 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     throw new TrueFoundryError("bad_response", `TrueFoundry returned HTTP ${status} for ${path.split("?")[0]}${detail ? `: ${detail.slice(0, 200)}` : "."}`, status)
   }
 
-  async function listModels(key: string): Promise<string[]> {
+  async function listChatModels(key: string): Promise<TrueFoundryListedModel[]> {
     const { status, body } = await request("/models", key, { base: "gateway" })
     if (status < 200 || status >= 300) fail("/models", status, body)
     if (!isRecord(body) || !Array.isArray(body.data)) throw new TrueFoundryError("bad_response", "TrueFoundry /models returned an unexpected shape.")
-    return [...new Set(body.data.flatMap((entry) => {
-      if (!isRecord(entry)) return []
+    const models = new Map<string, boolean>()
+    for (const entry of body.data) {
+      if (!isRecord(entry)) continue
       const id = readString(entry.id)
       const types = Array.isArray(entry.model_types) ? entry.model_types.flatMap((type) => readString(type) ?? []) : []
-      return id && (!types.length || types.some((type) => CHAT_TYPES.has(type))) ? [id] : []
-    }))].sort()
+      if (id && (!types.length || types.some((type) => CHAT_TYPES.has(type)))) {
+        models.set(id, entry.owned_by === "virtual" || models.get(id) === true)
+      }
+    }
+    return [...models.keys()].sort().map((id) => ({ id, virtual: models.get(id) === true }))
+  }
+
+  async function listModels(key: string): Promise<string[]> {
+    return (await listChatModels(key)).map(({ id }) => id)
+  }
+
+  async function listVirtualModelTargets(adminKey: string): Promise<Map<string, readonly string[]>> {
+    const path = "/api/svc/v1/provider-integrations?type=model&limit=1000"
+    const aliases = new Map<string, readonly string[]>()
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    let offset = 0
+    let total: number | undefined
+    do {
+      const { status, body } = await request(offset ? `${path}&offset=${offset}` : path, adminKey, { signal })
+      if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) return new Map()
+      if (offset === 0 && body.pagination == null) {
+        addVirtualModelTargets(aliases, body.data)
+        return aliases
+      }
+      const page = body.pagination
+      if (!isRecord(page) || typeof page.total !== "number" || !Number.isSafeInteger(page.total)
+        || (page.offset != null && page.offset !== offset) || (total !== undefined && total !== page.total)) return new Map()
+      total = page.total
+      offset += body.data.length
+      if (offset > total || (!body.data.length && offset < total)) return new Map()
+      addVirtualModelTargets(aliases, body.data)
+    } while (offset < total)
+    return aliases
   }
 
   async function requireAdmin(adminKey: string): Promise<void> {
@@ -229,14 +262,59 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     fail(path, status, body)
   }
 
-  return { listModels, requireAdmin, findUserByEmail, registerUser, createUserToken, listOwnTokens, ownTokenId, deleteOwnToken, revokeAllUserTokens }
+  return { listModels, listChatModels, listVirtualModelTargets, requireAdmin, findUserByEmail, registerUser, createUserToken, listOwnTokens, ownTokenId, deleteOwnToken, revokeAllUserTokens }
 }
 
 export type TrueFoundryClient = ReturnType<typeof createTrueFoundryClient>
 
-export function trueFoundryCatalogModels(modelIds: readonly string[], catalog: readonly ModelsDevProvider[] = []): TrueFoundryModel[] {
-  return modelIds.map((id) => {
-    const config = trueFoundryModelConfig(id, catalog.length ? matchTrueFoundryModel(id, catalog) : null)
+function addVirtualModelTargets(aliases: Map<string, readonly string[]>, rows: readonly unknown[]): void {
+  for (const row of rows) {
+    if (!isRecord(row) || !isRecord(row.manifest) || row.manifest.type !== "integration/model/virtual") continue
+    const manifest = row.manifest
+    const account = isRecord(row.providerAccount) && isRecord(row.providerAccount.manifest)
+      ? readString(row.providerAccount.manifest.name) : null
+    const name = readString(manifest.name)
+    const slug = readString(manifest.slug)
+    const route = manifest.routing_config
+    const entries = isRecord(route) && Array.isArray(route.load_balance_targets) ? route.load_balance_targets : []
+    const targets = entries.flatMap((entry) => {
+      if (!isRecord(entry)) return []
+      for (const key of ["override_params", "headers_override"]) {
+        const value = entry[key]
+        if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
+      }
+      const target = readString(entry.target)
+      return target ? [target] : []
+    })
+    for (const id of new Set([account && name ? `${account}/${name}` : null, slug])) {
+      if (id) aliases.set(id, aliases.has(id) || targets.length !== entries.length ? [] : targets)
+    }
+  }
+}
+
+export async function planTrueFoundryCatalog(
+  client: Pick<TrueFoundryClient, "requireAdmin" | "listChatModels" | "listVirtualModelTargets">,
+  adminKey: string,
+  loadCatalog: () => Promise<readonly ModelsDevProvider[]>,
+  previous: readonly TrueFoundryModel[] = [],
+): Promise<TrueFoundryModel[]> {
+  await client.requireAdmin(adminKey)
+  const listed = (await client.listChatModels(adminKey)).slice(0, 500)
+  if (!listed.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
+  const [catalog, aliases] = await Promise.all([
+    loadCatalog().catch((): readonly ModelsDevProvider[] => []),
+    listed.some(({ virtual }) => virtual)
+      ? client.listVirtualModelTargets(adminKey).catch(() => new Map<string, readonly string[]>())
+      : new Map<string, readonly string[]>(),
+  ])
+  return listed.map(({ id, virtual }) => {
+    if (!virtual && !catalog.length) {
+      const cached = previous.find((entry) => entry.id === id)
+      if (cached) return cached
+    }
+    const config = virtual
+      ? trueFoundryVirtualModelConfig(id, aliases.get(id) ?? [], catalog)
+      : trueFoundryModelConfig(id, matchTrueFoundryModel(id, catalog))
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
 }

@@ -99,8 +99,19 @@ export type WorkflowRun = {
 type PosthogClient = {
   capture?: (eventName: string, properties?: Record<string, unknown>) => void;
   identify?: (distinctId: string, properties?: Record<string, unknown>) => void;
+  alias?: (alias: string, original?: string) => unknown;
   reset?: () => void;
+  has_opted_out_capturing?: () => boolean;
 };
+
+export function authAnalyticsEnabled() {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(window.posthog?.capture) && !window.posthog?.has_opted_out_capturing?.();
+  } catch {
+    return false;
+  }
+}
 
 declare global {
   interface Window {
@@ -111,6 +122,7 @@ declare global {
 export const PENDING_SOCIAL_SIGNUP_STORAGE_KEY = "openwork:web:pending-social-signup";
 export const AUTH_TOKEN_STORAGE_KEY = "openwork:web:auth-token";
 export const PENDING_AUTH_INTENT_STORAGE_KEY = "openwork:web:pending-auth-intent";
+export const LINKED_LANDING_VISITOR_STORAGE_KEY = "openwork:web:linked-landing-visitor";
 export const DEFAULT_AUTH_NAME = "OpenWork User";
 export const WORKSPACE_REAUTH_SECURITY_MESSAGE = "For security, confirm it's you before changing workspace settings.";
 
@@ -165,6 +177,20 @@ export function identifyPosthogUser(user: AuthUser) {
       email: user.email,
       name: user.name ?? undefined
     });
+  } catch {
+  }
+
+  linkLandingVisitor(user.id);
+}
+
+function linkLandingVisitor(userId: string) {
+  try {
+    const landingVisitorId = readWebAcquisition().landing_visitor_id;
+    if (!landingVisitorId || landingVisitorId === userId) return;
+    if (!window.posthog?.alias || window.posthog.has_opted_out_capturing?.()) return;
+    if (window.sessionStorage.getItem(LINKED_LANDING_VISITOR_STORAGE_KEY) === landingVisitorId) return;
+    window.sessionStorage.setItem(LINKED_LANDING_VISITOR_STORAGE_KEY, landingVisitorId);
+    window.posthog.alias(landingVisitorId, userId);
   } catch {
   }
 }

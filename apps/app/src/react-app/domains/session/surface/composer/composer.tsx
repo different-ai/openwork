@@ -61,7 +61,12 @@ import { startNativeDictation } from "./start-native-dictation";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { NativeDictationControl } from "./native-dictation-control";
-import { APP_ACTION_EVENT, appActionFromEvent } from "@/react-app/kernel/app-actions";
+import {
+  APP_ACTION_EVENT,
+  DICTATION_HOLD_EVENT,
+  appActionFromEvent,
+  dictationHoldFromEvent,
+} from "@/react-app/kernel/app-actions";
 import { useSessionReferencesMaybe, type SessionReferenceCandidate } from "@/components/chat/session-reference-context";
 import { formatRelativeTime } from "@/app/utils";
 import { filterSessionReferenceCandidates } from "./session-reference-search";
@@ -160,6 +165,17 @@ type ComposerProps = {
 
 const FLUSH_PROMPT_EVENT = "openwork:flushPromptDraft";
 const FOCUS_PROMPT_EVENT = "openwork:focusPrompt";
+
+function hasOpenDialog() {
+  return [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
+    .some((element) => element.getClientRects().length > 0 && !element.hasAttribute("data-closed")
+      && element.getAttribute("data-state") !== "closed");
+}
+
+function isTextEntry(element: HTMLElement) {
+  return element.isContentEditable || element.tagName === "TEXTAREA" || element.tagName === "SELECT"
+    || (element instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes(element.type));
+}
 let lastFocusedComposerRoot: HTMLElement | null = null;
 const DEFAULT_AGENT_NAME = "openwork";
 
@@ -311,6 +327,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [dictationSubmitting, setDictationSubmitting] = useState(false);
   const prepareVoiceSubmission = async () => {
     if (voiceSubmissionPending.current) return null;
+    if (dictation.holdActive) return null;
     if (dictation.localRecording && dictation.state === "starting") return null;
     const scope = latestProps.current.sessionId;
     voiceSubmissionPending.current = true;
@@ -394,6 +411,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   }, []);
 
   const handleEditorSubmit = useCallback(async (options: { queue: boolean }) => {
+    if (dictation.holdActive) return;
     const current = await prepareVoiceSubmission();
     if (!current) return;
     const action = resolveComposerSubmit({
@@ -1168,14 +1186,31 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   ));
   useEffect(() => {
     if (!focusRequested || props.disabled) return;
-    const frame = requestAnimationFrame(() => {
-      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) return;
-      const editable = rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      if (!editable) return;
-      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
-      useComposerStateStore.setState({ pendingFocusSessionId: null });
+    let frame = 0;
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(focusWhenClear);
     });
-    return () => cancelAnimationFrame(frame);
+    function focusWhenClear() {
+      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) {
+        observer.disconnect();
+        return;
+      }
+      const root = rootRef.current;
+      const editable = root?.querySelector<HTMLElement>("[contenteditable='true']");
+      if (!root || !editable || hasOpenDialog()) return;
+      observer.disconnect();
+      useComposerStateStore.setState({ pendingFocusSessionId: null });
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && !root.contains(active) && isTextEntry(active)) return;
+      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
+    }
+    observer.observe(document.body, { childList: true, subtree: true });
+    frame = requestAnimationFrame(focusWhenClear);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [focusRequested, props.disabled, props.sessionId]);
 
   const runComposerAppAction = (event: Event) => {
@@ -1201,6 +1236,27 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   };
   const runComposerAppActionRef = useRef(runComposerAppAction);
   runComposerAppActionRef.current = runComposerAppAction;
+  const runComposerDictationHold = (event: Event) => {
+    const detail = dictationHoldFromEvent(event);
+    if (!detail) return false;
+    if (detail.phase === "end") {
+      dictation.endHold(detail.holdId);
+      return false;
+    }
+    if (detail.phase === "cancel") {
+      dictation.cancelHold(detail.holdId);
+      return false;
+    }
+    if (event.defaultPrevented) return false;
+    const root = rootRef.current;
+    if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return false;
+    if (props.disabled || !dictation.managedAvailable) return false;
+    const started = dictation.startHold(detail.holdId);
+    if (started) event.preventDefault();
+    return started;
+  };
+  const runComposerDictationHoldRef = useRef(runComposerDictationHold);
+  runComposerDictationHoldRef.current = runComposerDictationHold;
   useEffect(() => {
     const handleFocus = () => {
       const root = rootRef.current;
@@ -1218,15 +1274,20 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return;
       if (runComposerAppActionRef.current(event)) handleFocus();
     };
+    const handleDictationHold = (event: Event) => {
+      if (runComposerDictationHoldRef.current(event)) handleFocus();
+    };
     window.addEventListener(FOCUS_PROMPT_EVENT, handleFocus);
     window.addEventListener(FLUSH_PROMPT_EVENT, handleFlush);
     window.addEventListener(APP_ACTION_EVENT, handleAppAction);
+    window.addEventListener(DICTATION_HOLD_EVENT, handleDictationHold);
     window.addEventListener("beforeunload", handleFlush);
     window.addEventListener("pagehide", handleFlush);
     return () => {
       window.removeEventListener(FOCUS_PROMPT_EVENT, handleFocus);
       window.removeEventListener(FLUSH_PROMPT_EVENT, handleFlush);
       window.removeEventListener(APP_ACTION_EVENT, handleAppAction);
+      window.removeEventListener(DICTATION_HOLD_EVENT, handleDictationHold);
       window.removeEventListener("beforeunload", handleFlush);
       window.removeEventListener("pagehide", handleFlush);
     };
@@ -1244,6 +1305,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (event.key === "Enter" && imeActive) {
       return;
     }
+    if (event.key === "Enter" && dictation.holdActive) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (
       event.key === "Tab" && followUpSuggestion && !imeActive
       && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
@@ -1255,7 +1321,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
     const anyMenuOpen = agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu);
-    if (event.key === "Escape" && dictation.localRecording && !anyMenuOpen) {
+    if (event.key === "Escape" && (dictation.localRecording || dictation.holdActive) && !anyMenuOpen) {
       event.preventDefault();
       event.stopPropagation();
       dictation.cancel();
@@ -1573,6 +1639,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     <DevProfiler id="SessionComposer">
     <div
       ref={rootRef}
+      data-composer-root=""
       onFocusCapture={() => { lastFocusedComposerRoot = rootRef.current; }}
       data-composer-menu-open={agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu) ? "true" : undefined}
       className={props.flush ? `relative ${toolMenuOpen ? "z-50" : "z-20"}` : `sticky bottom-0 shrink-0 ${toolMenuOpen ? "z-50" : "z-20"} bg-gradient-to-t from-dls-surface via-dls-surface/95 to-transparent px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] max-lg:px-3 lg:px-8 ${props.compactTopSpacing ? "pt-0" : "pt-1"}`}

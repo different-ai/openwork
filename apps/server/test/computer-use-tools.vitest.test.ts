@@ -38,6 +38,9 @@ test("computer_open defaults to control and offers the narrower modes only when 
   const description = plugin.tool.computer_open.description;
   expect(description).toContain("defaults to control");
   expect(description).not.toContain("prefer assist");
+  expect(description).toContain("On a Mac, work in the background");
+  expect(description).toContain("chat's live view");
+  expect(description).toContain("never ask them to watch or step away");
   // The person answers in the chat; the turn does not end on a request to reply.
   expect(description).toContain("ask them in this chat with the question tool");
   // The person's own input pauses a step; it is never a reason to hand the task back.
@@ -79,7 +82,8 @@ test("app-specific computer guidance arrives in the results that need it, not in
   expect(computerResultHints("computer_act", {}, '{"ok":false,"code":"text_edit_not_active"}')).toEqual([expect.stringContaining("Canvas text: select the Type tool")]);
   expect(computerResultHints("computer_act", {}, '{"steps":[{"path":"pressed"}]}')).toEqual([]);
   const blender = computerResultHints("computer_open", { app_id: "org.blenderfoundation.blender" }, '{"ok":true}');
-  expect(blender).toEqual([expect.stringContaining("never ask them to watch or step away"), expect.stringContaining("Blender ignores other input")]);
+  expect(blender).toEqual([expect.stringContaining("never replay interrupted input"), expect.stringContaining("Blender ignores other input")]);
+  expect(blender.join(" ")).not.toContain("follows the person's attention");
   expect(computerResultHints("computer_open", { app_id: "com.apple.TextEdit" }, '{"ok":true}')).toHaveLength(1);
 });
 

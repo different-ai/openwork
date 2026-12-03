@@ -31,6 +31,7 @@ import { setOrganizationPlanByAdmin } from "./admin-organization-plan.js"
 import { utcDate } from "./organization-plan.js"
 import { updateOrganizationMetadata } from "./organization-metadata.js"
 import { env } from "./env.js"
+import { sendSandboxTrialEndedEmails } from "./lifecycle-emails/sandbox-trial-ended.js"
 import { cache } from "./cache.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js"
@@ -461,6 +462,8 @@ export function startSandboxExpiryLoop(intervalMs = SANDBOX_EXPIRY_INTERVAL_MS) 
     if (running) return
     running = closeExpiredSandboxes()
       .catch((error: unknown) => { appLogger.error("sandbox expiry failed", { error: error instanceof Error ? error.message : "unknown" }) })
+      .then(() => sendSandboxTrialEndedEmails())
+      .then(() => undefined, (error: unknown) => { appLogger.error("sandbox trial ended emails failed", { error: error instanceof Error ? error.message : "unknown" }) })
       .finally(() => { running = null })
   }
   const timer = setInterval(run, intervalMs)

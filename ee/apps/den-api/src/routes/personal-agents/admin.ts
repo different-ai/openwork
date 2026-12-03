@@ -39,6 +39,7 @@ const eventQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).def
 
 function adminDescription(operationId: string, summary: string, description: string, schema: typeof personalAgentAdminItemSchema | typeof personalAgentAdminListSchema | typeof personalAgentOrgPolicySchema | typeof personalAgentEventListSchema, options?: { conflict: string }) {
   return describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId, summary, description,
     responses: {
       200: jsonResponse(summary, schema),

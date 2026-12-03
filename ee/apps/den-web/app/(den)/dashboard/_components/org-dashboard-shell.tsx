@@ -452,7 +452,9 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   const basePageTitle = getDashboardPageTitle(pathname, activeOrg?.slug ?? null);
-  const pageTitle = basePageTitle === "Permissions" ? "Roles" : basePageTitle;
+  const pageTitle = basePageTitle === "Permissions" ? "Roles"
+    : basePageTitle === "My bot" && orgFeatureEnabled(orgContext, "workbotSettingsPage") ? "Workbot"
+    : basePageTitle;
   const shouldShowProfilePrompt = Boolean(
     user &&
       !profilePromptDismissed &&
@@ -483,6 +485,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
     cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
     orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
+    workbotSettingsPage: orgFeatureEnabled(orgContext, "workbotSettingsPage"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
