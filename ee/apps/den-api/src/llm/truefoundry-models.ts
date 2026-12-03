@@ -71,16 +71,14 @@ export function matchInProvider(name: string, models: readonly ModelsDevModel[])
   return null
 }
 
-export function matchTrueFoundryModel(id: string, providers: readonly ModelsDevProvider[], exact = false): { provider: ModelsDevProvider; model: ModelsDevModel } | null {
+export function matchTrueFoundryModel(id: string, providers: readonly ModelsDevProvider[]): { provider: ModelsDevProvider; model: ModelsDevModel } | null {
   const { account, model } = splitTrueFoundryModelId(id)
   if (!model) return null
   const byId = new Map(providers.map((provider) => [provider.id, provider]))
   for (const providerId of trueFoundrySearchOrder(account, providers)) {
     const provider = byId.get(providerId)
     if (!provider) continue
-    const found = exact
-      ? provider.models.find((entry) => entry.id === id || entry.id === model)
-      : matchInProvider(model, provider.models) ?? (account ? provider.models.find((entry) => entry.id === id) ?? null : null)
+    const found = matchInProvider(model, provider.models) ?? (account ? provider.models.find((entry) => entry.id === id) ?? null : null)
     if (found) return { provider, model: found }
   }
   return null
@@ -94,9 +92,18 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
 
 export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
-  const configs = targets.map((target) => matchTrueFoundryModel(target, providers, true)?.model.config)
+  const matches = targets.map((target) => {
+    const { account, model } = splitTrueFoundryModelId(target)
+    const provider = providers.find((entry) => entry.id === account?.toLowerCase())
+    return (provider ? [provider] : providers).flatMap((candidate) =>
+      candidate.models.filter((entry) => entry.id === target || entry.id === model).map((entry) => entry.config),
+    )
+  })
+  const configs = matches.flat()
   const first = configs[0]
-  if (!first || !configs.every((config) => config !== undefined)) return base
+  if (!first || matches.some((group) => group.length === 0)) {
+    return configs.some((config) => config.tool_call === false) ? { ...base, tool_call: false } : base
+  }
   const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
     const value = first[key]
     return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []

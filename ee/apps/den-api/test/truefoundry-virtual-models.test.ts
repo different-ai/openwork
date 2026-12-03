@@ -96,3 +96,33 @@ test("does not request integration metadata for direct models", async () => {
   assert.deepEqual(model?.config.limit, limit)
   assert.equal(calls.length, 2)
 })
+
+test("an unresolved target cannot turn a text-only route into a tool-capable route", async () => {
+  const providers = [{ ...catalog[0]!, models: [
+    { id: "text-only", name: "Text only", config: { tool_call: false } },
+  ] }]
+  for (const targets of [["openai/text-only", "custom/missing"], ["custom/missing", "openai/text-only"]]) {
+    const { client } = fixture([virtualRow("routes/chat")], [integration("chat", targets.map((target) => ({ target })))])
+    const [alias] = await planTrueFoundryCatalog(client, "admin-test-key", async () => providers)
+    assert.equal(alias?.config.tool_call, false)
+  }
+})
+
+test("virtual routes with an opaque account use only facts shared by every exact catalog match", async () => {
+  const providers = [
+    { ...catalog[0]!, id: "openai", models: [{ id: "shared", name: "Shared", config: { limit, reasoning: true, tool_call: true } }] },
+    { ...catalog[0]!, id: "azure", models: [{ id: "shared", name: "Shared", config: { limit: { context: 32_000 }, reasoning: true, tool_call: false } }] },
+  ]
+  for (const source of [providers, [...providers].reverse()]) {
+    const { client } = fixture([virtualRow("routes/chat"), virtualRow("routes/qualified")], [
+      integration("chat", [{ target: "prod-account/shared" }]),
+      integration("qualified", [{ target: "openai/shared" }]),
+    ])
+    const [opaque, qualified] = await planTrueFoundryCatalog(client, "admin-test-key", async () => source)
+    assert.equal(opaque?.config.limit, undefined)
+    assert.equal(opaque?.config.reasoning, true)
+    assert.equal(opaque?.config.tool_call, false)
+    assert.deepEqual(qualified?.config.limit, limit)
+    assert.equal(qualified?.config.tool_call, true)
+  }
+})
