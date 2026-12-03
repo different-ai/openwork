@@ -1,6 +1,7 @@
 import { DenBadge } from "../../../app/(den)/_components/ui/badge";
 import { DenTable, type DenTableColumn } from "../../../app/(den)/_components/ui/table";
 import { z } from "zod";
+import { linearIssueUrlSchema } from "../linear-issue-url";
 
 const categories = z.enum(["bug", "enterprise", "job_ask", "pitch", "needs_review", "other"]);
 export const categoryLabels: Record<z.infer<typeof categories>, string> = {
@@ -12,7 +13,7 @@ const statusLabels: Record<z.infer<typeof statuses>, string> = {
 };
 const threadSchema = z.object({
   id: z.string(), workspaceId: z.string(), plainThreadId: z.string(), title: z.string(), preview: z.string().nullable(),
-  category: categories.nullable(), status: statuses, createdAt: z.string(), attempts: z.number(), linearIssueUrl: z.url({ protocol: /^https?:$/ }).nullish(),
+  category: categories.nullable(), status: statuses, createdAt: z.string(), attempts: z.number(), linearIssueUrl: linearIssueUrlSchema,
 });
 const response = z.object({ threads: z.array(threadSchema), total: z.number() });
 type Thread = z.infer<typeof threadSchema>;
