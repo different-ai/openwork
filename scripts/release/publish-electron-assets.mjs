@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,6 +10,7 @@ import {
   macOSVersionToDarwinMinimum,
   stripInlineYamlComment,
 } from "../../apps/desktop/electron/os-version-gate.mjs";
+import { assertMacManifestsMinimumOs } from "./verify-macos-manifest-min-os.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_BUILDER_BASE_CONFIG = join(REPO_ROOT, "apps/desktop/electron-builder.base.yml");
@@ -420,10 +422,46 @@ export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.met
   }
 }
 
+function setStagingPercentage(dir, percentage, { configuredMacMinOs, electronMajor, darwinMinimum }) {
+  const entries = readdirSync(dir, { withFileTypes: true }).filter((entry) => /\.ya?ml$/i.test(entry.name));
+  if (!entries.length) throw new Error(`No stable updater manifests in ${dir}.`);
+
+  const updates = entries.map((entry) => {
+    const { name } = entry;
+    if (!entry.isFile() || !/^(latest|cloud|enterprise)(-mac|-linux|-linux-arm64)?\.yml$/.test(name)) {
+      throw new Error(`Unexpected updater manifest: ${name}. Use a directory of downloaded stable YAML assets.`);
+    }
+    const path = join(dir, name);
+    const manifest = parseManifest(path);
+    validateManifest(name, manifest, { configuredMacMinOs, electronMajor });
+    // The parser is deliberately narrow. Refuse anything the stable publisher
+    // cannot round-trip byte for byte, rather than silently losing other YAML.
+    if (!readFileSync(path).equals(Buffer.from(stringifyManifest(manifest)))) {
+      throw new Error(`${name} is not in the stable publisher's canonical format.`);
+    }
+    return { name, path, output: stringifyManifest({ ...manifest, stagingPercentage: percentage }) };
+  });
+
+  const macUpdates = updates.filter(({ name }) => isMacUpdaterManifest(name));
+  if (macUpdates.length) {
+    const temp = mkdtempSync(join(tmpdir(), "openwork-staging-verify-"));
+    try {
+      for (const { name, output } of macUpdates) writeFileSync(join(temp, name), output, "utf8");
+      assertMacManifestsMinimumOs(temp, { expectedDarwin: darwinMinimum });
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+  for (const { path, output } of updates) writeFileSync(path, output, "utf8");
+  console.info(`Set stagingPercentage=${percentage} in ${updates.length} local manifest(s); nothing uploaded.`);
+}
+
 const options = {
   "manifests-only": { type: "boolean" },
   "stamp-macos-manifests": { type: "boolean" },
   "staging-percentage": { type: "string" },
+  "set-staging-percentage": { type: "string" },
+  dir: { type: "string" },
 };
 
 function main(argv) {
@@ -436,6 +474,16 @@ function main(argv) {
   const electronMajor = readConfiguredElectronMajor();
   const configuredMacMinOs = readConfiguredMacMinimumSystemVersion();
   const { darwinMinimum } = assertMacMinimumOsPolicy({ electronMajor, configuredMacMinOs });
+
+  if (values["set-staging-percentage"] !== undefined) {
+    if (!values.dir || positional.length || stampMacosOnly || manifestsOnly || stagingPercentage !== undefined) {
+      throw new Error("Usage: node scripts/release/publish-electron-assets.mjs --set-staging-percentage <0–100> --dir <downloaded-manifests-dir>");
+    }
+    const percentage = parseStagingPercentage(values["set-staging-percentage"], "--set-staging-percentage");
+    setStagingPercentage(resolve(values.dir), percentage, { configuredMacMinOs, electronMajor, darwinMinimum });
+    return;
+  }
+  if (values.dir !== undefined) throw new Error("--dir requires --set-staging-percentage.");
 
   if (stampMacosOnly) {
     if (stagingPercentage !== undefined) {

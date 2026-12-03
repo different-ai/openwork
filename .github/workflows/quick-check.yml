@@ -322,7 +322,9 @@ jobs:
         run: pnpm --filter @openwork/desktop typecheck:electron
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
-      # The native quit-hook contract needs the lockfile-installed electron-updater.
+      # Both updater suites need the lockfile-installed electron-updater.
+      - name: Test the desktop release publisher
+        run: node --test scripts/release/publish-electron-assets.test.mjs
       - name: Test desktop update policy
         run: |
           pnpm --dir apps/desktop test:updater
