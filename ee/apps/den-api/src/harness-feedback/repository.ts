@@ -150,8 +150,12 @@ export async function settleHarnessFeedback(report: ClaimedHarnessFeedback, sett
         const [group] = await tx.select({ id: Groups.id }).from(Groups).where(target).for("update")
         if (!group) throw new Error("Harness feedback issue unavailable")
         groupId = group.id
+        const reportedAt = sql`(select ${Reports.createdAt} from ${Reports} where ${Reports.id} = ${report.id})`
+        const cameBack = sql`${Groups.resolvedEffectiveAt} is not null and ${reportedAt} >= ${Groups.resolvedEffectiveAt}`
         await tx.update(Groups).set({
           reportCount: sql`${Groups.reportCount} + 1`, lastSeenAt: sql`greatest(${Groups.lastSeenAt}, ${seenAt})`,
+          cameBackAt: sql`case when ${cameBack} then coalesce(${Groups.cameBackAt}, ${reportedAt}) else ${Groups.cameBackAt} end`,
+          cameBackCount: sql`${Groups.cameBackCount} + case when ${cameBack} then 1 else 0 end`,
         }).where(target)
       } else {
         groupId = createDenTypeId("harnessFeedbackGroup")
@@ -193,6 +197,63 @@ export async function requeueHarnessFeedbackReports() {
   return affectedRows(result)
 }
 
+export const HARNESS_FEEDBACK_WATCH_DAYS = 7
+export const HARNESS_FEEDBACK_ISSUE_STATES = ["open", "watching", "resolved", "came_back"] as const
+export type HarnessFeedbackIssueState = typeof HARNESS_FEEDBACK_ISSUE_STATES[number]
+
+type ResolutionFields = Pick<typeof Groups.$inferSelect, "resolvedAt" | "resolvedEffectiveAt" | "resolvedPullRequest" | "resolvedCommit" | "cameBackAt" | "cameBackCount">
+
+export function harnessFeedbackResolution(group: ResolutionFields, now = Date.now()) {
+  const effectiveAt = group.resolvedEffectiveAt
+  const state: HarnessFeedbackIssueState = !group.resolvedAt || !effectiveAt ? "open"
+    : group.cameBackAt ? "came_back"
+    : now - effectiveAt.getTime() >= HARNESS_FEEDBACK_WATCH_DAYS * 86_400_000 ? "resolved" : "watching"
+  return {
+    state,
+    resolution: group.resolvedAt && effectiveAt ? {
+      resolvedAt: group.resolvedAt.toISOString(), effectiveAt: effectiveAt.toISOString(),
+      pullRequest: group.resolvedPullRequest, commit: group.resolvedCommit,
+      cameBackAt: group.cameBackAt?.toISOString() ?? null, reportsSinceFix: group.cameBackCount,
+    } : null,
+  }
+}
+
+const resolutionColumns = {
+  resolvedAt: Groups.resolvedAt, resolvedEffectiveAt: Groups.resolvedEffectiveAt, resolvedPullRequest: Groups.resolvedPullRequest,
+  resolvedCommit: Groups.resolvedCommit, cameBackAt: Groups.cameBackAt, cameBackCount: Groups.cameBackCount,
+}
+
+export async function resolveHarnessFeedbackGroup(organizationId: OrganizationId, groupId: GroupId,
+  input: { pullRequest: number; commit?: string; effectiveAt?: Date }, now = new Date()) {
+  const effectiveAt = input.effectiveAt ?? now
+  return db.transaction(async (tx) => {
+    const target = and(eq(Groups.organizationId, organizationId), eq(Groups.id, groupId))
+    const [group] = await tx.select({ id: Groups.id }).from(Groups).where(target).for("update")
+    if (!group) return null
+    const sinceFix = and(eq(Reports.organizationId, organizationId), eq(Reports.groupId, groupId),
+      gte(Reports.createdAt, sessionTimestampFromEpochMs(effectiveAt.getTime())))
+    const [after] = await tx.select({
+      value: count(), firstMs: sql`unix_timestamp(min(${Reports.createdAt})) * 1000`.mapWith((value) => value === null ? null : Number(value)),
+    }).from(Reports).where(sinceFix)
+    const fields = {
+      resolvedAt: now, resolvedEffectiveAt: effectiveAt, resolvedPullRequest: input.pullRequest, resolvedCommit: input.commit ?? null,
+      cameBackAt: after?.firstMs ? new Date(after.firstMs) : null, cameBackCount: after?.value ?? 0,
+    }
+    await tx.update(Groups).set({
+      ...fields, resolvedAt: sessionTimestampFromEpochMs(now.getTime()), resolvedEffectiveAt: sessionTimestampFromEpochMs(effectiveAt.getTime()),
+      cameBackAt: after?.firstMs ? sessionTimestampFromEpochMs(after.firstMs) : null,
+    }).where(target)
+    return harnessFeedbackResolution(fields, now.getTime())
+  })
+}
+
+export async function reopenHarnessFeedbackGroup(organizationId: OrganizationId, groupId: GroupId) {
+  const result = await db.update(Groups).set({
+    resolvedAt: null, resolvedEffectiveAt: null, resolvedPullRequest: null, resolvedCommit: null, cameBackAt: null, cameBackCount: 0,
+  }).where(and(eq(Groups.organizationId, organizationId), eq(Groups.id, groupId)))
+  return affectedRows(result) > 0
+}
+
 const reportMetadata = {
   id: Reports.id, organizationId: Reports.organizationId, state: Reports.state,
   surface: Reports.surface, tool: Reports.tool, errorCode: Reports.errorCode, createdAt: Reports.createdAt,
@@ -208,7 +269,7 @@ export async function listHarnessFeedback(organizationIds: OrganizationId[], sel
     db.select({
       id: Groups.id, organizationId: Groups.organizationId, title: Groups.title, theme: Groups.theme, category: Groups.category,
       surface: Groups.surface, tool: Groups.tool, reportCount: Groups.reportCount, firstSeenAt: Groups.firstSeenAt,
-      lastSeenAt: Groups.lastSeenAt,
+      lastSeenAt: Groups.lastSeenAt, ...resolutionColumns,
     }).from(Groups).where(and(groupScope, theme ? eq(Groups.theme, theme) : undefined))
       .orderBy(...(selectedGroupId ? [desc(eq(Groups.id, selectedGroupId))] : []), desc(Groups.lastSeenAt), desc(Groups.id)).limit(PAGE_SIZE),
     db.select(reportMetadata).from(Reports).where(and(reportScope, isNull(Reports.groupId)))
@@ -223,8 +284,11 @@ export async function listHarnessFeedback(organizationIds: OrganizationId[], sel
     summary: { groups: themeTotals.reduce((sum, row) => sum + row.count, 0), reports: reportTotals?.total ?? 0, ungrouped: reportTotals?.ungrouped ?? 0, pending: reportTotals?.pending ?? 0 },
     themes: themeTotals.flatMap(({ theme, count }) => theme ? [{ theme, count, label: HARNESS_FEEDBACK_THEME_LABELS[theme] }] : [])
       .sort((a, b) => a.label.localeCompare(b.label)),
-    groups: groups.map((group) => ({ ...group, themeLabel: group.theme ? HARNESS_FEEDBACK_THEME_LABELS[group.theme] : null,
-      categoryLabel: harnessFeedbackCategoryLabel(group.category), firstSeenAt: group.firstSeenAt.toISOString(), lastSeenAt: group.lastSeenAt.toISOString() })),
+    groups: groups.map(({ resolvedAt, resolvedEffectiveAt, resolvedPullRequest, resolvedCommit, cameBackAt, cameBackCount, ...group }) => ({
+      ...group, themeLabel: group.theme ? HARNESS_FEEDBACK_THEME_LABELS[group.theme] : null,
+      categoryLabel: harnessFeedbackCategoryLabel(group.category), firstSeenAt: group.firstSeenAt.toISOString(), lastSeenAt: group.lastSeenAt.toISOString(),
+      ...harnessFeedbackResolution({ resolvedAt, resolvedEffectiveAt, resolvedPullRequest, resolvedCommit, cameBackAt, cameBackCount }),
+    })),
     ungroupedReports: ungroupedReports.map((report) => ({ ...report, createdAt: report.createdAt.toISOString() })),
   }
 }

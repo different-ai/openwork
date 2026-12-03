@@ -154,7 +154,7 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
   const openWorkTools: ListedTool[] = [
     ...operationTools(openWork),
     ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
-    ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title, annotations }) => ({ name, title, write: !annotations.readOnlyHint })) : []),
     ...(supportTriageOffered ? SUPPORT_TRIAGE_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
     ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: true })) : []),
   ]

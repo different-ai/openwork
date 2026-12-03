@@ -34,6 +34,8 @@ export const CLOUD_CODING_AGENT_TOOLS = [
 export const HARNESS_FEEDBACK_AGENT_TOOLS = [
   { name: "harness-feedback:issues", title: "List OpenWork harness issues", annotations: { readOnlyHint: true } },
   { name: "harness-feedback:issue", title: "Read an OpenWork harness issue", annotations: { readOnlyHint: true } },
+  { name: "harness-feedback:resolve", title: "Mark an OpenWork harness issue fixed", annotations: { readOnlyHint: false } },
+  { name: "harness-feedback:reopen", title: "Reopen an OpenWork harness issue", annotations: { readOnlyHint: false } },
 ] as const
 
 export const SUPPORT_TRIAGE_AGENT_TOOLS = [
