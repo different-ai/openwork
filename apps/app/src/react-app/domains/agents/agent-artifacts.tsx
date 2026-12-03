@@ -59,6 +59,10 @@ function latestArtifactFor(turns: readonly PersonalAgentChatTurn[], selected: Ar
   return newest;
 }
 
+function runningTask(task: RemoteDesktopTask | undefined): RemoteDesktopTask | undefined {
+  return task?.status === "working" ? task : undefined;
+}
+
 function latestTaskFor(turns: readonly PersonalAgentChatTurn[], selected?: RemoteDesktopTask): RemoteDesktopTask | undefined {
   if (!selected) return undefined;
   const turn = turns.find((entry) => entry.id === selected.id);
@@ -278,7 +282,7 @@ export function AgentArtifactSurface({
 
   const activeArtifact = enabled && opened?.kind === "artifact" ? latestArtifactFor(turns, opened.file) : null;
   const activeDesktop = desktopEnabled && opened?.kind === "desktop"
-    ? { view: opened.view, task: latestTaskFor(turns, opened.task) }
+    ? { view: opened.view, task: runningTask(latestTaskFor(turns, opened.task)) }
     : null;
   const panelOpen = activeArtifact !== null || activeDesktop !== null;
   const running = turns.some((turn) => turn.status === "running");
@@ -304,7 +308,7 @@ export function AgentArtifactSurface({
     </>
   ) : activeDesktop ? (
     <RemoteDesktopScreen
-      key={activeDesktop.task?.id ?? "live"}
+      key="live"
       surface={activeDesktop.view}
       view={activeDesktop.view}
       onViewChange={switchDesktopView}
