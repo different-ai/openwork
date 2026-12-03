@@ -10,7 +10,14 @@ final class SessionRuntime {
     private let clipboard = AgentClipboard()
     private let policy: RuntimePolicy
     private let clock: () -> TimeInterval
-    private var session: Session?
+    private var session: Session? {
+        didSet {
+            // Every change of window, a dialog opening or closing or a window replaced, moves presence with it.
+            guard let session, let oldValue, oldValue.id == session.id,
+                  oldValue.presenceWindow.id != session.presenceWindow.id || oldValue.presenceAnchor != session.presenceAnchor else { return }
+            controls.retarget(window: session.presenceWindow, anchor: session.presenceAnchor)
+        }
+    }
     private var lease: ControlLease?
     private var busy = false
     private var desktopAvailable = true
@@ -58,6 +65,11 @@ final class SessionRuntime {
         /// of the closed session window is new against (`WindowReplacement`).
         var windowsBeforeInput: (windows: Set<CGWindowID>, at: TimeInterval)?
         var dialogKind: DialogTarget.Kind?
+        /// The window presence frames: the session's own, under any dialogs.
+        var presenceWindow: WindowTarget { parents.first?.target ?? target }
+        /// The window presence rides right above: the one worked in, or for an open menu, which
+        /// floats over everything on its own, the window under it.
+        var presenceAnchor: CGWindowID { (dialogKind == .menu ? parents.last?.target : nil)?.id ?? target.id }
         /// A dialog closed since the last observation and the session is back in its window.
         var returnedFromDialog = false
         /// The file panel the person let the agent look through.

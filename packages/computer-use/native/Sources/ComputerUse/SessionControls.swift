@@ -122,7 +122,7 @@ final class SessionControls: NSObject {
         ]], frame: true)
     }
     func inputFeedback(_ feedback: InputFeedback) {
-        AgentCursor.shared.feedback(action: feedback.action, phase: feedback.phase, screenPoint: feedback.screenPoint, windowFrame: feedback.frame)
+        AgentCursor.shared.feedback(action: feedback.action, phase: feedback.phase, screenPoint: feedback.screenPoint)
         guard Self.embedded, Self.active === self,
               ["working", "paused"].contains(hostState["phase"] as? String ?? "") else { return }
         inputSequence += 1
@@ -155,6 +155,10 @@ final class SessionControls: NSObject {
         // Embedded sessions show no native panel; "hide"/"show" are accepted and ignored.
         default: break
         }
+    }
+    /// The session moved to another window: presence frames `window` and rides above `anchor`.
+    func retarget(window: WindowTarget, anchor: CGWindowID) {
+        AgentCursor.shared.retarget(windowFrame: window.frame, windowID: window.id, anchor: anchor)
     }
     func narrate(_ text: String?) { AgentCursor.shared.narrate(text) }
     func react(_ reaction: CursorReaction) { AgentCursor.shared.react(reaction) }

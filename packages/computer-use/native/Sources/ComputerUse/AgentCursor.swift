@@ -103,6 +103,48 @@ enum CursorReaction: Equatable {
     }
 }
 
+/// Where presence sits among the windows on screen.
+enum PresenceStack {
+    /// How often presence checks the window list: a raised or moved window is caught within this.
+    static let interval: TimeInterval = 1.0 / 15
+
+    struct Entry: Equatable {
+        let id: CGWindowID
+        let layer: Int
+        let bounds: CGRect
+    }
+
+    struct Plan: Equatable {
+        /// Where the outlined window is, in global top-left coordinates.
+        let frame: CGRect
+        /// The window to stack right above, and its level.
+        let anchor: CGWindowID
+        let level: Int
+        /// Presence is not right above the anchor (overlay, then pill on top): stack it again.
+        let restack: Bool
+    }
+
+    /// The windows on screen, front to back.
+    static func onScreen() -> [Entry] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { info in
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
+            return Entry(id: id, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds)
+        }
+    }
+
+    /// nil while `window` is not on screen. `anchor` falls back to `window` when it is gone.
+    static func plan(windows: [Entry], window: CGWindowID, anchor: CGWindowID, overlay: CGWindowID, pill: CGWindowID?) -> Plan? {
+        guard let framed = windows.firstIndex(where: { $0.id == window }) else { return nil }
+        let under = windows.firstIndex(where: { $0.id == anchor }) ?? framed
+        let mine = windows.firstIndex { $0.id == overlay }
+        let badge = pill.flatMap { id in windows.firstIndex { $0.id == id } }
+        let settled = mine == under - 1 && (pill == nil || badge == under - 2)
+        return Plan(frame: windows[framed].bounds, anchor: windows[under].id, level: windows[under].layer, restack: !settled)
+    }
+}
+
 /// Multiplayer-style presence for the selected window, in the acting agent's
 /// color: a frame around the window, the agent's named cursor that glides to each dispatched input and narrates what it is doing, and a
 /// pill over the window's close/minimize/zoom buttons with Take over, Continue
@@ -153,7 +195,11 @@ final class AgentCursor {
     /// Seconds until the cursor reaches where it is heading.
     private var arrival: TimeInterval { max(0, arrivesAt - CACurrentMediaTime()) }
     private var windowFrame: CGRect = .null
+    /// The window the outline frames.
     private var windowID: CGWindowID = 0
+    /// The window presence is stacked right above: `windowID`, or a dialog the agent works in over it.
+    private var anchorID: CGWindowID = 0
+    private var activation: NSObjectProtocol?
     /// Background sessions: presence sits just above the selected window, so a
     /// window the person brings in front of it also covers the agent's cursor.
     private var appName = ""
@@ -193,13 +239,13 @@ final class AgentCursor {
         generation += 1
         let fresh = window == nil
         paused = false; canContinue = false; narration = nil; hidden = false; strokeLag = nil; acted = false; lastReaction = nil
-        windowID = id; appName = name
+        windowID = id; anchorID = id; appName = name
         goal = purpose.flatMap(Self.goalLabel)
         if fresh { build() }
         window?.alphaValue = 1; badge?.alphaValue = 1
         place(frame)
-        order()
         refreshPill()
+        track()
         guard fresh, let window else { return }
         // Draw the frame in, then let the cursor pop in at the window's center.
         let draw = CABasicAnimation(keyPath: "strokeEnd")
@@ -209,10 +255,27 @@ final class AgentCursor {
         let rect = Self.cocoa(frame).offsetBy(dx: -window.frame.minX, dy: -window.frame.minY)
         arrive(at: CGPoint(x: rect.midX, y: rect.midY))
         say("\(presence.name) is here", busy: false, hold: 1.6)
-        tracker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        // One window-list read per tick; the overlay is restacked only when something moved.
+        let timer = Timer(timeInterval: PresenceStack.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.track() }
         }
-        if let tracker { RunLoop.main.add(tracker, forMode: .common) }
+        timer.tolerance = PresenceStack.interval / 4
+        tracker = timer
+        RunLoop.main.add(timer, forMode: .common)
+        // An app coming forward raises its windows over presence: restack at once, not at the next tick.
+        activation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.track() }
+        }
+    }
+
+    /// The session works in another window now: a dialog over its window, back in the window,
+    /// or a window the app put in place of the one it closed.
+    func retarget(windowFrame frame: CGRect, windowID id: CGWindowID, anchor: CGWindowID) {
+        guard window != nil, id != 0 else { return }
+        let moved = id != windowID
+        windowID = id; anchorID = anchor
+        if moved { place(frame) }
+        track()
     }
 
     func setPaused(_ value: Bool, canContinue resumable: Bool) {
@@ -249,13 +312,13 @@ final class AgentCursor {
         refreshPill()
     }
 
-    func feedback(action: String, phase: InputFeedback.Phase, screenPoint: CGPoint?, windowFrame frame: CGRect) {
+    /// The outline follows the session's window by itself (`track`); an input only moves the cursor.
+    func feedback(action: String, phase: InputFeedback.Phase, screenPoint: CGPoint?) {
         guard window != nil, !paused else { return }
         if action != "drag" || phase == .uncertain { strokeLag = nil }
         guard phase != .uncertain else { return }
         acted = true
         motion += 1
-        place(frame)
         stopThinking()
         let target = screenPoint.flatMap(local) ?? cursorPoint
         // With the button down, the stroke is drawn at the pace it was sent, starting once
@@ -426,6 +489,7 @@ final class AgentCursor {
         generation += 1
         let ending = generation
         tracker?.invalidate(); tracker = nil
+        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }; activation = nil
         resetTag?.cancel(); resetTag = nil
         stopThinking()
         // Wave goodbye: control is back with the person.
@@ -475,7 +539,7 @@ final class AgentCursor {
             MainActor.assumeIsolated {
                 guard let self, self.generation == ending else { return }
                 self.window?.orderOut(nil); self.window = nil
-                self.cursorPoint = nil; self.windowFrame = .null; self.windowID = 0; self.narration = nil
+                self.cursorPoint = nil; self.windowFrame = .null; self.windowID = 0; self.anchorID = 0; self.narration = nil
             }
         })
     }
@@ -749,37 +813,41 @@ final class AgentCursor {
 
     // MARK: Window tracking
 
-    /// The outline, trail and cursor ride right above the selected window, among the app windows:
-    /// a window in front of it, OpenWork's included, covers them as it covers the window itself.
-    /// The Take over pill stays above everything, so the person can always reach it.
-    private func order() {
-        guard let window else { return }
-        window.level = .normal
-        window.order(.above, relativeTo: Int(windowID))
-    }
-
-    /// Follows the window when the person moves it, and hides with it.
+    /// The outline, trail, cursor and pill ride right above the window the agent works in, among
+    /// the app windows: a window in front of it, OpenWork's included, covers them as it covers the
+    /// window itself. While the window is off screen (minimized, hidden, on another Space or
+    /// closed) presence leaves the screen too, and only the pill stays, in the screen's corner.
     private func track() {
-        guard window != nil, windowID != 0 else { return }
-        // Windows the person raises go above presence; keep it right above the selected one.
-        order()
-        let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]])?.first
-        let onScreen = info?[kCGWindowIsOnscreen as String] as? Bool ?? false
-        let bounds = (info?[kCGWindowBounds as String] as? [String: Any]).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
-        window?.alphaValue = onScreen ? 1 : 0
-        if hidden == onScreen { hidden = !onScreen; refreshPill() }
-        if onScreen, let bounds, Geometry.valid(windowFrame), bounds != windowFrame {
-            let dx = bounds.minX - windowFrame.minX, dy = windowFrame.minY - bounds.minY
-            let screen = window?.frame
-            place(bounds)
+        guard let window, windowID != 0 else { return }
+        let plan = PresenceStack.plan(windows: PresenceStack.onScreen(), window: windowID, anchor: anchorID,
+            overlay: CGWindowID(window.windowNumber), pill: badge.map { CGWindowID($0.windowNumber) })
+        guard let plan else {
+            // Never stack against a window that is not there: that puts presence in front of everything.
+            if window.isVisible { window.orderOut(nil) }
+            if !hidden { hidden = true; refreshPill() }
+            return
+        }
+        if hidden { hidden = false; refreshPill() }
+        if Geometry.valid(windowFrame), plan.frame != windowFrame {
+            let dx = plan.frame.minX - windowFrame.minX, dy = windowFrame.minY - plan.frame.minY
+            let screen = window.frame
+            place(plan.frame)
             // Carry the cursor along with the window instead of leaving it behind.
-            if let point = cursorPoint, window?.frame == screen {
+            if let point = cursorPoint, window.frame == screen {
                 let moved = CGPoint(x: point.x + dx, y: point.y + dy)
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 cursor.position = moved
                 CATransaction.commit()
                 cursorPoint = moved
             }
+        }
+        guard plan.restack else { return }
+        let level = NSWindow.Level(rawValue: plan.level)
+        window.level = level
+        window.order(.above, relativeTo: Int(plan.anchor))
+        if let badge {
+            badge.level = level
+            badge.order(.above, relativeTo: window.windowNumber)
         }
     }
 
@@ -812,7 +880,15 @@ final class AgentCursor {
         let label = paused ? "Your turn" : hidden ? "\(presence.name) · \(appName)" : presence.name
         pill?.update(name: label, status: status, paused: paused)
         positionPill()
-        badge?.orderFrontRegardless()
+        guard let badge else { return }
+        if hidden {
+            // Nothing of the window to stack on: the pill alone, above everything, so the work stays in reach.
+            badge.level = .statusBar
+            badge.orderFrontRegardless()
+        } else if let window, window.isVisible, !badge.isVisible {
+            badge.level = window.level
+            badge.order(.above, relativeTo: window.windowNumber)
+        }
     }
 
     private func buildPill() {
