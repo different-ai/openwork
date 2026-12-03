@@ -11,7 +11,7 @@ Connect an OIDC identity provider so members can sign in with their company acco
 - Use the organization owner or an account with **Manage single sign-on**, on a plan with SSO.
 - Obtain a confidential web application's issuer URL, client ID and client secret from your identity-provider administrator.
 - Have DNS access and a test identity whose email matches the OpenWork administrator doing the setup.
-- Agree on administrator recovery before enabling SSO. Don't assume password access bypasses enforcement.
+- Agree on administrator recovery before enabling SSO. On a self-hosted single-organization deployment, [prepare recovery access](/self-host/deploy-to-your-cloud/first-administrator#prepare-sso-recovery) before enabling the connection.
 
 If your identity provider requires the final callback before creating an application, check the
 [OIDC callback URL reference](/cloud/auth-and-security#oidc-callback-urls) first.
@@ -45,7 +45,7 @@ To disable one of these connections, use **Disable connection**.
 
 ## 2. Finish the identity-provider application
 
-1. Set its allowed sign-in callback to the exact **Redirect URL** you copied. Don't substitute a different web or API host.
+1. Set its allowed sign-in callback to the **Redirect URL** you copied. If it shows a separate API origin, keep the path and use the configured [web/auth origin](/cloud/auth-and-security#oidc-callback-urls) instead.
 2. Allow `openid email profile` and an email claim matching the administrator's OpenWork email.
 3. Assign the administrator's matching test account, then save the application.
 
@@ -62,7 +62,7 @@ Return to the saved OpenWork connection:
 6. Complete a normal SSO sign-in and confirm the organization and email before assigning more users.
 
 Review [sign-in enforcement](/cloud/auth-and-security#single-sign-on) before requiring SSO.
-Don't delete a connection as rollback. Use **Disable SSO** while you have management access.
+Don't delete a connection as rollback. Use **Disable connection** while you have management access.
 
 ## If setup stops
 
@@ -70,7 +70,7 @@ Don't delete a connection as rollback. Use **Disable SSO** while you have manage
 | --- | --- |
 | Page is read-only | Ask the owner to check your permission and plan. |
 | Discovery fails | Remove `/.well-known/openid-configuration` from **Issuer URL**. Confirm the document is publicly reachable from OpenWork and its `issuer` matches exactly (apart from a trailing slash). Only then consider manual endpoints. |
-| Callback is rejected | Compare the allowed callback with OpenWork's **Redirect URL** exactly. |
+| Callback is rejected | Compare the allowed callback with the [OIDC callback URL](/cloud/auth-and-security#oidc-callback-urls), including the web/auth origin and exact path. |
 | DNS verification fails | Check the displayed record name, zone suffix and propagation. |
 | Test fails or expires | Allow popups, check account assignment and email, then start a fresh test within five minutes. |
 | Enablement is blocked after an edit | Recheck domain verification and test the saved configuration again. |
