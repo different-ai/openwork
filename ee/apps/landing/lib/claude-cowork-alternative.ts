@@ -1,10 +1,12 @@
 import type { CompareCard } from "./compare";
 import { capabilityMarkdown } from "./cowork-capabilities";
-import type { FaqEntry } from "./faq";
+import { faqMarkdown, type FaqEntry } from "./faq";
 
 export const CLAUDE_COWORK_ALTERNATIVE_PATH = "/alternatives/claude-cowork";
 export const CLAUDE_COWORK_ALTERNATIVE_URL = `https://openworklabs.com${CLAUDE_COWORK_ALTERNATIVE_PATH}`;
 export const MIGRATION_GUIDE_PATH = "/docs/start-here/migrate-from-claude-cowork";
+
+export const CLAUDE_COWORK_AVAILABILITY_SOURCE = "https://support.claude.com/en/articles/13345190-get-started-with-cowork";
 
 export const claudeCoworkAlternativeHeading = "The free, open-source alternative to Claude Cowork";
 
@@ -176,6 +178,15 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
     answer: "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux."
   },
   {
+    question: "Is there a Claude Cowork for Windows?",
+    answer:
+      "Yes. Anthropic's help center says Claude Cowork runs in Claude Desktop for Windows, as well as macOS and Linux (beta), on paid Claude plans: Pro, Max, Ultra, Team, and Enterprise. If you want a free, open-source desktop app instead, OpenWork has a Windows installer for x64 and ARM64.",
+    links: [
+      { label: "Download OpenWork for Windows", href: "/download" },
+      { label: "Source: Get started with Claude Cowork (Anthropic)", href: CLAUDE_COWORK_AVAILABILITY_SOURCE }
+    ]
+  },
+  {
     question: "Can I use my own API key or AI gateway?",
     answer: "Yes. Connect keys from 50+ providers, or add your company's OpenAI-compatible gateway as a custom provider."
   },
@@ -229,11 +240,12 @@ The page includes a calculator comparing Claude Team, Claude Enterprise, and Ope
 
 ## FAQ
 
-${claudeCoworkAlternativeFaq.map((entry) => `### ${entry.question}\n${entry.answer}`).join("\n\n")}
+${faqMarkdown(claudeCoworkAlternativeFaq)}
 
 ## Next steps
 
 - [Download OpenWork for free](https://openworklabs.com/download)
+- [Compare with Claude Desktop](https://openworklabs.com/alternatives/claude-desktop)
 - [Migration guide](https://openworklabs.com${MIGRATION_GUIDE_PATH})
 - [Run OpenWork on your own infrastructure](https://openworklabs.com/guides/self-hosted-ai-agent)
 - [OpenWork artifacts compared with Claude artifacts](https://openworklabs.com/guides/claude-artifacts-alternative)

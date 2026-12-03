@@ -160,9 +160,11 @@ The cloud offering (see [Pricing](https://openworklabs.com/pricing)) adds manage
 - [Cloud App](https://openworklabs.com/cloud) — the team dashboard and OpenWork Web
 - [Download](https://openworklabs.com/download)
 - [Claude Cowork alternative](https://openworklabs.com/alternatives/claude-cowork)
+- [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
 - [OpenWork vs Claude Cowork on 3P](https://openworklabs.com/alternatives/claude-cowork-3p)
 - [Pricing](https://openworklabs.com/pricing)
 - [Enterprise](https://openworklabs.com/enterprise)
+- [Bring OpenWork to your team](https://openworklabs.com/bring-to-your-team) — copyable note for your manager with IT and security answers
 - [Sign in to OpenWork Cloud](https://app.openworklabs.com)
 - [Docs](https://openworklabs.com/docs)
 - [Feedback](https://openworklabs.com/feedback)

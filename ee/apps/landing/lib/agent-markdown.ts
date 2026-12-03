@@ -2,6 +2,7 @@ import { aiGovernanceMarkdown } from "./ai-governance"
 import { shadowAiMarkdown } from "./shadow-ai"
 import { claudeCowork3pMarkdown } from "./claude-cowork-3p"
 import { claudeCoworkAlternativeMarkdown } from "./claude-cowork-alternative"
+import { claudeDesktopAlternativeMarkdown } from "./claude-desktop-alternative"
 import { GUIDES_PATH, guideMarkdown, guidePath, guides, guidesIndexMarkdown } from "./guides"
 
 const home = `# OpenWork
@@ -27,6 +28,7 @@ const home = `# OpenWork
 - **SCIM / audit / procurement** — [Enterprise](https://openworklabs.com/enterprise)
 - **Docs** — [openworklabs.com/docs](https://openworklabs.com/docs)
 - **Compare with Claude Cowork** — [Claude Cowork alternative](https://openworklabs.com/alternatives/claude-cowork)
+- **Compare with Claude Desktop** — [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
 - **Guides** — [OpenCode](https://openworklabs.com/guides/openwork-and-opencode), [Claude Code, Codex, Cursor](https://openworklabs.com/guides/claude-code-codex-cursor), [Ollama](https://openworklabs.com/guides/ollama), [AI cost control](https://openworklabs.com/guides/control-ai-costs), [Reduce LLM costs](https://openworklabs.com/guides/reduce-llm-costs), [Claude Cowork pricing](https://openworklabs.com/guides/claude-cowork-pricing), [Self-hosted AI agent](https://openworklabs.com/guides/self-hosted-ai-agent), [Claude Artifacts alternative](https://openworklabs.com/guides/claude-artifacts-alternative), [Persistent AI agents](https://openworklabs.com/guides/persistent-ai-agents), [Open source Claude](https://openworklabs.com/guides/open-source-claude)
 - **Migrate from Claude Cowork** — [Migration guide](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork); agents follow [migrate.md](https://openworklabs.com/migrate.md)
 
@@ -382,6 +384,7 @@ export const agentMarkdown: Record<string, string> = {
   "/download": download,
   "/glm-5.2": glm52,
   "/alternatives/claude-cowork": claudeCoworkAlternativeMarkdown,
+  "/alternatives/claude-desktop": claudeDesktopAlternativeMarkdown,
   "/alternatives/claude-cowork-3p": claudeCowork3pMarkdown,
   [GUIDES_PATH]: guidesIndexMarkdown(),
   ...Object.fromEntries(guides.map((guide) => [guidePath(guide), guideMarkdown(guide)])),

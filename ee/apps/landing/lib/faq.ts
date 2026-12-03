@@ -1,7 +1,23 @@
+export type FaqLink = { label: string; href: string };
+
 export type FaqEntry = {
   question: string;
   answer: string;
+  links?: FaqLink[];
 };
+
+function absoluteHref(href: string): string {
+  return href.startsWith("/") ? `https://openworklabs.com${href}` : href;
+}
+
+export function faqMarkdown(entries: FaqEntry[]): string {
+  return entries
+    .map((entry) => {
+      const links = entry.links?.map((link) => `[${link.label}](${absoluteHref(link.href)})`).join(" · ");
+      return `### ${entry.question}\n${entry.answer}${links ? `\n\n${links}` : ""}`;
+    })
+    .join("\n\n");
+}
 
 export const homeFaq: FaqEntry[] = [
   {
