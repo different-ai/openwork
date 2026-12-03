@@ -44,6 +44,7 @@ const usableSecretSchema = z
     executionBoundary: z.enum(ORG_SECRET_BOUNDARIES),
     targetHost: z.string().nullable(),
     targetCommand: z.string().nullable(),
+    headerName: z.string().nullable(),
     envName: z.string().nullable(),
     loginUsername: z.string().nullable(),
   })

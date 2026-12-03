@@ -21,16 +21,12 @@ export const orgSecretSummarySchema = z.object({
   description: z.string().nullable(),
   secretType: secretTypeSchema,
   executionBoundary: secretBoundarySchema,
-  targetConnectionId: z.string().nullable(),
-  targetConnectionName: z.string().nullable(),
   targetHost: z.string().nullable(),
   targetCommand: z.string().nullable(),
   headerName: z.string().nullable(),
   headerPrefix: z.string().nullable(),
   envName: z.string().nullable(),
   loginUsername: z.string().nullable(),
-  sshPublicKey: z.string().nullable(),
-  sshFingerprint: z.string().nullable(),
   keyProvider: z.string(),
   secretVersion: z.number().int(),
   lastUsedAt: z.string().nullable(),
@@ -160,7 +156,6 @@ export type CreateSecretPayload = {
   description?: string | null;
   secretType: SecretType;
   executionBoundary: SecretBoundary;
-  targetConnectionId?: string;
   targetHost?: string;
   targetCommand?: string;
   headerName?: string;

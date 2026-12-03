@@ -72,16 +72,14 @@ export type Flags = {
   mine: boolean
   site?: string
   username?: string
+  data?: string
   host?: string
-  connector?: string
   command?: string
   boundary?: string
   header?: string
   prefix?: string
   envVar?: string
   rule?: string
-  challenge?: string
-  approval?: string
   link?: string
   via?: string
   key?: string
