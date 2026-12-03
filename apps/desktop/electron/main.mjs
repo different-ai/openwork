@@ -303,6 +303,7 @@ const computerControl = createComputerControl({
     }),
     permissionEntry: async () => (await readComputerPermissionEntry()).name,
     recordableOverlay: () => computerRecordableOverlay,
+    diagnosticsDirectory: () => path.join(app.getPath("userData"), "logs"),
     onSetupReturn: async () => {
       const window = await createMainWindow();
       if (window.isMinimized()) window.restore();
