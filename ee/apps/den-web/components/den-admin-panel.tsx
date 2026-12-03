@@ -14,6 +14,7 @@ import { adminOrganizationHref, useAdminListLocation, type AdminDataSection } fr
 import { AdminDeferredContent } from "./admin/admin-deferred-content";
 import { AdminAccessScreen } from "./admin/admin-access-screen";
 import { AdminRecentOrganizationsPanel, AdminRecentOrganizationsStrip } from "./admin/admin-recent-organizations";
+import { PosthogPersonLink } from "./admin/posthog-person-link";
 import { parseAdminOrganizationFeatures, type AdminOrganizationFeatures } from "./admin/admin-organization-feature-controls";
 
 type AccessState = "ready" | "signed-out" | "forbidden" | "error";
@@ -2320,6 +2321,7 @@ export function DenAdminPanel({ initialPayload, section }: { initialPayload: unk
                     <div className="grid gap-4">
                       <MetaCell label="Auth providers" value={user.authProviders.length > 0 ? user.authProviders.map(formatProvider).join(", ") : "No provider records"} />
                       <MetaCell label="Latest worker" value={user.latestWorkerCreatedAt ? `${formatRelativeTime(user.latestWorkerCreatedAt)} · ${formatDateTime(user.latestWorkerCreatedAt)}` : "No workers created"} />
+                      <PosthogPersonLink userId={user.id} />
                     </div>
 
                     <div className="grid gap-4">
