@@ -28,8 +28,9 @@ the admin.
    interpreters and tools like `curl` cannot be the program.
 2. **Who can use it?** Everyone, or the teams, people and agents the admin
    chooses. A team follows its live membership. Nobody means nobody, admins
-   included. When a person uses a secret through an agent, both must be
-   allowed.
+   included. A secret given to an agent is used by that agent on its own,
+   for anyone who can use the agent. Sharing a secret with everyone does not
+   give it to agents.
 3. **Is the person asked first?** With no rule, each person is asked and can
    choose Always for themselves. An admin can set Allow, Ask or Block for
    everyone, a team, a person or an agent. A block wins, then Ask, then Allow.
@@ -49,7 +50,9 @@ openwork secrets activity billing-api
 `set` asks for the value at a hidden prompt, or takes it from a pipe or
 `--file`. It is never passed on the command line and never shown again.
 `agents secrets add` lets that agent use it on its own; the agent names the
-secret and never gets the value. `activity` shows what it did.
+secret and never gets the value. Anyone who can use the agent can have it use
+the secret, without having the secret themselves. `activity` shows what it
+did.
 
 ## For an admin
 
@@ -105,19 +108,30 @@ faked, is in [cli-transcript.txt](./cli-transcript.txt).
 
 ## For an agent
 
-An agent with OpenWork Connect (the desktop agent, a cloud agent, Workbot) can
-use an API key that stays in OpenWork Cloud. It finds two capabilities:
+An agent uses an API key that stays in OpenWork Cloud through two
+capabilities in OpenWork Connect:
 
-- `listMyOrganizationSecrets`: the secrets shared with whoever it acts for,
-  by name, with what each is for. No values.
+- `listMyOrganizationSecrets`: the secrets it may use, by name, with what
+  each is for. No values.
 - `sendRequestWithOrganizationSecret`: one https request to the key's host.
   OpenWork Cloud adds the key and returns the answer with the key replaced.
 
-An agent cannot approve its own use. When the rule is Ask, the call answers
-`approval_required` and nothing is sent; it works once the person chose
-always for that secret, or an admin set it to Allow. Storing, replacing,
-sharing, changing a rule and releasing a value to a computer are not reachable
-by agents at all.
+Which secrets it may use depends on what the agent is:
+
+| | An agent you made (scheduled runs and its chats) | Your own assistant (the desktop agent, Workbot) |
+| --- | --- | --- |
+| Uses | the secrets an admin gave that agent | the secrets shared with you |
+| Without anyone approving | yes, that is what `agents secrets add` means | only when you chose always, or an admin set Allow |
+| Who it is | decided by the run OpenWork started, never by what the agent says | you |
+
+- An agent you made does not need the OpenWork connector turned on to use its
+  secrets, and its secrets do not turn that connector on.
+- Naming an agent in a request does not borrow that agent's standing: the
+  rule for an agent counts only inside that agent's own run.
+- An agent cannot approve anything. Under Ask the call answers
+  `approval_required` and nothing is sent.
+- Storing, replacing, sharing, changing a rule and releasing a value to a
+  computer are not reachable by agents at all.
 
 Not yet for agents: website logins (nothing fills them) and keys given to a
 program.

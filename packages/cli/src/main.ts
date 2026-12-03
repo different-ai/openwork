@@ -86,7 +86,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> (--event-only | --at <HH:MM> [--on <days>] [--timezone <zone>])", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
-    secrets: { usage: "agents secrets add|remove|list <id-or-name> [<secret-name>] [--rule <always|ask>]", summary: "Give an agent a secret to use on its own, take it away, or list what it has. The agent never sees the value", run: secrets.forAgent },
+    secrets: { usage: "agents secrets add|remove|list <id-or-name> [<secret-name>]", summary: "Give an agent a secret to use on its own, take it away, or list what it has. The agent never sees the value", run: secrets.forAgent },
     budget: { usage: "agents budget <id-or-name> <usd-per-month|none>", summary: "Cap what an agent may spend each month", run: agents.setBudget },
     limit: { usage: "agents limit [<agents-per-member>|none]", summary: "Show or set how many agents each member may have", run: agents.limit },
     pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },

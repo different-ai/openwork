@@ -890,7 +890,7 @@ async function resolveActiveHumanMember(organizationId: OrganizationId, memberId
   return Boolean(found)
 }
 
-async function resolveActiveAgentMemberId(organizationId: OrganizationId, agentId: AgentId): Promise<MemberId | null> {
+export async function resolveActiveAgentMemberId(organizationId: OrganizationId, agentId: AgentId): Promise<MemberId | null> {
   const [agent] = await db.$primary
     .select({ id: PersonalAgentTable.id, state: PersonalAgentTable.state })
     .from(PersonalAgentTable)
@@ -1216,6 +1216,7 @@ export async function evaluateOrgSecretAccess(input: {
   secretId: SecretId
   actingMemberId: MemberId
   agentId?: AgentId | null
+  agentVerified?: boolean
 }): Promise<
   | { ok: true; access: OrgSecretAccess }
   | { ok: false; denial: "not_allowed" | "blocked"; failure: SecretServiceError }
@@ -1286,26 +1287,36 @@ export async function evaluateOrgSecretAccess(input: {
     orgWide ||
     memberSet.has(input.actingMemberId) ||
     callerTeams.some((teamId) => teamSet.has(teamId))
+  const runsAsAgent = Boolean(input.agentVerified && effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId)
 
-  if (!actingAllowed) {
-    return {
-      ok: false,
-      denial: "not_allowed",
-      failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
-    }
-  }
-
-  if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
-    const agentAllowed = orgWide || memberSet.has(agentMemberId)
-    if (!agentAllowed) {
+  if (runsAsAgent) {
+    if (!orgWide && !(agentMemberId && memberSet.has(agentMemberId))) {
       return {
         ok: false,
         denial: "not_allowed",
-        failure: {
-          status: 403,
-          error: "forbidden",
-          message: "This secret is not shared with that agent. Both the person and the agent must be allowed.",
-        },
+        failure: { status: 403, error: "forbidden", message: "This secret was not given to this agent. An admin can give it: openwork agents secrets add <agent> <secret>." },
+      }
+    }
+  } else {
+    if (!actingAllowed) {
+      return {
+        ok: false,
+        denial: "not_allowed",
+        failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
+      }
+    }
+    if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
+      const agentAllowed = orgWide || memberSet.has(agentMemberId)
+      if (!agentAllowed) {
+        return {
+          ok: false,
+          denial: "not_allowed",
+          failure: {
+            status: 403,
+            error: "forbidden",
+            message: "This secret is not shared with that agent. Both the person and the agent must be allowed.",
+          },
+        }
       }
     }
   }
@@ -1321,19 +1332,23 @@ export async function evaluateOrgSecretAccess(input: {
       and(eq(OrgSecretRuleTable.organization_id, input.organizationId), eq(OrgSecretRuleTable.secret_id, input.secretId)),
     )
 
+  const agentIsKnown = runsAsAgent || actingMember.sponsorMemberId !== null
   const matchingRules = ruleRows.filter((row) => {
     if (row.subjectKind === "organization") return true
-    if (row.subjectKind === "team") return callerTeams.some((id) => id === row.subjectId)
-    if (row.subjectKind === "member") return row.subjectId === input.actingMemberId
-    if (row.subjectKind === "agent") return effectiveAgentId !== null && row.subjectId === effectiveAgentId
-    return false
+    if (row.subjectKind === "agent") {
+      return effectiveAgentId !== null && row.subjectId === effectiveAgentId && (agentIsKnown || row.rule === "block")
+    }
+    const personal =
+      row.subjectKind === "team" ? callerTeams.some((id) => id === row.subjectId) : row.subjectKind === "member" && row.subjectId === input.actingMemberId
+    return personal && (!runsAsAgent || row.rule === "block")
   })
 
   const orgOrTeamAsks = matchingRules.some(
     (row) => (row.subjectKind === "organization" || row.subjectKind === "team") && row.rule === "ask",
   )
 
-  const effectiveRule = strongestSecretRule(matchingRules.map((row) => row.rule))
+  const givenToThisAgent = runsAsAgent && agentMemberId !== null && memberSet.has(agentMemberId)
+  const effectiveRule = givenToThisAgent && matchingRules.length === 0 ? "allow" : strongestSecretRule(matchingRules.map((row) => row.rule))
   if (effectiveRule === "block") {
     return {
       ok: false,
@@ -1347,7 +1362,7 @@ export async function evaluateOrgSecretAccess(input: {
       effectiveRule,
       orgOrTeamAsks,
       effectiveAgentId,
-      actingIsAgent: actingMember.sponsorMemberId !== null,
+      actingIsAgent: actingMember.sponsorMemberId !== null || runsAsAgent,
     },
   }
 }
@@ -1357,6 +1372,7 @@ export async function authorizeAndOpenOrgSecret(input: {
   secret: FullSecretRow
   actingMemberId: MemberId
   agentId?: AgentId | null
+  agentVerified?: boolean
   surface: "cloud" | "desktop"
   approval?: "once" | "always"
 }): Promise<{ ok: true; plaintext: string; effectiveRule: OrgSecretRuleDecision } | { ok: false; failure: SecretServiceError }> {
@@ -1376,9 +1392,10 @@ export async function authorizeAndOpenOrgSecret(input: {
     secretId: input.secret.id,
     actingMemberId: input.actingMemberId,
     agentId: input.agentId,
+    agentVerified: input.agentVerified,
   })
   if (!evaluated.ok) return { ok: false, failure: evaluated.failure }
-  const { effectiveRule, orgOrTeamAsks, effectiveAgentId, actingIsAgent } = evaluated.access
+  const { effectiveRule, orgOrTeamAsks, actingIsAgent } = evaluated.access
 
   if (effectiveRule === "ask") {
     if (!input.approval) {
@@ -1396,8 +1413,8 @@ export async function authorizeAndOpenOrgSecret(input: {
         organizationId: input.organizationId,
         secretIdOrName: input.secret.id,
         actorMemberId: input.actingMemberId,
-        subjectKind: effectiveAgentId ? "agent" : "member",
-        subjectId: effectiveAgentId ?? input.actingMemberId,
+        subjectKind: "member",
+        subjectId: input.actingMemberId,
         rule: "allow",
       })
     }
@@ -1466,6 +1483,7 @@ export async function brokerHttpRequestWithOrgSecret(input: {
   secretIdOrName: string
   actingMemberId: MemberId
   agentId?: AgentId | null
+  agentVerified?: boolean
   client: OrgSecretUseSurface
   url: string
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
@@ -1541,6 +1559,7 @@ export async function brokerHttpRequestWithOrgSecret(input: {
     secretId: secret.id,
     actingMemberId: input.actingMemberId,
     agentId: input.agentId,
+    agentVerified: input.agentVerified,
   })
   if (!evaluated.ok) {
     await record(evaluated.denial)
@@ -1553,7 +1572,9 @@ export async function brokerHttpRequestWithOrgSecret(input: {
       failure: {
         status: 403,
         error: "approval_required",
-        message: `Using "${secret.name}" needs the person's approval. An agent cannot give it: the person chooses always for this secret (openwork secrets my-rule ${secret.name} --rule always), or an admin sets it to Allow.`,
+        message: evaluated.access.actingIsAgent
+          ? `"${secret.name}" was not given to this agent to use on its own, or your organization asks a person first. An admin can give it: openwork agents secrets add <agent> ${secret.name}.`
+          : `Using "${secret.name}" needs the person's approval. An agent cannot give it: the person chooses always for this secret (openwork secrets my-rule ${secret.name} --rule always), or an admin sets it to Allow.`,
       },
     }
   }
@@ -1563,6 +1584,7 @@ export async function brokerHttpRequestWithOrgSecret(input: {
     secret,
     actingMemberId: input.actingMemberId,
     agentId: input.agentId,
+    agentVerified: input.agentVerified,
     surface: "cloud",
     approval: input.approval,
   })

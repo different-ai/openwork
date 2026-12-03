@@ -10,9 +10,7 @@ export type Io = {
   out(text: string): void
   err(text: string): void
   confirm(question: string): Promise<boolean>
-  /** What was piped in, or null when the input is a terminal. */
   piped(): Promise<string | null>
-  /** Ask for a value at the terminal without showing what is typed. */
   hidden(question: string): Promise<string>
   fetch: typeof fetch
   sleep(ms: number): Promise<void>

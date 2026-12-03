@@ -123,7 +123,6 @@ function usableValue(raw: string, from: string): string {
   return normalized
 }
 
-/** The value comes from a file, from what was piped in, or from a hidden prompt. Never from the command line. */
 async function readValue(context: Context, prompt: string): Promise<string> {
   if (context.flags.file) {
     try {
@@ -134,7 +133,7 @@ async function readValue(context: Context, prompt: string): Promise<string> {
     }
   }
   const piped = await context.io.piped()
-  if (piped !== null) return usableValue(piped, "What was piped in")
+  if (piped !== null && piped.trim().length > 0) return usableValue(piped, "What was piped in")
   if (!context.io.interactive) throw new CliError("usage", "Pipe the value in, or pass --file <path>. A value is never passed on the command line.")
   return usableValue(await context.io.hidden(`${prompt} (hidden): `), "The value")
 }
@@ -335,7 +334,9 @@ export async function set(context: Context): Promise<void> {
     [
       `Stored ${summary.name}: ${kindLabel(summary.secretType)} for ${targetLabel(summary)}. The value is never shown again.`,
       nobody
-        ? `Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> ${summary.name}`
+        ? summary.secretType === "http_header"
+          ? `Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> ${summary.name}`
+          : `Nobody can use it yet. Share it: openwork secrets allow ${summary.name} --members <emails>`
         : `Who can use it: ${blindUseLabel(summary)}.`,
       ...(summary.secretType === "http_header" ? [`Try it: openwork secrets request ${summary.name} GET https://${summary.targetHost ?? ""}/<path>`] : []),
       ...(summary.secretType === "cli_env" ? [`Try it: openwork secrets run ${summary.name} -- ${summary.targetCommand ?? ""} <arguments>`] : []),
@@ -714,10 +715,10 @@ export async function forAgent(context: Context): Promise<void> {
     const held: { secret: SecretSummary; rule: string }[] = []
     for (const secret of all.filter((entry) => entry.everyone || entry.agents > 0)) {
       const detail = await api(context.io, session, "GET", `${SECRETS}/${encodeURIComponent(secret.id)}`)
-      const granted = secret.everyone || items(field(detail, "blindUse"), "principals").some((row) => optionalText(row, "agentId") === agent.id)
-      if (!granted) continue
+      const given = items(field(detail, "blindUse"), "principals").some((row) => optionalText(row, "agentId") === agent.id)
+      if (!given && !secret.everyone) continue
       const rules = items(detail, "rules").filter((row) => text(row, "subjectKind") === "organization" || (text(row, "subjectKind") === "agent" && text(row, "subjectId") === agent.id)).map((row) => text(row, "rule"))
-      const rule = rules.includes("block") ? "block" : rules.includes("ask") ? "ask" : rules.includes("allow") ? "allow" : "ask"
+      const rule = rules.includes("block") ? "block" : rules.includes("ask") ? "ask" : rules.includes("allow") || given ? "allow" : "ask"
       held.push({ secret, rule })
     }
     emit(
@@ -729,7 +730,7 @@ export async function forAgent(context: Context): Promise<void> {
             entry.secret.name,
             kindLabel(entry.secret.secretType),
             targetLabel(entry.secret),
-            entry.rule === "allow" ? "yes" : entry.rule === "block" ? "blocked" : "no, a person must approve",
+            entry.rule === "allow" ? "yes" : entry.rule === "block" ? "blocked" : "no",
             when(entry.secret.lastUsedAt),
           ]))
         : `${agent.name} has no secrets. Give it one: openwork agents secrets add "${agent.name}" <secret-name>`,
@@ -740,26 +741,21 @@ export async function forAgent(context: Context): Promise<void> {
   if (!wantedSecret || rest.length) throw new CliError("usage", "Expected an agent id or name and a secret name.")
   const secretPath = `${SECRETS}/${encodeURIComponent(wantedSecret)}`
   if (verb === "add") {
-    const rule = context.flags.rule === undefined ? "allow" : normalizeRule(context.flags.rule)
-    if (rule === "block") throw new CliError("usage", "Pass --rule always or ask. To take a secret away, use `agents secrets remove`.")
     const grant = { agentIds: [agent.id] }
-    const ruleBody = { subjectKind: "agent", subjectId: agent.id, rule }
     if (context.flags.dryRun) {
-      emit(context.io, context.json, { dryRun: true, requests: [{ method: "POST", path: `${secretPath}/blind-use`, body: grant }, { method: "PUT", path: `${secretPath}/rules`, body: ruleBody }] }, `Would let ${agent.name} use ${wantedSecret}.`)
+      emit(context.io, context.json, { dryRun: true, request: { method: "POST", path: `${secretPath}/blind-use`, body: grant } }, `Would let ${agent.name} use ${wantedSecret}.`)
       return
     }
-    const updated = await withRecentSignIn(context, session, async (current) => {
-      await api(context.io, current, "POST", `${secretPath}/blind-use`, grant)
-      return api(context.io, current, "PUT", `${secretPath}/rules`, ruleBody)
-    })
+    const updated = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", `${secretPath}/blind-use`, grant))
     const summary = parseSummary(field(updated, "secret"))
     emit(
       context.io,
       context.json,
       updated,
       [
-        `${agent.name} can use ${summary.name} for ${targetLabel(summary)}${rule === "allow" ? ", on its own." : ", after a person approves."}`,
-        "It never sees the value. See what it did: openwork secrets activity " + summary.name,
+        `${agent.name} can use ${summary.name} for ${targetLabel(summary)}, on its own. It never sees the value.`,
+        `Anyone who can use ${agent.name} can have it use ${summary.name}.`,
+        `See what it did: openwork secrets activity ${summary.name}`,
       ].join("\n"),
     )
     return
@@ -767,12 +763,9 @@ export async function forAgent(context: Context): Promise<void> {
 
   const revokeBody = { agentIds: [agent.id] }
   if (context.flags.dryRun) {
-    emit(context.io, context.json, { dryRun: true, requests: [{ method: "POST", path: `${secretPath}/blind-use/revoke`, body: revokeBody }, { method: "DELETE", path: `${secretPath}/rules/agent/${agent.id}` }] }, `Would stop ${agent.name} from using ${wantedSecret}.`)
+    emit(context.io, context.json, { dryRun: true, request: { method: "POST", path: `${secretPath}/blind-use/revoke`, body: revokeBody } }, `Would stop ${agent.name} from using ${wantedSecret}.`)
     return
   }
-  const updated = await withRecentSignIn(context, session, async (current) => {
-    await api(context.io, current, "POST", `${secretPath}/blind-use/revoke`, revokeBody)
-    return api(context.io, current, "DELETE", `${secretPath}/rules/agent/${encodeURIComponent(agent.id)}`)
-  })
+  const updated = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", `${secretPath}/blind-use/revoke`, revokeBody))
   emit(context.io, context.json, updated, `${agent.name} can no longer use ${parseSummary(field(updated, "secret")).name}.`)
 }

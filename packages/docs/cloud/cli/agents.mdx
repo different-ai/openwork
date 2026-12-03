@@ -81,9 +81,9 @@ Only an admin can give or take away a secret.
 
 ### add
 
-Lets the agent use the secret without anyone approving each use. Pass `--rule ask` to require a person's approval instead.
+Lets the agent use the secret on its own, in its scheduled runs and in its chats. The agent does not need the OpenWork connector turned on for this.
 
-When a person works through the agent, that person needs the secret too. Share it with them using `openwork secrets allow`.
+Anyone who can use the agent can have it use the secret, without having the secret themselves. Give a secret only to an agent whose people you would trust with it. A person an admin set to never for that secret is refused through the agent too.
 
 ### remove
 

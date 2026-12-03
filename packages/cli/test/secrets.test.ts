@@ -127,6 +127,10 @@ test("secrets set stores an API key you type, pipe or keep in a file, and never 
   assert.equal(await nobody.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 1)
   assert.match(nobody.lastError().message, /Pipe the value in, or pass --file/)
 
+  const emptyPipe = setUp(routes, { piped: "\n" })
+  assert.equal(await emptyPipe.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 1)
+  assert.match(emptyPipe.lastError().message, /Pipe the value in, or pass --file/)
+
   const tooShort = setUp(routes, { piped: "abc" })
   assert.equal(await tooShort.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 1)
   assert.equal(tooShort.sent("POST", "/v1/org/secrets").length, 0)
@@ -152,23 +156,21 @@ test("secrets set replaces the value of a secret that exists, and never changes 
 test("agents secrets gives an agent a secret to use on its own, lists what it has, and takes it away", async () => {
   const cli = setUp((call) => {
     if (call.method === "POST" && call.path === "/v1/org/secrets/vault-staging/blind-use") return { body: VAULT_DETAIL }
-    if (call.method === "PUT" && call.path === "/v1/org/secrets/vault-staging/rules") return { body: VAULT_DETAIL }
     if (call.method === "POST" && call.path === "/v1/org/secrets/vault-staging/blind-use/revoke") return { body: VAULT_DETAIL }
-    if (call.method === "DELETE" && call.path === "/v1/org/secrets/vault-staging/rules/agent/pga_deploy") return { body: VAULT_DETAIL }
     if (call.method === "GET" && call.path === "/v1/org/secrets") return { body: { secrets: [VAULT_SUMMARY, { ...VAULT_SUMMARY, id: "sec_other", name: "other-key", blindUseSummary: { everyone: false, teams: 1, members: 0, agents: 0 } }] } }
-    if (call.method === "GET" && call.path === "/v1/org/secrets/sec_vault") return { body: { ...VAULT_DETAIL, rules: [{ id: "secr_2", subjectKind: "agent", subjectId: "pga_deploy", rule: "allow", updatedAt: "2026-12-01T12:00:00.000Z" }] } }
+    if (call.method === "GET" && call.path === "/v1/org/secrets/sec_vault") return { body: VAULT_DETAIL }
     return undefined
   }, { interactive: true })
 
   assert.equal(await cli.run("agents", "secrets", "add", "Deploy Bot", "vault-staging"), 0)
   assert.deepEqual(cli.sent("POST", "/v1/org/secrets/vault-staging/blind-use")[0]?.body, { agentIds: ["pga_deploy"] })
-  assert.deepEqual(cli.sent("PUT", "/v1/org/secrets/vault-staging/rules")[0]?.body, { subjectKind: "agent", subjectId: "pga_deploy", rule: "allow" })
-  assert.match(cli.out.at(-1) ?? "", /Deploy Bot can use vault-staging for requests to vault\.acme\.test, on its own\./)
-  assert.match(cli.out.at(-1) ?? "", /It never sees the value\./)
+  assert.equal(cli.sent("PUT", "/v1/org/secrets/vault-staging/rules").length, 0)
+  assert.match(cli.out.at(-1) ?? "", /Deploy Bot can use vault-staging for requests to vault\.acme\.test, on its own\. It never sees the value\./)
+  assert.match(cli.out.at(-1) ?? "", /Anyone who can use Deploy Bot can have it use vault-staging\./)
 
-  assert.equal(await cli.run("agents", "secrets", "add", "Deploy Bot", "vault-staging", "--rule", "ask"), 0)
-  assert.deepEqual(cli.sent("PUT", "/v1/org/secrets/vault-staging/rules")[1]?.body, { subjectKind: "agent", subjectId: "pga_deploy", rule: "ask" })
-  assert.match(cli.out.at(-1) ?? "", /after a person approves\./)
+  assert.equal(await cli.run("agents", "secrets", "add", "Deploy Bot", "vault-staging", "--rule", "ask"), 1)
+  assert.match(cli.err.at(-1) ?? "", /--rule is not an option of this command/)
+  assert.equal(cli.sent("POST", "/v1/org/secrets/vault-staging/blind-use").length, 1)
 
   assert.equal(await cli.run("agents", "secrets", "list", "Deploy Bot"), 0)
   assert.match(cli.out.at(-1) ?? "", /NAME\s+KIND\s+USED FOR\s+ON ITS OWN\s+LAST USED/)
@@ -177,7 +179,6 @@ test("agents secrets gives an agent a secret to use on its own, lists what it ha
 
   assert.equal(await cli.run("agents", "secrets", "remove", "Deploy Bot", "vault-staging"), 0)
   assert.deepEqual(cli.sent("POST", "/v1/org/secrets/vault-staging/blind-use/revoke")[0]?.body, { agentIds: ["pga_deploy"] })
-  assert.equal(cli.sent("DELETE", "/v1/org/secrets/vault-staging/rules/agent/pga_deploy").length, 1)
   assert.equal(cli.out.at(-1), "Deploy Bot can no longer use vault-staging.")
 
   assert.equal(await cli.run("agents", "secrets", "share", "Deploy Bot", "vault-staging"), 1)

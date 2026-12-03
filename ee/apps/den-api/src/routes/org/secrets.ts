@@ -4,6 +4,7 @@ import {
   ORG_SECRET_RULE_SUBJECT_KINDS,
   ORG_SECRET_TYPES,
 } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
@@ -16,6 +17,7 @@ import {
   requireOrgPermission,
 } from "../../middleware/index.js"
 import { refuseMachineSecrets } from "../../middleware/refuse-machine-secrets.js"
+import { readInternalMcpRunAgentId } from "../../session.js"
 import {
   denTypeIdSchema,
   forbiddenSchema,
@@ -567,11 +569,13 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
       const body = c.req.valid("json")
       const isCloudCaller = c.get("session")?.id === "mcp_internal"
       const isPerson = !isCloudCaller && !c.get("apiKey")
+      const runAgentId = isCloudCaller ? readInternalMcpRunAgentId(c.req.raw.headers) : null
       const outcome = await brokerHttpRequestWithOrgSecret({
         organizationId: context.organization.id,
         secretIdOrName: c.req.valid("param").secretId,
         actingMemberId: context.currentMember.id,
-        agentId: body.agentId,
+        agentId: runAgentId ? normalizeDenTypeId("personalAgent", runAgentId) : body.agentId,
+        agentVerified: runAgentId !== null,
         client: isCloudCaller ? "cloud" : (body.client ?? "cli"),
         url: body.url,
         method: body.method,

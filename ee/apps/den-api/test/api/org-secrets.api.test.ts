@@ -76,6 +76,9 @@ test("while orgSecrets is off, the secret routes answer 404 feature_disabled", a
   })
   assert.equal(created.status, 404)
 
+  const hidden = await den.callMcpTool(await den.mintMcpToken(sam, orgId), "search_capabilities", { query: "send request with stored API key secret", limit: 20 })
+  assert.equal(/sendRequestWithOrganizationSecret|listMyOrganizationSecrets/.test(hidden.raw), false, "agents are not shown secrets while the feature is off")
+
   assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
   assert.equal((await den.setFeature(northstar.orgId, feature, true)).status, 200)
 })

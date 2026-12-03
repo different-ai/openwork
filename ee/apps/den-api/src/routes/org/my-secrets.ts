@@ -5,6 +5,7 @@ import {
   ORG_SECRET_USE_OUTCOMES,
   ORG_SECRET_USE_SURFACES,
 } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
@@ -27,6 +28,7 @@ import {
 } from "../../openapi.js"
 import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
 import { ensureFreshPrivilegedSession } from "../../privileged-session.js"
+import { readInternalMcpRunAgentId } from "../../session.js"
 import { listMyOrgSecrets, listOrgSecretActivity, setMyOrgSecretRule, useOrgSecret } from "../../secrets/use.js"
 import type { OrgRouteVariables } from "./shared.js"
 
@@ -168,7 +170,10 @@ export function registerMyOrgSecretRoutes<T extends { Variables: OrgRouteVariabl
       c.header("Cache-Control", "no-store")
       const context = c.get("organizationContext")
       if (!context) return c.json({ error: "organization_not_found" }, 404)
-      return c.json({ secrets: await listMyOrgSecrets(context.organization.id, context.currentMember.id) })
+      const runAgentId = c.get("session")?.id === "mcp_internal" ? readInternalMcpRunAgentId(c.req.raw.headers) : null
+      return c.json({
+        secrets: await listMyOrgSecrets(context.organization.id, context.currentMember.id, runAgentId ? normalizeDenTypeId("personalAgent", runAgentId) : null),
+      })
     },
   )
 

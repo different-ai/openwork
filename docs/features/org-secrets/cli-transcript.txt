@@ -8,8 +8,9 @@ Try it: openwork secrets request billing-api GET https://billing.acme.test/<path
 
 # Dana Reyes
 $ openwork agents secrets add "Sales coach" billing-api
-Sales coach can use billing-api for requests to billing.acme.test, on its own.
-It never sees the value. See what it did: openwork secrets activity billing-api
+Sales coach can use billing-api for requests to billing.acme.test, on its own. It never sees the value.
+Anyone who can use Sales coach can have it use billing-api.
+See what it did: openwork secrets activity billing-api
 [exit 0]
 
 # Dana Reyes
@@ -24,7 +25,7 @@ NAME         KIND     USED FOR                       WHERE                    WH
 billing-api  API key  requests to billing.acme.test  stays in OpenWork Cloud  1 agent         never
 [exit 0]
 
-# An agent acting for Dana, as the Sales coach, through OpenWork Connect
+# The Sales coach agent, in a run OpenWork started, through OpenWork Connect
 > sendRequestWithOrganizationSecret billing-api GET https://billing.acme.test/v1/invoices
 {
   "status": 200,
@@ -35,11 +36,16 @@ billing-api  API key  requests to billing.acme.test  stays in OpenWork Cloud  1 
   "truncated": false
 }
 
+# Dana Reyes
+$ openwork secrets request billing-api GET https://billing.acme.test/v1/invoices
+Error: This secret is not shared with you.
+[exit 1]
+
 # Dana Reyes (no terminal)
 $ pbpaste | openwork secrets set billing-api
 {
   "secret": {
-    "id": "sec_01m8x9b0eeeqp8871c7abg4wfe",
+    "id": "sec_01m8xat95eemnt1ztj0we00jxc",
     "name": "billing-api",
     "description": null,
     "secretType": "http_header",
@@ -52,49 +58,32 @@ $ pbpaste | openwork secrets set billing-api
     "loginUsername": null,
     "keyProvider": "local_hkdf_v1",
     "secretVersion": 2,
-    "lastUsedAt": "2026-12-02T22:26:47.000Z",
+    "lastUsedAt": "2026-12-02T22:52:36.000Z",
     "blindUseSummary": {
       "everyone": false,
       "teams": 0,
-      "members": 1,
+      "members": 0,
       "agents": 1
     },
-    "createdAt": "2026-12-02T22:26:46.000Z",
-    "updatedAt": "2026-12-02T22:26:47.584Z"
+    "createdAt": "2026-12-02T22:52:35.000Z",
+    "updatedAt": "2026-12-02T22:52:36.905Z"
   },
   "blindUse": {
     "everyone": false,
     "teams": [],
     "principals": [
       {
-        "memberId": "om_01m8x9b07se589q3pc480n0mmg",
+        "memberId": "om_01m8xat8z0eswtrx4gf54sakz2",
         "kind": "agent",
         "name": "Sales coach",
         "email": null,
-        "agentId": "pga_01m8x9b07qeg792n0srt7pwqh5",
-        "grantedAt": "2026-12-02T22:26:46.000Z",
-        "grantedByMemberId": "om_01m8x9aztaee59ev8mnepr2gvm"
-      },
-      {
-        "memberId": "om_01m8x9aztaee59ev8mnepr2gvm",
-        "kind": "member",
-        "name": "Dana Reyes",
-        "email": "dana@acme.test",
-        "agentId": null,
-        "grantedAt": "2026-12-02T22:26:46.000Z",
-        "grantedByMemberId": "om_01m8x9aztaee59ev8mnepr2gvm"
+        "agentId": "pga_01m8xat8yyej9tky89e2majcjp",
+        "grantedAt": "2026-12-02T22:52:35.000Z",
+        "grantedByMemberId": "om_01m8xat8erem7vdq1jnhyewh78"
       }
     ]
   },
-  "rules": [
-    {
-      "id": "secr_01m8x9b0knevsrc6n2a77pnkmk",
-      "subjectKind": "agent",
-      "subjectId": "pga_01m8x9b07qeg792n0srt7pwqh5",
-      "rule": "allow",
-      "updatedAt": "2026-12-02T22:26:46.517Z"
-    }
-  ]
+  "rules": []
 }
 [exit 0]
 
@@ -121,7 +110,7 @@ deploying v42 with token [secret]
 $ openwork secrets set crm-login --login crm.acme.test --username marketing@acme.test
 Password for marketing@acme.test on crm.acme.test (hidden): 
 Stored crm-login: website login for https://crm.acme.test as marketing@acme.test. The value is never shown again.
-Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> crm-login
+Nobody can use it yet. Share it: openwork secrets allow crm-login --members <emails>
 Nothing fills a website login into a page yet.
 [exit 0]
 
@@ -130,10 +119,18 @@ $ openwork agents secrets remove "Sales coach" billing-api
 Sales coach can no longer use billing-api.
 [exit 0]
 
+# The Sales coach agent, in the same run
+> sendRequestWithOrganizationSecret billing-api GET https://billing.acme.test/v1/invoices
+{
+  "error": "forbidden",
+  "message": "This secret was not given to this agent. An admin can give it: openwork agents secrets add <agent> <secret>."
+}
+
 # Dana Reyes
 $ openwork secrets activity billing-api
 WHEN              SECRET       WHO                                 FROM   FOR                            RESULT
-2026-12-02 22:26  billing-api  dana@acme.test (agent Sales coach)  cloud  GET https://billing.acme.test  not allowed
-2026-12-02 22:26  billing-api  dana@acme.test (agent Sales coach)  cloud  GET https://billing.acme.test  used
-2026-12-02 22:26  billing-api  dana@acme.test (agent Sales coach)  cloud  GET https://billing.acme.test  used
+2026-12-02 22:52  billing-api  dana@acme.test (agent Sales coach)  cloud  GET https://billing.acme.test  not allowed
+2026-12-02 22:52  billing-api  dana@acme.test (agent Sales coach)  cloud  GET https://billing.acme.test  used
+2026-12-02 22:52  billing-api  dana@acme.test                      cli    GET https://billing.acme.test  not allowed
+2026-12-02 22:52  billing-api  dana@acme.test (agent Sales coach)  cloud  GET https://billing.acme.test  used
 [exit 0]
