@@ -61,6 +61,8 @@ import { getOrganizationFeatures, type FeatureMap } from "../features.js"
 import { appLogger } from "../observability/logger.js"
 import { updateOrganizationMetadata } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
+import { configActorForMembership } from "./actor.js"
+import { APPROVAL_EXPIRED_ERROR, applyingApproval, approvalExpired, approvalsSatisfied, createClaimedChangeRequestApplier, currentApprovals } from "./apply-claim.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
 import { ConfigApplyError } from "./areas/route-support.js"
 import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
@@ -424,20 +426,24 @@ export async function uploadConfigSkillFile(
   return storeSkillFileBlob(org.id, bytes)
 }
 
-async function loadActor(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
-  if (!memberId) return null
+async function loadMembership(organizationId: OrganizationId, memberId: string) {
+  if (!memberId) return undefined
   let id: MemberId
   try {
     id = normalizeDenTypeId("member", memberId)
   } catch {
-    return null
+    return undefined
   }
   const [row] = await db.$primary
-    .select({ id: MemberTable.id, userId: MemberTable.userId })
+    .select({ id: MemberTable.id, userId: MemberTable.userId, removedAt: MemberTable.removedAt })
     .from(MemberTable)
     .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, id)))
     .limit(1)
-  return row?.userId ? { memberId: row.id, userId: row.userId } : null
+  return row
+}
+
+async function loadActorIdentity(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
+  return memberId ? configActorForMembership(await loadMembership(organizationId, memberId), "identity") : null
 }
 
 async function loadPeople(organizationId: OrganizationId): Promise<Map<string, string>> {
@@ -885,8 +891,8 @@ type PlanSource = Pick<ConfigChangeRequestRow, "organizationId" | "blob" | "mode
   & Partial<Pick<ConfigChangeRequestRow, "sourceKind" | "revertsChangeRequestId">>
 
 async function planningActor(row: PlanSource): Promise<ConfigActor | null> {
-  return await loadActor(row.organizationId, row.createdByMemberId)
-    ?? await loadActor(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
+  return await loadActorIdentity(row.organizationId, row.createdByMemberId)
+    ?? await loadActorIdentity(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
 }
 
 async function planChangeRequest(row: PlanSource, overrides: { decisions?: ConfigDecisions; secretInputs?: ConfigSecretInput[]; dryRun?: boolean } = {}): Promise<Planned | { invalid: string[] }> {
@@ -970,15 +976,6 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   }
   if (restoredId) result.plan.issues.push(...await restoreIssues(row.organizationId, restoredId, areas))
   return { plan: result.plan, execution: result.execution, fatal: result.fatalErrors, ctx }
-}
-
-function currentApprovals(row: Pick<ConfigChangeRequestRow, "approvals" | "approvedPlanHash" | "planHash">): ConfigChangeRequestApproval[] {
-  return row.planHash && row.approvedPlanHash === row.planHash ? row.approvals : []
-}
-
-function approvalsSatisfied(approvals: readonly ConfigChangeRequestApproval[], settings: ConfigBlobSettings): boolean {
-  const distinct = new Set(approvals.map((approval) => approval.memberId))
-  return distinct.size >= (settings.requireSecondApprover ? 2 : 1)
 }
 
 async function planPatch(row: ConfigChangeRequestRow, planned: Planned | { invalid: string[] }, options: { dropApprovals?: boolean } = {}): Promise<ChangeRequestPatch> {
@@ -1409,14 +1406,7 @@ async function afterRevsOf(ctx: ConfigAreaContext, items: readonly ConfigApplyRe
   return out
 }
 
-export const CONFIG_APPROVAL_MAX_AGE_MS = 24 * 60 * 60 * 1000
-const APPROVAL_EXPIRED_ERROR = "Approval expired: changes are applied within 24 hours of their last approval. Review and approve it again."
 const LEASE_LOST_ERROR = "Another worker took over this apply, so it stopped before its next change. Check the apply report, then fix and upload again, or restore the previous config."
-
-function approvalExpired(approval: ConfigChangeRequestApproval, now = Date.now()): boolean {
-  const at = Date.parse(approval.at)
-  return !Number.isFinite(at) || now - at > CONFIG_APPROVAL_MAX_AGE_MS
-}
 
 async function isRecordedExport(sourceOrgId: string | null, hash: string | null): Promise<boolean> {
   if (!sourceOrgId || !hash) return false
@@ -1427,11 +1417,6 @@ async function isRecordedExport(sourceOrgId: string | null, hash: string | null)
     return false
   }
   return (await findExportByBaseHash(organizationId, hash)) !== null
-}
-
-function applyingApproval(row: ConfigChangeRequestRow): ConfigChangeRequestApproval | null {
-  const approvals = currentApprovals(row)
-  return approvals[approvals.length - 1] ?? null
 }
 
 class ConfigLeaseLostError extends Error {
@@ -1491,25 +1476,19 @@ async function applyExecution(claim: ClaimedChangeRequest): Promise<{ execution:
   return { execution: planned.execution, features: planned.ctx.features }
 }
 
-export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Promise<ConfigChangeRequestStatus | null> {
-  const organizationId = claim.organizationId
-  const settings = await getConfigBlobSettings(organizationId)
-  const approval = applyingApproval(claim)
-  if (!approval || !approvalsSatisfied(currentApprovals(claim), settings)) {
-    await releaseClaim(claim, { status: "needs_review", approvals: [], approvedPlanHash: null, errors: ["The approval no longer matches this plan."] })
-    return "needs_review"
-  }
-  if (approvalExpired(approval)) {
-    await releaseClaim(claim, { status: "needs_review", approvals: [], approvedPlanHash: null, applyRequestedBy: null, errors: [APPROVAL_EXPIRED_ERROR] })
-    return "needs_review"
-  }
+export const applyClaimedChangeRequest = createClaimedChangeRequestApplier<ClaimedChangeRequest>({
+  getSettings: getConfigBlobSettings,
+  loadMembership,
+  releaseClaim,
+  applyAsActor: applyClaimedChangeRequestAsActor,
+})
 
-  const actor = await loadActor(organizationId, approval.memberId)
+async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, approval: ConfigChangeRequestApproval, actor: ConfigActor): Promise<ConfigChangeRequestStatus | null> {
+  const organizationId = claim.organizationId
   const refusal = async (message: string): Promise<ConfigChangeRequestStatus> => {
     await releaseClaim(claim, { status: "failed", errors: [storedError(message)], secretInputs: null })
     return "failed"
   }
-  if (!actor) return refusal("The person who approved this change is no longer a member of the organization.")
   if (approval.apiKeyId && !await apiKeyUsable(approval.apiKeyId)) return refusal("The config token that approved this change was revoked or expired.")
   if (approval.apiKeyId) {
     const token = await getApiKeySessionById(approval.apiKeyId)
@@ -1566,7 +1545,7 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
 
   const auditActor: AuditActor = { type: "user", id: actor.userId, memberId: actor.memberId, ...(approval.apiKeyId ? { credentialId: approval.apiKeyId } : {}) }
   const requestedBy = claim.applyRequestedBy ?? { memberId: approval.memberId, at: approval.at, ...(approval.apiKeyId ? { apiKeyId: approval.apiKeyId } : {}) }
-  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActor(organizationId, requestedBy.memberId)
+  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActorIdentity(organizationId, requestedBy.memberId)
   const initiatingActor: AuditActor = requester
     ? { type: "user", id: requester.userId, memberId: requester.memberId, ...(requestedBy.apiKeyId ? { credentialId: requestedBy.apiKeyId } : {}) }
     : auditActor
