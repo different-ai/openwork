@@ -202,6 +202,7 @@ export type DesktopBootstrapConfig = {
   enterpriseActivation?: {
     activatedAt: string;
     denBaseUrl: string;
+    denApiBaseUrl?: string;
   } | null;
 };
 
