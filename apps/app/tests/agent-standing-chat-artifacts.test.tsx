@@ -159,7 +159,11 @@ describe("personal agent standing-chat artifacts", () => {
 
     const panel = container.querySelector("[data-agent-artifact-panel]");
     expect(panel).not.toBeNull();
-    expect(panel?.querySelector("[data-artifact-header]")?.textContent).toContain("Weekly Recap");
+    expect(panel?.querySelector("[data-artifact-header]")).toBeNull();
+    const toolbar = panel?.querySelector("[data-agent-artifact-toolbar]");
+    expect(toolbar?.matches("[data-browser-toolbar]")).toBe(true);
+    expect(toolbar?.textContent).toContain("Weekly Recap");
+    expect(toolbar?.querySelector('button[aria-label="File actions"]')).not.toBeNull();
     expect(container.querySelector("[data-panel-titlebar]")?.textContent).toContain("Weekly Recap");
     expect(container.querySelector("[data-panel-card]")?.contains(panel)).toBe(true);
 
@@ -179,7 +183,7 @@ describe("personal agent standing-chat artifacts", () => {
     expect(appFrame).not.toBeNull();
     expect(appFrame?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
 
-    const closeButton = container.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    const closeButton = container.querySelector<HTMLButtonElement>('button[aria-label="Close file"]');
     expect(closeButton).not.toBeNull();
     await act(async () => {
       closeButton?.click();
