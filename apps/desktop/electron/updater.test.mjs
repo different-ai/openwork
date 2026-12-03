@@ -2076,7 +2076,7 @@ for (const platform of ["win32", "linux"]) {
     });
     const check = () => handlers.get("openwork:updater:check")();
     assert.equal((await check()).available, true);
-    assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+    assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true, telemetry: { targetVersion: "1.2.4" } });
     return { check, download: () => handlers.get("openwork:updater:download")(), controls, policy, updater };
   }
 
@@ -2106,7 +2106,7 @@ for (const platform of ["win32", "linux"]) {
     updater.versionOnFeed = "1.2.4";
     updater.quitHook = false;
     assert.equal((await check()).available, true);
-    assert.deepEqual(await download(), { ok: true });
+    assert.deepEqual(await download(), { ok: true, telemetry: { targetVersion: "1.2.4" } });
     assert.equal(updater.autoInstallOnAppQuit, true);
     policy.remote = "managed";
     assert.equal(policy.refreshes, 0);
@@ -2291,7 +2291,7 @@ describe("macOS managed update policy", () => {
       const install = handlers.get("openwork:updater:installAndRestart");
 
       assert.equal((await check(null, "stable")).available, true);
-      assert.deepEqual(await download(), { ok: true });
+      assert.deepEqual(await download(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
       assert.equal(updater.autoInstallOnAppQuit, true);
       assert.deepEqual(calls, ["download", "nativeCheck"]);
       const writesBeforePolicy = userDefaultWrites.length;
@@ -2379,7 +2379,7 @@ describe("macOS managed update policy", () => {
       const channelState = await handlers.get("openwork:updater:getChannel")();
       assert.equal(channelState.managed, false);
       assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
-      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+      assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
       assert.equal(updater.autoInstallOnAppQuit, true);
       assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
       assert.deepEqual(calls, ["download", "nativeCheck", "quitAndInstall"]);
@@ -2462,7 +2462,7 @@ describe("cross-platform managed update policy (Windows and Linux)", () => {
         const install = handlers.get("openwork:updater:installAndRestart");
 
         assert.equal((await check(null, "stable")).available, true);
-        assert.deepEqual(await download(), { ok: true });
+        assert.deepEqual(await download(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
         assert.equal(updater.autoInstallOnAppQuit, true);
 
         managed = true;
@@ -2500,7 +2500,7 @@ describe("cross-platform managed update policy (Windows and Linux)", () => {
       try {
         assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, false);
         assert.equal((await handlers.get("openwork:updater:check")(null, "stable")).available, true);
-        assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+        assert.deepEqual(await handlers.get("openwork:updater:download")(), { ok: true, telemetry: { targetVersion: "0.18.0" } });
         assert.equal(updater.autoInstallOnAppQuit, true);
         assert.deepEqual(await handlers.get("openwork:updater:installAndRestart")(), { ok: true });
         assert.deepEqual(calls, ["download", "quitAndInstall"]);
@@ -2519,7 +2519,10 @@ it("device in-app mode does not let an unactivated install check, download, or i
   });
   try {
     for (const action of ["check", "download", "installAndRestart"]) {
-      await assert.rejects(() => fixture.handlers.get(`openwork:updater:${action}`)(), /activation required/);
+      const result = await fixture.handlers.get(`openwork:updater:${action}`)();
+      assert.equal(action === "check" ? result.available : result.ok, false);
+      assert.equal(result.reason, "activation required");
+      assert.equal(result.telemetry.failure_reason, "policy_blocked");
     }
   } finally {
     await rm(fixture.tempDir, { recursive: true, force: true });
