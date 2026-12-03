@@ -1,24 +1,23 @@
 import AppKit
 
-// Drives the agent's on-desktop presence (outline, cursor, pill) over a real app window, without
-// the OpenWork desktop or a signed helper, and checks where macOS stacks it after each change.
+// Drives the agent's on-desktop presence (outline, cursor, pill) and checks where macOS stacks it,
+// without the OpenWork desktop or a signed helper. It never activates an app or raises your
+// windows: it stacks two windows of its own, which you cannot see or click, placed off screen,
+// so you can keep working while it runs. Only the pill shows for a moment in the screen's corner.
 //
-//   packages/computer-use/scripts/presence-lab/run.sh [bundle id]   (default com.apple.TextEdit)
+//   packages/computer-use/scripts/presence-lab/run.sh
 //
-// The app needs a window open. The lab brings other apps forward and back for a few seconds;
-// leave the mouse and keyboard alone meanwhile. Exits 1 when a check fails.
+// Exits 1 when a check fails.
 
 setbuf(stdout, nil)
-let bundleID = CommandLine.arguments.dropFirst().first ?? "com.apple.TextEdit"
 let me = ProcessInfo.processInfo.processIdentifier
 
-struct Listed { let id: CGWindowID; let pid: pid_t; let layer: Int; let bounds: CGRect; let name: String }
+struct Listed { let id: CGWindowID; let pid: pid_t; let layer: Int }
 func listed() -> [Listed] {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     return list.compactMap { info in
-        guard let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
-              let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
-        return Listed(id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds, name: info[kCGWindowOwnerName as String] as? String ?? "?")
+        guard let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+        return Listed(id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0)
     }
 }
 
@@ -30,95 +29,95 @@ func check(_ label: String, _ ok: Bool, _ detail: String = "") {
     if !ok { failures += 1 }
 }
 
-/// The overlay is the full-screen window this process owns, the pill the small one.
-func presence() -> (overlay: Int?, pill: Int?, order: [Listed]) {
-    let order = listed()
-    let mine = order.enumerated().filter { $0.element.pid == me }
-    let overlay = mine.first { $0.element.bounds.width > 400 }?.offset
-    let pill = mine.first { $0.element.bounds.width <= 400 }?.offset
-    return (overlay, pill, order)
-}
-
-func describe(_ order: [Listed], around index: Int?) -> String {
-    guard let index else { return "not on screen" }
-    return order[max(0, index - 2)...min(order.count - 1, index + 2)].map { "\($0.name)#\($0.id)@\($0.layer)" }.joined(separator: " > ")
-}
-
-/// Presence sits right above `anchor` and the app's windows over it: the overlay, then the pill on top. Allows two ticks for a
-/// window that just appeared or moved.
-func expectAbove(_ anchor: CGWindowID, _ label: String) async {
-    var detail = ""
-    for _ in 0..<3 {
-        let (overlay, pill, order) = presence()
-        guard let target = order.firstIndex(where: { $0.id == anchor }) else { detail = "window \(anchor) is not on screen"; break }
-        detail = describe(order, around: target)
-        // The app's own windows macOS keeps over its window (child windows) count as the window.
-        var top = target
-        while top > 0, order[top - 1].pid == order[target].pid, order[top - 1].layer == order[target].layer { top -= 1 }
-        if overlay == top - 1 && pill == top - 2 { check(label, true, detail); return }
-        await settle(PresenceStack.interval)
-    }
-    check(label, false, detail)
-}
-
 MainActor.assumeIsolated {
     SessionControls.embedded = true
     NSApplication.shared.setActivationPolicy(.accessory)
-    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
-        print("\(bundleID) is not running. Open it with a window, then run the lab again."); exit(2)
+
+    /// A window that stands in for an app's: on screen for the window server, invisible, click-through
+    /// and far outside every display, so presence drawn over it is out of sight too.
+    func standIn(_ name: String) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -9000, y: -9000, width: 400, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isOpaque = false; window.backgroundColor = .clear; window.alphaValue = 0.01
+        window.ignoresMouseEvents = true; window.hasShadow = false; window.isReleasedWhenClosed = false
+        window.title = name
+        return window
     }
-    guard let target = listed().first(where: { $0.pid == app.processIdentifier && $0.layer == 0 && $0.bounds.width > 100 }) else {
-        print("\(app.localizedName ?? bundleID) has no window on screen. Open one, then run the lab again."); exit(2)
-    }
-    print("Target: \(target.name) window #\(target.id) at \(target.bounds)")
+    let app = standIn("agent's window"), cover = standIn("your window")
+    app.orderFrontRegardless()
+    let appID = CGWindowID(app.windowNumber), coverID = CGWindowID(cover.windowNumber)
     let cursor = AgentCursor.shared
+
+    var overlayID: CGWindowID = 0
+    /// The pill: this process's window that is none of the others.
+    func isPill(_ window: Listed) -> Bool { window.pid == me && ![appID, coverID, overlayID].contains(window.id) }
+    func name(_ window: Listed) -> String {
+        if window.id == appID { return "agent's window" }
+        if window.id == coverID { return "your window" }
+        if window.id == overlayID { return "overlay" }
+        return isPill(window) ? "pill" : "other app"
+    }
+    /// Presence sits right above `anchor`: the overlay, then the pill on top. Allows two ticks to settle.
+    func expectAbove(_ anchor: CGWindowID, _ label: String) async {
+        var detail = ""
+        for _ in 0..<3 {
+            let order = listed()
+            let overlay = order.firstIndex { $0.id == overlayID }
+            guard let target = order.firstIndex(where: { $0.id == anchor }), let overlay else { detail = "not on screen"; await settle(PresenceStack.interval); continue }
+            let pill = order.firstIndex(where: isPill)
+            detail = order[max(0, target - 3)...target].map(name).joined(separator: " > ")
+            if overlay == target - 1, pill == target - 2 { check(label, true, detail); return }
+            await settle(PresenceStack.interval)
+        }
+        check(label, false, detail)
+    }
+
     Task { @MainActor in
-        cursor.begin(windowFrame: target.bounds, windowID: target.id, appName: target.name, purpose: "Checking presence")
+        let frame = CGRect(x: -9000, y: (NSScreen.screens.first?.frame.maxY ?? 0) + 9000 - 300, width: 400, height: 300)
+        cursor.begin(windowFrame: frame, windowID: appID, appName: "Lab", purpose: "Checking presence")
+        overlayID = cursor.passThroughWindows.first ?? 0
         await settle(0.5)
-        await expectAbove(target.id, "presence starts right above the window")
+        await expectAbove(appID, "presence starts right above the window")
 
-        // Someone else's app in front: it covers presence as it covers the window.
-        if let other = listed().first(where: { $0.pid != app.processIdentifier && $0.pid != me && $0.layer == 0 && $0.bounds.width > 100 }),
-           let otherApp = NSRunningApplication(processIdentifier: other.pid) {
-            otherApp.activate(options: [])
-            await settle(0.4)
-            let (overlay, _, order) = presence()
-            let front = order.firstIndex { $0.id == other.id }
-            check("\(other.name) brought forward covers presence", front != nil && overlay != nil && front! < overlay!, describe(order, around: overlay))
-            await expectAbove(target.id, "presence stays right above the window under \(other.name)")
-        } else {
-            print("SKIP  no other app window on screen to bring forward")
-        }
+        // Your window comes in front of the agent's: it covers presence as it covers the window.
+        cover.orderFrontRegardless()
+        await settle(0.4)
+        let order = listed()
+        let front = order.firstIndex { $0.id == coverID }, overlay = order.firstIndex { $0.id == overlayID }
+        check("your window in front covers presence", front != nil && overlay != nil && front! < overlay!)
+        await expectAbove(appID, "presence stays right above the agent's window")
 
-        // The agent's app comes forward: presence follows within one tick, not seconds later.
-        app.activate(options: [])
+        // The agent's window comes forward: presence follows within a tick or two.
+        app.order(.above, relativeTo: cover.windowNumber)
         await settle(PresenceStack.interval * 2.5)
-        await expectAbove(target.id, "presence follows the window when its app comes forward")
+        await expectAbove(appID, "presence follows the window when it comes forward")
 
-        // Clicks land where the cursor goes.
-        for step in 0..<3 {
-            let point = CGPoint(x: target.bounds.midX + CGFloat(step - 1) * 80, y: target.bounds.midY)
-            cursor.feedback(action: "click", phase: .dispatched, screenPoint: point)
-            await settle(0.35)
-        }
-
-        // A window that closed: presence leaves the screen; the pill stays in reach.
-        cursor.retarget(windowFrame: target.bounds, windowID: 0x7fff_fff0, anchor: 0x7fff_fff0)
+        // A dialog over the window: presence rides above the dialog and still frames the window.
+        cursor.retarget(windowFrame: frame, windowID: appID, anchor: coverID)
+        cover.order(.above, relativeTo: app.windowNumber)
         await settle(0.3)
-        let gone = presence()
-        check("a closed window takes presence off screen", gone.overlay == nil, describe(gone.order, around: gone.overlay))
-        // Above every app window; system windows (menu bar, notifications) may still be above it.
-        let frontApp = gone.order.firstIndex { $0.layer <= Int(CGWindowLevelForKey(.statusWindow)) && $0.pid != me }
-        check("the pill stays in front while the window is gone", gone.pill != nil && frontApp.map { gone.pill! < $0 } ?? true, describe(gone.order, around: gone.pill))
+        await expectAbove(coverID, "presence rides above a dialog over the window")
+        cursor.retarget(windowFrame: frame, windowID: appID, anchor: appID)
+        app.order(.above, relativeTo: cover.windowNumber)
 
-        // Back to the window.
-        cursor.retarget(windowFrame: target.bounds, windowID: target.id, anchor: target.id)
+        // The window closed: presence leaves the screen; the pill stays in reach.
+        app.orderOut(nil)
         await settle(0.3)
-        await expectAbove(target.id, "presence comes back right above the window")
+        var gone = listed()
+        let closed = Date()
+        while gone.contains(where: { $0.id == overlayID }), Date().timeIntervalSince(closed) < 1 { await settle(0.05); gone = listed() }
+        check("a closed window takes presence off screen", !gone.contains { $0.id == overlayID },
+            String(format: "%.2f s", Date().timeIntervalSince(closed) + 0.3))
+        let pill = gone.first(where: isPill)
+        check("the pill stays above every app window while the window is gone", pill?.layer == Int(CGWindowLevelForKey(.statusWindow)))
+
+        // Back on screen.
+        app.orderFrontRegardless()
+        await settle(0.3)
+        await expectAbove(appID, "presence comes back right above the window")
 
         cursor.end(finished: true)
         let ended = Date()
-        while presence().overlay != nil, Date().timeIntervalSince(ended) < 4 { await settle(0.05) }
+        while listed().contains(where: { $0.id == overlayID }), Date().timeIntervalSince(ended) < 4 { await settle(0.05) }
         let took = Date().timeIntervalSince(ended)
         check("presence leaves the screen when the session ends", took < 2, String(format: "%.2f s", took))
         print(failures == 0 ? "All checks passed." : "\(failures) check(s) failed.")

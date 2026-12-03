@@ -122,10 +122,9 @@ jobs:
           scripts/den-db-migrate-target.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
-      - name: Check desktop Electron updater, permissions, pop-outs, clipboard, client certificates and analytics
+      - name: Check desktop Electron permissions, pop-outs, clipboard, client certificates and analytics
         run: >-
           node --test
-          apps/desktop/electron/updater.test.mjs
           apps/desktop/electron/media-permissions.test.mjs
           apps/desktop/electron/floating-view-window.test.mjs
           apps/desktop/electron/context-menu.test.mjs
@@ -321,6 +320,12 @@ jobs:
         run: pnpm --filter @openwork/desktop typecheck:electron
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
+      # The native quit-hook contract needs the lockfile-installed electron-updater.
+      - name: Test desktop update policy
+        run: |
+          pnpm --dir apps/desktop test:updater
+          pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts
+          pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts
       # These need the workspace's own packages, so they run here and not with the static checks.
       - name: Check private value rules, the card and the audit record
         run: >-
@@ -328,6 +333,22 @@ jobs:
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
           apps/desktop/electron/session-runner-computer-requests.test.mjs
+
+  windows-registry-contract:
+    name: Native Windows update registry contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.1
+      - name: Check the real 64-bit reg.exe query contract
+        shell: cmd
+        run: node --test apps/desktop/electron/managed-updates.test.mjs
 
   # Single stable context for branch rulesets to require. Every always-run
   # quick check must succeed; the Den job must succeed when selected and be

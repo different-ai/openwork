@@ -42,6 +42,7 @@ import {
   admitSlackRun,
   latestSlackContext,
   removeSlackIdentities,
+  requireSlackLease,
   persistSlackCheckpoint,
   cancelSlackThread,
   checkpointEvent,
@@ -197,7 +198,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   }
   const slack = deps.slack(installation.botToken)
   if (payload.type === SLACK_CHOICE_PRESSED) {
-    const outcome = await (suppliedDeps.choice ?? settleSlackChoice)(installation, payload)
+    const outcome = await (suppliedDeps.choice ?? settleSlackChoice)(installation, payload, undefined, event)
     appLogger.info("slack_choice_settled", { event_id: event.id, outcome })
     return checkpointEvent(event, { status: "done" })
   }
@@ -206,7 +207,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     return checkpointEvent(event, { status: "done" })
   }
   if (payload.type === "agent_session_stopped") {
-    await cancelSlackThread(installation, payload)
+    await cancelSlackThread(installation, payload, event)
     return checkpointEvent(event, { status: "done" })
   }
   if (payload.type === "tokens_revoked") {
@@ -270,9 +271,9 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       eventId: event.id,
       messageText: payload.text ?? "",
     }
-    let mention = await claimAgentSlackMention(speaker)
+    let mention = await claimAgentSlackMention(speaker, async (tx) => { await requireSlackLease(tx, event) })
     if (mention.claimed && mention.outcome === "unknown_speaker" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
-      mention = await claimAgentSlackMention(speaker)
+      mention = await claimAgentSlackMention(speaker, async (tx) => { await requireSlackLease(tx, event) })
     if (mention.claimed && mention.outcome !== "accepted") {
       if (installation.enabled) {
         try {
@@ -580,6 +581,7 @@ export async function handleSlackEventFailure(event: EventRow, error: unknown, d
   if (installation) {
     const actor = await resolveSlackActor(installation, event.slackUserId)
     if (actor && cp.sessionId) {
+      await renewSlackLease(event)
       try {
         await deps.runner(actor).stop({ sessionId: cp.sessionId, messageId: `msg_${event.id}` })
       } catch {

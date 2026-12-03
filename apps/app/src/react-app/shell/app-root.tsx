@@ -59,7 +59,7 @@ import {
 } from "./control/control-provider";
 import { OpenworkContextPublisher } from "./openwork-context-publisher";
 import { SessionRoute } from "./session-route";
-import { DesktopUpdaterProvider } from "../domains/settings/state/desktop-updater-provider";
+import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/state/desktop-updater-provider";
 import { SettingsRoute } from "./settings-route";
 import { ShellConfigProvider } from "./shell-config";
 import { WelcomeRoute } from "./welcome-route";
@@ -459,6 +459,13 @@ function useOutboundEgressAllowed() {
   });
 }
 
+function DesktopSigninPage() {
+  const { updateEnv } = useDesktopUpdater();
+  const updateNotice = updateEnv?.pending ? t("settings.updates_policy_pending")
+    : updateEnv?.managed && updateEnv.policySource === "den" ? t("settings.updates_managed_by_it") : null;
+  return <ForcedSigninPage developerMode={false} updateNotice={updateNotice} />;
+}
+
 export function AppRoot() {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
@@ -507,7 +514,7 @@ export function AppRoot() {
                 path="/signin"
                 element={
                   <DevProfiler id="SigninRoute">
-                    <ForcedSigninPage developerMode={false} />
+                    <DesktopSigninPage />
                   </DevProfiler>
                 }
               />
