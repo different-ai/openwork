@@ -1043,6 +1043,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/publish-electron-assets.mjs --manifests-only "${{ runner.temp }}/electron-dist" "$RELEASE_TAG"
 
+      - name: Verify macOS updater manifests declare minimum OS
+        if: needs.resolve-release.outputs.build_electron == 'true'
+        run: node scripts/release/verify-macos-manifest-min-os.mjs "${{ runner.temp }}/openwork-electron-manifests" --require-channels latest,cloud,enterprise
+
       - name: Publish release after assets are ready
         id: publish
         env:

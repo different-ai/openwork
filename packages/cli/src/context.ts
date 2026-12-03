@@ -45,6 +45,7 @@ export type Flags = {
   instructions?: string
   at?: string
   on?: string
+  eventOnly?: boolean
   timezone?: string
   provider?: string
   credentialSet?: string
@@ -67,6 +68,21 @@ export type Flags = {
   workflow?: string
   lock: boolean
   unlock: boolean
+  pending: boolean
+  mine: boolean
+  api?: string
+  login?: string
+  program?: string
+  env?: string
+  username?: string
+  data?: string
+  header?: string
+  prefix?: string
+  rule?: string
+  link?: string
+  via?: string
+  key?: string
+  urgent?: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

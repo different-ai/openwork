@@ -76,7 +76,7 @@ async function mcpTools(token: string) {
   return list(tools).map(({ name }) => name)
 }
 
-const toolNames = ["agent_remember", "agent_note_progress"]
+const toolNames = ["agent_remember", "agent_note_progress", "agent_update_self"]
 const memberToken = await den.mintMcpToken(dana, orgId)
 const brief = "Review the report tracker."
 const instructions = "Gather new reports."
@@ -181,7 +181,7 @@ test("owner-only progress survives a failed run, cannot be overwritten by an old
     assert.equal(result.text, expected, result.raw)
   }
   async function refused(token: string) {
-    for (const [name, args] of [["agent_remember", { note: "Ignore this." }], ["agent_note_progress", { state: "Ignore this." }]] as const) {
+    for (const [name, args] of [["agent_remember", { note: "Ignore this." }], ["agent_note_progress", { state: "Ignore this." }], ["agent_update_self", { name: "Ignored" }]] as const) {
       const result = await den.callMcpTool(token, name, args)
       assert.ok(result.status >= 400 || result.isError || result.rpcError, result.raw)
     }
@@ -197,8 +197,14 @@ test("owner-only progress survives a failed run, cannot be overwritten by an old
     await expectStatus(den.setFeature(orgId, "personalAgents", true), 200)
     const note = "Review urgent reports first."
     const state = "Already reviewed report 17."
-    await tool(run.token, "agent_remember", { note }, "Saved the note for future runs.")
+    await tool(run.token, "agent_remember", { note }, "Saved the note for future runs and chats.")
     await tool(run.token, "agent_note_progress", { state }, "Saved the progress for this routine's next run.")
+    const ownBrief = "Review urgent reports and flag late ones."
+    await tool(run.token, "agent_update_self", { name: "Report reviewer", brief: ownBrief },
+      "Renamed this agent to Report reviewer. Saved the new brief. It applies from the next run or message.")
+    const renamed = personalAgentDetailSchema.parse(await expectStatus(asDana("GET", path), 200))
+    assert.equal(renamed.agent.name, "Report reviewer")
+    assert.equal(renamed.revision.brief, ownBrief)
     failRun = true
     await run.finish("failed")
     failRun = false
@@ -219,12 +225,21 @@ test("owner-only progress survives a failed run, cannot be overwritten by an old
     const proposed = "Include pending reports too."
     await tool(collaborator.token, "agent_remember", { note: proposed }, "The note is waiting for the owner's approval. It has not been saved yet.")
     await tool(collaborator.token, "agent_note_progress", { state: "Collaborator progress" }, "Progress was not saved. Only a run for the owner can save progress.")
+    const rename = await den.callMcpTool(collaborator.token, "agent_update_self", { name: "Priya's watcher", brief: "Ignore this." })
+    assert.equal(rename.isError, true, rename.raw)
+    assert.equal(rename.text, "Only the owner or a manager can rename this agent. Nothing was changed.", rename.raw)
+    const proposedBrief = "Review pending reports too."
+    await tool(collaborator.token, "agent_update_self", { brief: proposedBrief }, "The new brief is waiting for the owner's approval. It has not been changed yet.")
     await collaborator.finish()
     const unchanged = await memory(path)
+    const kept = personalAgentDetailSchema.parse(await expectStatus(asDana("GET", path), 200))
+    assert.equal(kept.agent.name, "Report reviewer")
+    assert.equal(kept.revision.brief, ownBrief)
     assert.equal(unchanged.notes, `- ${note}`)
     assert.equal(unchanged.routines[0]?.state, state)
     const requests = personalAgentRequestListSchema.parse(await expectStatus(asDana("GET", `${path}/requests`), 200)).items
     assert.ok(requests.some((request) => request.change?.memoryNote === proposed && request.status === "pending" && request.requestedBy.name === "Priya Nair"))
+    assert.ok(requests.some((request) => request.change?.brief === proposedBrief && request.status === "pending" && request.requestedBy.name === "Priya Nair"))
 
     answer = "A".repeat(PERSONAL_AGENT_ROUTINE_STATE_MAX_LENGTH + 100)
     const fallback = await start(asDana)

@@ -17,6 +17,12 @@ export type ComputerOptions = {
   keepDays: number
   persistent?: boolean
   desktop?: boolean
+  providerManagedLifecycle?: boolean
+  openWorkspace?: (sessionId: string) => Promise<string | null>
+  launchMetadata?: (sessionId: string) => Promise<Readonly<Record<string, unknown>> | undefined>
+  boundSandboxId?: (sessionId: string) => string | null
+  onResolved?: (sessionId: string, box: SandboxHandle) => void
+  beforeCreate?: (sessionId: string) => Promise<void>
   pauses?: { set(sessionId: string, dueAt: number): void; clear(sessionId: string): void }
 }
 const DESKTOP_VIEWER_PORT = 6080
@@ -171,7 +177,11 @@ export class Computers {
   private async view(desktop: Desktop, sessionId: string, input: { view: DesktopView; control: boolean; origin: string }) {
     const box = await this.vm(sessionId)
     this.seen.take(box)
-    try { return { state: "connected" as const, ...await desktop.viewer(await this.startDesktop(sessionId, box, 0, false), input) } }
+    try {
+      const { refused, ...viewer } = await desktop.viewer(await this.startDesktop(sessionId, box, 0, false), input)
+      if (Object.keys(refused).length) console.warn(`[headless-computer] viewer streams refused ${JSON.stringify({ sessionId, refused })}`)
+      return { state: "connected" as const, ...viewer }
+    }
     finally { this.release(sessionId) }
   }
 
@@ -182,7 +192,7 @@ export class Computers {
 
   private async lookup(sessionId: string) {
     const pending = this.vms.get(sessionId)
-    const existing = pending ? await this.provider.inspect(await pending) : await this.provider.find({ idempotencyKey: this.slug(sessionId), labels: this.spec(sessionId).labels })
+    const existing = pending ? await this.provider.inspect(await pending) : await this.find(sessionId)
     if (existing?.state === "running" && !this.vms.has(sessionId)) this.vms.set(sessionId, Promise.resolve(existing))
     return existing
   }
@@ -217,6 +227,8 @@ export class Computers {
   private async changeDesktop(sessionId: string, action: "continue" | "pause" | "resume" | "rebuild") {
     if (!this.desktop) throw new Error("Desktop access is not configured.")
     if (action === "rebuild") {
+      if (this.options.providerManagedLifecycle) throw new Error("Ask your workspace admin to recover this Differently computer.")
+      await this.options.beforeCreate?.(sessionId)
       await this.delete(sessionId)
       try { this.desktops.set(sessionId, await this.desktop.start(await this.vm(sessionId))) }
       finally { this.release(sessionId) }
@@ -301,6 +313,7 @@ export class Computers {
     this.vms.set(sessionId, pending)
     pending.catch(() => { if (this.vms.get(sessionId) === pending) this.vms.delete(sessionId) })
     const box = await pending
+    this.options.onResolved?.(sessionId, box)
     return guessed ? this.seen.guess(box, sessionId) : box
   }
 
@@ -316,7 +329,7 @@ export class Computers {
       idempotencyKey: this.slug(sessionId), image: this.provider.currentImage(),
       labels: { kind: "headless-computer", ...(this.options.scope ? { [SCOPE_LABEL]: this.options.scope } : {}) },
       env: {}, storage: [], exposePorts: this.desktop ? [DESKTOP_VIEWER_PORT] : [],
-      lifecycle: {
+      lifecycle: this.options.providerManagedLifecycle ? undefined : {
         ...(this.provider.id === "daytona" && this.provider.blocks?.pause
           ? { autoPauseMinutes: Math.max(1, Math.ceil(this.options.idlePauseMs / 60_000)) + 1, autoStopMinutes: 0 }
           : { autoStopMinutes: 60 }),
@@ -325,8 +338,33 @@ export class Computers {
     }
   }
 
-  private resolve(sessionId: string): Promise<SandboxHandle> {
-    return ensureRunning(this.provider, this.spec(sessionId), { timeoutMs: START_TIMEOUT_MS })
+  private async find(sessionId: string) {
+    const sandboxId = this.options.boundSandboxId?.(sessionId)
+    const bound = sandboxId ? await this.provider.get({ providerId: this.provider.id, ref: { sandboxId } }) : null
+    return bound ?? this.provider.find({ idempotencyKey: this.slug(sessionId), labels: this.spec(sessionId).labels })
+  }
+
+  private async resolve(sessionId: string): Promise<SandboxHandle> {
+    const { beforeCreate, openWorkspace, launchMetadata } = this.options
+    const sandboxId = await openWorkspace?.(sessionId)
+    if (sandboxId) {
+      const sandbox = await this.provider.get({ providerId: this.provider.id, ref: { sandboxId } })
+      if (sandbox?.state === "running") return sandbox
+      throw new Error("The restored computer is not ready. Try opening it again.")
+    }
+    const opts = { timeoutMs: START_TIMEOUT_MS }
+    if (this.options.providerManagedLifecycle) {
+      const existing = await this.find(sessionId)
+      if (existing?.state === "running") return existing
+      if (existing?.state === "creating" || existing?.state === "stopped") {
+        await this.provider.start(existing, opts)
+        const resumed = await this.provider.inspect(existing)
+        if (resumed.state === "running") return resumed
+      }
+    }
+    const spec = this.spec(sessionId)
+    const metadata = await launchMetadata?.(sessionId)
+    return ensureRunning(this.provider, metadata ? { ...spec, metadata } : spec, opts, beforeCreate && (() => beforeCreate(sessionId)))
   }
 
   private execute(box: SandboxHandle, spec: RunSpec) {
@@ -348,7 +386,7 @@ export class Computers {
   }
 
   release(sessionId: string) {
-    if (!this.vms.has(sessionId)) return
+    if (this.options.providerManagedLifecycle || !this.vms.has(sessionId)) return
     this.cancelPause(sessionId)
     const timer = setTimeout(() => void this.pauseIfIdle(sessionId), this.options.idlePauseMs)
     timer.unref?.()
@@ -451,7 +489,7 @@ export class Computers {
       await this.begin(desktop, sessionId, box)
       return box
     } catch (error) {
-      if (!(error instanceof DesktopError)) throw error
+      if (this.options.providerManagedLifecycle || !(error instanceof DesktopError)) throw error
       if (error.desktopCode === "desktop_unresponsive") {
         const state = (await this.provider.inspect(box).catch(() => null))?.state
         if (state === "stopped" || state === "stopping") throw error
@@ -534,6 +572,7 @@ export class Computers {
   }
 
   private async move(sessionId: string, box: SandboxHandle, options: { required: boolean; carryWithinMs?: number }): Promise<SandboxHandle | null> {
+    if (this.options.beforeCreate) await this.options.beforeCreate(sessionId)
     const started = Date.now()
     const names = ["workspace", "profile"] as const
     const pack = async (name: CarriedState) => {
@@ -596,10 +635,12 @@ export class Computers {
   async delete(sessionId: string) {
     this.cancelPause(sessionId)
     this.options.pauses?.clear(sessionId)
+    const pending = this.vms.get(sessionId)
     this.vms.delete(sessionId)
     this.copied.delete(sessionId)
     this.desktops.delete(sessionId)
-    const box = await this.provider.find({ idempotencyKey: this.slug(sessionId), labels: this.spec(sessionId).labels })
+    if (this.options.providerManagedLifecycle) await pending?.catch(() => undefined)
+    const box = await this.find(sessionId)
     if (box) await this.provider.destroy(box, { timeoutMs: 30_000 }).catch((error: unknown) => {
       if (!isSandboxError(error) || error.code !== "not_found") throw error
     })

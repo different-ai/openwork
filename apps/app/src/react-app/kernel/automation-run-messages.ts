@@ -40,7 +40,7 @@ function executionPart(event: AutomationRunEvent, active: boolean): DynamicToolU
   }
   if (payload.outcome === "blocked") return { ...base, state: "output-error", input: {}, errorText: "Blocked by your organization." }
   if (payload.outcome === "asked") return { ...base, state: "output-error", input: {}, errorText: "Asked for your approval." }
-  if (payload.outcome === "failed" || payload.status === "error") return { ...base, state: "output-error", input: {}, errorText: "This step failed." }
+  if (payload.outcome === "failed" || payload.status === "error") return { ...base, state: "output-error", input: {}, errorText: "" }
   if (payload.outcome !== "done" && (payload.status === "pending" || payload.status === "running")) {
     if (active) return { ...base, state: "input-available", input: {} }
     return { ...base, state: "output-error", input: {}, errorText: "This step did not finish." }

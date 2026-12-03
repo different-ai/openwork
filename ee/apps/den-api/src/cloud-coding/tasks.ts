@@ -45,6 +45,7 @@ export async function createCloudCodingTask(input: TaskScope & {
   baseBranch: string
   title: string
   origin: CloudCodingTaskOrigin
+  agentId?: DenTypeId<"personalAgent"> | null
   now?: number
 }): Promise<{ task: CloudCodingTaskRow; setupCode: string }> {
   const id = createDenTypeId("cloudCodingTask")
@@ -53,6 +54,7 @@ export async function createCloudCodingTask(input: TaskScope & {
     id,
     organizationId: input.organizationId,
     orgMembershipId: input.memberId,
+    agentId: input.agentId ?? null,
     repositoryId: input.repository.id,
     githubRepositoryId: input.repository.githubRepositoryId,
     repositoryFullName: input.repository.fullName,
@@ -132,6 +134,28 @@ export async function findCloudCodingTaskByToken(input: { token: string; now?: n
     inArray(CloudCodingTaskTable.status, [...OPEN_TASK_STATUSES]),
   )).limit(1)
   return task ?? null
+}
+
+const FINISHABLE_TASK_STATUSES: readonly CloudCodingTaskStatus[] = ["created", "running"]
+
+export const CLOUD_CODING_FINISHED_WITHOUT_PUSH = "finished_without_push"
+
+export async function finishCloudCodingTask(input: TaskScope & { taskId: string }): Promise<{ finished: boolean; task: CloudCodingTaskRow } | null> {
+  return db.transaction(async (tx) => {
+    const [task] = await tx.select().from(CloudCodingTaskTable).where(and(
+      eq(CloudCodingTaskTable.id, normalizeDenTypeId("cloudCodingTask", input.taskId)),
+      eq(CloudCodingTaskTable.organizationId, input.organizationId),
+      eq(CloudCodingTaskTable.orgMembershipId, input.memberId),
+    )).limit(1).for("update")
+    if (!task) return null
+    if (!FINISHABLE_TASK_STATUSES.includes(task.status)) return { finished: false, task }
+    const changes = {
+      status: "cancelled" as const, failureCode: CLOUD_CODING_FINISHED_WITHOUT_PUSH,
+      tokenHash: null, tokenExpiresAt: null, setupCodeHash: null, setupCodeExpiresAt: null,
+    }
+    await tx.update(CloudCodingTaskTable).set(changes).where(eq(CloudCodingTaskTable.id, task.id))
+    return { finished: true, task: { ...task, ...changes } }
+  })
 }
 
 export async function closeCloudCodingTasksForMember(

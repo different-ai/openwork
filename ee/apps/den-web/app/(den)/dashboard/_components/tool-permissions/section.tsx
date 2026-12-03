@@ -7,9 +7,10 @@ import { DenSkeleton } from "../../../_components/ui/skeleton";
 import type { DenOrgContext } from "../../../_lib/den-org";
 import { toolTitle } from "../connector-setup";
 import type { ExternalMcpTool, useMcpConnectionTools } from "../mcp-connections-data";
+import { AccessChoiceGroup } from "./access-choice";
 import { AudiencePicker, everyone } from "./audience-picker";
 import { useSetToolRule, useToolPermissions } from "./data";
-import { accessChoices, accessLabels, rulesForSubject, toolActivityLabel, toolRowAccess, withPendingRule } from "./model";
+import { rulesForSubject, toolActivityLabel, toolRowAccess, withPendingRule } from "./model";
 
 const muted = "text-[13px] text-[var(--dls-text-secondary)]";
 const errorText = "text-[13px] text-[var(--ow-danger)]";
@@ -49,16 +50,9 @@ function ToolRow({ access, name, tool, busy, connectionBlockId, save }: {
       {lockedByEveryone && !connectionBlockId ? <Lock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden /> : null}
       <span className={textLine} title={notice}>{notice}</span>
     </div> : null}
-    control={<div role="group" aria-label={`Access for ${title}`} aria-describedby={connectionBlockId ?? (lockedByEveryone ? reasonId : undefined)}
-      className="grid w-full grid-cols-[minmax(7rem,1.55fr)_repeat(3,minmax(0,1fr))] rounded-lg bg-[var(--dls-hover)] p-0.5">
-      {accessChoices.map((choice) => <DenButton key={choice} size="inline" data-tool-access={choice} data-tool-default={choice === "default" ? "" : undefined}
-        aria-pressed={pressed === choice} variant={pressed === choice ? "plain" : "ghost"}
-        className="aria-pressed:bg-[var(--dls-surface)] focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--dls-accent)] motion-reduce:transition-none"
-        disabled={busy || Boolean(connectionBlockId) || lockedByEveryone || (!tool && (choice !== "default" || pressed === "default"))}
-        onClick={() => { if (choice !== pressed) save(choice === "default" ? null : choice); }}>
-        {choice === "default" ? defaultLabel : accessLabels[choice]}
-      </DenButton>)}
-    </div>} />;
+    control={<AccessChoiceGroup label={`Access for ${title}`} describedBy={connectionBlockId ?? (lockedByEveryone ? reasonId : undefined)}
+      pressed={pressed} defaultLabel={defaultLabel} onChoose={save}
+      disabled={(choice) => busy || Boolean(connectionBlockId) || lockedByEveryone || (!tool && (choice !== "default" || pressed === "default"))} />} />;
 }
 
 function ToolRowsSkeleton({ everyoneSelected }: { everyoneSelected: boolean }) {

@@ -1,11 +1,92 @@
-export type ShortcutOs = "macos" | "other";
+import {
+  MODIFIER_HOLD_BINDINGS,
+  isModifierHoldBinding,
+  isModifierHoldSupportedOnOs,
+  type ModifierHoldBinding,
+  type ShortcutOs,
+} from "@/react-app/kernel/app-actions";
+
+export {
+  MODIFIER_HOLD_BINDINGS,
+  isModifierHoldBinding,
+  isModifierHoldSupportedOnOs,
+  type ModifierHoldBinding,
+  type ShortcutOs,
+};
 
 export type ShortcutKeyEvent = Pick<
   KeyboardEvent,
   "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "key" | "code"
 > & {
+  location?: number;
+  repeat?: boolean;
   getModifierState?: (key: string) => boolean;
 };
+
+function matchesSidedModifier(
+  event: ShortcutKeyEvent,
+  spec: { code: string; oppositeCode: string; key: string; location: 1 | 2; oppositeLocation: 1 | 2 },
+): boolean {
+  if (event.location === spec.oppositeLocation || event.code === spec.oppositeCode) return false;
+  return (
+    (event.code === spec.code
+      && (event.location === undefined || event.location === 0 || event.location === spec.location)
+      && (event.key === spec.key || event.key === ""))
+    || (!event.code && event.key === spec.key && event.location === spec.location)
+  );
+}
+
+export function matchesModifierHoldKey(event: ShortcutKeyEvent, binding: ModifierHoldBinding): boolean {
+  if (event.key === "AltGraph" || event.getModifierState?.("AltGraph")) return false;
+  switch (binding) {
+    case "Hold:AltRight":
+      return matchesSidedModifier(event, { code: "AltRight", oppositeCode: "AltLeft", key: "Alt", location: 2, oppositeLocation: 1 });
+    case "Hold:AltLeft":
+      return matchesSidedModifier(event, { code: "AltLeft", oppositeCode: "AltRight", key: "Alt", location: 1, oppositeLocation: 2 });
+    case "Hold:MetaRight":
+      return matchesSidedModifier(event, { code: "MetaRight", oppositeCode: "MetaLeft", key: "Meta", location: 2, oppositeLocation: 1 });
+    case "Hold:ControlLeft":
+      return matchesSidedModifier(event, { code: "ControlLeft", oppositeCode: "ControlRight", key: "Control", location: 1, oppositeLocation: 2 });
+    case "Hold:ControlRight":
+      return matchesSidedModifier(event, { code: "ControlRight", oppositeCode: "ControlLeft", key: "Control", location: 2, oppositeLocation: 1 });
+  }
+}
+
+export function modifierHoldFromEvent(event: ShortcutKeyEvent, os: ShortcutOs): ModifierHoldBinding | null {
+  if (event.key === "AltGraph" || event.getModifierState?.("AltGraph")) return null;
+  if (os === "macos") {
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      if (matchesModifierHoldKey(event, "Hold:AltRight")) return "Hold:AltRight";
+      if (matchesModifierHoldKey(event, "Hold:AltLeft")) return "Hold:AltLeft";
+    }
+    if (!event.altKey && !event.ctrlKey && !event.shiftKey && matchesModifierHoldKey(event, "Hold:MetaRight")) {
+      return "Hold:MetaRight";
+    }
+    if (!event.metaKey && !event.altKey && !event.shiftKey) {
+      if (matchesModifierHoldKey(event, "Hold:ControlLeft")) return "Hold:ControlLeft";
+      if (matchesModifierHoldKey(event, "Hold:ControlRight")) return "Hold:ControlRight";
+    }
+    return null;
+  }
+  if (event.metaKey || event.altKey || event.shiftKey) return null;
+  return matchesModifierHoldKey(event, "Hold:ControlRight") ? "Hold:ControlRight" : null;
+}
+
+export function modifierHoldStillPressed(
+  event: Pick<KeyboardEvent | MouseEvent, "altKey" | "ctrlKey" | "metaKey">,
+  binding: ModifierHoldBinding,
+): boolean {
+  switch (binding) {
+    case "Hold:AltRight":
+    case "Hold:AltLeft":
+      return event.altKey;
+    case "Hold:MetaRight":
+      return event.metaKey;
+    case "Hold:ControlLeft":
+    case "Hold:ControlRight":
+      return event.ctrlKey;
+  }
+}
 
 const MODIFIER_ORDER = ["Mod", "Ctrl", "Meta", "Alt", "Shift"] as const;
 type ShortcutModifier = (typeof MODIFIER_ORDER)[number];
@@ -20,7 +101,7 @@ export function resolveShortcutOs(
   return "other";
 }
 
-function keyFromEvent(event: ShortcutKeyEvent): string | null {
+export function keyFromEvent(event: ShortcutKeyEvent): string | null {
   const code = event.code ?? "";
   const letter = /^Key([A-Z])$/.exec(code);
   if (letter?.[1]) return letter[1];
@@ -59,6 +140,11 @@ const MAC_SYMBOLS: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "�
 const MAC_SYMBOL_ORDER = ["Ctrl", "Alt", "Shift", "Mod"];
 
 export function formatChord(chord: string, os: ShortcutOs): string {
+  if (chord === "Hold:AltRight") return os === "macos" ? "Right ⌥" : "Right Alt";
+  if (chord === "Hold:AltLeft") return os === "macos" ? "Left ⌥" : "Left Alt";
+  if (chord === "Hold:MetaRight") return os === "macos" ? "Right ⌘" : "Right Meta";
+  if (chord === "Hold:ControlLeft") return os === "macos" ? "Left ⌃" : "Left Ctrl";
+  if (chord === "Hold:ControlRight") return os === "macos" ? "Right ⌃" : "Right Ctrl";
   const { modifiers, key } = splitChord(chord);
   if (os === "macos") {
     return `${MAC_SYMBOL_ORDER.filter((modifier) => modifiers.has(modifier)).map((modifier) => MAC_SYMBOLS[modifier]).join("")}${key}`;

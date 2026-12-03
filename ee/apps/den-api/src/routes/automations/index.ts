@@ -4,6 +4,7 @@ import { z } from "zod"
 import {
   AUTOMATION_MODEL_ATTENTION_CAPABILITY,
   AUTOMATION_MODEL_ATTENTION_CAPABILITY_HEADER,
+  AUTOMATION_SCHEDULE_KINDS,
   AUTOMATION_SCHEDULE_KINDS_HEADER,
   automationDesktopRunnerAssignmentSchema,
   automationDesktopRunnerPresenceSchema,
@@ -86,7 +87,7 @@ function scope(c: {
     readableScheduleKinds: readableAutomationScheduleKinds({
       scheduleKindsHeader: c.req.header(AUTOMATION_SCHEDULE_KINDS_HEADER),
       firstPartyDesktop: modelAttentionCapable,
-    }),
+    }) ?? new Set(AUTOMATION_SCHEDULE_KINDS),
   }
 }
 
@@ -138,6 +139,9 @@ function failure(error: unknown): { status: 400 | 403 | 404 | 409; body: { error
   }
   if (error.message === "automation_saved_script_forbidden") {
     return { status: 403, body: { error: error.message, message: "The Automation owner does not have access to this Workflow." } }
+  }
+  if (error.message === "automation_not_active") {
+    return { status: 409, body: { error: error.message, message: "This Automation is no longer available to run. Refresh it and try again." } }
   }
   if (error.message === "automation_owner_inactive") {
     return { status: 409, body: { error: error.message, message: "The Automation owner is no longer an active organization member." } }

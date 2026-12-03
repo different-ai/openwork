@@ -1,5 +1,6 @@
 import { registerMcpEventRoutes } from "./mcp-events/routes.js"
 import { registerListenerRoutes } from "./listeners/routes.js"
+import { registerNotificationRoutes } from "./notifications/routes.js"
 import "./load-env.js"
 import { registerSlackAssistantRoutes } from "./slack-assistant/routes.js"
 import { registerWorkbotRoutes } from "./workbot/routes.js"
@@ -229,6 +230,7 @@ app.get(
 app.get(
   "/health",
   describeRoute({
+    "x-mcp": false,
     tags: ["System"],
     security: [],
     summary: "Check den-api health",
@@ -253,6 +255,7 @@ app.get(
 app.get(
   "/ready",
   describeRoute({
+    "x-mcp": false,
     tags: ["System"],
     security: [],
     summary: "Check den-api readiness",
@@ -298,6 +301,7 @@ registerSlackAssistantRoutes(app)
 registerWorkbotRoutes(app)
 registerMcpEventRoutes(app)
 registerListenerRoutes(app)
+registerNotificationRoutes(app)
 registerHeadlessRunnerRoutes(app)
 registerVersionRoutes(app)
 registerFeatureRoutes(app)
@@ -442,6 +446,7 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "Automations", description: "Scheduled Automations, their runs, and desktop runner presence." },
       { name: "Tool permissions", description: "Organization rules and member approvals for external connector tools." },
       { name: "Agents", description: "A member's own agents: a Markdown brief, a tool policy, and routines that run as Cloud Automations." },
+      { name: "Notifications", description: "Messages a member sends themselves from a run: their notification list, and desktop banners claimed by one computer." },
       { name: "Devices", description: "Personal and shared computers, plus permission-gated team computer inventory for the current organization, including registered OpenWork instances. Inventory grants no control or access to private content." },
       { name: "Documents", description: "Connected Drive and OneDrive documents: listings, metadata and read-only previews." },
       { name: "Workbot", description: "The signed-in member's single Workbot conversation." },
@@ -460,6 +465,7 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "Diagnostics", description: "Settings › Diagnostics: desktop app startups, model providers, connectors and installation services." },
       { name: "Telemetry", description: "Telemetry event ingestion and adoption analytics." },
       { name: "Listeners", description: "Member-owned signed webhooks that run a Cloud Automation." },
+      { name: "Secrets", description: "Write-only organization secrets locked to a type, target, and execution boundary, plus blind-use permissions and rules." },
       { name: "Webhooks", description: "Signed inbound webhooks from third-party providers." },
       { name: "Admin", description: "Platform administration routes for allowlisted OpenWork administrators." },
       { name: "Deprecated", description: "Removed features that answer with 410 or an empty result for old clients." },

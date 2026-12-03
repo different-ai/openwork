@@ -46,12 +46,24 @@ export async function dispatchListenerDelivery() {
       await deferDelivery(delivery)
       return true
     }
-    const run = await automationService.runNow(scope, listener.automation_id, { nonce: delivery.id })
+    if (current.revision.schedule.kind === "event") {
+      if (!await organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId: scope.userId })) {
+        await finishDelivery(delivery.id, "skipped", { error: "feature_off" })
+        return true
+      }
+      if (current.automation.state !== "active") {
+        await finishDelivery(delivery.id, "skipped", { error: "target_inactive" })
+        return true
+      }
+    }
+    const run = await automationService.runNow(scope, listener.automation_id, { nonce: delivery.id, listenerDelivery: true })
     if (!run) await finishDelivery(delivery.id, "failed", { error: "target_missing" })
     else if (run.status === "skipped") await finishDelivery(delivery.id, "skipped", { runId: normalizeDenTypeId("automationRun", run.id), error: run.error?.code ?? "run_skipped" })
     else await finishDelivery(delivery.id, "delivered", { runId: normalizeDenTypeId("automationRun", run.id) })
   } catch (error) {
-    if (error instanceof HTTPException && error.status === 409) await deferDelivery(delivery)
+    if (error instanceof Error && ["automation_not_active", "automation_owner_inactive"].includes(error.message)) {
+      await finishDelivery(delivery.id, "skipped", { error: "target_inactive" })
+    } else if (error instanceof HTTPException && error.status === 409) await deferDelivery(delivery)
     else await retryDelivery(delivery.id, delivery.attempts, error instanceof Error && /^[a-z_]{1,64}$/.test(error.message) ? error.message : "run_not_started")
   }
   return true

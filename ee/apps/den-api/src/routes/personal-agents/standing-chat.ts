@@ -5,23 +5,32 @@ import {
   personalAgentCallAppResponseSchema,
   personalAgentCallAppSchema,
   personalAgentChatTurnResponseSchema,
+  personalAgentDesktopActionRequestSchema,
+  personalAgentDesktopActionResponseSchema,
+  personalAgentDesktopViewerRequestSchema,
+  personalAgentDesktopViewerResponseSchema,
   personalAgentFilePreviewManifestSchema,
   personalAgentOpenAppResponseSchema,
   personalAgentStandingChatSchema,
   sendPersonalAgentChatMessageSchema,
 } from "@openwork/types/den/personal-agents"
 import { mcpAppIdSchema } from "@openwork/types/mcp-app"
-import { requireFeature } from "../../features.js"
+import { resolvePublicOrigin } from "../../capability-sources/generic-oauth.js"
+import { env } from "../../env.js"
 import { callMcpAppInProcess, openMcpAppInProcess } from "../../mcp/app-server.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openapi.js"
 import { personalAgentAccess } from "../../personal-agents/access.js"
+import { desktopViewerOrigin } from "../../personal-agents/desktop-viewer-origin.js"
 import {
   downloadStandingChatFile,
   downloadStandingChatFilePreviewPage,
   listStandingChat,
+  openStandingChatDesktopViewer,
   readStandingChatFilePreview,
+  runStandingChatDesktopAction,
   sendStandingChat,
+  stopStandingChatTurn,
 } from "../../personal-agents/standing-chat.js"
 import { personalAgentCaller } from "./sharing.js"
 
@@ -51,8 +60,6 @@ function safeFileName(raw: string | null) {
 }
 
 export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(app: Hono<T>, gate: MiddlewareHandler<RouteContext>) {
-  const artifactsGate = requireFeature("agentChatArtifacts")
-
   app.get(path, describeMcpRoute({
     tags: ["Agents"], operationId: "getPersonalAgentStandingChat", "x-mcp": true,
     summary: "Read your private chat with an agent",
@@ -84,14 +91,18 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFile",
     summary: "Download a file created in your private chat with an agent",
     description: "Streams one kept artifact file produced in the signed-in member's standing chat with the agent.",
     responses: {
-      200: { description: "File bytes." },
+      200: {
+        description: "File bytes.",
+        content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } },
+      },
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(fileParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(fileParams), async (c) => {
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, fileId } = c.req.valid("param")
     const agent = await personalAgentAccess(actor, id, true)
@@ -116,6 +127,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId/preview`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFilePreview",
     summary: "Read the rendered page preview manifest for an agent chat file",
     description: "Returns the rendered page count and dimensions for a PDF, document, or slide deck created in the signed-in member's standing chat.",
@@ -123,7 +135,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       200: jsonResponse("Preview manifest.", personalAgentFilePreviewManifestSchema),
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(fileParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(fileParams), async (c) => {
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, fileId } = c.req.valid("param")
     const agent = await personalAgentAccess(actor, id, true)
@@ -133,14 +145,18 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId/preview/:page`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFilePreviewPage",
     summary: "Read one rendered preview page image for an agent chat file",
     description: "Streams a rendered PNG page image for a PDF, document, or slide deck created in the signed-in member's standing chat.",
     responses: {
-      200: { description: "PNG preview image." },
+      200: {
+        description: "PNG preview image.",
+        content: { "image/png": { schema: { type: "string", format: "binary" } } },
+      },
       404: jsonResponse("Not found.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(previewPageParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(previewPageParams), async (c) => {
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, fileId, page } = c.req.valid("param")
     const agent = await personalAgentAccess(actor, id, true)
@@ -161,6 +177,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/apps/:appId/open`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "openPersonalAgentStandingChatApp",
     summary: "Open an interactive OpenWork artifact from an agent chat",
     description: "Loads an interactive OpenWork artifact's HTML and initial launch result as the signed-in member.",
@@ -169,7 +186,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       404: jsonResponse("Not found.", notFoundSchema),
       502: jsonResponse("Artifact unavailable.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(appParams), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(appParams), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, appId } = c.req.valid("param")
@@ -190,6 +207,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/apps/:appId/call`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "callPersonalAgentStandingChatApp",
     summary: "Call a tool exposed by an interactive OpenWork artifact from an agent chat",
     description: "Executes one tool exposed by an OpenWork artifact as the signed-in member.",
@@ -199,7 +217,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       404: jsonResponse("Not found.", notFoundSchema),
       502: jsonResponse("Artifact unavailable.", notFoundSchema),
     },
-  }), orgMemberRoute(), gate, artifactsGate, paramValidator(appParams), jsonValidator(personalAgentCallAppSchema), async (c) => {
+  }), orgMemberRoute(), gate, paramValidator(appParams), jsonValidator(personalAgentCallAppSchema), async (c) => {
     c.header("Cache-Control", "no-store")
     const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
     const { id, appId } = c.req.valid("param")
@@ -220,5 +238,66 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       return c.json({ error: "app_unavailable" }, called.reason === "not_found" ? 404 : 502)
     }
     return c.json({ result: called.result })
+  })
+
+  app.post(`${path}/desktop/viewer`, describeRoute({
+    "x-mcp": false,
+    tags: ["Agents"], operationId: "openPersonalAgentStandingChatDesktopViewer",
+    summary: "Open the live cloud browser or computer viewer for an agent chat",
+    description: "Returns a signed live viewer URL (WebSocket screencast / noVNC) or paused state for the agent's cloud computer.",
+    responses: {
+      200: jsonResponse("Viewer connection details or paused state.", personalAgentDesktopViewerResponseSchema),
+      400: jsonResponse("Invalid request.", invalidRequestSchema),
+      403: jsonResponse("Computer access is off for this agent.", invalidRequestSchema),
+      404: jsonResponse("Not found.", notFoundSchema),
+      409: jsonResponse("Desktop unavailable.", notFoundSchema),
+    },
+  }), orgMemberRoute(), gate, paramValidator(params), jsonValidator(personalAgentDesktopViewerRequestSchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
+    const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
+    if (!agent || agent.state !== "active") return c.json(notFound, 404)
+    const body = c.req.valid("json")
+    const result = await openStandingChatDesktopViewer(actor, agent, { ...body, origin: desktopViewerOrigin({ header: c.req.header("origin") ?? null, declared: body.origin, fallback: resolvePublicOrigin(c.req.raw, env.apiPublicUrl) }) })
+    return result.ok ? c.json(result.data) : c.json({ error: result.error }, result.status)
+  })
+
+  app.post(`${path}/desktop/action`, describeRoute({
+    "x-mcp": false,
+    tags: ["Agents"], operationId: "runPersonalAgentStandingChatDesktopAction",
+    summary: "Control the cloud computer for an agent chat",
+    description: "Resumes, pauses, hands back control, or rebuilds the agent's cloud computer.",
+    responses: {
+      200: jsonResponse("Desktop action completed.", personalAgentDesktopActionResponseSchema),
+      400: jsonResponse("Invalid request.", invalidRequestSchema),
+      403: jsonResponse("Computer access is off for this agent.", invalidRequestSchema),
+      404: jsonResponse("Not found.", notFoundSchema),
+      409: jsonResponse("Desktop unavailable.", notFoundSchema),
+    },
+  }), orgMemberRoute(), gate, paramValidator(params), jsonValidator(personalAgentDesktopActionRequestSchema), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
+    const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
+    if (!agent || agent.state !== "active") return c.json(notFound, 404)
+    const result = await runStandingChatDesktopAction(actor, agent, c.req.valid("json").action)
+    return result.ok ? c.json({ ok: true as const }) : c.json({ error: result.error }, result.status)
+  })
+
+  app.post(`${path}/stop`, describeRoute({
+    "x-mcp": false,
+    tags: ["Agents"], operationId: "stopPersonalAgentStandingChatTurn",
+    summary: "Stop the active turn in your private chat with an agent",
+    description: "Aborts any running turn in the signed-in member's standing chat with the agent.",
+    responses: {
+      200: jsonResponse("Turn stopped.", personalAgentDesktopActionResponseSchema),
+      404: jsonResponse("Not found.", notFoundSchema),
+    },
+  }), orgMemberRoute(), gate, paramValidator(params), async (c) => {
+    c.header("Cache-Control", "no-store")
+    const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
+    const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
+    if (!agent || agent.state !== "active") return c.json(notFound, 404)
+    await stopStandingChatTurn(actor, agent)
+    return c.json({ ok: true as const })
   })
 }

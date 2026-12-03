@@ -25,6 +25,7 @@ import {
 import {
   personalAgentCallAppResponseSchema,
   personalAgentChatTurnResponseSchema,
+  personalAgentDesktopViewerResponseSchema,
   personalAgentFilePreviewManifestSchema,
   personalAgentOpenAppResponseSchema,
   personalAgentStandingChatSchema,
@@ -36,6 +37,9 @@ import type {
   PersonalAgentCallApp,
   PersonalAgentCallAppResponse,
   PersonalAgentChatResponse,
+  PersonalAgentDesktopActionRequest,
+  PersonalAgentDesktopViewerRequest,
+  PersonalAgentDesktopViewerResponse,
   PersonalAgentDetail,
   PersonalAgentFilePreviewManifest,
   PersonalAgentList,
@@ -65,6 +69,7 @@ import {
   cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
 } from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
+import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
 import {
@@ -3726,6 +3731,10 @@ export function createDenClient(options: {
       return requestJson<PersonalAgentDetail | PersonalAgentPendingChange>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}`, { method: "PATCH", token, organizationId: orgId, body: input });
     },
 
+    async archivePersonalAgent(orgId: string, agentId: string): Promise<PersonalAgentDetail> {
+      return requestJson<PersonalAgentDetail>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}`, { method: "DELETE", token, organizationId: orgId });
+    },
+
     async duplicatePersonalAgent(orgId: string, agentId: string): Promise<PersonalAgentDetail> {
       return requestJson<PersonalAgentDetail>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/duplicate`, { method: "POST", token, organizationId: orgId });
     },
@@ -3857,6 +3866,52 @@ export function createDenClient(options: {
         { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 45_000 },
       );
       return personalAgentCallAppResponseSchema.parse(payload);
+    },
+
+    async openPersonalAgentThreadDesktopViewer(
+      orgId: string,
+      agentId: string,
+      input: PersonalAgentDesktopViewerRequest,
+      signal?: AbortSignal,
+    ): Promise<{ ok: true; data: PersonalAgentDesktopViewerResponse } | { ok: false; status: number; error?: string; message?: string }> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/desktop/viewer`,
+        { method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 195_000 },
+      );
+      if (!raw.ok) {
+        const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
+        const message = getErrorMessage(raw.json, raw.status === 403 ? "Computer access is off for this agent." : "Your computer is unavailable. Try reconnecting.");
+        return { ok: false, status: raw.status, error, message };
+      }
+      const parsed = personalAgentDesktopViewerResponseSchema.safeParse(raw.json);
+      if (!parsed.success) return { ok: false, status: 502, message: "Your computer is unavailable. Try reconnecting." };
+      return { ok: true, data: parsed.data };
+    },
+
+    async runPersonalAgentThreadDesktopAction(
+      orgId: string,
+      agentId: string,
+      input: PersonalAgentDesktopActionRequest,
+    ): Promise<{ ok: true } | { ok: false; error?: string; message?: string }> {
+      const raw = await requestJsonRaw<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/desktop/action`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 195_000 },
+      );
+      if (!raw.ok) {
+        const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
+        return { ok: false, error, message: getErrorMessage(raw.json, "Your computer didn't respond. Try again.") };
+      }
+      return { ok: true };
+    },
+
+    async stopPersonalAgentThread(orgId: string, agentId: string): Promise<void> {
+      await requestJson<unknown>(
+        baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/stop`,
+        { method: "POST", token, organizationId: orgId, timeoutMs: 15_000 },
+      );
     },
 
     async getPersonalAgentTools(orgId: string, agentId: string): Promise<PersonalAgentToolCatalog> {
@@ -4013,6 +4068,16 @@ export function createDenClient(options: {
         method: "GET", token, organizationId: orgId, signal, cache: "no-store",
       });
       return memberSandboxStatusSchema.parse(payload).state;
+    },
+
+    async listMyNotifications(orgId: string): Promise<Notification[]> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/notifications?limit=20", { method: "GET", token, organizationId: orgId });
+      return notificationListSchema.parse(payload).notifications;
+    },
+
+    async claimDesktopNotification(orgId: string, notificationId: string): Promise<boolean> {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/notifications/${encodeURIComponent(notificationId)}/desktop-claim`, { method: "POST", token, organizationId: orgId });
+      return claimNotificationResponseSchema.parse(payload).claimed;
     },
 
     async getOrgFeatures(orgId: string): Promise<Record<string, boolean>> {

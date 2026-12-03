@@ -33,7 +33,7 @@ const tracker = await startFakeMcpServer({ tools: [
   { name: "create_issue", description: "Create a bug tracker issue", text: "Created issue" },
   { name: "delete_issue", description: "Delete a bug tracker issue", text: "Deleted issue", annotations: { readOnlyHint: true, destructiveHint: true } },
 ] })
-const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters" } })
+const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters", DEN_HEADLESS_RUNNER_POLL_INTERVAL_MS: "25" } })
 after(async () => { await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana@acme.test"), "Permissions fixture")
 const priya = await den.newMember(dana, orgId, "Priya Nair")
@@ -73,12 +73,12 @@ async function run(as = asPriya, hold = false, agentPath = path) {
   const result = personalAgentRunResponseSchema.parse(started.body)
   const receiptPath = `${agentPath}/runs/${result.run.id}`
   async function wait(active: boolean) {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       const read = await as("GET", receiptPath)
       assert.equal(read.status, 200, summary(read))
       const receipt = automationRunReceiptSchema.parse(read.body)
       if (active ? receipt.run.status === "running" && turns[before] : receipt.run.finishedAt !== null) return receipt
-      await new Promise((resolve) => setTimeout(resolve, 100))
+      await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error("Run did not reach the expected state")
   }
@@ -403,7 +403,7 @@ test("a live token is refused when the organization turns agents off or the rout
   const denied = async () => {
     const count = providerCalls()
     for (const refusal of [await execute(token, "list_issues"), await den.callMcpTool(token, "agent_remember", { note: "Not saved" }),
-      await den.callMcpTool(token, "agent_note_progress", { state: "Not saved" })]) {
+      await den.callMcpTool(token, "agent_note_progress", { state: "Not saved" }), await den.callMcpTool(token, "agent_update_self", { name: "Not renamed" })]) {
       assert.equal(field(refusal.body, "error"), "policy_blocked", refusal.raw)
     }
     assert.equal(providerCalls(), count)
@@ -446,6 +446,28 @@ test("Priya's live run loses tool and discovery access after share removal or ar
   holdRun = false
 })
 
+
+test("allow turns on one exactly named connector and allows only the actions it names; never still wins", async () => {
+  const { matchPersonalAgentAllowTools } = await import("../../src/personal-agents/never.js")
+  assert.deepEqual(matchPersonalAgentAllowTools([{ name: "post_message", title: "Send note", write: true }], "archive everything"), [])
+  const policy = async (input: object) => {
+    const result = await asDana("POST", "/v1/personal-agents", { name: "Allow fixture", brief: "File new issues.", ...input })
+    assert.equal(result.status, 201, summary(result))
+    return personalAgentDetailSchema.parse(result.body).revision.toolPolicy
+  }
+  assert.deepEqual(await policy({ allow: [{ app: "  BUG   tracker ", action: "Create issue" }] }), {
+    connections: { [connectionId]: "allow" }, tools: { [connectionId]: { create_issue: "allow" } },
+  })
+  assert.deepEqual(await policy({ allow: [{ app: "tracker", action: "create issue" }] }), { connections: {}, tools: {} })
+  assert.deepEqual(await policy({ allow: [{ app: "Bug tracker", action: "archive everything" }] }), { connections: {}, tools: {} })
+  assert.deepEqual(await policy({
+    allow: [{ app: "Bug tracker", action: "create issue" }, { app: "Bug tracker", action: "delete issue" }],
+    never: [{ app: "Bug tracker", action: "delete" }],
+  }), { connections: { [connectionId]: "allow" }, tools: { [connectionId]: { create_issue: "allow", delete_issue: "block" } } })
+  assert.deepEqual(await policy({ allow: [{ app: "Bug tracker", action: "create issue" }], never: [{ app: "Bug tracker" }] }), {
+    connections: { [connectionId]: "block" }, tools: {},
+  })
+})
 
 test("connector enrollment defaults off; exact named connectors permit reads and still ask for writes", async () => {
   const catalog = async (agentPath: string) => {
@@ -546,4 +568,21 @@ test("a run requests an off connector, grants an exact tool once, then a manager
   await asks(on.token)
   await releaseRun?.()
   releaseRun = undefined
+})
+
+// Kept in this PR-gated .api.test.ts suite because den-quick does not run ee/apps/den-api/test/*.test.ts.
+test("OpenWork operation policy applies to OpenWork routes and skips native OAuth connector operations", async () => {
+  const { OPENWORK_CONNECTION_ID, shouldCheckOpenWorkOperationPolicy } = await import("../../src/personal-agents/builtin-connection.js")
+  const gwsWrite = { path: "/v1/capabilities/google-workspace/calendar-events" }
+  const m365Write = { path: "/v1/capabilities/microsoft-365/mail/send" }
+  const agentWrite = { path: "/v1/personal-agents" }
+
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite, connection: { id: "google-workspace" } }), false)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: m365Write, connection: { id: "microsoft-365" } }), false)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite, connection: { id: "emc_01customgoogle" } }), false)
+
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite }), true)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: gwsWrite, connection: { id: OPENWORK_CONNECTION_ID } }), true)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: agentWrite }), true)
+  assert.equal(shouldCheckOpenWorkOperationPolicy({ operation: agentWrite, connection: { id: "google-workspace" } }), true)
 })

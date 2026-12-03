@@ -82,9 +82,8 @@ async function authorizeGithub(kind: "install" | "link") {
   assert.equal(cloudCodingGithubCallbackResultSchema.parse(done.body).outcome, kind === "link" ? "linked" : "connected")
 }
 
-test("agentCloudCoding gates Cloud coding on personal agents while keeping push approvals mandatory", async () => {
+test("cloudCoding + personalAgents gates Cloud coding on personal agents while keeping push approvals mandatory", async () => {
   assert.equal((await den.setFeature(internal.orgId, "personalAgents", true)).status, 200)
-  assert.equal((await den.setFeature(internal.orgId, "cloudCoding", true)).status, 200)
   await grantGatewayModels(den, internal.owner, internal.orgId, [internal.owner, regularMember])
   await authorizeGithub("install")
   await authorizeGithub("link")
@@ -180,7 +179,7 @@ test("agentCloudCoding gates Cloud coding on personal agents while keeping push 
     scopes: [personalAgentRunScope(claimed.run.id)],
   })).token
 
-  // 1. With agentCloudCoding OFF: tool catalog omits Cloud coding and cloud-coding:start is refused.
+  // 1. With cloudCoding OFF: tool catalog omits Cloud coding and cloud-coding:start is refused.
   const catalogOff = personalAgentToolCatalogSchema.parse((await asOwner("GET", `/v1/personal-agents/${agent.id}/tools`)).body)
   assert.equal(catalogOff.connections.some((c) => c.connectionId === "github-cloud-coding"), false)
   const blockedWhileFlagOff = await den.callMcpTool(agentRunToken, "execute_capability", {
@@ -190,8 +189,8 @@ test("agentCloudCoding gates Cloud coding on personal agents while keeping push 
   assert.equal(blockedWhileFlagOff.isError, true)
   assert.equal(field(blockedWhileFlagOff.body, "error"), "policy_blocked")
 
-  // 2. Turn agentCloudCoding ON: Cloud coding appears in agent tool catalog (off by default on the agent).
-  assert.equal((await den.setFeature(internal.orgId, "agentCloudCoding", true)).status, 200)
+  // 2. Turn cloudCoding ON: Cloud coding appears in agent tool catalog (off by default on the agent).
+  assert.equal((await den.setFeature(internal.orgId, "cloudCoding", true)).status, 200)
   const catalogOn = personalAgentToolCatalogSchema.parse((await asOwner("GET", `/v1/personal-agents/${agent.id}/tools`)).body)
   const cloudConn = catalogOn.connections.find((c) => c.connectionId === "github-cloud-coding")
   assert.ok(cloudConn)
@@ -199,7 +198,7 @@ test("agentCloudCoding gates Cloud coding on personal agents while keeping push 
   assert.equal(cloudConn.blocked, true)
   assert.deepEqual(
     cloudConn.tools.map((t) => [t.name, t.write]),
-    [["cloud-coding:repositories", false], ["cloud-coding:status", false], ["cloud-coding:start", true]],
+    [["cloud-coding:repositories", false], ["cloud-coding:status", false], ["cloud-coding:start", true], ["cloud-coding:finish", true]],
   )
 
   const offRefusal = await den.callMcpTool(agentRunToken, "execute_capability", {
@@ -417,9 +416,6 @@ test("harness-feedback agent reader isolates tenants and admin MCP observability
       surface: "tool",
       tool: "session.archive",
       reportCount: 2,
-      linearIssueIdentifier: "ENG-401",
-      linearIssueUrl: "https://linear.app/acme/issue/ENG-401",
-      notifyState: "delivered",
     },
     {
       id: quietGroupId,
@@ -433,7 +429,6 @@ test("harness-feedback agent reader isolates tenants and admin MCP observability
       reportCount: 1,
       firstSeenAt: tenDaysAgo,
       lastSeenAt: tenDaysAgo,
-      notifyState: "delivered",
     },
     {
       id: outsideGroupId,
@@ -445,7 +440,6 @@ test("harness-feedback agent reader isolates tenants and admin MCP observability
       surface: "tool",
       tool: "browser_act",
       reportCount: 1,
-      notifyState: "delivered",
     },
   ])
 

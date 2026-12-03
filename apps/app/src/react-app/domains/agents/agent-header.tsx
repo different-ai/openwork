@@ -1,3 +1,4 @@
+import type { PersonalAgentDetail } from "@openwork/types/den/personal-agents";
 import { ChevronDown, Cloud } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,8 @@ import type { SessionHeaderTitleProps } from "@/react-app/kernel/session-extensi
 
 import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
 import { AgentFace } from "./agent-face";
-import { useAgentsRuntime } from "./agents-runtime";
+import { AgentStatusLine, useAgentActivity } from "./agent-status";
+import { useAgentsRuntime, type AgentsRuntime } from "./agents-runtime";
 import { useAgentDetail } from "./use-agents";
 
 export const AGENT_PANEL_ID = "personal-agent-panel";
@@ -41,6 +43,7 @@ export function AgentHeaderTitle({ sessionId, layout, children }: SessionHeaderT
         >
           <AgentFace name={name} />
           <span className="truncate">{name}</span>
+          <AgentHeaderStatus runtime={runtime} agent={agent} />
           <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-dls-secondary" />
         </Button>
       )}
@@ -61,6 +64,17 @@ export function AgentHeaderTitle({ sessionId, layout, children }: SessionHeaderT
         </nav>
       ) : title}
     </div>
+  );
+}
+
+function AgentHeaderStatus({ runtime, agent }: { runtime: AgentsRuntime; agent: PersonalAgentDetail }) {
+  const activity = useAgentActivity(runtime, agent);
+  if (activity.state !== "working" && activity.state !== "waiting") return null;
+  return (
+    <span data-agent-header-status className="flex min-w-0 max-w-56 items-center gap-1.5 font-normal max-lg:hidden">
+      <span aria-hidden="true" className="text-dls-secondary/50">·</span>
+      <AgentStatusLine activity={activity} announce={false} />
+    </span>
   );
 }
 

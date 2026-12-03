@@ -3,15 +3,15 @@ import { GovernanceFaq, GovernanceNextSteps, GovernanceSection } from "../../com
 import { SiteFooter } from "../../components/site-footer";
 import { SiteNav } from "../../components/site-nav";
 import { SovereigntyCoverage } from "../../components/sovereignty-coverage";
-import { SovereigntyLevels, SovereigntySetups } from "../../components/sovereignty-pieces";
+import { SovereigntyLevels, SovereigntyRollout, SovereigntySetups } from "../../components/sovereignty-pieces";
 import { getGithubData } from "../../lib/github";
 import { withSocialMetadata } from "../../lib/seo";
 import { CLOUD_AI_ACT_URL, SOVEREIGNTY_FRAMEWORK_NEWS_URL, SOVEREIGNTY_FRAMEWORK_URL, sovereignAiFaq } from "../../lib/sovereign-ai";
 import { TRUST_CENTER_URL } from "../../lib/trust-center";
 
 export const metadata = withSocialMetadata({
-  title: "Sovereign AI — The EU Cloud Sovereignty Framework, piece by piece | OpenWork",
-  description: "What the EU Cloud Sovereignty Framework asks for, objective by objective. Pick your setup to see how far a self-hosted AI workspace gets you, and what is left.",
+  title: "Sovereign AI guide: roll out AI under the EU Cloud Sovereignty Framework | OpenWork",
+  description: "What the EU Cloud Sovereignty Framework asks for, objective by objective, and a 12-week plan to roll out a self-hosted AI workspace. The self-sovereign alternative to Claude Cowork.",
   alternates: { canonical: "/sovereign-ai" },
   openGraph: { url: "https://openworklabs.com/sovereign-ai" }
 });
@@ -26,8 +26,9 @@ export default async function SovereignAiPage() {
         <h1 className="governance-title mt-5 max-w-[960px]">Sovereign AI.<br /><span className="font-pixel">On infrastructure you choose.</span></h1>
         <div className="mt-8 grid gap-8 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] md:gap-20">
           <div>
-            <p className="max-w-[650px] text-lg leading-8 text-[var(--lp-body)]">Europe now scores cloud and AI services on who controls them. Most of that score is set by where your AI runs and which model it calls. OpenWork is the workspace built to run on whatever you pick.</p>
+            <p className="max-w-[650px] text-lg leading-8 text-[var(--lp-body)]">Europe now scores cloud and AI services on who controls them. Most of that score is set by where your AI runs and which model it calls. OpenWork is the self-sovereign alternative to Claude Cowork: the workspace built to run on whatever you pick.</p>
             <div className="mt-7 flex flex-col gap-3 sm:flex-row"><a href="#pieces" className="lp-pill-primary">See how far OpenWork gets you</a><Link href="/enterprise#book" className="lp-pill-secondary">Book a demo</Link></div>
+            <a href="#rollout" className="governance-link mt-5 inline-block">Read the 12-week rollout</a>
           </div>
           <aside className="border-l-2 border-[var(--lp-ink)] pl-6 text-base leading-7">
             <p className="font-medium">We don&apos;t claim a level.</p>
@@ -63,6 +64,13 @@ export default async function SovereignAiPage() {
         <p className="mt-6 max-w-[740px] text-base leading-7 text-[var(--lp-body)]">Two setups we see in Europe. The workspace is the same in both. What differs is the model and who operates it, and that is what an assessor will look at first.</p>
         <SovereigntySetups />
         <p className="mt-6 max-w-[740px] text-sm leading-6 text-[var(--lp-muted)]">Which level either setup earns is your assessor&apos;s call.</p>
+      </section>
+
+      <section id="rollout" aria-labelledby="rollout-heading" className="governance-section scroll-mt-24">
+        <p className="governance-label">A 12-week rollout</p>
+        <h2 id="rollout-heading" className="governance-heading mt-3 max-w-[760px]">From decision to the first team at work.</h2>
+        <p className="mt-6 max-w-[740px] text-base leading-7 text-[var(--lp-body)]">The order we suggest for a self-hosted rollout. Each step names an owner, what you have when it is done, and the guide that explains how.</p>
+        <SovereigntyRollout />
       </section>
 
       <GovernanceSection id="questions" label="Before you pick a workspace" title="Six questions to ask any AI vendor.">

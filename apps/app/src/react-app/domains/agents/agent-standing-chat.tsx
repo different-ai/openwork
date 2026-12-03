@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole } from "lucide-react";
 import { ArtifactCards } from "@openwork/artifacts";
 import { CONVERSATION_REFERENCES_MAX, type ConversationReference } from "@openwork/types/conversation-references";
-import type { PersonalAgentStandingChat, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
+import { personalAgentStandingChatSchema, type PersonalAgentStandingChat, type SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
 
 import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
@@ -14,10 +14,11 @@ import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcr
 import { useLocal } from "@/react-app/kernel/local-provider";
 import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
-import { AgentArtifactSurface } from "./agent-artifacts";
+import { AgentArtifactSurface, AgentDesktopBar, AgentDesktopCards } from "./agent-artifacts";
 import { AgentChatDock } from "./agent-chat-dock";
+import { couldNotReachCloud, saveAgentData, useSavedAgentData } from "./agent-saved-data";
 import { AgentStarterChoices } from "./agent-greeting";
-import { agentChatFor, agentChatKey, useAgentChatStore } from "./agent-chat-store";
+import { agentChatFor, agentChatKey, takeBackDesktop, useAgentChatStore } from "./agent-chat-store";
 import { agentFeatureSnapshotKey } from "./agents-extension";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
 import { agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
@@ -25,11 +26,15 @@ import { useAgentThreadScroll } from "./agent-thread-scroll";
 import { AgentChangeRequest } from "./agent-change-request";
 import { agentConnectorIdentities } from "./agent-connection-logo";
 import { AgentToolReceipt, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
+import { AgentToolReceipts } from "./agent-tool-receipts";
+import { groupToolReceipts, toolReceipt } from "./agent-tool-receipts-model";
 import { useAgentsRuntime, type AgentsRuntime } from "./agents-runtime";
 import { useAgentToolsQuery } from "./use-agent-permissions";
-import { agentsQueryRoot, isActiveRun, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
+import { agentsQueryRoot, isActiveRun, standingThreadKey, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
 
 type ThreadSend = { input: SendPersonalAgentChatMessage; createdAt: number };
+
+const SAVE_WHILE_REPLYING_MS = 10_000;
 
 export function AgentStandingChat({ sessionId, locked }: { sessionId: string; locked: boolean }) {
   const runtime = useAgentsRuntime();
@@ -67,7 +72,10 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     retry: false,
   });
   const conversationMentionsEnabled = features.data?.conversationMentions === true;
-  const artifactsEnabled = features.data?.agentChatArtifacts === true;
+  const artifactsEnabled = features.data?.personalAgents === true;
+  const desktopEnabled = features.data?.personalAgents === true;
+  const computerEnabled = catalog?.connections.some((connection) => connection.connectionId === "computer" && !connection.blocked) ?? false;
+  const desktopOpen = useAgentChatStore((state) => state.sides[threadKey]?.opened?.kind === "desktop");
   const sessionsQuery = useQuery({
     queryKey: [...agentsQueryRoot(runtime), "member-sessions"],
     queryFn: ({ signal }) => runtime.client.listMemberSessions(runtime.organizationId, signal),
@@ -103,7 +111,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     held.current = message;
     setQueued(message);
   };
-  const queryKey = [...agentsQueryRoot(runtime), "standing-thread", agentId];
+  const queryKey = standingThreadKey(runtime, agentId);
   const send = useMutation({
     mutationFn: ({ input }: ThreadSend) => runtime.client.sendPersonalAgentThreadMessage(runtime.organizationId, agentId, input),
     retry: false,
@@ -117,6 +125,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
         return;
       }
       if (!isApprovalContinue) {
+        if (input.handBack) useAgentChatStore.getState().setSide(threadKey, { held: true });
         setText((current) => current.trim() ? current : input.message);
         const previousReferences = input.references;
         if (previousReferences?.length) setReferences((current) => current.length ? current : [...previousReferences]);
@@ -141,6 +150,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     queryFn: async ({ signal }) => {
       const data = await runtime.client.getPersonalAgentThread(runtime.organizationId, agentId, signal);
       const nowRunning = data.turns.some((turn) => turn.status === "running");
+      saveAgentData(queryKey, data, nowRunning ? { minIntervalMs: SAVE_WHILE_REPLYING_MS } : undefined);
       if (hadRunning.current && !nowRunning) {
         void queryClient.invalidateQueries({ queryKey: agentsQueryRoot(runtime) });
       }
@@ -158,7 +168,9 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       query.state.data?.turns.some((turn) => turn.status === "running") || held.current !== null ? 1_500 : 15_000
     ),
   });
-  const running = thread.data?.turns.some((turn) => turn.status === "running") ?? false;
+  useSavedAgentData(queryKey, personalAgentStandingChatSchema, true);
+  const unreachable = thread.data !== undefined && (thread.fetchStatus === "paused" || (thread.isError && couldNotReachCloud(thread.error)));
+  const running = !unreachable && (thread.data?.turns.some((turn) => turn.status === "running") ?? false);
   const submitted = send.variables?.input;
   const confirmed = submitted && thread.data?.turns.some((turn) => turn.clientMessageId === submitted.clientMessageId);
   const pending = send.isPending && !confirmed ? send.variables : queued ?? undefined;
@@ -176,9 +188,11 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const timeline = useMemo(() => agentThreadTimeline(thread.data?.turns ?? [], recentRuns,
     pending ? { ...pending.input, createdAt: pending.createdAt } : null, answeredRequests), [thread.data?.turns, recentRuns, pending, answeredRequests]);
   const lastChat = timeline.findLast((item) => item.kind === "chat");
+  const rows = useMemo(() => groupToolReceipts(timeline,
+    (item) => agent && item.kind === "request" ? toolReceipt(agent, item.request) : null, (item) => item.key), [timeline, agent]);
   const scroll = useAgentThreadScroll();
   const draft = confirmed && send.isError && text.trim() === submitted?.message ? "" : text;
-  const disabled = thread.isPending || thread.isError || paused;
+  const disabled = thread.isPending || thread.isError || unreachable || paused;
   const busy = running || send.isPending;
   function submit() {
     const message = draft.trim();
@@ -189,6 +203,11 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       const queuedUserMessage = queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) ? queued : null;
       const joined = queuedUserMessage ? `${queuedUserMessage.input.message}\n\n${message}` : message;
       if (joined.length > 16_000) return;
+      const tookBack = takeBackDesktop(threadKey);
+      if (tookBack) {
+        void runtime.client.runPersonalAgentThreadDesktopAction(runtime.organizationId, agentId, { action: "continue" }).catch(() => null);
+      }
+      const handBack = tookBack || queuedUserMessage?.input.handBack === true;
       const mergedReferences = [...(queuedUserMessage?.input.references ?? []), ...attached]
         .filter((item, index, list) => list.findIndex((other) => other.key === item.key) === index)
         .slice(0, CONVERSATION_REFERENCES_MAX);
@@ -197,6 +216,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
           message: joined,
           clientMessageId: queuedUserMessage?.input.clientMessageId ?? crypto.randomUUID(),
           ...(mergedReferences.length > 0 ? { references: mergedReferences } : {}),
+          ...(handBack ? { handBack: true } : {}),
         },
         createdAt: queuedUserMessage?.createdAt ?? Date.now(),
       });
@@ -206,11 +226,13 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     }
     if (sendInProgress.current || message.length > 16_000) return;
     sendInProgress.current = true;
+    const handBack = takeBackDesktop(threadKey);
     send.mutate({
       input: {
         message,
         clientMessageId: uncertain && submitted?.message === message ? submitted.clientMessageId : crypto.randomUUID(),
         ...(attached.length > 0 ? { references: attached } : {}),
+        ...(handBack ? { handBack: true } : {}),
       },
       createdAt: Date.now(),
     });
@@ -232,8 +254,17 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     send.mutate({ input: { message, clientMessageId }, createdAt: Date.now() });
   }
 
-  return <AgentArtifactSurface runtime={runtime} agentId={agentId} turns={thread.data?.turns ?? []} enabled={artifactsEnabled}>
+  return <AgentArtifactSurface
+    runtime={runtime}
+    agentId={agentId}
+    sessionId={sessionId}
+    agentName={displayName}
+    turns={thread.data?.turns ?? []}
+    enabled={artifactsEnabled}
+    desktopEnabled={desktopEnabled && computerEnabled}
+  >
     <div data-agent-thread className="flex h-full min-h-0 flex-col">
+      {desktopEnabled && computerEnabled && !desktopOpen ? <AgentDesktopBar agentName={displayName} /> : null}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scroll.containerRef}
@@ -255,15 +286,32 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
               <p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p>
               {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && <AgentStarterChoices onSelect={setText} />}
             </div> : null}
-          {timeline.map((item, index) => item.kind === "request"
+          {rows.map((row, index) => {
+            if (row.kind === "receipts") {
+              return agent && <div key={row.key} className={AGENT_ROW_INSET}>
+                <AgentToolReceipts agent={agent} receipts={row.receipts} answered={index < rows.length - 1} />
+              </div>;
+            }
+            const item = row.item;
+            return item.kind === "request"
             ? agent && <div key={item.key} className={AGENT_ROW_INSET}>
-              {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < timeline.length - 1} />
+              {item.request.kind === "tool" ? <AgentToolReceipt agent={agent} request={item.request} answered={index < rows.length - 1} />
                 : <AgentChangeRequest runtime={runtime} agent={agent} request={item.request} />}
             </div>
             : item.kind === "chat"
             ? <Fragment key={item.key}>
               <RemoteTranscriptView threadKey={`${threadKey}:${item.key}`} messages={item.messages}
                 running={item === lastChat && (running || Boolean(pending))} showThinking={local.prefs.showThinking} developerMode={false} assistantBubbles connectorIdentities={connectorIdentities} />
+              {desktopEnabled && item.desktop ? (
+                <div className={AGENT_ROW_INSET}>
+                  <AgentDesktopCards
+                    turnId={item.desktop.turnId}
+                    title={item.desktop.title}
+                    activity={item.desktop.activity}
+                    watchable={computerEnabled}
+                  />
+                </div>
+              ) : null}
               {artifactsEnabled && item.outputs && item.outputs.length > 0 ? (
                 <div className={AGENT_ROW_INSET}>
                   <ArtifactCards files={item.outputs} />
@@ -271,7 +319,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
               ) : null}
             </Fragment>
             : agent && <AgentRunEntry key={item.key} runtime={runtime} agentId={agentId} role={agent.role} run={item.run}
-              routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />)}
+              routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />;
+          })}
           {requests.isError && <p className={`${AGENT_ROW_INSET} text-xs text-dls-secondary`}>{t("agents.requests_unavailable")}</p>}
           </div>
         </div>
@@ -282,8 +331,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
         onApprovalAllowed={continueAfterApproval}
         conversationMentions={conversationMentions}
         notice={<>
-          {thread.isError && <div role="alert" className="mb-2 flex items-center justify-between gap-3 px-2 text-sm text-dls-secondary">
-            {t("agents.chat_load_failed")}
+          {(thread.isError || unreachable) && <div role="alert" data-agent-chat-saved={unreachable ? "" : undefined} className="mb-2 flex items-center justify-between gap-3 px-2 text-sm text-dls-secondary">
+            {unreachable ? t("agents.chat_saved_copy") : t("agents.chat_load_failed")}
             <Button variant="ghost" size="sm" type="button" onClick={() => void thread.refetch()}>{t("common.retry")}</Button>
           </div>}
           {uncertain && <p role="alert" className="mb-2 px-2 text-sm text-dls-secondary">{t("agents.chat_send_failed")}</p>}

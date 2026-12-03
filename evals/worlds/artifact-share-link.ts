@@ -45,10 +45,10 @@ export async function artifactShareLinkWorld(seed: Seed) {
     throw new Error("This world needs Den web and Den API to share the session cookie hostname.");
   }
 
-  async function setFeatures(artifactShareLinks: boolean) {
+  async function setFeatures(_artifactShareLinks: boolean) {
     const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
       method: "PUT",
-      body: JSON.stringify({ capabilities: { artifactStorage: true, artifactShareLinks } }),
+      body: JSON.stringify({ capabilities: { artifactStorage: true } }),
     });
     if (!result.response.ok) throw new Error(`Setting artifact features failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
   }

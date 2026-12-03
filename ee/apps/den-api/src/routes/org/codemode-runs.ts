@@ -43,6 +43,7 @@ export function registerOrgWorkflowRunRoutes<T extends { Variables: OrgRouteVari
     "/v1/workflow-runs",
     describeRoute({
       tags: ["Workflow Runs"],
+      ...{ "x-mcp": true },
       summary: "List Workflow runs",
       description: "Lists Workflow run receipts visible to the active organization member, newest first. "
         + "Pass nextCursor from the previous page as cursor to continue; nextCursor is null on the last page.",

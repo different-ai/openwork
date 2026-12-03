@@ -918,7 +918,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     "den_harness_issues",
     {
       description:
-        "Platform-admin read-only harness feedback observability: decrypted issue groups, themes, categories, Linear links, days quiet, optional post-deploy cutoff counts (since), and decrypted symptom + workaround reports for a groupId across harness-enabled organizations.",
+        "Platform-admin read-only harness feedback observability: decrypted issue groups, themes, categories, days quiet, optional post-deploy cutoff counts (since), and decrypted symptom + workaround reports for a groupId across harness-enabled organizations.",
       inputSchema: harnessIssuesInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },

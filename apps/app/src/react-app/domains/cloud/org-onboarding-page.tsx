@@ -98,7 +98,7 @@ const BRANDING_RESTART_RESUME_KEY = "openwork.den.brandingRestartResume";
 
 type BrandingRestartState = {
   fingerprint: string;
-  updateReady: boolean;
+  stagedUpdate: { currentVersion: string | null; targetVersion: string | null } | null;
   warning: string | null;
 };
 
@@ -119,53 +119,80 @@ function onboardingUpdaterBridge(): OnboardingUpdaterBridge | undefined {
 
 async function stageOnboardingUpdate(
   desktopConfig: DenDesktopConfig,
-): Promise<boolean> {
+): Promise<BrandingRestartState["stagedUpdate"]> {
   const updater = onboardingUpdaterBridge();
-  if (!updater?.getChannel || !updater.check || !updater.download) return false;
+  if (!updater?.getChannel || !updater.check || !updater.download) return null;
 
-  let action: "check" | "download" = "check";
+  const check = updateAnalytics.attempt("onboarding");
   let currentVersion: string | null = null;
+  let targetVersion: string | undefined;
+  let downloadAttempt: ReturnType<typeof updateAnalytics.attempt> | undefined;
   try {
     const channelState = await updater.getChannel();
     currentVersion = channelState.currentVersion;
+    if (channelState.managed || channelState.pending) {
+      updateAnalytics.checked(currentVersion, check, "blocked");
+      return null;
+    }
     if (
       channelState.channel === "alpha" &&
       !isAlphaChannelAllowedByDesktopConfig(desktopConfig)
     ) {
       await updater.setChannel?.("stable");
-      return false;
+      updateAnalytics.checked(currentVersion, check, "blocked");
+      return null;
     }
-    let targetVersion: string | undefined;
     if (channelState.channel === "stable") {
       const selection = await resolveFreshStableDesktopUpdate({
         currentVersion: channelState.currentVersion,
         refreshDesktopConfig: async () => desktopConfig,
       });
-      if (selection?.kind !== "update") return false;
+      if (selection?.kind !== "update") {
+        if (!selection) updateAnalytics.checkFailed(currentVersion, check, undefined, { reason: "release_inventory_invalid", responsible: "openwork" });
+        else updateAnalytics.checked(currentVersion, check, selection.kind === "blocked" ? "blocked" : "up_to_date",
+          selection.kind === "blocked" ? selection.latestPublishedVersion : null);
+        return null;
+      }
       targetVersion = selection.targetVersion;
     }
 
     const update = await updater.check(channelState.channel, targetVersion);
-    if (update.reason) {
-      if (update.reason !== "unavailable") updateAnalytics.failed(currentVersion, "check");
-      return false;
+    if (update.managed || update.pending || update.reason === "managed" || update.reason === "policy-pending") {
+      updateAnalytics.checked(currentVersion, check, "blocked");
+      return null;
     }
-    if (!update.available) return false;
+    if (update.reason) {
+      if (update.reason === "unavailable" && !("telemetry" in update)) updateAnalytics.checked(currentVersion, check, "unsupported");
+      else updateAnalytics.checkFailed(currentVersion, check, update, { target: targetVersion });
+      return null;
+    }
+    if (update.unsupportedOs || !update.available) {
+      updateAnalytics.checked(currentVersion, check, update.unsupportedOs ? "unsupported" : "up_to_date", update.unsupportedOs ? update.latestVersion : null);
+      return null;
+    }
     if (
       channelState.channel === "alpha" &&
       update.latestVersion &&
       !isAlphaUpdateAllowed(update.latestVersion, desktopConfig)
     ) {
-      return false;
+      updateAnalytics.checked(currentVersion, check, "blocked", update.latestVersion);
+      return null;
     }
 
-    updateAnalytics.offered(currentVersion, update.latestVersion ?? undefined);
-    action = "download";
+    updateAnalytics.checked(currentVersion, check, "offered", update.latestVersion);
+    updateAnalytics.offered(currentVersion, check, update.latestVersion);
+    downloadAttempt = updateAnalytics.attempt("onboarding");
+    updateAnalytics.downloadStarted(currentVersion, downloadAttempt, update.latestVersion);
     const download = await updater.download();
-    if (!download.ok) updateAnalytics.failed(currentVersion, "download");
-    return download.ok;
+    if (!download.ok) {
+      updateAnalytics.failed(currentVersion, "download", downloadAttempt, download);
+      return null;
+    }
+    updateAnalytics.staged(currentVersion, downloadAttempt, download, update.latestVersion);
+    return { currentVersion, targetVersion: update.latestVersion ?? null };
   } catch (error) {
-    updateAnalytics.failed(currentVersion, action);
+    if (downloadAttempt) updateAnalytics.failed(currentVersion, "download", downloadAttempt);
+    else updateAnalytics.checkFailed(currentVersion, check, undefined, { target: targetVersion });
     throw error;
   }
 }
@@ -696,20 +723,20 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         applyBrandIcon(desktopConfig.brandIconUrl ?? null),
       ]);
 
-      let updateReady = false;
+      let stagedUpdate: BrandingRestartState["stagedUpdate"] = null;
       let warning = desktopConfig.brandIconUrl && !iconResult.ok
         ? "The workspace app icon could not be prepared."
         : null;
       try {
-        updateReady = await stageOnboardingUpdate(desktopConfig);
+        stagedUpdate = await stageOnboardingUpdate(desktopConfig);
       } catch (error) {
         warning ??= error instanceof Error ? error.message : "The application update could not be prepared.";
       }
-      setBrandingRestart({ fingerprint, updateReady, warning });
+      setBrandingRestart({ fingerprint, stagedUpdate, warning });
     } catch (error) {
       setBrandingRestart({
         fingerprint: workspaceBrandingFingerprint(orgId, {}),
-        updateReady: false,
+        stagedUpdate: null,
         warning: error instanceof Error ? error.message : "Workspace branding could not be prepared.",
       });
     } finally {
@@ -729,16 +756,18 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
     if (!brandingRestart) return;
     window.localStorage.setItem(APPLIED_BRANDING_FINGERPRINT_KEY, brandingRestart.fingerprint);
     window.localStorage.setItem(BRANDING_RESTART_RESUME_KEY, orgId);
-    if (brandingRestart.updateReady) {
-      updateAnalytics.installing();
+    if (brandingRestart.stagedUpdate) {
+      const { currentVersion, targetVersion } = brandingRestart.stagedUpdate;
+      const attempt = updateAnalytics.attempt("manual");
       try {
-        const result = await onboardingUpdaterBridge()?.installAndRestart?.();
+        const updater = onboardingUpdaterBridge();
+        const result = await updater?.installAndRestart?.();
         if (result?.ok) return;
-        updateAnalytics.cancelInstall();
-        updateAnalytics.failed(null, "install");
+        updateAnalytics.failed(currentVersion, "install", attempt, result, updater?.installAndRestart
+          ? {}
+          : { target: targetVersion, reason: "bridge_unavailable", responsible: "openwork" });
       } catch (error) {
-        updateAnalytics.cancelInstall();
-        updateAnalytics.failed(null, "install");
+        updateAnalytics.failed(currentVersion, "install", attempt);
         throw error;
       }
     }
@@ -793,7 +822,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
             <PageDescription>
               Restart OpenWork once to finish applying {orgName || "your workspace"}&apos;s name and app icon everywhere.
             </PageDescription>
-            {brandingRestart.updateReady ? (
+            {brandingRestart.stagedUpdate ? (
               <div className="mx-auto flex w-fit items-center gap-2 rounded-full border border-green-6/30 bg-green-2/30 px-3 py-1 text-xs font-semibold text-green-11">
                 <CheckCircle2 className="size-3.5" />
                 Application update downloaded

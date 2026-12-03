@@ -7,6 +7,7 @@ import {
   Globe,
   GitPullRequest,
   House,
+  KeyRound,
   Laptop,
   LibraryBig,
   MessageCircle,
@@ -50,6 +51,7 @@ import {
   getOrgSettingsRoute,
   getPermissionsRoute,
   getPluginsRoute,
+  getSecretsRoute,
   getToolTesterRoute,
   getWebRoute,
   getWorkbotSettingsRoute,
@@ -106,6 +108,8 @@ export type BuildDashboardNavSectionsInput = {
   workbotEntry?: WorkbotEntry;
   organizationId?: string | null;
   cloudCoding?: boolean;
+  orgSecrets?: boolean;
+  workbotSettingsPage?: boolean;
 };
 
 export function buildDashboardNavSections({
@@ -122,8 +126,11 @@ export function buildDashboardNavSections({
   workbotEntry = { kind: "open" },
   organizationId = null,
   cloudCoding = false,
+  orgSecrets = false,
+  workbotSettingsPage = false,
 }: BuildDashboardNavSectionsInput): DashboardNavSection[] {
   const workbotOff = workbotEntry.kind === "off";
+  const workbotHref = workbotSettingsPage && orgSlug ? getLibraryMyAgentRoute(orgSlug) : workbotEntryHref(organizationId);
   const workItems: DashboardNavItem[] = [
     ...(orgSlug
       ? [{
@@ -137,7 +144,7 @@ export function buildDashboardNavSections({
         }]
       : []),
     ...(capabilities.workbot && !workbotOff
-      ? [{ href: workbotEntryHref(organizationId), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
+      ? [{ href: workbotHref, label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
       : []),
   ];
 
@@ -199,6 +206,9 @@ export function buildDashboardNavSections({
           { href: getMembersTeamsRoute(orgSlug), label: "Teams", icon: Users },
           { href: getMembersRolesRoute(orgSlug), label: "Roles", icon: ShieldCheck },
         ]
+      : []),
+    ...(orgSlug && orgSecrets && canOpen(getSecretsRoute(orgSlug))
+      ? [{ href: getSecretsRoute(orgSlug), label: "Secrets", icon: KeyRound, testId: "dashboard-nav-secrets" }]
       : []),
     ...(settingsGroup ? [settingsGroup] : []),
   ];
@@ -273,6 +283,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   "OpenWork Models": ["llm", "provider", "managed", "inference"],
   "OpenWork Web": ["cloud", "sessions"],
   Plugins: ["skills", "commands", "plugin directory"],
+  Secrets: ["keys", "ssh", "tokens", "blind use", "headers"],
   Settings: ["organization", "workspace"],
   "Tool Tester": ["tools", "test", "mcp"],
   Workbot: ["model", "default model", "assistant", "slack", "automations"],

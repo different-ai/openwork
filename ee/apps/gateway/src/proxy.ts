@@ -1,3 +1,4 @@
+import { requestOutcome } from "./request-outcome.js"
 import { ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
 import { MEMBER_FREE_STATUS_PATH, MEMBER_FREE_RESPONSES_PATH } from "@openwork/free-auto"
 import { INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
@@ -98,6 +99,13 @@ const blockedServerToolTypes = new Set([
 ])
 
 const defaultProxyDependencies: ProxyDependencies = {
+  gateway: {
+    async sponsoredTrialEnded(organizationId, credentialSetId) {
+      const { db } = await import("./db.js")
+      const { sandboxTrialEnded } = await import("@openwork-ee/den-db")
+      return sandboxTrialEnded(db.$primary, organizationId, credentialSetId)
+    },
+  },
   fundedModelGuard: async (identity, route) => (await import("./funded-model-access.js")).checkFundedModelAccess(identity, route),
   async findActiveInferenceKey(key) {
     const keys = await import("./keys.js")
@@ -574,7 +582,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
     const startedAt = new Date()
     const upstreamPath = c.req.path.replace(/^\/api\/v1/, "")
     const upstreamUrl = new URL(`${env.openRouterUpstreamUrl}${upstreamPath}`)
-    const recorder = createRequestLogRecorder({ insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter })
+    const recorder = createRequestLogRecorder({ insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter, request: c.req.raw })
     const startRecorder = (input: { incomingModel: string | null; upstreamModel: string | null; stream: boolean; requestBytes?: number }) => {
       recorder.start({
         identity: c.get("inference"),
@@ -774,6 +782,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
         })
       }
 
+      requestOutcome(c.req.raw).upstreamStatus = upstream.status
       const headers = new Headers({ "x-openwork-request-id": openworkRequestId, "cache-control": "no-store" })
       const retryAfter = upstream.headers.get("retry-after")
       if (retryAfter && (/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))) headers.set("retry-after", retryAfter)
@@ -862,8 +871,10 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       heartbeatMs: env.responseHeartbeatMs,
       headers: { "x-openwork-request-id": openworkRequestId },
       onCommit() {
+        requestOutcome(c.req.raw).committedStatus = 200
         console.info("[gateway-proxy] Committed stream before upstream headers", { openworkRequestId, organizationId: inferenceKey.organization_id, modelAlias: prepared.modelAlias })
       },
+      onFailure() { requestOutcome(c.req.raw).outcome ??= "upstream_error" },
       onCancel() {
         clientGone = true
         abort.abort()
@@ -894,6 +905,10 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
     now: dependencies.gateway?.now ?? (() => new Date()),
   })
   registerGatewayRoutes(api, { fetch: dependencies.fetch, fundedModelGuard: dependencies.fundedModelGuard, insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter, ...dependencies.gateway })
+  api.get(modelsPath, handleApiRequest)
+  api.get("/api/v1/auto/status", handleApiRequest)
+  api.post(chatCompletionsPath, handleApiRequest)
+  api.post("/api/v1/responses", handleApiRequest)
   for (const path of ["/api/v1", "/api/v1/*"]) {
     api.all(path, handleApiRequest)
   }

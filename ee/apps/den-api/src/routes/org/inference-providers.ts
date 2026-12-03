@@ -208,7 +208,7 @@ const liteLlmConnectResultSchema = z.object({ connected: z.literal(true), modelG
 function route(summary: string, description: string, schema?: z.ZodType, status: 200 | 201 | 204 = 200, secret = false, metadata: Pick<DescribeRouteOptions, "security" | "responses"> & { "x-mcp"?: boolean; "x-mcp-search-aliases"?: string[] } = {}) {
   const options: DescribeRouteOptions & { "x-mcp"?: boolean; "x-mcp-search-aliases"?: string[] } = {
     ...metadata,
-    tags: ["Inference Providers"], summary, description,
+    "x-mcp": metadata["x-mcp"] ?? false, tags: ["Inference Providers"], summary, description,
     responses: { [status]: schema ? jsonResponse(summary, schema) : emptyResponse(summary), 400: jsonResponse("Invalid request or provider configuration.", z.union([invalidRequestSchema, gatewayErrorSchema])), 401: jsonResponse("Sign-in required.", unauthorizedSchema), 403: jsonResponse("Access denied or Gateway management disabled.", z.union([forbiddenSchema, gatewayManagementUnavailableSchema])), 404: jsonResponse("Resource not found.", notFoundSchema), 409: jsonResponse("Selection or resource conflict.", gatewayErrorSchema), ...metadata.responses },
     ...(secret ? { "x-mcp": false as const } : {}),
   }
@@ -565,7 +565,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json(await gatewayMemberConnections({ organizationId: actor.organization.id, memberId: actor.currentMember.id, userId }))
     } catch (error) { return respond(c, error) }
   })
-  app.get("/v1/inference-providers", route("List organization inference gateway providers", "Defaults to scope=usable: returns active providers granted to the caller through active model groups and credential sets, with usable model aliases and any member authorization requests. A granted provider can remain discoverable with no usable models. scope=manageable requires the View Gateway providers permission and enabled Gateway management, and returns provider details including disabled providers; credential secrets are never returned, and people's names and emails only to callers who also hold Manage Gateway providers.", z.object({ inferenceProviders: z.array(z.union([detailsSchema, summarySchema])) })), orgMemberRoute(), queryValidator(z.object({ scope: z.enum(["usable", "manageable"]).default("usable") })), async (c) => {
+  app.get("/v1/inference-providers", route("List organization inference gateway providers", "Defaults to scope=usable: returns active providers granted to the caller through active model groups and credential sets, with usable model aliases and any member authorization requests. A granted provider can remain discoverable with no usable models. scope=manageable requires the View Gateway providers permission and enabled Gateway management, and returns provider details including disabled providers; credential secrets are never returned, and people's names and emails only to callers who also hold Manage Gateway providers.", z.object({ inferenceProviders: z.array(z.union([detailsSchema, summarySchema])) }), 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["list AI Gateway providers"] }), orgMemberRoute(), queryValidator(z.object({ scope: z.enum(["usable", "manageable"]).default("usable") })), async (c) => {
     try {
     const actor = c.get("organizationContext")
     const manage = c.req.valid("query").scope === "manageable"
@@ -593,7 +593,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.get("/v1/inference-providers/:inferenceProviderId", route("Get inference gateway provider", "Returns management details for an organization provider, including public settings, model groups, credential-set status, access grants and credential metadata without secrets. The names and emails of credential-set creators, credential holders and LiteLLM people needing attention are only returned to callers who also hold Manage Gateway providers; otherwise createdBy is omitted and those fields are null. Requires the View Gateway providers permission and enabled Gateway management.", detailsResponse), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
+  app.get("/v1/inference-providers/:inferenceProviderId", route("Get inference gateway provider", "Returns management details for an organization provider, including public settings, model groups, credential-set status, access grants and credential metadata without secrets. The names and emails of credential-set creators, credential holders and LiteLLM people needing attention are only returned to callers who also hold Manage Gateway providers; otherwise createdBy is omitted and those fields are null. Requires the View Gateway providers permission and enabled Gateway management.", detailsResponse, 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["inspect AI Gateway provider"] }), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const provider = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
@@ -682,7 +682,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.patch("/v1/inference-providers/:inferenceProviderId", route("Update inference gateway provider", "Partially updates the provider name, model universe or status and returns management details. A pin-only PATCH with pinnedModelIds replaces the ordered catalog-model pins without changing models, groups, credentials or grants; duplicates and unknown models are rejected. Pins do not grant access. Provider identity and upstream destination are immutable; changing them requires a new provider. Legacy credential or audience fields are rejected with matrix_write_required: edit credential sets and access grants instead. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", detailsResponse), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(patchSchema), async (c) => {
+  app.patch("/v1/inference-providers/:inferenceProviderId", route("Update inference gateway provider", "Partially updates the provider name, model universe or status and returns management details. A pin-only PATCH with pinnedModelIds replaces the ordered catalog-model pins without changing models, groups, credentials or grants; duplicates and unknown models are rejected. Pins do not grant access. Provider identity and upstream destination are immutable; changing them requires a new provider. Legacy credential or audience fields are rejected with matrix_write_required: edit credential sets and access grants instead. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", detailsResponse, 200, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(patchSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const input = c.req.valid("json")
@@ -714,10 +714,10 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.get("/v1/inference-providers/:inferenceProviderId/models", route("List configured gateway catalog models", "Returns supported catalog models within the saved modelIds policy, independently of model-group membership or caller-usable aliases. Callers who also hold Manage Gateway providers and have recently signed in (or use an API key) first refresh the stored models from the catalog; everyone else gets the stored models without any refresh or write. If catalog refresh is unavailable or incompatible, retains the saved configuration and returns catalogWarning. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ modelIds: universeSchema, catalogWarning: z.string().optional(), models: z.array(z.object({ id: z.string(), name: z.string(), config: z.record(z.string(), z.unknown()) })) })), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
+  app.get("/v1/inference-providers/:inferenceProviderId/models", route("List configured gateway catalog models", "Returns supported catalog models within the saved modelIds policy, independently of model-group membership or caller-usable aliases. Callers who also hold Manage Gateway providers and have recently signed in (or use an API key) first refresh the stored models from the catalog; MCP callers and everyone else get the stored models without writing any refresh. If catalog refresh is unavailable or incompatible, retains the saved configuration and returns catalogWarning. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ modelIds: universeSchema, catalogWarning: z.string().optional(), models: z.array(z.object({ id: z.string(), name: z.string(), config: z.record(z.string(), z.unknown()) })) }), 200, false, { "x-mcp": true }), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
-      const mayManage = (await requirePermission(c, MANAGE)).ok
+      const mayManage = c.get("session")?.id !== "mcp_internal" && (await requirePermission(c, MANAGE)).ok
       const { provider, catalogWarning } = await refreshGatewayCatalog(
         await getProvider(db, actor, c.req.valid("param").inferenceProviderId),
         undefined,
@@ -729,7 +729,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.get("/v1/inference-providers/:inferenceProviderId/model-groups", route("List gateway model groups", "Returns the provider's model groups, including disabled groups, with catalog model IDs in the current provider universe. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ modelGroups: z.array(groupSchema) })), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
+  app.get("/v1/inference-providers/:inferenceProviderId/model-groups", route("List gateway model groups", "Returns the provider's model groups, including disabled groups, with catalog model IDs in the current provider universe. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ modelGroups: z.array(groupSchema) }), 200, false, { "x-mcp": true }), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const provider = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
@@ -737,7 +737,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json({ modelGroups: details.modelGroups })
     } catch (error) { return respond(c, error) }
   })
-  app.post("/v1/inference-providers/:inferenceProviderId/model-groups", route("Create gateway model group", "Creates a model group from explicit modelIds or allModels: true, which links every configured supported catalog model on the provider. Creating a group alone grants no access. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ modelGroup: groupSchema }), 201), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(groupCreateWrite), async (c) => {
+  app.post("/v1/inference-providers/:inferenceProviderId/model-groups", route("Create gateway model group", "Creates a model group from explicit modelIds or allModels: true, which links every configured supported catalog model on the provider. Creating a group alone grants no access. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ modelGroup: groupSchema }), 201, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(groupCreateWrite), async (c) => {
     try {
       const actor = c.get("organizationContext")
       await refreshGatewayCatalog(await getProvider(db, actor, c.req.valid("param").inferenceProviderId), providerAuditRequests.get(c.req.raw)?.capture ?? null)
@@ -752,7 +752,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json({ modelGroup }, 201)
     } catch (error) { return respond(c, error) }
   })
-  app.patch("/v1/inference-providers/:inferenceProviderId/model-groups/:groupId", route("Update gateway model group", "Partially updates a group's name, description, status or model membership. Explicit modelIds replaces membership; allModels: true links every configured supported catalog model on the provider. Omitting both preserves membership. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ modelGroup: groupSchema })), orgMemberRoute(), managementWrite, paramValidator(groupParams), jsonValidator(groupPatchWrite), async (c) => {
+  app.patch("/v1/inference-providers/:inferenceProviderId/model-groups/:groupId", route("Update gateway model group", "Partially updates a group's name, description, status or model membership. Explicit modelIds replaces membership; allModels: true links every configured supported catalog model on the provider. Omitting both preserves membership. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ modelGroup: groupSchema }), 200, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(groupParams), jsonValidator(groupPatchWrite), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const params = c.req.valid("param")
@@ -768,7 +768,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json({ modelGroup })
     } catch (error) { return respond(c, error) }
   })
-  app.delete("/v1/inference-providers/:inferenceProviderId/model-groups/:groupId", route("Delete gateway model group", "Deletes the group and its model links, returning an empty 204. Referencing access grants must be removed first or the operation returns model_group_in_use. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", undefined, 204), orgMemberRoute(), managementWrite, paramValidator(groupParams), async (c) => {
+  app.delete("/v1/inference-providers/:inferenceProviderId/model-groups/:groupId", route("Delete gateway model group", "Deletes the group and its model links, returning an empty 204. Referencing access grants must be removed first or the operation returns model_group_in_use. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", undefined, 204, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(groupParams), async (c) => {
     try {
       const params = c.req.valid("param")
       await providerTransaction(c, async (tx, provider) => {
@@ -779,7 +779,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.get("/v1/inference-providers/:inferenceProviderId/credential-sets", route("List gateway credential sets", "Returns credential-set configuration status, creator metadata and OAuth client metadata without stored secrets. The creator (createdBy) is only returned to callers who also hold Manage Gateway providers. Member credential readiness is evaluated for the caller. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ credentialSets: z.array(setSchema) })), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
+  app.get("/v1/inference-providers/:inferenceProviderId/credential-sets", route("List gateway credential sets", "Returns credential-set configuration status, creator metadata and OAuth client metadata without stored secrets. The creator (createdBy) is only returned to callers who also hold Manage Gateway providers. Member credential readiness is evaluated for the caller. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ credentialSets: z.array(setSchema) }), 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["inspect gateway credential status"] }), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const provider = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
@@ -836,14 +836,14 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.get("/v1/inference-providers/:inferenceProviderId/access-grants", route("List gateway access grants", "Returns all provider grants linking a model group and credential set to an organization, team or member audience. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ accessGrants: z.array(grantSchema) })), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
+  app.get("/v1/inference-providers/:inferenceProviderId/access-grants", route("List gateway access grants", "Returns all provider grants linking a model group and credential set to an organization, team or member audience. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ accessGrants: z.array(grantSchema) }), 200, false, { "x-mcp": true }), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
     try {
       const provider = await getProvider(db, c.get("organizationContext"), c.req.valid("param").inferenceProviderId)
       const rows = await db.select().from(GatewayProviderAccessTable).where(eq(GatewayProviderAccessTable.gateway_provider_id, provider.id))
       return c.json({ accessGrants: rows.map(gatewayGrantSummary) })
     } catch (error) { return respond(c, error) }
   })
-  app.post("/v1/inference-providers/:inferenceProviderId/access-grants", route("Create gateway access grant", "Links a model group and credential set from this provider to an organization, team or member audience and returns the grant. An identical existing grant returns access_grant_exists. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ accessGrant: grantSchema }), 201), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(grantWrite), async (c) => {
+  app.post("/v1/inference-providers/:inferenceProviderId/access-grants", route("Create gateway access grant", "Links a model group and credential set from this provider to an organization, team or member audience and returns the grant. An identical existing grant returns access_grant_exists. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ accessGrant: grantSchema }), 201, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(grantWrite), async (c) => {
     try {
       const input = c.req.valid("json")
       bindProviderGrantAuditTarget(providerAuditRequests.get(c.req.raw)?.capture ?? null, input)
@@ -855,7 +855,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json({ accessGrant: { id, ...input } }, 201)
     } catch (error) { return respond(c, error) }
   })
-  app.patch("/v1/inference-providers/:inferenceProviderId/access-grants/:grantId", route("Update gateway access grant", "Partially updates one grant's model group, credential set or audience, preserving omitted fields. Both resources must belong to this provider and a team or member must belong to this organization. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ accessGrant: grantSchema })), orgMemberRoute(), managementWrite, paramValidator(grantParams), jsonValidator(grantWrite.partial()), async (c) => {
+  app.patch("/v1/inference-providers/:inferenceProviderId/access-grants/:grantId", route("Update gateway access grant", "Partially updates one grant's model group, credential set or audience, preserving omitted fields. Both resources must belong to this provider and a team or member must belong to this organization. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ accessGrant: grantSchema }), 200, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(grantParams), jsonValidator(grantWrite.partial()), async (c) => {
     try {
       const input = c.req.valid("json")
       const params = c.req.valid("param")
@@ -874,8 +874,9 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json({ accessGrant })
     } catch (error) { return respond(c, error) }
   })
-  for (const path of ["/v1/inference-providers/:inferenceProviderId/access-grants/:grantId", "/v1/inference-providers/:inferenceProviderId/access/:grantId"]) {
-    app.delete(path, route("Remove inference provider access grant", "Deletes exactly the selected grant and returns an empty 204; the legacy /access/{grantId} URL has the same behavior. Other grants and member credentials are retained, and OAuth callbacks recheck remaining access. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", undefined, 204), orgMemberRoute(), managementWrite, paramValidator(grantParams), async (c) => {
+  const accessGrantPath = "/v1/inference-providers/:inferenceProviderId/access-grants/:grantId"
+  for (const path of [accessGrantPath, "/v1/inference-providers/:inferenceProviderId/access/:grantId"]) {
+    app.delete(path, route("Remove inference provider access grant", "Deletes exactly the selected grant and returns an empty 204; the legacy /access/{grantId} URL has the same behavior. Other grants and member credentials are retained, and OAuth callbacks recheck remaining access. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", undefined, 204, false, { "x-mcp": path === accessGrantPath }), orgMemberRoute(), managementWrite, paramValidator(grantParams), async (c) => {
       try {
         const params = c.req.valid("param")
         await providerTransaction(c, async (tx, provider) => {
@@ -1034,6 +1035,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
   })
 
   app.get("/v1/inference-providers/oauth/callback", describeRoute({
+    "x-mcp": false,
     tags: ["Authentication"], summary: "Google or Microsoft OAuth callback for a member inference credential",
     description: "Browser callback with no bearer-token or API-key authentication. The handler requires a signed Den session cookie backed by an unexpired live session for the same user who started Connect; OAuth state alone is not browser authentication. Validates single-use, unexpired state, rechecks current membership and active provider/group/set access before and after the PKCE exchange, verifies the ID token, and stores only that member's credential. Returns HTML on success or failure when no validated client redirect applies; otherwise redirects to the validated destination, with an error parameter on failure. Invalid query parameters return a JSON validation error.",
     security: [],
@@ -1333,7 +1335,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.post("/v1/inference-providers/:inferenceProviderId/litellm/sync", route("Sync LiteLLM models and groups", "Reads the LiteLLM proxy with the stored organization key (org mode) or admin key (member mode) and refreshes the provider's models. A provider whose members sign in with Microsoft has no key to read the proxy with and answers 409 litellm_sync_unavailable; change its modelIds with PATCH instead. Org mode refreshes the \"All LiteLLM models\" group. Member mode refreshes team groups, re-checks every connected member key, moves members to the group matching their key's models, revokes keys LiteLLM rejects, and removes automatic grants of people who may no longer connect. A failed read keeps the last synced catalog and records the error. Requires the Manage Gateway providers permission and Gateway management.", z.object({ inferenceProvider: detailsSchema, sync: liteLlmSyncResultSchema }), 200, false, { "x-mcp-search-aliases": ["sync litellm models", "refresh litellm model groups"] }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), async (c) => {
+  app.post("/v1/inference-providers/:inferenceProviderId/litellm/sync", route("Sync LiteLLM models and groups", "Reads the LiteLLM proxy with the stored organization key (org mode) or admin key (member mode) and refreshes the provider's models. A provider whose members sign in with Microsoft has no key to read the proxy with and answers 409 litellm_sync_unavailable; change its modelIds with PATCH instead. Org mode refreshes the \"All LiteLLM models\" group. Member mode refreshes team groups, re-checks every connected member key, moves members to the group matching their key's models, revokes keys LiteLLM rejects, and removes automatic grants of people who may no longer connect. A failed read keeps the last synced catalog and records the error. Requires the Manage Gateway providers permission and Gateway management.", z.object({ inferenceProvider: detailsSchema, sync: liteLlmSyncResultSchema }), 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["sync litellm models", "refresh litellm model groups"] }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const before = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
@@ -1501,7 +1503,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.post("/v1/inference-providers/:inferenceProviderId/truefoundry/sync", route("Sync TrueFoundry models and people", "Reads the tenant's chat models with the stored TrueFoundry admin key, then for every allowed person rechecks their token's models, creates a token for people who have none yet (adding missing TrueFoundry users when createMissingUsers is on), and deletes the tokens of people who lost access or left. A failed catalog read keeps the last synced models and records the error. Requires the Manage Gateway providers permission and Gateway management.", z.object({ inferenceProvider: detailsSchema, sync: trueFoundrySyncResultSchema }), 200, false, { "x-mcp-search-aliases": ["sync truefoundry models", "refresh truefoundry keys"] }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), async (c) => {
+  app.post("/v1/inference-providers/:inferenceProviderId/truefoundry/sync", route("Sync TrueFoundry models and people", "Reads the tenant's chat models with the stored TrueFoundry admin key, then for every allowed person rechecks their token's models, creates a token for people who have none yet (adding missing TrueFoundry users when createMissingUsers is on), and deletes the tokens of people who lost access or left. A failed catalog read keeps the last synced models and records the error. Requires the Manage Gateway providers permission and Gateway management.", z.object({ inferenceProvider: detailsSchema, sync: trueFoundrySyncResultSchema }), 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["sync truefoundry models", "refresh truefoundry keys"] }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const before = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
@@ -1537,7 +1539,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.post("/v1/inference-providers/:inferenceProviderId/truefoundry/members/:memberId/reset-tokens", route("Reset a person's TrueFoundry tokens", "For a person TrueFoundry refuses a new key because they hold its maximum number of personal access tokens (attention reason token_limit). TrueFoundry can't list or delete only the tokens OpenWork created, so this revokes every personal access token the person holds in TrueFoundry, including ones they made themselves for other tools, then creates a new OpenWork key for them and returns their status. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", trueFoundryMemberStatusSchema, 200, true, { "x-mcp-search-aliases": ["truefoundry too many tokens", "revoke truefoundry tokens"] }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema.extend({ memberId: denTypeIdSchema("member") })), async (c) => {
+  app.post("/v1/inference-providers/:inferenceProviderId/truefoundry/members/:memberId/reset-tokens", route("Reset a person's TrueFoundry tokens", "For a person TrueFoundry refuses a new key because they hold its maximum number of personal access tokens (attention reason token_limit). TrueFoundry can't list or delete only the tokens OpenWork created, so this revokes every personal access token the person holds in TrueFoundry, including ones they made themselves for other tools, then creates a new OpenWork key for them and returns their status. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", trueFoundryMemberStatusSchema, 200, true), orgMemberRoute(), managementWrite, paramValidator(paramsSchema.extend({ memberId: denTypeIdSchema("member") })), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const params = c.req.valid("param")

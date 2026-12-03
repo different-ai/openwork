@@ -128,6 +128,7 @@ import { z } from "zod"
 import { deleteOrganizationAgentPermissions } from "../../agent-permissions.js"
 import { deleteOrganizationManagedOpencodeConfigs } from "../../managed-opencode-configs.js"
 import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteOrganizationOrgSecrets } from "../../secrets/cleanup.js"
 import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
@@ -423,6 +424,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
     "/v1/org",
     orgRoleRoute(["owner"]),
     describeRoute({
+      "x-mcp": false,
       tags: ["Organizations"],
       summary: "Delete organization",
       description: "Permanently deletes the active organization and its organization-scoped data. Owners must have a fresh privileged session.",
@@ -673,6 +675,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await deleteOrganizationAgentPermissions(tx, organizationId)
         await deleteOrganizationManagedOpencodeConfigs(tx, organizationId)
         await deleteComputerTeamGrants(tx, organizationId)
+        await deleteOrganizationOrgSecrets(tx, organizationId)
         await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)

@@ -25,6 +25,8 @@ const EnvSchema = z.object({
   DATABASE_READ_USERNAME: z.string().optional(),
   DATABASE_READ_PASSWORD: z.string().optional(),
   DEN_DB_ENCRYPTION_KEY: z.string().trim().min(32),
+  DEN_SECRETS_BROKER_PUBLIC_KEY: z.string().optional(),
+  DEN_SECRETS_BROKER_PRIVATE_KEY: z.string().optional(),
   DB_MODE: z.enum(["mysql", "planetscale"]).optional(),
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.string().trim().min(1).optional(),
@@ -140,6 +142,7 @@ const EnvSchema = z.object({
   WORKER_ACTIVITY_BASE_URL: z.string().optional(),
   DEN_AUTOMATIONS_ENABLED: z.string().optional(),
   DEN_SANDBOX_WORKPLACE_URL: z.string().optional(),
+  DEN_SANDBOX_BOOKING_URL: z.string().optional(),
   DEN_SANDBOX_GATEWAY_PROVIDER: z.string().optional(),
   DEN_SANDBOX_GATEWAY_MODELS: z.string().optional(),
   DEN_SANDBOX_GATEWAY_API_KEY: z.string().optional(),
@@ -684,6 +687,8 @@ const readReplicaCredentials = readReplicaCredentialsFromEnv(parsed)
 
 const sandboxWorkplaceUrl = optionalString(parsed.DEN_SANDBOX_WORKPLACE_URL)
   ?? (featureEnvironment.deployment === "cloud" ? "https://open-workplace-workshop.onrender.com" : null)
+const sandboxBookingUrl = optionalString(parsed.DEN_SANDBOX_BOOKING_URL)
+  ?? (featureEnvironment.deployment === "cloud" ? "https://openworklabs.com/enterprise#book" : null)
 const sandboxGatewayApiKey = optionalString(parsed.DEN_SANDBOX_GATEWAY_API_KEY)
 const sandboxGatewayProvider = optionalString(parsed.DEN_SANDBOX_GATEWAY_PROVIDER) ?? (sandboxGatewayApiKey ? "openai" : "openrouter")
 const sandboxMintsOpenRouterKeys = !sandboxGatewayApiKey && sandboxGatewayProvider === "openrouter" && Boolean(optionalString(parsed.OPENROUTER_MANAGEMENT_API_KEY))
@@ -695,6 +700,8 @@ const sandboxCreditUsd = Number.parseInt(optionalString(parsed.DEN_SANDBOX_CREDI
 export const env = {
   databaseUrl: parsed.DATABASE_URL,
   dbEncryptionKey: optionalString(parsed.DEN_DB_ENCRYPTION_KEY),
+  secretsBrokerPublicKey: optionalString(parsed.DEN_SECRETS_BROKER_PUBLIC_KEY),
+  secretsBrokerPrivateKey: optionalString(parsed.DEN_SECRETS_BROKER_PRIVATE_KEY),
   dbMode: parsed.DB_MODE ?? (parsed.DATABASE_URL ? "mysql" : "planetscale"),
   planetscale: planetscaleCredentials,
   readReplica: readReplicaCredentials,
@@ -880,6 +887,7 @@ export const env = {
   dashboardsEnabled,
   sandbox: {
     workplaceUrl: sandboxWorkplaceUrl,
+    bookingUrl: sandboxBookingUrl,
     gateway: sandboxGatewayApiKey || sandboxMintsOpenRouterKeys
       ? {
           providerId: sandboxGatewayProvider,

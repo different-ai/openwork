@@ -18,6 +18,7 @@ const querySchema = z.object({ range: controlCenterRangeSchema.default("7d") })
 
 export function registerAdminControlCenterRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
   app.get("/v1/admin/control-center", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Get the platform Control Center",
     description: "Returns every Control Center section (pulse, growth and lifecycle, invitations, skill and MCP sharing, revenue, accounts to watch) from snapshots a background job precomputes. Never runs the underlying queries: each section carries when it was computed, whether it is stale and the last refresh error, if any. Range-independent sections (revenue, accounts) ignore `range`. Aggregate counts only, apart from organization names.",
     responses: {
@@ -33,6 +34,7 @@ export function registerAdminControlCenterRoutes<T extends { Variables: AuthCont
   })
 
   app.post("/v1/admin/control-center/refresh", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Refresh the platform Control Center",
     description: "Schedules a recompute of every Control Center snapshot and returns at once; read GET /v1/admin/control-center for the results. At most one refresh a minute across all admins.",
     responses: {

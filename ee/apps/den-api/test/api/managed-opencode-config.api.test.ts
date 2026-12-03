@@ -214,8 +214,7 @@ test("a member's own config wins over a team's, a team's over everyone's, and st
   assert.ok((await statusOf("secops")).includes(`${sam.email}:secops:SecOps Pilot:outdated`))
 })
 
-test("locking needs its own feature, changes only the lock, and counts a put-back only for the locked version a desktop holds", async () => {
-  const lockFeature = "managedOpencodeConfigLock"
+test("locking changes only the lock and counts a put-back only for the locked version a desktop holds", async () => {
   const lockedTeam = { config: "secops", target: { teamId: pilot } }
   const samRow = async () => {
     const answer = await asDana("GET", `${statusPath}?config=secops`)
@@ -227,17 +226,12 @@ test("locking needs its own feature, changes only the lock, and counts a put-bac
     return list(field(answer.body, "assignments")).find((entry) => entry.scope === "team")?.locked
   }
 
-  const refused = await asDana("POST", assignments, { ...lockedTeam, lock: true })
-  assert.deepEqual([refused.status, field(refused.body, "error"), field(refused.body, "feature")], [404, "feature_disabled", lockFeature], summary(refused))
   const before = await asSam("GET", desktop, undefined, capable)
   const hash = String(field(before.body, "managedOpencodeConfig", "hash"))
   assert.equal(field(before.body, "managedOpencodeConfig", "locked"), undefined)
   await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: hash })
   assert.deepEqual(await samRow(), [false, 0, "object"])
 
-  assert.equal((await den.setFeature(orgId, lockFeature, true)).status, 200)
-  await asSam("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: hash })
-  assert.deepEqual(await samRow(), [false, 0, "object"])
   assert.equal((await asSam("POST", assignments, { ...lockedTeam, lock: true })).status, 403)
   const locked = await asDana("POST", assignments, { ...lockedTeam, lock: true })
   assert.deepEqual([locked.status, field(locked.body, "result"), field(locked.body, "assignment", "locked")], [200, "updated", true], summary(locked))
@@ -258,16 +252,6 @@ test("locking needs its own feature, changes only the lock, and counts a put-bac
   const unlockedTeam = await asPriya("GET", desktop, undefined, { ...capable, [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: String(field((await asPriya("GET", desktop, undefined, capable)).body, "managedOpencodeConfig", "hash")) })
   assert.equal(field(unlockedTeam.body, "managedOpencodeConfig", "locked"), undefined)
 
-  assert.equal((await den.setFeature(orgId, lockFeature, false)).status, 200)
-  assert.equal(await teamLock(), false)
-  assert.equal((await samRow())[0], false)
-  assert.equal(field((await asSam("GET", desktop, undefined, capable)).body, "managedOpencodeConfig", "locked"), undefined)
-  assert.deepEqual(refusal(await asDana("POST", assignments, { ...lockedTeam, lock: true })), [404, "feature_disabled"])
-  const untouched = await asDana("POST", assignments, { ...lockedTeam, lock: false })
-  assert.deepEqual([field(untouched.body, "result"), field(untouched.body, "assignment", "locked")], ["exists", false], summary(untouched))
-
-  assert.equal((await den.setFeature(orgId, lockFeature, true)).status, 200)
-  assert.equal(await teamLock(), true)
   const unlocked = await asDana("POST", assignments, { ...lockedTeam, lock: false })
   assert.deepEqual([field(unlocked.body, "result"), field(unlocked.body, "assignment", "locked")], ["updated", false], summary(unlocked))
   assert.equal(field((await asSam("GET", desktop, undefined, capable)).body, "managedOpencodeConfig", "locked"), undefined)

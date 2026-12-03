@@ -14,6 +14,7 @@ import {
 } from "../lib/claude-cowork-alternative";
 import { CoworkComparison } from "./cowork-comparison";
 import { CoworkCostCalculator } from "./cowork-cost-calculator";
+import { CoworkVideo } from "./cowork-video";
 import { DownloadLink } from "./download-link";
 import { DownloadLinkEmailForm } from "./download-link-email-form";
 import { LandingFaq } from "./landing-faq";
@@ -50,6 +51,8 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props)
             <DownloadLinkEmailForm align="center" fallback={download} />
           ) : download}
         </CompareHero>
+
+        <CoworkVideo />
 
         <CoworkComparison />
 

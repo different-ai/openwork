@@ -79,6 +79,15 @@ test("agents schedule turns --on and --at into a weekly schedule", async () => {
   assert.deepEqual((cli.sent("POST", "/v1/personal-agents/agent_1/routines")[2]?.body as { schedule: unknown }).schedule, { kind: "daily", timezone: "UTC", hour: 9, minute: 0 })
 })
 
+test("agents schedule creates an event-only routine without a clock", async () => {
+  const cli = setUp(agents())
+  const args = ["agents", "schedule", "agent_1", "Triage", "--instructions", "Summarize.", "--event-only"]
+  assert.equal(await cli.run(...args), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/personal-agents/agent_1/routines")[0]?.body, { name: "Triage", instructions: "Summarize.", schedule: { kind: "event" } })
+  for (const flags of [["--at", "09:00"], ["--on", "Friday"], ["--timezone", "UTC"]]) assert.equal(await cli.run(...args, ...flags), 1)
+  assert.equal(cli.sent("POST", "/v1/personal-agents/agent_1/routines").length, 1)
+})
+
 test("agents schedule refuses a time or day it cannot read before asking the API", async () => {
   const cli = setUp(agents())
   assert.equal(await cli.run("agents", "schedule", "agent_1", "Digest", "--instructions", "Summarize.", "--at", "4pm"), 1)
@@ -201,7 +210,7 @@ function agentConnectors(options: { has?: boolean; off?: boolean } = {}): Route 
     { connectionId: TRACKER_ID, name: "Acme Tracker", available: true, blocked: !has, lockedByOrganization: false, onlyChosenTools: false, tools: [] },
     { connectionId: "emc_01hzy3k5m7p9r1t3v5x7z9b2d5", name: "Acme Ledger", available: true, blocked: true, lockedByOrganization: true, tools: [] },
   ]
-  const off = { status: 404, body: { error: "feature_disabled", feature: "agentConnectorChanges", message: "Adding or removing one connector on an agent is not turned on for this organization." } }
+  const off = { status: 404, body: { error: "feature_disabled", feature: "personalAgents", message: "Personal agents are not turned on for this organization." } }
   return (call) => {
     if (call.path.endsWith("/tools") && call.method === "GET") return { body: { connections: listed(), skills: [] } }
     if (call.path === "/v1/personal-agents/agent_1/connectors" && call.method === "POST") {
@@ -470,7 +479,7 @@ test("computers create --size says when the size is not set up or sizes are off,
   assert.equal(cli.lastError().error, "size_unavailable")
   assert.equal(have.size, 0)
 
-  const off = { error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }
+  const off = { error: "feature_disabled", feature: "adminComputerSetup", message: "Cloud computer setup is not turned on for this organization." }
   const without = setUp((call) => call.method === "POST" ? { status: 404, body: off } : computerSetup(new Set())(call))
   assert.equal(await without.run("computers", "create", "--members", "person1@acme.test", "--size", "small"), 1)
   assert.deepEqual([without.lastError().error, without.lastError().message], ["feature_disabled", off.message])
@@ -504,9 +513,9 @@ test("computers sizes lists each size and whether the deployment has set it up",
   assert.equal(await none.run("computers", "sizes"), 0)
   assert.match(none.out.at(-1) ?? "", /This deployment has not set up any size\. Cloud computers are created with its default\.$/)
 
-  const off = setUp(() => ({ status: 404, body: { error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." } }))
+  const off = setUp(() => ({ status: 404, body: { error: "feature_disabled", feature: "adminComputerSetup", message: "Cloud computer setup is not turned on for this organization." } }))
   assert.equal(await off.run("computers", "sizes"), 1)
-  assert.deepEqual([off.lastError().error, off.lastError().message], ["feature_disabled", "Computer sizes are not turned on for this organization."])
+  assert.deepEqual([off.lastError().error, off.lastError().message], ["feature_disabled", "Cloud computer setup is not turned on for this organization."])
 })
 
 test("computers list shows a size column only when the API reports sizes", async () => {

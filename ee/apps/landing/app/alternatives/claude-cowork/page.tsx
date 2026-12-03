@@ -4,6 +4,7 @@ import {
   CLAUDE_COWORK_ALTERNATIVE_URL,
   claudeCoworkAlternativeFaq
 } from "../../../lib/claude-cowork-alternative";
+import { coworkVideoSchema } from "../../../lib/cowork-video";
 import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
 import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
@@ -26,7 +27,7 @@ const softwareApplicationSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork",
   description:
-    "Free, open-source alternative to Claude Cowork. Desktop app for macOS, Windows, and Linux that works with 50+ model providers, local models, and your own API keys.",
+    "Free, open-source alternative to Claude Cowork. Desktop app for macOS, Windows, and Linux that works with 50+ model providers and your own API keys.",
   url: CLAUDE_COWORK_ALTERNATIVE_URL,
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",
@@ -81,6 +82,7 @@ export default async function ClaudeCoworkAlternative() {
       <StructuredData data={softwareApplicationSchema} />
       <StructuredData data={faqSchema} />
       <StructuredData data={breadcrumbSchema} />
+      <StructuredData data={coworkVideoSchema} />
       <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />
     </>
   );

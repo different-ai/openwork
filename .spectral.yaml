@@ -38,6 +38,20 @@ rules:
       field: security
       function: defined
 
+  ow-operation-x-mcp:
+    description: Every operation must declare boolean `x-mcp`; `x-mcp-reason` is an optional string.
+    severity: error
+    given: "$.paths[*][get,post,put,patch,delete,head,options,trace]"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          required: [x-mcp]
+          properties:
+            x-mcp: { type: boolean }
+            x-mcp-reason: { type: string }
+
   # Protected operations (non-empty security) document at least one 4xx so
   # clients learn the failure envelope. Public health/metadata routes are
   # exempt through their empty security array.
@@ -342,3 +356,12 @@ overrides:
       - "**/*.json#/paths/~1v1~1tool-approvals"
     rules:
       ow-list-pagination: "off"
+  # Standing-chat artifact outputs and live desktop viewer tokens carry the
+  # headless-runner protocol's Unix millisecond timestamps (`updatedAt` and
+  # `expiresAt`); preserve that numeric contract for existing clients.
+  - files:
+      - "**/*.json#/paths/~1v1~1personal-agents~1%7Bid%7D~1standing-chat/get/responses/200/content/application~1json/schema/properties/turns/items/properties/outputs/items/properties/updatedAt"
+      - "**/*.json#/paths/~1v1~1personal-agents~1%7Bid%7D~1standing-chat/post/responses/202/content/application~1json/schema/properties/turn/properties/outputs/items/properties/updatedAt"
+      - "**/*.json#/paths/~1v1~1personal-agents~1%7Bid%7D~1standing-chat~1desktop~1viewer/post/responses/200/content/application~1json/schema/anyOf/1/properties/expiresAt"
+    rules:
+      ow-timestamps-date-time: "off"

@@ -36,8 +36,8 @@ import { recordWorkbotTelemetry, workbotTelemetrySchema, workbotTelemetryService
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { WORKBOT_OAUTH_CLIENT_ID, workbotOrigin } from "./config.js"
 import { cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushDecisionInputSchema } from "@openwork/types/den/cloud-coding"
-import { cloudCodingApprovalView, decideCloudCodingApproval, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
-import { recordGatewayEvent } from "../cloud-coding/gateway/audit.js"
+import { cloudCodingApprovalView, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
+import { decideAndSyncCloudCodingApproval } from "../cloud-coding/gateway/service.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { headlessRunTokenId } from "../mcp/headless-run-token.js"
 import { workbotConnectRequestSchema } from "./connect-return-schema.js"
@@ -62,6 +62,7 @@ const sessionSchema = z.object({
   enabled: z.boolean(),
   canSchedule: z.boolean(),
   computer: z.boolean().optional(),
+  workbotDifferently: z.boolean().optional(),
   browser: z.boolean().optional(),
   browserDemonstrations: z.boolean().optional(),
   browserRecovery: z.boolean().optional(),
@@ -336,8 +337,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     const scope = await workbotPushApprovalScope(c, true)
     if (scope instanceof Response) return scope
     const { decision } = c.req.valid("json")
-    const approval = await decideCloudCodingApproval(scope, c.req.param("approvalId"), decision,
-      (tx, row) => recordGatewayEvent(tx, auditChangeCapture(c), decision === "allow_once" ? "cloud_coding.push.approved" : "cloud_coding.push.denied", row))
+    const approval = await decideAndSyncCloudCodingApproval(scope, c.req.param("approvalId"), decision, auditChangeCapture(c))
     if (!approval) return c.json(pushApprovalNotFound, 404)
     if (approval === "not_pending") return c.json({ error: "approval_not_pending", message: "This push approval is no longer waiting for a decision." }, 409)
     return c.json(await cloudCodingApprovalView(approval))
@@ -450,6 +450,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         memberId,
         enabled: on,
         computer: true,
+        workbotDifferently: on && features.workbotDifferently,
         browser: true,
         browserRecovery: env.features.deployment === "cloud",
         browserDemonstrations: features.browserDemonstrations,

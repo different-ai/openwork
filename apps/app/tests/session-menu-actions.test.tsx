@@ -150,7 +150,7 @@ describe("captured session identity and workbench scope", () => {
       { workspaceId: "other", sessionId: "side", title: "Side" },
       { workspaceId: "other", sessionId: "draft", draftDestination: { workspaceId: "other" } },
     ]) {
-      const state: WorkbenchSnapshot = { revision: 1, primary: main, secondary: side, tabs: [main, side], focusedPane: "secondary", sideChats: { '["owner","main"]': side } };
+      const state: WorkbenchSnapshot = { revision: 1, primary: main, secondary: side, tabs: [main, side], focusedPane: "secondary", sideChats: { '["owner","main"]': [side] } };
       const closed = setWorkbenchSplit(state, null);
       expect(closed.primary).toBe(main);
       expect(closed.secondary).toBeNull();

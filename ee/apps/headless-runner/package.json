@@ -11,6 +11,7 @@
     "build": "pnpm --filter \"@openwork-ee/headless-runner^...\" --if-present run build && tsc -p tsconfig.json --noEmit && esbuild src/server.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server.js --external:@hono/node-server --external:@modelcontextprotocol/client --external:hono --external:zod --external:@openwork-ee/headless-computer",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:differently": "NODE_OPTIONS=--conditions=development tsx scripts/check-differently.ts",
     "smoke": "tsx scripts/smoke.ts",
     "test:sql-store": "tsx --test scripts/sql-store.test.ts",
     "worker:types": "wrangler types",

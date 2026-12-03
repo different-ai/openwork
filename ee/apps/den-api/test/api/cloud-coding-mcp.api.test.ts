@@ -91,9 +91,9 @@ async function blocked(error: string, message: string, actor?: "member" | "organ
   assert.equal((await taskRows()).length, 0)
 }
 
-test("feature-off hides all three capabilities; feature-on routes everyday requests and repository names", async () => {
+test("feature-off hides every capability; feature-on routes everyday requests and repository names", async () => {
   assert.equal((await search("cloud coding")).some(match => match.name.startsWith("cloud-coding:")), false)
-  for (const action of ["start", "status", "repositories"]) expectError(await execute(action), "unknown_capability")
+  for (const action of ["start", "status", "repositories", "finish"]) expectError(await execute(action), "unknown_capability")
   assert.equal((await den.setFeature(maya.orgId, "cloudCoding", true)).status, 200)
   for (const query of ["fix a bug in the storefront repo and open a pull request", "change code", "open a PR", "commit", "branch"]) {
     assert.ok((await search(query)).some(match => match.name === "cloud-coding:start" && match.readOnly === false), query)
@@ -231,6 +231,39 @@ test("resuming reuses the task and rotates setup codes; no other member can cont
   assert.notEqual(codeFrom(first), codeFrom(renewed))
   assert.equal(await redeemCloudCodingSetupCode({ code: codeFrom(first) }), null)
   assert.equal((await redeemCloudCodingSetupCode({ code: codeFrom(renewed) }))?.task.id, taskId)
+})
+
+test("finish closes a task that ended with nothing to push and leaves pushes alone", async () => {
+  assert.ok((await search("close the task, nothing to push")).some(match => match.name === "cloud-coding:finish" && match.readOnly === false))
+  const started = await start({ ...startArgs, title: "Check checkout rounding" })
+  const taskId = taskIdFrom(started)
+  const redeemed = await redeemCloudCodingSetupCode({ code: codeFrom(started) })
+  assert.equal(redeemed?.task.status, "running")
+  const readOnly = await mintHeadlessRunMcpToken({ userId: maya.owner.userId, organizationId, readOnly: true })
+  expectError(await execute("finish", { taskId }, readOnly.token), "insufficient_mcp_scope")
+  expectError(await execute("finish", { taskId }, samToken), "task_not_found")
+  expectError(await execute("finish", {}), "invalid_capability_arguments")
+  expectError(await execute("finish", { taskId: "cdt_not_a_task" }), "task_not_found")
+
+  const finished = await execute("finish", { taskId })
+  assert.equal(finished.isError, false, finished.raw)
+  assert.deepEqual(finished.body, { ok: true, taskId, status: "cancelled", finished: true, note: "The task is closed. Nothing was pushed." })
+  const [row] = await db.$primary.select().from(Tasks).where(eq(Tasks.id, normalizeDenTypeId("cloudCodingTask", taskId)))
+  assert.equal(row?.failureCode, "finished_without_push")
+  assert.equal(row?.tokenHash, null)
+  assert.equal(row?.setupCodeHash, null)
+  assert.match(await den.auditStorageText(), /cloud_coding\.task\.finished/)
+  const again = await execute("finish", { taskId })
+  assert.equal(field(again.body, "finished"), false)
+  assert.equal(field(again.body, "note"), "The task was already closed. Nothing changed.")
+  expectError(await start({ ...startArgs, taskId }), "task_closed")
+
+  const waiting = taskIdFrom(await start({ ...startArgs, title: "Fix checkout rounding again" }))
+  await db.update(Tasks).set({ status: "awaiting_approval" }).where(eq(Tasks.id, normalizeDenTypeId("cloudCodingTask", waiting)))
+  const kept = await execute("finish", { taskId: waiting })
+  assert.equal(kept.isError, false, kept.raw)
+  assert.equal(field(kept.body, "finished"), false)
+  assert.equal(field(kept.body, "status"), "awaiting_approval")
 })
 
 test("no shell creates nothing", async () => {

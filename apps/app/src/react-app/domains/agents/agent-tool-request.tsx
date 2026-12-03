@@ -1,16 +1,18 @@
 import type { PersonalAgentDetail, PersonalAgentRequest } from "@openwork/types/den/personal-agents";
-import { ShieldCheck, ShieldX } from "lucide-react";
 
 import { t } from "@/i18n";
 import { ToolApprovalCard } from "@/react-app/design-system/tool-approval-card";
 
-import { requestConnectionName, requestToolTitle, shouldRerunAfterToolDecision, toolRequestReceipt, toolRequestRerunLine, toolRequestWaitingLine } from "./agent-permission-words";
+import { requestConnectionName, requestToolTitle, shouldRerunAfterToolDecision, toolRequestWaitingLine } from "./agent-permission-words";
+import { AgentToolReceipts } from "./agent-tool-receipts";
+import { toolReceipt } from "./agent-tool-receipts-model";
 import type { AgentsRuntime } from "./agents-runtime";
 import { AgentConnectionLogo } from "./agent-connection-logo";
 import { useAgentToolsQuery, useDecideAgentToolRequest } from "./use-agent-permissions";
 
 export function isVisibleAgentRequest(agent: PersonalAgentDetail, request: PersonalAgentRequest): boolean {
-  if (request.kind !== "tool" || request.status !== "pending" || !request.connectionId || !request.toolName) return true;
+  if (request.kind !== "tool" || request.status !== "pending" || !request.connectionId) return true;
+  if (!request.toolName) return !(request.connectorAccess && agent.revision.toolPolicy.connections[request.connectionId] === "allow");
   return agent.revision.toolPolicy.tools[request.connectionId]?.[request.toolName] !== "block";
 }
 
@@ -57,10 +59,12 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onDecide
       details={onChooseTools && (request.toolName || !connectorAccess || agent.role !== "owner") ? { label: t("agents.ask_view_permissions"), run: onChooseTools } : undefined}
       decisions={request.canDecide.filter((choice) => choice !== "approve" && choice !== "turn_on")}
       turnOn={connectorAccess && request.canDecide.includes("turn_on") ? {
-        label: t(agent.role === "manager" ? "agents.connector_ask_request_on" : "agents.connector_ask_turn_on", { connection }),
+        label: agent.role === "manager" ? t("agents.connector_ask_request_on", { connection })
+          : computer ? t("agents.computer_ask_turn_on") : t("agents.connector_ask_turn_on", { connection }),
         run: () => decision.mutate("turn_on"),
+        primary: computer,
       } : undefined}
-      chooseTools={connectorAccess && !request.toolName && agent.role === "owner" && onChooseTools
+      chooseTools={connectorAccess && !computer && !request.toolName && agent.role === "owner" && onChooseTools
         ? { label: t("agents.connector_ask_choose_tools"), run: onChooseTools } : undefined}
       busy={decision.isPending} onDecide={(choice) => decision.mutate(choice)}>
       {decision.isError && <p role="alert" className="mt-2 text-xs text-dls-secondary">{t("agents.connector_ask_decision_failed")}</p>}
@@ -72,30 +76,13 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onDecide
 }
 
 export function AgentToolReceipt({ agent, request, answered = false }: { agent: PersonalAgentDetail; request: PersonalAgentRequest; answered?: boolean }) {
-  const connection = requestConnectionName(request);
   if (request.status === "awaiting_owner") {
-    return <p data-agent-ask={request.id} role="status" className="text-xs leading-relaxed text-dls-secondary">{t("agents.connector_ask_waiting", { connection })}</p>;
+    return <p data-agent-ask={request.id} role="status" className="text-xs leading-relaxed text-dls-secondary">{t("agents.connector_ask_waiting", { connection: requestConnectionName(request) })}</p>;
   }
   if (request.status === "pending") {
     const waiting = toolRequestWaitingLine(request, agent.owner);
     return waiting ? <p data-agent-ask={request.id} className="text-xs leading-relaxed text-dls-secondary">{waiting}</p> : null;
   }
-  const name = agent.agent.name;
-  const connectorAccess = request.connectorAccess === true;
-  const deniedByYou = agent.role === "owner" && request.decidedBy?.memberId === agent.agent.ownerMemberId;
-  const receipt = connectorAccess && request.status === "always_allowed" && (!request.toolName || (request.connectionId !== null && agent.revision.toolPolicy.connections[request.connectionId] === "allow"))
-    ? t("agents.connector_ask_enabled", { connection, agent: name })
-    : toolRequestReceipt(request.toolName || !connectorAccess ? request : { ...request, toolTitle: connection }, name, deniedByYou);
-  if (!receipt) return null;
-  const Shield = request.status === "denied" ? ShieldX : ShieldCheck;
-  const next = agent.role === "collaborator" || answered ? null : request.runId ? toolRequestRerunLine(request) : null;
-  return (
-    <div data-agent-ask={request.id} data-agent-ask-receipt={request.status} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-dls-secondary">
-      <p className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-dls-border bg-dls-surface px-2.5 py-1 text-dls-text">
-        <Shield aria-hidden="true" className="size-3.5 shrink-0 text-dls-secondary" />
-        <span className="wrap-anywhere">{receipt}</span>
-      </p>
-      {next && <p>{next}</p>}
-    </div>
-  );
+  const receipt = toolReceipt(agent, request);
+  return receipt ? <AgentToolReceipts agent={agent} receipts={[receipt]} answered={answered} /> : null;
 }

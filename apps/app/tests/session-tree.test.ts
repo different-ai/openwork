@@ -85,38 +85,18 @@ describe("session tree", () => {
   });
 });
 
-describe("session tree in the Feed", () => {
+describe("the sidebar lists side chats as ordinary rows", () => {
   const group = (sessions: SessionListItem[]): WorkspaceSessionGroup => ({
     workspace: { id: "ws" } as WorkspaceSessionGroup["workspace"], sessions, status: "ready",
   });
-  const context = (overrides: Partial<SessionFeedContext> = {}): SessionFeedContext => ({
+  const context = (): SessionFeedContext => ({
     pinnedIds: new Set(), attachedSideChatKeys: new Set(), selectedSessionId: null, unreadIds: new Set(), workedAtById: {},
-    placementById: {}, statusById: {}, now: 1_000, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "activity", ...overrides,
+    placementById: {}, statusById: {}, now: 1_000, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "activity",
   });
 
-  test("a nested session follows its parent instead of sorting on its own", () => {
+  test("a linked session sorts on its own like any other chat", () => {
     const sessions = [session("old", { created: 1 }), session("child", { parent: "old", kind: "sub", created: 50 }), session("new", { created: 40 })];
-    const tree = buildSessionTree(sessions);
-    const feed = buildSessionFeed([group(sessions)], context({ treeFor: () => tree }));
-    expect(feed.sections[0]?.entries.map((entry) => [entry.session.id, entry.nested?.depth ?? 0])).toEqual([["new", 0], ["old", 0], ["child", 1]]);
     expect(buildSessionFeed([group(sessions)], context()).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["child", "new", "old"]);
-  });
-
-  test("work in a nested session keeps its parent's block under Active", () => {
-    const sessions = [session("main"), session("child", { parent: "main", kind: "sub" }), session("idle")];
-    const tree = buildSessionTree(sessions);
-    const feed = buildSessionFeed([group(sessions)], context({ treeFor: () => tree, groupBy: "activity", statusById: { child: "thinking" } }));
-    expect(feed.sections.map(({ section, entries }) => [section, entries.map((entry) => entry.session.id)])).toEqual([
-      ["active", ["main", "child"]], ["inactive", ["idle"]],
-    ]);
-  });
-
-  test("an attached side chat with sessions under it keeps its row", () => {
-    const sessions = [session("side"), session("child", { parent: "side", kind: "sub" })];
-    const attached = { attachedSideChatKeys: new Set([JSON.stringify(["ws", "side"])]) };
-    expect(buildSessionFeed([group(sessions)], context(attached)).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["child"]);
-    const tree = buildSessionTree(sessions);
-    expect(buildSessionFeed([group(sessions)], context({ ...attached, treeFor: () => tree })).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["side", "child"]);
   });
 });
 

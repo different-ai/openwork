@@ -12,7 +12,7 @@ import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 export const metadata = withSocialMetadata({
   title: "Open-source Claude Desktop alternative: OpenWork",
   description:
-    "OpenWork is the free, open-source alternative to Claude Desktop for macOS, Windows, and Linux. Use Claude, OpenAI, Gemini, or local Ollama models with your own keys and MCP servers.",
+    "OpenWork is the free, open-source alternative to Claude Desktop for macOS, Windows, and Linux. Use Claude, OpenAI, Gemini, or 50+ other providers with your own keys and MCP servers.",
   alternates: {
     canonical: CLAUDE_DESKTOP_ALTERNATIVE_PATH
   },
@@ -27,7 +27,7 @@ const softwareApplicationSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork",
   description:
-    "Free, open-source alternative to Claude Desktop for macOS, Windows, and Linux. Works with 50+ model providers, Ollama local models, MCP servers, and interactive MCP Apps.",
+    "Free, open-source alternative to Claude Desktop for macOS, Windows, and Linux. Works with 50+ model providers, MCP servers, and interactive MCP Apps.",
   url: CLAUDE_DESKTOP_ALTERNATIVE_URL,
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",

@@ -46,7 +46,7 @@ export function ClaudeDesktopAlternativePage({ stars, emailDownloadLink }: Props
         <CompareSection id="compare-heading" heading="OpenWork vs Claude Desktop">
           <div className="overflow-x-auto rounded-[20px] border border-[var(--lp-border)] bg-white">
             <table className="w-full min-w-[600px] border-collapse text-left text-[15px] leading-[22px]">
-              <caption className="sr-only">OpenWork and Claude Desktop compared across platforms, models, MCP, and licensing</caption>
+              <caption className="sr-only">OpenWork and Claude Desktop compared across platforms, models, agent work, MCP, and accounts</caption>
               <thead>
                 <tr className="border-b border-[var(--lp-border)] text-[13px] font-medium text-[var(--lp-muted)]">
                   <th scope="col" className="w-[26%] px-5 py-4">Capability</th>
@@ -60,7 +60,17 @@ export function ClaudeDesktopAlternativePage({ stars, emailDownloadLink }: Props
                     <th scope="row" className="px-5 py-4 align-top font-medium text-[var(--lp-ink)]">
                       {row.capability}
                     </th>
-                    <td className="px-5 py-4 align-top text-[var(--lp-body)]">{row.claudeDesktop}</td>
+                    <td className="px-5 py-4 align-top text-[var(--lp-body)]">
+                      {row.claudeDesktop}
+                      <a
+                        href={row.claudeDesktopSource.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 block text-[13px] text-[var(--lp-muted)] underline underline-offset-4"
+                      >
+                        Source: {row.claudeDesktopSource.label}
+                      </a>
+                    </td>
                     <td className="bg-[var(--lp-tonal)] px-5 py-4 align-top text-[var(--lp-ink)]">{row.openwork}</td>
                   </tr>
                 ))}
@@ -68,16 +78,7 @@ export function ClaudeDesktopAlternativePage({ stars, emailDownloadLink }: Props
             </table>
           </div>
           <p className="mt-4 text-[13px] text-[var(--lp-muted)]">
-            Claude Desktop details from{" "}
-            <a
-              href="https://support.claude.com/en/articles/10065433-install-claude-desktop"
-              target="_blank"
-              rel="noreferrer"
-              className="underline underline-offset-4"
-            >
-              Anthropic&apos;s Claude Desktop installation guide
-            </a>
-            .
+            Claude Desktop details come from Anthropic&apos;s public documentation, linked in each row.
           </p>
           <div className="mt-6 flex flex-col gap-3">
             <LpArrowLink href={CLAUDE_COWORK_ALTERNATIVE_PATH}>

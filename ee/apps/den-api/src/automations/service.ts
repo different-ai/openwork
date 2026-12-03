@@ -31,7 +31,7 @@ import type {
 import { listSharedAutomations } from "./sharing.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { env } from "../env.js"
-import { isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
+import { automationOwnerUserId, isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
 import { listenerEventPrompt } from "../listeners/protocol.js"
 import { isListenerRunKey, listenerEventForRun } from "../listeners/repository.js"
 import { runnerStanding } from "../computer-disconnect.js"
@@ -108,6 +108,7 @@ async function requireRoutineAgentActive(scope: OwnerScope, automation: { agentI
   if (agent?.agent.state !== "active") throw new Error("personal_agent_archived")
 }
 export type AutomationRunNowOptions = AutomationPlacementOptions & {
+  listenerDelivery?: boolean
   executionTarget?: AutomationExecutionTarget
   actingMemberId?: string
   nonce?: string
@@ -370,6 +371,18 @@ export class AutomationService {
   }
 
   async create(scope: OwnerScope, definition: CreateAutomationDefinition, options: AutomationCreateOptions = {}) {
+    if (definition.schedule.kind === "event") {
+      if (!options.agent) throw new HTTPException(400, { message: "An event-only routine belongs to a Cloud agent." })
+      const userId = await automationOwnerUserId(scope)
+      const [agentsEnabled, listenersEnabled] = userId ? await Promise.all([
+        organizationFeatureEnabled(scope.organizationId, "personalAgents", { userId }),
+        organizationFeatureEnabled(scope.organizationId, "eventListeners", { userId }),
+      ]) : [false, false]
+      if (!agentsEnabled || !listenersEnabled) {
+        const missing = !agentsEnabled ? "personalAgents" : "eventListeners"
+        throw new HTTPException(404, { res: Response.json({ error: "feature_disabled", feature: missing }, { status: 404 }) })
+      }
+    }
     this.requireScheduleAllowed(scope, definition.schedule, "action" in definition ? definition.executionTarget : "desktop")
     await this.requireTargetAllowed(scope.organizationId, "action" in definition ? "cloud" : "desktop")
     if ("action" in definition) {
@@ -413,6 +426,9 @@ export class AutomationService {
     if (!current) return null
     const currentTarget = current.revision.executionTarget ?? "desktop"
     const nextTarget = changes.executionTarget ?? currentTarget
+    if (changes.schedule && (changes.schedule.kind === "event") !== (current.revision.schedule.kind === "event")) {
+      throw new HTTPException(400, { message: "Create a separate routine to change between events and a timer." })
+    }
     this.requireScheduleAllowed(scope, changes.schedule ?? current.revision.schedule, nextTarget, current.revision.schedule)
     const moved = nextTarget !== currentTarget
     const nextAction = changes.action ?? current.revision.action
@@ -491,6 +507,9 @@ export class AutomationService {
   async runNow(scope: OwnerScope, automationId: string, options: AutomationRunNowOptions = {}): Promise<AutomationRun | null> {
     const current = await this.get(scope, automationId)
     if (!current || current.automation.state === "archived") return null
+    if (current.revision.schedule.kind === "event" && !options.listenerDelivery) throw new HTTPException(409, { message: "This routine runs only on listener events." })
+    const scheduleSuspended = current.automation.agentId && current.automation.needsAttentionReason?.code === "owner_membership_lost"
+    if (scheduleSuspended && options.listenerDelivery) throw new Error("automation_not_active")
     const actingMemberId = current.automation.agentId ? options.actingMemberId ?? scope.ownerMemberId : undefined
     const sharedRun = actingMemberId !== undefined && actingMemberId !== scope.ownerMemberId
     const actorScope = actingMemberId ? { ...scope, ownerMemberId: actingMemberId } : scope
@@ -507,7 +526,7 @@ export class AutomationService {
       if (target === "cloud") await this.requireCloudRuntimeAccess(actorScope)
     }
     const revision = { ...current.revision, executionTarget: target }
-    let blocked = sharedRun ? null : current.automation.needsAttentionReason
+    let blocked = sharedRun || scheduleSuspended ? null : current.automation.needsAttentionReason
     if (current.revision.action?.kind === "saved_script") {
       if (!await isActiveAutomationOwner(scope)) throw new Error("automation_owner_inactive")
     } else if (!blocked) {
@@ -546,6 +565,7 @@ export class AutomationService {
       revision,
       trigger: "manual",
       actingMemberId,
+      listenerDelivery: options.listenerDelivery,
       scheduledFor: null,
       nonce: options.nonce ?? randomUUID(),
       leaseOwner: schedulerOwner,
@@ -553,6 +573,11 @@ export class AutomationService {
       claimDeadlineMs: AUTOMATION_MANUAL_CLAIM_WINDOW_MS,
       now: claimedAt,
     }).catch((error: unknown) => {
+      if (!options.listenerDelivery && error instanceof Error && error.message === "automation_ownership_changed") {
+        throw new HTTPException(409, { message: error.message, res: Response.json({
+          error: error.message, message: "This routine changed owners. Refresh and try again.",
+        }, { status: 409 }) })
+      }
       if (error instanceof Error && error.message === "personal_agent_run_queue_full") {
         throw new HTTPException(409, { message: error.message, res: Response.json({
           error: error.message, message: "This agent already has several runs waiting. Try again when one finishes.",
@@ -577,13 +602,13 @@ export class AutomationService {
 
   async getRun(scope: OwnerScope, runId: string, options: Pick<Parameters<typeof automationRepository.getRunReceipt>[0], "actingMemberId" | "includeOwnerRuns" | "agentId"> = {}) {
     if (!isDenTypeId("automationRun", runId)) return null
-    return automationRepository.getRunReceipt({ ...scope, runId, ...options })
+    const receipt = await automationRepository.getRunReceipt({ ...scope, runId, ...options })
+    return receipt && readableBy(scope, receipt.revision.schedule) ? receipt : null
   }
 
   async cancelRun(scope: OwnerScope, runId: string): Promise<AutomationRun | null> {
     const now = Date.now()
-    const atomicCancellation = await organizationFeatureEnabled(scope.organizationId, "automationAtomicCancellation", { userId: scope.userId })
-    const run = await automationRepository.requestCancellation({ ...scope, runId, now, atomicCancellation })
+    const run = await automationRepository.requestCancellation({ ...scope, runId, now, atomicCancellation: true })
     if (run?.status === "cancelled") await recordAutomationRunCompleted({ runId: run.id, terminalAt: now, actor: { kind: "owner" } })
     return run
   }
@@ -646,7 +671,7 @@ export class AutomationService {
         now,
       })
     } catch (error) {
-      if (error instanceof Error && error.message === "automation_not_active") return null
+      if (error instanceof Error && ["automation_not_active", "automation_owner_inactive", "automation_ownership_changed"].includes(error.message)) return null
       throw error
     }
     if (claim.kind !== "duplicate") await recordAutomationRunStarted(claim.run.id)
@@ -1035,8 +1060,9 @@ export class AutomationService {
     const action = claimed.revision.action
     if (action?.kind !== "agent") return
     const fromListener = claimed.run.trigger === "manual" && isListenerRunKey(claimed.run.idempotencyKey)
-    const listenerEvent = fromListener ? await listenerEventForRun(claimed.run.idempotencyKey) : null
-    if (fromListener && !listenerEvent) {
+    const eventOnly = claimed.revision.schedule.kind === "event"
+    const listenerEvent = fromListener ? await listenerEventForRun(claimed.run.idempotencyKey, eventOnly ? claimed.automation : undefined) : null
+    if ((fromListener || eventOnly) && !listenerEvent) {
       await this.completeCloud({
         automationId: claimed.automation.id, runId: claimed.run.id, leaseOwner, status: "cancelled",
         resultSummary: "The listener or its event is no longer available.", updateArtifactState: false,
@@ -1149,7 +1175,7 @@ export class AutomationService {
       }) } : preamble.length ? { ...taskAction, instructions: [...preamble, taskAction.instructions].join("\n") } : taskAction
       const mcpScopes = agentRun?.mcpScopes ?? (toolPermissions ? [automationRunScope(claimed.run.id)] : [])
       const state = await automationRepository.cloudRunState(claimed.run.id)
-      if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: ["personalAgents"] })
+      if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: eventOnly ? ["personalAgents", "eventListeners"] : ["personalAgents"] })
       result = await executor({
         organizationId,
         ownerMemberId: memberId,

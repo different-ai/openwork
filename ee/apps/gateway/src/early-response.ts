@@ -13,6 +13,7 @@ export type EarlyResponseOptions = {
   headers: Record<string, string>
   onCommit?(): void
   onCancel?(): void
+  onFailure?(): void
 }
 
 const encoder = new TextEncoder()
@@ -63,6 +64,7 @@ function heldStream(options: EarlyResponseOptions): ReadableStream<Uint8Array> {
           reader = response.body.getReader()
           return
         }
+        try { options.onFailure?.() } catch {}
         const status = response === null ? 502 : response.ok ? 502 : response.status
         const payload = response === null ? null : response.ok ? (await response.body?.cancel().catch(() => {}), null) : await readErrorPayload(response)
         controller.enqueue(encoder.encode(earlyErrorEvent(options.protocol, status, payload)))

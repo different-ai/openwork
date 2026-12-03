@@ -27,7 +27,6 @@ import { checkFixedWindowRateLimit, checkRateLimit } from "../../utils/rate-limi
 import type { OrgRouteVariables } from "./shared.js"
 
 const PATH = "/v1/managed-deployments"
-const GOOGLE_CLOUD_FEATURE = "managedGoogleCloudDeployments" as const
 export const RUN_LIFETIME_MS = 3 * 60 * 60 * 1000
 const MAX_HEARTBEAT_BYTES = 16_384
 export const deploymentParam = z.object({ deploymentId: z.string().uuid() })
@@ -178,8 +177,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       const org = c.get("organizationContext")
       if (!org) return c.json({ error: "organization_not_found" }, 404)
       const aws = releaseReadiness("aws")
-      const gcpEnabled = await organizationFeatureEnabled(org.organization.id, GOOGLE_CLOUD_FEATURE)
-      const gcp = gcpEnabled ? releaseReadiness("gcp") : { provider: "gcp", available: false, version: null, reason: "feature_disabled" }
+      const gcp = releaseReadiness("gcp")
       return c.json(managedDeploymentConfigurationSchema.parse({
         providers: [
           aws,
@@ -220,10 +218,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       const id = randomUUID()
       const created = await db.transaction(async (tx) => {
         if (!await organizationFeatureEnabled(org.organization.id, "managedDeployments", { database: tx, lock: "share", userId: org.currentMember.userId })) return launchError("feature_disabled", 404)
-        if (body.provider === "gcp") {
-          if (!await organizationFeatureEnabled(org.organization.id, GOOGLE_CLOUD_FEATURE, { database: tx, lock: "share" })) return launchError("feature_disabled", 404)
-          if (!gcpRelease()) return { error: "release_not_configured", status: 503 } as const
-        }
+        if (body.provider === "gcp" && !gcpRelease()) return { error: "release_not_configured", status: 503 } as const
         let target: Record<string, unknown> = body.target
         if (body.provider === "aws") {
           try {
@@ -278,7 +273,6 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
         const [row] = await tx.select().from(ManagedDeploymentTable).where(and(eq(ManagedDeploymentTable.id, id), eq(ManagedDeploymentTable.org_id, org.organization.id))).limit(1).for("update")
         if (!row) return { error: "deployment_not_found", status: 404 } as const
         if (!await organizationFeatureEnabled(org.organization.id, "managedDeployments", { database: tx, lock: "share", userId: org.currentMember.userId })) return { error: "feature_disabled", status: 404 } as const
-        if (row.provider === "gcp" && !await organizationFeatureEnabled(row.org_id, GOOGLE_CLOUD_FEATURE, { database: tx, lock: "share" })) return launchError("feature_disabled", 404)
         if ((assistants || runtimeProfile) && row.provider !== "aws") return launchError("assistants_aws_only", 400)
         const storedTarget = row.provider === "aws" ? awsTarget(row) : null
         const changedTarget = storedTarget && (assistants || runtimeProfile) ? awsTargetSchema.safeParse({
@@ -334,7 +328,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       const [run] = await db.select().from(ManagedDeploymentRunTable).where(and(eq(ManagedDeploymentRunTable.id, runId), eq(ManagedDeploymentRunTable.deployment_id, deploymentId))).limit(1)
       if (!row || !run || row.active_run_id !== run.id || (row.provider !== "aws" && row.provider !== "gcp")) return c.json({ error: "deployment_not_found" }, 404)
       if (run.state !== "awaiting_approval" || run.expires_at < new Date()) return c.json({ error: "deployment_run_conflict" }, 409)
-      if (row.provider === "gcp" && !await organizationFeatureEnabled(row.org_id, GOOGLE_CLOUD_FEATURE)) return c.json({ error: "feature_disabled" }, 404)
+      if (row.provider === "gcp" && !await organizationFeatureEnabled(row.org_id, "managedDeployments")) return c.json({ error: "feature_disabled" }, 404)
       const retryAfter = await checkRateLimit(`managed-enroll:${runId}`, 10, 60_000, Date.now())
       if (retryAfter !== null) {
         c.header("Retry-After", String(retryAfter))
@@ -360,7 +354,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
         if (!deployment || deployment.active_run_id !== runId) return null
         const [current] = await tx.select().from(ManagedDeploymentRunTable).where(eq(ManagedDeploymentRunTable.id, runId)).limit(1).for("update")
         if (!current || current.state !== "awaiting_approval" || current.expires_at < new Date()) return null
-        if (deployment.provider === "gcp" && !await organizationFeatureEnabled(deployment.org_id, GOOGLE_CLOUD_FEATURE, { database: tx, lock: "share" })) return "feature_disabled" as const
+        if (deployment.provider === "gcp" && !await organizationFeatureEnabled(deployment.org_id, "managedDeployments", { database: tx, lock: "share" })) return "feature_disabled" as const
         if (current.kind === "configure" && !approvalClaimed(current) && !await organizationFeatureEnabled(deployment.org_id, "managedDeployments", { database: tx, lock: "share", userId: configurationChangeRecord(current).requestedBy.userId })) {
           await withdrawConfigurationChange(tx, deployment, current)
           return null

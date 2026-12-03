@@ -1,21 +1,23 @@
 import type { CompareCard } from "./compare";
 import { capabilityMarkdown } from "./cowork-capabilities";
-import type { FaqEntry } from "./faq";
+import { faqMarkdown, type FaqEntry } from "./faq";
 
 export const CLAUDE_COWORK_ALTERNATIVE_PATH = "/alternatives/claude-cowork";
 export const CLAUDE_COWORK_ALTERNATIVE_URL = `https://openworklabs.com${CLAUDE_COWORK_ALTERNATIVE_PATH}`;
 export const MIGRATION_GUIDE_PATH = "/docs/start-here/migrate-from-claude-cowork";
 
+export const CLAUDE_COWORK_AVAILABILITY_SOURCE = "https://support.claude.com/en/articles/13345190-get-started-with-cowork";
+
 export const claudeCoworkAlternativeHeading = "The free, open-source alternative to Claude Cowork";
 
 export const claudeCoworkAlternativeAnswer =
-  "Any model, your own keys, files that stay on your machine. Free for macOS, Windows, and Linux.";
+  "Any model, your own keys. Free for macOS, Windows, and Linux.";
 
 export const alternativeCards: CompareCard[] = [
   {
     icon: "cpu",
-    title: "Run local models with Ollama or LM Studio",
-    link: { label: "Add a local model", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
+    title: "Use Claude, GPT, Gemini, or any of 50+ providers",
+    link: { label: "Add a custom model", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
   },
   {
     icon: "key",
@@ -169,20 +171,20 @@ export const recentWork: RecentWork[] = [
 export const claudeCoworkAlternativeFaq: FaqEntry[] = [
   {
     question: "What are the best Claude Cowork alternatives?",
-    answer: `OpenWork, ${otherAlternatives.map((item) => item.name).join(", ")}. OpenWork, Eigent, and CoWork OS are open source and run on your own machine; Copilot Cowork, ChatGPT Work, and Gemini Spark come with a suite you may already pay for; Dust and Lindy are hosted assistants.`
+    answer: `OpenWork, ${otherAlternatives.map((item) => item.name).join(", ")}. OpenWork, Eigent, and CoWork OS are open-source desktop apps; Copilot Cowork, ChatGPT Work, and Gemini Spark come with a suite you may already pay for; Dust and Lindy are hosted assistants.`
   },
   {
     question: "Is there a free alternative to Claude Cowork?",
     answer: "Yes. OpenWork is a free, open-source desktop app for macOS, Windows, and Linux."
   },
   {
-    question: "Is there a Claude Cowork alternative for Windows?",
+    question: "Is there a Claude Cowork for Windows?",
     answer:
-      "Yes. OpenWork ships a native Windows desktop installer alongside macOS and Linux. Claude Cowork also supports Windows 10 and 11 on paid Claude plans, while OpenWork is free, open source, and works with Claude, OpenAI, Gemini, or local Ollama models using your own keys."
-  },
-  {
-    question: "Does OpenWork work with local models?",
-    answer: "Yes. Use Ollama, LM Studio, or any OpenAI-compatible server, and nothing leaves your computer."
+      "Yes. Anthropic's help center says Claude Cowork runs in Claude Desktop for Windows, as well as macOS and Linux (beta), on paid Claude plans: Pro, Max, Ultra, Team, and Enterprise. If you want a free, open-source desktop app instead, OpenWork has a Windows installer for x64 and ARM64.",
+    links: [
+      { label: "Download OpenWork for Windows", href: "/download" },
+      { label: "Source: Get started with Claude Cowork (Anthropic)", href: CLAUDE_COWORK_AVAILABILITY_SOURCE }
+    ]
   },
   {
     question: "Can I use my own API key or AI gateway?",
@@ -194,7 +196,7 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
   },
   {
     question: "Do my files stay on my computer?",
-    answer: "Yes. In desktop mode files stay local and prompts go straight to the provider you pick."
+    answer: "Yes. In desktop mode files stay on your computer and prompts go straight to the provider you pick."
   },
   {
     question: "How do I migrate from Claude Cowork?",
@@ -238,7 +240,7 @@ The page includes a calculator comparing Claude Team, Claude Enterprise, and Ope
 
 ## FAQ
 
-${claudeCoworkAlternativeFaq.map((entry) => `### ${entry.question}\n${entry.answer}`).join("\n\n")}
+${faqMarkdown(claudeCoworkAlternativeFaq)}
 
 ## Next steps
 

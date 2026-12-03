@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -152,14 +152,20 @@ test("native toolchain changes invalidate the cache and failed detection stops t
 test("total packaging timing preserves success and failure exit codes", () => {
   fixture(({ directory }) => {
     writeFileSync(join(directory, "pnpm"), '#!/bin/bash\nexit "$PACKAGE_EXIT"\n', { mode: 0o755 });
+    const stamps = join(directory, "stamps");
+    writeFileSync(join(directory, "node"), `#!/bin/bash\necho "$*" >> "${stamps}"\n`, { mode: 0o755 });
     const summary = join(directory, "summary");
     for (const status of [0, 37]) {
+      rmSync(stamps, { force: true });
       const result = spawnSync("bash", ["-c", stepScript("Package Electron alpha (macOS, signed + notarized)", macBuild)], {
         encoding: "utf8", env: {
           ...process.env, PATH: `${directory}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: summary, PACKAGE_EXIT: String(status),
         },
       });
       assert.equal(result.status, status, result.stderr);
+      const stamped = existsSync(stamps) ? readFileSync(stamps, "utf8") : "";
+      if (status === 0) assert.match(stamped, /--stamp-macos-manifests apps\/desktop\/dist-electron/);
+      else assert.equal(stamped, "");
       assert.match(result.stdout, new RegExp(`total_seconds=\\d+ exit_code=${status}`));
       assert.ok(readFileSync(summary, "utf8").includes(`(exit ${status})`));
     }

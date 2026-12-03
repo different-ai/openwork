@@ -27,6 +27,41 @@ export const CHECKS = [
     fix: "Build the embedded server's runtime dependencies before staging them for packaging.",
   },
   {
+    name: "desktop-electron",
+    command: [
+      "node",
+      "--test",
+      "apps/desktop/electron/media-permissions.test.mjs",
+      "apps/desktop/electron/floating-view-window.test.mjs",
+      "apps/desktop/electron/context-menu.test.mjs",
+      "apps/desktop/electron/client-certificates.test.mjs",
+      "apps/desktop/electron/desktop-analytics.test.mjs",
+      "apps/desktop/electron/computer-diagnostics.test.mjs",
+      "scripts/release/verify-macos-manifest-min-os.test.mjs",
+    ],
+    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+  },
+  {
+    name: "desktop-update-policy-contract",
+    command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
+    fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
+  },
+  {
+    name: "desktop-updater",
+    command: ["pnpm", "--dir", "apps/desktop", "test:updater"],
+    fix: "Restore desktop updater enforcement for managed policy, activation grace and native update boundaries.",
+  },
+  {
+    name: "desktop-update-cache",
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--conditions=development", "--test", "test/desktop-update-mode-cache.test.ts"],
+    fix: "Restore authenticated policy refresh and offline fallback behavior across session and organization changes.",
+  },
+  {
+    name: "desktop-updater-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/electron-updater-managed.test.tsx", "tests/electron-updater-check-now.test.ts", "tests/electron-updater-install-policy.test.ts"],
+    fix: "Restore the renderer's managed and pending states, update checks, and restart controls.",
+  },
+  {
     name: "demo-desktops-types",
     command: ["pnpm", "exec", "tsc", "-p", "scripts/demo/tsconfig.json"],
     fix: "Fix the demo launcher type errors; do not silence or cast them away.",
@@ -40,6 +75,11 @@ export const CHECKS = [
     name: "browser-secrets",
     command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs", "apps/desktop/electron/private-value-standing.test.mjs"],
     fix: "Fix the secret isolation, approval or redaction regression above before enabling browser secret handles or private values.",
+  },
+  {
+    name: "computer-local-diagnostics",
+    command: ["node", "--conditions=development", "--test", "apps/desktop/electron/computer-local-diagnostics.test.mjs"],
+    fix: "Fix the computer-use log regression above; never let a helper line that is not a declared event reach the file.",
   },
   {
     name: "node-source-imports",

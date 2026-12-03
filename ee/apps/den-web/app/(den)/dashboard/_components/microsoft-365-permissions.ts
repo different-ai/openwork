@@ -1,4 +1,3 @@
-import type { FeatureKey } from "@openwork/features";
 import {
   MICROSOFT_365_DEFAULT_FEATURES,
   type Microsoft365Feature,
@@ -11,7 +10,6 @@ export type Microsoft365Permission = {
   label: string;
   scope: string;
   detail?: string;
-  requiresFeature?: FeatureKey;
 };
 
 export type Microsoft365PermissionGroup = {
@@ -84,7 +82,6 @@ export const MICROSOFT_365_PERMISSION_GROUPS: readonly Microsoft365PermissionGro
         label: "Look up people in your organization",
         scope: "User.ReadBasic.All",
         detail: "Finds colleagues by name and returns their name and email address.",
-        requiresFeature: "microsoft365ReadResources",
       },
     ],
   },
@@ -103,28 +100,24 @@ export const MICROSOFT_365_PERMISSION_GROUPS: readonly Microsoft365PermissionGro
         label: "Read Teams meeting transcripts",
         scope: "OnlineMeetings.Read + OnlineMeetingTranscript.Read.All",
         detail: "Reads the transcript of a Teams meeting on the member's calendar. Also needs calendar read. Needs admin consent.",
-        requiresFeature: "teamsMeetingTranscripts",
       },
       {
         key: "teamsChannelList",
         label: "List teams and channels",
         scope: "Team.ReadBasic.All + Channel.ReadBasic.All",
         detail: "Lists the teams the member belongs to and their channel names. It does not read channel messages.",
-        requiresFeature: "microsoft365ReadResources",
       },
       {
         key: "teamsChannelRead",
         label: "Read Teams channel messages",
         scope: "Team.ReadBasic.All + Channel.ReadBasic.All + ChannelMessage.Read.All",
         detail: "Reads posts and thread replies in Teams channels the member can open. Needs admin consent.",
-        requiresFeature: "microsoft365CollaborationTools",
       },
       {
         key: "teamsChannelSend",
         label: "Send Teams channel messages",
         scope: "Team.ReadBasic.All + Channel.ReadBasic.All + ChannelMessage.Send",
         detail: "Posts messages and thread replies in Teams channels after explicit confirmation.",
-        requiresFeature: "microsoft365CollaborationTools",
       },
     ],
   },

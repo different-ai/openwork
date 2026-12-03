@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { readFile, rm, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
 import { join, normalize, sep } from "node:path";
 import { promisify } from "node:util";
 import { quitDesktop } from "@openwork/behaviors";
@@ -144,27 +146,111 @@ export async function bundleVersion(bundle: string): Promise<string> {
   return stdout.trim();
 }
 
+const DIRECT_CONTENTS_WRITE_DOMAIN = "com.differentai.openwork";
+const DIRECT_CONTENTS_WRITE_KEY = "SquirrelMacEnableDirectContentsWrite";
+
+async function readDirectContentsWriteDefault(): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("/usr/bin/defaults", [
+      "read",
+      DIRECT_CONTENTS_WRITE_DOMAIN,
+      DIRECT_CONTENTS_WRITE_KEY,
+    ]);
+    return stdout.trim();
+  } catch {
+    return null;
+  }
+}
+
+async function deleteDirectContentsWriteDefault(): Promise<void> {
+  await execFileAsync("/usr/bin/defaults", [
+    "delete",
+    DIRECT_CONTENTS_WRITE_DOMAIN,
+    DIRECT_CONTENTS_WRITE_KEY,
+  ]).catch(() => undefined);
+}
+
+async function restoreDirectContentsWriteDefault(previous: string | null): Promise<void> {
+  if (previous === null) {
+    await deleteDirectContentsWriteDefault();
+    return;
+  }
+  const flag = previous === "1" || previous.toLowerCase() === "true" || previous.toLowerCase() === "yes" ? "YES" : "NO";
+  await execFileAsync("/usr/bin/defaults", [
+    "write",
+    DIRECT_CONTENTS_WRITE_DOMAIN,
+    DIRECT_CONTENTS_WRITE_KEY,
+    "-bool",
+    flag,
+  ]).catch(() => undefined);
+}
+
+function shipItLogPaths(profileDir: string): string[] {
+  const dirs = [
+    join(homedir(), "Library/Caches/com.differentai.openwork.ShipIt"),
+    join(profileDir, "home/Library/Caches/com.differentai.openwork.ShipIt"),
+  ];
+  return dirs.flatMap((dir) => ["ShipIt_stderr.log", "ShipIt_stdout.log"].map((file) => join(dir, file)));
+}
+
+async function captureFileOffsets(paths: string[]): Promise<Map<string, number>> {
+  const offsets = new Map<string, number>();
+  for (const filePath of paths) {
+    offsets.set(filePath, await stat(filePath).then((info) => info.size, () => 0));
+  }
+  return offsets;
+}
+
+async function readAppendedShipItLogs(offsets: Map<string, number>): Promise<string> {
+  const chunks: string[] = [];
+  for (const [filePath, startOffset] of offsets) {
+    const bytes = await readFile(filePath).catch(() => null);
+    if (!bytes || bytes.length === 0) continue;
+    const slice = bytes.length >= startOffset ? bytes.subarray(startOffset) : bytes;
+    if (slice.length > 0) chunks.push(slice.toString("utf8"));
+  }
+  return chunks.join("\n");
+}
+
 export async function packagedUpdateInstallWorld(seed: Seed) {
   if (process.platform !== "darwin") throw new SkipError("run on darwin");
   const binary = process.env.OPENWORK_EVAL_ELECTRON_BINARY?.trim();
   if (!binary) throw new SkipError("set OPENWORK_EVAL_ELECTRON_BINARY");
   const feedDir = process.env.OPENWORK_EVAL_UPDATE_FEED_DIR?.trim();
   if (!feedDir) throw new SkipError("set OPENWORK_EVAL_UPDATE_FEED_DIR");
-  if (!appBundleOf(binary)) throw new Error(`OPENWORK_EVAL_ELECTRON_BINARY is not inside an .app bundle: ${binary}`);
+  const sourceBundle = appBundleOf(binary);
+  if (!sourceBundle) throw new Error(`OPENWORK_EVAL_ELECTRON_BINARY is not inside an .app bundle: ${binary}`);
+  const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
+  const { extractFile } = requireDesktop("@electron/asar");
+  const { buildEpoch } = JSON.parse(extractFile(join(sourceBundle, "Contents/Resources/app.asar"), join("electron", "generated", "openwork-build-info.json")).toString("utf8"));
+  if (typeof buildEpoch !== "string" || !Number.isFinite(Date.parse(buildEpoch)) || new Date(buildEpoch).toISOString() !== buildEpoch) {
+    throw new Error("The installed build must contain a valid packaged build timestamp");
+  }
+  const buildTime = Date.parse(buildEpoch);
 
   const updateVersion = await feedVersion(feedDir);
+  const previousDirectContentsWrite = await readDirectContentsWriteDefault();
+  await deleteDirectContentsWriteDefault();
+  const afterReset = await readDirectContentsWriteDefault();
+  if (afterReset !== null) {
+    throw new Error(`Could not clear ${DIRECT_CONTENTS_WRITE_KEY} before update test (still ${afterReset}).`);
+  }
   const feedRequests: ServedRequest[] = [];
   const denRequests: ServedRequest[] = [];
-  const feed = await serveFeed(feedDir, feedRequests);
+  const feed = await serveFeed(feedDir, feedRequests).catch(async (error: unknown) => {
+    await restoreDirectContentsWriteDefault(previousDirectContentsWrite);
+    throw error;
+  });
   const den = await serveDen(updateVersion, denRequests).catch(async (error: unknown) => {
     await close(feed.server);
+    await restoreDirectContentsWriteDefault(previousDirectContentsWrite);
     throw error;
   });
 
   const owned: string[] = [];
   const launches: UpdateLaunch[] = [];
   const host = localHost();
-  const activatedAt = new Date().toISOString();
+  const activatedAt = new Date(buildTime - 1).toISOString();
   const installRoot = seed.tmpPath("packaged-update-install-bundle");
   owned.push(installRoot);
   const installedBinary = await pristineCopy(binary, installRoot);
@@ -173,14 +259,23 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
   const profileRoot = seed.tmpPath("packaged-update-install-profile");
   owned.push(profileRoot);
   const profileDir = join(profileRoot, "profile");
+  const shipItLogOffsets = await captureFileOffsets(shipItLogPaths(profileDir));
   const bootstrap: NonNullable<ElectronSurfaceOptions["bootstrap"]> = {
-    baseUrl: den.url,
-    apiBaseUrl: den.url,
+    baseUrl: den.url.replace("127.0.0.1", "localhost"),
+    apiBaseUrl: `${den.url}/api/den`,
     requireSignin: true,
-    enterpriseActivation: { activatedAt, denBaseUrl: den.url },
+    enterpriseActivation: { activatedAt, denBaseUrl: den.url.replace("127.0.0.1", "localhost") },
   };
 
-  async function launch(seedBootstrap: boolean): Promise<UpdateLaunch> {
+  const runtimeDb = join(profileRoot, "runtime.sqlite");
+  async function cacheDenMode(mode: "in_app" | "managed") {
+    await mkdir(profileRoot, { recursive: true });
+    const file = `${runtimeDb}.desktop-update-mode.json`;
+    await writeFile(`${file}.tmp`, JSON.stringify({ origin: den.url, organizationId: "fixture-org", memberId: "fixture-member", mode, verified: true }));
+    await rename(`${file}.tmp`, file);
+  }
+  async function launch(seedBootstrap: boolean, denMode: "in_app" | "managed" | null = null, freshActivation = false): Promise<UpdateLaunch> {
+    if (denMode) await cacheDenMode(denMode);
     const name = `packaged-update-install-${launches.length + 1}`;
     // The host appends every launch on this profile to one log; read only this launch's part.
     const logPath = join(profileDir, "electron.log");
@@ -189,12 +284,13 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
       profile: "fresh",
       profileDir,
       prepareSharedResources: false,
-      ...(seedBootstrap ? { bootstrap } : {}),
+      ...(seedBootstrap ? { bootstrap: freshActivation ? { ...bootstrap, enterpriseActivation: { activatedAt: new Date(buildTime + 1).toISOString(), denBaseUrl: bootstrap.baseUrl } } : bootstrap } : {}),
       env: {
         OPENWORK_DEV_MODE: "0",
         OPENWORK_ELECTRON_START_URL: "",
         ELECTRON_START_URL: "",
         OPENWORK_EVAL_UPDATE_FEED_URL: feed.url,
+        OPENWORK_RUNTIME_DB: runtimeDb,
       },
     }));
     const log = handle.meta?.log ?? logPath;
@@ -243,12 +339,16 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
   return {
     updateVersion,
     activatedAt,
-    denUrl: den.url,
+    buildEpoch,
+    denUrl: bootstrap.baseUrl,
     feedUrl: feed.url,
     installedBundle,
     feedRequests: () => [...feedRequests],
     denRequests: () => [...denRequests],
     bundleVersion: () => bundleVersion(installedBundle),
+    cacheDenMode,
+    directContentsWriteDefault: () => readDirectContentsWriteDefault(),
+    shipItLogs: () => readAppendedShipItLogs(shipItLogOffsets),
     /** First launch writes the activated bootstrap; later launches boot what the product persisted. */
     launch,
     /** Squirrel's ShipIt applies the staged bundle after the app exits; wait for it to finish. */
@@ -262,6 +362,7 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
         }
       }
       await waitForShipItIdle(60_000);
+      await restoreDirectContentsWriteDefault(previousDirectContentsWrite);
       await Promise.all([close(feed.server), close(den.server)]);
       for (const path of owned) await rm(path, { recursive: true, force: true }).catch(() => undefined);
     },

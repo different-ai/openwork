@@ -26,6 +26,23 @@ export function LandingFaq({ entries = homeFaq, tone = "home" }: LandingFaqProps
             </dt>
             <dd className="text-[15px] leading-7 text-[var(--lp-body)]">
               {entry.answer}
+              {entry.links?.length ? (
+                <span className="mt-3 flex flex-col gap-2">
+                  {entry.links.map((link) => {
+                    const external = !link.href.startsWith("/");
+                    return (
+                      <a
+                        key={link.href}
+                        href={link.href}
+                        className="text-[15px] font-medium text-[var(--lp-ink)] underline underline-offset-4"
+                        {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
+                      >
+                        {link.label}
+                      </a>
+                    );
+                  })}
+                </span>
+              ) : null}
             </dd>
           </div>
         ))}

@@ -51,9 +51,9 @@ export const auditServiceActionDeclarations = [
   },
   {
     action: "mcp_event.subscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_event_subscription", idFrom: null }, origin: "mcp",
-    external: "connected MCP server (events/subscribe)",
+    external: "connected MCP server (events/subscribe, or events/poll when the event is only polled)",
     tools: ["subscribe_mcp_event"], callSites: ["src/mcp-events/tools.ts:subscribe"],
-    notes: `Thread-bound finite webhook subscription; callback secret and filters are never audit fields. ${MCP_PRINCIPAL}`,
+    notes: `Thread-bound finite subscription, delivered by webhook or by polling; callback secret and filters are never audit fields. ${MCP_PRINCIPAL}`,
   },
   {
     action: "mcp_event.unsubscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_event_subscription", idFrom: null }, origin: "mcp",
@@ -109,6 +109,11 @@ export const auditServiceActionDeclarations = [
     tools: ["execute_capability cloud-coding:start"], callSites: ["src/cloud-coding/mcp/capabilities.ts:cloudCodingSource.execute"],
     jobOutcome: "The member's existing computer can set up the task. The cloud_coding.task.started change records its task, repository, base branch, surface and conversation.",
     notes: MCP_PRINCIPAL,
+  },
+  {
+    action: "cloud_coding.task.finish", kind: "cloud_coding.management", class: "tenant_change", resource: { type: "cloud_coding_task", idFrom: "taskId argument (validated typeid)" }, origin: "mcp",
+    tools: ["execute_capability cloud-coding:finish"], callSites: ["src/cloud-coding/mcp/capabilities.ts:cloudCodingSource.execute → finishCloudCodingTask"],
+    notes: `Closes the member's own created or running task that ended with nothing to push and ends its credentials; the cloud_coding.task.finished change records the status change. ${MCP_PRINCIPAL}`,
   },
   {
     action: "remote_session.create", kind: "remote_session.execution", class: "tenant_job", resource: { type: "remote_session", idFrom: null }, origin: "mcp",

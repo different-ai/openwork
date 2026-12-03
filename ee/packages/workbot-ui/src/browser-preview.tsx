@@ -2,9 +2,10 @@
 
 import { Dialog } from "@base-ui/react/dialog";
 import { ArtifactHostProvider, ArtifactView, artifactLink, artifactTitle, type ArtifactHostAdapter } from "@openwork/artifacts";
+import { RemoteDesktopHostProvider } from "@openwork/remote-desktop";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
-import { WorkbotComputer } from "./computer";
+import { useWorkbotRemoteDesktopAdapter, WorkbotComputer } from "./computer";
 import { downloadWorkbotFile, inChat, useStopWorkbot, useWorkbotChat, type WorkbotAttachment } from "./data";
 import { computerViews, hostFetch, useRetainedSurface, workbotHost } from "./host";
 import { WorkbotMarkdown } from "./markdown";
@@ -85,6 +86,7 @@ function useWorkbotArtifactAdapter(chat: string | null): ArtifactHostAdapter {
 export function BrowserExperience({ children }: { children: ReactNode }) {
   const chat = useWorkbotChat();
   const artifactAdapter = useWorkbotArtifactAdapter(chat);
+  const desktopAdapter = useWorkbotRemoteDesktopAdapter(chat);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [context, setContext] = useState<WorkbotViewContext | null>(null);
@@ -132,6 +134,7 @@ export function BrowserExperience({ children }: { children: ReactNode }) {
   const openFileId = surface.open ? file?.id ?? null : null;
   const label = task ? (view === "computer" ? "Computer preview" : "Browser preview") : file ? artifactTitle(file) : "Preview";
   return <BrowserPreviewContext.Provider value={{ open, update, visible: surface.open && task !== null, panelOpen, file, updateFile, context: surface.open && task && view === "browser" ? context : null, includeContext, setIncludeContext }}>
+    <RemoteDesktopHostProvider adapter={desktopAdapter}>
     <ArtifactHostProvider adapter={artifactAdapter} openFile={openFile} openFileId={openFileId}>
     <OpenFileContext.Provider value={openFile}>
     <OpenFileIdContext.Provider value={openFileId}>
@@ -158,5 +161,6 @@ export function BrowserExperience({ children }: { children: ReactNode }) {
     </OpenFileIdContext.Provider>
     </OpenFileContext.Provider>
     </ArtifactHostProvider>
+    </RemoteDesktopHostProvider>
   </BrowserPreviewContext.Provider>;
 }

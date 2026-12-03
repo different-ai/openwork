@@ -8,7 +8,7 @@ import {
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { bootDen, field, list, summary, text } from "./harness.js"
 
-const feature = "managedGoogleCloudDeployments"
+const feature = "managedDeployments"
 const path = "/v1/managed-deployments"
 const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "cloud",
@@ -53,12 +53,12 @@ async function launch(request: typeof owner, input: typeof gcp | typeof aws) {
   return { id, runId: text(field(response.body, "deployment", "run", "id"), "run id"), handoff: field(response.body, "handoff", "action") }
 }
 
-test("readiness and creation require organization approval and a configured Google Cloud installer; AWS stays available", async () => {
+test("readiness and creation require managedDeployments and a configured Google Cloud installer", async () => {
+  assert.equal((await den.setFeature(pilot.orgId, feature, false)).status, 200)
+  assert.equal((await den.setFeature(other.orgId, feature, false)).status, 200)
   process.env.DEN_MANAGED_DEPLOYMENT_GCP_RELEASE = gcpRelease
-  assert.deepEqual((await configuration(owner)).find((entry) => entry.provider === "gcp"), {
-    provider: "gcp", available: false, version: null, reason: "feature_disabled",
-  })
-  assertRefused(await owner("POST", path, gcp), 404, "feature_disabled")
+  assert.equal((await owner("GET", `${path}/configuration`)).status, 404)
+  assert.equal((await owner("POST", path, gcp)).status, 404)
   const enabled = await den.setFeature(pilot.orgId, feature, true)
   assert.equal(enabled.status, 200, summary(enabled))
   delete process.env.DEN_MANAGED_DEPLOYMENT_GCP_RELEASE
@@ -67,14 +67,8 @@ test("readiness and creation require organization approval and a configured Goog
 
   process.env.DEN_MANAGED_DEPLOYMENT_GCP_RELEASE = gcpRelease
   assert.equal((await configuration(owner)).find((entry) => entry.provider === "gcp")?.reason, "ready")
-  assert.equal((await configuration(otherOwner)).find((entry) => entry.provider === "gcp")?.reason, "feature_disabled")
-  const memberOverride = await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${other.orgId}/members/${other.owner.memberId}/capabilities`, { capabilities: { [feature]: true } })
-  assert.equal(memberOverride.status, 200, summary(memberOverride))
-  assert.equal((await configuration(otherOwner)).find((entry) => entry.provider === "gcp")?.reason, "feature_disabled")
-  assertRefused(await otherOwner("POST", path, gcp), 404, "feature_disabled")
-  assert.deepEqual(field((await otherOwner("GET", path)).body, "deployments"), [])
-  assert.equal((await configuration(otherOwner)).find((entry) => entry.provider === "aws")?.reason, "ready")
-  assert.equal((await launch(otherOwner, aws)).handoff, "open_link")
+  assert.equal((await otherOwner("GET", `${path}/configuration`)).status, 404)
+  assert.equal((await otherOwner("POST", path, gcp)).status, 404)
 })
 
 test("a Google Cloud deployment in Hong Kong is recorded, listed and handed to the installer with its region", async () => {
@@ -137,9 +131,9 @@ test("turning off Google Cloud blocks pending handoffs and enrollment, but enrol
   const kill = await den.asPlatformAdmin("PUT", `/v1/admin/features/${feature}`, { killed: true })
   assert.equal(kill.status, 200, summary(kill))
 
-  assert.equal((await configuration(owner)).find((entry) => entry.provider === "gcp")?.reason, "feature_disabled")
-  assertRefused(await owner("POST", path, gcp), 404, "feature_disabled")
-  assertRefused(await owner("POST", `${path}/${pending.id}/launch`, { kind: "install" }), 404, "feature_disabled")
+  assert.equal((await owner("GET", `${path}/configuration`)).status, 404)
+  assert.equal((await owner("POST", path, gcp)).status, 404)
+  assert.equal((await owner("POST", `${path}/${pending.id}/launch`, { kind: "install" })).status, 404)
   assertRefused(await enroll(pending), 404, "feature_disabled")
   for (const [index, step] of deploymentStepSchema.options.entries()) {
     const event = await den.request(token, "POST", `${path}/${started.id}/runs/${started.runId}/events`, { body: { sequence: index + 1, step, outcome: "succeeded" } })
@@ -151,6 +145,7 @@ test("turning off Google Cloud blocks pending handoffs and enrollment, but enrol
     "content-type": "application/json", authorization: `Bearer ${await signedIdentity(started.id, "health", heartbeatAudience(process.env.DEN_API_PUBLIC_URL ?? "", started.id, digest))}`,
   } })
   assert.equal(heartbeat.status, 200, summary(heartbeat))
+  assert.equal((await den.asPlatformAdmin("PUT", `/v1/admin/features/${feature}`, { killed: false })).status, 200)
   const deployments = await owner("GET", path)
   assert.equal(deployments.status, 200, summary(deployments))
   const rows = list(field(deployments.body, "deployments"))

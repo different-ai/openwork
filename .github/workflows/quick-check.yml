@@ -120,7 +120,17 @@ jobs:
           scripts/ci/codeql-config.test.mjs
           scripts/ci/check-codeql-results.test.mjs
           scripts/den-db-migrate-target.test.mjs
+          scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
+      - name: Check desktop Electron permissions, pop-outs, clipboard, client certificates and analytics
+        run: >-
+          node --test
+          apps/desktop/electron/media-permissions.test.mjs
+          apps/desktop/electron/floating-view-window.test.mjs
+          apps/desktop/electron/context-menu.test.mjs
+          apps/desktop/electron/client-certificates.test.mjs
+          apps/desktop/electron/desktop-analytics.test.mjs
+          apps/desktop/electron/computer-diagnostics.test.mjs
       - name: Check browser secret isolation, approval and redaction
         run: >-
           node --test
@@ -222,7 +232,8 @@ jobs:
 
   # Security-critical Den API rules (roles, tenants, API keys, sessions, OAuth,
   # audit secrets, feature rollouts) against the real app and MySQL, plus audit
-  # route coverage, when a PR changes Den API inputs and on every dev push.
+  # route coverage and Spectral API lint, when a PR changes Den API or Spectral
+  # inputs and on every dev push.
   den-quick:
     name: Den API auth and permission tests
     needs: quick-select
@@ -247,23 +258,45 @@ jobs:
         run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
-      - name: Run the security tests and check audit route coverage
+      - name: Run the security tests, audit route coverage and Spectral lint
         run: |
           set -euo pipefail
-          # Route introspection imports the app, whose Better Auth registry needs
-          # the schema; it runs beside the tests on its own database.
-          (pnpm --filter @openwork-ee/den-db exec node --import tsx ./node_modules/drizzle-kit/bin.cjs push --force \
-            && pnpm --filter @openwork-ee/den-api audit:coverage) > "$RUNNER_TEMP/audit-coverage.log" 2>&1 &
-          coverage=$!
+          # Route introspection and OpenAPI export import the app, whose Better
+          # Auth registry needs the schema; both run beside the tests on its own
+          # database.
+          (
+            pnpm --filter @openwork-ee/den-db exec node --import tsx ./node_modules/drizzle-kit/bin.cjs push --force > "$RUNNER_TEMP/den-schema-push.log" 2>&1
+            audit=0
+            pnpm --filter @openwork-ee/den-api audit:coverage > "$RUNNER_TEMP/audit-coverage.log" 2>&1 || audit=$?
+            spectral=0
+            (pnpm api:snapshot && pnpm api:lint) > "$RUNNER_TEMP/api-lint.log" 2>&1 || spectral=$?
+            printf '%s %s\n' "$audit" "$spectral" > "$RUNNER_TEMP/den-quick-side.status"
+          ) &
+          side=$!
           tests=0
           pnpm --filter @openwork-ee/den-api test:api:security || tests=$?
-          audit=0
-          wait "$coverage" || audit=$?
+          side_rc=0
+          wait "$side" || side_rc=$?
+          audit=1
+          spectral=1
+          if [ -f "$RUNNER_TEMP/den-quick-side.status" ]; then
+            read -r audit spectral < "$RUNNER_TEMP/den-quick-side.status"
+          fi
+          if [ "$side_rc" -ne 0 ]; then
+            echo "::group::Schema push"
+            cat "$RUNNER_TEMP/den-schema-push.log" 2>/dev/null || true
+            echo "::endgroup::"
+          fi
           echo "::group::Audit route coverage"
-          cat "$RUNNER_TEMP/audit-coverage.log"
+          cat "$RUNNER_TEMP/audit-coverage.log" 2>/dev/null || true
           echo "::endgroup::"
+          echo "::group::API contract Spectral lint"
+          cat "$RUNNER_TEMP/api-lint.log" 2>/dev/null || true
+          echo "::endgroup::"
+          [ "$side_rc" -eq 0 ] || echo "::error::Den schema push failed"
           [ "$audit" -eq 0 ] || echo "::error::Audit route coverage failed"
-          [ "$tests" -eq 0 ] && [ "$audit" -eq 0 ]
+          [ "$spectral" -eq 0 ] || echo "::error::API contract Spectral lint failed"
+          [ "$tests" -eq 0 ] && [ "$side_rc" -eq 0 ] && [ "$audit" -eq 0 ] && [ "$spectral" -eq 0 ]
 
   # Packaged builds resolve server plugins differently from test source, and
   # Electron main is typechecked against the IPC contract: both break the
@@ -286,6 +319,14 @@ jobs:
           pnpm --filter openwork-server build
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test the desktop update policy contract
+        run: node --test packages/types/test/desktop-update-policy.test.ts
+      # The native quit-hook contract needs the lockfile-installed electron-updater.
+      - name: Test desktop update policy
+        run: |
+          pnpm --dir apps/desktop test:updater
+          pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts
+          pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts
       # These need the workspace's own packages, so they run here and not with the static checks.
       - name: Check private value rules, the card and the audit record
         run: >-
@@ -293,6 +334,23 @@ jobs:
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
           apps/desktop/electron/session-runner-computer-requests.test.mjs
+          apps/desktop/electron/computer-local-diagnostics.test.mjs
+
+  windows-registry-contract:
+    name: Native Windows update registry contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.1
+      - name: Check the real 64-bit reg.exe query contract
+        shell: cmd
+        run: node --test apps/desktop/electron/managed-updates.test.mjs
 
   # Single stable context for branch rulesets to require. Every always-run
   # quick check must succeed; the Den job must succeed when selected and be

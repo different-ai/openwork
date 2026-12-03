@@ -9,7 +9,7 @@ import { publicRoute, tokenRoute } from "../middleware/index.js"
 import { jsonResponse } from "../openapi.js"
 import { getMcpResourceContext, verifyMcpRequest } from "./auth.js"
 import { buildMcpCatalog, getToolDescription, loadOpenApiDocument, type CatalogApp, type McpToolOperation } from "./catalog.js"
-import { filterMicrosoftGraphResources, filterPersonalAgents, filterTeamsMeetingTranscripts, limitedAgentRunMayCall } from "./catalog-availability.js"
+import { filterPersonalAgents, limitedAgentRunMayCall } from "./catalog-availability.js"
 import { isLimitedAgentRun } from "./workbot-turn-limits.js"
 import { cachedOrganizationFeatureContext, cachedOrganizationFeatureEnabled } from "../features.js"
 import { invokeMcpOperation } from "./invoke.js"
@@ -45,6 +45,7 @@ const protectedResourceMetadataSchema = z.object({
 
 export function protectedResourceMetadataRoute(route: "mcp" | "agent" | "admin") {
   return describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: `Get OAuth protected resource metadata for /${route === "mcp" ? "mcp" : `mcp/${route}`}`,
@@ -90,9 +91,8 @@ export function registerMcpRoutes<T extends { Variables: RequestIdVariables & Re
 
     const catalog = await getCatalog(app as unknown as Hono, c.env)
     const limitedAgentRun = isLimitedAgentRun(principal.scopes)
-    const { features } = await cachedOrganizationFeatureContext(principal.organizationId, principal.userId)
     const offered = filterPersonalAgents(
-      filterMicrosoftGraphResources(filterTeamsMeetingTranscripts(catalog, features.teamsMeetingTranscripts), features),
+      catalog,
       await cachedOrganizationFeatureEnabled(principal.organizationId, "personalAgents", { userId: principal.userId }),
     ).filter((operation) => !limitedAgentRun || limitedAgentRunMayCall(operation))
     const server = new McpServer({

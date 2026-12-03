@@ -54,6 +54,7 @@ export function scheduleInWords(schedule: AutomationSchedule): string {
 }
 
 export function scheduleZone(schedule: AutomationSchedule): string | null {
+  if (schedule.kind === "event") return null;
   if (schedule.timezone === new Intl.DateTimeFormat().resolvedOptions().timeZone) return null;
   const zone = new Intl.DateTimeFormat(undefined, { timeZone: schedule.timezone, timeZoneName: "shortGeneric" })
     .formatToParts(new Date()).find((part) => part.type === "timeZoneName")?.value;

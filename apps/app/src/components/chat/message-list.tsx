@@ -37,7 +37,6 @@ import { presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } fr
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { messageAutoAccessWall } from "@/app/lib/inference-access"
-import { markFeatureUsed } from "@/app/lib/den"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
 import { OpenWorkModelsLimitCard } from "@/react-app/domains/cloud/usage-limit-card"
 import type { OpenWorkModelsLimit } from "@/react-app/domains/cloud/usage-limit-state"
@@ -167,7 +166,7 @@ import { collectComputerSessionHistory, withoutComputerHistory, type ComputerSes
 import { ComputerSessionHistory, desktopSavedFileActions } from "./computer-session-history"
 import { ComputerCrewCard, useComputerCrew } from "./computer-crew"
 import { useComputerSessionHistoryStore } from "./computer-session-history-store"
-import { resolveConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import { resolveConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 
 const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 
@@ -204,6 +203,7 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
 
 interface ToolMessageProps {
   part: ToolUIPart | DynamicToolUIPart
+  repeat?: number
 }
 
 class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }> {
@@ -223,7 +223,7 @@ class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }>
         <div className="text-xs text-muted-foreground">Tool step unavailable</div>
       )
     }
-    return <ToolMessageInner part={this.props.part} />
+    return <ToolMessageInner part={this.props.part} repeat={this.props.repeat} />
   }
 }
 
@@ -253,7 +253,7 @@ function isReservedConnectionQuestionPart(part: ToolUIPart | DynamicToolUIPart):
   return part.type === "dynamic-tool" && /(?:^|_)question$/.test(part.toolName) && isReservedConnectionQuestion(part.input)
 }
 
-const ToolMessageInner = ({ part }: ToolMessageProps) => {
+const ToolMessageInner = ({ part, repeat }: ToolMessageProps) => {
   const { connectorIdentities, onMcpReconnect, onMcpReopenAuthorization, connectionQuestionToolCallId, getConnectionDecision, renderAgentProposal } = useMessageList()
   const pinnedRemoteThreads = React.useContext(PinnedRemoteThreadsContext)
   const pinnedQuestions = React.useContext(PinnedQuestionsContext)
@@ -395,6 +395,7 @@ const ToolMessageInner = ({ part }: ToolMessageProps) => {
         part={part}
         connector={resolveConnectorToolIdentity(part, connectorIdentities)}
         shimmer={isToolPartInFlight(part)}
+        repeat={repeat}
         onReconnect={hasPreservedMcpAppResult(part) ? undefined : onMcpReconnect}
         onReopenAuthorization={onMcpReopenAuthorization}
       />
@@ -425,17 +426,26 @@ function isSilentAppLookup(part: DynamicToolUIPart): boolean {
   return catalogSearch && connectionFromChatToolPart(part, { allowDiscovery: true }) === null
 }
 
-function stepsNeedAttention(items: UIMessageWithIndex[], connectionCards: ReadonlySet<string>): boolean {
+function isFailedStep(part: ToolUIPart | DynamicToolUIPart): boolean {
+  return part.state === "output-error" || (part.type === "dynamic-tool" && openWorkNativeFailure(part) !== null)
+}
+
+export function stepsNeedAttention(items: readonly UIMessageWithIndex[], connectionCards: ReadonlySet<string>, answered: boolean): boolean {
   return items.some(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message) && message.parts.some((part) => {
     if (!isToolUIPart(part)) return false
-    if (part.state === "output-error") return true
-    if (part.type === "dynamic-tool") {
-      if (connectionCards.has(part.toolCallId) || credentialPromptCall(part)) return true
-      if (openWorkNativeFailure(part)) return true
-      if ((codeModeToolCalls(part) ?? []).some((call) => call.state === "output-error" || openWorkNativeFailure(call))) return true
-    }
-    return isQuestionToolPart(part) && isToolPartInFlight(part)
+    if (part.type === "dynamic-tool" && (connectionCards.has(part.toolCallId) || credentialPromptCall(part))) return true
+    if (isQuestionToolPart(part) && isToolPartInFlight(part)) return true
+    if (answered) return false
+    if (isFailedStep(part)) return true
+    return part.type === "dynamic-tool" && (codeModeToolCalls(part) ?? []).some(isFailedStep)
   }))
+}
+
+export function turnAnswered(proseItems: readonly UIMessageWithIndex[]): boolean {
+  const last = proseItems.at(-1)
+  if (!last || isSessionErrorMessage(last.message)) return false
+  return proseItems.some(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message)
+    && message.parts.some((part) => part.type === "text" && part.text.trim().length > 0))
 }
 
 function withoutSilentSteps(messages: UIMessage[]): UIMessage[] {
@@ -713,7 +723,7 @@ const AssistantMessage = React.memo(
 
             return (
               <div key={`tool-${index}`} className="w-full">
-                <ToolMessage part={group.part} />
+                <ToolMessage part={group.part} repeat={group.repeat} />
               </div>
             )
           })}
@@ -952,7 +962,6 @@ function FollowUpWaitingStatus() {
       data-follow-up-waiting
       className="px-1 text-xs text-muted-foreground animate-in fade-in duration-200"
       style={{ animationDelay: `${FOLLOW_UP_WAITING_DELAY_MS}ms`, animationFillMode: "backwards" }}
-      onAnimationEnd={() => markFeatureUsed("followUpDelivery")}
     >
       {t("session.follow_up_waiting")}
     </span>
@@ -1575,7 +1584,7 @@ function MessageGroup({
         : `${stepRowCount} steps`
   const collapseSteps =
     !isLiveGroup && stepItems.length > 0 && stepRowCount >= COLLAPSED_STEP_RUN_MIN_ROWS
-    && !stepsNeedAttention(stepItems, connectionCardParts)
+    && !stepsNeedAttention(stepItems, connectionCardParts, turnAnswered(proseItems))
   const pinnedRemoteThreads = collapseSteps ? remoteThreadStarts : []
   const pinnedRemoteIds = pinnedRemoteThreads.length > 0 ? new Set(pinnedRemoteThreads.map(({ part }) => part.toolCallId)) : NO_PINNED_REMOTE_THREADS
   const answeredQuestions = collapseSteps ? collectAnsweredQuestions(stepItems) : []

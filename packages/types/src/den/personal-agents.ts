@@ -7,6 +7,7 @@ import {
   automationRunSchema,
   automationRunStatusSchema,
   automationScheduleSchema,
+  scheduledAutomationSchema,
   automationStateSchema,
   remoteSessionTranscriptPartSchema,
   REMOTE_SESSION_TRANSCRIPT_PARTS_MAX,
@@ -230,6 +231,21 @@ export const personalAgentNeverSchema = z.object({
 }).strict().meta({ ref: "PersonalAgentNever" })
 export type PersonalAgentNever = z.infer<typeof personalAgentNeverSchema>
 
+/**
+ * Something the person said the agent may do without asking, in their words:
+ * an existing connector's exact name ("Notion") and an action ("create
+ * pages"). Den turns on that connector and sets the tools the action names to
+ * Allow; an action it cannot match changes nothing, and a never always wins.
+ */
+export const personalAgentAllowSchema = z.object({
+  app: z.string().trim().min(1).max(255).describe("Exact name of an existing connector."),
+  action: z.string().trim().min(1).max(120).describe("What the agent may do there without asking, such as \"create pages\"."),
+}).strict().meta({ ref: "PersonalAgentAllow" })
+export type PersonalAgentAllow = z.infer<typeof personalAgentAllowSchema>
+
+const agentAllowSchema = z.array(personalAgentAllowSchema).max(20).optional()
+  .describe("Actions the person said the agent may take without asking first. Only include what they asked for.")
+
 const agentConnectorNamesSchema = z.array(z.string().trim().min(1).max(255)).max(50).optional()
   .describe("Exact names of existing connectors the agent needs for the requested job. Omit unrelated services.")
 
@@ -238,6 +254,7 @@ export const createPersonalAgentSchema = z.object({
   brief: personalAgentBriefSchema,
   toolPolicy: personalAgentToolPolicySchema.optional(),
   never: z.array(personalAgentNeverSchema).max(20).optional(),
+  allow: agentAllowSchema,
   connectorNames: agentConnectorNamesSchema,
   defaultExecutionTarget: automationExecutionTargetSchema.optional(),
   monthlyBudgetMicros: personalAgentMonthlyBudgetSchema.nullable().optional(),
@@ -289,11 +306,12 @@ export const personalAgentProposalSchema = z.object({
   name: z.string().trim().min(1).max(PERSONAL_AGENT_NAME_MAX_LENGTH),
   brief: personalAgentBriefSchema,
   never: z.array(personalAgentNeverSchema).max(20).optional(),
+  allow: agentAllowSchema,
   connectorNames: agentConnectorNamesSchema,
   routine: z.object({
     name: z.string().trim().min(1).max(120),
     instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH),
-    schedule: automationScheduleSchema,
+    schedule: scheduledAutomationSchema,
   }).strict(),
 }).strict().meta({ ref: "PersonalAgentProposal" })
 export type PersonalAgentProposal = z.infer<typeof personalAgentProposalSchema>
@@ -315,7 +333,7 @@ export type PersonalAgentRunResponse = z.infer<typeof personalAgentRunResponseSc
 export const updatePersonalAgentRoutineSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH).optional(),
-  schedule: automationScheduleSchema.optional(),
+  schedule: scheduledAutomationSchema.optional(),
   active: z.boolean().optional(),
 }).strict().refine((input) => Object.keys(input).length > 0, "At least one field is required")
   .meta({ ref: "UpdatePersonalAgentRoutine" })
@@ -343,6 +361,8 @@ export const sendPersonalAgentChatMessageSchema = z.object({
   clientMessageId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).transform((value) => value.toLowerCase()),
   message: z.string().trim().min(1).max(16_000),
   references: conversationReferencesSchema.optional(),
+  handBack: z.boolean().optional()
+    .describe("True when the person had control of the agent's browser or computer: the agent gets it back before this turn starts."),
 }).strict()
 export type SendPersonalAgentChatMessage = z.infer<typeof sendPersonalAgentChatMessageSchema>
 
@@ -385,6 +405,71 @@ export const personalAgentCallAppResponseSchema = z.object({
 })
 export type PersonalAgentCallAppResponse = z.infer<typeof personalAgentCallAppResponseSchema>
 
+export const personalAgentDesktopViewSchema = z.enum(["browser", "computer"])
+export type PersonalAgentDesktopView = z.infer<typeof personalAgentDesktopViewSchema>
+
+export const personalAgentDesktopPageSchema = z.object({
+  id: z.string().min(1).max(32),
+  url: z.string().min(1).max(2048),
+  title: z.string().min(1).max(240),
+})
+export type PersonalAgentDesktopPage = z.infer<typeof personalAgentDesktopPageSchema>
+
+export const personalAgentDesktopActivitySchema = z.object({
+  views: z.array(personalAgentDesktopViewSchema).min(1).max(2),
+  status: z.enum(["working", "completed", "failed"]),
+  summary: z.string().max(240).optional(),
+  pages: z.array(personalAgentDesktopPageSchema).max(12).optional(),
+  reason: z.string().max(300).optional(),
+})
+export type PersonalAgentDesktopActivity = z.infer<typeof personalAgentDesktopActivitySchema>
+
+const fileOriginsByRuntime = { electron: "file://", browser: "null" } as const
+
+function isDesktopViewerOrigin(value: string) {
+  if (Object.values(fileOriginsByRuntime).some((origin) => origin === value)) return true
+  try {
+    const parsed = new URL(value)
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.origin === value
+  } catch {
+    return false
+  }
+}
+
+/** The Origin a viewer's stream connection sends: an http(s) origin, or the file origin of a Desktop app page. */
+export const desktopViewerOriginSchema = z.string().max(2048).refine(isDesktopViewerOrigin, "must be an http(s) origin, \"file://\" or \"null\"")
+
+export const personalAgentDesktopViewerRequestSchema = z.object({
+  view: personalAgentDesktopViewSchema,
+  control: z.boolean().default(false),
+  wake: z.boolean().default(false),
+  takeover: z.boolean().optional()
+    .describe("True on the first control request after the person takes control: the agent's running turn stops. Renewals leave it out."),
+  origin: desktopViewerOriginSchema.optional(),
+}).strict()
+export type PersonalAgentDesktopViewerRequest = z.infer<typeof personalAgentDesktopViewerRequestSchema>
+
+export const personalAgentDesktopViewerResponseSchema = z.union([
+  z.object({ state: z.literal("paused") }),
+  z.object({
+    state: z.literal("connected"),
+    url: z.string().url(),
+    expiresAt: z.number(),
+    paused: z.boolean(),
+  }),
+])
+export type PersonalAgentDesktopViewerResponse = z.infer<typeof personalAgentDesktopViewerResponseSchema>
+
+export const personalAgentDesktopActionRequestSchema = z.object({
+  action: z.enum(["continue", "pause", "resume", "rebuild"]),
+}).strict()
+export type PersonalAgentDesktopActionRequest = z.infer<typeof personalAgentDesktopActionRequestSchema>
+
+export const personalAgentDesktopActionResponseSchema = z.object({
+  ok: z.literal(true),
+})
+export type PersonalAgentDesktopActionResponse = z.infer<typeof personalAgentDesktopActionResponseSchema>
+
 export const personalAgentChatTurnSchema = z.object({
   id: z.string(),
   clientMessageId: z.string(),
@@ -394,6 +479,7 @@ export const personalAgentChatTurnSchema = z.object({
   reply: z.string().nullable(),
   parts: z.array(personalAgentChatPartSchema).max(REMOTE_SESSION_TRANSCRIPT_PARTS_MAX).optional(),
   outputs: z.array(personalAgentArtifactSchema).max(50).optional(),
+  desktop: personalAgentDesktopActivitySchema.optional(),
   error: z.string().nullable(),
   createdAt: z.iso.datetime(),
   finishedAt: z.iso.datetime().nullable(),
@@ -415,7 +501,7 @@ export type SetPersonalAgentChat = z.infer<typeof setPersonalAgentChatSchema>
 /** What a collaborator asks to change. A schedule or instructions change names the routine unless the agent has one. */
 export const personalAgentChangeSchema = z.object({
   routineId: idSchema.optional(),
-  schedule: automationScheduleSchema.optional(),
+  schedule: scheduledAutomationSchema.optional(),
   instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH).optional(),
   brief: personalAgentBriefSchema.optional(),
   name: z.string().trim().min(1).max(120).optional().describe("A new name for the routine."),
@@ -426,7 +512,7 @@ export const personalAgentChangeSchema = z.object({
   newRoutine: z.object({
     name: z.string().trim().min(1).max(120),
     instructions: z.string().trim().min(1).max(PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH),
-    schedule: automationScheduleSchema,
+    schedule: scheduledAutomationSchema,
   }).strict().optional().describe("A routine to add to the agent."),
 }).strict().refine((change) => Boolean(change.schedule || change.instructions || change.brief || change.name || change.active !== undefined || change.newRoutine || change.toolPolicy || change.memoryNote), "Say what to change")
   .meta({ ref: "PersonalAgentChange" })

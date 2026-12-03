@@ -163,7 +163,7 @@ test("policies publish stores the file and assigns it to one team, locked", asyn
 })
 
 test("policies publish needs a team, takes --name, sends nothing on --dry-run, and says the file was stored when locking is off", async () => {
-  let assignReply: { status?: number; body: unknown } = { status: 404, body: { error: "feature_disabled", feature: "managedOpencodeConfigLock", message: "Locking a managed OpenCode config is not turned on for this organization. Nothing was assigned." } }
+  let assignReply: { status?: number; body: unknown } = { status: 404, body: { error: "feature_disabled", feature: "managedOpencodeConfig", message: "Managed OpenCode config is not turned on for this organization. Nothing was assigned." } }
   const cli = setUp((call) => {
     if (call.method === "PUT") return { body: { result: "created", config: RECORD } }
     if (call.method === "POST") return assignReply
@@ -184,7 +184,7 @@ test("policies publish needs a team, takes --name, sends nothing on --dry-run, a
   assert.equal(cli.calls.filter((call) => call.method !== "GET").length, 0)
   assert.equal(await cli.run("policies", "publish", path, "--team", "team_1", "--name", "secops", "--lock"), 1)
   assert.equal(cli.lastError().error, "feature_disabled")
-  assert.equal(cli.lastError().message, "Published secops (version 1). It was not assigned to team SecOps Pilot: Locking a managed OpenCode config is not turned on for this organization. Nothing was assigned.")
+  assert.equal(cli.lastError().message, "Published secops (version 1). It was not assigned to team SecOps Pilot: Managed OpenCode config is not turned on for this organization. Nothing was assigned.")
   assignReply = { body: { result: "exists", replaced: null, assignment: { locked: false } } }
   assert.equal(await cli.run("policies", "publish", path, "--team", "team_1", "--name", "secops"), 0)
   assert.equal(cli.lastJson().changed, true)

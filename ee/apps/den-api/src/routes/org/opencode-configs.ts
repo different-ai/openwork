@@ -96,10 +96,6 @@ const assignRefusals = {
   member_not_joined: { status: 409, error: "member_not_joined", message: "This person has not accepted their invitation yet. Assign the config after they join." },
 } as const
 
-function unlocked<T extends { locked: boolean }>(rows: readonly T[], lockEnabled: boolean): T[] {
-  return lockEnabled ? [...rows] : rows.map((row) => ({ ...row, locked: false }))
-}
-
 function targetOf(target: z.infer<typeof targetSchema>) {
   if ("teamId" in target) return { teamId: target.teamId }
   if ("memberId" in target) return { memberId: target.memberId }
@@ -108,6 +104,7 @@ function targetOf(target: z.infer<typeof targetSchema>) {
 
 export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.get(base, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "listManagedOpencodeConfigs",
     summary: "List managed OpenCode configs",
     description: "The OpenCode config files this organization has published and who each is assigned to. File contents are not included. Requires Managed OpenCode config and agent_permissions.view.",
@@ -117,10 +114,11 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const listed = await listManagedOpencodeConfigs(context.organization.id)
-    return c.json({ ...listed, assignments: unlocked(listed.assignments, context.features.managedOpencodeConfigLock === true), replaces: [...MANAGED_OPENCODE_CONFIG_REPLACED_PERMISSIONS] })
+    return c.json({ ...listed, replaces: [...MANAGED_OPENCODE_CONFIG_REPLACED_PERMISSIONS] })
   })
 
   app.get(statusPath, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "getManagedOpencodeConfigStatus",
     summary: "See which members have a managed OpenCode config applied",
     description: "One row per current member a managed config applies to: the config, how it reached them (their own assignment, a team or everyone), and whether their desktop app has applied the current version (applied), received it without confirming (delivered), last received an older version or another config (outdated), or has not asked yet (waiting). Status is per member, from the desktop that asked most recently. Requires Managed OpenCode config and agent_permissions.view.",
@@ -129,10 +127,11 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     c.header("Cache-Control", "no-store")
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
-    return c.json({ members: unlocked(await managedOpencodeConfigStatus(context.organization.id, c.req.valid("query").config), context.features.managedOpencodeConfigLock === true) })
+    return c.json({ members: await managedOpencodeConfigStatus(context.organization.id, c.req.valid("query").config) })
   })
 
   app.post(assignmentsBase, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "assignManagedOpencodeConfig",
     summary: "Assign a managed OpenCode config",
     description: "Assigns one published config to everyone, one team or one current member. Each of those has at most one config, so assigning another replaces it. A member's own assignment wins over a team's, and a team's over everyone's. For the members it reaches, the file replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.",
@@ -146,16 +145,12 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const body = c.req.valid("json")
-    const lockEnabled = context.features.managedOpencodeConfigLock === true
-    if (body.lock === true && !lockEnabled) {
-      return c.json({ error: "feature_disabled", feature: "managedOpencodeConfigLock", message: "Locking a managed OpenCode config is not turned on for this organization. Nothing was assigned." }, 404)
-    }
     const outcome = await assignManagedOpencodeConfig({
       organizationId: context.organization.id,
       name: body.config,
       target: targetOf(body.target),
       actorMemberId: context.currentMember.id,
-      ...(lockEnabled && body.lock !== undefined ? { lock: body.lock } : {}),
+      ...(body.lock !== undefined ? { lock: body.lock } : {}),
     })
     if (!outcome.ok) {
       const refusal = assignRefusals[outcome.reason]
@@ -163,10 +158,11 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     }
     if (outcome.assignment.teamId) addAuditRequestResource(c, { type: "team", id: outcome.assignment.teamId })
     if (outcome.assignment.memberId) addAuditRequestResource(c, { type: "member", id: outcome.assignment.memberId })
-    return c.json({ result: outcome.result, replaced: outcome.replaced, assignment: { ...outcome.assignment, locked: lockEnabled && outcome.assignment.locked } })
+    return c.json({ result: outcome.result, replaced: outcome.replaced, assignment: outcome.assignment })
   })
 
   app.post(`${assignmentsBase}/remove`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "unassignManagedOpencodeConfig",
     summary: "Unassign a managed OpenCode config",
     description: "Removes the config assigned to everyone, one team or one member. Members it no longer reaches go back to Agent permissions in full the next time their desktop app checks in. Removing an assignment that is not there answers not_assigned. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.",
@@ -186,6 +182,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.put(`${base}/:name`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "publishManagedOpencodeConfig",
     summary: "Publish a managed OpenCode config",
     description: `Stores an OpenCode config file under a name, or replaces the one already stored under it. Publishing the same content again changes nothing and answers unchanged; new content raises the version and reaches assigned members the next time their desktop app checks in. The file uses the current OpenCode format and may hold any of its keys. Provider ids and MCP server names that OpenWork uses itself are refused, and so are the OpenCode v1 key names. Up to ${MANAGED_OPENCODE_CONFIG_MAX_BYTES} bytes and ${MANAGED_OPENCODE_CONFIG_MAX_PER_ORGANIZATION} configs per organization. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.`,
@@ -219,6 +216,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.get(`${base}/:name`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "getManagedOpencodeConfig",
     summary: "Read a managed OpenCode config",
     description: "One published config with its file contents and who it is assigned to. Requires Managed OpenCode config and agent_permissions.view.",
@@ -230,10 +228,11 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
     const found = await readManagedOpencodeConfig(context.organization.id, c.req.valid("param").name)
     if (!found) return c.json({ error: "config_not_found", message: "There is no config with this name." }, 404)
     addAuditRequestResource(c, { type: "managed_opencode_config", id: found.config.id, relationship: "target" })
-    return c.json({ ...found, assignments: unlocked(found.assignments, context.features.managedOpencodeConfigLock === true) })
+    return c.json(found)
   })
 
   app.delete(`${base}/:name`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "removeManagedOpencodeConfig",
     summary: "Remove a managed OpenCode config",
     description: "Deletes a published config that is assigned to nobody. A config that is still assigned is refused, so no member loses their rules by accident: unassign it first. Removing a name that is not there answers not_found. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.",
