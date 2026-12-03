@@ -191,7 +191,7 @@ describe("control bridge contract: channel and structured codes", () => {
   });
 });
 
-describe("archiving a working session: the warning goes back through the request's channel", () => {
+describe("session.archive", () => {
   const directory = "/tmp/archive-contract";
   type Engine = { baseUrl: string; busy: Set<string>; children: Record<string, string[]>; requests: string[]; respond: (request: Request) => Response };
 
@@ -232,7 +232,7 @@ describe("archiving a working session: the warning goes back through the request
     return { id, slug: id, projectID: "prj", directory, title, version: "1", time: { created: 1, updated } };
   }
 
-  async function mountArchive(engine: Engine, sessions: RouteSession[], hooks: {
+  async function mountArchive(engine: Pick<Engine, "baseUrl">, sessions: RouteSession[], hooks: {
     reloadWorkspaceSessions?: () => Promise<unknown>;
     onArchivedChange?: (workspaceId: string, sessionId: string, archived: boolean) => void;
     otherOwner?: { engine: Engine; sessions: RouteSession[] };
@@ -717,5 +717,102 @@ describe("archiving a working session: the warning goes back through the request
     await until(() => outcome !== null, "cancel to resolve");
     expect(outcome).toEqual({ kind: "cancelled" });
     expect(engine.requests.some((path) => path.endsWith("/abort"))).toBe(false);
+  });
+
+  describe("session.archive on OpenCode v2", () => {
+    const sessionID = "ses_v2_target";
+    const childID = "ses_v2_child";
+    const messageID = "msg_v2_user";
+    const path = `/api/session/${sessionID}`;
+
+    async function setup(input: { permission?: boolean; question?: boolean; orphaned?: boolean; terminalReply?: boolean } = {}) {
+      const requests: { method: string; url: URL }[] = [];
+      const root = { id: sessionID, title: "V2 archive target", location: { directory }, time: { created: 1, updated: 2 } };
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+        const url = new URL(request.url);
+        url.pathname = url.pathname.replace(/^\/opencode2/, "");
+        requests.push({ method: request.method, url });
+        const pathname = url.pathname;
+        if (pathname === "/api/info") return NativeResponse.json({ version: "2.4.3" });
+        if (pathname === path && request.method === "PATCH") {
+          const body = await request.json() as { archived: boolean };
+          return NativeResponse.json({ ...root, time: { ...root.time, archived: body.archived ? 3 : undefined } });
+        }
+        if (pathname === path) return NativeResponse.json(root);
+        if (pathname === "/api/session" && url.searchParams.has("parentID")) {
+          return NativeResponse.json(url.searchParams.get("parentID") === sessionID
+            ? [{ ...root, id: childID, parentID: sessionID }] : []);
+        }
+        if (pathname === "/api/session/active") return NativeResponse.json({});
+        if (pathname === `/api/session/${childID}/permission`) return new NativeResponse(null, { status: 404 });
+        if (pathname === path + "/permission") return NativeResponse.json(input.permission
+          ? [{ id: "perm_waiting", sessionID, action: "read", resources: ["file.txt"] }] : []);
+        if (pathname === `/api/session/${childID}/form`) return NativeResponse.json([]);
+        if (pathname === path + "/form") return NativeResponse.json(input.question ? [{
+          id: "form_waiting", sessionID,
+          fields: [{ type: "string", key: "answer", title: "Proceed?" }],
+          metadata: { kind: "question", tool: { id: "call_question", messageID: "msg_v2_assistant" } },
+        }] : []);
+        if (pathname.endsWith("/message")) {
+          const data = pathname === path + "/message" && (input.orphaned || input.terminalReply) ? [
+            { id: "msg_v2_assistant", type: "assistant", time: { created: 2, completed: 3 }, finish: "stop",
+              content: input.orphaned ? [{ type: "tool", name: "question", id: "call_question",
+                state: { status: "completed", input: {}, result: "answered" } }] : [] },
+            { id: messageID, type: "user", time: { created: 1 }, content: [] },
+          ] : [];
+          return NativeResponse.json({ data, cursor: data.length ? { next: "older-page" } : {} });
+        }
+        return NativeResponse.json({ message: `Unexpected ${request.method} ${pathname}` }, { status: 404 });
+      } });
+      cleanups.push(() => server.stop(true));
+      const archive = await mountArchive({ baseUrl: `http://127.0.0.1:${server.port}/opencode2` }, [session(sessionID, root.title, 2)]);
+      return {
+        requests,
+        async archive() {
+          let outcome: ArchiveSessionOutcome | undefined;
+          await act(async () => { outcome = await archive(sessionID, true, { refuseWorking: true }); });
+          expect(requests.filter(({ method, url }) => method === "GET" && (url.pathname === "/api/form"
+            || (url.pathname === "/api/session" && !url.searchParams.has("parentID"))))).toEqual([]);
+          return outcome;
+        },
+        messageQueries: () => requests.filter(({ url }) => url.pathname.endsWith("/message"))
+          .map(({ url }) => [url.pathname, url.searchParams.get("limit"), url.searchParams.get("cursor")]),
+      };
+    }
+
+    test("archives an idle session tree with no global reads or transcript reads", async () => {
+      const engine = await setup();
+      expect(await engine.archive()).toEqual({ kind: "done" });
+      expect(engine.requests.filter(({ url }) => url.pathname === `/api/session/${childID}/permission`)).toHaveLength(2);
+      expect(engine.requests.filter(({ url }) => url.pathname === `/api/session/${childID}/form`)).toHaveLength(2);
+      expect(engine.requests.filter(({ method, url }) => method === "PATCH" && url.pathname === path)).toHaveLength(1);
+      expect(engine.messageQueries()).toEqual([]);
+    });
+
+    test("a per-session permission blocks archive without reading messages", async () => {
+      const engine = await setup({ permission: true });
+      expect(await engine.archive()).toMatchObject({ kind: "target_working", sessionId: sessionID });
+      expect(engine.messageQueries()).toEqual([]);
+      expect(engine.requests.some(({ method }) => method === "PATCH")).toBe(false);
+    });
+
+    test.each([false, true])("checks questions against one bounded page per preflight (orphaned: %s)", async orphaned => {
+      const engine = await setup({ question: true, orphaned });
+      expect(await engine.archive()).toMatchObject({ kind: orphaned ? "done" : "target_working" });
+      const query = [path + "/message", "200", null];
+      expect(engine.messageQueries()).toEqual(orphaned ? [query, query] : [query]);
+    });
+
+    test("a bounded terminal reply reconciles a queued admission awaiting observation", async () => {
+      const { dispatchQueuedDrain, getQueuedDrainState } = await import("../src/react-app/domains/session/surface/queued-drain-machine");
+      const engine = await setup({ terminalReply: true });
+      dispatchQueuedDrain(sessionID, { type: "send_started", itemId: "queued-item" });
+      dispatchQueuedDrain(sessionID, { type: "send_result", itemId: "queued-item", outcome: "accepted", at: Date.now(), deferredMessageID: messageID });
+      cleanups.push(() => { dispatchQueuedDrain(sessionID, { type: "stop_confirmed" }); });
+      expect(getQueuedDrainState(sessionID).phase).toMatchObject({ kind: "awaiting_observation", messageID });
+      expect(await engine.archive()).toEqual({ kind: "done" });
+      expect(getQueuedDrainState(sessionID).phase).toEqual({ kind: "ready" });
+      expect(engine.messageQueries()).toEqual([[path + "/message", "200", null]]);
+    });
   });
 });
