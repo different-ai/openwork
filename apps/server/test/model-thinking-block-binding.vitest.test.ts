@@ -48,22 +48,20 @@ for (const [npm, pkg] of packages) {
   }
 }
 
-for (const [npm, pkg] of packages.filter(([npm]) => npm !== "@ai-sdk/google-vertex/anthropic")) {
-  test(`Gateway ${npm} retains upstream identity through runtime mapping and rendering`, () => {
-    const provider = buildManagedProviderConfig({
-      providerId: "ipr_binding", name: "Provider", source: "cloud",
-      providerConfig: { npm, options: { baseURL: "https://gateway.example/v1", apiKey: "synthetic-key" } },
-      models: [{ id: "gwm_binding", name: "Model", upstreamModelId: "claude-fable-5-2", config: { id: "gwm_binding" } }],
-    });
-    const mapped = mapRuntimeProvidersToV2Specs({ ipr_binding: provider });
-    expect(mapped.skippedProviders).toEqual([]);
-    expect(mapped.specs[0]?.package).toBe(pkg);
-    const rendered = JSON.parse(JSON.stringify(renderOpencodeV2Config({ skills: [], providers: mapped.specs })));
-    expect(rendered.providers.ipr_binding.models.gwm_binding).toMatchObject({
-      modelID: "gwm_binding", compatibility: { supportsThinkingBlockBinding: true },
-    });
+test("Gateway Anthropic retains upstream identity through runtime mapping and rendering", () => {
+  const provider = buildManagedProviderConfig({
+    providerId: "ipr_binding", name: "Provider", source: "cloud",
+    providerConfig: { npm: "@ai-sdk/anthropic", options: { baseURL: "https://gateway.example/v1", apiKey: "synthetic-key" } },
+    models: [{ id: "gwm_binding", name: "Model", upstreamModelId: "claude-fable-5-2", config: { id: "gwm_binding" } }],
   });
-}
+  const mapped = mapRuntimeProvidersToV2Specs({ ipr_binding: provider });
+  expect(mapped.skippedProviders).toEqual([]);
+  expect(mapped.specs[0]?.package).toBe("@opencode/ai/providers/anthropic");
+  const rendered = JSON.parse(JSON.stringify(renderOpencodeV2Config({ skills: [], providers: mapped.specs })));
+  expect(rendered.providers.ipr_binding.models.gwm_binding).toMatchObject({
+    modelID: "gwm_binding", compatibility: { supportsThinkingBlockBinding: true },
+  });
+});
 
 for (const npm of ["@ai-sdk/google-vertex/anthropic", "@ai-sdk/amazon-bedrock"]) {
   for (const id of ["local", "ipr_binding"]) {
@@ -80,10 +78,11 @@ for (const npm of ["@ai-sdk/google-vertex/anthropic", "@ai-sdk/amazon-bedrock"])
 for (const { id, npm, options, api } of [
   { id: "local", npm: "@ai-sdk/amazon-bedrock", options: { baseURL: "https://proxy.example/v1", apiKey: "synthetic-key" } },
   { id: "ipr_binding", npm: "@ai-sdk/amazon-bedrock", options: {}, api: "https://gateway.example/v1" },
+  { id: "ipr_binding", npm: "@ai-sdk/amazon-bedrock", options: { baseURL: "https://gateway.example/v1", apiKey: "synthetic-key" } },
   { id: "local", npm: "@ai-sdk/google-vertex/anthropic", options: { baseURL: "https://proxy.example/v1", apiKey: "synthetic-key" } },
   { id: "ipr_binding", npm: "@ai-sdk/google-vertex/anthropic", options: { baseURL: "https://gateway.example/v1", apiKey: "synthetic-key" } },
 ]) {
-  test(`${npm} ${id} cannot bypass static package restrictions through an endpoint`, () => {
+  test(`${npm} ${id} cannot bypass static package restrictions through ${"baseURL" in options ? "baseURL" : "api"}`, () => {
     const mapped = mapRuntimeProvidersToV2Specs({ [id]: { npm, options, api } }, new Map(), new Map(), new Set([id]));
     expect(mapped.specs).toEqual([]);
     expect(mapped.skippedProviders).toEqual([{ id, reason: "unsupported" }]);

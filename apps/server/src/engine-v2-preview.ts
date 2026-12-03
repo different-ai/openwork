@@ -386,9 +386,7 @@ export function mapRuntimeProvidersToV2Specs(
       } catch {}
       if (!trusted && !isConfigured) { skip(id, "unsupported"); continue; }
     }
-    const packageName = value.npm === "@ai-sdk/amazon-bedrock" && /^ipr_/.test(id) && explicitBaseUrl
-      ? "@opencode/ai/providers/amazon-bedrock"
-      : typeof value.npm === "string" && Object.hasOwn(packages, value.npm) ? packages[value.npm] : undefined;
+    const packageName = typeof value.npm === "string" && Object.hasOwn(packages, value.npm) ? packages[value.npm] : undefined;
     if ((value.npm !== undefined && !packageName)
       || (!baseUrl && (!packageName || value.npm === "@ai-sdk/openai-compatible"))) {
       skip(id, "unsupported");
