@@ -34,11 +34,11 @@ function expectScrollableTable(html: string, presentation: "chat" | "remote" | "
   if (presentation === "surface") {
     expect(wrapper).toBeUndefined();
     expect(button).toBeUndefined();
-    expect(scroll?.attributes.class).toBe("my-4 overflow-x-auto overscroll-x-contain");
+    expect(scroll?.attributes.class).toBe("mt-4 mb-4 overflow-x-auto overscroll-x-contain");
     return;
   }
 
-  expect(wrapper?.attributes.class).toBe("group/table relative my-4");
+  expect(wrapper?.attributes.class).toBe("group/table relative mt-4 mb-4");
   const children = elements.filter((element) => element.parent === elements.findIndex((candidate) => candidate === wrapper));
   expect(children.map((element) => element.tag)).toEqual(["button", "div"]);
   expect(children[0]).toBe(button);
