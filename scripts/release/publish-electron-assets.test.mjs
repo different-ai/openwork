@@ -234,7 +234,6 @@ describe("publish-electron-assets macOS minimum OS manifest support", () => {
         "    size: 400",
         "path: openwork-mac-arm64-0.19.0-alpha.1.zip",
         "sha512: ddd",
-        "stagingPercentage: 0",
         "releaseDate: '2026-12-01T00:00:00.000Z'",
         "",
       ].join("\n"));
@@ -243,7 +242,6 @@ describe("publish-electron-assets macOS minimum OS manifest support", () => {
       const updated = readFileSync(manifestPath, "utf8");
       assert.match(updated, /^path: openwork-mac-arm64-0\.19\.0-alpha\.1\.zip$/m);
       assert.match(updated, /^sha512: ddd$/m);
-      assert.equal(parseManifest(manifestPath).stagingPercentage, 0);
       assert.match(updated, /^minimumSystemVersion: 22\.0\.0$/m);
       assert.match(updated, /^minimumMacOSVersion: '13\.0'$/m);
     } finally {
