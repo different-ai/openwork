@@ -1,7 +1,8 @@
 import { processBlankSlateProfile, resolveBlankSlateLaunch } from "./blank-slate-profile.mjs";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies-runtime";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
 import { createServer } from "node:http";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import {
@@ -478,6 +479,15 @@ const userDataPath = BLANK_SLATE_LAUNCH.userDataPath ?? resolveUserDataPath({
   userDataOverride: process.env.OPENWORK_ELECTRON_USERDATA,
 });
 app.setPath("userData", userDataPath);
+const ownsProfile = app.requestSingleInstanceLock();
+const analyticsAllowed = DESKTOP_DISTRIBUTION.flavor !== "enterprise";
+const desktopAnalytics = ownsProfile ? createDesktopAnalytics({
+  directory: userDataPath,
+  version: resolveAppVersion(app),
+  allowed: analyticsAllowed,
+  fetchBatch: (destination, batch, signal) => postAnalyticsBatch(electronNet.fetch, destination, batch, signal),
+}) : null;
+let startupFailed = false;
 const desktopStartupLog = createStartupLog({ directory: path.join(userDataPath, "logs") });
 const endAppReady = startupPhase("app.ready");
 app.once("quit", () => desktopStartupLog.close());
@@ -2580,6 +2590,8 @@ const desktopCommandHandlers = {
       });
   },
   "nukeOpenworkAndOpencodeConfigAndExit": async (event, ...args) => {
+      analyticsDestination = null;
+      desktopAnalytics?.configure(null, "");
       return executeNukeFreshStart({
         app,
         session,
@@ -3118,6 +3130,8 @@ async function createMainWindowInner() {
       plugins: true,
     },
   });
+  desktopAnalytics?.advance("window_created");
+  mainWindow.webContents.on("did-finish-load", () => desktopAnalytics?.advance("renderer_loaded"));
   if (cachedBrandImage && bootSourceUrl) {
     await applyCachedBrandIcon(cachedBrandImage, bootSourceUrl);
   }
@@ -3159,7 +3173,10 @@ async function createMainWindowInner() {
   });
 
   // Windows only: never start a staged update while the session is ending.
-  mainWindow.on("session-end", () => holdInstallForSessionEnd());
+  mainWindow.on("session-end", () => {
+    desktopAnalytics?.close();
+    holdInstallForSessionEnd();
+  });
 
   mainWindow.on("closed", () => {
     browserPanel.destroy();
@@ -3180,6 +3197,7 @@ async function createMainWindowInner() {
   });
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     if (quitInProgress()) return;
+    desktopAnalytics?.rendererGone(details.reason);
     recoverRendererCrash(details);
   });
 
@@ -3298,6 +3316,31 @@ ipcMain.on("openwork:desktop-distribution-sync", (event) => {
 ipcMain.on("openwork:window-fullscreen-sync", (event) => {
   event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
 });
+const fromAnalyticsFrame = (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
+/** @type {{ host: string, key: string, distinctId: string } | null | undefined} */
+let analyticsDestination;
+const applyAnalyticsDestination = () => analyticsDestination !== undefined && desktopAnalytics?.configure(analyticsDestination,
+  analyticsDestination ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "");
+ipcMain.on("openwork:analytics:launch-id", (event) => {
+  event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
+});
+ipcMain.on("openwork:analytics:configure", (event, config) => {
+  event.returnValue = false;
+  if (!fromAnalyticsFrame(event)) return;
+  analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
+    && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
+    ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
+  event.returnValue = applyAnalyticsDestination() === true;
+});
+ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
+  && desktopAnalytics?.enqueue(name, properties) === true);
+ipcMain.on("openwork:analytics:flush", (event) => {
+  if (fromAnalyticsFrame(event)) void desktopAnalytics?.flush();
+});
+ipcMain.on("openwork:analytics:ready", (event) => {
+  if (fromAnalyticsFrame(event)) desktopAnalytics?.advance("app_ready");
+});
+
 ipcMain.handle("openwork:desktop", handleDesktopInvoke);
 ipcMain.handle("openwork:shell:openExternal", async (_event, url) => {
   if (typeof url !== "string" || url.trim().length === 0) {
@@ -3449,7 +3492,7 @@ const { ensureAutoUpdater, holdInstallForSessionEnd } = registerUpdaterIpc({
   assertActivation: assertDesktopActivation,
 });
 
-if (!app.requestSingleInstanceLock()) {
+if (!ownsProfile) {
   if (isDevMode && !app.isPackaged) {
     console.error(`[openwork] Another OpenWork dev instance already holds this profile directory:
   ${app.getPath("userData")}
@@ -3464,6 +3507,7 @@ or use: pnpm dev:worktree`);
 } else {
   app.on("before-quit", (event) => quitSequencer.handleBeforeQuit(event));
   app.on("will-quit", () => quitSequencer.handleWillQuit());
+  app.once("quit", () => desktopAnalytics?.close({ clean: !startupFailed }));
 
   app.on("second-instance", (_event, argv) => {
     runDetachedTask("focus second instance", async () => {
@@ -3488,6 +3532,29 @@ or use: pnpm dev:worktree`);
 
   app.whenReady().then(() => withStartupPhase("bootstrap.apply", async () => {
     endAppReady();
+    if (analyticsAllowed && app.isPackaged) {
+      const refreshAnalyticsRollout = async () => {
+        try {
+          const response = await electronNet.fetch("https://api.app.openworklabs.com/v1/features", {
+            credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5_000),
+          });
+          if (!response.ok) return;
+          const rollout = await response.json();
+          if (rollout?.version !== 1 || !rollout.features) return;
+          desktopAnalytics?.setRollout(rollout.features.durableDesktopAnalytics === true);
+          const enabled = applyAnalyticsDestination() === true;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("openwork:analytics:mode", enabled);
+          }
+        } catch {
+          // A network error isn't a rollout change. Keep recording offline.
+        }
+      };
+      void refreshAnalyticsRollout();
+      const rolloutTimer = setInterval(refreshAnalyticsRollout, 5 * 60_000);
+      rolloutTimer.unref();
+      app.once("quit", () => clearInterval(rolloutTimer));
+    }
     holdSpellcheckerUntilActivation(workspaceStore.readDesktopBootstrapConfigSync());
     const systemCaCertificates = await runtimeManager.systemCaCertificates();
     session.defaultSession.setCertificateVerifyProc(createSystemCaCertificateVerifyProc(systemCaCertificates));
@@ -3583,6 +3650,7 @@ or use: pnpm dev:worktree`);
     // rejects this chain. showErrorBox is a synchronous modal: raised here it
     // would block the main thread, and the quit, until someone dismissed it.
     if (quitInProgress()) return;
+    startupFailed = true;
     dialog.showErrorBox(
       `${APP_NAME} could not start`,
       "OpenWork hit an unexpected startup error. Quit and reopen the app. If it continues, switch to a Stable build and share the diagnostics with support.",

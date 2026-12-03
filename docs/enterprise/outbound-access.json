@@ -300,10 +300,10 @@
     {
       "host": "us.i.posthog.com",
       "kind": "fetched",
-      "components": ["renderer", "den"],
-      "purpose": "Optional product analytics endpoint when analytics are enabled and a PostHog key is configured. Den sends product events (ids and categories only, no emails or names) only when POSTHOG_KEY is set.",
+      "components": ["desktop", "renderer", "den"],
+      "purpose": "Optional product analytics endpoint when analytics are enabled and a PostHog key is configured. Eligible desktop builds can retry queued events here. Den sends product events (ids and categories only, no emails or names) only when POSTHOG_KEY is set.",
       "requirement": "optional",
-      "blockedEffect": "Analytics events are dropped silently; user-facing app behavior is unaffected.",
+      "blockedEffect": "Analytics delivery is delayed or dropped; user-facing app behavior is unaffected.",
       "override": "VITE_OPENWORK_POSTHOG_HOST; users can disable analytics with the analyticsEnabled preference. Den: POSTHOG_HOST, or leave POSTHOG_KEY unset to send nothing"
     },
     {
