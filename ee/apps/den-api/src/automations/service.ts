@@ -563,6 +563,7 @@ export class AutomationService {
       revision,
       trigger: "manual",
       actingMemberId,
+      listenerDelivery: options.listenerDelivery,
       scheduledFor: null,
       nonce: options.nonce ?? randomUUID(),
       leaseOwner: schedulerOwner,

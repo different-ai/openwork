@@ -258,3 +258,110 @@ test("admins can manage agents across owners without getting their briefs", asyn
     ["agent.budget_set", lee.name, { monthlyBudgetMicros: 100_000 }], ["agent.resumed", lee.name, {}], ["agent.paused", lee.name, {}],
   ])
 })
+
+test("member removal suspends owner-bound routines without stopping a run or blocking collaborators", async () => {
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const departing = await den.newMember(dana, orgId, "Departing member")
+  const asDeparting = den.as(departing, orgId)
+  await grantGatewayModels(den, dana, orgId, [departing, sam])
+  const created = await asDeparting("POST", "/v1/personal-agents", { name: "Daily status", brief: "Summarize updates." })
+  assert.equal(created.status, 201, summary(created))
+  const { agent: { id } } = personalAgentDetailSchema.parse(created.body)
+  const memberAgent = `/v1/personal-agents/${id}`
+  const adminAgent = `${agents}/${id}`
+  assert.equal((await asDeparting("PUT", `${memberAgent}/shares/${sam.memberId}`, { role: "manager" })).status, 200)
+  const makeRoutine = async (name: string, event = false) => {
+    const result = await asDeparting("POST", `${memberAgent}/routines`, {
+      name, instructions: "Summarize updates.", schedule: event ? { kind: "event" } : { kind: "daily", hour: 8, minute: 0, timezone: "UTC" },
+    })
+    assert.equal(result.status, 201, summary(result))
+    return automationDetailSchema.parse(result.body)
+  }
+  const active = await makeRoutine("Daily updates")
+  const paused = await makeRoutine("Paused updates")
+  const stale = await makeRoutine("Late scheduler snapshot")
+  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
+  const staleListener = await makeRoutine("Late listener delivery", true)
+  assert.equal((await asDeparting("POST", `/v1/automations/${paused.automation.id}/deactivate`)).status, 200)
+  const { automationRepository } = await import("../../src/automations/repository.js")
+  const { db } = await import("../../src/db.js")
+  const { AutomationTable, AutomationRunTable } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const { normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
+  const now = Date.now()
+  const occurrence = (routine: typeof active, scheduledFor: number) => ({
+    ...routine, trigger: "scheduled" as const, scheduledFor, leaseOwner: "fixture", leaseMs: 60_000, now,
+  })
+  const { run } = await automationRepository.claim(occurrence(active, now - 1))
+  const startRun = (runId: string) => automationRepository.claimCloud({ runId, leaseOwner: "fixture", leaseMs: 60_000, now, maxConcurrency: 5 })
+  assert.equal((await startRun(run.id))?.run.status, "running")
+  const { run: collaboratorRun } = await automationRepository.claim({
+    ...occurrence(paused, now), trigger: "manual", actingMemberId: sam.memberId, scheduledFor: null, nonce: "collaborator-fixture",
+  })
+  assert.equal((await startRun(collaboratorRun.id))?.run.status, "running")
+  const { createExternalMcpConnection } = await import("../../src/capability-sources/external-mcp-connections.js")
+  const { upsertConnectedAccount } = await import("../../src/capability-sources/oauth-credentials.js")
+  const { ensurePersonalAgentMember } = await import("../../src/personal-agents/agent-member.js")
+  const { personalAgentCredentialMember } = await import("../../src/personal-agents/shared-logins.js")
+  const { personalAgentRunScope } = await import("../../src/mcp/workbot-turn-limits.js")
+  const organizationId = normalizeDenTypeId("organization", orgId)
+  const actingMemberId = normalizeDenTypeId("member", sam.memberId)
+  const identity = await ensurePersonalAgentMember(organizationId, id)
+  assert.ok(identity)
+  const connection = await createExternalMcpConnection({
+    organizationId, createdByOrgMembershipId: normalizeDenTypeId("member", dana.memberId),
+    name: "Fixture notes", url: `${tracker.url}/mcp`, authType: "oauth", credentialMode: "per_member",
+    access: { orgWide: true, memberIds: [], teamIds: [] },
+  })
+  await upsertConnectedAccount({ organizationId, orgMembershipId: identity.memberId, providerId: connection.id, accessToken: "fixture-agent-access" })
+  const credentialMember = () => personalAgentCredentialMember({
+    scopes: new Set([personalAgentRunScope(collaboratorRun.id)]), connection, actingMemberId,
+  })
+  assert.equal(await credentialMember(), identity.memberId)
+  const removed = await asDana("DELETE", `/v1/members/${departing.memberId}`)
+  assert.equal(removed.status, 204, summary(removed))
+  assert.equal(await credentialMember(), actingMemberId)
+  const adminList = await asLee("GET", agents)
+  assert.equal(adminList.status, 200, summary(adminList))
+  const orphan = personalAgentAdminListSchema.parse(adminList.body).items.find(({ agent }) => agent.id === id)
+  assert.equal(orphan?.agent.state, "active")
+  assert.equal(orphan?.routines.find(({ id }) => id === active.automation.id)?.state, "needs_attention")
+  assert.equal(orphan?.routines.find(({ id }) => id === active.automation.id)?.latestRun?.status, "running")
+  assert.equal(orphan?.routines.find(({ id }) => id === paused.automation.id)?.state, "inactive")
+
+  for (const claim of [occurrence(stale, now), {
+    ...occurrence(staleListener, now), trigger: "manual" as const, listenerDelivery: true, scheduledFor: null, nonce: "listener-fixture",
+  }]) {
+    const staleId = normalizeDenTypeId("automation", claim.automation.id)
+    // Cover routines left active by removals before offboarding suspended them.
+    await db.update(AutomationTable).set({ state: "active", needs_attention_reason: null, next_due_at: new Date(now) })
+      .where(eq(AutomationTable.id, staleId))
+    await assert.rejects(automationRepository.claim(claim), /automation_not_active/)
+    const [suspended] = await db.$primary.select().from(AutomationTable).where(eq(AutomationTable.id, staleId))
+    assert.equal(suspended?.state, "needs_attention")
+    assert.equal(suspended?.needs_attention_reason?.code, "owner_membership_lost")
+    assert.equal(suspended?.next_due_at, null)
+    assert.deepEqual(await db.$primary.select().from(AutomationRunTable).where(eq(AutomationRunTable.automation_id, staleId)), [])
+  }
+
+  const manual = await asSam("POST", `${memberAgent}/run`, { routineId: active.automation.id })
+  assert.equal(manual.status, 202, summary(manual))
+  assert.equal(field(manual.body, "run", "status"), "queued")
+  assert.equal(field(manual.body, "routine", "automation", "state"), "needs_attention")
+  const transferred = await asLee("POST", `${adminAgent}/transfer`, { memberId: sam.memberId })
+  assert.equal(transferred.status, 200, summary(transferred))
+  const moved = personalAgentAdminItemSchema.parse(transferred.body)
+  assert.equal(moved.owner.name, sam.name)
+  assert.equal(moved.routines.find(({ id }) => id === paused.automation.id)?.state, "inactive")
+  const edited = await asSam("PATCH", `/v1/automations/${active.automation.id}`, { instructions: "Summarize open updates." })
+  assert.equal(edited.status, 200, summary(edited))
+  const suspendedAfterEdit = automationDetailSchema.parse(edited.body).automation
+  assert.equal(suspendedAfterEdit.needsAttentionReason?.code, "owner_membership_lost")
+  assert.equal(suspendedAfterEdit.nextDueAt, null)
+  const reactivated = await asSam("POST", `/v1/automations/${active.automation.id}/activate`)
+  assert.equal(reactivated.status, 200, summary(reactivated))
+  const resumed = automationDetailSchema.parse(reactivated.body).automation
+  assert.equal(resumed.state, "active")
+  assert.equal(resumed.needsAttentionReason, null)
+  assert.ok(resumed.nextDueAt !== null && resumed.nextDueAt > now)
+})

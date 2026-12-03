@@ -1,4 +1,5 @@
 import { deleteCloudCodingMemberData, revokeCloudCodingTokens } from "./cloud-coding/links.js"
+import { suspendDepartedOwnerRoutines } from "./automations/repository.js"
 import { removeMemberPersonalAgentShares } from "./personal-agents/share-cleanup.js"
 import { recordFreeAutoFounder } from "@openwork-ee/den-db"
 import { assertWorkspaceCreateAllowed } from "./workspace-create-limit.js"
@@ -2327,6 +2328,7 @@ export async function removeOrganizationMember(input: {
       .set({ removedAt, removedByOrgMember: input.removedByOrgMemberId ?? null })
       .where(and(eq(MemberTable.id, member.id), eq(MemberTable.organizationId, input.organizationId), isNull(MemberTable.removedAt)))
     if (env.features.deployment === "cloud") {
+      await suspendDepartedOwnerRoutines(tx, { organizationId: input.organizationId, ownerMemberId: member.id, now: removedAt })
       await removeMemberPersonalAgentShares(tx, input.organizationId, member.id)
     }
     const auditEventIds = await appendDomainChanges(tx, capture, [memberRemovedEvent({ organizationId: input.organizationId, member, removedByMemberId: input.removedByOrgMemberId })])
