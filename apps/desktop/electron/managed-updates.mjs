@@ -142,57 +142,58 @@ export async function readMacosManagedUpdatePolicy({
   return { managed: false, mode: "self", source: null };
 }
 
-// Read both hives in one process. reg.exe cannot distinguish absence from a read failure.
-function windowsRegistryProbeEntry(registryPath) {
-  const match = /^(HKLM|HKCU)\\([\w\\]+)$/.exec(registryPath);
-  if (!match) return null;
-  return `@{ Hive = '${match[1] === "HKLM" ? "LocalMachine" : "CurrentUser"}'; Path = '${match[2]}' }`;
+const WINDOWS_REGISTRY_QUERY_TIMEOUT_MS = 1_500;
+const WINDOWS_REGISTRY_READ_TIMEOUT_MS = 6_000;
+
+function parseRegistryListing(stdout, registryPath) {
+  const expanded = registryPath.replace(/^HKLM(?=\\|$)/i, "HKEY_LOCAL_MACHINE").replace(/^HKCU(?=\\|$)/i, "HKEY_CURRENT_USER").toLowerCase();
+  const lines = stdout.replace(/^\uFEFF/, "").split(/\r?\n/).filter(line => line.trim());
+  if (lines.shift()?.trim().toLowerCase() !== expanded) throw new Error("unexpected registry listing header");
+  const children = new Set();
+  let policy = null;
+  for (const line of lines) {
+    const value = /^\s+(.+?)\s{2,}(REG_[A-Z0-9_]+)(?:\s{2,}(.*))?$/.exec(line);
+    if (value) {
+      if (value[1].trim().toLowerCase() !== MANAGED_UPDATE_POLICY_KEY.toLowerCase()) continue;
+      if (policy) throw new Error("duplicate update policy value");
+      policy = { kind: value[2], mode: value[3]?.trim().toLowerCase() ?? "" };
+      continue;
+    }
+    const key = line.trim().toLowerCase();
+    const child = key.slice(expanded.length + 1);
+    if (!key.startsWith(`${expanded}\\`) || !child || child.includes("\\")) throw new Error("unexpected registry listing row");
+    children.add(child);
+  }
+  return { children, policy };
 }
 
-function windowsRegistryProbeScript(entries) {
-  return `
-$ErrorActionPreference = 'Stop'
-$entries = @(${entries.join(", ")})
-for ($i = 0; $i -lt $entries.Count; $i++) {
-  $entry = $entries[$i]
-  $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey($entry.Hive, [Microsoft.Win32.RegistryView]::Registry64)
+async function queryWindowsRegistry(regExe, registryPath, execReg, deadline) {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) throw new Error("Windows registry read timed out");
   try {
-    foreach ($part in $entry.Path.Split('\\')) {
-      $child = $key.OpenSubKey($part, $false)
-      if ($null -eq $child) {
-        if ($key.GetSubKeyNames() -icontains $part) { throw 'Registry subkey could not be opened' }
-        break
-      }
-      $key.Dispose()
-      $key = $child
-    }
-    if ($null -eq $child -or $key.GetValueNames() -inotcontains '${MANAGED_UPDATE_POLICY_KEY}') { continue }
-    $kind = $key.GetValueKind('${MANAGED_UPDATE_POLICY_KEY}')
-    $mode = 'self'
-    if ($kind -eq [Microsoft.Win32.RegistryValueKind]::String) {
-      $value = $key.GetValue('${MANAGED_UPDATE_POLICY_KEY}', $null)
-      if ($null -eq $value) { throw 'Registry value disappeared during the read' }
-      $value = $value.Trim().ToLowerInvariant()
-      if ($value.Length -eq 0) { continue }
-      if ($value -eq 'managed' -or $value -eq 'in_app') { $mode = $value }
-    }
-    Write-Output "$($i):$mode"
-    exit 0
-  } finally { $key.Dispose() }
-}
-Write-Output 'absent'
-`;
+    const { stdout } = await execReg(regExe, ["query", registryPath, "/reg:64"], {
+      timeout: Math.min(WINDOWS_REGISTRY_QUERY_TIMEOUT_MS, Math.ceil(remaining)), windowsHide: true,
+    });
+    return parseRegistryListing(stdout, registryPath);
+  } catch (error) {
+    const parentEnd = registryPath.lastIndexOf("\\");
+    // Exit 1 is ambiguous. Only a successful ancestor listing can prove absence.
+    if (error?.code !== 1 || error.killed || error.signal || parentEnd < 0) throw error;
+    const parent = await queryWindowsRegistry(regExe, registryPath.slice(0, parentEnd), execReg, deadline);
+    if (parent?.children.has(registryPath.slice(parentEnd + 1).toLowerCase())) throw error;
+    return null;
+  }
 }
 
 /**
- * Reads Windows Group Policy / Intune managed update policy from the registry.
+ * Reads Windows Group Policy / Intune managed update policy from the 64-bit registry view.
  * HKLM wins over HKCU.
  *
  * @param {{
  *   platform?: string,
  *   registryPaths?: readonly string[],
  *   env?: Record<string, string | undefined>,
- *   execRegistryProbe?: CommandExec,
+ *   execReg?: CommandExec,
  *   warn?: (message: string) => void,
  * }} [options]
  * @returns {Promise<ManagedUpdatePolicy>}
@@ -201,36 +202,28 @@ export async function readWindowsManagedUpdatePolicy({
   platform = process.platform,
   registryPaths = WINDOWS_MANAGED_UPDATE_REGISTRY_PATHS,
   env = process.env,
-  execRegistryProbe = run,
+  execReg = run,
   warn = console.warn,
 } = {}) {
   const absent = /** @type {ManagedUpdatePolicy} */ ({ managed: false, mode: "self", source: null });
   if (platform !== "win32") return absent;
-
-  const entries = registryPaths.map(windowsRegistryProbeEntry);
-  const source = "Windows registry";
-  if (entries.some(entry => entry === null)) return policyReadBlocked(source, "invalid registry policy path", warn);
-  const executable = path.win32.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const args = ["-NoProfile", "-NonInteractive", "-Command", windowsRegistryProbeScript(entries)];
-  for (let attempt = 0; ; attempt++) {
+  const executable = path.win32.join(env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+  const deadline = performance.now() + WINDOWS_REGISTRY_READ_TIMEOUT_MS;
+  for (const registryPath of registryPaths) {
+    if (!/^(HKLM|HKCU)(\\[\w-]+)+$/i.test(registryPath)) return policyReadBlocked(registryPath, "invalid registry policy path", warn);
     try {
-      const { stdout } = await execRegistryProbe(executable, args, { timeout: 3_000, windowsHide: true });
-      const result = stdout.trim();
-      if (result === "absent") return absent;
-      const match = /^(\d+):(managed|in_app|self)$/.exec(result);
-      const registryPath = match && registryPaths[Number(match[1])];
-      if (!match || !registryPath) return policyReadBlocked(source, "unexpected output from the Windows registry probe", warn);
-      const mode = match[2] === "managed" ? "managed" : match[2] === "in_app" ? "in_app" : "self";
+      const policy = (await queryWindowsRegistry(executable, registryPath, execReg, deadline))?.policy;
+      if (!policy || (policy.kind === "REG_SZ" && !policy.mode)) continue;
+      const mode = policy.kind === "REG_SZ" && policy.mode === "managed" ? "managed"
+        : policy.kind === "REG_SZ" && policy.mode === "in_app" ? "in_app" : "self";
       return { managed: mode === "managed", mode, source: registryPath };
     } catch (error) {
-      const timedOut = error?.killed === true && error?.signal === "SIGTERM";
-      if (timedOut && attempt === 0) continue;
-      const reason = timedOut ? "Windows registry probe timed out after retry"
-        : Number.isInteger(error?.code) ? `Windows registry probe failed (exit ${error.code})`
-        : "Windows registry probe could not run";
-      return policyReadBlocked(source, reason, warn);
+      const reason = error?.killed || error?.message === "Windows registry read timed out" ? "Windows registry read timed out"
+        : "could not read or validate the Windows update registry listing";
+      return policyReadBlocked(registryPath, reason, warn);
     }
   }
+  return absent;
 }
 
 /**

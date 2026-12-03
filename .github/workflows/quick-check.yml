@@ -334,6 +334,22 @@ jobs:
           apps/desktop/electron/private-value-standing.test.mjs
           apps/desktop/electron/session-runner-computer-requests.test.mjs
 
+  windows-registry-contract:
+    name: Native Windows update registry contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.1
+      - name: Check the real 64-bit reg.exe query contract
+        shell: cmd
+        run: node --test apps/desktop/electron/managed-updates.test.mjs
+
   # Single stable context for branch rulesets to require. Every always-run
   # quick check must succeed; the Den job must succeed when selected and be
   # skipped otherwise. Classification failure never green-skips the Den tests.
