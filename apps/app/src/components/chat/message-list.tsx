@@ -1407,7 +1407,7 @@ function CompletedStepRun({ label, count, children }: { label: string; count?: s
     <Collapsible open={open} onOpenChange={setOpen} className="flex w-full flex-col gap-2">
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
-          className="group flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          className="group flex min-h-6 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
           aria-label={`${label}${count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
           data-testid="completed-work-rail"
         >
@@ -1711,7 +1711,7 @@ function MessageGroup({
           />
         )}
       >
-      {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
+      {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
         <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
           <span>{replyWorkedLabel ?? replySummaryLabel}</span>
         </div>
@@ -1767,7 +1767,7 @@ function MessageGroup({
         </div>
       ) : null}
       {lastTextMessage && !isStreaming && (
-        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-2 md:px-8">
+        <div className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8">
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
             {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
