@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { CLAUDE_COWORK_3P_PATH } from "../lib/claude-cowork-3p";
 import {
   HOME_LINK_LABEL,
@@ -59,7 +61,7 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props)
         <CompareSection id="alternatives-heading" heading={comparisonHeading}>
           <p className="-mt-4 mb-8 max-w-[680px] text-[16px] leading-[26px] text-[var(--lp-body)]">
             Grouped by what you pay and whether the code is open. We make{" "}
-            <a href="/" className="underline underline-offset-4">{HOME_LINK_LABEL}</a>; the other seven are described from
+            <Link href="/" className="underline underline-offset-4">{HOME_LINK_LABEL}</Link>; the other seven are described from
             each product&apos;s own pages, linked in the last column.
           </p>
           <div className="overflow-x-auto rounded-[20px] border border-[var(--lp-border)] bg-white">
