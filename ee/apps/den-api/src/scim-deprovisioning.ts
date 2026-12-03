@@ -1,5 +1,6 @@
-import { and, eq, isNotNull, or } from "@openwork-ee/den-db/drizzle"
+import { and, eq, isNotNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, ExternalIdentityTable, MemberTable, ScimUserTombstoneTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "./db.js"
 
 type OrganizationId = typeof MemberTable.$inferSelect.organizationId
@@ -9,6 +10,33 @@ export const SCIM_DEPROVISIONED_SIGN_IN_MESSAGE = "This user was deprovisioned b
 
 export function shouldDeleteGlobalUser(activeMembershipCount: number) {
   return activeMembershipCount === 0
+}
+
+export async function recordScimUserTombstone(input: {
+  organizationId: OrganizationId
+  providerId: string
+  userId: UserId
+  externalId: string | null
+  email: string | null
+}) {
+  const { organizationId, providerId, userId, externalId, email } = input
+  await db
+    .insert(ScimUserTombstoneTable)
+    .values({
+      id: createDenTypeId("scimUserTombstone"),
+      organizationId,
+      providerId,
+      deprovisionedUserId: userId,
+      externalId,
+      email,
+      deprovisionedAt: new Date(),
+    })
+    .onDuplicateKeyUpdate({
+      set: {
+        externalId: sql`coalesce(${ScimUserTombstoneTable.externalId}, ${externalId})`,
+        email: sql`coalesce(${ScimUserTombstoneTable.email}, ${email})`,
+      },
+    })
 }
 
 export async function isScimDeprovisionedEmailForSsoProvider(input: {

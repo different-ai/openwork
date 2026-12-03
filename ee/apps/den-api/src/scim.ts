@@ -17,7 +17,7 @@ import { removeOrganizationMember } from "./orgs.js"
 import { resolveStoredScimProvider } from "./scim-token-storage.js"
 import { reconcileScimGroupsForUser } from "./scim-groups.js"
 import { deleteGlobalAuthUser } from "./user-deletion.js"
-import { shouldDeleteGlobalUser } from "./scim-deprovisioning.js"
+import { recordScimUserTombstone, shouldDeleteGlobalUser } from "./scim-deprovisioning.js"
 
 type OrganizationId = typeof MemberTable.$inferSelect.organizationId
 type UserId = typeof AuthUserTable.$inferSelect.id
@@ -447,25 +447,13 @@ export async function deleteScimProvisionedAccessForProvider(input: {
     }
   }
 
-  await db
-    .insert(ScimUserTombstoneTable)
-    .values({
-      id: createDenTypeId("scimUserTombstone"),
-      organizationId: input.provider.organizationId,
-      providerId: input.provider.providerId,
-      deprovisionedUserId: input.userId,
-      externalId: identity?.externalId ?? account?.accountId ?? null,
-      email: tombstoneEmail,
-      deprovisionedAt: new Date(),
-    })
-    .onDuplicateKeyUpdate({
-      set: {
-        providerId: input.provider.providerId,
-        externalId: identity?.externalId ?? account?.accountId ?? null,
-        email: tombstoneEmail,
-        deprovisionedAt: new Date(),
-      },
-    })
+  await recordScimUserTombstone({
+    organizationId: input.provider.organizationId,
+    providerId: input.provider.providerId,
+    userId: input.userId,
+    externalId: identity?.externalId ?? account?.accountId ?? null,
+    email: tombstoneEmail,
+  })
 
   const otherActiveMembershipRows = await db.$primary
     .select({ value: count() })
