@@ -118,7 +118,8 @@ openwork computers grants build-box
 openwork computers revoke build-box sam@example.com
 openwork opencode-config publish secops ./opencode.json
 openwork opencode-config assign secops --teams "SecOps Pilot"
-openwork secrets add billing-api --host api.example.com --file ./key.txt --members sam@example.com
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Accounting Bot" billing-api
 openwork secrets activity billing-api
 openwork secrets mine
 openwork secrets request billing-api GET https://api.example.com/v1/invoices

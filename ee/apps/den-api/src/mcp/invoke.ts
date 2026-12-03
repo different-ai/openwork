@@ -1,5 +1,5 @@
 import { connectorResultFailure, markConnectorFailure } from "../observability/connector-outcome.js"
-import { personalAgentOperationRefusal } from "../personal-agents/builtin-connection.js"
+import { personalAgentOperationGate } from "../personal-agents/builtin-connection.js"
 import { createInternalCapabilityConnectorHeader, createInternalMcpPrincipalHeader, INTERNAL_CAPABILITY_CONNECTOR_HEADER } from "../session.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
@@ -64,6 +64,7 @@ function buildInternalRequest(input: {
   toolInput: ToolInput
   principal: McpPrincipal
   nativeConnectionId?: string
+  runAgentId?: string | null
 }) {
   const path = buildPath(input.operation.path, input.toolInput.path ?? {})
   const url = new URL(path, "http://den-api.local")
@@ -81,6 +82,7 @@ function buildInternalRequest(input: {
       userId: input.principal.userId,
       organizationId: input.principal.organizationId,
       credentialId: mcpPrincipalCredentialId(input.principal),
+      agentId: input.runAgentId,
     }),
   })
   if (input.nativeConnectionId) {
@@ -120,7 +122,7 @@ export async function invokeMcpOperation(input: {
   toolInput: ToolInput
   includePayload?: boolean
 }): Promise<McpOperationResult> {
-  const refusal = await personalAgentOperationRefusal({
+  const { refusal, agentId: runAgentId } = await personalAgentOperationGate({
     scopes: input.principal.scopes,
     organizationId: input.principal.organizationId,
     userId: input.principal.userId,
@@ -139,7 +141,7 @@ export async function invokeMcpOperation(input: {
 
   let request: Request
   try {
-    request = buildInternalRequest(input)
+    request = buildInternalRequest({ ...input, runAgentId })
   } catch (error) {
     return {
       isError: true,

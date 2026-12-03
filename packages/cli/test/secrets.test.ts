@@ -51,7 +51,7 @@ function writeSecretTemp(name: string, contents: string): string {
   return path
 }
 
-function setUp(routes: Route = () => undefined, options: { interactive?: boolean; confirm?: boolean } = {}) {
+function setUp(routes: Route = () => undefined, options: { interactive?: boolean; confirm?: boolean; piped?: string; hidden?: string } = {}) {
   const baseRoutes: Route = (call) =>
     routes(call) ??
     (call.path === "/v1/org" && call.method === "GET"
@@ -67,6 +67,8 @@ function setUp(routes: Route = () => undefined, options: { interactive?: boolean
   const cli = harness({
     interactive: options.interactive,
     confirm: options.confirm,
+    piped: options.piped,
+    hidden: options.hidden,
     env: { OPENWORK_API_KEY: "den_key" },
     routes: baseRoutes,
   })
@@ -79,28 +81,28 @@ function setUp(routes: Route = () => undefined, options: { interactive?: boolean
 
 const API_KEY_SECRET = "vault_st_live_top_secret_value_998877"
 
-test("secrets add stores an API key for one host from a file, and never echoes it", async () => {
-  const keyFile = writeSecretTemp("vault.key", `${API_KEY_SECRET}\n`)
-  const cli = setUp((call) => {
+const missing = { status: 404, body: { error: "secret_not_found", message: "Secret not found in this organization." } }
+
+test("secrets set stores an API key you type, pipe or keep in a file, and never echoes it", async () => {
+  const routes = (call: { method: string; path: string }) => {
+    if (call.method === "GET" && call.path === "/v1/org/secrets/vault-staging") return missing
     if (call.method === "POST" && call.path === "/v1/org/secrets") return { status: 201, body: VAULT_DETAIL }
     return undefined
-  }, { interactive: true })
+  }
+  const typed = setUp(routes, { interactive: true, hidden: API_KEY_SECRET })
+  assert.equal(await typed.run("secrets", "set", "vault-staging"), 1)
+  assert.match(typed.err.at(-1) ?? "", /No secret named vault-staging yet\. Say what it is for: --api <host> for an API key, --login <host> --username <name> for a website login, or --program <binary> --env <NAME> for a program's key\./)
 
-  assert.equal(await cli.run("secrets", "add", "vault-staging", "--host", "vault.acme.test"), 1)
-  assert.match(cli.err.at(-1) ?? "", /Put the secret in a file/)
+  assert.equal(await typed.run("secrets", "set", "vault-staging", "--api", "vault.acme.test", "--program", "curl"), 1)
+  assert.match(typed.err.at(-1) ?? "", /Pass only one of --api, --program/)
 
-  assert.equal(await cli.run("secrets", "add", "vault-staging", "--host", "vault.acme.test", "--command", "curl", "--file", keyFile), 1)
-  assert.match(cli.err.at(-1) ?? "", /Pass only one of --host, --command/)
+  assert.equal(await typed.run("secrets", "set", "vault-staging", "--api", "vault.acme.test", "--dry-run"), 0)
+  assert.match(typed.out.at(-1) ?? "", /Would store vault-staging \(API key\)/)
+  assert.equal(typed.sent("POST", "/v1/org/secrets").length, 0)
 
-  assert.equal(await cli.run("secrets", "add", "vault-staging", "--type", "ssh-key", "--host", "vault.acme.test", "--file", keyFile), 1)
-  assert.match(cli.err.at(-1) ?? "", /Pass --type api-key, login, or command/)
-
-  assert.equal(await cli.run("secrets", "add", "vault-staging", "--host", "vault.acme.test", "--file", keyFile, "--dry-run"), 0)
-  assert.match(cli.out.at(-1) ?? "", /Would store vault-staging \(API key\)/)
-  assert.equal(cli.sent("POST", "/v1/org/secrets").length, 0)
-
-  assert.equal(await cli.run("secrets", "add", "vault-staging", "--host", "vault.acme.test", "--header", "X-Vault-Token", "--prefix", "", "--teams", "Ops", "--file", keyFile), 0)
-  assert.deepEqual(cli.sent("POST", "/v1/org/secrets")[0]?.body, {
+  assert.equal(await typed.run("secrets", "set", "vault-staging", "--api", "vault.acme.test", "--header", "X-Vault-Token", "--prefix", "", "--teams", "Ops"), 0)
+  assert.ok(typed.err.includes("API key for vault.acme.test (hidden): "), "the value is asked for without being shown")
+  assert.deepEqual(typed.sent("POST", "/v1/org/secrets")[0]?.body, {
     name: "vault-staging",
     secretType: "http_header",
     targetHost: "vault.acme.test",
@@ -109,13 +111,81 @@ test("secrets add stores an API key for one host from a file, and never echoes i
     allowBlindUse: { everyone: false, teamIds: ["tem_ops"], memberIds: [], agentIds: [] },
     secretValue: API_KEY_SECRET,
   })
-  assert.match(cli.out.at(-1) ?? "", /Stored vault-staging: API key for requests to vault\.acme\.test\./)
-  assert.match(cli.out.at(-1) ?? "", /It stays in OpenWork Cloud\. Send a request with it: openwork secrets request vault-staging GET https:\/\/vault\.acme\.test\//)
-  assert.equal(JSON.stringify([cli.out, cli.err]).includes(API_KEY_SECRET), false)
+  assert.match(typed.out.at(-1) ?? "", /Stored vault-staging: API key for requests to vault\.acme\.test\. The value is never shown again\./)
+  assert.match(typed.out.at(-1) ?? "", /Try it: openwork secrets request vault-staging GET https:\/\/vault\.acme\.test\//)
+  assert.equal(JSON.stringify([typed.out, typed.err]).includes(API_KEY_SECRET), false)
+
+  const piped = setUp(routes, { piped: `${API_KEY_SECRET}\n` })
+  assert.equal(await piped.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 0)
+  assert.equal((piped.sent("POST", "/v1/org/secrets")[0]?.body as { secretValue: string }).secretValue, API_KEY_SECRET)
+
+  const fromFile = setUp(routes)
+  assert.equal(await fromFile.run("secrets", "set", "vault-staging", "--api", "vault.acme.test", "--file", writeSecretTemp("vault.key", `${API_KEY_SECRET}\n`)), 0)
+  assert.equal((fromFile.sent("POST", "/v1/org/secrets")[0]?.body as { secretValue: string }).secretValue, API_KEY_SECRET)
+
+  const nobody = setUp(routes)
+  assert.equal(await nobody.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 1)
+  assert.match(nobody.lastError().message, /Pipe the value in, or pass --file/)
+
+  const emptyPipe = setUp(routes, { piped: "\n" })
+  assert.equal(await emptyPipe.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 1)
+  assert.match(emptyPipe.lastError().message, /Pipe the value in, or pass --file/)
+
+  const tooShort = setUp(routes, { piped: "abc" })
+  assert.equal(await tooShort.run("secrets", "set", "vault-staging", "--api", "vault.acme.test"), 1)
+  assert.equal(tooShort.sent("POST", "/v1/org/secrets").length, 0)
 })
 
-test("secrets allow, rules, rotate, show, list and remove work end to end", async () => {
-  const rotatedFile = writeSecretTemp("rotated.key", "super-secret-rotated-token")
+test("secrets set replaces the value of a secret that exists, and never changes what it is for", async () => {
+  const cli = setUp((call) => {
+    if (call.method === "GET" && call.path === "/v1/org/secrets/vault-staging") return { body: VAULT_DETAIL }
+    if (call.method === "PUT" && call.path === "/v1/org/secrets/sec_vault/value") return { body: { ...VAULT_DETAIL, secret: { ...VAULT_SUMMARY, secretVersion: 2 } } }
+    return undefined
+  }, { interactive: true, hidden: "a-new-key-value-112233" })
+
+  assert.equal(await cli.run("secrets", "set", "vault-staging", "--api", "other.acme.test"), 1)
+  assert.match(cli.err.at(-1) ?? "", /vault-staging already exists: API key for requests to vault\.acme\.test\. Leave out --api, --login and --program to replace its value/)
+  assert.equal(cli.sent("PUT", "/v1/org/secrets/sec_vault/value").length, 0)
+
+  assert.equal(await cli.run("secrets", "set", "vault-staging"), 0)
+  assert.ok(cli.err.includes("New value for vault-staging (hidden): "))
+  assert.deepEqual(cli.sent("PUT", "/v1/org/secrets/sec_vault/value")[0]?.body, { secretValue: "a-new-key-value-112233" })
+  assert.equal(cli.out.at(-1), "Replaced the value of vault-staging. It is still for requests to vault.acme.test.")
+})
+
+test("agents secrets gives an agent a secret to use on its own, lists what it has, and takes it away", async () => {
+  const cli = setUp((call) => {
+    if (call.method === "POST" && call.path === "/v1/org/secrets/vault-staging/blind-use") return { body: VAULT_DETAIL }
+    if (call.method === "POST" && call.path === "/v1/org/secrets/vault-staging/blind-use/revoke") return { body: VAULT_DETAIL }
+    if (call.method === "GET" && call.path === "/v1/org/secrets") return { body: { secrets: [VAULT_SUMMARY, { ...VAULT_SUMMARY, id: "sec_other", name: "other-key", blindUseSummary: { everyone: false, teams: 1, members: 0, agents: 0 } }] } }
+    if (call.method === "GET" && call.path === "/v1/org/secrets/sec_vault") return { body: VAULT_DETAIL }
+    return undefined
+  }, { interactive: true })
+
+  assert.equal(await cli.run("agents", "secrets", "add", "Deploy Bot", "vault-staging"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/secrets/vault-staging/blind-use")[0]?.body, { agentIds: ["pga_deploy"] })
+  assert.equal(cli.sent("PUT", "/v1/org/secrets/vault-staging/rules").length, 0)
+  assert.match(cli.out.at(-1) ?? "", /Deploy Bot can use vault-staging for requests to vault\.acme\.test, on its own\. It never sees the value\./)
+  assert.match(cli.out.at(-1) ?? "", /Anyone who can use Deploy Bot can have it use vault-staging\./)
+
+  assert.equal(await cli.run("agents", "secrets", "add", "Deploy Bot", "vault-staging", "--rule", "ask"), 1)
+  assert.match(cli.err.at(-1) ?? "", /--rule is not an option of this command/)
+  assert.equal(cli.sent("POST", "/v1/org/secrets/vault-staging/blind-use").length, 1)
+
+  assert.equal(await cli.run("agents", "secrets", "list", "Deploy Bot"), 0)
+  assert.match(cli.out.at(-1) ?? "", /NAME\s+KIND\s+USED FOR\s+ON ITS OWN\s+LAST USED/)
+  assert.match(cli.out.at(-1) ?? "", /vault-staging\s+API key\s+requests to vault\.acme\.test\s+yes\s+never/)
+  assert.equal((cli.out.at(-1) ?? "").includes("other-key"), false)
+
+  assert.equal(await cli.run("agents", "secrets", "remove", "Deploy Bot", "vault-staging"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/org/secrets/vault-staging/blind-use/revoke")[0]?.body, { agentIds: ["pga_deploy"] })
+  assert.equal(cli.out.at(-1), "Deploy Bot can no longer use vault-staging.")
+
+  assert.equal(await cli.run("agents", "secrets", "share", "Deploy Bot", "vault-staging"), 1)
+  assert.equal(await cli.run("agents", "secrets", "add", "Deploy Bot"), 1)
+})
+
+test("secrets allow, rules, show, list and remove work end to end", async () => {
   const cli = setUp((call) => {
     if (call.method === "GET" && call.path === "/v1/org/secrets") return { body: { secrets: [VAULT_SUMMARY] } }
     if (call.method === "GET" && call.path === "/v1/org/secrets/vault-staging") return { body: VAULT_DETAIL }
@@ -146,8 +216,8 @@ test("secrets allow, rules, rotate, show, list and remove work end to end", asyn
 
   assert.equal(await cli.run("secrets", "sign-ssh", "vault-staging"), 1)
 
-  assert.equal(await cli.run("secrets", "rotate", "vault-staging", "--file", rotatedFile), 0)
-  assert.equal(cli.lastJson().secret.secretVersion, 2)
+  assert.equal(await cli.run("secrets", "rotate", "vault-staging"), 1)
+  assert.equal(await cli.run("secrets", "add", "vault-staging"), 1)
 
   assert.equal(await cli.run("secrets", "revoke", "vault-staging", "--teams", "Ops", "--force"), 0)
   assert.equal(await cli.run("secrets", "remove", "vault-staging", "--force"), 0)
@@ -288,43 +358,44 @@ const ACTIVITY = [
   },
 ]
 
-test("secrets add infers a command-line secret or a website login and makes it usable on people's computers", async () => {
+test("secrets set stores a program's key or a website login, usable on people's computers", async () => {
   const valueFile = writeSecretTemp("value.txt", `${DB_SECRET}\n`)
   const cli = setUp((call) => {
+    if (call.method === "GET" && (call.path === "/v1/org/secrets/prod-db" || call.path === "/v1/org/secrets/crm-login")) return missing
     if (call.method === "POST" && call.path === "/v1/org/secrets") {
       return { status: 201, body: { secret: PROD_DB_SUMMARY, blindUse: { everyone: false, teams: [], principals: [] }, rules: [] } }
     }
     return undefined
   }, { interactive: true })
 
-  assert.equal(await cli.run("secrets", "add", "prod-db", "--file", valueFile), 1)
-  assert.match(cli.err.at(-1) ?? "", /--host <hostname> for an API key, --site <host> --username <name> for a website login, or --command <binary> for a command-line secret/)
+  assert.equal(await cli.run("secrets", "set", "prod-db", "--program", "psql", "--file", valueFile), 1)
+  assert.match(cli.err.at(-1) ?? "", /needs --env <NAME>/)
 
-  assert.equal(await cli.run("secrets", "add", "prod-db", "--command", "psql", "--env-var", "PGPASSWORD", "--file", valueFile, "--members", "sam@acme.test"), 0)
+  assert.equal(await cli.run("secrets", "set", "prod-db", "--program", "psql", "--env", "PGPASSWORD", "--file", valueFile, "--members", "sam@acme.test"), 0)
   assert.deepEqual(cli.sent("POST", "/v1/org/secrets")[0]?.body, {
     name: "prod-db",
     secretType: "cli_env",
-    executionBoundary: "desktop_allowed",
     targetCommand: "psql",
     envName: "PGPASSWORD",
+    executionBoundary: "desktop_allowed",
     allowBlindUse: { everyone: false, teamIds: [], memberIds: ["member_2"], agentIds: [] },
     secretValue: DB_SECRET,
   })
-  assert.match(cli.out.at(-1) ?? "", /Stored prod-db: command-line secret for psql as \$PGPASSWORD\./)
-  assert.match(cli.out.at(-1) ?? "", /Usable on: people's computers\./)
+  assert.match(cli.out.at(-1) ?? "", /Stored prod-db: program key for psql as \$PGPASSWORD\./)
   assert.match(cli.out.at(-1) ?? "", /Who can use it: 1 person\./)
+  assert.match(cli.out.at(-1) ?? "", /Try it: openwork secrets run prod-db -- psql <arguments>/)
   assert.equal(JSON.stringify(cli.out).includes(DB_SECRET), false)
 
-  assert.equal(await cli.run("secrets", "add", "crm-login", "--site", "crm.acme.test", "--file", valueFile), 1)
-  assert.match(cli.err.at(-1) ?? "", /needs --site <host> and --username <name>/)
+  assert.equal(await cli.run("secrets", "set", "crm-login", "--login", "crm.acme.test", "--file", valueFile), 1)
+  assert.match(cli.err.at(-1) ?? "", /needs --username <name>/)
 
-  assert.equal(await cli.run("secrets", "add", "crm-login", "--site", "crm.acme.test", "--username", "marketing@acme.test", "--file", valueFile, "--rule", "ask", "--teams", "Ops"), 0)
+  assert.equal(await cli.run("secrets", "set", "crm-login", "--login", "crm.acme.test", "--username", "marketing@acme.test", "--file", valueFile, "--rule", "ask", "--teams", "Ops"), 0)
   assert.deepEqual(cli.sent("POST", "/v1/org/secrets")[1]?.body, {
     name: "crm-login",
     secretType: "web_login",
-    executionBoundary: "desktop_allowed",
     targetHost: "crm.acme.test",
     loginUsername: "marketing@acme.test",
+    executionBoundary: "desktop_allowed",
     allowBlindUse: { everyone: false, teamIds: ["tem_ops"], memberIds: [], agentIds: [] },
     defaultRule: "ask",
     secretValue: DB_SECRET,
@@ -350,7 +421,7 @@ test("secrets list, show and activity tell an admin what each secret is for, who
 
   assert.equal(await cli.run("secrets", "list"), 0)
   assert.match(cli.out.at(-1) ?? "", /NAME\s+KIND\s+USED FOR\s+WHERE\s+WHO CAN USE IT\s+LAST USED/)
-  assert.match(cli.out.at(-1) ?? "", /prod-db\s+command-line secret\s+psql as \$PGPASSWORD\s+people's computers\s+1 person\s+2026-12-01 15:30/)
+  assert.match(cli.out.at(-1) ?? "", /prod-db\s+program key\s+psql as \$PGPASSWORD\s+people's computers\s+1 person\s+2026-12-01 15:30/)
 
   assert.equal(await cli.run("secrets", "show", "prod-db"), 0)
   const shown = cli.out.at(-1) ?? ""
@@ -387,7 +458,7 @@ test("secrets mine and my-rule let a person see what is shared with them and cho
   }, { interactive: true })
 
   assert.equal(await cli.run("secrets", "mine"), 0)
-  assert.match(cli.out.at(-1) ?? "", /prod-db\s+command-line secret\s+psql as \$PGPASSWORD\s+people's computers\s+ask each time\s+never/)
+  assert.match(cli.out.at(-1) ?? "", /prod-db\s+program key\s+psql as \$PGPASSWORD\s+people's computers\s+ask each time\s+never/)
   assert.match(cli.out.at(-1) ?? "", /openwork secrets run prod-db -- psql <arguments>/)
 
   assert.equal(await cli.run("secrets", "my-rule", "prod-db", "--rule", "always"), 0)

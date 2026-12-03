@@ -22,6 +22,7 @@ import {
   authorizeAndOpenOrgSecret,
   deleteOrgSecretRule,
   evaluateOrgSecretAccess,
+  resolveActiveAgentMemberId,
   type FullSecretRow,
   memberTeamIds,
   metadataColumns,
@@ -321,7 +322,8 @@ async function grantedSecretIds(organizationId: OrganizationId, memberId: Member
   return [...ids]
 }
 
-export async function listMyOrgSecrets(organizationId: OrganizationId, memberId: MemberId): Promise<MyOrgSecret[]> {
+export async function listMyOrgSecrets(organizationId: OrganizationId, memberId: MemberId, runAgentId?: AgentId | null): Promise<MyOrgSecret[]> {
+  if (runAgentId) return listAgentOrgSecrets(organizationId, memberId, runAgentId)
   const teamIds = await memberTeamIds(organizationId, memberId)
   const secretIds = await grantedSecretIds(organizationId, memberId, teamIds)
   if (secretIds.length === 0) return []
@@ -365,6 +367,34 @@ export async function listMyOrgSecrets(organizationId: OrganizationId, memberId:
         lastUsedAt: lastUsed.get(row.id)?.toISOString() ?? null,
       }
     })
+}
+
+async function listAgentOrgSecrets(organizationId: OrganizationId, actingMemberId: MemberId, agentId: AgentId): Promise<MyOrgSecret[]> {
+  const agentMemberId = await resolveActiveAgentMemberId(organizationId, agentId)
+  if (!agentMemberId) return []
+  const secretIds = await grantedSecretIds(organizationId, agentMemberId, [])
+  if (secretIds.length === 0) return []
+  const rows = await db.$primary
+    .select(metadataColumns)
+    .from(OrgSecretTable)
+    .where(and(eq(OrgSecretTable.organization_id, organizationId), inArray(OrgSecretTable.id, secretIds)))
+
+  const listed: MyOrgSecret[] = []
+  for (const row of rows.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (row.secretType === "mcp_header" || row.secretType === "ssh_key") continue
+    const evaluated = await evaluateOrgSecretAccess({ organizationId, secretId: row.id, actingMemberId, agentId, agentVerified: true })
+    listed.push({
+      secret: usableSecret(row),
+      access: {
+        effectiveRule: evaluated.ok ? evaluated.access.effectiveRule : "block",
+        myRule: null,
+        organizationRule: null,
+        canChooseAlways: false,
+      },
+      lastUsedAt: null,
+    })
+  }
+  return listed
 }
 
 async function myLastUsed(organizationId: OrganizationId, memberId: MemberId, secretIds: SecretId[]): Promise<Map<SecretId, Date>> {

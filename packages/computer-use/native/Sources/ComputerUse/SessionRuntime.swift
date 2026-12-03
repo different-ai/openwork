@@ -26,6 +26,7 @@ final class SessionRuntime {
     private var watchTimer: Timer?
     private var watchCapture: Task<Void, Never>?
     private var lastWatchCaptureAt: TimeInterval = -.infinity
+    private var watchStats = WatchStats()
     private var handBack = SharedDesktop.HandBack()
     private var handBackTimer: Timer?
     /// Where the person was when this moment took the front.
@@ -252,6 +253,7 @@ final class SessionRuntime {
             session?.realInput = mode == .control && InputDelivery.needsRealInput(bundleID: appID,
                 info: installed.flatMap { Bundle(url: $0)?.infoDictionary } ?? [:], frameworks: frameworks)
             lease = reservation
+            Diagnostics.emit(.sessionOpen, [.mode: .mode(mode), .delivery: .delivery(delivery)])
             controls.show(app: identity, target: target, mode: mode, purpose: purpose, background: background)
             if mode == .control, !background, let current = session {
                 // Initial focus is technical startup, never a human pause/Continue flow.
@@ -361,11 +363,12 @@ final class SessionRuntime {
         guard SessionControls.embedded, session != nil else { return }
         watch.update(visible: visible, now: now)
         if !visible {
-            watchCapture?.cancel(); watchTimer?.invalidate(); watchTimer = nil
+            watchCapture?.cancel(); endWatchTimer()
             MCPOutput.shared.discardUnsentFrame()
             return
         }
         if watchTimer == nil {
+            Diagnostics.emit(.watchStart)
             let timer = Timer(timeInterval: LiveView.interval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.captureWatchFrame() }
             }
@@ -376,14 +379,18 @@ final class SessionRuntime {
 
     private func captureWatchFrame() {
         guard watch.isVisible(now: now) else {
-            watchTimer?.invalidate(); watchTimer = nil; watchCapture?.cancel()
+            endWatchTimer(); watchCapture?.cancel()
             MCPOutput.shared.discardUnsentFrame()
             return
         }
-        guard watchCapture == nil, resumingSessionID == nil,
-              let current = session, !current.paused, now - current.started < 900,
-              now - current.lastUsed < 120, now - lastWatchCaptureAt >= LiveView.interval,
-              MCPOutput.shared.canSendFrame else { return }
+        for line in watchStats.flush(at: now) { Diagnostics.emit(line.event, line.fields) }
+        guard let current = session else { return }
+        let skip: WatchStats.Skip? = watchCapture != nil ? .inFlight
+            : current.paused || resumingSessionID != nil ? .paused
+            : now - current.started >= 900 || now - current.lastUsed >= 120 ? .idle
+            : !MCPOutput.shared.canSendFrame ? .backpressure : nil
+        if let skip { watchStats.skip(skip, at: now); return }
+        guard now - lastWatchCaptureAt >= LiveView.interval else { return }
         let generation = watch.generation
         lastWatchCaptureAt = now
         watchCapture = Task { [weak self] in
@@ -405,7 +412,7 @@ final class SessionRuntime {
                 // Between the agent's steps nothing else reads the window: the live view reads it
                 // itself, at most once per `maskAge`. During a step the step's own reads keep it fresh.
                 if !fresh {
-                    guard !self.busy else { return }
+                    guard !self.busy else { self.watchStats.skip(.busy, at: self.now); return }
                     _ = try self.access.validate(current.target, app: current.app)
                     _ = try await self.access.read(current.target, check: check)
                     try check()
@@ -414,17 +421,26 @@ final class SessionRuntime {
                 try check()
                 // Never install a lease, records, preview, or lastUsed from a UI frame.
                 self.controls.frame(captured.0, width: captured.1, height: captured.2, capturedAt: captured.3)
+                self.watchStats.frame(at: self.now)
             } catch {
                 // Read-only races, revocation, and backpressure drop this frame.
                 // A subsequent heartbeat may watch; it cannot recover control.
+                self.watchStats.drop(Diagnostics.Code(error), at: self.now)
             }
         }
     }
 
     private func stopWatching() {
         watch.update(visible: false, now: now); watchCapture?.cancel()
-        watchTimer?.invalidate(); watchTimer = nil
+        endWatchTimer()
         MCPOutput.shared.discardUnsentFrame()
+    }
+
+    private func endWatchTimer() {
+        guard let timer = watchTimer else { return }
+        timer.invalidate(); watchTimer = nil
+        for line in watchStats.flush(at: now, force: true) { Diagnostics.emit(line.event, line.fields) }
+        Diagnostics.emit(.watchStop)
     }
     static func permissions() -> [String: Any] {
         let ax = AXIsProcessTrusted(); let capture = CGPreflightScreenCaptureAccess()
@@ -2038,6 +2054,7 @@ final class SessionRuntime {
         clipboard.restore()
         giveBack(); handBack.reset()
         stopWatching()
+        if session != nil { Diagnostics.emit(.sessionClose, [.byPerson: .flag(stoppedByPerson)]) }
         resumingSessionID = nil; session = nil
         input.releaseAll(); lease = nil; controls.close(stoppedByPerson: stoppedByPerson)
     }

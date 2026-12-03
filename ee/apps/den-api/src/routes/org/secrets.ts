@@ -4,8 +4,9 @@ import {
   ORG_SECRET_RULE_SUBJECT_KINDS,
   ORG_SECRET_TYPES,
 } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
-import { describeRoute } from "hono-openapi"
+import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { requireFeature } from "../../features.js"
@@ -16,6 +17,7 @@ import {
   requireOrgPermission,
 } from "../../middleware/index.js"
 import { refuseMachineSecrets } from "../../middleware/refuse-machine-secrets.js"
+import { readInternalMcpRunAgentId } from "../../session.js"
 import {
   denTypeIdSchema,
   forbiddenSchema,
@@ -199,6 +201,7 @@ const deleteSecretResponseSchema = z
   .meta({ ref: "DeleteOrganizationSecretResponse" })
 
 const errorSchema = z.object({ error: z.string(), message: z.string().optional() })
+const describeAgentRoute = (options: DescribeRouteOptions & { "x-mcp": true }) => describeRoute(options)
 
 const commonErrors = {
   400: jsonResponse("Invalid request or machine caller attempted to write a secret.", invalidRequestSchema),
@@ -541,13 +544,13 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
 
   app.post(
     `${base}/:secretId/http-request`,
-    describeRoute({
-      "x-mcp": false,
+    describeAgentRoute({
       tags: ["Secrets"],
-      operationId: "brokerHttpRequestWithOrganizationSecret",
-      summary: "Send an HTTPS request with an API key added in OpenWork Cloud",
+      operationId: "sendRequestWithOrganizationSecret",
+      "x-mcp": true,
+      summary: "Send an HTTPS request with a stored API key, without seeing the key",
       description:
-        "For an API key: checks that the caller, and the agent if one is named, may use it, that the address is on the key's exact host, and the Allow, Ask or Block rule. OpenWork Cloud then sends the request with the key added, without following redirects, and returns the response with the key replaced wherever it appears. The key never reaches the caller. An approval is only accepted from a person's own sign-in, so an agent or an API key can use a key only when its rule is Allow. Every refusal and every use is recorded for the organization.",
+        "Calls a service with an API key stored in the organization's secrets. Name the secret in the path (see the list of secrets shared with you), and give the method, the https address on that key's service, and optional headers and body. OpenWork Cloud adds the key, sends the request without following redirects, and returns the status, a few headers and the body, with the key replaced wherever it appears. The key is never returned. The address must be on the key's exact host. An agent cannot approve the use itself: when the answer is approval_required, tell the person that the secret needs their rule set to always (openwork secrets my-rule <name> --rule always) or an admin to allow it, and do not retry until they have. Every refusal and every use is recorded for the organization.",
       responses: {
         200: jsonResponse("The response, with the key replaced.", brokerHttpResponseSchema),
         ...commonErrors,
@@ -566,11 +569,13 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
       const body = c.req.valid("json")
       const isCloudCaller = c.get("session")?.id === "mcp_internal"
       const isPerson = !isCloudCaller && !c.get("apiKey")
+      const runAgentId = isCloudCaller ? readInternalMcpRunAgentId(c.req.raw.headers) : null
       const outcome = await brokerHttpRequestWithOrgSecret({
         organizationId: context.organization.id,
         secretIdOrName: c.req.valid("param").secretId,
         actingMemberId: context.currentMember.id,
-        agentId: body.agentId,
+        agentId: runAgentId ? normalizeDenTypeId("personalAgent", runAgentId) : body.agentId,
+        agentVerified: runAgentId !== null,
         client: isCloudCaller ? "cloud" : (body.client ?? "cli"),
         url: body.url,
         method: body.method,

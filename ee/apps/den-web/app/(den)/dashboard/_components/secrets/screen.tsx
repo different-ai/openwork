@@ -681,7 +681,7 @@ function SecretDetailContent({
                 key={agent.memberId}
                 lead={<IconTile icon={Bot} />}
                 title={agent.name ?? "Agent"}
-                description="Agent. The person it works for must be allowed too."
+                description="Agent. Uses it on its own, for anyone who can use the agent."
                 trailing={agent.agentId ? (
                   <RemoveButton
                     label={`Remove ${agent.name ?? "agent"}`}

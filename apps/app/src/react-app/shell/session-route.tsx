@@ -184,7 +184,7 @@ import { hasPendingGatewayModelSelection } from "@/react-app/domains/connections
 import { captureFavoriteModelTarget, isFavoriteModelTargetCurrent } from "./favorite-model-shortcut";
 import { getSessionModelSelection, useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
 import { getSessionAgentSelection, useSessionAgentSelection, useSessionAgentStore } from "@/react-app/domains/session/surface/session-mode-memory";
-import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "@/react-app/domains/session/chat/workbench-store";
+import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf } from "@/react-app/domains/session/chat/workbench-store";
 import { setPendingChatSeed } from "@/react-app/domains/session/chat/pending-chat-seed";
 import { appendQuoteToDraft } from "@/react-app/domains/session/links/selection-quote";
 import { SIDE_QUESTION_COMMAND } from "@/react-app/domains/session/links/side-question";
@@ -2447,9 +2447,12 @@ export function SessionRoute() {
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
           const tab = { workspaceId: destination.workspaceId, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
+          const sourceTab = { workspaceId: source.workspaceId, sessionId: newSessionDraftSlot(source) };
           workbench.openTab(tab);
-          workbench.setSideChat(destination.parent, tab);
-          workbench.closeTab({ workspaceId: source.workspaceId, sessionId: newSessionDraftSlot(source) });
+          const sourceIsSideChat = Object.values(workbench.sideChats).flat().some((chat) => isSameWorkbenchSession(chat, sourceTab));
+          if (sourceIsSideChat) useWorkbenchStore.getState().replaceSideChat(sourceTab, tab);
+          else useWorkbenchStore.getState().setSideChat(destination.parent, tab);
+          useWorkbenchStore.getState().closeTab(sourceTab);
         } else {
           openNewSessionDraft(destination, navigate);
         }
@@ -2882,8 +2885,8 @@ export function SessionRoute() {
       || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text
       || "";
     const draft = appendQuoteToDraft(existing, text);
-    const attached = workbench.sideChats[workbenchSessionKey(parent)];
-    if (attached?.draftDestination && isSameWorkbenchSession(workbench.secondary, attached)) {
+    const attached = workbenchSideChatsOf(workbench, parent).find((chat) => chat.draftDestination);
+    if (attached && isSameWorkbenchSession(workbench.secondary, attached)) {
       setPendingChatSeed(draft);
     } else {
       saveSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination), { text: persistableComposerDraftText(draft), mode: "prompt" });

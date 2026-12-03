@@ -121,7 +121,6 @@ import {
   type SessionNumberShortcutsState,
 } from "../../../shell/session-number-shortcuts";
 import type { SidebarContextValue } from "./app-sidebar-provider";
-import type { SessionLinkKind } from "@openwork/types/session-link";
 import {
   MAX_SESSIONS_PREVIEW,
   buildGlobalArchivedSessions,
@@ -167,7 +166,6 @@ import {
 import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
-import { EMPTY_SESSION_TREE, buildSessionTree, sessionTreeKindLabel, type SessionTree } from "./session-tree";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -654,7 +652,6 @@ export type AppSidebarProps = {
   sessionAttentionLabelById?: Record<string, string>;
   sessionAttentionSourceById?: Record<string, "child" | "descendant">;
   sessionAttentionKindById?: Record<string, SessionWaitingKind>;
-  sessionTreeEnabled?: boolean;
   connectingWorkspaceId: string | null;
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
   newTaskDisabled: boolean;
@@ -754,20 +751,6 @@ export function AppSidebar(props: AppSidebarProps) {
   };
 
   const pinnedIds = useSessionManagementStore((state) => state.pinnedIds);
-  const sessionTrees = React.useMemo(() => {
-    const trees = new Map<string, SessionTree>();
-    if (!props.sessionTreeEnabled) return trees;
-    const standaloneIds = new Set(pinnedIds);
-    for (const group of props.workspaceSessionGroups) {
-      const tree = buildSessionTree(group.sessions, { standaloneIds });
-      if (tree !== EMPTY_SESSION_TREE) trees.set(group.workspace.id, tree);
-    }
-    return trees;
-  }, [pinnedIds, props.sessionTreeEnabled, props.workspaceSessionGroups]);
-  const sessionTreeFor = React.useCallback(
-    (workspaceId: string) => sessionTrees.get(workspaceId) ?? EMPTY_SESSION_TREE,
-    [sessionTrees],
-  );
 
   const archivedSessionKeys = React.useMemo(() => new Set(props.workspaceSessionGroups.flatMap((group) =>
     group.sessions.filter(isSessionArchived).map((session) => sessionSelectionKey({ workspaceId: group.workspace.id, sessionId: session.id })))),
@@ -810,7 +793,6 @@ export function AppSidebar(props: AppSidebarProps) {
     expandedWorkspaceIds,
     sessionNumberShortcutOs: props.sessionNumberShortcuts.os,
     sessionNumberShortcutByTarget,
-    sessionTreeFor,
   };
 
   const brandLogoUrl = useBrandLogoUrl();
@@ -828,7 +810,6 @@ export function AppSidebar(props: AppSidebarProps) {
     enabled: sidebarView === "feed",
     statusById: props.sessionStatusById,
     selectedSessionId: props.selectedSessionId,
-    treeFor: sessionTreeFor,
   });
   const feedView = feed !== null;
 
@@ -1161,14 +1142,13 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, treeFor }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId }: {
   enabled: boolean;
   statusById: Record<string, string> | undefined;
   selectedSessionId: string | null;
-  treeFor: (workspaceId: string) => SessionTree;
 }): SessionFeed | null {
   const sideChats = useWorkbenchStore((state) => state.sideChats);
-  const attachedSideChatKeys = React.useMemo(() => new Set(Object.values(sideChats).map(workbenchSessionKey)), [sideChats]);
+  const attachedSideChatKeys = React.useMemo(() => new Set(Object.values(sideChats).flat().map(workbenchSessionKey)), [sideChats]);
   const pinnedIdList = useSessionManagementStore((state) => state.pinnedIds);
   const unreadIdList = useSessionManagementStore((state) => state.unreadIds);
   const workedAtById = useSessionManagementStore((state) => state.workedAtById);
@@ -1191,8 +1171,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
     placementById,
     statusById,
     now,
-    treeFor,
-  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, pinnedIdList, placementById, selectedSessionId, sortBy, statusById, treeFor, unreadIdList, workedAtById]);
+  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, pinnedIdList, placementById, selectedSessionId, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -1216,9 +1195,8 @@ function FeedSessionRow({ entry, subtitleFor, draggable = false }: {
       session={entry.session}
       workspaceId={entry.group.workspace.id}
       workspaceName={workspaceLabel(entry.group.workspace)}
-      feedRow={{ subtitle: entry.nested ? sessionTreeKindLabel(entry.nested.kind) : subtitleFor(entry) }}
-      draggable={draggable && !entry.nested}
-      nested={entry.nested}
+      feedRow={{ subtitle: subtitleFor(entry) }}
+      draggable={draggable}
     />
   );
 }
@@ -1614,25 +1592,20 @@ function WorkspaceSidebarGroup({
     () => partitionArchivedSessions(group.sessions),
     [group.sessions],
   );
-  const nestedIds = ctx.sessionTreeFor(workspace.id).nestedIds;
-  const hiddenRootIds = React.useMemo(
-    () => nestedIds.size === 0 ? pinnedIds : new Set([...pinnedIds, ...nestedIds]),
-    [nestedIds, pinnedIds],
-  );
   const sessionRows = React.useMemo(() => flattenSessionRows(
     group.sessions,
     wsGroups.length > 0 ? Number.MAX_SAFE_INTEGER : previewCount,
     EMPTY_PINNED_IDS,
     orderIds,
-    { exclude: hiddenRootIds },
-  ), [group.sessions, hiddenRootIds, orderIds, previewCount, wsGroups.length]);
+    { exclude: pinnedIds },
+  ), [group.sessions, pinnedIds, orderIds, previewCount, wsGroups.length]);
   const visibleRootIds = React.useMemo(
     () => sessionRows.map((row) => row.session.id),
     [sessionRows],
   );
   const activeRootCount = React.useMemo(
-    () => getRootSessions(activeSessions).filter((session) => !hiddenRootIds.has(session.id)).length,
-    [activeSessions, hiddenRootIds],
+    () => getRootSessions(activeSessions).filter((session) => !pinnedIds.has(session.id)).length,
+    [activeSessions, pinnedIds],
   );
   const remainingRootSessions = Math.max(0, activeRootCount - previewCount);
   const showMoreLabel = remainingRootSessions > 0
@@ -2296,7 +2269,6 @@ type SessionMenuItemProps = {
   draggable?: boolean;
   workspaceName?: string;
   feedRow?: { subtitle: string };
-  nested?: { depth: number; kind: SessionLinkKind };
 };
 
 function FeedArchiveButton({ sessionId, workspaceId, isArchived, hidden }: { sessionId: string; workspaceId: string; isArchived: boolean; hidden: boolean }) {
@@ -2353,8 +2325,6 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
   );
 }
 
-const NO_NESTED_ROWS: ReturnType<SessionTree["descendantsOf"]> = [];
-const SESSION_TREE_RAIL_OFFSET_PX = 8;
 
 export function SessionMenuItem({
   session,
@@ -2363,11 +2333,9 @@ export function SessionMenuItem({
   draggable = false,
   workspaceName,
   feedRow,
-  nested,
 }: SessionMenuItemProps) {
   const ctx = useSidebarContext();
-  const nestedRows = nested ? NO_NESTED_ROWS : ctx.sessionTreeFor(workspaceId).descendantsOf(session.id);
-  const attachedAsSideChat = useWorkbenchStore((state) => Object.values(state.sideChats).some((chat) =>
+  const attachedAsSideChat = useWorkbenchStore((state) => Object.values(state.sideChats).flat().some((chat) =>
     isSameWorkbenchSession(chat, { workspaceId, sessionId: session.id })));
   const [isTitleHovered, setIsTitleHovered] = React.useState(false);
   const [isTitleFocused, setIsTitleFocused] = React.useState(false);
@@ -2435,10 +2403,9 @@ export function SessionMenuItem({
         : isUnread
           ? `${displayTitle}, ${t("workspace_list.session_unread")}`
           : itemTitle;
-  const treeState = nested ? `${ownState}, ${sessionTreeKindLabel(nested.kind)}` : ownState;
-  const accessibleState = isMultiSelected ? `${treeState}, ${t("session_management.selected_chat")}` : treeState;
+  const accessibleState = isMultiSelected ? `${ownState}, ${t("session_management.selected_chat")}` : ownState;
 
-  const rowButtonStyle = { paddingInlineStart: sidebarRowPaddingInlineStart(nested?.depth ?? 0) };
+  const rowButtonStyle = { paddingInlineStart: sidebarRowPaddingInlineStart(0) };
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
   const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
@@ -2483,17 +2450,7 @@ export function SessionMenuItem({
       data-session-dragging={isDragging ? "true" : undefined}
       data-sidebar-session-id={session.id}
       data-sidebar-session-workspace-id={workspaceId}
-      data-session-tree-depth={nested?.depth}
-      data-session-tree-kind={nested?.kind}
     >
-      {nested ? (
-        <span
-          aria-hidden="true"
-          data-session-tree-rail
-          className="pointer-events-none absolute inset-y-0 w-px bg-sidebar-border"
-          style={{ insetInlineStart: sidebarRowPaddingInlineStart(nested.depth - 1) + SESSION_TREE_RAIL_OFFSET_PX }}
-        />
-      ) : null}
       <SessionContextMenu
         sessionId={session.id}
         workspaceId={workspaceId}
@@ -2525,7 +2482,7 @@ export function SessionMenuItem({
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
               feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
             )}
-            style={feedRow && !nested ? undefined : rowButtonStyle}
+            style={feedRow ? undefined : rowButtonStyle}
           >
             {feedRow ? (
               <>
@@ -2566,23 +2523,13 @@ export function SessionMenuItem({
     </SidebarMenuSubItem>
   );
 
-  if (!nested && nestedRows.length === 0 && shouldHideAttachedSideChat(attachedAsSideChat, isSelected, sessionActivityStatus)) return null;
+  if (shouldHideAttachedSideChat(attachedAsSideChat, isSelected, sessionActivityStatus)) return null;
   if (feedRow) return item;
-  const nestedItems = nestedRows.map((child) => (
-    <SessionMenuItem
-      key={child.session.id}
-      session={child.session}
-      workspaceId={workspaceId}
-      workspaceName={workspaceName}
-      nested={{ depth: child.depth, kind: child.kind }}
-    />
-  ));
-  if (workspaceName) return <>{item}{nestedItems}</>;
+  if (workspaceName) return item;
   return (
     <>
       {item}
-      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} depth={nested?.depth} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
-      {nestedItems}
+      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
     </>
   );
 }
