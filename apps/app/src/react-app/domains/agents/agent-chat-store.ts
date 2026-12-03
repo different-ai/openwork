@@ -1,3 +1,5 @@
+import type { ArtifactItem } from "@openwork/artifacts";
+import type { RemoteDesktopTask, RemoteDesktopView } from "@openwork/remote-desktop";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -27,10 +29,25 @@ export type AgentPanelView = "overview" | "settings" | "memory";
 
 export type AgentSettingsScope = "all" | "connectors" | "skills";
 
+export type AgentSideView =
+  | { kind: "artifact"; file: ArtifactItem }
+  | { kind: "desktop"; view: RemoteDesktopView; task?: RemoteDesktopTask };
+
+export type AgentSideState = {
+  opened: AgentSideView | null;
+  expanded: boolean;
+  control: boolean;
+  held: boolean;
+};
+
+export const EMPTY_AGENT_SIDE: AgentSideState = { opened: null, expanded: false, control: false, held: false };
+
 type AgentChatStore = {
   chats: Record<string, StoredAgentChat>;
   order: Record<string, string[]>;
   panel: { chatKey: string; view: AgentPanelView; scope?: AgentSettingsScope } | null;
+  sides: Record<string, AgentSideState>;
+  setSide: (chatKey: string, change: Partial<AgentSideState> | ((current: AgentSideState) => Partial<AgentSideState>)) => void;
   open: (chat: AgentScope & Pick<AgentChat, "workspaceId" | "sessionId"> & AgentChatProgress) => void;
   save: (scope: AgentScope, sessionId: string, progress: AgentChatProgress) => void;
   markAsked: (scope: AgentScope, sessionId: string) => void;
@@ -60,6 +77,15 @@ export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
   chats: {},
   order: {},
   panel: null,
+  sides: {},
+  setSide: (chatKey, change) => set((state) => {
+    const current = state.sides[chatKey] ?? EMPTY_AGENT_SIDE;
+    const patch = typeof change === "function" ? change(current) : change;
+    const next = { ...current, ...patch };
+    const same = next.opened === current.opened && next.expanded === current.expanded
+      && next.control === current.control && next.held === current.held;
+    return same ? state : { sides: { ...state.sides, [chatKey]: next } };
+  }),
   open: (chat) => set((state) => {
     const key = agentChatKey(chat, chat.sessionId);
     const existing = agentChatFor(state.chats, chat, chat.sessionId) ?? {
@@ -94,6 +120,14 @@ export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
   storage: createJSONStorage(() => localStorage),
   partialize: (state) => ({ chats: state.chats, order: state.order }),
 }));
+
+export function takeBackDesktop(chatKey: string): boolean {
+  const store = useAgentChatStore.getState();
+  const side = store.sides[chatKey];
+  if (!side?.control && !side?.held) return false;
+  store.setSide(chatKey, { control: false, held: false });
+  return true;
+}
 
 export function isStandingChat(chat: Pick<AgentChat, "agentId" | "routineId" | "proposalId">): boolean {
   return chat.agentId !== null && (chat.routineId !== null || chat.proposalId === null);

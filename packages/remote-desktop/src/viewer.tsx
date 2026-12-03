@@ -20,7 +20,15 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import {
   useOptionalRemoteDesktopHost,
   useRemoteDesktopHost,
@@ -30,7 +38,7 @@ import {
   type RemoteDesktopView,
 } from "./adapter";
 import { allowViewFrames, captureFrame, forgetViewFrames, frameKey, lastFrame, subscribeFrame, viewFramesDenied } from "./frame-cache";
-import { addressFor, ScreencastViewer, type ScreencastPage } from "./screencast";
+import { addressFor, screencastPosition, ScreencastViewer, type ScreencastPage } from "./screencast";
 
 export type RemoteDesktopViewerEvents = {
   paused(): void;
@@ -52,6 +60,21 @@ const REBUILD_OFFER_AFTER_MS = 15_000;
 const FIRST_PICTURE_MS = 15_000;
 const GLIMPSE_LINGER_MS = 15_000;
 
+const STATE_LABELS: Record<RemoteDesktopScreenState, string> = {
+  completed: "Completed",
+  stopped: "Stopped",
+  failed: "Failed",
+  control: "You have control",
+  disconnected: "Disconnected",
+  paused: "Paused",
+  updating: "Updating",
+  replacing: "Replacing",
+  starting: "Starting",
+  reconnecting: "Reconnecting",
+  waiting: "Waiting for you",
+  working: "Working",
+};
+
 const button =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-medium text-[var(--rd-text)] hover:bg-[var(--rd-chip)] disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-[var(--rd-focus)]";
 const toolbarButton =
@@ -65,10 +88,11 @@ function adapterFrameKey(adapter: RemoteDesktopHostAdapter, view: RemoteDesktopV
 export function connectRemoteDesktopViewer(
   target: HTMLElement,
   adapter: RemoteDesktopHostAdapter,
-  options: { view: RemoteDesktopView; control: boolean; wake?: boolean },
+  options: { view: RemoteDesktopView; control: boolean; wake?: boolean; takeover?: boolean },
   events: RemoteDesktopViewerEvents,
 ) {
   const { view, control } = options;
+  let takeover = control && options.takeover === true;
   let disposed = false;
   let screencastRefused = false;
   let client: import("@novnc/novnc").default | ScreencastViewer | null = null;
@@ -105,7 +129,9 @@ export function connectRemoteDesktopViewer(
     const timeout = setTimeout(abort, 195_000);
     const slow = renewing ? undefined : setTimeout(() => { if (!disposed) events.starting?.(); }, STARTING_AFTER_MS);
     try {
-      const result = await adapter.requestViewer({ view, control, wake: options.wake, signal: request.signal });
+      const taking = takeover && !renewing;
+      if (taking) takeover = false;
+      const result = await adapter.requestViewer({ view, control, wake: options.wake, ...(taking ? { takeover: true } : {}), signal: request.signal });
       if (disposed) return;
       if (!result.ok) {
         if (result.status === 401 || result.status === 403) {
@@ -309,6 +335,92 @@ export type RemoteDesktopScreenRenderSlot = {
   runAction: (action: RemoteDesktopAction) => Promise<boolean>;
 };
 
+export type RemoteDesktopScreenState =
+  | "completed"
+  | "stopped"
+  | "failed"
+  | "control"
+  | "disconnected"
+  | "paused"
+  | "updating"
+  | "replacing"
+  | "starting"
+  | "reconnecting"
+  | "waiting"
+  | "working";
+
+export type RemoteBrowserChromeTab = { id: string; url: string; title: string; label: string; active: boolean; loading: boolean };
+
+/** The live browser's tabs and address, with actions that take control first when the person does not have it yet. */
+export type RemoteBrowserChrome = {
+  tabs: RemoteBrowserChromeTab[];
+  canSwitchTabs: boolean;
+  canCloseTabs: boolean;
+  url: string;
+  address: string;
+  secure: boolean;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  activateTab: (id: string) => void;
+  closeTab: (id: string) => void;
+  newTab: () => void;
+  navigate: (typed: string) => boolean;
+  history: (action: "back" | "forward" | "reload") => void;
+};
+
+/** Everything a host needs to draw its own chrome around RemoteDesktopScreen's live view. */
+export type RemoteDesktopScreenChrome = RemoteDesktopScreenRenderSlot & {
+  views: readonly RemoteDesktopView[];
+  setView: (view: RemoteDesktopView) => void;
+  viewSwitchDisabled: boolean;
+  title: string;
+  state: RemoteDesktopScreenState;
+  connected: boolean;
+  agentPaused: boolean;
+  browser: RemoteBrowserChrome | null;
+  stop: (() => void) | null;
+  stopping: boolean;
+};
+
+type PendingControlAction =
+  | { type: "click"; at: { x: number; y: number }; url: string }
+  | { type: "navigate"; url: string }
+  | { type: "history"; action: "back" | "forward" | "reload" }
+  | { type: "new-tab" };
+
+const CONTROL_KEYS_IGNORED = new Set(["Tab", "Escape", "Shift", "Control", "Alt", "Meta", "CapsLock"]);
+
+function useBrowserTabs(page: ScreencastPage | null, stream: ScreencastViewer | null) {
+  const live = Boolean(page?.tabs?.length && page?.id);
+  const tabs = !page ? [] : live && page.tabs ? page.tabs : [{ id: "front", url: page.url, title: page.title }];
+  const [picked, setPicked] = useState<{ id: string; over: string | undefined } | null>(null);
+  useEffect(() => {
+    if (!picked) return;
+    const timer = setTimeout(() => setPicked(null), 3_000);
+    return () => clearTimeout(timer);
+  }, [picked]);
+  const frontId = picked && page && picked.over === page.id ? picked.id : page?.id;
+  const front = tabs.find((tab) => tab.id === frontId) ?? tabs[0];
+  const shown = !page || !front ? null : front.id === page.id || !live ? page : front;
+  const tabsOn = live && stream !== null;
+
+  const activate = (id: string) => {
+    if (!stream || !front) return;
+    if (id !== front.id) {
+      setPicked({ id, over: page?.id });
+      stream.tab("activate", id);
+    }
+    if (stream.control) stream.focus();
+  };
+  const close = (id: string) => {
+    if (!stream || tabs.length < 2) return;
+    stream.tab("close", id);
+    if (stream.control) stream.focus();
+  };
+  return { live, tabs, front, shown, tabsOn, activate, close };
+}
+
 /** Full Workbot-style interactive live browser and computer view with tabs, URL bar, Take control, Hand back, Stop, Pause/Resume, and Rebuild. */
 export function RemoteDesktopScreen({
   task,
@@ -323,8 +435,13 @@ export function RemoteDesktopScreen({
   allowViewSwitch = true,
   disableViewSwitch = false,
   keepAwake = false,
+  control: controlledControl,
+  onControlChange,
+  onAgentPausedChange,
+  controlOnInput = false,
   renderToolbarAccessory,
   renderOverlay,
+  renderChrome,
 }: {
   task?: RemoteDesktopTask;
   surface?: RemoteDesktopView;
@@ -338,8 +455,13 @@ export function RemoteDesktopScreen({
   allowViewSwitch?: boolean;
   disableViewSwitch?: boolean;
   keepAwake?: boolean;
+  control?: boolean;
+  onControlChange?: (control: boolean) => void;
+  onAgentPausedChange?: (paused: boolean) => void;
+  controlOnInput?: boolean;
   renderToolbarAccessory?: (slot: RemoteDesktopScreenRenderSlot) => ReactNode;
   renderOverlay?: (slot: RemoteDesktopScreenRenderSlot) => ReactNode;
+  renderChrome?: (chrome: RemoteDesktopScreenChrome) => ReactNode;
 }) {
   const adapter = useRemoteDesktopHost();
   const [internalView, setInternalView] = useState<RemoteDesktopView>(surface);
@@ -355,7 +477,16 @@ export function RemoteDesktopScreen({
   };
 
   const screen = useRef<HTMLDivElement>(null);
-  const [control, setControl] = useState(false);
+  const [internalControl, setInternalControl] = useState(false);
+  const control = controlledControl ?? internalControl;
+  const pending = useRef<PendingControlAction | null>(null);
+  const takeover = useRef(false);
+  const setControl = (next: boolean) => {
+    if (!next) pending.current = null;
+    takeover.current = next && !control;
+    if (controlledControl === undefined) setInternalControl(next);
+    onControlChange?.(next);
+  };
   const [shared, setShared] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -423,6 +554,31 @@ export function RemoteDesktopScreen({
   }, [livePage, view, paused, error, denied, onPageChange]);
 
   useEffect(() => {
+    onAgentPausedChange?.(agentPaused);
+  }, [agentPaused, onAgentPausedChange]);
+
+  useEffect(() => {
+    if (!control) pending.current = null;
+  }, [control]);
+
+  useEffect(() => {
+    if (!stream?.control) return;
+    const action = pending.current;
+    pending.current = null;
+    if (!action) return;
+    if (action.type === "click") {
+      if (stream.page?.url === action.url) stream.click(action.at);
+    } else if (action.type === "navigate") {
+      stream.navigate(action.url);
+    } else if (action.type === "history") {
+      stream.history(action.action);
+    } else {
+      stream.newTab();
+    }
+    stream.focus();
+  }, [stream]);
+
+  useEffect(() => {
     const target = screen.current;
     if (!target || paused || away) return;
     setSnapshot(previewEnabled ? lastFrame(taskFrameKey) : null);
@@ -433,7 +589,9 @@ export function RemoteDesktopScreen({
     setUpdating(false);
     setStarting(false);
     setStream(null);
-    const disconnect = connectRemoteDesktopViewer(target, adapter, { view, control, wake: true }, {
+    const taking = takeover.current;
+    takeover.current = false;
+    const disconnect = connectRemoteDesktopViewer(target, adapter, { view, control, wake: true, takeover: taking }, {
       paused: () => { setReplacing(false); setPaused(true); },
       agentPaused: setAgentPaused,
       connected: () => {
@@ -547,27 +705,28 @@ export function RemoteDesktopScreen({
   const assistant = adapter.assistantName ?? "Agent";
   const title = task?.title || (view === "browser" ? `${assistant}'s browser` : `${assistant}'s computer`);
   const header = taskHeader(task, rebuilt);
-  const status = header
-    ? header.status
+  const state: RemoteDesktopScreenState = header
+    ? header.status === "Completed" ? "completed" : header.status === "Stopped" ? "stopped" : "failed"
     : stopped
-      ? "Stopped"
+      ? "stopped"
       : control && connected
-        ? "You have control"
+        ? "control"
         : error
-          ? "Disconnected"
+          ? "disconnected"
           : paused
-            ? "Paused"
+            ? "paused"
             : updating
-              ? "Updating"
+              ? "updating"
               : replacing
-                ? "Replacing"
+                ? "replacing"
                 : starting
-                  ? "Starting"
+                  ? "starting"
                   : reconnecting
-                    ? "Reconnecting"
+                    ? "reconnecting"
                     : agentPaused
-                      ? "Waiting for you"
-                      : "Working";
+                      ? "waiting"
+                      : "working";
+  const status = header?.status ?? STATE_LABELS[state];
   const hostname = (() => {
     try { return new URL(frontUrl).hostname; } catch { return ""; }
   })();
@@ -597,6 +756,78 @@ export function RemoteDesktopScreen({
     runAction,
   };
 
+  const browserTabs = useBrowserTabs(!denied && view === "browser" ? livePage : null, stream);
+  const canTakeControl = connected && !denied && !paused && !disableViewSwitch;
+  const takeControlFor = (action: PendingControlAction | null) => {
+    if (!canTakeControl) return false;
+    pending.current = action;
+    if (!control) setControl(true);
+    return true;
+  };
+  const browserAction = (action: PendingControlAction) => {
+    if (stream?.control) {
+      if (action.type === "navigate") stream.navigate(action.url);
+      else if (action.type === "history") stream.history(action.action);
+      else if (action.type === "new-tab") stream.newTab();
+      stream.focus();
+      return true;
+    }
+    return takeControlFor(action);
+  };
+
+  const takeControlFromFrame = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!controlOnInput || control || !canTakeControl || event.button !== 0) return;
+    const canvas = view === "browser" && stream ? screen.current?.querySelector("canvas") : null;
+    const at = canvas ? screencastPosition(canvas, event) : null;
+    takeControlFor(at && livePage ? { type: "click", at, url: livePage.url } : null);
+  };
+  const takeControlFromKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!controlOnInput || control || !canTakeControl || CONTROL_KEYS_IGNORED.has(event.key)) return;
+    event.preventDefault();
+    takeControlFor(null);
+  };
+
+  const shownPage = browserTabs.shown;
+  const blankPage = shownPage ? tabTitle(shownPage) === "New Tab" : true;
+  const chrome: RemoteDesktopScreenChrome = {
+    ...slot,
+    views: adapter.views,
+    setView,
+    viewSwitchDisabled: disableViewSwitch,
+    title,
+    state,
+    connected,
+    agentPaused,
+    browser: shownPage && browserTabs.front ? {
+      tabs: browserTabs.tabs.map((tab) => ({
+        id: tab.id,
+        url: tab.url,
+        title: tab.title,
+        label: tabTitle(tab),
+        active: tab === browserTabs.front,
+        loading: tab === browserTabs.front && Boolean(livePage?.loading),
+      })),
+      canSwitchTabs: browserTabs.tabsOn,
+      canCloseTabs: browserTabs.tabsOn && browserTabs.tabs.length > 1,
+      url: shownPage.url,
+      address: blankPage ? "" : shortAddress(shownPage.url),
+      secure: shownPage.url.startsWith("https://"),
+      loading: Boolean(livePage?.loading),
+      canGoBack: Boolean(livePage?.back) && (control || canTakeControl),
+      canGoForward: Boolean(livePage?.forward) && (control || canTakeControl),
+      activateTab: browserTabs.activate,
+      closeTab: browserTabs.close,
+      newTab: () => { browserAction({ type: "new-tab" }); },
+      navigate: (typed) => {
+        const url = addressFor(typed);
+        return url ? browserAction({ type: "navigate", url }) : false;
+      },
+      history: (action) => { browserAction({ type: "history", action }); },
+    } : null,
+    stop: (onStop || adapter.stopTask) && !stopped && task?.status !== "completed" && task?.status !== "failed" ? () => void stop() : null,
+    stopping,
+  };
+
   const iconButton =
     "inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[var(--rd-chip)] text-[var(--rd-text)] hover:bg-[var(--rd-bubble)] focus-visible:outline-none focus-visible:shadow-[var(--rd-focus)]";
   const footerButton =
@@ -608,6 +839,7 @@ export function RemoteDesktopScreen({
       aria-label={view === "browser" ? "Browser" : "Computer"}
       data-remote-desktop-view={view}
     >
+      {renderChrome ? renderChrome(chrome) : <>
       <header className="grid shrink-0 grid-cols-[1fr_minmax(0,6fr)_1fr] items-center gap-2 border-b border-[var(--rd-hairline)] px-3 py-3 sm:px-4">
         <button type="button" className={iconButton} aria-label={shared ? "Link copied" : "Share page"} title={shared ? "Link copied" : "Share page"} onClick={() => void share()}>
           {shared ? <Check size={16} strokeWidth={1.5} aria-hidden /> : <Share size={16} strokeWidth={1.5} aria-hidden />}
@@ -643,9 +875,10 @@ export function RemoteDesktopScreen({
         </div>
       </header>
       {shareError || shared ? <p role="status" className="px-4 py-1 text-[12px] text-[var(--rd-muted)]">{shareError ?? "Link copied"}</p> : null}
+      </>}
       {workspaceNotice && !denied ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--rd-muted)]">{workspaceNotice}</p> : null}
       {header?.reason ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--rd-muted)]">{header.reason}</p> : null}
-      {allowViewSwitch && adapter.views.length > 1 ? (
+      {!renderChrome && allowViewSwitch && adapter.views.length > 1 ? (
         <div className="flex shrink-0 items-center gap-1 border-b border-[var(--rd-hairline)] px-3 py-1" role="group" aria-label="Computer view">
           {adapter.views.map((value) => (
             <button
@@ -661,7 +894,7 @@ export function RemoteDesktopScreen({
           ))}
         </div>
       ) : null}
-      {!denied && view === "browser" && livePage ? (
+      {!renderChrome && !denied && view === "browser" && livePage ? (
         <BrowserFrame page={livePage} stream={stream} accessory={renderToolbarAccessory?.(slot)} />
       ) : null}
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--rd-surface)]">
@@ -674,6 +907,10 @@ export function RemoteDesktopScreen({
           className={`relative h-full w-full ${paused || error || denied ? "invisible" : ""}`}
           aria-label={`${view === "browser" ? "Browser" : "Computer"} live view`}
           aria-busy={!connected && !error}
+          tabIndex={controlOnInput && !control && canTakeControl ? 0 : undefined}
+          onPointerDownCapture={controlOnInput ? takeControlFromFrame : undefined}
+          onKeyDown={controlOnInput ? takeControlFromKey : undefined}
+          data-remote-desktop-control={control ? "person" : "agent"}
         />
         {paused || error || slow || replacing ? (
           <div className="absolute inset-x-3 bottom-3 flex flex-col items-center justify-center gap-3 rounded-xl bg-[var(--rd-surface)] p-4 text-center shadow-[var(--rd-card-shadow)]">
@@ -696,7 +933,7 @@ export function RemoteDesktopScreen({
         ) : null}
         {renderOverlay?.(slot)}
       </div>
-      <footer className="flex shrink-0 items-center justify-center gap-2 border-t border-[var(--rd-hairline)] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
+      {renderChrome ? null : <footer className="flex shrink-0 items-center justify-center gap-2 border-t border-[var(--rd-hairline)] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
         {control || agentPaused ? (
           <button type="button" className={`${footerButton} bg-[var(--rd-ink)] text-[var(--rd-on-ink)]`} disabled={changing || denied} onClick={() => void runAction("continue")}>
             Hand back
@@ -723,43 +960,22 @@ export function RemoteDesktopScreen({
             </button>
           </>
         )}
-      </footer>
+      </footer>}
     </section>
   );
 }
 
 function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; stream: ScreencastViewer | null; accessory?: ReactNode }) {
-  const live = Boolean(page.tabs?.length && page.id);
-  const tabs = live && page.tabs ? page.tabs : [{ id: "front", url: page.url, title: page.title }];
-  const [picked, setPicked] = useState<{ id: string; over: string | undefined } | null>(null);
-  useEffect(() => {
-    if (!picked) return;
-    const timer = setTimeout(() => setPicked(null), 3_000);
-    return () => clearTimeout(timer);
-  }, [picked]);
-  const frontId = picked && picked.over === page.id ? picked.id : page.id;
-  const front = tabs.find((tab) => tab.id === frontId) ?? tabs[0];
-  const shown = front.id === page.id || !live ? page : front;
-  const tabsOn = live && stream !== null;
-  const control = tabsOn && stream.control;
+  const browserTabs = useBrowserTabs(page, stream);
+  const { tabs, tabsOn, activate, close } = browserTabs;
+  const front = browserTabs.front ?? { id: "front", url: page.url, title: page.title };
+  const shown = browserTabs.shown ?? page;
+  const control = tabsOn && stream !== null && stream.control;
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>("[aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [front.id]);
 
-  const activate = (id: string) => {
-    if (!stream) return;
-    if (id !== front.id) {
-      setPicked({ id, over: page.id });
-      stream.tab("activate", id);
-    }
-    if (stream.control) stream.focus();
-  };
-  const close = (id: string) => {
-    if (!stream || tabs.length < 2) return;
-    stream.tab("close", id);
-    if (stream.control) stream.focus();
-  };
   const moveFocus = (event: ReactKeyboardEvent, index: number) => {
     const next = event.key === "ArrowRight" ? index + 1 : event.key === "ArrowLeft" ? index - 1 : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
     if (next === null) return;

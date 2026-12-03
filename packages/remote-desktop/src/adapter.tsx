@@ -46,6 +46,7 @@ export type RemoteDesktopHostAdapter = {
     view: RemoteDesktopView;
     control: boolean;
     wake?: boolean;
+    takeover?: boolean;
     signal?: AbortSignal;
   }) => Promise<RemoteDesktopViewerResult>;
   performAction: (action: RemoteDesktopAction) => Promise<RemoteDesktopActionResult>;
