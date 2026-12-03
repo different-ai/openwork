@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { test } from "@openwork/testkit";
-import { configActorForMembership } from "../../ee/apps/den-api/src/config-blobs/actor.ts";
-import { createClaimedChangeRequestApplier } from "../../ee/apps/den-api/src/config-blobs/apply-claim.ts";
+import { test } from "node:test";
+import { configActorForMembership } from "../../src/config-blobs/actor.js";
+import { createClaimedChangeRequestApplier } from "../../src/config-blobs/apply-claim.js";
 
 const active = { id: "member_fixture", userId: "user_fixture", removedAt: null };
 const former = { ...active, removedAt: new Date(0) };
