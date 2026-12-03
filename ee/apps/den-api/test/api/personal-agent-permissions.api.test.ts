@@ -570,6 +570,7 @@ test("a run requests an off connector, grants an exact tool once, then a manager
   releaseRun = undefined
 })
 
+// Kept in this PR-gated .api.test.ts suite because den-quick does not run ee/apps/den-api/test/*.test.ts.
 test("OpenWork operation policy applies to OpenWork routes and skips native OAuth connector operations", async () => {
   const { OPENWORK_CONNECTION_ID, shouldCheckOpenWorkOperationPolicy } = await import("../../src/personal-agents/builtin-connection.js")
   const gwsWrite = { path: "/v1/capabilities/google-workspace/calendar-events" }

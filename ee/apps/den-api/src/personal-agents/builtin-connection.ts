@@ -1,4 +1,4 @@
-import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
+import { isNativeCapabilityPath, NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
 import { personalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { toolPermissionRefusal, type ToolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "./agent-member.js"
@@ -24,16 +24,13 @@ export function isBuiltInAgentConnection(connectionId: string): boolean {
     || Object.hasOwn(NATIVE_OAUTH_PROVIDERS, connectionId)
 }
 
-const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS)
-  .map((providerKey) => `/v1/capabilities/${providerKey}/`)
-
 export function shouldCheckOpenWorkOperationPolicy(input: {
   operation: Pick<OpenWorkOperation, "path">
   connection?: { id: string }
 }): boolean {
   const connectionId = input.connection?.id ?? OPENWORK_CONNECTION_ID
   if (connectionId === OPENWORK_CONNECTION_ID) return true
-  return !NATIVE_CAPABILITY_PATH_PREFIXES.some((prefix) => input.operation.path.startsWith(prefix))
+  return !isNativeCapabilityPath(input.operation.path)
 }
 
 export async function personalAgentOperationRefusal(input: {
