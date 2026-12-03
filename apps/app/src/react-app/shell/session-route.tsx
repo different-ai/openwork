@@ -319,6 +319,7 @@ import {
   shouldRefetchCloudWorkspaceOnReadyTransition,
 } from "./cloud-workspace-status";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
+import { refreshOpenwork } from "./refresh-openwork";
 import { useSessionControlActions } from "@/react-app/domains/session/control/session-control-actions";
 import { useSessionArchive } from "@/react-app/domains/session/sidebar/use-session-archive";
 import { openComposerConfigure, isLibraryAgent, type ComposerSettingsSection } from "@/react-app/domains/settings/library";
@@ -3114,6 +3115,9 @@ export function SessionRoute() {
       case "terminal.toggle": if (platform.capabilities.terminal) setTerminalOpen((value) => !value); return;
       case "sidebar.toggle": toggleSidebar(); return;
       case "settings.computer": handleOpenSettings("/settings/computer"); return;
+      case "app.refresh":
+        refreshOpenwork({ queryClient: getReactQueryClient(), workspaceIds: workspaces.map((workspace) => workspace.id), reloadWorkspaceSessions });
+        return;
       default: dispatchAppAction(target);
     }
   };

@@ -42,6 +42,7 @@ export const APP_ACTION_IDS = [
   "dictation.toggle",
   "dictation.hold",
   "settings.computer",
+  "app.refresh",
 ] as const;
 
 export type AppActionId = (typeof APP_ACTION_IDS)[number];
@@ -67,6 +68,7 @@ export const APP_ACTIONS: readonly AppActionDefinition[] = [
   { id: "dictation.toggle", label: "Start or stop dictation", keywords: ["microphone", "mic", "voice", "dictate", "speech", "talk"], defaultKeys: null },
   { id: "dictation.hold", label: "Hold to dictate", keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
   { id: "settings.computer", label: "Computer use settings", keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
+  { id: "app.refresh", label: "Refresh OpenWork", keywords: ["refetch", "reload", "sync", "refresh data", "update"], defaultKeys: null },
 ];
 
 export function appActionDefinition(id: AppActionId): AppActionDefinition {
