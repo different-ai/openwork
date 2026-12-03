@@ -4,7 +4,7 @@ import { CloudCodingAdminRequest, type CloudCodingAdminRequestProps } from "./cl
 import { NotificationEmail, type NotificationEmailProps } from "./notification.js"
 import { DownloadLinkEmail, type DownloadLinkEmailProps } from "./download-link.js"
 import { FeedbackEmail, type FeedbackEmailProps } from "./feedback.js"
-import { ClaimReminderEmail, TeamNudgeEmail, type ClaimReminderEmailProps, type TeamNudgeEmailProps } from "./lifecycle-reminders.js"
+import { ClaimReminderEmail, SandboxTrialEndedEmail, TeamNudgeEmail, type ClaimReminderEmailProps, type SandboxTrialEndedEmailProps, type TeamNudgeEmailProps } from "./lifecycle-reminders.js"
 import { OrganizationInviteEmail, type OrganizationInviteEmailProps } from "./organization-invite.js"
 import { PasswordResetEmail, type PasswordResetEmailProps } from "./password-reset.js"
 import { VerificationEmail, type VerificationEmailProps } from "./verification.js"
@@ -12,7 +12,7 @@ import { VerificationEmail, type VerificationEmailProps } from "./verification.j
 export type { DownloadLinkEmailProps } from "./download-link.js"
 export type { FeedbackEmailProps } from "./feedback.js"
 export type { NotificationEmailProps } from "./notification.js"
-export type { ClaimReminderEmailProps, TeamNudgeEmailProps } from "./lifecycle-reminders.js"
+export type { ClaimReminderEmailProps, SandboxTrialEndedEmailProps, TeamNudgeEmailProps } from "./lifecycle-reminders.js"
 export type { OrganizationInviteEmailProps } from "./organization-invite.js"
 export type { PasswordResetEmailProps } from "./password-reset.js"
 export type { VerificationEmailProps } from "./verification.js"
@@ -27,6 +27,7 @@ export type EmailTemplateProps = {
   cloudCodingLinkGithub: CloudCodingLinkGithubProps
   cloudCodingAdminRequest: CloudCodingAdminRequestProps
   teamNudge: TeamNudgeEmailProps
+  sandboxTrialEnded: SandboxTrialEndedEmailProps
   notification: NotificationEmailProps
 }
 
@@ -42,6 +43,7 @@ export const emailSubjects: { [Template in EmailTemplate]: (props: EmailTemplate
   cloudCodingLinkGithub: () => "Link your GitHub account",
   cloudCodingAdminRequest: ({ requesterName }) => `${requesterName} asked to use Cloud coding`,
   teamNudge: ({ organizationName }) => `Bring your team into ${organizationName}`,
+  sandboxTrialEnded: ({ organizationName }) => `Your ${organizationName} trial has ended`,
   notification: ({ title }) => title,
 }
 
@@ -55,6 +57,7 @@ export const emailReplyTo: { [Template in EmailTemplate]: (props: EmailTemplateP
   cloudCodingLinkGithub: () => undefined,
   cloudCodingAdminRequest: () => undefined,
   teamNudge: () => undefined,
+  sandboxTrialEnded: () => undefined,
   notification: () => undefined,
 }
 
@@ -68,6 +71,7 @@ const emailRenderers: { [Template in EmailTemplate]: (props: EmailTemplateProps[
   cloudCodingLinkGithub: (props) => createElement(CloudCodingLinkGithub, props),
   cloudCodingAdminRequest: (props) => createElement(CloudCodingAdminRequest, props),
   teamNudge: (props) => createElement(TeamNudgeEmail, props),
+  sandboxTrialEnded: (props) => createElement(SandboxTrialEndedEmail, props),
   notification: (props) => createElement(NotificationEmail, props),
 }
 
