@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { ArrowUp, GripVertical, ListPlus, LoaderCircle, X } from "lucide-react";
 import { motion, MotionConfig, Reorder, useDragControls } from "motion/react";
-import { createContext, Fragment, memo, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 import { ImageAttachmentBadge } from "@/components/chat/image-attachment-badge";
@@ -22,7 +22,7 @@ import {
   type ComposerPill,
 } from "@/react-app/domains/session/surface/composer/composer-pills";
 import { decodeComposerMentionValue } from "@/react-app/domains/session/surface/composer/mention-encoding";
-import type { QueuedComposerItem } from "@/react-app/domains/session/surface/composer-state-store";
+import { splitQueuedDraftsByPriority, type QueuedComposerItem } from "@/react-app/domains/session/surface/composer-state-store";
 
 export type QueuedMessagesPanelProps = {
   items: QueuedComposerItem[];
@@ -153,11 +153,14 @@ function QueuedAttachmentChip(props: { attachment: ComposerAttachment }) {
 
 type QueueActions = Pick<QueuedMessagesPanelProps, "onEdit" | "onRemove" | "onSendNow">;
 const QueueActionsContext = createContext<QueueActions | null>(null);
+const ignoreReorder = () => {};
 
 function QueuedDraftRow(props: {
   item: QueuedComposerItem;
   ids: string[];
   index: number;
+  position: number;
+  onKeyboardMove: (position: number) => void;
   sending?: boolean;
   active?: boolean;
   canReorder: boolean;
@@ -206,15 +209,15 @@ function QueuedDraftRow(props: {
         variant="ghost"
         size="icon-xs"
         ref={props.canReorder ? undefined : stopDragOnDisabledGrip}
-        className="size-5.5 touch-none select-none rounded-md text-muted-foreground enabled:cursor-grab! enabled:active:cursor-grabbing!"
+        className="size-5.5 touch-none select-none rounded-md text-muted-foreground cursor-grab! active:cursor-grabbing! aria-disabled:cursor-default! aria-disabled:opacity-50"
         disabled={!props.canReorder}
-        title={props.canReorder ? `${t("composer.queued_reorder")} (↑ / ↓)` : undefined}
-        aria-label={t("composer.queued_reorder_message", { position: props.index + 1 })}
+        focusableWhenDisabled
+        title={props.item.steer ? t("composer.queued_reorder_send_requested") : props.canReorder ? t("composer.queued_reorder") : undefined}
+        aria-label={t("composer.queued_reorder_message", { position: props.position })}
         aria-keyshortcuts={props.canReorder ? "ArrowUp ArrowDown" : undefined}
         onPointerDown={(event) => {
           if (!props.canReorder || event.button !== 0 || !event.isPrimary) return;
           event.preventDefault();
-          event.stopPropagation();
           dragControls.start(event);
         }}
         onKeyDown={(event) => {
@@ -227,7 +230,10 @@ function QueuedDraftRow(props: {
           const next = [...props.ids];
           [next[props.index], next[to]] = [next[to], next[props.index]];
           const handle = event.currentTarget;
-          flushSync(() => props.onReorder(next));
+          flushSync(() => {
+            props.onReorder(next);
+            props.onKeyboardMove(props.position + to - props.index);
+          });
           handle.focus();
         }}
       >
@@ -244,6 +250,7 @@ function QueuedDraftRow(props: {
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
+                setDraftText(props.item.draft.text);
                 props.setEditingId(null);
                 return;
               }
@@ -260,7 +267,6 @@ function QueuedDraftRow(props: {
             type="button"
             disabled={props.sending}
             onClick={() => {
-              if (dragging) return;
               setDraftText(props.item.draft.text);
               props.setEditingId(props.item.id);
             }}
@@ -303,40 +309,65 @@ function QueuedDraftRow(props: {
 
 const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingId, onReorder }: Omit<QueuedMessagesPanelProps, keyof QueueActions>) {
   const [editingId, setEditingId] = useState<string | null>(null);
-  const ids = useMemo(() => items.map((item) => item.id), [items]);
-  const canReorder = !sending && ids.length > 1 && !items.some((item) => item.id === editingId);
+  const [announcement, setAnnouncement] = useState({ serial: 0, text: "" });
+  const { requested, pending } = useMemo(() => splitQueuedDraftsByPriority(items), [items]);
+  const requestedIds = useMemo(() => requested.map((item) => item.id), [requested]);
+  const pendingIds = useMemo(() => pending.map((item) => item.id), [pending]);
+  const canReorder = !sending && pendingIds.length > 1 && !items.some((item) => item.id === editingId);
+  const reorderPending = (next: string[]) => {
+    if (canReorder) onReorder([...requestedIds, ...next]);
+  };
+  const announce = (position: number) => setAnnouncement(({ serial }) => ({
+    serial: serial + 1,
+    text: t("composer.queued_reorder_moved", { position, total: items.length }),
+  }));
+
+  const row = (item: QueuedComposerItem, index: number, pinned: boolean) => (
+    <QueuedDraftRow
+      key={item.id}
+      item={item}
+      ids={pinned ? requestedIds : pendingIds}
+      index={index}
+      position={index + 1 + (pinned ? 0 : requestedIds.length)}
+      sending={sending}
+      active={sendingId === item.id}
+      canReorder={!pinned && canReorder}
+      editing={editingId === item.id}
+      setEditingId={setEditingId}
+      onReorder={reorderPending}
+      onKeyboardMove={announce}
+    />
+  );
 
   return (
     <MotionConfig reducedMotion="user">
-      <motion.div layoutScroll className="max-h-48 overflow-auto [overflow-anchor:none]">
-        <Reorder.Group
-          axis="y"
-          values={ids}
-          onReorder={(next) => { if (canReorder) onReorder(next); }}
-          className="flex flex-col gap-2 px-4 py-3"
-        >
-          {items.map((item, index) => (
-            <QueuedDraftRow
-              key={item.id}
-              item={item}
-              ids={ids}
-              index={index}
-              sending={sending}
-              active={sendingId === item.id}
-              canReorder={canReorder}
-              editing={editingId === item.id}
-              setEditingId={setEditingId}
-              onReorder={onReorder}
-            />
-          ))}
-        </Reorder.Group>
+      <motion.div layoutScroll className="flex max-h-48 flex-col gap-2 overflow-auto px-4 py-3 [overflow-anchor:none]">
+        {requestedIds.length > 0 && (
+          <Reorder.Group axis="y" values={requestedIds} onReorder={ignoreReorder} className="flex flex-col gap-2">
+            {requested.map((item, index) => row(item, index, true))}
+          </Reorder.Group>
+        )}
+        {pendingIds.length > 0 && (
+          <Reorder.Group axis="y" values={pendingIds} onReorder={reorderPending} className="flex flex-col gap-2">
+            {pending.map((item, index) => row(item, index, false))}
+          </Reorder.Group>
+        )}
       </motion.div>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        <span key={announcement.serial}>{announcement.text}</span>
+      </div>
     </MotionConfig>
   );
 });
 
 export function QueuedMessagesPanel({ items, sending, sendingId, onReorder, onEdit, onRemove, onSendNow }: QueuedMessagesPanelProps) {
-  const actions = useMemo(() => ({ onEdit, onRemove, onSendNow }), [onEdit, onRemove, onSendNow]);
+  const actionsRef = useRef<QueueActions>({ onEdit, onRemove, onSendNow });
+  actionsRef.current = { onEdit, onRemove, onSendNow };
+  const actions = useMemo<QueueActions>(() => ({
+    onEdit: (id, text) => actionsRef.current.onEdit(id, text),
+    onRemove: (id) => actionsRef.current.onRemove(id),
+    onSendNow: (id) => actionsRef.current.onSendNow(id),
+  }), []);
   if (items.length === 0) return null;
 
   return (

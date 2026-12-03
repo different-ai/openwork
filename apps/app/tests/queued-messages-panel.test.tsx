@@ -84,7 +84,7 @@ function translateY(row: HTMLElement) {
 }
 
 async function measureQueue(panel: ReturnType<typeof createPanel>) {
-  const list = panel.host.querySelector("ul");
+  const list = panel.host.querySelector("ul:last-of-type");
   const scroller = list?.parentElement;
   if (!list || !scroller) throw new Error("Missing queue list or scroll container");
   const height = () => panel.rows().length * 48 + 8;
@@ -121,12 +121,47 @@ test("reorders with the arrow keys and keeps focus on the moved handle", async (
     expect(panel.onReorder).not.toHaveBeenCalled();
     await key(first, "ArrowDown");
     expect(panel.onReorder).toHaveBeenNthCalledWith(1, ["Second", "First", "Third"]);
+    expect(panel.host.querySelector('[aria-live="polite"]')?.textContent).toBe("Moved queued message to position 2 of 3");
     expect(panel.handle("First")).toBe(first);
     expect(first.getAttribute("aria-label")).toBe("Reorder queued message 2");
     expect(document.activeElement).toBe(first);
     await key(first, "ArrowUp");
     expect(panel.onReorder).toHaveBeenNthCalledWith(2, ["First", "Second", "Third"]);
   });
+});
+
+test("requested sends stay pinned in send order while plain drafts reorder only within their group", async () => {
+  const [first, second, third, fourth] = drafts("First", "Second", "Third", "Fourth");
+  const steer = { owner: "owner", generation: 1, agent: null };
+  const items = [first, { ...second, steer: { ...steer, order: 2 } }, third, { ...fourth, steer: { ...steer, order: 1 } }];
+  await withPanel(async (panel) => {
+    await measureQueue(panel);
+    const ids = () => panel.rows().map((row) => row.dataset.queuedItemId);
+    expect(ids()).toEqual(["Fourth", "Second", "First", "Third"]);
+    const pinned = panel.handle("Second");
+    expect(pinned.getAttribute("aria-disabled")).toBe("true");
+    expect(pinned.title).toContain("go first");
+    await key(pinned, "ArrowDown");
+    await act(async () => { pointer(pinned, "pointerdown", 108); await frame(); });
+    await movePointer(165);
+    await releasePointer(165);
+    await key(panel.handle("First"), "ArrowUp");
+    expect(panel.onReorder).not.toHaveBeenCalled();
+    await key(panel.handle("Third"), "ArrowUp");
+    expect(panel.onReorder).toHaveBeenNthCalledWith(1, ["Fourth", "Second", "Third", "First"]);
+    expect(panel.host.querySelector('[aria-live="polite"]')?.textContent).toBe("Moved queued message to position 3 of 4");
+    await act(async () => { pointer(panel.handle("First"), "pointerdown", 204); await frame(); });
+    try {
+      await movePointer(194);
+      await movePointer(101);
+      expect(panel.onReorder).toHaveBeenNthCalledWith(2, ["Fourth", "Second", "First", "Third"]);
+      await movePointer(55);
+      expect(panel.onReorder).toHaveBeenCalledTimes(2);
+      expect(ids()).toEqual(["Fourth", "Second", "First", "Third"]);
+    } finally {
+      await releasePointer(55);
+    }
+  }, { items });
 });
 
 test("only the primary grip pointer reorders, even across a parent rerender and release outside the rows", async () => {
@@ -145,7 +180,8 @@ test("only the primary grip pointer reorders, even across a parent rerender and 
     await act(async () => { expect(pointer(first, "pointerdown", 60)).toBe(false); await frame(); });
     await act(async () => { pointer(window, "pointermove", 74); await frame(); });
     expect(panel.rows()[0].dataset.dragging).toBe("true");
-    await panel.render({ onSendNow: () => {} });
+    const latestSend = mock((_id: string) => {});
+    await panel.render({ onSendNow: latestSend });
     await act(async () => { pointer(window, "pointermove", 130); await frame(); });
     expect(panel.onReorder).toHaveBeenNthCalledWith(1, ["Second", "First", "Third"]);
     await act(async () => { pointer(window, "pointermove", 210); await frame(); });
@@ -153,6 +189,9 @@ test("only the primary grip pointer reorders, even across a parent rerender and 
     await act(async () => { pointer(document.body, "pointerup", 210); await frame(); });
     expect(panel.rows().map((row) => row.dataset.queuedItemId)).toEqual(["Second", "Third", "First"]);
     expect(panel.rows()[2].dataset.dragging).toBeUndefined();
+    await click(panel.action("First", "Send now"));
+    expect(latestSend).toHaveBeenCalledWith("First");
+    expect(panel.onSendNow).not.toHaveBeenCalled();
   });
 });
 
@@ -194,7 +233,7 @@ test.each([
     await measureQueue(panel);
     const row = await startFirstDrag(panel);
     await panel.render(patch);
-    expect(panel.handle("First").disabled).toBe(true);
+    expect(panel.handle("First").getAttribute("aria-disabled")).toBe("true");
     expect(row.dataset.dragging).toBeUndefined();
     try {
       await movePointer(138);
@@ -257,7 +296,7 @@ test("keeps edit, send now, and remove actions separate from the grip", async ()
     const editor = panel.editor();
     expect(editor.value).toBe("First");
     const grip = panel.handle("Second");
-    expect(grip.disabled).toBe(true);
+    expect(grip.getAttribute("aria-disabled")).toBe("true");
     await key(grip, "ArrowUp");
     expect(panel.onReorder).not.toHaveBeenCalled();
     const newline = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, shiftKey: true });
@@ -267,7 +306,7 @@ test("keeps edit, send now, and remove actions separate from the grip", async ()
     await type(editor, "First line\nSecond line");
     await key(editor, "Enter");
     expect(panel.onEdit).toHaveBeenCalledWith("First", "First line\nSecond line");
-    expect(grip.disabled).toBe(false);
+    expect(grip.getAttribute("aria-disabled")).not.toBe("true");
     await click(panel.text("First"));
     await type(panel.editor(), "Discard this");
     await key(panel.editor(), "Escape");
@@ -284,13 +323,16 @@ test("keeps grips disabled while sending or with only one row", async () => {
   await withPanel(async (panel) => {
     const assertDisabled = async () => {
       const grip = panel.handle("First");
-      expect(grip.disabled).toBe(true);
+      expect(grip.getAttribute("aria-disabled")).toBe("true");
       await act(async () => { pointer(grip, "pointerdown", 60); pointer(window, "pointermove", 120); await frame(); });
       expect(panel.rows()[0].dataset.dragging).toBeUndefined();
       await key(grip, "ArrowDown");
       expect(panel.onReorder).not.toHaveBeenCalled();
     };
+    const first = panel.handle("First");
+    first.focus();
     await panel.render({ sending: true });
+    expect(document.activeElement).toBe(first);
     await assertDisabled();
     await panel.render({ sending: false, items: [{ id: "First", draft: { mode: "prompt", text: "First", attachments: [], parts: [] } }] });
     await assertDisabled();
