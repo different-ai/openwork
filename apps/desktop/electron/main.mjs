@@ -1579,15 +1579,10 @@ async function persistConnectLinkClaims(claims) {
 async function persistConnectLinkClaimsInner(claims) {
   const previous = workspaceStore.readDesktopBootstrapConfigSync();
   const config = await persistConnectLinkBranding(claims, {
-    persistBootstrap: (config) => workspaceStore.setDesktopBootstrapConfig(config),
+    persistBootstrap: (config, activation) => workspaceStore.setDesktopBootstrapConfig(config, activation),
     applyBrandIconUrl: (iconUrl) => applyBrandIconUrl(iconUrl).catch((error) =>
       brandIconFailure("connect-apply-failed", error)),
-    enterpriseActivation: DESKTOP_DISTRIBUTION.flavor === "enterprise"
-      ? {
-          activatedAt: new Date().toISOString(),
-          denBaseUrl: claims.den.baseUrl,
-        }
-      : null,
+    activatedAt: DESKTOP_DISTRIBUTION.flavor === "enterprise" ? new Date().toISOString() : null,
   });
   if (
     desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
