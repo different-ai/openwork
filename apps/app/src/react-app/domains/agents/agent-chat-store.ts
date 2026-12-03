@@ -25,7 +25,7 @@ type StoredAgentChat = Omit<AgentChat, "denBaseUrl" | "principal"> & Partial<Pic
 
 export type AgentChatProgress = Partial<Pick<AgentChat, "agentId" | "agentName" | "proposalId" | "routineId" | "routineName" | "firstRunId" | "chatLinkPending">>;
 
-export type AgentPanelView = "overview" | "settings" | "memory";
+export type AgentPanelView = "overview" | "settings" | "memory" | "activity";
 
 export type AgentSettingsScope = "all" | "connectors" | "skills";
 

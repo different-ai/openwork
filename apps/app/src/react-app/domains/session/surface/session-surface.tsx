@@ -227,7 +227,7 @@ import {
   hasComposerAutoSend,
 } from "./composer-auto-send";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
-import { buildConnectorToolIdentities } from "@/react-app/domains/connections/connector-tool-identity";
+import { buildConnectorToolIdentities } from "@/react-app/kernel/connector-tool-identity";
 
 const NO_WAITING_FOLLOW_UPS: readonly string[] = [];
 
