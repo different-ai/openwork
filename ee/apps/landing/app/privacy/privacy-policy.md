@@ -31,7 +31,7 @@ The information we collect depends on which part of our Service you use. We dist
 
 ### Website
 
-When you visit our Website, we collect anonymous usage data (such as pages visited, interactions, and general navigation patterns) through PostHog, a third-party analytics platform. When you subscribe to our newsletter, we collect your email address. When you create an account or subscribe to a paid plan, we may collect:
+When you visit our Website, we collect usage data (such as pages visited, interactions, and general navigation patterns) through PostHog, a third-party analytics platform. This data is anonymous unless you go from our Website to the Cloud Service and sign in. In that case, we link your earlier Website visits from that browser to your account, so that we can understand how people find and start using OpenWork. When you subscribe to our newsletter, we collect your email address. When you create an account or subscribe to a paid plan, we may collect:
 
 - Name / Username
 - Email address
@@ -78,7 +78,7 @@ Any of the information we collect from you may be used in one of the following w
 
 - To provide, operate, and maintain the Service
 - To process transactions and manage your subscription
-- To improve our Website based on anonymous analytics data
+- To improve our Website based on analytics data, and to understand how people who create an account found and started using the Service
 - To diagnose and resolve software defects using bug report diagnostic data
 - To monitor and ensure the reliability, security, and performance of our Cloud Service
 - To send newsletter communications to subscribers who have opted in
@@ -90,7 +90,7 @@ Any of the information we collect from you may be used in one of the following w
 We process personal data only where a valid legal ground applies under each applicable privacy regime:
 
 - **Performance of a Contract:** We process your data to provide, maintain, and support the Service you have requested under our Terms of Use, including account creation, subscription management, and customer support.
-- **Legitimate Interests:** We use personal data to secure the platform, detect fraud, monitor Cloud Service reliability through operational telemetry, and improve our Website based on anonymous analytics, where these interests are not outweighed by your privacy rights.
+- **Legitimate Interests:** We use personal data to secure the platform, detect fraud, monitor Cloud Service reliability through operational telemetry, and improve our Website and sign-up experience based on analytics, where these interests are not outweighed by your privacy rights.
 - **Consent:** We rely on your consent for newsletter subscriptions, non-essential analytics cookies (PostHog), and customer audience targeting on advertising platforms. You may withdraw consent at any time without affecting the lawfulness of prior processing.
 - **Legal Obligations:** We retain and disclose information as necessary to comply with applicable laws, regulations, court orders, or other legal duties.
 
@@ -106,7 +106,7 @@ We do not sell, rent, or trade your personal information to third parties for th
 
 We engage trusted third-party service providers ("sub-processors") to perform functions and provide services to us. Our current sub-processors are:
 
-- **PostHog** (analytics): collects anonymous website usage data on our behalf.
+- **PostHog** (analytics): collects website usage data on our behalf. This data is anonymous unless you sign in to the Cloud Service after visiting the Website from the same browser.
 - **Polar Software, Inc.** (payments): processes subscription billing and credit card transactions.
 - **Google** (authentication): provides OAuth sign-in services.
 - **GitHub** (authentication): provides OAuth sign-in services.
@@ -214,7 +214,7 @@ This Privacy Policy applies only to the Services. The Services may contain links
 We use "Cookies" to identify the areas of our Website that you have visited. A Cookie is a small piece of data stored on your computer or mobile device by your web browser. We deploy the following categories of cookies on our Website:
 
 - **Strictly Necessary Cookies:** These cookies support core functions such as sign-in, session management, and security. They are essential for the Website to function and do not require consent.
-- **Analytics and Performance Cookies:** We use PostHog to collect anonymous usage data (pages visited, interactions, navigation patterns) to measure feature adoption, diagnose errors, and improve the Website. These cookies are non-essential.
+- **Analytics and Performance Cookies:** We use PostHog to collect usage data (pages visited, interactions, navigation patterns) to measure feature adoption, diagnose errors, and improve the Website. This data is anonymous unless you later sign in to the Cloud Service from the same browser. These cookies are non-essential.
 - **Functional Cookies:** These cookies remember your preferences (such as language or theme settings) to provide a more personalized experience.
 
 The Desktop App and Cloud Service do not use cookies for tracking or analytics purposes. We never place Personally Identifiable Information in Cookies.
@@ -247,7 +247,7 @@ We may display, include or make available third-party content (including data, i
 
 ### Cookies
 
-Our Website uses cookies in connection with PostHog analytics to collect anonymous usage data and to enhance the performance and functionality of the Website. These cookies are non-essential to the use of the Website. However, without these cookies, certain functionality may become unavailable or you would be required to enter your login details every time you visit the Website as we would not be able to remember that you had logged in previously. The Desktop App and Cloud Service do not use cookies for tracking or analytics purposes.
+Our Website uses cookies in connection with PostHog analytics to collect usage data, which is anonymous unless you later sign in to the Cloud Service from the same browser, and to improve the performance and functionality of the Website. These cookies are non-essential to the use of the Website. However, without these cookies, certain functionality may become unavailable or you would be required to enter your login details every time you visit the Website as we would not be able to remember that you had logged in previously. The Desktop App and Cloud Service do not use cookies for tracking or analytics purposes.
 
 ### Local Storage
 
