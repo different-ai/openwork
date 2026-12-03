@@ -166,7 +166,7 @@ import { collectComputerSessionHistory, withoutComputerHistory, type ComputerSes
 import { ComputerSessionHistory, desktopSavedFileActions } from "./computer-session-history"
 import { ComputerCrewCard, useComputerCrew } from "./computer-crew"
 import { useComputerSessionHistoryStore } from "./computer-session-history-store"
-import { resolveConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import { resolveConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 
 const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 
