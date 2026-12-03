@@ -584,7 +584,7 @@ function MarkdownBlockInner({
               text={expandedTableMarkdown}
               sessionReferences={sessionReferences}
               githubReferences={githubReferences}
-              className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:my-0 [&_[data-openwork-table-scroll]]:overflow-visible"
+              className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:mt-0 [&_[data-openwork-table]]:mb-0 [&_[data-openwork-table-scroll]]:overflow-visible"
             />
           ) : null}
         </DialogContent>
