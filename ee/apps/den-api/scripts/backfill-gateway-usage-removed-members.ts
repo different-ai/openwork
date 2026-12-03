@@ -5,12 +5,23 @@ import {
   findStaleMemberUsageAssignments,
   removeMemberUsageAssignments,
   withGatewayUsageEntitlementMutation,
+  type RemoveMemberUsageAssignmentsResult,
+  type RemovedUsagePolicyArchive,
+  type RemovedUsagePolicyRename,
 } from "@openwork-ee/den-db/gateway-usage-limits"
 import type { MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { db } from "../src/db.js"
 
 type OrganizationId = typeof OrganizationTable.$inferSelect.id
 type MemberId = typeof MemberTable.$inferSelect.id
+
+export type BackfillOrganizationPreview = {
+  organizationId: string
+  staleMembers: number
+  deletedAssignments: number
+  archivedPolicies: RemovedUsagePolicyArchive[]
+  renamedPolicies: RemovedUsagePolicyRename[]
+}
 
 export type BackfillGatewayUsageRemovedMembersResult = {
   dryRun: boolean
@@ -20,6 +31,50 @@ export type BackfillGatewayUsageRemovedMembersResult = {
   deletedAssignments: number
   archivedPolicies: number
   renamedPolicies: number
+  organizationDetails: BackfillOrganizationPreview[]
+}
+
+class DryRunRollbackError extends Error {
+  constructor(readonly preview: RemoveMemberUsageAssignmentsResult) {
+    super("dry_run_rollback")
+  }
+}
+
+async function runOrganizationBackfill(
+  organizationId: OrganizationId,
+  memberIds: MemberId[],
+  now: Date,
+  dryRun: boolean,
+): Promise<RemoveMemberUsageAssignmentsResult> {
+  try {
+    return await db.transaction(async (tx) => {
+      const removed = await withGatewayUsageEntitlementMutation(
+        tx,
+        organizationId,
+        async () => {
+          const result = await removeMemberUsageAssignments(tx, {
+            organizationId,
+            memberIds,
+            actorId: null,
+            now,
+          })
+          await expireUsageRequestsForMembers(tx, memberIds)
+          return result
+        },
+        memberIds,
+        now,
+      )
+      if (dryRun) {
+        throw new DryRunRollbackError(removed)
+      }
+      return removed
+    })
+  } catch (error) {
+    if (dryRun && error instanceof DryRunRollbackError) {
+      return error.preview
+    }
+    throw error
+  }
 }
 
 export async function backfillGatewayUsageRemovedMembers(
@@ -42,47 +97,39 @@ export async function backfillGatewayUsageRemovedMembers(
   let staleMembers = 0
   for (const members of memberIdsByOrg.values()) staleMembers += members.size
 
-  if (dryRun || memberIdsByOrg.size === 0) {
+  if (memberIdsByOrg.size === 0) {
     return {
       dryRun,
-      organizations: memberIdsByOrg.size,
-      staleMembers,
-      staleAssignments: staleRows.length,
+      organizations: 0,
+      staleMembers: 0,
+      staleAssignments: 0,
       deletedAssignments: 0,
       archivedPolicies: 0,
       renamedPolicies: 0,
+      organizationDetails: [],
     }
   }
 
   let deletedAssignments = 0
   let archivedPolicies = 0
   let renamedPolicies = 0
+  const organizationDetails: BackfillOrganizationPreview[] = []
 
   for (const [organizationId, members] of [...memberIdsByOrg.entries()].sort(([left], [right]) =>
     left.localeCompare(right),
   )) {
     const memberIds = [...members].sort()
-    const result = await db.transaction((tx) =>
-      withGatewayUsageEntitlementMutation(
-        tx,
-        organizationId,
-        async () => {
-          const removed = await removeMemberUsageAssignments(tx, {
-            organizationId,
-            memberIds,
-            actorId: null,
-            now,
-          })
-          await expireUsageRequestsForMembers(tx, memberIds)
-          return removed
-        },
-        memberIds,
-        now,
-      ),
-    )
+    const result = await runOrganizationBackfill(organizationId, memberIds, now, dryRun)
     deletedAssignments += result.deletedAssignments
-    archivedPolicies += result.archivedPolicyIds.length
-    renamedPolicies += result.renamedPolicyIds.length
+    archivedPolicies += result.archivedPolicies.length
+    renamedPolicies += result.renamedPolicies.length
+    organizationDetails.push({
+      organizationId,
+      staleMembers: memberIds.length,
+      deletedAssignments: result.deletedAssignments,
+      archivedPolicies: result.archivedPolicies,
+      renamedPolicies: result.renamedPolicies,
+    })
   }
 
   return {
@@ -93,7 +140,30 @@ export async function backfillGatewayUsageRemovedMembers(
     deletedAssignments,
     archivedPolicies,
     renamedPolicies,
+    organizationDetails,
   }
+}
+
+export function formatBackfillReport(result: BackfillGatewayUsageRemovedMembersResult): string {
+  if (result.staleAssignments === 0) {
+    return "No stale Gateway usage limit member assignments found.\n"
+  }
+  const verb = result.dryRun ? "Dry run: would clean up" : "Cleaned up"
+  const lines = [
+    `${verb} ${result.deletedAssignments} stale assignments for ${result.staleMembers} removed/deleted members across ${result.organizations} organizations (archive ${result.archivedPolicies} policies, rename ${result.renamedPolicies} policies).`,
+  ]
+  for (const org of result.organizationDetails) {
+    lines.push(
+      `  org ${org.organizationId}: ${org.deletedAssignments} assignments, ${org.staleMembers} members, ${org.archivedPolicies.length} archived, ${org.renamedPolicies.length} renamed`,
+    )
+    for (const archived of org.archivedPolicies) {
+      lines.push(`    archive ${archived.policyId} (${archived.name})`)
+    }
+    for (const renamed of org.renamedPolicies) {
+      lines.push(`    rename ${renamed.policyId}: ${renamed.previousName} -> ${renamed.nextName}`)
+    }
+  }
+  return `${lines.join("\n")}\n`
 }
 
 const invokedDirectly =
@@ -103,12 +173,6 @@ const invokedDirectly =
 if (invokedDirectly) {
   const dryRun = process.argv.includes("--dry-run")
   const result = await backfillGatewayUsageRemovedMembers({ dryRun })
-  const line =
-    result.staleAssignments === 0
-      ? "No stale Gateway usage limit member assignments found."
-      : dryRun
-        ? `Dry run: found ${result.staleAssignments} stale assignments for ${result.staleMembers} removed/deleted members across ${result.organizations} organizations.`
-        : `Cleaned up ${result.deletedAssignments} stale assignments across ${result.organizations} organizations (archived ${result.archivedPolicies} policies, renamed ${result.renamedPolicies} policies).`
-  process.stdout.write(`${line}\n`)
+  process.stdout.write(formatBackfillReport(result))
   process.exit(0)
 }
