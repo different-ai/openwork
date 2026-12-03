@@ -124,6 +124,7 @@ import { agentPromptNoteParts } from "@/react-app/domains/agents/agent-prompt-no
 import { assertWorkspaceChat } from "@/react-app/domains/agents/agent-chat-mode";
 import { agentFeatureSnapshotKey, usePersonalAgentSessionExtensions, useStandingChatFeature } from "@/react-app/domains/agents/agents-extension";
 import { PersonalAgentsProvider, type AgentScope, type AgentsRuntime } from "@/react-app/domains/agents/agents-runtime";
+import { rememberAgentScope, rememberedAgentScope } from "@/react-app/domains/agents/agent-offline-scope";
 import { useAgentNames } from "@/react-app/domains/agents/use-agents";
 import { SessionExtensionsProvider } from "@/react-app/kernel/session-extensions";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
@@ -486,14 +487,21 @@ export function SessionRoute() {
   const denSettings = readDenSettings();
   const personalAgentsIdentity = denAuth.verifiedIdentity;
   const personalAgentsToken = denSettings.authToken?.trim();
-  const personalAgentsScope = useMemo<AgentScope | null>(() => denAuth.isSignedIn && personalAgentsToken && personalAgentsIdentity
-    && personalAgentsIdentity.organizationId === denSettings.activeOrgId?.trim()
-    ? {
-      denBaseUrl: denSettings.baseUrl,
-      organizationId: personalAgentsIdentity.organizationId,
-      principal: personalAgentsIdentity.principalId,
+  const personalAgentsScope = useMemo<AgentScope | null>(() => {
+    if (!personalAgentsToken || !(denAuth.isSignedIn || denAuth.status === "checking")) return null;
+    if (personalAgentsIdentity && personalAgentsIdentity.organizationId === denSettings.activeOrgId?.trim()) {
+      const verified = {
+        denBaseUrl: denSettings.baseUrl,
+        organizationId: personalAgentsIdentity.organizationId,
+        principal: personalAgentsIdentity.principalId,
+      };
+      rememberAgentScope(verified, personalAgentsToken);
+      return verified;
     }
-    : null, [denAuth.isSignedIn, denSettings.activeOrgId, denSettings.baseUrl, personalAgentsIdentity, personalAgentsToken]);
+    return denAuth.status === "unavailable" || denAuth.status === "checking"
+      ? rememberedAgentScope({ denBaseUrl: denSettings.baseUrl, organizationId: denSettings.activeOrgId?.trim() || null, token: personalAgentsToken })
+      : null;
+  }, [denAuth.isSignedIn, denAuth.status, denSettings.activeOrgId, denSettings.baseUrl, personalAgentsIdentity, personalAgentsToken]);
   const standingChatFeature = useStandingChatFeature(personalAgentsScope, agentsDen.client);
   const personalAgentsEnabled = standingChatFeature === "enabled";
   const personalAgentsSnapshot = useRef<{ scope: AgentScope; token: string } | null>(null);
@@ -2796,7 +2804,8 @@ export function SessionRoute() {
   }, [endpointForSessionWorkspace, reloadWorkspaceSessions, workspaces]);
 
   const agentsRuntime = useMemo<AgentsRuntime | null>(() => {
-    if (!personalAgentsEnabled || !agentsDen.ready || !agentsDen.client || !personalAgentsScope) return null;
+    const restoring = denAuth.status === "checking" && Boolean(agentsDen.organizationId);
+    if (!personalAgentsEnabled || !(agentsDen.ready || restoring) || !agentsDen.client || !personalAgentsScope) return null;
     return {
       ...personalAgentsScope,
       client: agentsDen.client,
@@ -2816,7 +2825,7 @@ export function SessionRoute() {
         }
       },
     };
-  }, [agentsDen.client, agentsDen.ready, handleCreateTaskInWorkspaceWithOpenMode, navigateToWorkspaceSession, opencodeClient, personalAgentsEnabled, personalAgentsScope, renameSessionTitle, selectedSessionId, selectedWorkspaceId]);
+  }, [agentsDen.client, agentsDen.organizationId, agentsDen.ready, denAuth.status, handleCreateTaskInWorkspaceWithOpenMode, navigateToWorkspaceSession, opencodeClient, personalAgentsEnabled, personalAgentsScope, renameSessionTitle, selectedSessionId, selectedWorkspaceId]);
   const agentExtensions = usePersonalAgentSessionExtensions(agentsRuntime, standingChatFeature, TextComposer);
   const standingChatSlot = selectedSessionId ? agentExtensions.renderStandingChat?.(selectedSessionId) : null;
   const approvalsScope = useMemo(() => toolPermissionsEnabled && agentsDen.ready && agentsDen.client && personalAgentsScope

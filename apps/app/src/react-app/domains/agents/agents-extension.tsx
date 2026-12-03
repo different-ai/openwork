@@ -1,6 +1,7 @@
 import { useMemo, type ComponentType } from "react";
 import { TextComposerSlot, type TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
 import type { DenClient } from "@/app/lib/den";
 
 import type { SessionExtensions } from "@/react-app/kernel/session-extensions";
@@ -20,6 +21,7 @@ import { AgentPanel } from "./agent-panel";
 import { AgentSidePane } from "./agent-side-pane";
 import { AgentProposalCard } from "./agent-proposal-card";
 import { AgentSidebarSection } from "./agent-sidebar-section";
+import { couldNotReachCloud, saveAgentData, useSavedAgentData } from "./agent-saved-data";
 import { AgentTranscriptFooter } from "./agent-transcript-footer";
 import type { AgentScope, AgentsRuntime } from "./agents-runtime";
 import { useAgentListQuery } from "./use-agents";
@@ -36,6 +38,8 @@ const COMPONENTS = {
   Panel: AgentPanel,
 };
 
+const savedFeaturesSchema = z.record(z.string(), z.boolean());
+
 const PERSONAL_AGENT_FEATURES_QUERY_PREFIX = ["den", "personal-agent-features"] as const;
 
 export function agentFeatureSnapshotKey(scope: AgentScope | null) {
@@ -44,11 +48,15 @@ export function agentFeatureSnapshotKey(scope: AgentScope | null) {
 
 export function useStandingChatFeature(scope: AgentScope | null, client: DenClient | null): StandingChatFeature {
   useOrgFeatureInvalidation(PERSONAL_AGENT_FEATURES_QUERY_PREFIX);
+  const queryKey = agentFeatureSnapshotKey(scope);
+  useSavedAgentData(queryKey, savedFeaturesSchema, Boolean(scope && client));
   const snapshot = useQuery({
-    queryKey: agentFeatureSnapshotKey(scope),
-    queryFn: () => {
+    queryKey,
+    queryFn: async () => {
       if (!scope || !client) throw new Error("Organization is not ready");
-      return client.getOrgFeatures(scope.organizationId);
+      const features = await client.getOrgFeatures(scope.organizationId);
+      saveAgentData(queryKey, features);
+      return features;
     },
     enabled: Boolean(scope && client),
     staleTime: ORG_FEATURE_STALE_MS,
@@ -56,7 +64,8 @@ export function useStandingChatFeature(scope: AgentScope | null, client: DenClie
     refetchIntervalInBackground: false,
     retry: false,
   });
-  return standingChatFeature(scope && client && snapshot.isSuccess ? snapshot.data : undefined);
+  const known = snapshot.isSuccess || (snapshot.data !== undefined && couldNotReachCloud(snapshot.error));
+  return standingChatFeature(scope && client && known ? snapshot.data : undefined);
 }
 
 type AgentChatState = ReturnType<typeof useAgentChatStore.getState>;

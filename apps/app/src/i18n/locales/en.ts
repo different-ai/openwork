@@ -2888,6 +2888,7 @@ export default {
   "agents.chat_send_failed": "Couldn’t confirm your message was sent. You can try sending it again.",
   "agents.chat_queued": "Your message sends when {name} finishes replying.",
   "agents.chat_load_failed": "Couldn’t load your conversation.",
+  "agents.chat_saved_copy": "Can’t reach OpenWork Cloud. This is the conversation saved on this computer.",
   "agents.chat_send": "Send message",
   "agents.chat_sending": "Sending message",
   "agents.chat_message_too_long": "Shorten your message to 16,000 characters or fewer.",
