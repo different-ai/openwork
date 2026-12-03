@@ -135,6 +135,7 @@ jobs:
         run: >-
           node --test
           packages/computer-use/browser-secrets.test.mjs
+          packages/computer-use/site-login-seal.test.mjs
           packages/computer-use/browser-task-secrets.test.mjs
           packages/computer-use/browser-secrets.review.test.mjs
           packages/computer-use/computer-control-secret-approval.test.mjs
