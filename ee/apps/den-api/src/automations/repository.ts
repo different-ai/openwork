@@ -42,6 +42,7 @@ import {
   AutomationRunEventTable,
   AutomationRunTable,
   AutomationTable,
+  MemberTable,
   PersonalAgentTable,
   PersonalAgentShareTable,
   PersonalAgentAudienceTable,
@@ -57,6 +58,7 @@ import { automationAffectedRows, automationUpdateChangedRows } from "./update-re
 import { cloudArtifactStateUpdate } from "./cloud-artifact-state.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { signalAutomationRunnerNotification } from "../remote-sessions/work-signal.js"
+import { peopleMemberCondition } from "../setup-agent-members.js"
 
 type AutomationRow = typeof AutomationTable.$inferSelect
 type AgentRow = typeof PersonalAgentTable.$inferSelect
@@ -514,12 +516,11 @@ export class DenAutomationRepository implements AutomationRepository {
         digest,
         created_at: new Date(input.now),
       })
+      const suspendedForOwner = automation.agent_id !== null && automation.needs_attention_reason?.code === "owner_membership_lost"
       await tx.update(AutomationTable).set({
         name: input.changes.name ?? automation.name,
         current_revision_id: newRevisionId,
-        next_due_at: date(nextDueAt),
-        state: "active",
-        needs_attention_reason: null,
+        ...(suspendedForOwner ? {} : { next_due_at: date(nextDueAt), state: "active", needs_attention_reason: null }),
         updated_at: new Date(input.now),
       }).where(eq(AutomationTable.id, automation.id))
     }
@@ -561,8 +562,9 @@ export class DenAutomationRepository implements AutomationRepository {
     const current = await this.get(input)
     if (!current) return null
     if (current.automation.agentId) await input.beforeAgentStateChange?.(current.automation)
-    const same = current.automation.state === input.state
-    if (!same) {
+    const alreadySuspended = current.automation.agentId && current.automation.state === "needs_attention"
+      && current.automation.needsAttentionReason?.code === "owner_membership_lost" && input.state === "inactive"
+    if (current.automation.state !== input.state && !alreadySuspended) {
       await (input.tx ?? db).update(AutomationTable).set({
         state: input.state,
         next_due_at: input.state === "active"
@@ -607,16 +609,32 @@ export class DenAutomationRepository implements AutomationRepository {
   async claim(input: Parameters<AutomationRepository["claim"]>[0] & {
     triggerContext?: AutomationRunTriggerContext | null
     actingMemberId?: string
+    listenerDelivery?: boolean
   }): Promise<AutomationClaimResult> {
-    const result = await db.transaction<AutomationClaimResult>(async (tx) => {
+    const result = await db.transaction<AutomationClaimResult | "automation_owner_inactive">(async (tx) => {
+      const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
+      const organizationId = normalizeOrganizationId(input.automation.organizationId)
+      const actingMemberId = input.actingMemberId ? normalizeMemberId(input.actingMemberId) : ownerMemberId
+      const background = input.trigger !== "manual" || input.listenerDelivery === true
+      const ownerBound = input.automation.agentId && (background || actingMemberId === ownerMemberId)
+      const [activeOwner] = ownerBound ? await tx.select({ id: MemberTable.id }).from(MemberTable).where(and(
+        eq(MemberTable.id, ownerMemberId), eq(MemberTable.organizationId, organizationId),
+        peopleMemberCondition(), isNotNull(MemberTable.userId), isNotNull(MemberTable.joinedAt),
+      )).limit(1).for("share") : []
       const locked = await tx.select().from(AutomationTable)
         .where(eq(AutomationTable.id, normalizeAutomationId(input.automation.id))).limit(1).for("update")
       const [current] = locked
       if (!current) throw new Error("automation_not_active")
+      const ownershipChanged = current.owner_member_id !== ownerMemberId || current.organization_id !== organizationId
+      if (current.agent_id && ownershipChanged) throw new Error("automation_ownership_changed")
+      if (ownerBound && !activeOwner) {
+        await suspendDepartedOwnerRoutines(tx, { organizationId, ownerMemberId, now: new Date(input.now), automationId: current.id })
+        return "automation_owner_inactive"
+      }
       const currentState = current.state
-      const canRun = input.trigger === "manual"
-        ? currentState === "active" || currentState === "inactive"
-        : currentState === "active"
+      const suspendedSchedule = current.agent_id && currentState === "needs_attention" && current.needs_attention_reason?.code === "owner_membership_lost"
+      const canRun = currentState === "active" || (input.trigger === "manual"
+        && (currentState === "inactive" || (suspendedSchedule && !input.listenerDelivery)))
       if (!canRun) throw new Error("automation_not_active")
       const repinned = locked[0]?.agent_id && locked[0].current_revision_id !== input.revision.id
         ? await tx.select().from(AutomationRevisionTable)
@@ -711,6 +729,7 @@ export class DenAutomationRepository implements AutomationRepository {
         ? { kind: "overlap", run: mapRun(runRows[0]) }
         : { kind: "claimed", run: mapRun(runRows[0]), revision }
     })
+    if (typeof result === "string") throw new Error(result)
     if (result.kind === "overlap") emitScheduledOutcome({ trigger: result.run.trigger, executionTarget: result.run.executionTarget, result: "skipped", reason: "overlap" })
     return result
   }
@@ -1924,6 +1943,32 @@ export class DenAutomationRepository implements AutomationRepository {
 export const automationRepository = new DenAutomationRepository()
 
 type AutomationTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+export async function suspendDepartedOwnerRoutines(tx: AutomationTransaction, input: {
+  organizationId: AutomationRow["organization_id"]
+  ownerMemberId: AutomationRow["owner_member_id"]
+  now: Date
+  automationId?: AutomationRow["id"]
+  agentId?: NonNullable<AutomationRow["agent_id"]>
+}) {
+  await tx.update(AutomationTable).set({
+    state: "needs_attention",
+    next_due_at: null,
+    needs_attention_reason: {
+      code: "owner_membership_lost",
+      message: "This routine’s owner is no longer an active organization member.",
+      occurredAt: input.now.getTime(),
+    },
+    updated_at: input.now,
+  }).where(and(
+    eq(AutomationTable.organization_id, input.organizationId),
+    eq(AutomationTable.owner_member_id, input.ownerMemberId),
+    isNotNull(AutomationTable.agent_id),
+    eq(AutomationTable.state, "active"),
+    input.automationId ? eq(AutomationTable.id, input.automationId) : undefined,
+    input.agentId ? eq(AutomationTable.agent_id, input.agentId) : undefined,
+  ))
+}
 
 export async function listAgentRoutines(input: {
   organizationId: string

@@ -14,6 +14,7 @@ import {
   type SetPersonalAgentAudience,
   type SetPersonalAgentOrgPolicy,
 } from "@openwork/types/den/personal-agents"
+import { suspendDepartedOwnerRoutines } from "../automations/repository.js"
 import { getExternalMcpConnection } from "../capability-sources/external-mcp-connections.js"
 import { db } from "../db.js"
 import { invalidateOrganizationWrittenToolRules, readSubjectToolPolicies, replaceSubjectToolPolicy, writeOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
@@ -184,12 +185,17 @@ export async function changeAdminPersonalAgent(caller: PersonalAgentCaller, agen
     const invalidOwner = () => new PersonalAgentAdminInputError("Choose a person who is a member of this organization.")
     if (!isDenTypeId("member", change.memberId)) throw invalidOwner()
     const newOwnerId = normalizeDenTypeId("member", change.memberId)
-    const [newOwner] = await tx.select({ name: AuthUserTable.name }).from(MemberTable)
+    const membershipScope = and(eq(MemberTable.organizationId, agent.organization_id), inArray(MemberTable.id, [agent.owner_member_id, newOwnerId]))
+    await tx.select({ id: MemberTable.id }).from(MemberTable).where(membershipScope).orderBy(asc(MemberTable.id)).for("share")
+    const activeOwners = await tx.select({ id: MemberTable.id, name: AuthUserTable.name }).from(MemberTable)
       .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
-      .where(and(eq(MemberTable.id, newOwnerId), eq(MemberTable.organizationId, agent.organization_id), peopleMemberCondition(), isNotNull(MemberTable.userId)))
-      .limit(1).for("update")
+      .where(and(membershipScope, peopleMemberCondition(), isNotNull(MemberTable.joinedAt)))
+    const newOwner = activeOwners.find(({ id }) => id === newOwnerId)
     if (!newOwner) throw invalidOwner()
     if (agent.owner_member_id === newOwnerId) return { agent }
+    if (!activeOwners.some(({ id }) => id === agent.owner_member_id)) {
+      await suspendDepartedOwnerRoutines(tx, { organizationId: agent.organization_id, ownerMemberId: agent.owner_member_id, agentId: agent.id, now })
+    }
     const [oldOwner] = await tx.select({ name: AuthUserTable.name }).from(MemberTable)
       .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
       .where(and(eq(MemberTable.id, agent.owner_member_id), eq(MemberTable.organizationId, agent.organization_id))).limit(1)

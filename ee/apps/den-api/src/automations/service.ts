@@ -508,6 +508,8 @@ export class AutomationService {
     const current = await this.get(scope, automationId)
     if (!current || current.automation.state === "archived") return null
     if (current.revision.schedule.kind === "event" && !options.listenerDelivery) throw new HTTPException(409, { message: "This routine runs only on listener events." })
+    const scheduleSuspended = current.automation.agentId && current.automation.needsAttentionReason?.code === "owner_membership_lost"
+    if (scheduleSuspended && options.listenerDelivery) throw new Error("automation_not_active")
     const actingMemberId = current.automation.agentId ? options.actingMemberId ?? scope.ownerMemberId : undefined
     const sharedRun = actingMemberId !== undefined && actingMemberId !== scope.ownerMemberId
     const actorScope = actingMemberId ? { ...scope, ownerMemberId: actingMemberId } : scope
@@ -524,7 +526,7 @@ export class AutomationService {
       if (target === "cloud") await this.requireCloudRuntimeAccess(actorScope)
     }
     const revision = { ...current.revision, executionTarget: target }
-    let blocked = sharedRun ? null : current.automation.needsAttentionReason
+    let blocked = sharedRun || scheduleSuspended ? null : current.automation.needsAttentionReason
     if (current.revision.action?.kind === "saved_script") {
       if (!await isActiveAutomationOwner(scope)) throw new Error("automation_owner_inactive")
     } else if (!blocked) {
@@ -563,6 +565,7 @@ export class AutomationService {
       revision,
       trigger: "manual",
       actingMemberId,
+      listenerDelivery: options.listenerDelivery,
       scheduledFor: null,
       nonce: options.nonce ?? randomUUID(),
       leaseOwner: schedulerOwner,
@@ -570,6 +573,11 @@ export class AutomationService {
       claimDeadlineMs: AUTOMATION_MANUAL_CLAIM_WINDOW_MS,
       now: claimedAt,
     }).catch((error: unknown) => {
+      if (!options.listenerDelivery && error instanceof Error && error.message === "automation_ownership_changed") {
+        throw new HTTPException(409, { message: error.message, res: Response.json({
+          error: error.message, message: "This routine changed owners. Refresh and try again.",
+        }, { status: 409 }) })
+      }
       if (error instanceof Error && error.message === "personal_agent_run_queue_full") {
         throw new HTTPException(409, { message: error.message, res: Response.json({
           error: error.message, message: "This agent already has several runs waiting. Try again when one finishes.",
@@ -663,7 +671,7 @@ export class AutomationService {
         now,
       })
     } catch (error) {
-      if (error instanceof Error && error.message === "automation_not_active") return null
+      if (error instanceof Error && ["automation_not_active", "automation_owner_inactive", "automation_ownership_changed"].includes(error.message)) return null
       throw error
     }
     if (claim.kind !== "duplicate") await recordAutomationRunStarted(claim.run.id)
