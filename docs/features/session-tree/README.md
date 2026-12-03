@@ -11,17 +11,13 @@ attached to the one they came from instead of becoming unrelated rows.
 
 | | Who starts it | What it knows | Reports back | Where it is listed |
 |---|---|---|---|---|
-| **Side chat** | The person: **Open side chat**, or **Start a side chat** on selected text ([`sideChatFromSelection`](../side-chat-from-selection/README.md)) | Nothing yet, plus a pointer to the main session, which it can read | No | Under the session |
-| **Session the agent starts** | The session's agent, with `session.create` | Only the task it was given | Yes, each time it finishes a turn | Under the session |
+| **Side chat** | The person: **Open side chat**, or **Start a side chat** on selected text ([`sideChatFromSelection`](../side-chat-from-selection/README.md)) | Nothing yet, plus a pointer to the main session, which it can read | No | A row of its own |
+| **Session the agent starts** | The session's agent, with `session.create` | Only the task it was given | Yes, each time it finishes a turn | A row of its own |
 | **Branch** | The person: **Branch in new chat** | A copy of the conversation up to a message | No | A row of its own, as before |
 
-- **Sidebar.** A side chat or a session the agent started is listed one
-  step under the top-level chat it belongs to, as a quiet one-line row with
-  a faint line beside the group. There is one level only: a side chat
-  started from a side chat is listed under the same top-level chat. A chat
-  can have any number of them. A nested row shows its status at its end.
-  This holds in the Workspaces view, the Feed and Pinned.
-- **A way back.** An open nested session shows **Back to _parent title_** in
+- **Sidebar.** Every session keeps a row of its own, side chats and
+  sessions the agent started included. The sidebar does not nest them.
+- **A way back.** An open side chat or started session shows **Back to _parent title_** in
   the header, the same control sub-agent chats have.
 - **Reports.** When a session the agent started finishes a turn, the session
   that started it gets a note. The chat shows it as one row, for example
@@ -38,14 +34,10 @@ attached to the one they came from instead of becoming unrelated rows.
 - The engine copies a session's metadata to its sub-agent sessions and forks.
   Those copies are not links: the app honors the key only on a session the
   engine lists as top level.
-- **Limits on linking.** Same workspace only, from a session that is listed
-  and not archived. A side chat the person opens is linked to the top-level
-  chat; a session linked deeper (for example one an agent in a side chat
-  started) is still listed one step under its top-level chat.
-- **Rows.** A pinned session stays in Pinned rather than under its parent. If
-  the parent is archived or deleted, the session gets a row of its own again.
-  Deleting or archiving a session never deletes or archives the sessions
-  listed under it.
+- **Limits on linking.** Same workspace only. Nothing links below the second
+  level; a session started there is an ordinary session.
+- **Rows.** Deleting or archiving a session never deletes or archives the
+  sessions started from it.
 - **Sessions the agent starts.** Before creating sessions, the server asks the
   app's `session.tree` query whether the calling session can be a parent
   (`canStartLinked`). The app registers that query only while the feature is
@@ -78,10 +70,8 @@ Code: `packages/types/src/session-link.ts` (the link),
 
 ## Turning it off
 
-With the feature off, or after the kill switch, the sidebar is flat again:
-every session has its own row, and an attached side chat is hidden while
-attached, as before. Nothing is deleted. Links stay in session metadata and
-the rows nest again if the feature comes back. No new links are written,
+With the feature off, or after the kill switch, nothing is deleted. Links
+stay in session metadata. No new links are written,
 `session.tree` goes away, and no reports are sent. Notes
 already in a chat stay readable as rows.
 
@@ -94,11 +84,11 @@ it.
 
 1. Turn `sessionTree` on for an organization in `/admin` › Features.
 2. In a session, open a side chat (**Open side chat** in the command palette)
-   and send a message: the side chat appears under the session in the
-   sidebar.
+   and send a message: the side chat gets its own row in the sidebar, and
+   its header shows **Back to _parent title_**.
 3. Ask the session to "start two sessions, one to list the open questions and
-   one to draft a summary, then tell me what they found". Both appear under
-   the session, and each adds a "Session finished" row when it is done.
+   one to draft a summary, then tell me what they found". Both appear in
+   the sidebar, and each adds a "Session finished" row when it is done.
 
 ## Not shown or not covered yet
 

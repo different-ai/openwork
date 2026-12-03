@@ -14,7 +14,7 @@ import {
   type SessionReportClient,
 } from "../src/react-app/domains/session/links/session-report";
 import { buildSessionFeed, type SessionFeedContext } from "../src/react-app/domains/session/sidebar/session-feed";
-import { EMPTY_SESSION_TREE, buildSessionTree, canLinkSessionTo, topLevelSessionOf } from "../src/react-app/domains/session/sidebar/session-tree";
+import { EMPTY_SESSION_TREE, buildSessionTree, canLinkSessionTo } from "../src/react-app/domains/session/sidebar/session-tree";
 import { flattenSessionRows, type SessionListItem } from "../src/react-app/domains/session/sidebar/utils";
 import type { WorkspaceSessionGroup } from "../src/app/types";
 
@@ -66,17 +66,14 @@ describe("session tree", () => {
     expect([...buildSessionTree(sessions).nestedIds]).toEqual(["pinned", "c"]);
   });
 
-  test("every side chat is listed one step under its top-level chat, and new ones link to that chat", () => {
-    const chain = ["main", "one", "two", "three"];
-    const sessions = [...chain.map((id, index) => session(id, index === 0 ? {} : { parent: chain[index - 1], created: index })), session("later", { parent: "main", created: 9 })];
-    const rows = buildSessionTree(sessions).descendantsOf("main");
-    expect(rows.map((row) => [row.session.id, row.last])).toEqual([["one", false], ["two", false], ["three", false], ["later", true]]);
-    expect(topLevelSessionOf(sessions, "three")).toBe("main");
-    expect(topLevelSessionOf(sessions, "main")).toBe("main");
-    for (const id of chain) expect(canLinkSessionTo(sessions, id)).toBe(true);
+  test("rows deeper than the tree allows are drawn at its deepest level, and nothing new links below it", () => {
+    const sessions = [session("main"), session("one", { parent: "main" }), session("two", { parent: "one" }), session("three", { parent: "two" })];
+    expect(buildSessionTree(sessions).descendantsOf("main").map((row) => row.depth)).toEqual([1, 2, 2]);
+    expect(canLinkSessionTo(sessions, "main")).toBe(true);
+    expect(canLinkSessionTo(sessions, "one")).toBe(true);
+    expect(canLinkSessionTo(sessions, "two")).toBe(false);
     expect(canLinkSessionTo(sessions, "missing")).toBe(false);
     expect(canLinkSessionTo([session("gone", { archived: true })], "gone")).toBe(false);
-    expect(canLinkSessionTo([session("task", { engineParent: "main" })], "task")).toBe(false);
   });
 
   test("the workspace list leaves nested sessions out of its own rows", () => {
@@ -88,38 +85,18 @@ describe("session tree", () => {
   });
 });
 
-describe("session tree in the Feed", () => {
+describe("the sidebar lists side chats as ordinary rows", () => {
   const group = (sessions: SessionListItem[]): WorkspaceSessionGroup => ({
     workspace: { id: "ws" } as WorkspaceSessionGroup["workspace"], sessions, status: "ready",
   });
-  const context = (overrides: Partial<SessionFeedContext> = {}): SessionFeedContext => ({
+  const context = (): SessionFeedContext => ({
     pinnedIds: new Set(), attachedSideChatKeys: new Set(), selectedSessionId: null, unreadIds: new Set(), workedAtById: {},
-    placementById: {}, statusById: {}, now: 1_000, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "activity", ...overrides,
+    placementById: {}, statusById: {}, now: 1_000, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "activity",
   });
 
-  test("a nested session follows its parent instead of sorting on its own", () => {
+  test("a linked session sorts on its own like any other chat", () => {
     const sessions = [session("old", { created: 1 }), session("child", { parent: "old", kind: "sub", created: 50 }), session("new", { created: 40 })];
-    const tree = buildSessionTree(sessions);
-    const feed = buildSessionFeed([group(sessions)], context({ treeFor: () => tree }));
-    expect(feed.sections[0]?.entries.map((entry) => [entry.session.id, entry.nested?.depth ?? 0])).toEqual([["new", 0], ["old", 0], ["child", 1]]);
     expect(buildSessionFeed([group(sessions)], context()).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["child", "new", "old"]);
-  });
-
-  test("work in a nested session keeps its parent's block under Active", () => {
-    const sessions = [session("main"), session("child", { parent: "main", kind: "sub" }), session("idle")];
-    const tree = buildSessionTree(sessions);
-    const feed = buildSessionFeed([group(sessions)], context({ treeFor: () => tree, groupBy: "activity", statusById: { child: "thinking" } }));
-    expect(feed.sections.map(({ section, entries }) => [section, entries.map((entry) => entry.session.id)])).toEqual([
-      ["active", ["main", "child"]], ["inactive", ["idle"]],
-    ]);
-  });
-
-  test("an attached side chat with sessions under it keeps its row", () => {
-    const sessions = [session("side"), session("child", { parent: "side", kind: "sub" })];
-    const attached = { attachedSideChatKeys: new Set([JSON.stringify(["ws", "side"])]) };
-    expect(buildSessionFeed([group(sessions)], context(attached)).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["child"]);
-    const tree = buildSessionTree(sessions);
-    expect(buildSessionFeed([group(sessions)], context({ ...attached, treeFor: () => tree })).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["side", "child"]);
   });
 });
 
@@ -139,8 +116,8 @@ describe("session.tree query", () => {
     expect(ask("sub")).toMatchObject({ parent: { sessionId: "main", kind: "sub" }, sessions: [{ sessionId: "deep", depth: 1 }], canStartLinked: true });
   });
 
-  test("a nested session can start more; nothing links on an engine without links or for an unknown session", () => {
-    expect(ask("deep")).toMatchObject({ ok: true, canStartLinked: true });
+  test("nothing links at the deepest level, on an engine without links, or for an unknown session", () => {
+    expect(ask("deep")).toMatchObject({ ok: true, canStartLinked: false });
     expect(ask("main", false)).toMatchObject({ ok: true, canStartLinked: false });
     expect(ask("missing")).toEqual({ ok: false, error: "Session not found in this workspace: missing" });
   });

@@ -156,7 +156,7 @@ import { ReactSessionRuntime } from "@/react-app/domains/session/sync/runtime-sy
 import { carryDraftBrowser } from "@/react-app/domains/session/panel/use-browser-presentation";
 import { createSessionChildIdsSelector, useSessionActivityStore, type SessionWaitingKind } from "@/react-app/domains/session/status/session-activity-store";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
-import { canLinkSessionTo, topLevelSessionOf } from "@/react-app/domains/session/sidebar/session-tree";
+import { canLinkSessionTo } from "@/react-app/domains/session/sidebar/session-tree";
 import { SessionReportBridge } from "@/react-app/domains/session/links/session-report-bridge";
 import type { SessionLink } from "@openwork/types/session-link";
 import { createWorkspaceSessionAttentionSelector, sessionAttentionLabel, sessionAttentionSidebarStatus } from "@/react-app/domains/session/status/session-attention";
@@ -965,10 +965,8 @@ export function SessionRoute() {
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
   const sideChatLinkFor = useCallback((parent: { workspaceId: string; sessionId: string } | null | undefined, workspaceId: string): SessionLink | undefined => {
     if (!parent || parent.workspaceId !== workspaceId) return undefined;
-    const sessions = sessionsByWorkspaceIdRef.current[workspaceId] ?? [];
-    const topLevelId = topLevelSessionOf(sessions, parent.sessionId);
-    if (!canLinkSessionTo(sessions, topLevelId)) return undefined;
-    return { kind: "side", parentID: topLevelId };
+    if (!canLinkSessionTo(sessionsByWorkspaceIdRef.current[workspaceId] ?? [], parent.sessionId)) return undefined;
+    return { kind: "side", parentID: parent.sessionId };
   }, [sessionsByWorkspaceIdRef]);
   const computerRequests = useComputerStore((state) => state.requests);
   const resolveSidebarSessionAttention = useCallback((requests?: typeof computerRequests) => {

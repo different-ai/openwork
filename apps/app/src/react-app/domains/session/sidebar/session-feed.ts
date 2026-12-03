@@ -3,7 +3,6 @@ import type { FeedFolder, FeedGroupBy, FeedPlacement, FeedSortBy, WorkspaceGroup
 import { sessionCreatedAt, sessionLastActivityAt } from "./session-activity";
 import { workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
-import { EMPTY_SESSION_TREE, type SessionTree, type SessionTreeRow } from "./session-tree";
 import {
   getRootSessions,
   isActiveWorkSessionStatus,
@@ -17,7 +16,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export type FeedEntry = {
   group: WorkspaceSessionGroup;
   session: SessionListItem;
-  nested?: SessionTreeRow;
 };
 export type FeedSection = "today" | "yesterday" | "earlier" | "active" | "inactive" | "all";
 const SECTION_ORDER: Record<FeedGroupBy, FeedSection[]> = {
@@ -52,7 +50,6 @@ export type SessionFeedContext = {
   groupsByWorkspace: Readonly<Record<string, WorkspaceGroupState>>;
   groupBy: FeedGroupBy;
   sortBy: FeedSortBy;
-  treeFor?: (workspaceId: string) => SessionTree;
 };
 
 export function feedActivityKey(
@@ -81,20 +78,13 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     const groupId = context.groupsByWorkspace[workspaceId]?.assignments[sessionId];
     return groupId ? folders.find((folder) => folder.workspaceId === workspaceId && folder.groupId === groupId) : undefined;
   };
-  const treeFor = (workspaceId: string) => context.treeFor?.(workspaceId) ?? EMPTY_SESSION_TREE;
-  const withNested = (entries: FeedEntry[]) => entries.flatMap((entry) => [
-    entry,
-    ...treeFor(entry.group.workspace.id).descendantsOf(entry.session.id)
-      .map(({ session, ...nested }): FeedEntry => ({ group: entry.group, session, nested })),
-  ]);
   for (const group of groups) {
-    const tree = treeFor(group.workspace.id);
     const roots = getRootSessions(partitionArchivedSessions(group.sessions).active)
-      .filter((session) => !context.pinnedIds.has(session.id) && !tree.nestedIds.has(session.id) && !(shouldHideAttachedSideChat(
+      .filter((session) => !context.pinnedIds.has(session.id) && !shouldHideAttachedSideChat(
         context.attachedSideChatKeys.has(workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })),
         context.selectedSessionId === session.id,
         context.statusById?.[session.id],
-      ) && tree.descendantsOf(session.id).length === 0));
+      ));
     for (const session of roots) {
       const folder = folderFor(group.workspace.id, session.id);
       (folder ? folder.entries : listed).push({ group, session });
@@ -115,7 +105,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   const newestFirst = (a: FeedEntry, b: FeedEntry) => timeOf(b.session) - timeOf(a.session);
   listed.sort(newestFirst);
   for (const folder of folders) {
-    folder.entries = withNested(folder.entries.sort(newestFirst));
+    folder.entries.sort(newestFirst);
     const ids = folder.entries.map((entry) => entry.session.id);
     folder.attention = ids.some((id) => isNeedsAttentionSessionStatus(context.statusById?.[id])) ? "needs-you"
       : ids.some((id) => context.unreadIds.has(id)) ? "unread"
@@ -129,12 +119,10 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     const status = context.statusById?.[sessionId];
     return isActiveWorkSessionStatus(status) || isNeedsAttentionSessionStatus(status) || context.unreadIds.has(sessionId);
   };
-  const sectionOf = ({ group, session }: FeedEntry): FeedSection => {
+  const sectionOf = ({ session }: FeedEntry): FeedSection => {
     if (context.groupBy === "none") return "all";
     if (context.groupBy === "activity") {
-      return isActive(session.id) || treeFor(group.workspace.id).descendantsOf(session.id).some((child) => isActive(child.session.id))
-        ? "active"
-        : "inactive";
+      return isActive(session.id) ? "active" : "inactive";
     }
     const at = timeOf(session);
     return at >= today ? "today" : at >= today - DAY_MS ? "yesterday" : "earlier";
@@ -143,6 +131,6 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   for (const entry of listed) bySection.get(sectionOf(entry))?.push(entry);
   const sections = [...bySection]
     .filter(([, entries]) => entries.length > 0)
-    .map(([section, entries]) => ({ section, entries: withNested(entries) }));
+    .map(([section, entries]) => ({ section, entries }));
   return { folders, sections, sortKeyById, reorderable };
 }

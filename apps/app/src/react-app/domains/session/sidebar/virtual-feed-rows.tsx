@@ -3,7 +3,6 @@ import { defaultRangeExtractor, useVirtualizer, type Range, type Virtualizer } f
 import { useDraggedSession } from "./session-reorder";
 
 const ROW_HEIGHT = 50;
-const NESTED_ROW_HEIGHT = 30;
 
 export function feedRowRange(range: Range, draggedIndex: number, focusedIndex: number): number[] {
   const indexes = new Set(defaultRangeExtractor(range));
@@ -20,13 +19,10 @@ export function feedListOffset(scrollerTop: number, listTop: number): number {
 
 type FeedVirtualizer = Virtualizer<HTMLDivElement, Element>;
 
-export function VirtualFeedRows({ ids, nested, children }: {
+export function VirtualFeedRows({ ids, children }: {
   ids: readonly string[];
-  nested?: readonly boolean[];
   children: (index: number) => React.ReactNode;
 }) {
-  const nestedKey = nested?.map((row) => row ? "1" : "0").join("") ?? "";
-  const estimateSize = React.useCallback((index: number) => nestedKey[index] === "1" ? NESTED_ROW_HEIGHT : ROW_HEIGHT, [nestedKey]);
   const root = React.useRef<HTMLDivElement>(null);
   const drag = useDraggedSession();
   const [focusedId, setFocusedId] = React.useState<string | null>(null);
@@ -84,7 +80,7 @@ export function VirtualFeedRows({ ids, nested, children }: {
   const virtualizer = useVirtualizer({
     count: ids.length,
     getScrollElement,
-    estimateSize,
+    estimateSize: () => ROW_HEIGHT,
     getItemKey,
     overscan: 6,
     rangeExtractor,
