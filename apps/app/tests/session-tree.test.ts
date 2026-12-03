@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 
 import { createClientV2, readV2LastTurn } from "../src/app/lib/opencode-v2-adapter";
 import { readSubagentCompletion, readSubagentNotice, subagentNoticeLabel } from "../src/app/lib/subagent-notices";
@@ -85,7 +85,7 @@ describe("session tree", () => {
   });
 });
 
-describe("the sidebar lists side chats as ordinary rows", () => {
+describe("sidebar feed", () => {
   const group = (sessions: SessionListItem[]): WorkspaceSessionGroup => ({
     workspace: { id: "ws" } as WorkspaceSessionGroup["workspace"], sessions, status: "ready",
   });
@@ -97,6 +97,38 @@ describe("the sidebar lists side chats as ordinary rows", () => {
   test("a linked session sorts on its own like any other chat", () => {
     const sessions = [session("old", { created: 1 }), session("child", { parent: "old", kind: "sub", created: 50 }), session("new", { created: 40 })];
     expect(buildSessionFeed([group(sessions)], context()).sections[0]?.entries.map((entry) => entry.session.id)).toEqual(["child", "new", "old"]);
+  });
+
+  describe("local day boundaries in America/New_York", () => {
+    const previousTZ = process.env.TZ;
+    const previousTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    beforeAll(() => { process.env.TZ = "America/New_York"; });
+    afterAll(() => {
+      process.env.TZ = previousTZ ?? previousTimeZone;
+      if (previousTZ === undefined) delete process.env.TZ;
+    });
+
+    test.each([
+      ["spring-forward (23 hours)", "2026-03-09T00:00:00-04:00", "2026-03-08T00:00:00-05:00"],
+      ["fall-back (25 hours)", "2026-11-02T00:00:00-05:00", "2026-11-01T00:00:00-04:00"],
+    ])("uses local midnight after %s", (_transition, today, yesterday) => {
+      const todayStart = Date.parse(today);
+      const yesterdayStart = Date.parse(yesterday);
+      const sessions = [
+        session("today-start", { created: todayStart }),
+        session("yesterday-end", { created: todayStart - 1 }),
+        session("yesterday-start", { created: yesterdayStart }),
+        session("earlier-end", { created: yesterdayStart - 1 }),
+      ];
+      const { sections } = buildSessionFeed([group(sessions)], {
+        ...context(), groupBy: "day", now: todayStart + 12 * 60 * 60 * 1000,
+      });
+      expect(sections.map(({ section, entries }) => [section, ids(entries)])).toEqual([
+        ["today", ["today-start"]],
+        ["yesterday", ["yesterday-end", "yesterday-start"]],
+        ["earlier", ["earlier-end"]],
+      ]);
+    });
   });
 });
 
