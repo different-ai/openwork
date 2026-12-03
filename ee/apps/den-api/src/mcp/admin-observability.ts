@@ -253,16 +253,16 @@ export async function readAdminReviewInbox(input: z.infer<typeof reviewInboxInpu
         needsReview: reportsRow?.needsReview ?? 0,
       }
     }),
-    safeTable({ pending: 0, needsReview: 0, failedDelivery: 0 }, async () => {
+    safeTable({ pending: 0, needsReview: 0, failed: 0 }, async () => {
       const [row] = await db.select({
         pending: count(sql`case when ${SupportTriageThreadTable.status} in ('pending', 'processing') then 1 end`),
         needsReview: count(sql`case when ${SupportTriageThreadTable.category} = 'needs_review' then 1 end`),
-        failedDelivery: count(sql`case when ${SupportTriageThreadTable.status} = 'failed' or ${SupportTriageThreadTable.slackState} = 'failed' then 1 end`),
+        failed: count(sql`case when ${SupportTriageThreadTable.status} = 'failed' then 1 end`),
       }).from(SupportTriageThreadTable)
       return {
         pending: row?.pending ?? 0,
         needsReview: row?.needsReview ?? 0,
-        failedDelivery: row?.failedDelivery ?? 0,
+        failed: row?.failed ?? 0,
       }
     }),
   ])

@@ -1,14 +1,18 @@
-import { HARNESS_FEEDBACK_THEMES } from "@openwork-ee/den-db/schema"
+import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
+import { HARNESS_FEEDBACK_THEMES, MemberTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { Tool, toolError } from "@openwork/codemode"
 import { Effect } from "effect"
 import { z } from "zod"
+import { db } from "../db.js"
 import { isHarnessFeedbackOrganization } from "../harness-feedback/access.js"
 import { listHarnessFeedback, readHarnessFeedbackGroup } from "../harness-feedback/repository.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { organizationRoleValueSatisfies } from "../organization-role-hierarchy.js"
 import { resolveOrganizationMemberAuthority } from "../organization-team-roles.js"
-import { HARNESS_FEEDBACK_AGENT_TOOLS, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME } from "../personal-agents/connector-access.js"
+import { HARNESS_FEEDBACK_AGENT_TOOLS, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, SUPPORT_TRIAGE_AGENT_TOOLS } from "../personal-agents/connector-access.js"
+import { supportTriageCategory } from "../support-triage/classifier.js"
+import { listTriageThreads } from "../support-triage/repository.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import type { CapabilityLeaf, CapabilityRegistryContext, CapabilitySource, ExecuteCapabilityToolResult, ParsedCapability } from "./capability-registry.js"
 import { codemodeScriptPath } from "./codemode-namespaces.js"
@@ -25,21 +29,37 @@ const issueArgs = z.strictObject({
   groupId: z.string().trim().min(1).max(64).describe("Harness issue group id (hfg_...) from harness-feedback:issues."),
 })
 
-const actionSchema = z.enum(["issues", "issue"])
+const threadsArgs = z.strictObject({
+  category: supportTriageCategory.optional().describe("Optional category filter: bug, enterprise, job_ask, pitch, needs_review or other."),
+  limit: z.number().int().min(1).max(100).default(25).optional().describe("Maximum threads to return (1-100, default 25)."),
+  offset: z.number().int().min(0).max(1_000_000).default(0).optional().describe("Threads to skip, for paging."),
+})
+
+const actionSchema = z.enum(["harness-feedback:issues", "harness-feedback:issue", "support-triage:threads"])
 export type HarnessFeedbackAction = z.infer<typeof actionSchema>
+type ReadContext = Pick<CapabilityRegistryContext, "organizationId" | "member" | "principal" | "resolvePlatformAdmin">
 
 const definitions = {
-  issues: {
+  "harness-feedback:issues": {
     args: issuesArgs,
+    readable: contextCanReadHarnessFeedback,
     tool: HARNESS_FEEDBACK_AGENT_TOOLS[0],
     summary: "List classified OpenWork harness feedback issue groups for this organization, with decrypted titles, counts, themes and categories.",
     aliases: "harness feedback issues bugs bumps stumbles groups",
   },
-  issue: {
+  "harness-feedback:issue": {
     args: issueArgs,
+    readable: contextCanReadHarnessFeedback,
     tool: HARNESS_FEEDBACK_AGENT_TOOLS[1],
     summary: "Read one OpenWork harness feedback issue group and its decrypted symptom and workaround reports for this organization.",
     aliases: "harness feedback issue group symptom workaround report details",
+  },
+  "support-triage:threads": {
+    args: threadsArgs,
+    readable: contextCanReadSupportTriage,
+    tool: SUPPORT_TRIAGE_AGENT_TOOLS[0],
+    summary: "List OpenWork's own Plain support threads that support triage classified (bug, enterprise lead, job ask, pitch, needs review, other), newest first, with a link to each thread in Plain.",
+    aliases: "support triage plain threads inbox bugs enterprise leads customers",
   },
 } as const
 
@@ -80,7 +100,7 @@ export async function harnessFeedbackReadAvailableForMember(input: {
   return input.userId ? isPlatformAdminUserId(input.userId) : false
 }
 
-async function contextCanReadHarnessFeedback(ctx: Pick<CapabilityRegistryContext, "organizationId" | "member" | "principal" | "resolvePlatformAdmin">): Promise<boolean> {
+async function contextCanReadHarnessFeedback(ctx: ReadContext): Promise<boolean> {
   if (!ctx.member) return false
   return harnessFeedbackReadAvailableForMember({
     organizationId: ctx.organizationId,
@@ -90,14 +110,48 @@ async function contextCanReadHarnessFeedback(ctx: Pick<CapabilityRegistryContext
   })
 }
 
+export async function supportTriageReadAvailableForMember(input: {
+  organizationId: string
+  memberId: string
+  userId?: string
+  resolvePlatformAdmin?: () => Promise<boolean>
+}): Promise<boolean> {
+  if (input.resolvePlatformAdmin) return input.resolvePlatformAdmin()
+  if (input.userId) return isPlatformAdminUserId(input.userId)
+  const [member] = await db.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+    eq(MemberTable.id, normalizeDenTypeId("member", input.memberId)),
+    eq(MemberTable.organizationId, normalizeDenTypeId("organization", input.organizationId)),
+    isNull(MemberTable.removedAt),
+  )).limit(1)
+  return member?.userId ? isPlatformAdminUserId(member.userId) : false
+}
+
+async function contextCanReadSupportTriage(ctx: ReadContext): Promise<boolean> {
+  if (!ctx.member) return false
+  return supportTriageReadAvailableForMember({
+    organizationId: ctx.organizationId,
+    memberId: ctx.member.orgMembershipId,
+    userId: ctx.principal.userId,
+    resolvePlatformAdmin: ctx.resolvePlatformAdmin,
+  })
+}
+
 export function parseHarnessFeedbackCapabilityName(name: string): HarnessFeedbackAction | null {
-  if (!name.startsWith("harness-feedback:")) return null
-  const parsed = actionSchema.safeParse(name.slice("harness-feedback:".length))
+  const parsed = actionSchema.safeParse(name)
   return parsed.success ? parsed.data : null
 }
 
 async function runAction(organizationId: DenTypeId<"organization">, action: HarnessFeedbackAction, rawBody: unknown): Promise<ExecuteCapabilityToolResult> {
-  if (action === "issues") {
+  if (action === "support-triage:threads") {
+    const parsed = threadsArgs.safeParse(rawBody ?? {})
+    if (!parsed.success) {
+      return output({ error: "invalid_capability_arguments", message: parsed.error.issues[0]?.message ?? "Invalid support-triage:threads arguments." }, true)
+    }
+    const { category, limit = 25, offset = 0 } = parsed.data
+    return output(await listTriageThreads({ category, limit, offset }))
+  }
+
+  if (action === "harness-feedback:issues") {
     const parsed = issuesArgs.safeParse(rawBody ?? {})
     if (!parsed.success) {
       return output({ error: "invalid_capability_arguments", message: parsed.error.issues[0]?.message ?? "Invalid harness-feedback:issues arguments." }, true)
@@ -138,6 +192,11 @@ async function runAction(organizationId: DenTypeId<"organization">, action: Harn
   })
 }
 
+async function readableActions(ctx: ReadContext) {
+  const allowed = await Promise.all(actionSchema.options.map(async (name) => await definitions[name].readable(ctx) ? [name] : []))
+  return allowed.flat()
+}
+
 export const harnessFeedbackSource: CapabilitySource = {
   kind: "harnessFeedback",
   parseName: (name): ParsedCapability | null => {
@@ -146,12 +205,13 @@ export const harnessFeedbackSource: CapabilitySource = {
   },
   search: async (ctx, query, limit) => {
     const tokens = tokenize(query)
-    if (!ctx.sourceFilter.api || tokens.length === 0 || !await contextCanReadHarnessFeedback(ctx)) return []
+    if (!ctx.sourceFilter.api || tokens.length === 0) return []
+    const readable = await readableActions(ctx)
+    if (!readable.length) return []
     const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
     if (!visible) return []
-    return actionSchema.options.flatMap((action): CapabilityMatch[] => {
-      const { args, summary, aliases } = definitions[action]
-      const name = `harness-feedback:${action}`
+    return readable.flatMap((name): CapabilityMatch[] => {
+      const { args, summary, aliases } = definitions[name]
       if (!visible(name)) return []
       const score = scoreText(tokenize(`${name} ${aliases}`), tokenize(summary), tokens)
         + (query.trim().toLowerCase() === name ? 100 : 0)
@@ -168,18 +228,18 @@ export const harnessFeedbackSource: CapabilitySource = {
         argumentsSchema: z.toJSONSchema(args, { io: "input" }),
         invocation: { argumentsField: "body" },
         readOnly: true,
-        kind: "harness_feedback",
+        kind: name.startsWith("support-triage:") ? "support_triage" : "harness_feedback",
         scriptPath: codemodeScriptPath("den", name),
       }]
     }).sort((a, b) => b.score - a.score).slice(0, limit)
   },
   enumerate: async (ctx): Promise<CapabilityLeaf[]> => {
-    if (!await contextCanReadHarnessFeedback(ctx)) return []
+    const readable = await readableActions(ctx)
+    if (!readable.length) return []
     const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
     if (!visible) return []
-    return actionSchema.options.flatMap((action): CapabilityLeaf[] => {
-      const { args, summary } = definitions[action]
-      const name = `harness-feedback:${action}`
+    return readable.flatMap((name): CapabilityLeaf[] => {
+      const { args, summary } = definitions[name]
       if (!visible(name)) return []
       const inputSchema = z.toJSONSchema(args, { io: "input" })
       return [{
@@ -193,8 +253,8 @@ export const harnessFeedbackSource: CapabilitySource = {
           description: summary,
           input: isToolJsonSchema(inputSchema) ? inputSchema : { type: "object" },
           run: (body) => Effect.promise(async () => {
-            const result = await harnessFeedbackSource.execute(ctx, { kind: "harnessFeedback", name, action }, { name, body })
-            if (result.isError) throw toolError(result.structuredContent ? JSON.stringify(result.structuredContent) : "Harness feedback read failed.")
+            const result = await harnessFeedbackSource.execute(ctx, { kind: "harnessFeedback", name, action: name }, { name, body })
+            if (result.isError) throw toolError(result.structuredContent ? JSON.stringify(result.structuredContent) : "Read failed.")
             return result.structuredContent ?? null
           }),
         }),
@@ -202,7 +262,7 @@ export const harnessFeedbackSource: CapabilitySource = {
     })
   },
   execute: async (ctx, parsed, input) => {
-    if (parsed.kind !== "harnessFeedback" || !ctx.member || !await contextCanReadHarnessFeedback(ctx)) {
+    if (parsed.kind !== "harnessFeedback" || !ctx.member || !await definitions[parsed.action].readable(ctx)) {
       return unknownCapability(input.name)
     }
     if (ctx.agentExecution) {
