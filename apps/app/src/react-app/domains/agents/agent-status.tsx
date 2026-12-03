@@ -39,7 +39,7 @@ function useAgentTurns(runtime: AgentsRuntime, agentId: string): readonly Person
 
 function useAgentIdentities(runtime: AgentsRuntime, agentId: string) {
   const catalog = useAgentToolsQuery(runtime, agentId).data;
-  return useMemo(() => agentConnectorIdentities(catalog), [catalog]);
+  return useMemo(() => agentConnectorIdentities(catalog, runtime.connectorIdentities), [catalog, runtime.connectorIdentities]);
 }
 
 export function useAgentHistory(runtime: AgentsRuntime, agent: PersonalAgentDetail): AgentHistoryEntry[] {

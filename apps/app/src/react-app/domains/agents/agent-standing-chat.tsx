@@ -56,7 +56,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const agent = useAgentDetail(runtime, agentId);
   const displayName = agent?.agent.name ?? name;
   const catalog = useAgentToolsQuery(runtime, agentId).data;
-  const connectorIdentities = useMemo(() => agentConnectorIdentities(catalog), [catalog]);
+  const connectorIdentities = useMemo(() => agentConnectorIdentities(catalog, runtime.connectorIdentities), [catalog, runtime.connectorIdentities]);
   const paused = Boolean(agent?.agent.pausedAt);
   const sendInProgress = useRef(false);
   const [text, setText] = useState("");
