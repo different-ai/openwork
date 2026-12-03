@@ -27,6 +27,7 @@ import { t } from "@/i18n";
 import { SidePaneTabs } from "@/react-app/design-system/side-pane-frame";
 
 import { agentChatKey, EMPTY_AGENT_SIDE, useAgentChatStore, type AgentSideView } from "./agent-chat-store";
+import { AgentArtifactChrome } from "./agent-artifact-chrome";
 import { AgentDesktopChrome } from "./agent-desktop-chrome";
 import { useAgentSidePaneHost } from "./agent-side-pane";
 import type { AgentsRuntime } from "./agents-runtime";
@@ -299,7 +300,7 @@ export function AgentArtifactSurface({
   const panelBody = activeArtifact ? (
     <>
       {tabsHost ? createPortal(<ArtifactPaneTab file={activeArtifact} titlebar={titlebar} onClose={close} />, tabsHost) : null}
-      <ArtifactView key={activeArtifact.id} file={activeArtifact} onClose={close} />
+      <ArtifactView key={activeArtifact.id} file={activeArtifact} onClose={close} renderChrome={(chrome) => <AgentArtifactChrome chrome={chrome} onClose={close} />} />
     </>
   ) : activeDesktop ? (
     <RemoteDesktopScreen
