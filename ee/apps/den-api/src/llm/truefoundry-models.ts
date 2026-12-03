@@ -92,8 +92,6 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
   return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, id, name: match.model.name }
 }
 
-// For a route, only advertise facts common to every verified target. Keep
-// the upstream alias as both the routing ID and a distinct picker label.
 export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
   const configs = targets.map((target) => matchTrueFoundryModel(target, providers, true)?.model.config)

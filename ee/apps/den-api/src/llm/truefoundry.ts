@@ -264,7 +264,6 @@ function readVirtualModelTargets(rows: readonly unknown[]): Map<string, readonly
     const entries = isRecord(route) && Array.isArray(route.load_balance_targets) ? route.load_balance_targets : []
     const targets = entries.flatMap((entry) => {
       if (!isRecord(entry)) return []
-      // Overrides can change the effective contract even for a known target.
       for (const key of ["override_params", "headers_override"]) {
         const value = entry[key]
         if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
