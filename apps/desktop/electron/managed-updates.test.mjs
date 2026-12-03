@@ -255,6 +255,36 @@ describe("readWindowsManagedUpdatePolicy", () => {
     });
   }
 
+  it("replays the German Windows Server 2025 headerless Policies listings with no OpenWork policy", async () => {
+    const stderr = "FEHLER: Der angegebene Registrierungsschl?ssel bzw. Wert wurde nicht gefunden.\r\n";
+    const userParent = String.raw`HKCU\SOFTWARE\Policies`;
+    const answer = await probe(new Map([
+      [machine, failed(stderr)],
+      [parent, "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\r\n"],
+      [user, failed(stderr)],
+      [userParent, "HKEY_CURRENT_USER\\SOFTWARE\\Policies\\Microsoft\r\nHKEY_CURRENT_USER\\SOFTWARE\\Policies\\Power\r\n"],
+    ]), [machine, parent, user, userParent]);
+    assert.deepEqual(answer, { policy: absent, warnings: [] });
+  });
+
+  for (const stdout of ["", "\r\n\r\n", `\r\n${expand(parent)}\r\n\r\n`]) {
+    it(`accepts an empty Policies listing: ${JSON.stringify(stdout)}`, async () => {
+      const answer = await probe(new Map([
+        [machine, failed(localized[1])], [parent, stdout], [user, "\r\n"],
+      ]), [machine, parent, user]);
+      assert.deepEqual(answer, { policy: absent, warnings: [] });
+    });
+  }
+
+  for (const mode of ["managed", "in_app"]) {
+    it(`honors a headerless ${mode} value listing`, async () => {
+      const { policy } = await probe(new Map([
+        [machine, `\r\n    OpenWorkUpdateMode    REG_SZ    ${mode}\r\n\r\n`],
+      ]), [machine]);
+      assert.deepEqual(policy, { managed: mode === "managed", mode, source: machine });
+    });
+  }
+
   it("confirms an absent OpenWork key by exact parent child name, then checks HKCU", async () => {
     const { policy } = await probe(new Map([
       [machine, failed()], [parent, listing(parent, `${expand(machine)}Other`)],
@@ -279,7 +309,7 @@ describe("readWindowsManagedUpdatePolicy", () => {
 
   it("blocks when a successful parent listing shows the unreadable OpenWork key", async () => {
     const { policy, warnings } = await probe(new Map([
-      [machine, failed("Accès refusé.")], [parent, listing(parent, expand(machine).toUpperCase())],
+      [machine, failed("FEHLER: Zugriff verweigert.")], [parent, `${expand(machine).toUpperCase()}\r\n`],
     ]), [machine, parent]);
     assert.equal(policy.managed, true);
     assert.match(warnings[0], /blocking updates.*registry listing/);

@@ -148,7 +148,8 @@ const WINDOWS_REGISTRY_READ_TIMEOUT_MS = 6_000;
 function parseRegistryListing(stdout, registryPath) {
   const expanded = registryPath.replace(/^HKLM(?=\\|$)/i, "HKEY_LOCAL_MACHINE").replace(/^HKCU(?=\\|$)/i, "HKEY_CURRENT_USER").toLowerCase();
   const lines = stdout.replace(/^\uFEFF/, "").split(/\r?\n/).filter(line => line.trim());
-  if (lines.shift()?.trim().toLowerCase() !== expanded) throw new Error("unexpected registry listing header");
+  // reg.exe can omit the queried key when listing only subkeys (or no entries).
+  if (lines[0]?.trim().toLowerCase() === expanded) lines.shift();
   const children = new Set();
   let policy = null;
   for (const line of lines) {
