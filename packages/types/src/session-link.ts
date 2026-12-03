@@ -22,9 +22,6 @@ export type SessionLink = {
   parentID: string
 }
 
-/** How many levels a session can sit below a top-level session. */
-export const SESSION_LINK_MAX_DEPTH = 2
-
 /**
  * The app's read-only query that lists the sessions started from a session.
  * Its result's `canStartLinked` tells the server whether a session the agent

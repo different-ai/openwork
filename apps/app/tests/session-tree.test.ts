@@ -14,7 +14,7 @@ import {
   type SessionReportClient,
 } from "../src/react-app/domains/session/links/session-report";
 import { buildSessionFeed, type SessionFeedContext } from "../src/react-app/domains/session/sidebar/session-feed";
-import { EMPTY_SESSION_TREE, buildSessionTree, canLinkSessionTo } from "../src/react-app/domains/session/sidebar/session-tree";
+import { EMPTY_SESSION_TREE, SESSION_TREE_MAX_INDENT, buildSessionTree, canLinkSessionTo, sessionTreeGuides } from "../src/react-app/domains/session/sidebar/session-tree";
 import { flattenSessionRows, type SessionListItem } from "../src/react-app/domains/session/sidebar/utils";
 import type { WorkspaceSessionGroup } from "../src/app/types";
 
@@ -66,14 +66,35 @@ describe("session tree", () => {
     expect([...buildSessionTree(sessions).nestedIds]).toEqual(["pinned", "c"]);
   });
 
-  test("rows deeper than the tree allows are drawn at its deepest level, and nothing new links below it", () => {
-    const sessions = [session("main"), session("one", { parent: "main" }), session("two", { parent: "one" }), session("three", { parent: "two" })];
-    expect(buildSessionTree(sessions).descendantsOf("main").map((row) => row.depth)).toEqual([1, 2, 2]);
-    expect(canLinkSessionTo(sessions, "main")).toBe(true);
-    expect(canLinkSessionTo(sessions, "one")).toBe(true);
-    expect(canLinkSessionTo(sessions, "two")).toBe(false);
+  test("any session can start a linked one at any depth; rows past the deepest indent are drawn at it", () => {
+    const chain = Array.from({ length: SESSION_TREE_MAX_INDENT + 3 }, (_, index) => `level-${index}`);
+    const sessions = chain.map((id, index) => session(id, index === 0 ? {} : { parent: chain[index - 1] }));
+    const rows = buildSessionTree(sessions).descendantsOf("level-0");
+    expect(rows.map((row) => row.depth)).toEqual(chain.slice(1).map((_, index) => index + 1));
+    expect(rows.map((row) => row.indent)).toEqual(chain.slice(1).map((_, index) => Math.min(index + 1, SESSION_TREE_MAX_INDENT)));
+    for (const id of chain) expect(canLinkSessionTo(sessions, id)).toBe(true);
     expect(canLinkSessionTo(sessions, "missing")).toBe(false);
     expect(canLinkSessionTo([session("gone", { archived: true })], "gone")).toBe(false);
+    expect(canLinkSessionTo([session("task", { engineParent: "main" })], "task")).toBe(false);
+  });
+
+  test("tree lines end at the last child and run on past a row only to a later sibling", () => {
+    const tree = buildSessionTree([
+      session("main"),
+      session("a", { parent: "main", created: 1 }),
+      session("a1", { parent: "a", created: 2 }),
+      session("a2", { parent: "a", created: 3 }),
+      session("b", { parent: "main", created: 4 }),
+      session("b1", { parent: "b", created: 5 }),
+    ]);
+    expect(tree.descendantsOf("main").map((row) => [row.session.id, row.guide])).toEqual([
+      ["a", { ancestorLinesContinue: [], lastSibling: false, childrenFollow: true }],
+      ["a1", { ancestorLinesContinue: [true], lastSibling: false, childrenFollow: false }],
+      ["a2", { ancestorLinesContinue: [true], lastSibling: true, childrenFollow: false }],
+      ["b", { ancestorLinesContinue: [], lastSibling: true, childrenFollow: true }],
+      ["b1", { ancestorLinesContinue: [false], lastSibling: true, childrenFollow: false }],
+    ]);
+    expect(sessionTreeGuides([1])).toEqual([{ ancestorLinesContinue: [], lastSibling: true, childrenFollow: false }]);
   });
 
   test("the workspace list leaves nested sessions out of its own rows", () => {
@@ -136,8 +157,8 @@ describe("session.tree query", () => {
     expect(ask("sub")).toMatchObject({ parent: { sessionId: "main", kind: "sub" }, sessions: [{ sessionId: "deep", depth: 1 }], canStartLinked: true });
   });
 
-  test("nothing links at the deepest level, on an engine without links, or for an unknown session", () => {
-    expect(ask("deep")).toMatchObject({ ok: true, canStartLinked: false });
+  test("a nested session can start more; nothing links on an engine without links or for an unknown session", () => {
+    expect(ask("deep")).toMatchObject({ ok: true, canStartLinked: true });
     expect(ask("main", false)).toMatchObject({ ok: true, canStartLinked: false });
     expect(ask("missing")).toEqual({ ok: false, error: "Session not found in this workspace: missing" });
   });

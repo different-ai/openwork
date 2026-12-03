@@ -32,8 +32,9 @@ export function draftWorkspaceChangeBlocked(source: string, destination: string,
 export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void) {
   const workbench = useWorkbenchStore.getState();
   if (destination.parent) {
-    const existing = workbench.sideChats[workbenchSessionKey(destination.parent)];
-    const tab = existing ?? {
+    const attached = workbench.sideChats[workbenchSessionKey(destination.parent)];
+    const unsentDraft = attached?.draftDestination ? attached : undefined;
+    const tab = unsentDraft ?? {
       workspaceId: destination.parent.workspaceId,
       workspaceTitle: destination.parent.workspaceTitle,
       sessionId: newSessionDraftSlot(destination),

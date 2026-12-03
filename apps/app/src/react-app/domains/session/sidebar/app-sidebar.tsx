@@ -121,7 +121,6 @@ import {
   type SessionNumberShortcutsState,
 } from "../../../shell/session-number-shortcuts";
 import type { SidebarContextValue } from "./app-sidebar-provider";
-import type { SessionLinkKind } from "@openwork/types/session-link";
 import {
   MAX_SESSIONS_PREVIEW,
   buildGlobalArchivedSessions,
@@ -167,7 +166,8 @@ import {
 import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
-import { EMPTY_SESSION_TREE, buildSessionTree, sessionTreeKindLabel, type SessionTree } from "./session-tree";
+import { EMPTY_SESSION_TREE, buildSessionTree, sessionTreeKindLabel, type SessionTree, type SessionTreeRow } from "./session-tree";
+import { SessionTreeGuides, sessionTreeTitleX } from "./session-tree-guides";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -1216,7 +1216,7 @@ function FeedSessionRow({ entry, subtitleFor, draggable = false }: {
       session={entry.session}
       workspaceId={entry.group.workspace.id}
       workspaceName={workspaceLabel(entry.group.workspace)}
-      feedRow={{ subtitle: entry.nested ? sessionTreeKindLabel(entry.nested.kind) : subtitleFor(entry) }}
+      feedRow={{ subtitle: subtitleFor(entry) }}
       draggable={draggable && !entry.nested}
       nested={entry.nested}
     />
@@ -1251,7 +1251,7 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
             <SidebarMenuSub>
               {feed.reorderable ? (
                 <SessionReorderList sessionIds={orderIds} orderIds={orderIds} onReorder={onReorder}>
-                  <VirtualFeedRows ids={entries.map((entry) => entry.session.id)}>
+                  <VirtualFeedRows ids={entries.map((entry) => entry.session.id)} nested={entries.map((entry) => Boolean(entry.nested))}>
                     {(index) => {
                       const entry = entries[index];
                       return entry ? <FeedSessionRow entry={entry} subtitleFor={subtitleFor} draggable /> : null;
@@ -1259,7 +1259,7 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
                   </VirtualFeedRows>
                 </SessionReorderList>
               ) : (
-                <VirtualFeedRows ids={entries.map((entry) => entry.session.id)}>
+                <VirtualFeedRows ids={entries.map((entry) => entry.session.id)} nested={entries.map((entry) => Boolean(entry.nested))}>
                   {(index) => {
                     const entry = entries[index];
                     return entry ? <FeedSessionRow entry={entry} subtitleFor={subtitleFor} /> : null;
@@ -2296,7 +2296,7 @@ type SessionMenuItemProps = {
   draggable?: boolean;
   workspaceName?: string;
   feedRow?: { subtitle: string };
-  nested?: { depth: number; kind: SessionLinkKind };
+  nested?: SessionTreeRow;
 };
 
 function FeedArchiveButton({ sessionId, workspaceId, isArchived, hidden }: { sessionId: string; workspaceId: string; isArchived: boolean; hidden: boolean }) {
@@ -2354,7 +2354,8 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
 }
 
 const NO_NESTED_ROWS: ReturnType<SessionTree["descendantsOf"]> = [];
-const SESSION_TREE_RAIL_OFFSET_PX = 8;
+const TREE_OPENS_BELOW_FEED_ROW_PX = 44;
+const TREE_OPENS_BELOW_LIST_ROW_PX = 26;
 
 export function SessionMenuItem({
   session,
@@ -2438,9 +2439,11 @@ export function SessionMenuItem({
   const treeState = nested ? `${ownState}, ${sessionTreeKindLabel(nested.kind)}` : ownState;
   const accessibleState = isMultiSelected ? `${treeState}, ${t("session_management.selected_chat")}` : treeState;
 
-  const rowButtonStyle = { paddingInlineStart: sidebarRowPaddingInlineStart(nested?.depth ?? 0) };
+  const feedLayout = Boolean(feedRow) && !nested;
+  const rowButtonStyle = { paddingInlineStart: nested ? sessionTreeTitleX(nested.indent) : sidebarRowPaddingInlineStart(0) };
+  const showsStatus = resolvedActiveWork || isStarting || isUnread || isNeedsAttentionSessionStatus(sessionActivityStatus);
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
-  const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
+  const decisionLabel = !feedLayout || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
     : waitingKind === "question" ? t("common.question")
     : null;
@@ -2464,7 +2467,7 @@ export function SessionMenuItem({
       workspaceTitle={workspaceName}
       isPinned={isPinned}
       isArchived={isArchived}
-      className={feedRow
+      className={feedLayout
         ? cn("absolute bottom-1 end-3 z-10", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")
         : cn("absolute end-2.5 top-1/2 z-10 -translate-y-1/2", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")}
     />
@@ -2486,12 +2489,11 @@ export function SessionMenuItem({
       data-session-tree-depth={nested?.depth}
       data-session-tree-kind={nested?.kind}
     >
-      {nested ? (
-        <span
-          aria-hidden="true"
-          data-session-tree-rail
-          className="pointer-events-none absolute inset-y-0 w-px bg-sidebar-border"
-          style={{ insetInlineStart: sidebarRowPaddingInlineStart(nested.depth - 1) + SESSION_TREE_RAIL_OFFSET_PX }}
+      {nested || nestedRows.length > 0 ? (
+        <SessionTreeGuides
+          indent={nested?.indent ?? 0}
+          guide={nested?.guide ?? { ancestorLinesContinue: [], lastSibling: true, childrenFollow: true }}
+          childLineTop={feedLayout ? TREE_OPENS_BELOW_FEED_ROW_PX : TREE_OPENS_BELOW_LIST_ROW_PX}
         />
       ) : null}
       <SessionContextMenu
@@ -2509,7 +2511,7 @@ export function SessionMenuItem({
             data-session-tab-id={session.id}
             data-testid={`sidebar-session-${session.id}`}
             data-session-tab-active={isSelected ? "true" : undefined}
-            data-session-row-layout={feedRow ? "feed" : "list"}
+            data-session-row-layout={feedLayout ? "feed" : "list"}
             data-session-multi-selected={isMultiSelected ? "true" : undefined}
             onClick={openSession}
             onPointerEnter={handlePointerEnter}
@@ -2523,11 +2525,11 @@ export function SessionMenuItem({
               SESSION_ROW_BUTTON_CLASS,
               "w-full text-start",
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
-              feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
+              feedLayout && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
             )}
-            style={feedRow && !nested ? undefined : rowButtonStyle}
+            style={feedLayout ? undefined : rowButtonStyle}
           >
-            {feedRow ? (
+            {feedRow && feedLayout ? (
               <>
                 <span className="flex h-[18px] w-4 shrink-0 items-center justify-center">{leading}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -2547,10 +2549,11 @@ export function SessionMenuItem({
               </>
             ) : (
               <>
-                {leading}
+                {nested ? null : leading}
                 <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
+                {nested && showsStatus ? leading : null}
                 <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu>
-                  {relativeTime ? (
+                  {relativeTime && !feedRow ? (
                     <span className={cn(SESSION_ROW_METADATA_CLASS, "col-start-1 row-start-1 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0")}>
                       {relativeTime}
                     </span>
@@ -2559,7 +2562,7 @@ export function SessionMenuItem({
               </>
             )}
           </SidebarMenuSubButton>
-          {feedRow ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={isArchived} hidden={shortcutDigit !== undefined} /> : null}
+          {feedLayout ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={isArchived} hidden={shortcutDigit !== undefined} /> : null}
           {menu}
         </div>
       </SessionContextMenu>
@@ -2574,14 +2577,14 @@ export function SessionMenuItem({
       session={child.session}
       workspaceId={workspaceId}
       workspaceName={workspaceName}
-      nested={{ depth: child.depth, kind: child.kind }}
+      nested={child}
     />
   ));
   if (workspaceName) return <>{item}{nestedItems}</>;
   return (
     <>
       {item}
-      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} depth={nested?.depth} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
+      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} depth={nested?.indent} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
       {nestedItems}
     </>
   );

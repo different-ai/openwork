@@ -16,9 +16,13 @@ attached to the one they came from instead of becoming unrelated rows.
 | **Branch** | The person: **Branch in new chat** | A copy of the conversation up to a message | No | A row of its own, as before |
 
 - **Sidebar.** A side chat or a session the agent started is listed under the
-  session it came from, one step in, joined by a thin rail. This holds in the
-  Workspaces view, the Feed and Pinned. A session started from a nested
-  session sits one step further in; the tree is two levels deep.
+  session it came from as a one-line row, joined to it by a line that hangs
+  under the parent's title and bends into the row. The line ends at the last
+  session listed under that parent, so the rows after it read as unrelated.
+  A nested row shows its status at its end. This holds in the Workspaces
+  view, the Feed and Pinned. A session started from a nested session sits
+  one step further in, at any depth; past the sixth step rows stay at the
+  sixth step's indent so the sidebar stays readable.
 - **A way back.** An open nested session shows **Back to _parent title_** in
   the header, the same control sub-agent chats have.
 - **Reports.** When a session the agent started finishes a turn, the session
@@ -36,8 +40,8 @@ attached to the one they came from instead of becoming unrelated rows.
 - The engine copies a session's metadata to its sub-agent sessions and forks.
   Those copies are not links: the app honors the key only on a session the
   engine lists as top level.
-- **Limits on linking.** Same workspace only. Nothing links below the second
-  level; a session started there is an ordinary session.
+- **Limits on linking.** Same workspace only, from a session that is listed
+  and not archived. There is no depth limit.
 - **Rows.** A pinned session stays in Pinned rather than under its parent. If
   the parent is archived or deleted, the session gets a row of its own again.
   Deleting or archiving a session never deletes or archives the sessions

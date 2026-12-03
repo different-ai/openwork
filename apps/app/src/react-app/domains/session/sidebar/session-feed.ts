@@ -1,10 +1,9 @@
-import type { SessionLinkKind } from "@openwork/types/session-link";
 import type { WorkspaceSessionGroup } from "../../../../app/types";
 import type { FeedFolder, FeedGroupBy, FeedPlacement, FeedSortBy, WorkspaceGroupState } from "./session-management-store";
 import { sessionCreatedAt, sessionLastActivityAt } from "./session-activity";
 import { workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
-import { EMPTY_SESSION_TREE, type SessionTree } from "./session-tree";
+import { EMPTY_SESSION_TREE, type SessionTree, type SessionTreeRow } from "./session-tree";
 import {
   getRootSessions,
   isActiveWorkSessionStatus,
@@ -18,7 +17,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export type FeedEntry = {
   group: WorkspaceSessionGroup;
   session: SessionListItem;
-  nested?: { depth: number; kind: SessionLinkKind };
+  nested?: SessionTreeRow;
 };
 export type FeedSection = "today" | "yesterday" | "earlier" | "active" | "inactive" | "all";
 const SECTION_ORDER: Record<FeedGroupBy, FeedSection[]> = {
@@ -86,7 +85,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   const withNested = (entries: FeedEntry[]) => entries.flatMap((entry) => [
     entry,
     ...treeFor(entry.group.workspace.id).descendantsOf(entry.session.id)
-      .map((child): FeedEntry => ({ group: entry.group, session: child.session, nested: { depth: child.depth, kind: child.kind } })),
+      .map(({ session, ...nested }): FeedEntry => ({ group: entry.group, session, nested })),
   ]);
   for (const group of groups) {
     const tree = treeFor(group.workspace.id);
