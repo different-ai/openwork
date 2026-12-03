@@ -1,4 +1,4 @@
-import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
+import { isNativeCapabilityPath, NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
 import { personalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { toolPermissionRefusal, type ToolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "./agent-member.js"
@@ -24,6 +24,15 @@ export function isBuiltInAgentConnection(connectionId: string): boolean {
     || Object.hasOwn(NATIVE_OAUTH_PROVIDERS, connectionId)
 }
 
+export function shouldCheckOpenWorkOperationPolicy(input: {
+  operation: Pick<OpenWorkOperation, "path">
+  connection?: { id: string }
+}): boolean {
+  const connectionId = input.connection?.id ?? OPENWORK_CONNECTION_ID
+  if (connectionId === OPENWORK_CONNECTION_ID) return true
+  return !isNativeCapabilityPath(input.operation.path)
+}
+
 export async function personalAgentOperationRefusal(input: {
   scopes: ReadonlySet<string>
   organizationId: string
@@ -37,8 +46,10 @@ export async function personalAgentOperationRefusal(input: {
   const context = await personalAgentExecutionContext(execution, input.organizationId, undefined, execution.kind === "chat" ? input.userId : undefined)
   if (!context) return personalAgentPolicyRefusal("This run is no longer active or no longer has access to this agent.")
   if (context.paused) return personalAgentPolicyRefusal("An admin paused this agent.")
-  const widening = widensAgentAccess(input.operation, input.toolInput, context.agentId)
-  if (widening) return personalAgentPolicyRefusal(widening)
+  if (shouldCheckOpenWorkOperationPolicy(input)) {
+    const widening = widensAgentAccess(input.operation, input.toolInput, context.agentId)
+    if (widening) return personalAgentPolicyRefusal(widening)
+  }
   return toolPermissionRefusal({
     scopes: input.scopes,
     connection: { ...(input.connection ?? { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME }), organizationId: input.organizationId },
