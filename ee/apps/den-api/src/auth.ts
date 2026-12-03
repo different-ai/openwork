@@ -3,6 +3,11 @@ import * as crypto from "node:crypto";
 import { recordFreeAutoSignIn } from "@openwork-ee/den-db";
 import { WorkspaceLimitReachedError, recordFounderWithinLimit, recordWorkspaceLimitReached } from "./workspace-create-limit.js";
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy";
+import {
+  expireUsageRequestsForMembers,
+  removeMemberUsageAssignments,
+  withGatewayUsageEntitlementMutation,
+} from "@openwork-ee/den-db/gateway-usage-limits";
 import { invalidateTeamInferenceOAuth, revokeMemberGatewayCredentials } from "./llm/inference-provider-lifecycle.js";
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js";
 import { removeMemberWorkbotComputersInBackground } from "./workbot/member-computers.js";
@@ -350,6 +355,40 @@ async function deleteOrganizationMemberConnectedAccounts(input: {
       eq(schema.LlmProviderMemberCredentialTable.orgMembershipId, orgMembershipId),
     ));
   await deleteCloudCodingMemberData({ organizationId, memberId: orgMembershipId });
+}
+
+async function cleanupMemberGatewayUsageOnDelete(input: {
+  organizationId: string;
+  memberId: string;
+}) {
+  const organizationId = normalizeDenTypeId("organization", input.organizationId);
+  const memberId = normalizeDenTypeId("member", input.memberId);
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    await withGatewayUsageEntitlementMutation(
+      tx,
+      organizationId,
+      async () => {
+        await removeMemberUsageAssignments(tx, {
+          organizationId,
+          memberIds: [memberId],
+          actorId: memberId,
+          now,
+        });
+        await expireUsageRequestsForMembers(tx, [memberId]);
+        await tx
+          .update(schema.GatewayUsageBucketTable)
+          .set({ extensionMicroUsd: 0 })
+          .where(and(
+            eq(schema.GatewayUsageBucketTable.organizationId, organizationId),
+            eq(schema.GatewayUsageBucketTable.memberId, memberId),
+            gt(schema.GatewayUsageBucketTable.resetAt, now),
+          ));
+      },
+      [memberId],
+      now,
+    );
+  });
 }
 
 function throwMemberLifecycleError(message: string): never {
@@ -951,6 +990,10 @@ export const auth = betterAuth({
           await revokeMemberGatewayCredentials({
             organizationId: normalizeDenTypeId("organization", member.organizationId),
             memberId: normalizeDenTypeId("member", member.id),
+          });
+          await cleanupMemberGatewayUsageOnDelete({
+            organizationId: member.organizationId,
+            memberId: member.id,
           });
         },
         after: async (member: AuthMemberHookRow) => {

@@ -15,7 +15,7 @@ import {
 import type { createDenDb } from "./client"
 import { GatewayUsageError } from "./gateway-usage-errors"
 import { GatewayProviderTable } from "./schema/inference-providers"
-import { MemberTable } from "./schema/org"
+import { InvitationTable, MemberTable } from "./schema/org"
 import { TeamMemberTable, TeamTable } from "./schema/teams"
 import {
   GatewayUsagePolicyTable as P,
@@ -77,15 +77,39 @@ export async function activeUsageMember(
   return member
 }
 
+export function isActiveOrInvitedUsageMember(row: {
+  memberId: string | null
+  userId: string | null
+  removedAt: Date | null
+  invitationStatus: string | null
+}): boolean {
+  return (
+    row.memberId !== null &&
+    row.removedAt === null &&
+    (row.userId !== null || row.invitationStatus === "pending")
+  )
+}
+
 /**
  * A member a limit can be assigned to directly: anyone still in the organization, joined or
  * invited. An invited person's member row keeps its id when they accept, so what is assigned
- * to it is enforced from their first request. A canceled invitation removes the row.
+ * to it is enforced from their first request. A canceled invitation or deleted user account
+ * is excluded.
  */
 export async function assignableUsageMember(tx: UsageReader, scope: GatewayUsageScope) {
-  const [member] = await tx
-    .select()
+  const [row] = await tx
+    .select({
+      member: MemberTable,
+      invitationStatus: InvitationTable.status,
+    })
     .from(MemberTable)
+    .leftJoin(
+      InvitationTable,
+      and(
+        eq(InvitationTable.id, MemberTable.inviteId),
+        eq(InvitationTable.organizationId, scope.organizationId),
+      ),
+    )
     .where(
       and(
         eq(MemberTable.id, scope.memberId),
@@ -94,8 +118,17 @@ export async function assignableUsageMember(tx: UsageReader, scope: GatewayUsage
       ),
     )
     .for("share")
-  if (!member) return usageFail("member_not_found", 404, "Organization member not found.")
-  return member
+  if (
+    !row ||
+    !isActiveOrInvitedUsageMember({
+      memberId: row.member.id,
+      userId: row.member.userId,
+      removedAt: row.member.removedAt,
+      invitationStatus: row.invitationStatus,
+    })
+  )
+    return usageFail("member_not_found", 404, "Organization member not found.")
+  return row.member
 }
 
 export async function usagePolicies(
@@ -110,10 +143,41 @@ export async function usagePolicies(
   if (!rows.length) return []
   const ids = rows.map((row) => row.id)
   const limits = await tx.select().from(L).where(inArray(L.policyId, ids))
-  const assignments = await tx
-    .select()
+  const rawAssignments = await tx
+    .select({
+      id: A.id,
+      policyId: A.policyId,
+      memberId: A.memberId,
+      teamId: A.teamId,
+      organization: A.organization,
+      joinedMemberId: MemberTable.id,
+      memberUserId: MemberTable.userId,
+      memberRemovedAt: MemberTable.removedAt,
+      invitationStatus: InvitationTable.status,
+    })
     .from(A)
+    .leftJoin(
+      MemberTable,
+      and(eq(MemberTable.id, A.memberId), eq(MemberTable.organizationId, organizationId)),
+    )
+    .leftJoin(
+      InvitationTable,
+      and(
+        eq(InvitationTable.id, MemberTable.inviteId),
+        eq(InvitationTable.organizationId, organizationId),
+      ),
+    )
     .where(and(eq(A.organizationId, organizationId), inArray(A.policyId, ids)))
+  const assignments = rawAssignments.filter(
+    (entry) =>
+      entry.memberId === null ||
+      isActiveOrInvitedUsageMember({
+        memberId: entry.joinedMemberId,
+        userId: entry.memberUserId,
+        removedAt: entry.memberRemovedAt,
+        invitationStatus: entry.invitationStatus,
+      }),
+  )
   const existingProviders = await usageProviderNames(
     tx,
     organizationId,
