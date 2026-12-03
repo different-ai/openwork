@@ -25,7 +25,12 @@ const report = z.object({
 const group = z.object({
   id: z.string(), organizationId: z.string(), title: z.string(), categoryLabel: z.string().nullish(), theme: z.string().nullish(), themeLabel: z.string().nullish(), surface, tool: z.string().nullable(),
   reportCount: z.number(), firstSeenAt: z.iso.datetime(), lastSeenAt: z.iso.datetime(),
+  state: z.enum(["open", "watching", "resolved", "came_back"]).catch("open"),
+  resolution: z.object({ effectiveAt: z.iso.datetime(), pullRequest: z.number().nullable(), reportsSinceFix: z.number() }).nullish(),
 });
+const issueStates: Record<z.infer<typeof group>["state"], { label: string; tone: "neutral" | "info" | "success" | "danger" } | null> = {
+  open: null, watching: { label: "Fix out, watching", tone: "info" }, resolved: { label: "Resolved", tone: "success" }, came_back: { label: "Came back after fix", tone: "danger" },
+};
 const inbox = z.object({
   summary: z.object({ groups: z.number(), reports: z.number(), ungrouped: z.number(), pending: z.number() }),
   groups: z.array(group), themes: z.array(z.object({ theme: z.string(), label: z.string(), count: z.number() })).default([]), ungroupedReports: z.array(report),
@@ -106,6 +111,7 @@ function GroupRow({ item, revision, selected }: { item: z.infer<typeof group>; r
           <span className="min-w-0 break-words text-sm font-medium">{item.title}</span>
           {item.themeLabel ? <DenBadge>{item.themeLabel}</DenBadge> : null}
           {item.categoryLabel ? <DenBadge>{item.categoryLabel}</DenBadge> : null}
+          {issueStates[item.state] ? <DenBadge tone={issueStates[item.state]?.tone}>{issueStates[item.state]?.label}</DenBadge> : null}
         </span>
         <span className="shrink-0 text-sm text-gray-600">{formatCount(item.reportCount)} {item.reportCount === 1 ? "report" : "reports"}</span>
       </>}>
@@ -116,6 +122,11 @@ function GroupRow({ item, revision, selected }: { item: z.infer<typeof group>; r
             {item.tool ? <code className="break-all">{item.tool}</code> : null}
             <span>First seen <DateTime value={item.firstSeenAt} /></span>
             <span>Last seen <DateTime value={item.lastSeenAt} /></span>
+            {item.resolution ? <span>
+              Fixed{item.resolution.pullRequest ? <> by <a className="underline underline-offset-2" target="_blank" rel="noreferrer"
+                href={`https://github.com/different-ai/openwork/pull/${item.resolution.pullRequest}`}>#{item.resolution.pullRequest}</a></> : null}, live <DateTime value={item.resolution.effectiveAt} />
+              {item.resolution.reportsSinceFix ? `, ${formatCount(item.resolution.reportsSinceFix)} ${item.resolution.reportsSinceFix === 1 ? "report" : "reports"} since` : null}
+            </span> : null}
           </div>
           <div className="ml-6 mt-3"><ReportDetails path={path} revision={revision} groupCount={item.reportCount} /></div>
         </> : null}

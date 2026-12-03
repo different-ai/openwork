@@ -5,19 +5,20 @@ import { HarnessFeedbackGroupTable as Groups, HarnessFeedbackReportTable as Repo
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { EvaluationModel } from "../../src/llm/evaluation-model.js"
 import type { IssueNamingModel } from "../../src/llm/issue-naming-model.js"
-import { bootDen, summary } from "./harness.js"
+import { bootDen, field, list, summary } from "./harness.js"
 
 const outsideOrgId = createDenTypeId("organization")
 const memberId = createDenTypeId("member")
 const den = await bootDen({ env: { DEN_AGENT_EVALUATION_API_KEY: "" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
-const { claimDueHarnessFeedback, readHarnessFeedbackCandidates } = await import("../../src/harness-feedback/repository.js")
+const { claimDueHarnessFeedback, harnessFeedbackResolution, readHarnessFeedbackCandidates } = await import("../../src/harness-feedback/repository.js")
 const { createHarnessFeedbackTick, processHarnessFeedbackReport, startHarnessFeedbackWorker } = await import("../../src/harness-feedback/worker.js")
 const { createIssueNamingModel } = await import("../../src/llm/issue-naming-model.js")
 const { env } = await import("../../src/env.js")
 
-const context = await den.createOrg(await den.signUp("Worker Fixture Owner"), "Worker Fixture Organization")
+const ownerSession = await den.signUp("Worker Fixture Owner")
+const context = await den.createOrg(ownerSession, "Worker Fixture Organization")
 const organizationId = normalizeDenTypeId("organization", context.orgId)
 const admin = await den.signUp("Platform Admin", process.env.DEN_BOOTSTRAP_ADMIN_EMAILS)
 async function setEnabled(enabled: boolean) {
@@ -409,4 +410,52 @@ test("legacy issue naming uses the earliest report", async () => {
   const [updated] = await db.$primary.select().from(Groups).where(eq(Groups.id, id))
   assert.equal(calls, 1)
   assert.deepEqual(updated, { ...before, title: "Demo export closes the preview", theme: "files" })
+})
+
+test("a fix moves an issue to watching, then resolved after 7 quiet days; a report after the fix marks it came back", async () => {
+  const day = 86_400_000
+  const fixed = { resolvedAt: new Date(0), resolvedEffectiveAt: new Date(0), resolvedPullRequest: 1, resolvedCommit: null, cameBackAt: null, cameBackCount: 0 }
+  assert.equal(harnessFeedbackResolution({ ...fixed, resolvedAt: null, resolvedEffectiveAt: null }, 0).state, "open")
+  assert.equal(harnessFeedbackResolution(fixed, 7 * day - 1).state, "watching")
+  assert.equal(harnessFeedbackResolution(fixed, 7 * day).state, "resolved")
+  assert.equal(harnessFeedbackResolution({ ...fixed, cameBackAt: new Date(day), cameBackCount: 1 }, 30 * day).state, "came_back")
+
+  const token = await den.mintMcpToken(ownerSession, context.orgId)
+  const call = (name: string, args: Record<string, unknown>) => den.callMcpTool(token, "execute_capability", { name, arguments: args })
+  const first = await runOne(await addReport({ createdAt: sql`from_unixtime(${(time - 60_000) / 1000})` }), clear)
+  assert.ok(first.groupId)
+  const groupId = first.groupId
+  const effectiveAt = new Date(time)
+
+  const resolved = await call("harness-feedback:resolve", { groupId, pullRequest: 4242, commit: "abc1234", effectiveAt: effectiveAt.toISOString() })
+  assert.equal(resolved.isError, false, resolved.raw)
+  assert.equal(field(resolved.body, "state"), "watching")
+  assert.equal(field(resolved.body, "resolution", "pullRequest"), 4242)
+  assert.equal(field(resolved.body, "resolution", "reportsSinceFix"), 0)
+  assert.equal((await call("harness-feedback:resolve", { groupId, pullRequest: 0 })).isError, true)
+  assert.equal((await call("harness-feedback:resolve", { groupId: createDenTypeId("harnessFeedbackGroup"), pullRequest: 1 })).isError, true)
+
+  time += 1_000
+  const before = await runOne(await addReport({ createdAt: sql`from_unixtime(${(effectiveAt.getTime() - 5_000) / 1000})` }), scored({ c1: 0.9 }))
+  assert.equal(before.groupId, groupId)
+  const watching = await call("harness-feedback:issues", { state: "watching" })
+  assert.deepEqual(list(field(watching.body, "groups")).map((group) => group.id), [groupId])
+
+  time += 1_000
+  const afterFix = await runOne(await addReport({ createdAt: sql`from_unixtime(${(effectiveAt.getTime() + 5_000) / 1000})` }), scored({ c1: 0.9 }))
+  assert.equal(afterFix.groupId, groupId)
+  const [group] = await db.$primary.select().from(Groups).where(eq(Groups.id, groupId))
+  assert.equal(group?.cameBackCount, 1)
+  assert.equal(group?.reportCount, 3)
+  const cameBack = await call("harness-feedback:issues", { state: "came_back" })
+  const [listed] = list(field(cameBack.body, "groups"))
+  assert.equal(listed?.id, groupId)
+  assert.equal(field(listed, "resolution", "reportsSinceFix"), 1)
+  assert.equal(list(field((await call("harness-feedback:issues", { state: "watching" })).body, "groups")).length, 0)
+
+  const again = await call("harness-feedback:resolve", { groupId, pullRequest: 4300, effectiveAt: new Date(time + 10_000).toISOString() })
+  assert.equal(field(again.body, "state"), "watching")
+  const reopened = await call("harness-feedback:reopen", { groupId })
+  assert.equal(field(reopened.body, "state"), "open")
+  assert.equal(list(field((await call("harness-feedback:issues", { state: "open" })).body, "groups"))[0]?.id, groupId)
 })
