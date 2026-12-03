@@ -3,6 +3,11 @@ import * as crypto from "node:crypto";
 import { recordFreeAutoSignIn } from "@openwork-ee/den-db";
 import { WorkspaceLimitReachedError, recordFounderWithinLimit, recordWorkspaceLimitReached } from "./workspace-create-limit.js";
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy";
+import {
+  expireUsageRequestsForMembers,
+  removeMemberUsageAssignments,
+  withGatewayUsageEntitlementMutation,
+} from "@openwork-ee/den-db/gateway-usage-limits";
 import { invalidateTeamInferenceOAuth, revokeMemberGatewayCredentials } from "./llm/inference-provider-lifecycle.js";
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js";
 import { removeMemberWorkbotComputersInBackground } from "./workbot/member-computers.js";
@@ -352,6 +357,55 @@ async function deleteOrganizationMemberConnectedAccounts(input: {
   await deleteCloudCodingMemberData({ organizationId, memberId: orgMembershipId });
 }
 
+async function cleanupMemberGatewayUsageOnDelete(input: {
+  organizationId: string;
+  memberId: string;
+  userId?: string | null;
+}) {
+  const organizationId = normalizeDenTypeId("organization", input.organizationId);
+  const memberId = normalizeDenTypeId("member", input.memberId);
+  const userId = input.userId ? normalizeDenTypeId("user", input.userId) : null;
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    const [user] = userId
+      ? await tx
+          .select({ name: schema.AuthUserTable.name, email: schema.AuthUserTable.email })
+          .from(schema.AuthUserTable)
+          .where(eq(schema.AuthUserTable.id, userId))
+          .limit(1)
+      : [];
+    const removedMemberLabels = user
+      ? new Map<typeof schema.MemberTable.$inferSelect.id, ReadonlyArray<string | null | undefined>>([
+          [memberId, [user.name, user.email]],
+        ])
+      : undefined;
+    await withGatewayUsageEntitlementMutation(
+      tx,
+      organizationId,
+      async () => {
+        await removeMemberUsageAssignments(tx, {
+          organizationId,
+          memberIds: [memberId],
+          actorId: memberId,
+          now,
+          removedMemberLabels,
+        });
+        await expireUsageRequestsForMembers(tx, [memberId]);
+        await tx
+          .update(schema.GatewayUsageBucketTable)
+          .set({ extensionMicroUsd: 0 })
+          .where(and(
+            eq(schema.GatewayUsageBucketTable.organizationId, organizationId),
+            eq(schema.GatewayUsageBucketTable.memberId, memberId),
+            gt(schema.GatewayUsageBucketTable.resetAt, now),
+          ));
+      },
+      [memberId],
+      now,
+    );
+  });
+}
+
 function throwMemberLifecycleError(message: string): never {
   throw new APIError("BAD_REQUEST", { message });
 }
@@ -379,7 +433,7 @@ async function runAuditHook(name: string, run: () => Promise<void>): Promise<voi
   }
 }
 
-function removedMemberIdentity(value: unknown): { id: string; organizationId: string } | null {
+function removedMemberIdentity(value: unknown): { id: string; organizationId: string; userId: string | null } | null {
   if (!value || typeof value !== "object") {
     return null;
   }
@@ -388,10 +442,11 @@ function removedMemberIdentity(value: unknown): { id: string; organizationId: st
   const candidate = nestedMember && typeof nestedMember === "object" ? nestedMember : value;
   const id = Object.getOwnPropertyDescriptor(candidate, "id")?.value;
   const organizationId = Object.getOwnPropertyDescriptor(candidate, "organizationId")?.value;
+  const userId = Object.getOwnPropertyDescriptor(candidate, "userId")?.value;
   if (typeof id !== "string" || typeof organizationId !== "string") {
     return null;
   }
-  return { id, organizationId };
+  return { id, organizationId, userId: typeof userId === "string" ? userId : null };
 }
 
 const RAW_BETTER_AUTH_MUTATION_DENIALS: readonly (readonly [string, string])[] = [
@@ -952,6 +1007,11 @@ export const auth = betterAuth({
             organizationId: normalizeDenTypeId("organization", member.organizationId),
             memberId: normalizeDenTypeId("member", member.id),
           });
+          await cleanupMemberGatewayUsageOnDelete({
+            organizationId: member.organizationId,
+            memberId: member.id,
+            userId: member.userId,
+          });
         },
         after: async (member: AuthMemberHookRow) => {
           const organizationId = normalizeDenTypeId("organization", member.organizationId);
@@ -1351,6 +1411,11 @@ export const auth = betterAuth({
           await deleteOrganizationMemberConnectedAccounts({
             organizationId: member.organizationId,
             orgMembershipId: member.id,
+          });
+          await cleanupMemberGatewayUsageOnDelete({
+            organizationId: member.organizationId,
+            memberId: member.id,
+            userId: member.userId,
           });
         }
         return;
