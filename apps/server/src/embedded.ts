@@ -47,6 +47,7 @@ export type EmbeddedServerOptions = CliArgs & {
   resumeInterruptedTasks?: boolean;
   anonymousInference?: ServerConfig["anonymousInference"];
   trustedDenOrigin?: string;
+  onDesktopUpdateModeAnswered?: ServerConfig["onDesktopUpdateModeAnswered"];
   engineSystemProxyEnv?: ServerConfig["engineSystemProxyEnv"];
   freshInstallEngine?: ServerConfig["freshInstallEngine"];
   engineAutoUpgrade?: boolean;
@@ -68,6 +69,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   config.driveFileApproval = options.driveFileApproval;
   config.anonymousInference = options.anonymousInference;
   config.trustedDenOrigin = options.trustedDenOrigin;
+  config.onDesktopUpdateModeAnswered = options.onDesktopUpdateModeAnswered;
   config.engineSystemProxyEnv = options.engineSystemProxyEnv;
   config.freshInstallEngine = options.freshInstallEngine;
   if (options.engineAutoUpgrade !== undefined) {

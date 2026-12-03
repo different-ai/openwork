@@ -142,7 +142,8 @@ enum PresenceStack {
         guard let framed = windows.firstIndex(where: { $0.id == window }) else { return nil }
         let under = windows.firstIndex(where: { $0.id == anchor }) ?? framed
         var top = under
-        while top > 0, windows[top - 1].pid == windows[under].pid, windows[top - 1].layer == windows[under].layer { top -= 1 }
+        while top > 0, windows[top - 1].pid == windows[under].pid, windows[top - 1].layer == windows[under].layer,
+              windows[top - 1].id != overlay, windows[top - 1].id != pill { top -= 1 }
         let mine = windows.firstIndex { $0.id == overlay }
         let badge = pill.flatMap { id in windows.firstIndex { $0.id == id } }
         let settled = mine == top - 1 && (pill == nil || badge == top - 2)

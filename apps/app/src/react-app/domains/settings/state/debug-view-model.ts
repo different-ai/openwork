@@ -607,6 +607,10 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     setElectronAlphaUpdaterStatus(null);
     try {
       const state = await bridge.setChannel(channel);
+      if (state.managed) {
+        setElectronAlphaUpdaterStatus(t("settings.updates_managed_by_it"));
+        return;
+      }
       setElectronAlphaUpdaterChannel(state.channel ?? channel);
       setElectronAlphaUpdaterStatus(
         `Subscribed Electron updater to ${state.channel ?? channel} (${state.feedUrl}).`,
@@ -634,6 +638,10 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     try {
       const result = await bridge.check();
       if (result.channel) setElectronAlphaUpdaterChannel(result.channel);
+      if (result.managed || result.reason === "managed") {
+        setElectronAlphaUpdaterStatus(t("settings.updates_managed_by_it"));
+        return;
+      }
       if (result.reason === "unavailable") {
         setElectronAlphaUpdaterStatus("Electron updater is available only in packaged Electron builds.");
         return;

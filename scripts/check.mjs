@@ -31,7 +31,6 @@ export const CHECKS = [
     command: [
       "node",
       "--test",
-      "apps/desktop/electron/updater.test.mjs",
       "apps/desktop/electron/media-permissions.test.mjs",
       "apps/desktop/electron/floating-view-window.test.mjs",
       "apps/desktop/electron/context-menu.test.mjs",
@@ -39,12 +38,27 @@ export const CHECKS = [
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron main-process updater, permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
   },
   {
     name: "desktop-update-policy-contract",
     command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
+  },
+  {
+    name: "desktop-updater",
+    command: ["pnpm", "--dir", "apps/desktop", "test:updater"],
+    fix: "Restore desktop updater enforcement for managed policy, activation grace and native update boundaries.",
+  },
+  {
+    name: "desktop-update-cache",
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--conditions=development", "--test", "test/desktop-update-mode-cache.test.ts"],
+    fix: "Restore authenticated policy refresh and offline fallback behavior across session and organization changes.",
+  },
+  {
+    name: "desktop-updater-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/electron-updater-managed.test.tsx", "tests/electron-updater-check-now.test.ts", "tests/electron-updater-install-policy.test.ts"],
+    fix: "Restore the renderer's managed and pending states, update checks, and restart controls.",
   },
   {
     name: "demo-desktops-types",

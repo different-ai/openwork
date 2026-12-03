@@ -1876,16 +1876,16 @@ async function completeExternalMcpOAuthCallback(
     }), 400)
   }
   await rotateReadinessCredentialBinding(connection, statePayload.orgMembershipId)
-  const refreshedConnection = await getExternalMcpConnection({ organizationId: connection.organizationId, connectionId: connection.id }, db.$primary)
-  const readiness = refreshedConnection ? await checkConnectionReadiness(refreshedConnection, statePayload.orgMembershipId, input.requestId) : null
   if (member) {
     const { bindSlackOAuthMember } = await import("../../slack-assistant/repository.js")
     try {
-      await bindSlackOAuthMember(connection, member.orgMembershipId)
+      await bindSlackOAuthMember(connection, member.orgMembershipId, undefined, { allowRelink: true })
     } catch {
-      return mcpOAuthCallbackHtml(completionPage({ ok: false, name: connection.name, message: "Slack connected, but the assistant identity could not be verified. Connect the Slack account for this workspace and try again." }), 400)
+      return mcpOAuthCallbackHtml(completionPage({ ok: false, name: connection.name, message: "Slack was connected for OpenWork, but not linked to the Slack assistant. Reconnect with your own account in this Slack workspace to try again." }), 400)
     }
   }
+  const refreshedConnection = await getExternalMcpConnection({ organizationId: connection.organizationId, connectionId: connection.id }, db.$primary)
+  const readiness = refreshedConnection ? await checkConnectionReadiness(refreshedConnection, statePayload.orgMembershipId, input.requestId) : null
   if (readiness?.status === "ready") void recordWorkbotConnection({ organizationId: statePayload.organizationId, memberId: statePayload.orgMembershipId }, {
     attemptId: statePayload.nonce, connectionId: connection.id, appId: "external_mcp",
   })
