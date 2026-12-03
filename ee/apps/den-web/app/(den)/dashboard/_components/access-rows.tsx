@@ -6,6 +6,12 @@ import { useState, type ReactNode } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { ItemPanel } from "./item-list";
 
+const ADD_PICKER_WORDS = {
+  person: { one: "person", many: "people", add: "Add person", title: "Add people", search: "Search people" },
+  team: { one: "team", many: "teams", add: "Add team", title: "Add teams", search: "Search teams" },
+  agent: { one: "agent", many: "agents", add: "Add agent", title: "Add agents", search: "Search agents" },
+} as const;
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   const letters = parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : (parts[0] ?? "?").slice(0, 2);
@@ -129,7 +135,7 @@ export const accessAddButtonClassName = buttonVariants({ variant: "secondary", s
 export type PickerOption = { id: string; name: string; detail: string };
 
 export function AddPicker({ kind, options, disabled, onAdd }: {
-  kind: "person" | "team";
+  kind: keyof typeof ADD_PICKER_WORDS;
   options: PickerOption[];
   disabled?: boolean;
   onAdd: (ids: string[]) => void;
@@ -137,7 +143,8 @@ export function AddPicker({ kind, options, disabled, onAdd }: {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const noun = kind === "person" ? "people" : "teams";
+  const words = ADD_PICKER_WORDS[kind];
+  const noun = words.many;
   const visible = options.filter((option) => `${option.name} ${option.detail}`.toLowerCase().includes(query.trim().toLowerCase()));
   const chosen = options.filter((option) => selected.includes(option.id));
   const addLabel = chosen.length === 1
@@ -158,7 +165,7 @@ export function AddPicker({ kind, options, disabled, onAdd }: {
         className={accessAddButtonClassName}
       >
         <Plus className="h-3.5 w-3.5" aria-hidden />
-        {kind === "person" ? "Add person" : "Add team"}
+        {words.add}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="start" sideOffset={8} className="z-50">
@@ -166,14 +173,14 @@ export function AddPicker({ kind, options, disabled, onAdd }: {
             data-testid={`access-add-${kind}-popover`}
             className="w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-gray-200 bg-white p-2 shadow-[0_8px_24px_rgba(15,23,42,0.08)] outline-none"
           >
-            <Popover.Title className="sr-only">{kind === "person" ? "Add people" : "Add teams"}</Popover.Title>
+            <Popover.Title className="sr-only">{words.title}</Popover.Title>
             <label className="flex h-9 items-center gap-2 rounded-lg border border-gray-200 px-3 focus-within:border-gray-400">
               <Search className="h-3.5 w-3.5 text-gray-500" aria-hidden />
               <input
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={kind === "person" ? "Search people" : "Search teams"}
+                placeholder={words.search}
                 className="min-w-0 flex-1 bg-transparent text-[13px] text-gray-900 outline-none placeholder:text-gray-500"
               />
             </label>
@@ -206,7 +213,7 @@ export function AddPicker({ kind, options, disabled, onAdd }: {
             </div>
             <div className="mt-1 flex items-center justify-between gap-3 border-t border-gray-100 px-2 pt-2">
               <span className="text-[12px] text-gray-500">
-                {chosen.length === 0 ? `Pick ${noun}` : `${chosen.length} ${chosen.length === 1 ? (kind === "person" ? "person" : "team") : noun} selected`}
+                {chosen.length === 0 ? `Pick ${noun}` : `${chosen.length} ${chosen.length === 1 ? words.one : noun} selected`}
               </span>
               <DenButton
                 size="sm"

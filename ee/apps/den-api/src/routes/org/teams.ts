@@ -20,12 +20,17 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
+import { removeTeamPersonalAgentAudiences } from "../../personal-agents/share-cleanup.js"
 import { deleteTeamAgentPermissionPolicy } from "../../agent-permissions.js"
+import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteTeamOrgSecretsState } from "../../secrets/cleanup.js"
+import { deleteTeamManagedOpencodeConfig } from "../../managed-opencode-configs.js"
 import { deleteTeamDefaultModel } from "../../default-model.js"
 import { deleteTeamWorkbotSettings } from "../../workbot/team-settings.js"
 import { deleteTeamPrompts } from "../../prompts.js"
 import { deleteTeamAutoRouterAccess } from "../../auto-router.js"
 import { db } from "../../db.js"
+import { env } from "../../env.js"
 import { invalidateTeamInferenceOAuth } from "../../llm/inference-provider-lifecycle.js"
 import { isScimManagedTeam } from "../../scim-groups.js"
 import { withOrganizationTeamMutation, withOrganizationMembershipUsageMutation, type TeamMutationTransaction } from "../../organization-team-roles.js"
@@ -446,6 +451,9 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
 
     await tx.delete(DesktopPolicyMemberTable).where(eq(DesktopPolicyMemberTable.teamId, team.id))
     await deleteTeamAgentPermissionPolicy(tx, team.id)
+    if (env.features.deployment === "cloud") {
+      await removeTeamPersonalAgentAudiences(tx, payload.organization.id, team.id)
+    }
     await deleteTeamDefaultModel(tx, team.id)
     await deleteTeamWorkbotSettings(tx, team.id)
     await deleteTeamPrompts(tx, team.id)
@@ -482,6 +490,9 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
       at: removedAt,
     })
 
+    await deleteComputerTeamGrants(tx, payload.organization.id, team.id)
+    await deleteTeamOrgSecretsState(tx, payload.organization.id, team.id)
+    await deleteTeamManagedOpencodeConfig(tx, payload.organization.id, team.id)
     await tx.delete(TeamMemberTable).where(eq(TeamMemberTable.teamId, team.id))
     await tx.delete(TeamTable).where(eq(TeamTable.id, team.id))
 
@@ -493,7 +504,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
 
   app.get(
     "/v1/teams/by-key/:externalKey",
-    describeRoute({ tags: ["Teams"], summary: "Read teams by stable key", description: "Reads the team identified by the stable externalKey assigned through declarative provisioning.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Teams"], summary: "Read teams by stable key", description: "Reads the team identified by the stable externalKey assigned through declarative provisioning.", responses: {
       200: jsonResponse("Resource configuration.", teamResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -512,7 +523,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
 
   app.get(
     "/v1/teams/:teamId",
-    describeRoute({ tags: ["Teams"], summary: "Read teams by id", description: "Reads a single team by id.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Teams"], summary: "Read teams by id", description: "Reads a single team by id.", responses: {
       200: jsonResponse("Resource configuration.", teamResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -532,6 +543,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.put(
     "/v1/teams/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Apply teams by stable key",
       description: "Creates or replaces an organization-scoped resource. Names do not identify resources; existing unkeyed resources are never adopted automatically. Assignments are replaced. Omitted write-only secrets are preserved. Concurrent writes are last-write-wins; conditional headers are not supported on this route.",
@@ -569,6 +581,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/teams/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Delete teams by stable key",
       description: "Deletes the team identified by its stable externalKey. Idempotent: deleting a key that does not exist is reported as already removed.",
@@ -592,6 +605,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/teams",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Create team",
       description: "Creates a team inside an organization and can optionally attach existing organization members to it.",
@@ -611,6 +625,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Update team",
       description: "Updates a team's name and-or membership list within an organization.",
@@ -631,6 +646,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Delete team",
       description: "Deletes a team and removes its related team-membership records.",

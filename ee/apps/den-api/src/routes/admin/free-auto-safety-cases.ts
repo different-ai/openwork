@@ -16,21 +16,21 @@ const tags = ["Admin"]
 const enforcement = { scope: "free_auto" as const }
 
 export function registerAdminSafetyCases<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  app.get("/v1/admin/free-auto/safety-cases", describeRoute({ tags, summary: "List free model safety cases by review state",
+  app.get("/v1/admin/free-auto/safety-cases", describeRoute({ "x-mcp": false, tags, summary: "List free model safety cases by review state",
     description: "Returns a page of safety cases ordered by issue time, newest first. Pass the returned cursor to continue in the same review state.",
     responses: { ...errors, 200: jsonResponse("Cases and current enforcement scope.", coverage.extend({ items: z.array(summary), nextCursor: z.string().nullable() })) } }),
     adminRoute(), queryValidator(z.object({ state: caseStateSchema.default("review"), limit: z.coerce.number().int().min(1).max(100).default(50), cursor: caseCursor.optional() })), async c => {
       const { state, limit, cursor } = c.req.valid("query")
       return c.json({ ...await listCases(state, limit, cursor), ...enforcement }, 200, { "cache-control": "no-store" })
     })
-  app.post("/v1/admin/free-auto/safety-cases/import", describeRoute({ tags, summary: "Verify and import an OpenAI safety case by ID",
+  app.post("/v1/admin/free-auto/safety-cases/import", describeRoute({ "x-mcp": false, tags, summary: "Verify and import an OpenAI safety case by ID",
     description: "Retrieves a case directly from the configured OpenAI organization. Duplicate imports preserve previous review decisions.",
     responses: { ...errors, 200: jsonResponse("Case imported from the provider.", coverage), 503: { description: "Case lookup or storage unavailable." } } }),
     adminRoute(), jsonValidator(z.object({ caseId: providerCaseId }).strict()), async c => {
       try { await importCase(c.req.valid("json").caseId) } catch { return c.json({ error: "safety_case_import_unavailable" }, 503) }
       return c.json(enforcement, 200, { "cache-control": "no-store" })
     })
-  app.post("/v1/admin/free-auto/safety-cases/from-request", describeRoute({ tags, summary: "Open an internal safety review from an attributed request",
+  app.post("/v1/admin/free-auto/safety-cases/from-request", describeRoute({ "x-mcp": false, tags, summary: "Open an internal safety review from an attributed request",
     description: "Uses the identity on the stored free model request. An operator can investigate an organization-level notice after locating a relevant request.",
     responses: { ...errors, 200: jsonResponse("Review opened or previously recorded.", params), 404: { description: "No unique request matched." } } }),
     adminRoute(), jsonValidator(z.object({ requestId: z.string().regex(/^[a-f0-9]{32}$/) }).strict()), async c => {
@@ -38,7 +38,7 @@ export function registerAdminSafetyCases<T extends { Variables: AuthContextVaria
       if (!caseId) return c.json({ error: "request_not_found" }, 404)
       return c.json({ caseId }, 200, { "cache-control": "no-store" })
     })
-  app.get("/v1/admin/free-auto/safety-cases/:caseId", describeRoute({ tags, summary: "Inspect a safety case and recent matching requests",
+  app.get("/v1/admin/free-auto/safety-cases/:caseId", describeRoute({ "x-mcp": false, tags, summary: "Inspect a safety case and recent matching requests",
     description: "Returns attribution, recent request metadata and the decisions taken by platform reviewers.",
     responses: { ...errors, 200: jsonResponse("Case, local identity evidence and current enforcement scope.", summary.extend(coverage.shape).extend({
       history: z.array(z.object({ decision: decisionSchema, reviewerId: z.string(), at: z.iso.datetime() })),
@@ -50,7 +50,7 @@ export function registerAdminSafetyCases<T extends { Variables: AuthContextVaria
       if (!value) return c.json({ error: "case_not_found" }, 404)
       return c.json({ ...value, ...enforcement }, 200, { "cache-control": "no-store" })
     })
-  app.post("/v1/admin/free-auto/safety-cases/:caseId/decision", describeRoute({ tags, summary: "Record a reviewed warning decision",
+  app.post("/v1/admin/free-auto/safety-cases/:caseId/decision", describeRoute({ "x-mcp": false, tags, summary: "Record a reviewed warning decision",
     description: "Block confirmed misuse, close a warning after review, or uphold an appeal on a local block. Provider deactivations remain effective.",
     responses: { ...errors, 200: jsonResponse("Decision recorded.", coverage), 404: { description: "Case not found." },
       409: { description: "The case cannot accept this decision." } } }), adminRoute(), paramValidator(params),

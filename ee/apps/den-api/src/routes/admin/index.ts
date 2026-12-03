@@ -1,4 +1,3 @@
-import { registerAdminManagedReleaseRoutes } from "./managed-releases.js"
 import { registerAdminMcpRegistrationRoutes } from "./mcp-registration.js"
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { expireUsageRequestsForMembers } from "@openwork-ee/den-db/gateway-usage-limits"
@@ -50,10 +49,12 @@ import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/de
 import { adminRoute, jsonValidator, queryValidator } from "../../middleware/index.js"
 import { registerAdminFreeAutoConversionsRoutes } from "./free-auto-conversions.js"
 import { registerAdminSafetyCases } from "./free-auto-safety-cases.js"
+import { registerAdminWorkspaceCreateLimit } from "./workspace-create-limit.js"
 import { registerFundedModelSuspensions } from "./funded-model-suspensions.js"
 import { registerAdminFreeAutoUsageRoutes } from "./free-auto-usage.js"
 import { registerAdminSecurityRoutes } from "./security.js"
 import { registerAdminHarnessFeedbackRoutes } from "./harness-feedback.js"
+import { registerAdminSupportTriageRoutes } from "./support-triage.js"
 import { registerAdminDashboardRoute } from "./dashboard.js"
 import { registerAdminControlCenterRoutes } from "./control-center.js"
 import { registerAdminOpportunitiesRoute } from "./opportunities.js"
@@ -1393,13 +1394,14 @@ const adminRouteErrors = {
 }
 
 export function registerAdminRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  registerAdminManagedReleaseRoutes(app)
   registerAdminSafetyCases(app)
+  registerAdminWorkspaceCreateLimit(app)
   registerFundedModelSuspensions(app)
   registerAdminFreeAutoUsageRoutes(app)
   registerAdminFreeAutoConversionsRoutes(app)
   registerAdminSecurityRoutes(app)
   registerAdminHarnessFeedbackRoutes(app)
+  registerAdminSupportTriageRoutes(app)
   registerAdminMemberFeatureRoutes(app)
   registerAdminFeatureUsageRoutes(app)
   registerAdminMcpRegistrationRoutes(app)
@@ -1414,6 +1416,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.post(
     "/v1/admin/admins",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Add a platform admin",
       description: "Adds an email address to the platform admin allowlist. Body: { email: string, note?: string | null }.",
@@ -1460,6 +1463,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.delete(
     "/v1/admin/admins/:adminId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Remove a platform admin",
       description: "Removes an email address from the platform admin allowlist. Admins cannot remove themselves or the final remaining admin.",
@@ -1513,6 +1517,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/users/:userId/inference-usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get a user's inference usage",
       description: "Returns the user's inference usage per organization and limit window, alongside the organization-wide usage of the same windows.",
@@ -1622,6 +1627,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.post(
     "/v1/admin/users/:userId/inference-usage/reset",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Reset a user's inference usage",
       description: "Removes the user's charges from the current inference limit windows of every organization they belong to and returns the total amount released.",
@@ -1699,6 +1705,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.delete(
     "/v1/admin/users/:userId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Delete a user",
       description: "Deletes the user account, revokes its sessions, API keys, OAuth grants and connected accounts, and soft-removes its organization memberships. Admins cannot delete their own user.",
@@ -1811,6 +1818,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.patch(
     "/v1/admin/organizations/:organizationId/plan",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Set an organization's plan",
       description: "Sets the organization's plan and how many users it allows, counting pending invitations; every way people join (invitations, SSO, SCIM) enforces it unless a paid Stripe plan bills every user. Body: { tier: \"free\" | \"team\" | \"enterprise\", seatLimit: integer (users allowed, at least 5), endsAt?: \"YYYY-MM-DD\" | null }. endsAt is a display-only end date for Team and Enterprise and is refused for Free. Never changes Stripe. Returns the resolved plan.",
@@ -1852,6 +1860,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.patch(
     "/v1/admin/organizations/:organizationId/free-seats",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Set an organization's free seats",
       description: "Sets the total number of free seats for the organization and resynchronizes its seat subscription quantity. Body: { totalFreeSeats: integer }.",
@@ -1910,6 +1919,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.patch(
     "/v1/admin/organizations/:organizationId/dpa",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Record an organization DPA decision",
       description: "Allowlisted platform administrators only. Atomically updates the reserved metadata flag and records the authenticated actor and reason in the audit trail.",
@@ -1987,6 +1997,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.put(
     "/v1/admin/organizations/:organizationId/openwork-web-access",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Grant or revoke complimentary OpenWork Web access",
       description: "Toggles complimentary OpenWork Web access for the organization and records an audit event. Access cannot be granted while a paid OpenWork Web subscription is ongoing. Body: { enabled: boolean, reason: string }.",
@@ -2095,6 +2106,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/organizations/:organizationId/capabilities",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get an organization's capability overrides",
       description: "Returns the effective value of every registry feature (capabilities) and, per feature, its source and whether /admin can change it (featureStates). The deprecated gatewayDashboard compatibility field is always true, not a mutable organization flag; deployment configuration and authorization still apply.",
@@ -2136,6 +2148,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.put(
     "/v1/admin/organizations/:organizationId/capabilities",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Set an organization's capability overrides",
       description: "Enables, disables or clears (null) per-organization feature overrides. Every key in the feature registry (packages/features/src/registry.ts) is accepted; a feature that is fixed on this deployment (unavailable, off or on for everyone) returns 400, and unknown or retired keys are ignored. A deployment lock (DEN_FEATURE_*) outranks a stored override; featureStates shows the effective value and its source. The deprecated gatewayDashboard boolean or null input is validated but ignored and never persisted; its response field is always true.",
@@ -2195,6 +2208,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/features",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "List features and their state",
       description: "Every feature in the registry (packages/features/src/registry.ts) with what is fixed in code (deployments, default) and this deployment's state: on or off for everyone, kill switch, and any operator lock.",
@@ -2213,6 +2227,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.put(
     "/v1/admin/features/:key",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Change a feature's state",
       description: "Turns the feature on or off for everyone on this deployment (organization overrides still apply), and/or sets the kill switch. The kill switch turns the feature off everywhere, outranking operator locks and organization overrides; it is the way to revert.",
@@ -2247,6 +2262,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/users",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get a bounded admin user page",
       description: "Returns one bounded page of users plus required pagination metadata. Search runs across the global user set and optional billing enrichment stays page-scoped.",
@@ -2270,6 +2286,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/organizations",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get a bounded admin organization page",
       description: "Returns one bounded page of organizations plus required pagination metadata. Set includeFeatures=0 to skip feature resolution and omit capabilities and featureStates; read them per organization when needed. Search runs across the global organization set without changing the global overview totals.",
@@ -2292,6 +2309,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/metrics",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Load deferred admin analytics",
       description: "Calculates analytics that are intentionally deferred from the initial admin page: verified users, worker totals, activity, recurrence, invites, and chart series.",
@@ -2308,6 +2326,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/overview",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get admin overview",
       description: "Returns the initial admin overview with bounded user data, global totals, and required pagination metadata. Expensive analytics are loaded separately from /v1/admin/metrics.",

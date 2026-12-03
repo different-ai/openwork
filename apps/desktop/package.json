@@ -24,10 +24,12 @@
     "check:electron": "node ./scripts/check-electron-bridge.mjs",
     "typecheck:electron": "pnpm --filter @openwork/computer-use build && pnpm --filter @openwork/remote-sessions build && pnpm --dir ../server exec tsc -p ../desktop/tsconfig.electron.json --noEmit",
     "test:session-runner": "node --test ./test/remote-session-transcript.test.mjs",
+    "test:generated-download": "electron ./test/fixtures/browser-generated-download.mjs",
     "test:native-navigation": "node --test ./test/browser-navigation-native.test.mjs",
     "test:browser-secret-swap": "node --test ./test/browser-secret-swap.test.mjs",
     "test:browser-secret-pages": "node --test ./test/browser-secret-pages.test.mjs",
     "test:login-entry": "node --test ./test/login-entry.test.mjs",
+    "test:updater": "node --test ./electron/managed-updates.test.mjs ./electron/update-policy.test.mjs ./electron/update-grace.test.mjs ./electron/updater.test.mjs",
     "prepare:sidecar": "node ./scripts/prepare-sidecar.mjs"
   },
   "dependencies": {
@@ -62,7 +64,7 @@
   "devDependencies": {
     "@electron/asar": "^3.4.1",
     "@electron/rebuild": "^4.2.0",
-    "electron": "^43.8.12",
+    "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
   },
   "packageManager": "pnpm@10.27.0"

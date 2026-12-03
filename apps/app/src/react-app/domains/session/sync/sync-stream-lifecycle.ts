@@ -104,6 +104,7 @@ export function startSyncStreamLifecycle(options: SyncStreamLifecycleOptions): S
       }
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (activeConnectionController !== connectionController) return;
       if (connectionController.signal.aborted || !isAuthError(error)) {
         scheduleRetry("reconnecting");
       } else if (generation !== connectGeneration) {

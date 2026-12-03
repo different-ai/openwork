@@ -1,7 +1,9 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies";
 import type { BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { parseDeploymentCapabilities, type DeploymentCapabilities } from "@openwork/types/den/deployment-capabilities";
 import { mapFeatures, type FeatureMap } from "@openwork/features";
 import { BUILT_IN_ROLES } from "./role-catalog";
+import { parseSsoDomainRecords, type SsoDomainRecord } from "./sso-domain-verification";
 import { PERMISSION_KEYS, getPermissionDefinition, isPermissionKey, isPermissionOwnerOnlyByDefault, permissionDefaultKeys, type PermissionKey } from "@openwork/types/den/permissions";
 
 export type DenOrgSummary = {
@@ -234,6 +236,7 @@ export type DenOrgSsoConnection = {
   domainVerificationHost: string;
   domainVerificationDnsName: string;
   domainVerificationDnsNames: Array<{ domain: string; dnsName: string }>;
+  domainVerificationRecords: SsoDomainRecord[];
   oidc: {
     clientId: string | null;
     scopes: string[];
@@ -321,6 +324,7 @@ export type DenOrgCapabilities = {
 };
 
 export type DenOrganizationMetadata = {
+  desktopUpdateMode?: DesktopUpdateMode;
   allowedDesktopVersions?: string[];
   requireSso?: boolean;
   restrictDomainToSso?: boolean;
@@ -724,7 +728,11 @@ export function getEveryoneBrowserRoute(orgSlug?: string | null): string {
 }
 
 export function getMembersTeamsRoute(orgSlug?: string | null): string {
-  return `${getMembersRoute(orgSlug)}?tab=teams`;
+  return `${getMembersRoute(orgSlug)}/teams`;
+}
+
+export function getMembersRolesRoute(orgSlug?: string | null): string {
+  return `${getMembersRoute(orgSlug)}/roles`;
 }
 
 export function getNewRoleRoute(orgSlug?: string | null): string {
@@ -994,6 +1002,18 @@ export function getGithubIntegrationRoute(orgSlug?: string | null): string {
 
 export function getMcpConnectionsRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/mcp-connections`;
+}
+
+export function getCloudCodingRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/cloud-coding`;
+}
+
+export function getSecretsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/secrets`;
+}
+
+export function getSecretDetailRoute(orgSlug: string | null | undefined, secretId: string): string {
+  return `${getSecretsRoute(orgSlug)}/${encodeURIComponent(secretId)}`;
 }
 
 export function getMcpConnectionRoute(orgSlug: string | null | undefined, connectorId: string): string {
@@ -1556,6 +1576,7 @@ function parseOrgSsoConnection(raw: Record<string, unknown>): DenOrgSsoConnectio
         return entryDomain && dnsName ? [{ domain: entryDomain, dnsName }] : [];
       })
     : [];
+  const shownDnsNames = dnsNames.length > 0 ? dnsNames : [{ domain: domains[0] ?? domain, dnsName: domainVerificationDnsName }];
   return {
     id,
     providerId,
@@ -1576,7 +1597,8 @@ function parseOrgSsoConnection(raw: Record<string, unknown>): DenOrgSsoConnectio
     domainVerified: asBoolean(raw.domainVerified),
     domainVerificationHost,
     domainVerificationDnsName,
-    domainVerificationDnsNames: dnsNames.length > 0 ? dnsNames : [{ domain: domains[0] ?? domain, dnsName: domainVerificationDnsName }],
+    domainVerificationDnsNames: shownDnsNames,
+    domainVerificationRecords: parseSsoDomainRecords(raw.domainVerificationRecords, shownDnsNames, domainVerificationHost),
     oidc: rawOidc
       ? {
           clientId: asString(rawOidc.clientId),
@@ -1608,13 +1630,18 @@ function parseOrgSsoConnection(raw: Record<string, unknown>): DenOrgSsoConnectio
 export function parseOrgSsoPayload(payload: unknown): {
   connection: DenOrgSsoConnection | null;
   domainVerificationToken: string | null;
+  domainVerificationExpiresAt: string | null;
 } {
   if (!isRecord(payload)) {
-    return { connection: null, domainVerificationToken: null };
+    return { connection: null, domainVerificationToken: null, domainVerificationExpiresAt: null };
   }
 
   const connection = isRecord(payload.connection) ? parseOrgSsoConnection(payload.connection) : null;
-  return { connection, domainVerificationToken: asString(payload.domainVerificationToken) };
+  return {
+    connection,
+    domainVerificationToken: asString(payload.domainVerificationToken),
+    domainVerificationExpiresAt: asString(payload.domainVerificationExpiresAt),
+  };
 }
 
 export function parseOrgSsoConnectionsPayload(payload: unknown): DenOrgSsoConnection[] {

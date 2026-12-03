@@ -2,10 +2,8 @@ import { useEffect } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 
-import { markFeatureUsed } from "@/app/lib/den"
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { toast } from "@/components/ui/sonner"
-import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature"
 import { notifyDesktopEvent } from "@/react-app/shell/desktop-notifications"
 import { notifyEvent } from "@/react-app/shell/notifications"
 import { automationsRoute } from "@/react-app/shell/workspace-routes"
@@ -15,7 +13,6 @@ import { automationFailureNotices, missedRunBody, missedRunOffer, type Automatio
 import { automationCloudRunAvailable } from "./automation-placement"
 import { AUTOMATIONS_SLOW_POLL_MS, describeAutomationError, useAutomationsDenContext } from "./use-automations"
 
-export const AUTOMATION_FAILURE_NOTIFICATIONS_FEATURE = "automationFailureNotifications"
 const WATERMARK_KEY_PREFIX = "openwork.automationFailureWatermark.v1:"
 
 function readWatermark(organizationId: string): number | null {
@@ -27,13 +24,6 @@ function readWatermark(organizationId: string): number | null {
   }
 }
 
-function clearWatermark(organizationId: string) {
-  try {
-    window.localStorage.removeItem(`${WATERMARK_KEY_PREFIX}${organizationId}`)
-  } catch {
-  }
-}
-
 function writeWatermark(organizationId: string, watermark: number) {
   try {
     window.localStorage.setItem(`${WATERMARK_KEY_PREFIX}${organizationId}`, String(watermark))
@@ -42,9 +32,6 @@ function writeWatermark(organizationId: string, watermark: number) {
 }
 
 export function AutomationFailureNotifier() {
-  const feature = useOrgFeatureState(AUTOMATION_FAILURE_NOTIFICATIONS_FEATURE)
-  const enabled = feature.enabled
-  const confirmedOff = feature.resolved && feature.data === false
   const context = useAutomationsDenContext()
   const { client, organizationId, queryRoot } = context
   const queryClient = useQueryClient()
@@ -52,24 +39,20 @@ export function AutomationFailureNotifier() {
   const desktopAutomationsEnabled = useDesktopAutomationsEnabled()
   const onDesktop = isDesktopRuntime() && desktopAutomationsEnabled
 
-  useEffect(() => {
-    if (confirmedOff && organizationId) clearWatermark(organizationId)
-  }, [confirmedOff, organizationId])
   const listQuery = useQuery({
     queryKey: [...context.queryRoot, "list"],
     queryFn: () => client!.listAutomations(organizationId!, { limit: 100 }),
-    enabled: enabled && context.ready,
+    enabled: context.ready,
     refetchInterval: AUTOMATIONS_SLOW_POLL_MS,
     refetchIntervalInBackground: true,
   })
-  const items = enabled ? listQuery.data?.items : undefined
+  const items = listQuery.data?.items
 
   useEffect(() => {
     if (!items || !organizationId || !client) return
     const { notices, watermark } = automationFailureNotices(items, readWatermark(organizationId))
     writeWatermark(organizationId, watermark)
     if (notices.length === 0) return
-    markFeatureUsed(AUTOMATION_FAILURE_NOTIFICATIONS_FEATURE)
 
     const open = (automationId: string, runId?: string) => navigate(
       `${automationsRoute()}?${new URLSearchParams({ automation: automationId, ...(runId ? { run: runId } : {}) })}`,

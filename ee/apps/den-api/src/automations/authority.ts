@@ -259,6 +259,15 @@ export async function isActiveAutomationOwnerWithStore(
   return Boolean(await store.findActiveMember(input))
 }
 
+export async function automationOwnerUserId(input: { organizationId: string; ownerMemberId: string }) {
+  const [member] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+    eq(MemberTable.id, normalizeDenTypeId("member", input.ownerMemberId)),
+    eq(MemberTable.organizationId, normalizeDenTypeId("organization", input.organizationId)),
+    isNull(MemberTable.removedAt),
+  )).limit(1)
+  return member?.userId ?? null
+}
+
 export function isActiveAutomationOwner(
   input: { organizationId: string; ownerMemberId: string },
 ): Promise<boolean> {

@@ -1,15 +1,18 @@
+import type { UIMessage } from "ai";
+import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createJSONStorage } from "zustand/middleware";
-import { isProviderCredentialRejection, presentOpencodeSessionError, sessionErrorAnalyticsProperties } from "../src/react-app/domains/session/sync/session-error";
-import { captureAnalyticsEvent, initAnalytics, markTaskRunStart, takeTaskRunStart } from "../src/app/lib/analytics";
+import { isProviderCredentialRejection, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "../src/react-app/domains/session/sync/session-error";
+import { captureAnalyticsEvent, initAnalytics } from "../src/app/lib/analytics";
 import { taskRunQuality } from "../src/app/lib/analytics";
 import { dispatchDenSessionUpdated } from "../src/app/lib/den-session-events";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { credentialHealthKey, useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
-const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, observeProviderCredentialMessages } = await import("../src/react-app/domains/session/sync/session-sync");
+const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, observeProviderCredentialMessages, trackWorkspaceSessionSync, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
+const { taskTurns, taskTurnScope, trackTaskTurn } = await import("../src/react-app/domains/session/sync/task-turn-analytics");
 const { useSessionActivityStore } = await import("../src/react-app/domains/session/status/session-activity-store");
 afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
 
@@ -20,6 +23,13 @@ const key = credentialHealthKey(workspace, provider);
 let now = 100;
 let stored = "";
 const clock = () => now;
+
+function seedAcceptedTurn(baseUrl: string, sessionId: string, messageId = "user", model?: { providerId: string; modelId: string }) {
+  const turnId = taskTurns.start(taskTurnScope(baseUrl, sessionId), messageId, "composer", model, {});
+  taskTurns.accept(turnId);
+  return turnId;
+}
+
 
 beforeEach(() => {
   now = 100;
@@ -210,15 +220,42 @@ test("the native adapter retains a confirmed 401 even when the engine omits the 
 test("the native adapter keeps the Gateway's sign-in reply so chat asks the member to sign in", async () => {
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
   const message = "Google requires you to sign in again. Reconnect your Vertex account in My Library.";
-  const body = { error: { message, type: "invalid_request_error", code: "openwork_auth_required", provider_id: "ipr_fixture", credential_set_id: "set_fixture" } };
+  const body = { error: { message, type: "invalid_request_error", code: "openwork_auth_required", provider_id: "ipr_01m88mmp6mee19my5q9e2rq8p9", credential_set_id: "gcs_01m88mmp6mee19my5q9e2rq8pa" } };
   const mapped = mapV2SessionError({ type: "provider.auth", message, status: 401, response: { body: JSON.stringify(body) } });
   expect(presentOpencodeSessionError(mapped)).toMatchObject({
     kind: "gateway-auth-required",
     title: "Sign in to keep using this model",
     description: message,
+    gatewayAuthorization: { cloudProviderId: body.error.provider_id, credentialSetId: body.error.credential_set_id },
     connectUrl: null,
   });
   expect(isProviderCredentialRejection(mapped)).toBe(false);
+});
+
+test("a live sign-in failure keeps the running model when the engine omits the response body", () => {
+  const sessionID = "live-gateway-rejection";
+  const sync = { workspaceId: workspace, baseUrl: "http://127.0.0.1:9/w/sign-in/opencode2", openworkToken: "synthetic-local-token" };
+  spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [] }));
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const release = trackWorkspaceSessionSync(sync, sessionID);
+  const query = getReactQueryClient();
+  const key = transcriptKey(workspace, sessionID);
+  const providerID = "ipr_01m88mmp6mee19my5q9e2rq8p9";
+  const modelID = "gwm_01m88mmp6mee19my5q9e2rq8pa_01m88mmp6mee19my5q9e2rq8pb_01m88mmp6mee19my5q9e2rq8pc";
+  try {
+    __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID, providerID, modelID } });
+    __applySessionSyncEventForTest(sync, { type: "session.execution.failed", properties: {
+      sessionID, error: { name: "APIError", data: { statusCode: 401, message: "Unauthorized" } },
+    } });
+    const failure = query.getQueryData<UIMessage[]>(key)?.at(-1);
+    expect(failure && sessionErrorPresentationFromUIMessage(failure)?.gatewayAuthorization).toEqual({
+      cloudProviderId: providerID, credentialSetId: "gcs_01m88mmp6mee19my5q9e2rq8pb",
+    });
+  } finally {
+    release();
+    dispose();
+    query.removeQueries({ queryKey: key, exact: true });
+  }
 });
 
 test("durable assistant outcomes recover missed lifecycle events without reviving stale verdicts", () => {
@@ -266,15 +303,14 @@ test("a run rejected before the engine starts retains the submitted model identi
   const dispose = __createWorkspaceSessionSyncForTest(sync);
   const sessionID = "early-rejection";
   try {
-    markTaskRunStart(sessionID);
-    taskRunQuality.start(sessionID, { providerID: provider, modelID: "submitted-model" });
+    const turn_id = seedAcceptedTurn(sync.baseUrl, sessionID, "user", { providerId: provider, modelId: "submitted-model" });
     __applySessionSyncEventForTest(sync, { type: "session.execution.failed", properties: {
       sessionID, error: { name: "APIError", data: { statusCode: 429, message: "private error" } },
     } });
     const captured = globalThis.__openwork?.events().findLast(event => event.name === "analytics.task_run_errored")?.data;
-    expect(captured).toMatchObject({ provider_id: provider, model_id: "submitted-model", error_kind: "rate-limited" });
+    expect(captured).toMatchObject({ turn_id, provider_id: provider, model_id: "submitted-model", error_kind: "rate-limited" });
     expect(JSON.stringify(captured)).not.toContain("private error");
-  } finally { dispose(); taskRunQuality.finish(sessionID); takeTaskRunStart(sessionID); }
+  } finally { dispose(); }
 });
 
 for (const [error, expected] of [
@@ -283,9 +319,15 @@ for (const [error, expected] of [
   [{ name: "UnknownError", message: "secret /private/path prompt" }, "generic"],
   [{ name: "APIError", data: { statusCode: 401, message: "secret /private/path prompt" } }, "provider-credentials"],
 ] satisfies Array<[unknown, string]>) test(`send failure classification captures only fixed error kind: ${expected}`, () => {
-  captureAnalyticsEvent("task_send_failed", sessionErrorAnalyticsProperties(presentOpencodeSessionError(error).kind, { providerId: "provider-fixture", modelId: "model-fixture" }));
+  const turn = trackTaskTurn({ baseUrl: "http://127.0.0.1:9", sessionId: "send-failure", origin: "composer",
+    draft: { mode: "prompt", messageId: `prompt-${expected}`, text: "private message", parts: [], attachments: [] },
+    textLength: 15, model: { providerID: "provider-fixture", modelID: "model-fixture" } });
+  turn.reject(error);
+  const sent = globalThis.__openwork?.events().findLast((event) => event.name === "analytics.task_message_sent")?.data;
+  expect(sent).toMatchObject({ turn_id: expect.any(String), origin: "composer" });
   const captured = globalThis.__openwork?.events().findLast((event) => event.name === "analytics.task_send_failed")?.data;
-  expect(captured).toMatchObject({ error_kind: expected, provider_id: "provider-fixture", model_id: "model-fixture" });
+  expect(captured).toMatchObject({ turn_id: sent && typeof sent === "object" && "turn_id" in sent ? sent.turn_id : undefined,
+    error_kind: expected, provider_id: "provider-fixture", model_id: "model-fixture" });
   expect(JSON.stringify(captured)).not.toContain("secret");
   expect(JSON.stringify(captured)).not.toContain("/private/path");
 });
@@ -297,7 +339,7 @@ for (const native of [false, true]) test(`run error analytics classify the actua
   const dispose = __createWorkspaceSessionSyncForTest(sync);
   const sessionID = `analytics-session-${native}`;
   try {
-    markTaskRunStart(sessionID);
+    const turn_id = seedAcceptedTurn(sync.baseUrl, sessionID);
     if (native) {
       __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID, timestamp: now, model: { providerID: provider, id: "model-fixture" } } });
     } else {
@@ -307,7 +349,7 @@ for (const native of [false, true]) test(`run error analytics classify the actua
     now += 25;
     __applySessionSyncEventForTest(sync, { type: native ? "session.execution.failed" : "session.error", properties: { sessionID, error: { name: "APIError", data: { statusCode: 429, message: "secret /private/path prompt", providerID: "untrusted-error-field" } } } });
     const captured = globalThis.__openwork?.events().findLast((event) => event.name === "analytics.task_run_errored")?.data;
-    expect(captured).toMatchObject({ duration_ms: 25, error_kind: "rate-limited", provider_id: provider, model_id: "model-fixture" });
+    expect(captured).toMatchObject({ turn_id, duration_ms: 25, error_kind: "rate-limited", provider_id: provider, model_id: "model-fixture" });
     expect(JSON.stringify(captured)).not.toContain("secret");
     expect(JSON.stringify(captured)).not.toContain("/private/path");
     expect(JSON.stringify(captured)).not.toContain("untrusted-error-field");
@@ -322,16 +364,16 @@ for (const native of [false, true]) test(`run quality reaches the inspector from
   const sessionID = `quality-session-${native}`;
   const first = taskRunQuality.isFirstRun();
   try {
-    markTaskRunStart(sessionID);
-    taskRunQuality.start(sessionID);
-    __applySessionSyncEventForTest(sync, { type: "session.status", properties: { sessionID, status: { type: "busy" } } });
+    const turn_id = seedAcceptedTurn(sync.baseUrl, sessionID);
+    if (native) __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID } });
+    else __applySessionSyncEventForTest(sync, { type: "session.status", properties: { sessionID, status: { type: "busy" } } });
     __applySessionSyncEventForTest(sync, { type: "message.part.delta", properties: { sessionID, messageID: "unknown-role", partID: "unknown-text", delta: "private unclassified content" } });
     __applySessionSyncEventForTest(sync, { type: "message.updated", properties: { info: { id: "user", sessionID, role: "user" } } });
     now += 5;
     __applySessionSyncEventForTest(sync, { type: "message.part.delta", properties: { sessionID, messageID: "user", partID: "user-text", delta: "private user content" } });
-    __applySessionSyncEventForTest(sync, { type: "message.updated", properties: { info: { id: "assistant", sessionID, role: "assistant" } } });
+    __applySessionSyncEventForTest(sync, { type: "message.updated", properties: { info: { id: "assistant", sessionID, role: "assistant", parentID: "user" } } });
     now += 15;
-    __applySessionSyncEventForTest(sync, { type: "message.part.delta", properties: { sessionID, messageID: "assistant", partID: "text", delta: "private assistant content" } });
+    __applySessionSyncEventForTest(sync, { type: "message.part.delta", properties: { sessionID, messageID: "assistant", partID: "text", field: "text", delta: "private assistant content" } });
     for (let index = 0; index < 2; index++) {
       __applySessionSyncEventForTest(sync, { type: "message.part.updated", properties: { part: { id: "tool-part", sessionID, messageID: "assistant", type: "tool", callID: "tool-call", tool: "read", state: { status: "pending", input: {}, raw: "" } } } });
       __applySessionSyncEventForTest(sync, { type: native ? "permission.v2.asked" : "permission.asked", properties: { sessionID, id: "permission", permission: "read", patterns: ["private path"], metadata: {}, always: [] } });
@@ -343,12 +385,12 @@ for (const native of [false, true]) test(`run quality reaches the inspector from
       : { type: "session.error", properties: { sessionID, error: { name: "APIError", data: { message: "private error", statusCode: 500 } } } };
     __applySessionSyncEventForTest(sync, terminal);
     const captured = globalThis.__openwork?.events().findLast((event) => event.name === `analytics.${eventName}`)?.data;
-    expect(captured).toMatchObject({ duration_ms: 100, time_to_first_output_ms: 20, tool_call_count: 1, permission_prompt_count: 1, is_first_run_on_install: first });
+    expect(captured).toMatchObject({ turn_id, duration_ms: 100, time_to_first_output_ms: 20, tool_call_count: 1, permission_prompt_count: 1, is_first_run_on_install: first });
     expect(JSON.stringify(captured)).not.toContain("private");
     const count = globalThis.__openwork?.events().filter((event) => event.name === `analytics.${eventName}`).length;
     __applySessionSyncEventForTest(sync, terminal);
     expect(globalThis.__openwork?.events().filter((event) => event.name === `analytics.${eventName}`).length).toBe(count);
-  } finally { dispose(); taskRunQuality.finish(sessionID); takeTaskRunStart(sessionID); }
+  } finally { dispose(); }
 });
 
 test("a stop in flight and a nonterminal v2 idle do not consume a successful completion", () => {
@@ -357,16 +399,19 @@ test("a stop in flight and a nonterminal v2 idle do not consume a successful com
   const dispose = __createWorkspaceSessionSyncForTest(sync);
   const sessionID = "quality-stop";
   try {
-    markTaskRunStart(sessionID);
-    taskRunQuality.start(sessionID);
+    const turn_id = seedAcceptedTurn(sync.baseUrl, sessionID);
+    const scope = taskTurnScope(sync.baseUrl, sessionID);
+    __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID } });
     const before = globalThis.__openwork?.events().filter((event) => event.name === "analytics.task_run_completed").length;
     __applySessionSyncEventForTest(sync, { type: "session.status", properties: { sessionID, status: { type: "idle" } } });
-    taskRunQuality.stopping(sessionID, true);
+    const stopping = taskTurns.intent(scope, "stopped");
     __applySessionSyncEventForTest(sync, { type: "session.execution.succeeded", properties: { sessionID } });
     expect(globalThis.__openwork?.events().filter((event) => event.name === "analytics.task_run_completed").length).toBe(before);
-    expect(takeTaskRunStart(sessionID)).toBe(now);
-    expect(taskRunQuality.finish(sessionID).time_to_first_output_ms).toBeNull();
-  } finally { dispose(); taskRunQuality.finish(sessionID); takeTaskRunStart(sessionID); }
+    expect(taskTurns.hasMessage(scope, "user")).toBe(true);
+    stopping.confirm();
+    const stopped = globalThis.__openwork?.events().findLast(event => event.name === "analytics.task_run_stopped")?.data;
+    expect(stopped).toMatchObject({ turn_id, duration_ms: 0, time_to_first_output_ms: null });
+  } finally { dispose(); }
 });
 
 test("unavailable browser persistence cannot interrupt a chat outcome", () => {

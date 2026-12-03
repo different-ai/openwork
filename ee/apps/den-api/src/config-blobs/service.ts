@@ -12,6 +12,7 @@ import {
   CONFIG_CHANGE_REQUEST_OPEN_STATUSES,
   CONFIG_DECISIONS_FILE_FORMAT,
   EMPTY_CONFIG_DECISIONS,
+  collectConfigSkillFileRefs,
   configBlobSchema,
   flattenConfigAreas,
   isConfigRef,
@@ -38,6 +39,7 @@ import {
   type ConfigImportMode,
   type ConfigPlan,
   type ConfigSecretInput,
+  type ConfigSkillFileRef,
   type ConfigSpec,
   type ResolvedConfigSecret,
 } from "@openwork/types/den/config-blobs"
@@ -59,8 +61,14 @@ import { getOrganizationFeatures, type FeatureMap } from "../features.js"
 import { appLogger } from "../observability/logger.js"
 import { updateOrganizationMetadata } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
+import { configActorForMembership } from "./actor.js"
+import { APPROVAL_EXPIRED_ERROR, applyingApproval, approvalExpired, approvalsSatisfied, createClaimedChangeRequestApplier, currentApprovals } from "./apply-claim.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
 import { ConfigApplyError } from "./areas/route-support.js"
+import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
+import { ConfigArchiveError, serializeConfigBlobForDownload, type ConfigDownloadPayload } from "./archive.js"
+import { checkSkillFileBlobs, readLegacyInlineSkillFiles, storeSkillFileBlob, verifyStoredSkillFiles, type MissingSkillFile } from "../skill-file-blobs.js"
+import { SKILL_FILE_MAX_BYTES, checkSkillFileEntries, sha256Hex } from "../skill-files.js"
 import {
   baseHash as computeBaseHash,
   buildPlan,
@@ -131,7 +139,7 @@ const MAX_ANALYSIS_ATTEMPTS = 3
 
 export class ConfigBlobError extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 503,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 502 | 503,
     readonly body: { error: string; message?: string; [key: string]: unknown },
     readonly headers: Record<string, string> = {},
   ) {
@@ -339,20 +347,103 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
   return people ? people.blob(blob) : blob
 }
 
-async function loadActor(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
-  if (!memberId) return null
+async function serializeForDownload(organizationId: OrganizationId, blob: ConfigBlob, format: "auto" | "zip"): Promise<ConfigDownloadPayload> {
+  try {
+    return await serializeConfigBlobForDownload({ organizationId, blob, format })
+  } catch (error) {
+    if (error instanceof ConfigArchiveError) {
+      throw new ConfigBlobError(error.status, { error: error.code, message: error.message })
+    }
+    throw error
+  }
+}
+
+export async function exportConfigDownload(
+  org: ConfigOrganization,
+  caller: ConfigCaller,
+  areas: readonly ConfigAreaKey[] | null,
+  format: "auto" | "zip" = "auto",
+): Promise<ConfigDownloadPayload> {
+  const blob = await exportBlob(org, caller, areas)
+  return serializeForDownload(org.id, blob, format)
+}
+
+export async function downloadBeforeSnapshot(
+  organizationId: OrganizationId,
+  id: string,
+  caller: Pick<ConfigCaller, "can" | "tokenAreas">,
+  format: "auto" | "zip" = "auto",
+): Promise<ConfigDownloadPayload> {
+  const snapshot = await getBeforeSnapshot(organizationId, id, caller)
+  const parsed = parseEnvelope(snapshot)
+  if (!parsed.ok) return { kind: "json", json: JSON.stringify(snapshot, null, 2) }
+  return serializeForDownload(organizationId, parsed.value.blob, format)
+}
+
+const SKILLS_AREA_KEY: ConfigAreaKey = "plugins.skills"
+
+function requireSkillImportAccess(caller: ConfigCaller): void {
+  if (canImport(caller, SKILLS_AREA_KEY)) return
+  const outside = !tokenAllows(caller.tokenAreas, SKILLS_AREA_KEY)
+  const missing = missingImportPermissions(caller, [SKILLS_AREA_KEY])
+  throw new ConfigBlobError(403, {
+    error: "forbidden",
+    message: `You can't upload skill files for ${areaLabel(SKILLS_AREA_KEY)}${outside ? ": outside this config token's areas" : ""}${missing.length > 0 ? `${outside ? ";" : ":"} importing an area needs permission to view and to manage it (missing ${missing.join(", ")})` : ""}.`,
+    areas: [SKILLS_AREA_KEY],
+    requiredPermissions: missing.length > 0 ? missing : managePermissions([SKILLS_AREA_KEY]),
+  })
+}
+
+export async function checkConfigSkillFiles(
+  org: Pick<ConfigOrganization, "id">,
+  caller: ConfigCaller,
+  files: readonly ConfigSkillFileRef[],
+): Promise<{ present: string[]; missing: string[] }> {
+  requireSkillImportAccess(caller)
+  return checkSkillFileBlobs(org.id, files)
+}
+
+export async function uploadConfigSkillFile(
+  org: Pick<ConfigOrganization, "id">,
+  caller: ConfigCaller,
+  sha256: string,
+  bytes: Uint8Array,
+): Promise<{ sha256: string; size: number }> {
+  requireSkillImportAccess(caller)
+  if (bytes.byteLength > SKILL_FILE_MAX_BYTES) {
+    throw new ConfigBlobError(413, {
+      error: "skill_file_too_large",
+      message: `A skill supporting file can be at most ${SKILL_FILE_MAX_BYTES / (1024 * 1024)} MiB.`,
+    })
+  }
+  const actual = sha256Hex(bytes)
+  if (actual !== sha256) {
+    throw new ConfigBlobError(400, {
+      error: "sha256_mismatch",
+      message: "The uploaded skill supporting file did not match its SHA-256 digest.",
+    })
+  }
+  return storeSkillFileBlob(org.id, bytes)
+}
+
+async function loadMembership(organizationId: OrganizationId, memberId: string) {
+  if (!memberId) return undefined
   let id: MemberId
   try {
     id = normalizeDenTypeId("member", memberId)
   } catch {
-    return null
+    return undefined
   }
   const [row] = await db.$primary
-    .select({ id: MemberTable.id, userId: MemberTable.userId })
+    .select({ id: MemberTable.id, userId: MemberTable.userId, removedAt: MemberTable.removedAt })
     .from(MemberTable)
     .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, id)))
     .limit(1)
-  return row?.userId ? { memberId: row.id, userId: row.userId } : null
+  return row
+}
+
+async function loadActorIdentity(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
+  return memberId ? configActorForMembership(await loadMembership(organizationId, memberId), "identity") : null
 }
 
 async function loadPeople(organizationId: OrganizationId): Promise<Map<string, string>> {
@@ -543,13 +634,13 @@ function blobBytes(blob: unknown): number {
   }
 }
 
-function checkSubmission(caller: ConfigCaller, raw: unknown, options: { internal?: boolean } = {}): { blob: ConfigBlob; scope: ConfigAreaKey[] } {
+function checkSubmission(caller: ConfigCaller, raw: unknown, options: { internal?: boolean } = {}): { blob: ConfigBlob; scope: ConfigAreaKey[]; areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>> } {
   if (!options.internal && blobBytes(raw) > CONFIG_BLOB_MAX_BYTES) {
     throw new ConfigBlobError(413, { error: "blob_too_large", message: `Config files are limited to ${CONFIG_BLOB_MAX_BYTES / (1024 * 1024)} MB.` })
   }
   const envelope = parseEnvelope(raw)
   if (!envelope.ok) throw new ConfigBlobError(400, { error: "invalid_blob", message: envelope.errors[0] ?? "This isn't an OpenWork config file.", errors: envelope.errors })
-  const { blob } = envelope.value
+  const { blob, areas } = envelope.value
   const scope = CONFIG_AREA_KEYS.filter((key) => blob.scope.includes(key))
   const denied = scope.filter((area) => !canImport(caller, area))
   if (denied.length > 0) {
@@ -562,13 +653,67 @@ function checkSubmission(caller: ConfigCaller, raw: unknown, options: { internal
       requiredPermissions: missing.length > 0 ? missing : managePermissions(denied),
     })
   }
-  return { blob, scope }
+  return { blob, scope, areas }
+}
+
+type SkillFileValidationResult =
+  | { ok: true; unuploadedCount: number }
+  | { ok: false; code: "invalid_skill_files" | "missing_skill_files"; errors: string[]; missing?: MissingSkillFile[] }
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+async function validateBlobSkillFiles(
+  organizationId: OrganizationId,
+  areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>>,
+  options: { requireStoredRefs: boolean },
+): Promise<SkillFileValidationResult> {
+  const skills = areas[SKILLS_AREA_KEY]
+  if (!skills || skills.items.length === 0) return { ok: true, unuploadedCount: 0 }
+  const errors: string[] = []
+  const refs: Array<{ path: string; sha256: string; size: number }> = []
+  for (const item of skills.items) {
+    if (item.spec.type !== "skill" || !isRecordValue(item.spec.content)) continue
+    const payload = isRecordValue(item.spec.content.payload) ? item.spec.content.payload : null
+    if (!payload || !("files" in payload) || payload.files === undefined) continue
+    const checked = checkSkillFileEntries(payload.files, { allowRefs: true })
+    if ("problem" in checked) {
+      const detail = checked.problem.path ? `${checked.problem.message} (${checked.problem.path})` : checked.problem.message
+      errors.push(`${areaLabel(SKILLS_AREA_KEY)} "${item.name}": ${detail}`)
+      continue
+    }
+    for (const ref of checked.refs) {
+      refs.push({ path: `${item.name}/${ref.path}`, sha256: ref.sha256, size: ref.size })
+    }
+  }
+  if (errors.length > 0) return { ok: false, code: "invalid_skill_files", errors }
+  if (refs.length === 0) return { ok: true, unuploadedCount: 0 }
+  if (!options.requireStoredRefs) {
+    const checked = await checkSkillFileBlobs(organizationId, refs)
+    return { ok: true, unuploadedCount: checked.missing.length }
+  }
+  const verified = await verifyStoredSkillFiles(organizationId, refs)
+  if (verified.ok) return { ok: true, unuploadedCount: 0 }
+  const sample = verified.missing.slice(0, 5).map((entry) => {
+    const label = entry.path ?? entry.sha256.slice(0, 12)
+    return entry.reason === "missing" ? `${label} (not uploaded)` : `${label} (${entry.reason.replace("_", " ")})`
+  }).join(", ")
+  const extra = verified.missing.length > 5 ? ` and ${verified.missing.length - 5} more` : ""
+  return {
+    ok: false,
+    code: "missing_skill_files",
+    errors: [`The upload is incomplete: ${verified.missing.length} skill supporting file${verified.missing.length === 1 ? " is" : "s are"} missing or damaged (${sample}${extra}). Upload the full config archive and try again.`],
+    missing: verified.missing,
+  }
 }
 
 export type ConfigDryRunResult = { plan: ConfigPlan | null; errors: string[] }
 
 export async function dryRunChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: Pick<SubmitInput, "blob" | "mode">): Promise<ConfigDryRunResult> {
-  const { blob } = checkSubmission(caller, input.blob)
+  const { blob, areas } = checkSubmission(caller, input.blob)
+  const fileCheck = await validateBlobSkillFiles(org.id, areas, { requireStoredRefs: false })
+  if (!fileCheck.ok) return { plan: null, errors: fileCheck.errors }
   const planned = await planChangeRequest({
     organizationId: org.id,
     blob: input.blob,
@@ -579,9 +724,16 @@ export async function dryRunChangeRequest(org: ConfigOrganization, caller: Confi
     decisions: null,
     secretInputs: null,
     apiKeyId: caller.apiKeyId,
-  })
+  }, { dryRun: true })
   const people = await peopleRedactorFor(org.id, caller)
   if ("invalid" in planned) return { plan: null, errors: people ? planned.invalid.map(people.text) : planned.invalid }
+  if (fileCheck.unuploadedCount > 0) {
+    planned.plan.issues.push({
+      level: "info",
+      area: SKILLS_AREA_KEY,
+      message: `${fileCheck.unuploadedCount} skill supporting file${fileCheck.unuploadedCount === 1 ? "" : "s"} will be uploaded when this archive is submitted.`,
+    })
+  }
   return { plan: planFor(planned.plan, caller, people), errors: people ? planned.fatal.map(people.text) : planned.fatal }
 }
 
@@ -597,7 +749,16 @@ async function earlierAnswers(org: ConfigOrganization, blob: ConfigBlob): Promis
 
 export async function submitChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: SubmitInput, options: { source?: "ui" | "api" | "revert"; revertsChangeRequestId?: ConfigChangeRequestId; decisions?: ConfigDecisions } = {}): Promise<ConfigChangeRequestSummary> {
   const source = options.source ?? (caller.apiKeyId ? "api" : "ui")
-  const { blob, scope } = checkSubmission(caller, input.blob, { internal: source === "revert" })
+  const { blob, scope, areas } = checkSubmission(caller, input.blob, { internal: source === "revert" })
+  const fileCheck = await validateBlobSkillFiles(org.id, areas, { requireStoredRefs: true })
+  if (!fileCheck.ok) {
+    throw new ConfigBlobError(400, {
+      error: fileCheck.code,
+      message: fileCheck.errors[0] ?? "Skill supporting files are incomplete or invalid.",
+      errors: fileCheck.errors,
+      ...(fileCheck.missing ? { missing: fileCheck.missing } : {}),
+    })
+  }
   const row = await createChangeRequest({
     organizationId: org.id,
     status: "uploaded",
@@ -730,14 +891,18 @@ type PlanSource = Pick<ConfigChangeRequestRow, "organizationId" | "blob" | "mode
   & Partial<Pick<ConfigChangeRequestRow, "sourceKind" | "revertsChangeRequestId">>
 
 async function planningActor(row: PlanSource): Promise<ConfigActor | null> {
-  return await loadActor(row.organizationId, row.createdByMemberId)
-    ?? await loadActor(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
+  return await loadActorIdentity(row.organizationId, row.createdByMemberId)
+    ?? await loadActorIdentity(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
 }
 
-async function planChangeRequest(row: PlanSource, overrides: { decisions?: ConfigDecisions; secretInputs?: ConfigSecretInput[] } = {}): Promise<Planned | { invalid: string[] }> {
+async function planChangeRequest(row: PlanSource, overrides: { decisions?: ConfigDecisions; secretInputs?: ConfigSecretInput[]; dryRun?: boolean } = {}): Promise<Planned | { invalid: string[] }> {
   const envelope = parseEnvelope(row.blob)
   if (!envelope.ok) return { invalid: envelope.errors }
   const { blob, areas } = envelope.value
+  if (!overrides.dryRun) {
+    const fileCheck = await validateBlobSkillFiles(row.organizationId, areas, { requireStoredRefs: true })
+    if (!fileCheck.ok) return { invalid: fileCheck.errors }
+  }
   const actor = await planningActor(row)
   if (!actor) return { invalid: ["The person who uploaded this change is no longer a member of the organization."] }
   const features = await getOrganizationFeatures(row.organizationId)
@@ -761,6 +926,14 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   if (grouped) await addLinkedTargetItems({ ctx, areas, targetItems, aliases: grouped.aliases })
   const access = await planningAccessFor(row.organizationId, actor, row.apiKeyId)
   const directory = await loadDirectory(row.organizationId)
+  const legacyTargetRevs = sameOrganization && areas[SKILLS_AREA_KEY]
+    ? await computeLegacySkillTargetRevs({
+      organizationId: row.organizationId,
+      blobItems: areas[SKILLS_AREA_KEY].items,
+      targetItems: targetItems.get(SKILLS_AREA_KEY) ?? [],
+      isRevert: row.sourceKind === "revert",
+    })
+    : undefined
   const planInput: Parameters<typeof buildPlan>[0] = {
     areas: CONFIG_AREAS,
     blobAreas: areas,
@@ -779,6 +952,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     ...(sourceInstanceId ? { sourceInstanceId } : {}),
     sameOrganization,
     baseSpecs: sameOrganization ? await baseSpecsFor(row.organizationId, row.baseHash) : undefined,
+    ...(legacyTargetRevs && legacyTargetRevs.size > 0 ? { legacyTargetRevs } : {}),
     ctx,
   }
   const restoredId = row.sourceKind === "revert" ? restoredChangeRequestId(row.revertsChangeRequestId ?? null) : null
@@ -802,15 +976,6 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   }
   if (restoredId) result.plan.issues.push(...await restoreIssues(row.organizationId, restoredId, areas))
   return { plan: result.plan, execution: result.execution, fatal: result.fatalErrors, ctx }
-}
-
-function currentApprovals(row: Pick<ConfigChangeRequestRow, "approvals" | "approvedPlanHash" | "planHash">): ConfigChangeRequestApproval[] {
-  return row.planHash && row.approvedPlanHash === row.planHash ? row.approvals : []
-}
-
-function approvalsSatisfied(approvals: readonly ConfigChangeRequestApproval[], settings: ConfigBlobSettings): boolean {
-  const distinct = new Set(approvals.map((approval) => approval.memberId))
-  return distinct.size >= (settings.requireSecondApprover ? 2 : 1)
 }
 
 async function planPatch(row: ConfigChangeRequestRow, planned: Planned | { invalid: string[] }, options: { dropApprovals?: boolean } = {}): Promise<ChangeRequestPatch> {
@@ -1056,6 +1221,17 @@ function revertBlob(snapshot: unknown, afterRevs: Record<string, string>): unkno
   return { ...parsed.data, areas: nestConfigAreas(areas), secrets: undefined }
 }
 
+async function materializeLegacySkillBlobs(organizationId: OrganizationId, blob: ConfigBlob): Promise<void> {
+  const collected = collectConfigSkillFileRefs(blob)
+  if (collected.refs.length === 0) return
+  const presence = await checkSkillFileBlobs(organizationId, collected.refs)
+  if (presence.missing.length === 0) return
+  const legacy = await readLegacyInlineSkillFiles(organizationId, presence.missing)
+  for (const bytes of legacy.values()) {
+    await storeSkillFileBlob(organizationId, bytes)
+  }
+}
+
 export async function revertChangeRequest(org: ConfigOrganization, id: string, caller: ConfigCaller): Promise<ConfigChangeRequestSummary> {
   const row = await loadVisible(org.id, id, caller)
   if (row.status !== "applied" && row.status !== "failed") {
@@ -1071,6 +1247,8 @@ export async function revertChangeRequest(org: ConfigOrganization, id: string, c
     }
   }
   await authorizeWrites(caller, row.areas)
+  const snapshotEnvelope = parseEnvelope(row.beforeSnapshot)
+  if (snapshotEnvelope.ok) await materializeLegacySkillBlobs(org.id, snapshotEnvelope.value.blob)
   const runs = await listApplyRuns(org.id, row.id, db.$primary)
   const afterRevs: Record<string, string> = {}
   for (const run of [...runs].reverse()) Object.assign(afterRevs, run.report.afterRevs ?? {})
@@ -1228,14 +1406,7 @@ async function afterRevsOf(ctx: ConfigAreaContext, items: readonly ConfigApplyRe
   return out
 }
 
-export const CONFIG_APPROVAL_MAX_AGE_MS = 24 * 60 * 60 * 1000
-const APPROVAL_EXPIRED_ERROR = "Approval expired: changes are applied within 24 hours of their last approval. Review and approve it again."
 const LEASE_LOST_ERROR = "Another worker took over this apply, so it stopped before its next change. Check the apply report, then fix and upload again, or restore the previous config."
-
-function approvalExpired(approval: ConfigChangeRequestApproval, now = Date.now()): boolean {
-  const at = Date.parse(approval.at)
-  return !Number.isFinite(at) || now - at > CONFIG_APPROVAL_MAX_AGE_MS
-}
 
 async function isRecordedExport(sourceOrgId: string | null, hash: string | null): Promise<boolean> {
   if (!sourceOrgId || !hash) return false
@@ -1246,11 +1417,6 @@ async function isRecordedExport(sourceOrgId: string | null, hash: string | null)
     return false
   }
   return (await findExportByBaseHash(organizationId, hash)) !== null
-}
-
-function applyingApproval(row: ConfigChangeRequestRow): ConfigChangeRequestApproval | null {
-  const approvals = currentApprovals(row)
-  return approvals[approvals.length - 1] ?? null
 }
 
 class ConfigLeaseLostError extends Error {
@@ -1310,25 +1476,19 @@ async function applyExecution(claim: ClaimedChangeRequest): Promise<{ execution:
   return { execution: planned.execution, features: planned.ctx.features }
 }
 
-export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Promise<ConfigChangeRequestStatus | null> {
-  const organizationId = claim.organizationId
-  const settings = await getConfigBlobSettings(organizationId)
-  const approval = applyingApproval(claim)
-  if (!approval || !approvalsSatisfied(currentApprovals(claim), settings)) {
-    await releaseClaim(claim, { status: "needs_review", approvals: [], approvedPlanHash: null, errors: ["The approval no longer matches this plan."] })
-    return "needs_review"
-  }
-  if (approvalExpired(approval)) {
-    await releaseClaim(claim, { status: "needs_review", approvals: [], approvedPlanHash: null, applyRequestedBy: null, errors: [APPROVAL_EXPIRED_ERROR] })
-    return "needs_review"
-  }
+export const applyClaimedChangeRequest = createClaimedChangeRequestApplier<ClaimedChangeRequest>({
+  getSettings: getConfigBlobSettings,
+  loadMembership,
+  releaseClaim,
+  applyAsActor: applyClaimedChangeRequestAsActor,
+})
 
-  const actor = await loadActor(organizationId, approval.memberId)
+async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, approval: ConfigChangeRequestApproval, actor: ConfigActor): Promise<ConfigChangeRequestStatus | null> {
+  const organizationId = claim.organizationId
   const refusal = async (message: string): Promise<ConfigChangeRequestStatus> => {
     await releaseClaim(claim, { status: "failed", errors: [storedError(message)], secretInputs: null })
     return "failed"
   }
-  if (!actor) return refusal("The person who approved this change is no longer a member of the organization.")
   if (approval.apiKeyId && !await apiKeyUsable(approval.apiKeyId)) return refusal("The config token that approved this change was revoked or expired.")
   if (approval.apiKeyId) {
     const token = await getApiKeySessionById(approval.apiKeyId)
@@ -1379,12 +1539,13 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
       items: [...(checked.before.get(key) ?? [])].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
     }))
     const beforeSnapshot = await assembleBlob(target, snapshotAreas, [])
+    await materializeLegacySkillBlobs(organizationId, beforeSnapshot)
     if (!await releaseClaimKeepLease(claim, { beforeSnapshot })) return null
   }
 
   const auditActor: AuditActor = { type: "user", id: actor.userId, memberId: actor.memberId, ...(approval.apiKeyId ? { credentialId: approval.apiKeyId } : {}) }
   const requestedBy = claim.applyRequestedBy ?? { memberId: approval.memberId, at: approval.at, ...(approval.apiKeyId ? { apiKeyId: approval.apiKeyId } : {}) }
-  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActor(organizationId, requestedBy.memberId)
+  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActorIdentity(organizationId, requestedBy.memberId)
   const initiatingActor: AuditActor = requester
     ? { type: "user", id: requester.userId, memberId: requester.memberId, ...(requestedBy.apiKeyId ? { credentialId: requestedBy.apiKeyId } : {}) }
     : auditActor

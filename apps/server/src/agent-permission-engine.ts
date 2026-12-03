@@ -57,7 +57,7 @@ function escapedPattern(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function fillOnlyProgramIn(commandLine: string, programs: readonly string[]): string | null {
+export function looseFillOnlyProgramIn(commandLine: string, programs: readonly string[]): string | null {
   if (programs.length === 0) return null;
   const parsed = parseShellCommands(commandLine);
   const named = parsed.commands.map(commandProgram).find((name) => programs.includes(name));
@@ -218,9 +218,9 @@ function shellWords(command: string): string[] {
   return words;
 }
 
-const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "su", "runuser"]);
+export const SHELL_INTERPRETERS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "su", "runuser"]);
 
-const COMMAND_WRAPPERS = new Set([
+export const COMMAND_WRAPPERS: ReadonlySet<string> = new Set([
   "sudo", "doas", "env", "nohup", "nice", "ionice", "command", "builtin", "exec", "timeout", "xargs",
   "stdbuf", "setsid", "watch", "chrt", "taskset", "unbuffer", "caffeinate", "busybox", "toybox", "-exec", "-execdir", "-ok", "-okdir",
 ]);

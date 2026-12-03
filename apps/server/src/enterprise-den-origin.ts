@@ -22,10 +22,15 @@ export function exactEnterpriseOrigin(rawValue: unknown): string | null {
   }
 }
 
-export async function readActivatedEnterpriseDenOrigin(options?: {
+export type ActivatedEnterpriseDenOrigins = {
+  webOrigin: string;
+  apiOrigin: string | null;
+};
+
+export async function readActivatedEnterpriseDenOrigins(options?: {
   signal?: AbortSignal;
   path?: string;
-}): Promise<string | null> {
+}): Promise<ActivatedEnterpriseDenOrigins | null> {
   const path = options?.path ?? desktopBootstrapPath({ env: process.env });
   if (typeof path !== "string" || !path.trim()) return null;
   try {
@@ -43,9 +48,24 @@ export async function readActivatedEnterpriseDenOrigin(options?: {
     const activation = isRecord(data.enterpriseActivation) ? data.enterpriseActivation : null;
     if (!activation) return null;
     if (typeof activation.activatedAt !== "string" || !activation.activatedAt.trim()) return null;
-    return exactEnterpriseOrigin(activation.denBaseUrl);
+    const webOrigin = exactEnterpriseOrigin(activation.denBaseUrl);
+    if (!webOrigin) return null;
+    const apiOrigin = exactEnterpriseOrigin(activation.denApiBaseUrl);
+    return { webOrigin, apiOrigin: apiOrigin && apiOrigin !== webOrigin ? apiOrigin : null };
   } catch {
     options?.signal?.throwIfAborted();
     return null;
   }
+}
+
+export async function readActivatedEnterpriseDenOrigin(options?: {
+  signal?: AbortSignal;
+  path?: string;
+}): Promise<string | null> {
+  return (await readActivatedEnterpriseDenOrigins(options))?.webOrigin ?? null;
+}
+
+export async function isActivatedEnterpriseDenOrigin(origin: string): Promise<boolean> {
+  const activated = await readActivatedEnterpriseDenOrigins();
+  return activated !== null && (origin === activated.webOrigin || origin === activated.apiOrigin);
 }

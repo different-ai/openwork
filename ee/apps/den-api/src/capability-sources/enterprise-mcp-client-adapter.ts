@@ -278,7 +278,6 @@ async function runEnterpriseMcpOperation<T>(input: OperationInput & {
       memberApiKey = await resolveMemberApiKey(input.connection, input.member.orgMembershipId)
     }
     const requestSelectedScopesOnly = input.connection.oauthConfiguration?.requestSelectedScopesOnly === true
-      && await organizationFeatureEnabled(input.connection.organizationId, "connectionSelectedScopesOnly")
     const client = createOperationClient(input, tracker, memberApiKey)
     return await input.operation(client, toEnterpriseConnection(input.connection, input.member, tracker, memberApiKey, requestSelectedScopesOnly))
   } catch (error) {
@@ -503,7 +502,7 @@ export function inspectExternalMcpToolCall(input: ExternalMcpToolCallInput) {
 }
 
 export function requestExternalMcpEvents(input: ExternalMcpResourceInput & {
-  method: "events/list" | "events/subscribe" | "events/unsubscribe"
+  method: "events/list" | "events/subscribe" | "events/unsubscribe" | "events/poll"
   params: Record<string, unknown>
 }) {
   return runEnterpriseMcpOperation({

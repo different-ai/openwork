@@ -3,6 +3,7 @@ import {
   AGENT_PRIVATE_VALUES_CAPABILITY_HEADER,
   AGENT_PRIVATE_VALUE_PERMISSION_KEYS,
   AGENT_PERMISSION_EVERYONE,
+  AGENT_MCP_SKILLS_CAPABILITY_HEADER,
   AGENT_SANDBOX_MODES_CAPABILITY_HEADER,
   AGENT_SANDBOX_ONLY_CAPABILITY_HEADER,
   agentPermissionSettingsSchema,
@@ -67,13 +68,14 @@ function auditPolicyChange(capture: AuditChangeCapture | null, organizationId: s
   return (tx, { before, after }) => appendDomainChanges(tx, capture, [agentPermissionPolicyChangedEvent(organizationId, scope, before, after)])
 }
 
-type EditorSupport = { browserUploads: boolean; fileSends: boolean; sandboxOnly: boolean; sandboxModes: boolean; privateValues: boolean }
+type EditorSupport = { browserUploads: boolean; fileSends: boolean; sandboxOnly: boolean; sandboxModes: boolean; privateValues: boolean; mcpSkills: boolean }
 async function editorSupport(c: { req: { header(name: string): string | undefined } }, payload: ResourceOrganizationContext): Promise<EditorSupport> {
   return {
     browserUploads: c.req.header("X-OpenWork-Browser-Upload-Permissions") === "1",
     fileSends: c.req.header("X-OpenWork-File-Send-Permissions") === "1",
     sandboxOnly: c.req.header(AGENT_SANDBOX_ONLY_CAPABILITY_HEADER) === "1",
     sandboxModes: c.req.header(AGENT_SANDBOX_MODES_CAPABILITY_HEADER) === "1",
+    mcpSkills: c.req.header(AGENT_MCP_SKILLS_CAPABILITY_HEADER) === "1",
     privateValues: c.req.header(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER) === "1"
       && await organizationFeatureEnabled(payload.organization.id, "privateValues", { userId: payload.currentMember.userId }),
   }
@@ -85,6 +87,7 @@ function policyVisibility(supports: EditorSupport) {
   if (!supports.fileSends) preserveKeys.push("fileSends")
   if (!supports.sandboxOnly) preserveKeys.push("hostExecution")
   if (!supports.sandboxModes) preserveKeys.push("sandboxOptOut")
+  if (!supports.mcpSkills) preserveKeys.push("mcpServerSkills")
   if (!supports.privateValues) preserveKeys.push(...AGENT_PRIVATE_VALUE_PERMISSION_KEYS)
   return {
     preserveKeys,
@@ -139,6 +142,7 @@ export function registerOrgAgentPermissionRoutes<T extends { Variables: OrgRoute
   app.get(
     "/v1/agent-permissions",
     describeRoute({
+      "x-mcp": false,
       tags: ["Agent Permissions"],
       summary: "List agent permissions",
       description: "Returns what agents may do on members' computers: everyone's settings and each team's overrides, every team listed by name. A permission a team leaves out inherits everyone's. Members who can view desktop policies can read; canEdit says whether the caller can change them. Browser upload settings require X-OpenWork-Browser-Upload-Permissions: 1 from clients that understand them.",
@@ -179,6 +183,7 @@ export function registerOrgAgentPermissionRoutes<T extends { Variables: OrgRoute
   app.put(
     "/v1/agent-permissions/everyone",
     describeRoute({
+      "x-mcp": false,
       tags: ["Agent Permissions"],
       summary: "Set everyone's agent permissions",
       description: "Replaces the agent permissions that apply to every member. A permission left out uses its default: Allow for existing permissions, Ask first without administrator authority for browser uploads and files sent to connected accounts. Members' apps pick up the change the next time they refresh their organization's settings. Requires the agent_permissions.manage permission with a recent sign-in. Browser upload settings are ignored and preserved unless the client sends X-OpenWork-Browser-Upload-Permissions: 1. The same rule applies to files sent to connected accounts (X-OpenWork-File-Send-Permissions: 1), Force OpenWork Sandbox (X-OpenWork-Sandbox-Only: 1), and Use OpenWork Sandbox (X-OpenWork-Sandbox-Modes: 1). While the sandbox rollout is off, new sandbox requirements are ignored and stored settings kept; removing a requirement is always accepted.",
@@ -203,6 +208,7 @@ export function registerOrgAgentPermissionRoutes<T extends { Variables: OrgRoute
   app.put(
     "/v1/agent-permissions/teams/:teamId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Agent Permissions"],
       summary: "Set a team's agent permissions",
       description: "Replaces one team's overrides. A team's decision replaces everyone's for its members (the strictest wins when a member is in several teams that set one), and its allowed and blocked patterns add to everyone's. A permission left out inherits everyone's; saving no permissions removes the team's overrides. Requires the agent_permissions.manage permission with a recent sign-in. Browser upload settings are ignored and preserved unless the client sends X-OpenWork-Browser-Upload-Permissions: 1. Force OpenWork Sandbox requires X-OpenWork-Sandbox-Only: 1 and Use OpenWork Sandbox requires X-OpenWork-Sandbox-Modes: 1. New sandbox requirements are ignored while the sandbox rollout is off.",
@@ -229,6 +235,7 @@ export function registerOrgAgentPermissionRoutes<T extends { Variables: OrgRoute
   app.delete(
     "/v1/agent-permissions/teams/:teamId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Agent Permissions"],
       summary: "Remove a team's agent permissions",
       description: "Removes one team's overrides, so its members get everyone's agent permissions. Idempotent. Requires the agent_permissions.manage permission with a recent sign-in. Browser upload overrides are preserved unless the client sends X-OpenWork-Browser-Upload-Permissions: 1. Force and Use requirements are preserved without their respective sandbox capability headers.",

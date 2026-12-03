@@ -11,6 +11,8 @@ import {
   MemberTable,
 } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { CLOUD_CODING_SLACK_ACTION_PREFIX } from "@openwork/types/den/cloud-coding"
+import { handleCloudCodingSlackAction } from "../cloud-coding/slack/interactions.js"
 import { attributeAuditRequest, auditServiceAttribution, auditSessionUserAttribution } from "../audit/request-capture.js"
 import { appLogger } from "../observability/logger.js"
 import { db } from "../db.js"
@@ -38,6 +40,7 @@ import { listHeadlessModels, slackRunnerAvailable } from "./headless.js"
 import { organizationDefaultModel } from "../workbot/model.js"
 import { publicRequestUrl } from "../request-url.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
+import { slackChoicePress, slackInteractionSchema } from "./choice.js"
 import {
   BOT_SCOPES,
   REQUIRED_BOT_SCOPES,
@@ -155,6 +158,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/mcp-connections/:connectionId/slack-assistant",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Read Slack assistant setup",
       description:
@@ -195,6 +199,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.put(
     "/v1/mcp-connections/:connectionId/slack-assistant",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Configure Slack assistant installation",
       description:
@@ -258,6 +263,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/mcp-connections/:connectionId/slack-assistant/install",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Start Slack bot installation",
       description:
@@ -304,6 +310,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/integrations/slack/oauth/callback",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Complete Slack bot installation",
       description:
@@ -403,6 +410,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/integrations/slack/:connectionId/events",
     describeRoute({
+      "x-mcp": false,
       tags: ["Webhooks"],
       summary: "Receive signed Slack assistant events",
       description:
@@ -484,12 +492,13 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
     app.post(
       `/v1/integrations/slack/:connectionId/${action}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["Webhooks"],
         summary: `Receive Slack ${action}`,
         description:
           action === "commands"
             ? "Verify the signed Slack slash command and return an ephemeral link for the member to connect their own account in OpenWork."
-            : "Verify the signed Slack interaction and record supported feedback only for the member who owns the referenced assistant event.",
+            : "Verify the signed Slack interaction and acknowledge it, including link buttons. Feedback is recorded only for the member who owns the referenced assistant event. A Cloud coding push decision is accepted only from the member who asked. A press on a choice button is queued and acknowledged at once; the worker then starts the next request in that thread only for the member it was addressed to and replaces the buttons.",
         security: [],
         responses: {
           ...webhookResponses,
@@ -516,8 +525,6 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
           )
         )
           return c.json({ ok: false }, 401)
-        const auditBlocked = await attributeSlackInstallation(c, installation)
-        if (auditBlocked) return auditBlocked
         const form = new URLSearchParams(raw)
         if (
           action === "commands" &&
@@ -531,21 +538,30 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
           } catch {
             return c.json({ ok: false }, 400)
           }
-          const parsed = z
-            .object({
-              team: z.object({ id: z.string() }),
-              user: z.object({ id: z.string() }),
-              api_app_id: z.string(),
-              actions: z.array(z.object({ action_id: z.string(), value: z.string().optional() })).optional(),
-            })
-            .safeParse(payload)
+          const parsed = slackInteractionSchema.safeParse(payload)
           if (
             !parsed.success ||
             parsed.data.team.id !== installation.teamId ||
             parsed.data.api_app_id !== installation.appId
           )
             return c.json({ ok: false }, 403)
-          for (const item of parsed.data.actions ?? [])
+          const { data } = parsed
+          const click = data.type === "block_actions" ? data.actions?.find((item) => item.action_id.startsWith(CLOUD_CODING_SLACK_ACTION_PREFIX)) : null
+          if (click) {
+            const channel = data.channel?.id ?? data.container?.channel_id
+            const messageTs = data.message?.ts ?? data.container?.message_ts
+            if (channel && messageTs && (!data.container?.channel_id || data.container.channel_id === channel) &&
+                (!data.container?.message_ts || data.container.message_ts === messageTs) &&
+                (click.value === "allow_once" || click.value === "deny")) {
+              await handleCloudCodingSlackAction(c, installation, {
+                actionId: click.action_id, decision: click.value, userId: data.user.id, channel, messageTs,
+              }).catch(() => appLogger.warn("cloud_coding_slack_decision_failed", { connection_id: connectionId }))
+            }
+            return c.json({ ok: true })
+          }
+          const auditBlocked = await attributeSlackInstallation(c, installation)
+          if (auditBlocked) return auditBlocked
+          for (const item of data.actions ?? [])
             if (
               item.action_id.startsWith("slack_feedback:") &&
               (item.value === "positive" || item.value === "negative")
@@ -557,8 +573,12 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
                 item.value,
               )
             }
+          const press = slackChoicePress(parsed.data)
+          if (press) await enqueueSlackEvent(installation, press.eventId, press.event)
           return c.json({ ok: true })
         }
+        const auditBlocked = await attributeSlackInstallation(c, installation)
+        if (auditBlocked) return auditBlocked
         return c.json({
           response_type: "ephemeral",
           text: `Connect your own Slack account in OpenWork: <${openworkYourConnectionsUrl(connectionId)}|Connect OpenWork>`,

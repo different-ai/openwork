@@ -11,13 +11,15 @@ export type WorkbenchSessionTab = OpenworkSessionRef & {
   pendingConversationId?: string;
 };
 
+type SessionKey = Pick<OpenworkSessionRef, "workspaceId" | "sessionId">;
+
 export type WorkbenchSnapshot = {
   revision: number;
   primary: WorkbenchSessionTab | null;
   tabs: WorkbenchSessionTab[];
   secondary: WorkbenchSessionTab | null;
   focusedPane: WorkbenchPane;
-  sideChats: Record<string, WorkbenchSessionTab>;
+  sideChats: Record<string, WorkbenchSessionTab[]>;
 };
 
 export type SyncWorkbenchInput = {
@@ -29,6 +31,8 @@ export type SyncWorkbenchInput = {
   archivedSessionIds?: string[];
 };
 
+const NO_SIDE_CHATS: readonly WorkbenchSessionTab[] = [];
+
 const initialWorkbenchSnapshot: WorkbenchSnapshot = {
   revision: 0,
   sideChats: {},
@@ -39,20 +43,31 @@ const initialWorkbenchSnapshot: WorkbenchSnapshot = {
 };
 
 export function isSameWorkbenchSession(
-  left: Pick<OpenworkSessionRef, "workspaceId" | "sessionId"> | null | undefined,
-  right: Pick<OpenworkSessionRef, "workspaceId" | "sessionId"> | null | undefined,
+  left: SessionKey | null | undefined,
+  right: SessionKey | null | undefined,
 ) {
   return Boolean(left && right && left.workspaceId === right.workspaceId && left.sessionId === right.sessionId);
 }
 
-export function workbenchSessionKey(session: Pick<OpenworkSessionRef, "workspaceId" | "sessionId">) {
+export function workbenchSessionKey(session: SessionKey) {
   return JSON.stringify([session.workspaceId, session.sessionId]);
+}
+
+export function workbenchSideChatsOf(
+  snapshot: Pick<WorkbenchSnapshot, "sideChats">,
+  owner: SessionKey | null | undefined,
+): readonly WorkbenchSessionTab[] {
+  return owner ? snapshot.sideChats[workbenchSessionKey(owner)] ?? NO_SIDE_CHATS : NO_SIDE_CHATS;
+}
+
+export function allWorkbenchSideChats(snapshot: Pick<WorkbenchSnapshot, "sideChats">): WorkbenchSessionTab[] {
+  return Object.values(snapshot.sideChats).flat();
 }
 
 export function sideChatSystemContext(workspaceId: string, sessionId: string): string | undefined {
   const state = useWorkbenchStore.getState();
-  const owner = Object.entries(state.sideChats).find(([, chat]) =>
-    isSameWorkbenchSession(chat, { workspaceId, sessionId }));
+  const owner = Object.entries(state.sideChats).find(([, chats]) =>
+    chats.some((chat) => isSameWorkbenchSession(chat, { workspaceId, sessionId })));
   const main = owner ? state.tabs.find((tab) => workbenchSessionKey(tab) === owner[0]) : null;
   if (!main) return undefined;
   return [
@@ -69,7 +84,7 @@ function sameTab(left: WorkbenchSessionTab | null, right: WorkbenchSessionTab | 
     && left.workspaceTitle === right.workspaceTitle;
 }
 
-function sameTabs(left: WorkbenchSessionTab[], right: WorkbenchSessionTab[]) {
+function sameTabs(left: readonly WorkbenchSessionTab[], right: readonly WorkbenchSessionTab[]) {
   return left.length === right.length && left.every((tab, index) => sameTab(tab, right[index] ?? null));
 }
 
@@ -86,7 +101,7 @@ function withRevision(current: WorkbenchSnapshot, next: Omit<WorkbenchSnapshot, 
   return { ...next, revision: current.revision + 1 };
 }
 
-function findTab(tabs: WorkbenchSessionTab[], session: Pick<OpenworkSessionRef, "workspaceId" | "sessionId">) {
+function findTab(tabs: readonly WorkbenchSessionTab[], session: SessionKey) {
   return tabs.find((tab) => isSameWorkbenchSession(tab, session));
 }
 
@@ -94,6 +109,42 @@ function replaceOrAppendTab(tabs: WorkbenchSessionTab[], tab: WorkbenchSessionTa
   const index = tabs.findIndex((entry) => isSameWorkbenchSession(entry, tab));
   if (index === -1) return [...tabs, tab];
   return tabs.map((entry, entryIndex) => entryIndex === index ? { ...entry, ...tab } : entry);
+}
+
+function withoutSideChat(sideChats: Record<string, WorkbenchSessionTab[]>, session: SessionKey) {
+  let changed = false;
+  const next: Record<string, WorkbenchSessionTab[]> = {};
+  for (const [owner, chats] of Object.entries(sideChats)) {
+    const kept = chats.filter((chat) => !isSameWorkbenchSession(chat, session));
+    if (kept.length !== chats.length) changed = true;
+    if (kept.length > 0) next[owner] = kept;
+  }
+  return changed ? next : sideChats;
+}
+
+function focusedSideChat(
+  sideChats: Record<string, WorkbenchSessionTab[]>,
+  primary: WorkbenchSessionTab | null,
+  preferred: SessionKey | null | undefined,
+) {
+  const chats = workbenchSideChatsOf({ sideChats }, primary);
+  return (preferred ? findTab(chats, preferred) : undefined) ?? chats.at(-1) ?? null;
+}
+
+function withSideChats(
+  current: WorkbenchSnapshot,
+  sideChats: Record<string, WorkbenchSessionTab[]>,
+  focus: { secondary?: SessionKey | null; pane?: WorkbenchPane } = {},
+): WorkbenchSnapshot {
+  const secondary = focusedSideChat(sideChats, current.primary, focus.secondary === undefined ? current.secondary : focus.secondary);
+  const pane = focus.pane ?? current.focusedPane;
+  return withRevision(current, {
+    sideChats,
+    primary: current.primary,
+    tabs: current.tabs,
+    secondary,
+    focusedPane: secondary ? pane : "primary",
+  });
 }
 
 export function syncWorkbenchSnapshot(
@@ -125,12 +176,22 @@ export function syncWorkbenchSnapshot(
     tabs = replaceOrAppendTab(tabs, primary);
   }
 
-  const retained = Object.entries(current.sideChats).filter(([owner, chat]) =>
-    tabs.some((tab) => workbenchSessionKey(tab) === owner) && Boolean(findTab(tabs, chat)));
-  const sideChats = retained.length === Object.keys(current.sideChats).length
-    ? current.sideChats : Object.fromEntries(retained);
-  const saved = primary ? sideChats[workbenchSessionKey(primary)] : null;
-  const secondary = saved ? findTab(tabs, saved) ?? null : null;
+  let changed = false;
+  const retained: Record<string, WorkbenchSessionTab[]> = {};
+  for (const [owner, chats] of Object.entries(current.sideChats)) {
+    if (!tabs.some((tab) => workbenchSessionKey(tab) === owner)) {
+      changed = true;
+      continue;
+    }
+    const kept = chats.flatMap((chat) => {
+      const tab = findTab(tabs, chat);
+      return tab ? [tab] : [];
+    });
+    if (kept.length !== chats.length || kept.some((chat, index) => chat !== chats[index])) changed = true;
+    if (kept.length > 0) retained[owner] = kept;
+  }
+  const sideChats = changed ? retained : current.sideChats;
+  const secondary = focusedSideChat(sideChats, primary, current.secondary);
 
   return withRevision(current, {
     sideChats,
@@ -166,57 +227,107 @@ export function openWorkbenchTab(
 
 export function closeWorkbenchTab(
   current: WorkbenchSnapshot,
-  tab: Pick<OpenworkSessionRef, "workspaceId" | "sessionId">,
+  tab: SessionKey,
   promoteSecondary = true,
 ): WorkbenchSnapshot {
   const tabs = current.tabs.filter((entry) => !isSameWorkbenchSession(entry, tab));
   const closesPrimary = isSameWorkbenchSession(current.primary, tab);
-  const closesSecondary = isSameWorkbenchSession(current.secondary, tab);
-  const primary = closesPrimary ? (promoteSecondary ? current.secondary : null) : current.primary;
-  const secondary = closesPrimary || closesSecondary ? null : current.secondary;
+  const promoted = closesPrimary && promoteSecondary ? current.secondary : null;
+  const primary = closesPrimary ? promoted : current.primary;
+  const owned = { ...current.sideChats };
+  delete owned[workbenchSessionKey(tab)];
+  let sideChats = withoutSideChat(owned, tab);
+  if (promoted) sideChats = withoutSideChat(sideChats, promoted);
+  const secondary = focusedSideChat(sideChats, primary, closesPrimary ? null : current.secondary);
   return withRevision(current, {
-    sideChats: Object.fromEntries(Object.entries(current.sideChats).filter(([owner, chat]) =>
-      owner !== workbenchSessionKey(tab) && !isSameWorkbenchSession(chat, tab))),
+    sideChats,
     primary,
     tabs,
     secondary,
-    focusedPane: closesPrimary || closesSecondary ? "primary" : current.focusedPane,
+    focusedPane: secondary && !closesPrimary && current.focusedPane === "secondary" && !isSameWorkbenchSession(current.secondary, tab)
+      ? "secondary" : "primary",
   });
-}
-
-export function setWorkbenchSplit(
-  current: WorkbenchSnapshot,
-  session: Pick<OpenworkSessionRef, "workspaceId" | "sessionId"> | null,
-): WorkbenchSnapshot {
-  if (!current.primary) return current;
-  return setWorkbenchSideChat(current, current.primary, session);
 }
 
 export function setWorkbenchSideChat(
   current: WorkbenchSnapshot,
-  owner: Pick<OpenworkSessionRef, "workspaceId" | "sessionId">,
-  session: Pick<OpenworkSessionRef, "workspaceId" | "sessionId"> | null,
+  owner: SessionKey,
+  session: SessionKey,
 ): WorkbenchSnapshot {
-  if (!findTab(current.tabs, owner)) return current;
-  const chat = session && !isSameWorkbenchSession(session, owner)
-    ? findTab(current.tabs, session) ?? null : null;
-  const sideChats = { ...current.sideChats };
-  delete sideChats[workbenchSessionKey(owner)];
-  if (chat) {
-    for (const [key, existing] of Object.entries(sideChats)) {
-      if (isSameWorkbenchSession(existing, chat)) delete sideChats[key];
-    }
-    sideChats[workbenchSessionKey(owner)] = chat;
-  }
+  if (!findTab(current.tabs, owner) || isSameWorkbenchSession(session, owner)) return current;
+  const chat = findTab(current.tabs, session);
+  if (!chat) return current;
+  const ownerKey = workbenchSessionKey(owner);
+  const listed = workbenchSideChatsOf(current, owner);
+  const sideChats = listed.some((entry) => isSameWorkbenchSession(entry, chat))
+    ? { ...current.sideChats, [ownerKey]: listed.map((entry) => isSameWorkbenchSession(entry, chat) ? chat : entry) }
+    : (() => {
+        const others = withoutSideChat(current.sideChats, chat);
+        return { ...others, [ownerKey]: [...(others[ownerKey] ?? []), chat] };
+      })();
   const ownsVisibleSession = isSameWorkbenchSession(current.primary, owner);
-  const secondary = current.primary
-    ? sideChats[workbenchSessionKey(current.primary)] ?? null : null;
+  return withSideChats(current, sideChats, ownsVisibleSession ? { secondary: chat, pane: "secondary" } : {});
+}
+
+export function replaceWorkbenchSideChat(
+  current: WorkbenchSnapshot,
+  from: SessionKey,
+  to: SessionKey,
+): WorkbenchSnapshot {
+  const chat = findTab(current.tabs, to);
+  if (!chat) return current;
+  if (!Object.values(current.sideChats).some((chats) => chats.some((entry) => isSameWorkbenchSession(entry, from)))) return current;
+  const sideChats = Object.fromEntries(Object.entries(current.sideChats).flatMap(([owner, chats]) => {
+    const next = chats.flatMap((entry) => isSameWorkbenchSession(entry, from) ? [chat]
+      : isSameWorkbenchSession(entry, chat) ? [] : [entry]);
+    return next.length > 0 ? [[owner, next]] : [];
+  }));
+  const wasFocused = isSameWorkbenchSession(current.secondary, from);
+  return withSideChats(current, sideChats, wasFocused ? { secondary: chat } : {});
+}
+
+export function removeWorkbenchSideChat(
+  current: WorkbenchSnapshot,
+  session: SessionKey,
+): WorkbenchSnapshot {
+  const sideChats = withoutSideChat(current.sideChats, session);
+  if (sideChats === current.sideChats) return current;
+  const closesFocused = isSameWorkbenchSession(current.secondary, session);
+  return withSideChats(current, sideChats, closesFocused ? { secondary: null, pane: "primary" } : {});
+}
+
+export function setWorkbenchSplit(
+  current: WorkbenchSnapshot,
+  session: SessionKey | null,
+): WorkbenchSnapshot {
+  if (!current.primary) return current;
+  if (!session) return current.secondary ? removeWorkbenchSideChat(current, current.secondary) : current;
+  return setWorkbenchSideChat(current, current.primary, session);
+}
+
+export function navigateWorkbenchSideChat(
+  current: WorkbenchSnapshot,
+  session: SessionKey,
+): WorkbenchSnapshot {
+  if (!current.secondary) return setWorkbenchSplit(current, session);
+  if (workbenchSideChatsOf(current, current.primary).some((chat) => isSameWorkbenchSession(chat, session))) {
+    return focusWorkbenchSideChat(current, session);
+  }
+  return replaceWorkbenchSideChat(current, current.secondary, session);
+}
+
+export function focusWorkbenchSideChat(
+  current: WorkbenchSnapshot,
+  session: SessionKey,
+): WorkbenchSnapshot {
+  const chat = findTab(workbenchSideChatsOf(current, current.primary), session);
+  if (!chat) return current;
   return withRevision(current, {
-    sideChats,
+    sideChats: current.sideChats,
     primary: current.primary,
     tabs: current.tabs,
-    secondary,
-    focusedPane: ownsVisibleSession && secondary ? "secondary" : secondary ? current.focusedPane : "primary",
+    secondary: chat,
+    focusedPane: "secondary",
   });
 }
 
@@ -237,12 +348,29 @@ export function focusWorkbenchPane(
 type WorkbenchStore = WorkbenchSnapshot & {
   sync: (input: SyncWorkbenchInput) => void;
   openTab: (tab: WorkbenchSessionTab) => void;
-  closeTab: (tab: Pick<OpenworkSessionRef, "workspaceId" | "sessionId">) => void;
-  archiveTab: (tab: Pick<OpenworkSessionRef, "workspaceId" | "sessionId">) => void;
-  setSplit: (session: Pick<OpenworkSessionRef, "workspaceId" | "sessionId"> | null) => void;
+  closeTab: (tab: SessionKey) => void;
+  archiveTab: (tab: SessionKey) => void;
+  setSplit: (session: SessionKey | null) => void;
+  navigateSplit: (session: SessionKey) => void;
   setSideChat: (owner: WorkbenchSessionTab, session: WorkbenchSessionTab) => void;
+  replaceSideChat: (from: SessionKey, to: SessionKey) => void;
+  removeSideChat: (session: SessionKey) => void;
+  focusSideChat: (session: SessionKey) => void;
   focusPane: (pane: WorkbenchPane) => void;
 };
+
+function isPersistedTab(value: unknown): value is WorkbenchSessionTab {
+  return typeof value === "object" && value !== null
+    && typeof Reflect.get(value, "sessionId") === "string" && typeof Reflect.get(value, "workspaceId") === "string";
+}
+
+function persistedSideChats(value: unknown): Record<string, WorkbenchSessionTab[]> {
+  if (typeof value !== "object" || value === null) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([owner, chats]: [string, unknown]) => {
+    const list = (Array.isArray(chats) ? chats : [chats]).filter(isPersistedTab);
+    return list.length > 0 ? [[owner, list]] : [];
+  }));
+}
 
 export const useWorkbenchStore = create<WorkbenchStore>()(persist((set) => ({
   ...initialWorkbenchSnapshot,
@@ -251,9 +379,22 @@ export const useWorkbenchStore = create<WorkbenchStore>()(persist((set) => ({
   closeTab: (tab) => set((state) => closeWorkbenchTab(state, tab)),
   archiveTab: (tab) => set((state) => closeWorkbenchTab(state, tab, false)),
   setSplit: (session) => set((state) => setWorkbenchSplit(state, session)),
+  navigateSplit: (session) => set((state) => navigateWorkbenchSideChat(state, session)),
   setSideChat: (owner, session) => set((state) => setWorkbenchSideChat(state, owner, session)),
+  replaceSideChat: (from, to) => set((state) => replaceWorkbenchSideChat(state, from, to)),
+  removeSideChat: (session) => set((state) => removeWorkbenchSideChat(state, session)),
+  focusSideChat: (session) => set((state) => focusWorkbenchSideChat(state, session)),
   focusPane: (pane) => set((state) => focusWorkbenchPane(state, pane)),
 }), {
   name: "openwork.session-splits.v1",
+  merge: (persisted, current) => {
+    const saved = typeof persisted === "object" && persisted !== null ? persisted : {};
+    const tabs = Reflect.get(saved, "tabs");
+    return {
+      ...current,
+      tabs: Array.isArray(tabs) ? tabs.filter(isPersistedTab) : current.tabs,
+      sideChats: persistedSideChats(Reflect.get(saved, "sideChats")),
+    };
+  },
   partialize: (state) => ({ tabs: state.tabs, sideChats: state.sideChats }),
 }));

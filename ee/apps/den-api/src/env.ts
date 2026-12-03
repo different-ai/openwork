@@ -11,6 +11,7 @@ import { normalizeConfiguredPublicApiBaseUrl } from "./request-url.js"
 import { resolveDenServiceVersion } from "./service-version.js"
 import { denApiAppVersion } from "./version.js"
 import { z } from "zod"
+import { resolveArtifactStorageConfig } from "./mcp-app-storage/config.js"
 import { readFreeInferenceConfig } from "@openwork/types/den/inference"
 import { readWorkbotFreeGrantSecret } from "@openwork/free-auto/node"
 import { parseFeatureEnvironment } from "@openwork/features"
@@ -24,6 +25,8 @@ const EnvSchema = z.object({
   DATABASE_READ_USERNAME: z.string().optional(),
   DATABASE_READ_PASSWORD: z.string().optional(),
   DEN_DB_ENCRYPTION_KEY: z.string().trim().min(32),
+  DEN_SECRETS_BROKER_PUBLIC_KEY: z.string().optional(),
+  DEN_SECRETS_BROKER_PRIVATE_KEY: z.string().optional(),
   DB_MODE: z.enum(["mysql", "planetscale"]).optional(),
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.string().trim().min(1).optional(),
@@ -45,6 +48,14 @@ const EnvSchema = z.object({
   GITHUB_CONNECTOR_APP_CLIENT_SECRET: z.string().optional(),
   GITHUB_CONNECTOR_APP_PRIVATE_KEY: z.string().optional(),
   GITHUB_CONNECTOR_APP_WEBHOOK_SECRET: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_ID: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_SLUG: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_CLIENT_ID: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_CLIENT_SECRET: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_PRIVATE_KEY: z.string().optional(),
+  GITHUB_CLOUD_CODING_APP_WEBHOOK_SECRET: z.string().optional(),
+  GITHUB_CLOUD_CODING_API_BASE: z.string().optional(),
+  GITHUB_CLOUD_CODING_WEB_BASE: z.string().optional(),
   GITHUB_SYNC_WORKER_INTERVAL_MS: z.string().optional(),
   GITHUB_SYNC_RETRY_BASE_MS: z.string().optional(),
   GITHUB_SYNC_MAX_ATTEMPTS: z.string().optional(),
@@ -73,6 +84,8 @@ const EnvSchema = z.object({
   SMTP_SECURE: z.string().optional(),
   LOOPS_API_KEY: z.string().optional(),
   LOOPS_MARKETING_ENABLED: z.string().optional(),
+  POSTHOG_KEY: z.string().optional(),
+  POSTHOG_HOST: z.string().optional(),
   LINEAR_API_KEY: z.string().optional(),
   LINEAR_COMPLIANCE_TEAM_ID: z.string().optional(),
   LINEAR_API_BASE: z.string().optional(),
@@ -129,6 +142,7 @@ const EnvSchema = z.object({
   WORKER_ACTIVITY_BASE_URL: z.string().optional(),
   DEN_AUTOMATIONS_ENABLED: z.string().optional(),
   DEN_SANDBOX_WORKPLACE_URL: z.string().optional(),
+  DEN_SANDBOX_BOOKING_URL: z.string().optional(),
   DEN_SANDBOX_GATEWAY_PROVIDER: z.string().optional(),
   DEN_SANDBOX_GATEWAY_MODELS: z.string().optional(),
   DEN_SANDBOX_GATEWAY_API_KEY: z.string().optional(),
@@ -137,6 +151,10 @@ const EnvSchema = z.object({
   DEN_AUDIT_CAPTURE_ENABLED: z.enum(["true", "false"]).default("true"),
   DEN_AUDIT_VISIBILITY_ENABLED: z.enum(["true", "false"]).default("true"),
   DEN_AUDIT_SELF_HOSTED_ENABLED: z.enum(["true", "false"]).default("false"),
+  DEN_PLATFORM_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  DEN_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  DEN_OAUTH_TOKEN_RETENTION_GRACE_DAYS: z.coerce.number().int().min(1).max(365).default(7),
+  DEN_AUDIT_PRUNE_BATCH_LIMIT: z.coerce.number().int().min(0).max(500).default(0),
   DEN_OPENWORK_WEB_ENABLED: z.string().optional(),
   DEN_AUTOMATIONS_RUNTIME_ENABLED: z.string().optional(),
   DEN_AUTOMATIONS_POLL_INTERVAL_MS: z.string().optional(),
@@ -170,6 +188,12 @@ const EnvSchema = z.object({
   DEN_PLAN_GATING_ENABLED: z.string().optional(),
   DEN_GENERATED_ARTIFACT_VIEWS_ENABLED: z.string().optional(),
   DEN_APP_MCP_SERVERS_ENABLED: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_BACKEND: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_LOCAL_DIR: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_CELLD_URL: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_CELLD_TOKEN: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_MAX_BYTES: z.string().optional(),
+  DEN_ARTIFACT_STORAGE_MAX_ROWS: z.string().optional(),
   SCIM_MAINTENANCE_INTERVAL_MS: z.string().optional(),
   LIFECYCLE_EMAILS_ENABLED: z.string().optional(),
   LIFECYCLE_EMAILS_INTERVAL_MS: z.string().optional(),
@@ -188,6 +212,18 @@ const EnvSchema = z.object({
   DAYTONA_SANDBOX_CPU: z.string().optional(),
   DAYTONA_SANDBOX_MEMORY: z.string().optional(),
   DAYTONA_SANDBOX_DISK: z.string().optional(),
+  DAYTONA_SNAPSHOT_SMALL: z.string().optional(),
+  DAYTONA_SANDBOX_CPU_SMALL: z.coerce.number().positive().optional(),
+  DAYTONA_SANDBOX_MEMORY_SMALL: z.coerce.number().positive().optional(),
+  DAYTONA_SANDBOX_DISK_SMALL: z.coerce.number().positive().optional(),
+  DAYTONA_SNAPSHOT_MEDIUM: z.string().optional(),
+  DAYTONA_SANDBOX_CPU_MEDIUM: z.coerce.number().positive().optional(),
+  DAYTONA_SANDBOX_MEMORY_MEDIUM: z.coerce.number().positive().optional(),
+  DAYTONA_SANDBOX_DISK_MEDIUM: z.coerce.number().positive().optional(),
+  DAYTONA_SNAPSHOT_LARGE: z.string().optional(),
+  DAYTONA_SANDBOX_CPU_LARGE: z.coerce.number().positive().optional(),
+  DAYTONA_SANDBOX_MEMORY_LARGE: z.coerce.number().positive().optional(),
+  DAYTONA_SANDBOX_DISK_LARGE: z.coerce.number().positive().optional(),
   DAYTONA_SANDBOX_PUBLIC: z.string().optional(),
   DAYTONA_SANDBOX_AUTO_STOP_INTERVAL: z.string().optional(),
   DAYTONA_SANDBOX_AUTO_PAUSE_INTERVAL: z.coerce.number().int().min(1).max(1440).default(5),
@@ -216,6 +252,8 @@ const EnvSchema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   OPENAI_SAFETY_WEBHOOK_SECRET: z.string().optional(),
   OPENAI_SAFETY_READ_KEY: z.string().optional(),
+  DEN_WORKSPACE_CREATE_LIMIT: z.coerce.number().int().min(0).default(3),
+  DEN_WORKSPACE_CREATE_LIMIT_CONTACT: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_INFERENCE_PRICE_ID: z.string().optional(),
   STRIPE_SEAT_PRICE_ID: z.string().optional(),
@@ -543,6 +581,15 @@ for (const { entry, problem } of configSecretEnvAllowlist.ignored) {
 }
 
 const devMode = (parsed.OPENWORK_DEV_MODE ?? "0").trim() === "1"
+const artifactStorage = resolveArtifactStorageConfig({
+  backend: parsed.DEN_ARTIFACT_STORAGE_BACKEND,
+  localDir: parsed.DEN_ARTIFACT_STORAGE_LOCAL_DIR,
+  celldUrl: parsed.DEN_ARTIFACT_STORAGE_CELLD_URL,
+  celldToken: parsed.DEN_ARTIFACT_STORAGE_CELLD_TOKEN,
+  maxBytes: parsed.DEN_ARTIFACT_STORAGE_MAX_BYTES,
+  maxRows: parsed.DEN_ARTIFACT_STORAGE_MAX_ROWS,
+  devMode,
+})
 const port = Number(parsed.PORT ?? "8790")
 const botIdProtectionEnabled = (parsed.DEN_BOTID_PROTECTION_ENABLED ?? "0").trim() === "1"
 const maintenanceToken = optionalString(parsed.DEN_MAINTENANCE_TOKEN)
@@ -640,6 +687,8 @@ const readReplicaCredentials = readReplicaCredentialsFromEnv(parsed)
 
 const sandboxWorkplaceUrl = optionalString(parsed.DEN_SANDBOX_WORKPLACE_URL)
   ?? (featureEnvironment.deployment === "cloud" ? "https://open-workplace-workshop.onrender.com" : null)
+const sandboxBookingUrl = optionalString(parsed.DEN_SANDBOX_BOOKING_URL)
+  ?? (featureEnvironment.deployment === "cloud" ? "https://openworklabs.com/enterprise#book" : null)
 const sandboxGatewayApiKey = optionalString(parsed.DEN_SANDBOX_GATEWAY_API_KEY)
 const sandboxGatewayProvider = optionalString(parsed.DEN_SANDBOX_GATEWAY_PROVIDER) ?? (sandboxGatewayApiKey ? "openai" : "openrouter")
 const sandboxMintsOpenRouterKeys = !sandboxGatewayApiKey && sandboxGatewayProvider === "openrouter" && Boolean(optionalString(parsed.OPENROUTER_MANAGEMENT_API_KEY))
@@ -651,6 +700,8 @@ const sandboxCreditUsd = Number.parseInt(optionalString(parsed.DEN_SANDBOX_CREDI
 export const env = {
   databaseUrl: parsed.DATABASE_URL,
   dbEncryptionKey: optionalString(parsed.DEN_DB_ENCRYPTION_KEY),
+  secretsBrokerPublicKey: optionalString(parsed.DEN_SECRETS_BROKER_PUBLIC_KEY),
+  secretsBrokerPrivateKey: optionalString(parsed.DEN_SECRETS_BROKER_PRIVATE_KEY),
   dbMode: parsed.DB_MODE ?? (parsed.DATABASE_URL ? "mysql" : "planetscale"),
   planetscale: planetscaleCredentials,
   readReplica: readReplicaCredentials,
@@ -688,6 +739,7 @@ export const env = {
   planGatingEnabled,
   generatedArtifactViewsEnabled,
   appMcpServersEnabled,
+  artifactStorage,
   scimMaintenanceIntervalMs: Number(parsed.SCIM_MAINTENANCE_INTERVAL_MS ?? "300000"),
   lifecycleEmails: {
     enabled: parsed.LIFECYCLE_EMAILS_ENABLED?.trim() === "1",
@@ -716,6 +768,16 @@ export const env = {
     clientSecret: optionalString(parsed.GITHUB_CONNECTOR_APP_CLIENT_SECRET),
     privateKey: optionalString(parsed.GITHUB_CONNECTOR_APP_PRIVATE_KEY),
     webhookSecret: optionalString(parsed.GITHUB_CONNECTOR_APP_WEBHOOK_SECRET),
+  },
+  githubCloudCodingApp: {
+    appId: optionalString(parsed.GITHUB_CLOUD_CODING_APP_ID),
+    slug: optionalString(parsed.GITHUB_CLOUD_CODING_APP_SLUG),
+    clientId: optionalString(parsed.GITHUB_CLOUD_CODING_APP_CLIENT_ID),
+    clientSecret: optionalString(parsed.GITHUB_CLOUD_CODING_APP_CLIENT_SECRET),
+    privateKey: optionalString(parsed.GITHUB_CLOUD_CODING_APP_PRIVATE_KEY),
+    webhookSecret: optionalString(parsed.GITHUB_CLOUD_CODING_APP_WEBHOOK_SECRET),
+    apiBaseUrl: (optionalString(parsed.GITHUB_CLOUD_CODING_API_BASE) ?? "https://api.github.com").replace(/\/+$/, ""),
+    webBaseUrl: (optionalString(parsed.GITHUB_CLOUD_CODING_WEB_BASE) ?? "https://github.com").replace(/\/+$/, ""),
   },
   githubSync: {
     workerIntervalMs: Number(parsed.GITHUB_SYNC_WORKER_INTERVAL_MS ?? "5000"),
@@ -748,6 +810,10 @@ export const env = {
   loops: {
     apiKey: optionalString(parsed.LOOPS_API_KEY),
     marketingEnabled: parsed.LOOPS_MARKETING_ENABLED?.trim() === "1",
+  },
+  posthog: {
+    apiKey: optionalString(parsed.POSTHOG_KEY),
+    host: optionalString(parsed.POSTHOG_HOST) ?? "https://us.i.posthog.com",
   },
   linear: {
     apiKey: optionalString(parsed.LINEAR_API_KEY),
@@ -821,6 +887,7 @@ export const env = {
   dashboardsEnabled,
   sandbox: {
     workplaceUrl: sandboxWorkplaceUrl,
+    bookingUrl: sandboxBookingUrl,
     gateway: sandboxGatewayApiKey || sandboxMintsOpenRouterKeys
       ? {
           providerId: sandboxGatewayProvider,
@@ -834,8 +901,18 @@ export const env = {
   auditCaptureEnabled: parsed.DEN_AUDIT_CAPTURE_ENABLED === "true",
   auditVisibilityEnabled: parsed.DEN_AUDIT_VISIBILITY_ENABLED === "true",
   auditSelfHostedEnabled: parsed.DEN_AUDIT_SELF_HOSTED_ENABLED === "true",
+  auditRetention: {
+    platformDays: parsed.DEN_PLATFORM_AUDIT_RETENTION_DAYS,
+    organizationDays: parsed.DEN_AUDIT_RETENTION_DAYS,
+    oauthTokenGraceDays: parsed.DEN_OAUTH_TOKEN_RETENTION_GRACE_DAYS,
+    usageRefreshBatchLimit: parsed.DEN_AUDIT_PRUNE_BATCH_LIMIT,
+  },
   corsHandledByEdge,
   openworkWebEnabled,
+  workspaceCreateLimit: {
+    limit: parsed.DEN_WORKSPACE_CREATE_LIMIT,
+    contact: optionalString(parsed.DEN_WORKSPACE_CREATE_LIMIT_CONTACT) ?? "mailto:team@openworklabs.com",
+  },
   openaiSafety: { webhookSecret: optionalString(parsed.OPENAI_SAFETY_WEBHOOK_SECRET), readKey: optionalString(parsed.OPENAI_SAFETY_READ_KEY) },
   inferenceFree: readFreeInferenceConfig(process.env),
   workbotFreeGrantSecret: readWorkbotFreeGrantSecret(process.env),
@@ -897,6 +974,26 @@ export const env = {
       cpu: Number(parsed.DAYTONA_SANDBOX_CPU ?? "2"),
       memory: Number(parsed.DAYTONA_SANDBOX_MEMORY ?? "4"),
       disk: Number(parsed.DAYTONA_SANDBOX_DISK ?? "8"),
+    },
+    sizes: {
+      small: {
+        snapshot: optionalString(parsed.DAYTONA_SNAPSHOT_SMALL),
+        cpu: parsed.DAYTONA_SANDBOX_CPU_SMALL,
+        memory: parsed.DAYTONA_SANDBOX_MEMORY_SMALL,
+        disk: parsed.DAYTONA_SANDBOX_DISK_SMALL,
+      },
+      medium: {
+        snapshot: optionalString(parsed.DAYTONA_SNAPSHOT_MEDIUM),
+        cpu: parsed.DAYTONA_SANDBOX_CPU_MEDIUM,
+        memory: parsed.DAYTONA_SANDBOX_MEMORY_MEDIUM,
+        disk: parsed.DAYTONA_SANDBOX_DISK_MEDIUM,
+      },
+      large: {
+        snapshot: optionalString(parsed.DAYTONA_SNAPSHOT_LARGE),
+        cpu: parsed.DAYTONA_SANDBOX_CPU_LARGE,
+        memory: parsed.DAYTONA_SANDBOX_MEMORY_LARGE,
+        disk: parsed.DAYTONA_SANDBOX_DISK_LARGE,
+      },
     },
     public: daytonaSandboxPublic,
     autoStopInterval: Number(parsed.DAYTONA_SANDBOX_AUTO_STOP_INTERVAL ?? "0"),

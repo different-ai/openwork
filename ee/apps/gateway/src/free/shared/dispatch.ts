@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/node"
-import { randomBytes } from "node:crypto"
+import { requestOutcome } from "../../request-outcome.js"
 import { INFERENCE_USAGE_CONVERSION_FACTOR } from "@openwork/types/den/inference"
 import type { FreeAllowanceStore, FreeUsageReceipt } from "./allowance.js"
 import { FREE_OPENAI_CHAT_URL, FREE_OPENAI_RESPONSES_URL, type AutoConfig } from "./config.js"
@@ -45,12 +45,17 @@ function errorCode(error: unknown) {
 export async function dispatchFreeCompletion(input: {
   config: AutoConfig; store: FreeAllowanceStore; fetch: typeof fetch;
   principal: FreePrincipal; desktopHash?: string; prepared: { body: string; stream: boolean; choices?: number; protocol?: FreeProtocol };
-  signal: AbortSignal; controller: AbortController;
+  signal: AbortSignal; controller: AbortController; request: Request;
   startUsageLog?: (requestId: string, stream: boolean) => RequestLogRecorder;
 }) {
   const { config, store, principal, prepared, signal, controller } = input
   signal.throwIfAborted()
-  const requestId = randomBytes(16).toString("hex")
+  const attribution = requestOutcome(input.request)
+  const requestId = attribution.id
+  attribution.protocol = prepared.protocol === "responses" ? "openai_responses" : "openai_chat"
+  attribution.routeFamily = principal.kind === "member" ? "openwork_free" : "anonymous_free"
+  attribution.modelFamily = "auto"
+  attribution.streamed = prepared.stream
   const admission = await store.admit(principal, requestId, prepared.choices ?? 1, input.desktopHash)
   if (!admission.ok) {
     const sharedMessage = admission.code === "free_desktop_budget_exhausted" ? "This desktop has reached its weekly free model limit."
@@ -113,49 +118,58 @@ export async function dispatchFreeCompletion(input: {
     logFailure(reason === "client_cancelled" ? "info" : "error", "free Auto request did not reach OpenAI", {
       reason, error_name: error instanceof Error ? error.name : undefined, error_code: errorCode(error),
     })
+    attribution.outcome = reason === "client_cancelled" ? "client_aborted" : "upstream_unreachable"
+    attribution.errorCode = reason
     controller.abort()
     await charge(null)
-    await usageLog?.finish({ status: null, outcome: "upstream_unreachable", errorCode: "free_inference_upstream_error" }).catch(() => undefined)
+    await usageLog?.finish({ status: 502, outcome: attribution.outcome, errorCode: reason }).catch(() => undefined)
     return freeError(502, "free_inference_upstream_error", "Auto did not finish.")
   }
   clearTimeout(headerTimeout)
   const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
   const upstreamRequestId = response.headers.get("x-request-id")?.slice(0, 128)
+  attribution.upstreamStatus = response.status
   if (!response.ok) {
+    attribution.outcome = "upstream_error"
     if (admission.reserved) await charge(null, true)
     const details = await readUpstreamError(response, controller)
     logFailure("error", "free Auto upstream request failed", {
       reason: "upstream_status", http_status_code: response.status, upstream_request_id: upstreamRequestId, ...upstreamFields(details),
     })
     if (isPolicyRefusal(details)) {
-      await usageLog?.finish({ status: response.status, outcome: "upstream_error", errorCode: "free_policy_refusal" })
+      await usageLog?.finish({ status: 403, outcome: "upstream_error", errorCode: "free_policy_refusal" })
       return freeError(403, "free_policy_refusal", "This request was stopped by the model provider's safety policy.")
     }
-    await usageLog?.finish({ status: response.status, outcome: "upstream_error", errorCode: "free_inference_upstream_unavailable" }).catch(() => undefined)
+    await usageLog?.finish({ status: 503, outcome: "upstream_error", errorCode: "free_inference_upstream_unavailable" }).catch(() => undefined)
     return freeError(503, "free_inference_upstream_unavailable", "Auto is temporarily unavailable. No allowance was consumed.")
   }
   if (!response.body || contentType !== (prepared.stream ? "text/event-stream" : "application/json")) {
+    attribution.outcome = "upstream_error"
     logFailure("error", "free Auto upstream response was unreadable", {
       reason: "invalid_response", http_status_code: response.status, upstream_request_id: upstreamRequestId, content_type: contentType?.slice(0, 80),
     })
     controller.abort()
     await response.body?.cancel().catch(() => undefined)
     await charge(null)
-    await usageLog?.finish({ status: response.status, outcome: "upstream_error", errorCode: "free_usage_unconfirmed" }).catch(() => undefined)
+    await usageLog?.finish({ status: 502, outcome: "upstream_error", errorCode: "free_usage_unconfirmed" }).catch(() => undefined)
     return freeError(502, "free_inference_upstream_error", "Auto did not finish.")
   }
   usageLog?.markFirstByte()
   const body = meterFreeResponse(response.body, { config, protocol: prepared.protocol, streaming: prepared.stream, choices: prepared.choices, maxBytes: config.maxResponseBytes, signal,
-    onFailure: (failure) => logFailure(failure.reason === "client_cancelled" ? "info" : "error",
-      failure.reason === "client_cancelled" ? "free Auto response cancelled" : "free Auto response failed", {
-        reason: failure.reason, http_status_code: response.status, upstream_request_id: upstreamRequestId, ...upstreamFields(failure.upstream),
-      }),
+    onFailure: (failure) => {
+      attribution.outcome = failure.reason === "client_cancelled" ? "client_aborted" : "upstream_error"
+      logFailure(failure.reason === "client_cancelled" ? "info" : "error",
+        failure.reason === "client_cancelled" ? "free Auto response cancelled" : "free Auto response failed", {
+          reason: failure.reason, http_status_code: response.status, upstream_request_id: upstreamRequestId, ...upstreamFields(failure.upstream),
+        })
+    },
     settle: async (receipt) => {
+      attribution.outcome ??= receipt ? "ok" : "upstream_error"
       await charge(receipt)
       if (!usageLog) return
       if (receipt) usageLog.setUsage({ complete: true, usageSource: prepared.stream ? "stream" : "json", inputTokens: receipt.inputTokens, outputTokens: receipt.outputTokens,
         costUsd: receipt.amount / INFERENCE_USAGE_CONVERSION_FACTOR, upstreamRequestId: receipt.eventId })
-      await usageLog.finish(receipt ? { status: 200, outcome: "ok" } : { status: 200, outcome: "upstream_error", errorCode: "free_usage_unconfirmed" })
+      await usageLog.finish(receipt ? { status: 200, outcome: "ok" } : { status: 200, outcome: attribution.outcome, errorCode: attribution.outcome === "client_aborted" ? "client_disconnected" : "free_usage_unconfirmed" })
     } })
   return new Response(body, { headers: { "content-type": contentType!, "cache-control": "no-store", "x-openwork-request-id": requestId } })
 }

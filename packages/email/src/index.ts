@@ -1,4 +1,5 @@
 export {
+  EMAIL_SEND_TIMEOUT_MS,
   EmailSendError,
   sendEmail,
   type EmailProvider,
@@ -28,6 +29,7 @@ export {
   type FeedbackEmailProps,
   type OrganizationInviteEmailProps,
   type PasswordResetEmailProps,
+  type SandboxTrialEndedEmailProps,
   type TeamNudgeEmailProps,
   type VerificationEmailProps,
 } from "./templates/index.js"

@@ -9,6 +9,7 @@ import { DenTable } from "../../_components/ui/table";
 import { DenSwitch } from "../../_components/ui/switch";
 import { permissionLockReason, type DenOrgMember } from "../../_lib/den-org";
 import { DetailRows } from "./item-list";
+import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { ListRow, RowLane, RowLaneLabel, RowList, RowListHeader, StatusLane } from "../_features/computers/computer-rows";
 import { auditCaptureLockReason, isAuditAccessError, useAuditCapture, useAuditEvents, type AuditReadError, type AuditScope } from "./audit-logs-data";
 
@@ -119,6 +120,12 @@ export function AuditSkeleton({ rows = 5 }: { rows?: number }) {
 }
 
 export function AuditLocked({ error, unavailable = false, children }: { error?: AuditReadError; unavailable?: boolean; children?: ReactNode }) {
+  if (error?.status === 402 || error?.code === "enterprise_plan_required") {
+    return <div className="flex flex-col gap-3 py-6" data-testid="audit-locked">
+      <EnterprisePlanNotice feature="Audit logs" detail="Audit history and exports are unavailable on this plan." />
+      {children}
+    </div>;
+  }
   const message = unavailable || error?.code === "audit_feature_disabled"
     ? "Audit logs are not enabled for this organization."
     : error?.code === "audit_visibility_disabled"

@@ -138,6 +138,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/scim",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Get organization SCIM connection",
       description: "Returns the SCIM provisioning base URL, group-to-team mapping mode, and current connector metadata for the selected organization.",
@@ -206,6 +207,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/scim/token",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Create or rotate an organization SCIM token",
       description: "Creates the organization SCIM provisioning connector if needed and returns a freshly rotated bearer token.",
@@ -318,6 +320,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/scim",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Update organization SCIM settings",
       description: "Controls whether provisioned SCIM Groups remain metadata or create and manage organization teams.",
@@ -368,6 +371,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/scim/reconcile",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Run organization SCIM drift reconciliation",
       description: "Checks local SCIM-managed identities for inconsistent organization membership or provider-account state and records unresolved drift for retry or manual review.",
@@ -428,6 +432,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/scim",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Delete an organization SCIM connection",
       description: "Deletes the organization SCIM connection and invalidates the current bearer token.",

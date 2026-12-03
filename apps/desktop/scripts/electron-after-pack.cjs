@@ -166,7 +166,7 @@ function verifyPackagedSandboxDependencies(appAsarPath, packagedFiles, context) 
     }
     const result = spawnSync(process.execPath, ["--experimental-import-meta-resolve", path.join(__dirname, "packaged-runtime-dependencies.mjs"), extracted], { encoding: "utf8", env: { ...process.env, NODE_PATH: "", NODE_OPTIONS: "" } });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`Packaged sandbox dependency boundary failed:\n${result.stderr}`);
+    if (result.status !== 0) throw new Error(`Packaged runtime dependency boundary failed:\n${result.stderr}`);
   } finally {
     fs.rmSync(extracted, { recursive: true, force: true });
   }
@@ -333,6 +333,10 @@ function canonicalizeSidecars(context) {
 
 async function afterPack(context) {
   verifyRuntimeDependencies(context);
+  const { buildEpoch } = JSON.parse(asar.extractFile(resolveAppAsarPath(context), asarLookupPath("electron/generated/openwork-build-info.json")).toString("utf8"));
+  if (typeof buildEpoch !== "string" || !Number.isFinite(Date.parse(buildEpoch)) || new Date(buildEpoch).toISOString() !== buildEpoch) {
+    throw new Error("Packaged build info must contain a valid build timestamp");
+  }
   canonicalizeSidecars(context);
   signComputerUseHelper(context);
   await signMicrosandboxRuntime(context);

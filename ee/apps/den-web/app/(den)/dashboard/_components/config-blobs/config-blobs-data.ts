@@ -1,23 +1,26 @@
 "use client";
 
-import type {
-  ConfigAreasResponse,
-  ConfigChangeRequestDetailResponse,
-  ConfigChangeRequestListResponse,
-  ConfigChangeRequestPlanResponse,
-  ConfigChangeRequestPlanUpdateResponse,
-  ConfigChangeRequestResponse,
-  ConfigDecisions,
-  ConfigImportMode,
-  ConfigSecretInput,
-  ConfigBlob,
-  ConfigBlobSettings,
-  ConfigBlobSettingsResponse,
+import {
+  CONFIG_SKILL_FILES_CHECK_MAX,
+  type ConfigAreasResponse,
+  type ConfigChangeRequestDetailResponse,
+  type ConfigChangeRequestListResponse,
+  type ConfigChangeRequestPlanResponse,
+  type ConfigChangeRequestPlanUpdateResponse,
+  type ConfigChangeRequestResponse,
+  type ConfigDecisions,
+  type ConfigImportMode,
+  type ConfigSecretInput,
+  type ConfigBlob,
+  type ConfigBlobSettings,
+  type ConfigBlobSettingsResponse,
+  type ConfigSkillFilesCheckResponse,
 } from "@openwork/types/den/config-blobs";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getErrorMessage, getRequestError, requestJson, requestResponse, WORKSPACE_REAUTH_SECURITY_MESSAGE } from "../../../_lib/den-flow";
 import { ORG_SCOPE_HEADER } from "../../../_lib/org-scope";
 import { type ReauthPrompt, useOrgDashboard } from "../../_providers/org-dashboard-provider";
+import { readConfigArchiveAsset, type ConfigArchiveHandle } from "./config-archive";
 import { isTransientStatus } from "./config-blobs-model";
 
 const BASE = "/v1/config-blobs";
@@ -133,13 +136,79 @@ function useReauthable() {
   };
 }
 
+function isSkillFilesCheckResponse(value: unknown): value is ConfigSkillFilesCheckResponse {
+  return isRecord(value)
+    && Array.isArray(value.present) && value.present.every((item) => typeof item === "string")
+    && Array.isArray(value.missing) && value.missing.every((item) => typeof item === "string");
+}
+
+async function uploadArchiveAssets(
+  orgId: string,
+  archive: ConfigArchiveHandle,
+  onProgress?: (progress: { uploaded: number; total: number }) => void,
+): Promise<void> {
+  if (archive.refs.length === 0) return;
+  const missingHashes = new Set<string>();
+  for (let offset = 0; offset < archive.refs.length; offset += CONFIG_SKILL_FILES_CHECK_MAX) {
+    const batch = archive.refs.slice(offset, offset + CONFIG_SKILL_FILES_CHECK_MAX);
+    const checked = await send(orgId, "POST", `${BASE}/skill-files/check`, { files: batch }, isSkillFilesCheckResponse, "Couldn't check skill supporting files.");
+    for (const hash of checked.missing) missingHashes.add(hash);
+  }
+  const toUpload = archive.refs.filter((ref) => missingHashes.has(ref.sha256));
+  if (toUpload.length === 0) return;
+  let uploaded = 0;
+  onProgress?.({ uploaded, total: toUpload.length });
+  for (const ref of toUpload) {
+    const bytes = await readConfigArchiveAsset(archive, ref);
+    const response = await requestResponse(
+      `${BASE}/skill-files/${encodeURIComponent(ref.sha256)}`,
+      {
+        method: "PUT",
+        headers: {
+          [ORG_SCOPE_HEADER]: orgId,
+          "Content-Type": "application/octet-stream",
+        },
+        body: new Blob([new Uint8Array(bytes)], { type: "application/octet-stream" }),
+      },
+      120_000,
+    );
+    if (!response.ok) {
+      const text = await response.text();
+      let payload: unknown = text;
+      try { payload = JSON.parse(text); } catch {}
+      throw getRequestError(payload, response, "Couldn't upload a skill supporting file.");
+    }
+    uploaded += 1;
+    onProgress?.({ uploaded, total: toUpload.length });
+  }
+}
+
+export type CreateConfigChangeRequestInput = {
+  blob: ConfigBlob;
+  mode: ConfigImportMode;
+  title?: string;
+  archive?: ConfigArchiveHandle;
+  onProgress?: (progress: { uploaded: number; total: number }) => void;
+};
+
 export function useCreateConfigChangeRequest(orgId: string | null) {
   const queryClient = useQueryClient();
   const run = useReauthable();
   return useMutation({
     retry: false,
-    mutationFn: (input: { blob: ConfigBlob; mode: ConfigImportMode; title?: string }) => run("Upload config", () =>
-      send(orgId ?? "", "POST", `${BASE}/change-requests`, input, isChangeRequestResponse, "Couldn't upload this file.")),
+    mutationFn: (input: CreateConfigChangeRequestInput) => run("Upload config", async () => {
+      if (input.archive) {
+        await uploadArchiveAssets(orgId ?? "", input.archive, input.onProgress);
+      }
+      return send(
+        orgId ?? "",
+        "POST",
+        `${BASE}/change-requests`,
+        { blob: input.blob, mode: input.mode, ...(input.title ? { title: input.title } : {}) },
+        isChangeRequestResponse,
+        "Couldn't upload this file.",
+      );
+    }),
     onSettled: () => refresh(queryClient, orgId ? configQueryKeys.all(orgId) : null),
   });
 }
@@ -217,17 +286,33 @@ export function useConfigRequestAction(orgId: string | null, id: string) {
 }
 
 export async function downloadConfigFile(orgId: string, path: string, fileName: string, fallback: string): Promise<void> {
-  const response = await requestResponse(path, { method: "GET", headers: { [ORG_SCOPE_HEADER]: orgId }, cache: "no-store" }, 60000);
-  const text = await response.text();
+  const response = await requestResponse(
+    path,
+    {
+      method: "GET",
+      headers: {
+        [ORG_SCOPE_HEADER]: orgId,
+        Accept: "application/zip, application/json",
+      },
+      cache: "no-store",
+    },
+    300_000,
+  );
   if (!response.ok) {
+    const text = await response.text();
     let payload: unknown = text;
     try { payload = JSON.parse(text); } catch {}
     throw getRequestError(payload, response, fallback);
   }
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  const isZip = contentType.includes("application/zip");
+  const headerName = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1];
+  const resolvedName = headerName ?? (isZip ? fileName.replace(/\.json$/i, ".zip") : fileName);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = fileName;
+  anchor.download = resolvedName;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

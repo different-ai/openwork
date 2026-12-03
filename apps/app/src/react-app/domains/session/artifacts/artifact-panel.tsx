@@ -3,7 +3,6 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { featureAnalytics } from "@/app/lib/analytics";
-import { markFeatureUsed } from "@/app/lib/den";
 import { t } from "@/i18n";
 
 import { OpenworkServerError, type OpenworkServerClient, type OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
@@ -18,7 +17,6 @@ import {
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePlatform } from "@/react-app/kernel/platform";
-import { useDesktopFeature } from "../status/use-desktop-feature";
 import { type ArtifactPanelTab, usePanelTabStore } from "../panel/panel-tab-store";
 import { isCollectibleArtifactTarget, openTargetFromWorkspaceFile, type BinaryData, type Data, type OpenTarget, type TextData } from "./open-target";
 import { HTMLPreview, ImagePreview, MarkdownPreview, OfficePreviewLoading, PdfPreview, PlainText, PreviewError, PreviewLoading, PreviewUnavailable } from "./preview";
@@ -110,8 +108,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     : target.preview === "slides" && /\.pptx$/i.test(target.value) ? "pptx"
     : target.preview === "document" && /\.docx$/i.test(target.value) ? "docx"
     : null;
-  const officeOutlineEnabled = useDesktopFeature("officeOutlinePreview");
-  const showOfficeOutline = officeFormat !== null && officeOutlineEnabled;
+  const showOfficeOutline = officeFormat !== null;
   const usesObjectUrl = ["image", "pdf", "html"].includes(target.preview);
   const isMermaidArtifact = target.kind === "file" && /\.mmd$/i.test(target.value);
   const isDirectTextEdit = isTextContent(target) && target.preview === "text";
@@ -163,7 +160,6 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const recordPreview = (node: HTMLDivElement | null) => {
     if (!node || !data || previewedOwner.current === owner) return;
     if (data.kind === "binary" && !showOfficeOutline && !["image", "pdf", "html", "sheet"].includes(target.preview)) return;
-    if (showOfficeOutline) markFeatureUsed("officeOutlinePreview");
     previewedOwner.current = owner;
     featureAnalytics.filePreviewed(target.preview);
   };

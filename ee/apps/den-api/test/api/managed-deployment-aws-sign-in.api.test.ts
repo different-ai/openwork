@@ -39,9 +39,7 @@ function portalRequest(url: string) {
   return { account: params.get("account_id"), role: params.get("role_name"), destination: params.get("destination") ?? "" }
 }
 
-test("with the feature off the sign-in cannot be saved and AWS links are the plain console links", async () => {
-  const refused = await owner("PUT", SIGN_IN_PATH, { awsSignIn: signIn })
-  assert.equal(refused.status, 404, summary(refused))
+test("before a sign-in is saved, AWS links are the plain console links", async () => {
   assert.equal(await savedSignIn(), null)
   const id = await create()
   const launch = await owner("POST", `/v1/managed-deployments/${id}/launch`, { kind: "install" })
@@ -51,7 +49,6 @@ test("with the feature off the sign-in cannot be saved and AWS links are the pla
 })
 
 test("only someone who can manage deployments saves a sign-in, and only an AWS access portal is accepted", async () => {
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAwsSignIn", true)).status, 200)
   const denied = await den.as(member, org.orgId)("PUT", SIGN_IN_PATH, { awsSignIn: signIn })
   assert.equal(denied.status, 403, summary(denied))
   for (const awsSignIn of [
@@ -150,25 +147,21 @@ test("a portal URL alone saves a null role and every AWS link leaves role select
   assert.equal((await owner("PUT", SIGN_IN_PATH, { awsSignIn: signIn })).status, 200)
 })
 
-test("the sign-in belongs to one organization, stops applying when the feature is off, and can be removed", async () => {
+test("the sign-in belongs to one organization and can be removed", async () => {
   assert.equal(await savedSignIn(other), null)
   const foreignId = await create(other)
   const foreignLaunch = await other("POST", `/v1/managed-deployments/${foreignId}/launch`, { kind: "install" })
   assert.ok(text(field(foreignLaunch.body, "approvalUrl"), "other organization's approval URL").startsWith("https://us-east-1.console.aws.amazon.com/"))
 
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAwsSignIn", false)).status, 200)
+  assert.deepEqual(await savedSignIn(), signIn)
+  const removed = await owner("PUT", SIGN_IN_PATH, { awsSignIn: null })
+  assert.equal(removed.status, 200, summary(removed))
   assert.equal(await savedSignIn(), null)
   const offId = await create()
   const offLaunch = await owner("POST", `/v1/managed-deployments/${offId}/launch`, { kind: "install" })
   assert.equal(offLaunch.status, 200, summary(offLaunch))
   assert.equal(field(offLaunch.body, "handoff", "directUrl"), null)
-  assert.ok(text(field(offLaunch.body, "approvalUrl"), "feature-off approval URL").startsWith("https://us-east-1.console.aws.amazon.com/cloudformation/"))
+  assert.ok(text(field(offLaunch.body, "approvalUrl"), "removed sign-in approval URL").startsWith("https://us-east-1.console.aws.amazon.com/cloudformation/"))
   const off = await owner("GET", "/v1/managed-deployments")
   for (const deployment of list(field(off.body, "deployments"))) assert.ok(text(field(deployment, "consoleUrl"), "stack URL").startsWith("https://us-east-1.console.aws.amazon.com/"))
-
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAwsSignIn", true)).status, 200)
-  assert.deepEqual(await savedSignIn(), signIn)
-  const removed = await owner("PUT", SIGN_IN_PATH, { awsSignIn: null })
-  assert.equal(removed.status, 200, summary(removed))
-  assert.equal(await savedSignIn(), null)
 })

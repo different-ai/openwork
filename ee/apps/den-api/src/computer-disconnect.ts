@@ -9,6 +9,7 @@ import {
   RemoteDeviceTable,
 } from "@openwork-ee/den-db/schema"
 import { RemoteSessionCommandTable, RemoteSessionRequestTable } from "@openwork-ee/den-db/schema/remote-session-commands"
+import { deleteRemoteSessionTailsForRunner } from "./remote-sessions/tails.js"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { COMPUTER_DISCONNECTED_ERROR } from "@openwork/types/den/remote-devices"
 import { HTTPException } from "hono/http-exception"
@@ -16,6 +17,7 @@ import { isActiveAutomationOwner } from "./automations/authority.js"
 import { automationDesktopLeaseOwner, automationRunnerRowId } from "./automations/repository.js"
 import { cache } from "./cache.js"
 import { db } from "./db.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 import { recordRemoteDeviceEvent, type RemoteDeviceDatabase } from "./remote-device-events.js"
 import { detachableCommands, detachedCommandValues } from "./remote-sessions/commands.js"
 import type { AuthContextVariables } from "./session.js"
@@ -93,14 +95,22 @@ export async function reconnectIfSignedInAgain(
   }
   if (options.database) await reconnect(options.database)
   else await db.transaction(reconnect)
+  await cache.org.invalidateRunnerStanding({
+    organizationId: disconnection.organizationId,
+    ownerMemberId: disconnection.ownerMemberId,
+  })
   return "connected"
 }
 
 export type RunnerStanding = "active" | "inactive" | "disconnected"
 
 export async function runnerStanding(identity: { organizationId: string; ownerMemberId: string; runnerId: string }): Promise<RunnerStanding> {
-  if (!await isActiveAutomationOwner(identity)) return "inactive"
-  return await findDisconnection(identity.organizationId, identity.ownerMemberId, identity.runnerId) ? "disconnected" : "active"
+  const load = async (): Promise<RunnerStanding> => {
+    if (!await isActiveAutomationOwner(identity)) return "inactive"
+    return await findDisconnection(identity.organizationId, identity.ownerMemberId, identity.runnerId) ? "disconnected" : "active"
+  }
+  if (shouldReadFromPrimary()) return load()
+  return cache.org.runnerStanding({ ...identity, load })
 }
 
 export async function runnerDisconnected(identity: { organizationId: string; ownerMemberId: string; runnerId: string }): Promise<boolean> {
@@ -185,6 +195,11 @@ async function releaseDesktopWork(scope: { organizationId: OrganizationId; owner
     eq(RemoteSessionRequestTable.target_runner_id, scope.installId),
     inArray(RemoteSessionRequestTable.status, ["pending", "claimed"]),
   ))
+  await deleteRemoteSessionTailsForRunner({
+    organizationId: scope.organizationId,
+    ownerMemberId: scope.ownerMemberId,
+    runnerId: scope.installId,
+  })
   const automations = db.select({ id: AutomationTable.id }).from(AutomationTable).where(and(
     eq(AutomationTable.organization_id, scope.organizationId),
     eq(AutomationTable.owner_member_id, scope.ownerMemberId),
@@ -267,6 +282,10 @@ export async function disconnectDesktop(input: {
   })
 
   await releaseDesktopWork({ ...scope, installId }, now)
+  await cache.org.invalidateRunnerStanding({
+    organizationId: input.organizationId,
+    ownerMemberId: input.ownerMemberId,
+  })
   const signedOut = await endDesktopSignIn({
     organizationId: input.organizationId, ownerMemberId: input.ownerMemberId,
     authSessionId: runner?.authSessionId ?? null, actorSessionId: input.actor.sessionId,

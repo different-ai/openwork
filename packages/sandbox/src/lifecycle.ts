@@ -22,9 +22,10 @@ export function withBlocks<K extends keyof SandboxBlocks>(provider: SandboxProvi
 }
 
 /** Adopt by stable identity; only a proven create conflict permits lookup/retry. */
-export async function ensure(provider: SandboxProvider, spec: SandboxSpec, opts: SandboxCreateOptions): Promise<SandboxHandle> {
+export async function ensure(provider: SandboxProvider, spec: SandboxSpec, opts: SandboxCreateOptions, beforeCreate?: () => Promise<void>): Promise<SandboxHandle> {
   const existing = await provider.find({ idempotencyKey: spec.idempotencyKey, labels: spec.labels })
   if (existing && existing.state !== "missing") return existing
+  await beforeCreate?.()
   try {
     return await provider.create(spec, opts)
   } catch (error) {
@@ -36,10 +37,13 @@ export async function ensure(provider: SandboxProvider, spec: SandboxSpec, opts:
 }
 
 /** Ensure a running instance before a command. Never retries an executed command. */
-export async function ensureRunning(provider: SandboxProvider, spec: SandboxSpec, opts: SandboxCreateOptions): Promise<SandboxHandle> {
-  let handle = await ensure(provider, spec, opts)
+export async function ensureRunning(provider: SandboxProvider, spec: SandboxSpec, opts: SandboxCreateOptions, beforeCreate?: () => Promise<void>): Promise<SandboxHandle> {
+  let handle = await ensure(provider, spec, opts, beforeCreate)
   handle = await provider.inspect(handle)
-  if (handle.state === "missing") handle = await provider.create(spec, opts)
+  if (handle.state === "missing") {
+    await beforeCreate?.()
+    handle = await provider.create(spec, opts)
+  }
   if (handle.state === "stopped" || handle.state === "archived") {
     await provider.start(handle, opts)
     handle = await provider.inspect(handle)

@@ -5,7 +5,7 @@
 
 - **Retired rollout key:** `gatewayMemberApiKeys`
 - **Deployments:** cloud and self-hosted, generally available (no flag)
-- **Author:** OmarMcAdam
+- **Author:** team@openworklabs.com
 - **Public docs:** `packages/docs/ai-gateway/third-party-tools.mdx`
 
 Members create their own AI Gateway API keys and call the Gateway's models from

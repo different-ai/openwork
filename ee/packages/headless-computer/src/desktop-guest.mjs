@@ -7,7 +7,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createCloudComputer, browserEgressStatus } from "@openwork/computer-use/cloud";
 import { createBrowserDemonstration } from "@openwork/computer-use/browser-demonstration";
 import { createDesktopApplications } from "./desktop-apps.mjs";
-import { ViewerTickets } from "./viewer-tickets.mjs";
+import { ViewerRefusals, ViewerTickets } from "./viewer-tickets.mjs";
 import { streamBrowser } from "./browser-screencast.mjs";
 import { DESKTOP_PROTOCOL } from "./desktop-protocol.mjs";
 
@@ -16,6 +16,7 @@ if (!directory) throw new Error("WORKBOT_DESKTOP_STATE is required");
 const secret = (await readFile(`${directory}/token`, "utf8")).trim();
 let until = 0;
 const tickets = new ViewerTickets();
+const refusals = new ViewerRefusals();
 const sockets = new Set();
 const transports = new Map();
 process.umask(0o077);
@@ -79,7 +80,7 @@ const server = createServer(async (request, response) => {
         const token = tickets.issue({ view: body.view, control: paused && body.control === true, origin: body.origin }, viewerGeneration);
         return { token, paused };
       });
-      return json(response, 200, result);
+      return json(response, 200, { ...result, refused: refusals.take() });
     }
     if (request.url === "/continue") {
       if (teaching.isTeaching()) return json(response, 409, { error: "teaching_active", message: "Finish or discard teaching before returning control to Workbot." });
@@ -104,10 +105,13 @@ const websocket = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024,
 server.on("upgrade", (request, socket, head) => {
   const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
   const [, transport, token] = /^\/(vnc|screencast)\/([A-Za-z0-9_-]{43})$/.exec(path) ?? [];
-  const ticket = tickets.consume(token, request.headers.origin);
-  if (!ticket || Date.now() >= until || sockets.size >= 4) return socket.destroy();
+  const refuse = reason => { refusals.add(reason); socket.destroy(); };
+  const { ticket, refused } = tickets.admit(token, request.headers.origin);
+  if (!ticket) return refuse(refused);
+  if (Date.now() >= until) return refuse("access_ended");
+  if (sockets.size >= 4) return refuse("too_many_viewers");
   // The screencast shows only the browser; with control it also takes the person's input for the page.
-  if (transport === "screencast" && ticket.view !== "browser") return socket.destroy();
+  if (transport === "screencast" && ticket.view !== "browser") return refuse("wrong_transport");
   websocket.handleUpgrade(request, socket, head, ws => {
     if (ticket.generation !== tickets.generation || Date.now() >= until) return ws.terminate();
     if (transport === "screencast") {

@@ -1,14 +1,22 @@
 ---
 name: add-a-feature
-description: Decide whether work needs a feature flag (any change to product behavior users can see does), then declare it, roll it out (per organization, for everyone, cloud or self-hosted), revert or kill it. Use for any user-visible behavior change, and when finishing or removing a rollout.
+description: Decide whether work needs a feature flag (new features or UI shifts exposed directly to live users, or risky perf/engine/infra changes; never nested under an existing active flag and never for bug fixes), then declare it, roll it out (per organization, for everyone, cloud or self-hosted), revert or kill it. Use when deciding whether to flag a change, and when finishing or removing a rollout.
 ---
 
 # Skill: Add a feature
 
-**Default: flag what users see.** Any change to product behavior that users
-can see ships behind a feature, so it can be turned off without a deploy.
-Work users won't notice as a behavior change ships directly and is reverted
-with a normal revert if needed.
+**Default: flag changes that expose new features or UI shifts to live users,
+or carry rollout risk.** The test is: *"Does this change what live users get
+or how the product behaves for them, and do we need to roll it out slowly or
+turn it off without a deploy?"*
+
+- **Flag it** when you ship a new user-facing capability or UI shift directly
+  to live users, or a risky internal change (performance work, new engines,
+  rewrites, migrations) that needs staged rollout or a kill switch.
+- **Reuse the parent flag** when the work already lives behind an active,
+  unshipped flag. Never stack a child flag under a parent flag.
+- **Ship without a flag** for bug fixes, race-condition fixes, polish,
+  refactors, and changes you can revert with a normal git revert.
 
 When a flag is warranted, it is a **feature** in the registry, declared
 **before any feature code**, off.
@@ -39,39 +47,48 @@ organization's row) or with the admin MCP tools `den_list_features`,
 Every change made in `/admin` or by those tools (on, off, reset, kill switch,
 restore) is appended to the `feature_change` table with who made it and when.
 `/admin` shows the latest one on each row, e.g. "Last change: On for this
-organization by Omar McAdam · 26 Oct 2026, 14:03". Deploy-time operator locks
+organization by Dana Reyes · 26 Oct 2026, 14:03". Deploy-time operator locks
 (`DEN_FEATURE_*`) are not changes and are not recorded.
 
 Member overrides are scoped to a membership, never a user globally. Pass `{ userId }` for caller-specific checks; organization-owned background policy without a person intentionally uses only organization state. The member editor supports true/false and null to restore inheritance.
 
 ## Does this need a feature?
 
-**Yes**, whenever the change alters product behavior that users can see, in
-the desktop app, Den (including organization admin screens), MCP Apps or the
-gateway:
+**Yes**, when the change is exposed directly to live users or carries rollout
+risk that needs a staged rollout or no-deploy kill switch, in the desktop app,
+Den (including organization admin screens), MCP Apps or the gateway:
 
-- New or changed flows, steps, screens, tabs, options, settings or tools.
-- Changed defaults, or something users relied on that now works differently
-  or is removed.
-- New product areas, engines or workers, and rewrites of core flows
-  (sign-in, chat runs, sync, billing, access control).
+- New top-level features, flows, screens, tabs, settings or tools exposed
+  directly to live users.
+- UI shifts or changed defaults on a live surface that could surprise existing
+  users before the change is ready.
+- Big or risky internal changes, even if invisible to users, such as
+  performance work, new engines or workers, sync/storage changes, and rewrites
+  of core flows (sign-in, chat runs, sync, billing, access control).
 
-These ship without a flag:
+**No: ship without a new flag:**
 
+- **Work already behind an active flag**: extending, fixing or adding
+  sub-features to something that is still behind its own flag. Put it under
+  the existing parent flag until that parent ships to GA. When a capability
+  spans two gated features, gate it on both existing parent flags instead of
+  inventing a third flag.
+- **Bug fixes and race-condition fixes** that restore intended behavior
+  (single-flight guards, cancellation races, stream cleanup, sync fences).
 - **Platform `/admin`**: the pages we use to run the deployment (Features,
   organizations, grants, plans, sandboxes, recovery) and the admin MCP tools.
   Platform admin access already gates them.
-- Bug fixes that restore intended behavior.
-- Polish that doesn't change what people can do: spacing, density, icons,
+- **Polish** that doesn't change what people can do: spacing, density, icons,
   wording.
-- Refactors, internal tooling, dev/eval/CI scripts.
+- **Refactors**, internal tooling, dev/eval/CI scripts.
 
 Not a feature either: something that only keeps older clients working
 (compat shim with a removal condition), something worked out from what is
 configured (derive it in code), or a setting that changes *how* something
 works rather than *whether* people get it (put it in `env.ts` / Helm `config.<area>`).
 
-If you are unsure, add a flag. When you ship without one, say in the PR why users won't see a behavior change.
+Only add a flag when you genuinely need a separate rollout or kill switch.
+When you reuse a parent flag or ship without one, say so in one line in the PR.
 
 ## 1. Declare it, off
 
@@ -178,6 +195,8 @@ Evals turn features on per organization through the admin API:
 - Hand-write an `/admin` control, a `/v1/org` field, or a Helm line for a feature.
 - Ship something on self-hosted by accident: choose `deployments` on purpose.
 - Put an `/admin`-only control behind a feature.
+- Stack a new flag on top of an existing active flag; reuse the parent flag until it is GA.
+- Put a routine bug fix or race-condition fix behind a feature flag.
 - Declare a feature without an `author`, or a new one without an internal doc.
 
 ## In the PR

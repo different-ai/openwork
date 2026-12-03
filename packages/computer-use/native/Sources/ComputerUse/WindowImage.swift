@@ -11,6 +11,30 @@ enum CaptureMasks {
     }
 }
 
+/// The protected fields one complete read of a window found, where the window stood then.
+struct PrivacyScan: Equatable {
+    let window: CGWindowID
+    let bounds: CGRect
+    let masks: [CGRect]
+    /// The scan reached every element; an incomplete one never unmasks a frame.
+    let complete: Bool
+    let at: TimeInterval
+
+    static let stale = UseError("privacy_scan_stale", "The window has no recent complete privacy scan; no frame was taken.", next: "observe")
+
+    func fits(_ id: CGWindowID, now: TimeInterval, maxAge: TimeInterval) -> Bool {
+        window == id && complete && now >= at && now - at <= maxAge
+    }
+
+    /// Where the window is on screen now, or nil when it is not on screen.
+    static func bounds(of id: CGWindowID) -> CGRect? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              info[kCGWindowIsOnscreen as String] as? Bool == true,
+              let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
+        return bounds
+    }
+}
+
 /// Saving what the agent sees in the session's window as a PNG file, so another app can
 /// use it (open it, place it). The image is the observation's capture at full resolution,
 /// with the same privacy masks; only the file leaves the helper.

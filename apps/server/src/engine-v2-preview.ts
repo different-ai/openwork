@@ -21,6 +21,7 @@ import { MCP_READINESS_RPC_ID } from "./opencode-v2-mcp-readiness.js";
 import { captureServerException } from "./telemetry.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -33,6 +34,7 @@ import {
   installOpencodeV2Binary,
   type ManagedOpencodeV2Server,
   type OpencodeV2ProviderSpec,
+  UNSET_API_KEY,
 } from "./managed-opencode-v2.js";
 import { resolveOpencodeModelsUrl } from "./opencode-models-url.js";
 import { runtimeStorageDir } from "./runtime-db.js";
@@ -76,7 +78,6 @@ export type { EngineV2SkippedProvider, EngineV2SkippedProviderReason } from "./o
 
 const OPENCODE_V2_VERSION = constants.opencodeV2Version;
 const PREVIEW_STATE_FILE = "engine-v2-preview.json";
-const UNSET_API_KEY = "openwork-engine-v2-preview-unset";
 const CATALOG_MIRROR_TIMEOUT_MS = 60_000;
 export const ENGINE_V2_UPKEEP_WAITS: Readonly<Record<"providerPushJoinMs" | "workspaceProviderReadyMs" | "mcpRetryMs" | "mcpHealthMs" | "engineRestartMs" | "engineRestartMaxMs", number>> = Object.freeze({
   providerPushJoinMs: 10_000,
@@ -146,12 +147,11 @@ export interface EngineV2Preview {
   projectIsolationStatus(): Promise<{ pending: boolean; effectiveAllowHostExecution: boolean }>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
-  syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[] }): Promise<void>;
+  syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
   settleWorkspaceSkills(directory: string): Promise<void>;
   setV2Only(enabled: boolean): Promise<EngineV2PreviewStatus>;
-  syncSystemProxy(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -596,7 +596,7 @@ export function mapRuntimeMcpToV2(value: unknown, name?: string): Record<string,
   } : value.oauth === false ? false : undefined;
   const headers = strings(value.headers);
   return { type: "remote", url: value.url,
-    headers: name === "openwork-cloud" ? withClientCapability(headers, CONNECT_NATIVE_SKILLS_CAPABILITY) : headers,
+    headers: name === "openwork-cloud" ? withCloudCodingWorkerProof(withClientCapability(headers, CONNECT_NATIVE_SKILLS_CAPABILITY)) : headers,
     ...(name === "openwork-cloud" ? { protocol: "auto" } : {}),
     ...(oauth === undefined ? {} : { oauth }), ...shared };
 }
@@ -606,7 +606,74 @@ interface McpLocation {
   applied: Map<string, string>;
   attempts: Map<string, { fingerprint: string; at: number }>;
   tail?: Promise<McpFailures>;
-  queued?: { promise: Promise<McpFailures>; reconnect: Set<string> };
+  queued?: { promise: Promise<McpFailures>; reconnect: Set<string>; background: boolean };
+}
+
+export type WorkspaceMcpHostPolicy = "allowed" | "sandbox_only" | "unavailable";
+
+export interface WorkspaceMcpDesiredEntry {
+  config: Record<string, unknown>;
+  fingerprint: string;
+}
+
+export interface WorkspaceMcpReconcilePlan {
+  remove: string[];
+  update: Array<{ name: string; entry: WorkspaceMcpDesiredEntry }>;
+  register: Array<{ name: string; entry: WorkspaceMcpDesiredEntry }>;
+  restart: Array<{ name: string; fingerprint: string }>;
+  clearAttempts: string[];
+}
+
+export async function resolveWorkspaceMcpHostPolicy(input: {
+  policy: Pick<ReturnType<typeof managedDesktopPolicy>, "assertHostExecution" | "cachedHostExecutionState">;
+  background: boolean;
+  needsMutation: boolean;
+}): Promise<WorkspaceMcpHostPolicy> {
+  if (input.background && !input.needsMutation) {
+    const cached = await input.policy.cachedHostExecutionState();
+    if (cached === "sandbox_only") return "sandbox_only";
+    if (cached === "allowed") return "allowed";
+    return "unavailable";
+  }
+  return input.policy.assertHostExecution().then(
+    () => "allowed",
+    (error: unknown) => (error instanceof ApiError && error.code === "sandbox_only" ? "sandbox_only" : "unavailable"),
+  );
+}
+
+export function planWorkspaceMcpReconcile(input: {
+  configured: ReadonlyMap<string, WorkspaceMcpDesiredEntry>;
+  applied: ReadonlyMap<string, string>;
+  live: ReadonlyMap<string, string> | undefined;
+  reconnect: ReadonlySet<string>;
+  backedOff: (name: string, fingerprint: string) => boolean;
+  hostPolicy: WorkspaceMcpHostPolicy;
+}): WorkspaceMcpReconcilePlan {
+  const desired = input.hostPolicy === "sandbox_only" ? new Map<string, WorkspaceMcpDesiredEntry>() : input.configured;
+  const plan: WorkspaceMcpReconcilePlan = { remove: [], update: [], register: [], restart: [], clearAttempts: [] };
+  for (const [name, appliedFingerprint] of input.applied) {
+    const wanted = desired.get(name);
+    if (!wanted) plan.remove.push(name);
+    else if (wanted.fingerprint !== appliedFingerprint) {
+      if (input.hostPolicy === "unavailable") plan.remove.push(name);
+      else if (input.hostPolicy === "allowed" && !input.backedOff(name, wanted.fingerprint)) {
+        plan.update.push({ name, entry: wanted });
+      }
+    }
+  }
+  if (input.hostPolicy !== "allowed") return plan;
+  for (const [name, entry] of desired) {
+    const status = input.live?.get(name);
+    if (input.applied.has(name) && input.applied.get(name) !== entry.fingerprint) continue;
+    if (!input.applied.has(name) || (input.live && status === undefined)) {
+      if (!input.backedOff(name, entry.fingerprint)) plan.register.push({ name, entry });
+      continue;
+    }
+    const unhealthy = status === "failed" || status === "disabled" || (status === "needs_auth" && input.reconnect.has(name));
+    if (status === "connected") plan.clearAttempts.push(name);
+    else if (unhealthy && !input.backedOff(name, entry.fingerprint)) plan.restart.push({ name, fingerprint: entry.fingerprint });
+  }
+  return plan;
 }
 
 type McpFailures = ReadonlyMap<string, string>;
@@ -684,8 +751,6 @@ export function createEngineV2Preview(options: {
   });
   let allowRunning = true;
   const systemProxy = createEngineSystemProxy(config);
-  let sidecarSystemProxy = false;
-  let systemProxySync: Promise<void> = Promise.resolve();
   let running = false;
   let version: string | undefined;
   let pid: number | undefined;
@@ -727,7 +792,7 @@ export function createEngineV2Preview(options: {
     });
   }
 
-  function syncWorkspaceMcp(workspaceId: string, directory: string, options: { reconnect?: string[]; servers?: string[] } = {}): Promise<void> {
+  function syncWorkspaceMcp(workspaceId: string, directory: string, options: { reconnect?: string[]; servers?: string[]; background?: boolean } = {}): Promise<void> {
     const named = options.servers ?? options.reconnect;
     let location = mcpLocations.get(directory);
     if (!location) {
@@ -737,20 +802,27 @@ export function createEngineV2Preview(options: {
     location.workspaceId = workspaceId;
     if (location.queued) {
       for (const name of options.reconnect ?? []) location.queued.reconnect.add(name);
+      if (!options.background) location.queued.background = false;
       return rejectMcpFailures(location.queued.promise, named);
     }
     const owner = location;
     const reconnect = new Set(options.reconnect);
+    const queuedState = { reconnect, background: options.background === true };
     const promise = (owner.tail ?? Promise.resolve()).catch(() => undefined).then(() => {
       if (owner.queued?.promise === promise) owner.queued = undefined;
-      return reconcileWorkspaceMcp(directory, owner, reconnect);
+      return reconcileWorkspaceMcp(directory, owner, queuedState.reconnect, queuedState.background);
     });
-    owner.queued = { promise, reconnect };
+    owner.queued = {
+      promise,
+      reconnect,
+      get background() { return queuedState.background; },
+      set background(value: boolean) { queuedState.background = value; },
+    };
     owner.tail = promise;
     return rejectMcpFailures(promise, named);
   }
 
-  async function reconcileWorkspaceMcp(directory: string, location: McpLocation, reconnect: ReadonlySet<string>): Promise<McpFailures> {
+  async function reconcileWorkspaceMcp(directory: string, location: McpLocation, reconnect: ReadonlySet<string>, background: boolean): Promise<McpFailures> {
     const active = sidecar;
     if (!active) throw new Error("OpenCode v2 is not running");
     await assertProjectConfigReady();
@@ -760,9 +832,8 @@ export function createEngineV2Preview(options: {
     const mcpRules = agentPermissionRules.some((rule) => rule.action === "mcp");
     if (mcpRules) await active.refreshConfig();
     const organizationMcp = mcpRules ? await registeredOrganizationMcpServers(config, [location.workspaceId]) : {};
-    const hostAllowed = await managedDesktopPolicy(config).assertHostExecution().then(() => true, () => false);
-    const desired = new Map(Object.entries(runtime).flatMap(([name, value]) => {
-      if (!hostAllowed || agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
+    const configured = new Map(Object.entries(runtime).flatMap(([name, value]) => {
+      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
       const mapped = mapRuntimeMcpToV2(value, name);
       return mapped ? [[name, { config: mapped, fingerprint: JSON.stringify(mapped) }] as const] : [];
     }));
@@ -772,6 +843,16 @@ export function createEngineV2Preview(options: {
       const attempt = attempts.get(name);
       return !reconnect.has(name) && attempt?.fingerprint === fingerprint && Date.now() - attempt.at < waits.mcpRetryMs;
     };
+    const optimistic = planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy: "allowed" });
+    const needsMutation = optimistic.update.length > 0 || optimistic.register.length > 0 || optimistic.restart.length > 0;
+    const hostPolicy = await resolveWorkspaceMcpHostPolicy({
+      policy: managedDesktopPolicy(config),
+      background,
+      needsMutation,
+    });
+    const plan = hostPolicy === "allowed"
+      ? optimistic
+      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy });
     const remove = async (name: string) => {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, { method: "DELETE", directory, timeoutMs: 15_000 });
       if (result.status !== 204 && result.status !== 404) throw new Error(`OpenCode v2 MCP removal failed (${result.status})`);
@@ -797,25 +878,12 @@ export function createEngineV2Preview(options: {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { method: "POST", directory, timeoutMs: 30_000 });
       if (result.status !== 204) warn(`MCP ${name}: reconnect failed (${result.status})`);
     };
+    for (const name of plan.clearAttempts) attempts.delete(name);
     const tasks: Array<[string, Promise<void>]> = [];
-    for (const name of applied.keys()) {
-      const wanted = desired.get(name);
-      if (!wanted) tasks.push([name, remove(name)]);
-      else if (wanted.fingerprint !== applied.get(name) && !backedOff(name, wanted.fingerprint)) {
-        tasks.push([name, remove(name).then(() => register(name, wanted.config, wanted.fingerprint))]);
-      }
-    }
-    for (const [name, { config: mcpConfig, fingerprint }] of desired) {
-      const status = live?.get(name);
-      if (applied.has(name) && applied.get(name) !== fingerprint) continue;
-      if (!applied.has(name) || (live && status === undefined)) {
-        if (!backedOff(name, fingerprint)) tasks.push([name, register(name, mcpConfig, fingerprint)]);
-        continue;
-      }
-      const unhealthy = status === "failed" || status === "disabled" || (status === "needs_auth" && reconnect.has(name));
-      if (status === "connected") attempts.delete(name);
-      else if (unhealthy && !backedOff(name, fingerprint)) tasks.push([name, restart(name, fingerprint)]);
-    }
+    for (const name of plan.remove) tasks.push([name, remove(name)]);
+    for (const { name, entry } of plan.update) tasks.push([name, remove(name).then(() => register(name, entry.config, entry.fingerprint))]);
+    for (const { name, entry } of plan.register) tasks.push([name, register(name, entry.config, entry.fingerprint)]);
+    for (const { name, fingerprint } of plan.restart) tasks.push([name, restart(name, fingerprint)]);
     const failures = new Map<string, string>();
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     results.forEach((result, index) => {
@@ -942,7 +1010,7 @@ export function createEngineV2Preview(options: {
 
   function checkMcpHealth(): void {
     for (const [directory, location] of mcpLocations) {
-      void syncWorkspaceMcp(location.workspaceId, directory).catch((error) => warn(`MCP: ${errorMessage(error)}`));
+      void syncWorkspaceMcp(location.workspaceId, directory, { background: true }).catch((error) => warn(`MCP: ${errorMessage(error)}`));
     }
   }
 
@@ -1141,8 +1209,7 @@ export function createEngineV2Preview(options: {
     const globalSkills = globalSkillDirectories();
     const historyDatabase = await selectHistoryDatabase();
     const policy = managedDesktopPolicy(config);
-    const startedWithSystemProxy = systemProxy.wanted();
-    const systemProxyEnv = startedWithSystemProxy ? await systemProxy.env() : {};
+    const systemProxyEnv = systemProxy.wanted() ? await systemProxy.env() : {};
     const managed = await createManagedOpencodeV2Server({
       ...(policy.projectIsolationTransition() && contextBridge?.sandbox ? {
         isolateProjectConfig: async () => {
@@ -1165,15 +1232,19 @@ export function createEngineV2Preview(options: {
       },
       skills: [globalSkills.openwork, globalSkills.agentLegacy],
       agentPermissions: async () => {
-        const rules = agentPermissionRulesOf((await readGlobalRuntimeOpencodeConfig(config)).managedPolicy);
-        if (rules.length === 0) return { rules, organizationMcp: {} };
+        const policy = (await readGlobalRuntimeOpencodeConfig(config)).managedPolicy;
+        const rules = agentPermissionRulesOf(policy);
+        const managed = policy?.managedOpencodeConfig;
+        const managedConfig = managed ? { managedConfig: { hash: managed.hash, config: managed.config, locked: managed.locked === true } } : {};
+        if (rules.length === 0) return { rules, organizationMcp: {}, ...managedConfig };
         const workspaceIds = (await listRuntimeOpencodeConfigRows(config)).map((row) => row.workspaceId);
-        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds) };
+        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds), ...managedConfig };
       },
+      onManagedConfigApplied: (hash) => managedDesktopPolicy(config).managedOpencodeConfigApplied(hash),
+      onManagedConfigRestored: (hash) => managedDesktopPolicy(config).managedOpencodeConfigRestored(hash),
       onExit: (error) => engineExited(managed, error),
     });
     sidecar = managed;
-    sidecarSystemProxy = startedWithSystemProxy;
     if (!enabled || !allowRunning) {
       await closeSidecar();
       return;
@@ -1261,30 +1332,6 @@ export function createEngineV2Preview(options: {
     reportEngineFailure("exit", error);
     void closeSidecar().then(scheduleRestart);
   }
-
-  async function applySystemProxy(): Promise<void> {
-    if (!systemProxy.available || stopping) return;
-    await systemProxy.record(await managedDesktopPolicy(config).systemProxyEnabled());
-    if (startPromise) await startPromise.catch(() => undefined);
-    const mismatched = () => sidecar !== undefined && sidecarSystemProxy !== systemProxy.wanted();
-    if (!mismatched() || stopping) return;
-    await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
-      const active = sidecar;
-      if (!active || !mismatched() || stopping || !enabled || !allowRunning) return;
-      await assertSandboxEngineIdle(active);
-      await stopRuntime();
-      if (stopping || !enabled) return;
-      allowRunning = true;
-      await start().catch(recordStartError);
-    } });
-  }
-  function syncSystemProxy(): Promise<void> {
-    systemProxySync = systemProxySync.then(applySystemProxy).catch(() => undefined);
-    return systemProxySync;
-  }
-
-  const signedOutSystemProxyCheck = systemProxy.available ? setTimeout(() => { void syncSystemProxy(); }, 30_000) : undefined;
-  signedOutSystemProxyCheck?.unref?.();
 
   async function stopRuntime(): Promise<void> {
     allowRunning = false;
@@ -1461,7 +1508,6 @@ export function createEngineV2Preview(options: {
 
   async function stop(): Promise<void> {
     stopping = true;
-    clearTimeout(signedOutSystemProxyCheck);
     autoUpgradeAbort.abort(new Error("Automatic upgrade paused while OpenWork closes."));
     await autoUpgradeJob;
     await v2OnlyJob;
@@ -1479,7 +1525,7 @@ export function createEngineV2Preview(options: {
     } else if (enabled && engineOrigin !== "reverted" && !(autoUpgradeEnabled && !chatRouting && !chosenV1Manually())) void start().catch(recordStartError);
   }
   if (!options.deferStart) startWhenReady();
-  return { start: startWhenReady, syncSystemProxy, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, refreshProviders,
+  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, refreshProviders,
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

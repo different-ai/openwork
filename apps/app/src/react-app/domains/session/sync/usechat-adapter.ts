@@ -174,6 +174,7 @@ export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "me
     const time = message.info.time;
     const completed = time && "completed" in time ? time.completed : undefined;
     const parentID = "parentID" in message.info ? message.info.parentID : undefined;
+    const replyModel = replyModelFromInfo(message.info);
     const uiMessage = {
       id: message.info.id,
       role: message.info.role,
@@ -181,7 +182,7 @@ export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "me
         ...(typeof created === "number" ? { created } : {}),
         ...(typeof completed === "number" ? { completed } : {}),
         ...(typeof parentID === "string" ? { parentID } : {}),
-        ...(replyModelFromInfo(message.info) ? { replyModel: replyModelFromInfo(message.info) } : {}),
+        ...(replyModel ? { replyModel } : {}),
       } },
       parts: message.parts.flatMap<UIMessage["parts"][number]>((part) => {
         if (part.type === "text") {
@@ -220,7 +221,7 @@ export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "me
     const error = message.info.role === "assistant" && "error" in message.info ? message.info.error : undefined;
     let result: UIMessage[] = [uiMessage];
     if (error) {
-      const errorMessage = createSessionErrorUIMessage(message.info.id, presentOpencodeSessionError(error), { created });
+      const errorMessage = createSessionErrorUIMessage(message.info.id, presentOpencodeSessionError(error, undefined, replyModel), { created });
       result = uiMessage.parts.length > 0 ? [uiMessage, errorMessage] : [errorMessage];
     }
     snapshotMessageCache.set(message, result);

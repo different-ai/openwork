@@ -1,9 +1,13 @@
+import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
+import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
+import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
+import { bedrockGuardrailsEnabled } from "./features.js"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
-import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
+import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { fixedModelPricing, readModelPrice, type PricingCatalog } from "./pricing.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
@@ -25,7 +29,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { loadProviderCredentialFromDb, resolveUpstreamCredential } from "./provider-credentials.js"
 import type { GatewayCredential, GatewayProvider, LoadProviderCredential } from "./provider-credentials.js"
-import { isEventStreamContentType, isJsonContentType, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
+import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
 import { env } from "./env.js"
 import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
@@ -57,11 +61,13 @@ export type LoadGatewayProvider = (input: {
 }) => Promise<GatewayProvider | null>
 
 export type GatewayDependencies = {
+  bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
   fetch: typeof fetch
   insertRequestLog: InsertRequestLog
   updateRequestLog?: RequestLogRecorderDependencies["updateRequestLog"]
   reporter: InferenceReporter
+  sponsoredTrialEnded?: (organizationId: string, credentialSetId: string) => Promise<boolean>
   loadGatewayProvider: LoadGatewayProvider
   loadGatewayAccess: LoadGatewayAccess
   loadMemberGatewayAccess: LoadMemberGatewayAccess
@@ -78,6 +84,9 @@ export type GatewayDependencies = {
   autoRouterReasoning: ReasoningStore
   autoRouterRoutingConfigured: boolean
   fundedModelGuard?: FundedModelGuard
+  responseStartMs?: number
+  responseHeartbeatMs?: number
+  relayKeepaliveMs?: number
 }
 
 export type GatewayRouteDependencies =
@@ -128,14 +137,24 @@ function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function usesLiteLlmEntra(provider: GatewayProvider) {
+function usesLiteLlmTokenSignIn(provider: GatewayProvider) {
   const settings = provider.settings
   return isLiteLlmProviderId(provider.provider_id) && isJsonObject(settings)
-    && isJsonObject(settings.litellm) && settings.litellm.keySource === "entra"
+    && isJsonObject(settings.litellm) && (settings.litellm.keySource === "entra" || settings.litellm.keySource === "oidc")
+}
+
+function liteLlmTokenSignInConfigured(provider: GatewayProvider) {
+  return liteLlmEntraScope(provider) !== null || liteLlmOidcSettings(provider) !== null
 }
 
 function gatewayError(status: number, code: string, message: string, extra: JsonObject = {}) {
   return Response.json({ error: { message, type: status >= 500 ? "api_error" : "invalid_request_error", code, ...extra } }, { status })
+}
+
+function clientGuardrailRejection(request: Request, body: unknown): Response | null {
+  return hasClientBedrockGuardrail(request.headers, body)
+    ? gatewayError(400, "unsupported_gateway_resource", "Your organization's guardrail is managed by your administrator. Remove guardrail settings from the client request.")
+    : null
 }
 
 export function genericProviderAuthError(input: {
@@ -177,23 +196,26 @@ export function liteLlmProviderAuthError(input: {
   const denied = input.status === 403
   const model = input.modelId.trim() || "this model"
   let message: string
-  if (input.credentialMode === "member" && input.keySource === "entra") {
+  if (input.credentialMode === "member" && (input.keySource === "entra" || input.keySource === "oidc")) {
+    const brand = input.keySource === "oidc" ? "company" : "Microsoft"
     if (denied) {
       if (input.reason === "model_denied") {
-        message = `LiteLLM denied access to ${model} for your Microsoft account. Ask your LiteLLM administrator to grant your user or team access to ${model}.`
+        message = `LiteLLM denied access to ${model} for your ${brand} account. Ask your LiteLLM administrator to grant your user or team access to ${model}.`
       } else if (input.reason === "user_not_found") {
-        message = "LiteLLM did not recognize your Microsoft account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM."
+        message = `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
       } else if (input.reason === "budget_exceeded") {
         message = "LiteLLM blocked this request because your LiteLLM budget limit was reached. Ask your LiteLLM administrator to check your user or team budget."
       } else {
-        message = `LiteLLM denied access to ${model} for your Microsoft sign-in. Ask your LiteLLM administrator to check your user or team permissions and budget in LiteLLM.`
+        message = `LiteLLM denied access to ${model} for your ${brand} sign-in. Ask your LiteLLM administrator to check your user or team permissions and budget in LiteLLM.`
       }
     } else if (input.reason === "jwt_mismatch") {
-      message = "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings, then sign in again."
+      message = input.keySource === "oidc"
+        ? "LiteLLM rejected your company sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience and signing keys (JWT_PUBLIC_KEY_URL), then sign in again."
+        : "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings, then sign in again."
     } else if (input.reason === "user_not_found") {
-      message = "LiteLLM did not recognize your Microsoft account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM."
+      message = `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
     } else {
-      message = "LiteLLM rejected your Microsoft sign-in. Sign in with Microsoft again in OpenWork; if the problem persists, ask your administrator to check LiteLLM JWT settings."
+      message = `LiteLLM rejected your ${brand} sign-in. Sign in ${input.keySource === "oidc" ? "" : "with Microsoft "}again in OpenWork; if the problem persists, ask your administrator to check LiteLLM JWT settings.`
     }
   } else if (input.credentialMode === "org") {
     if (denied) {
@@ -402,6 +424,7 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   if (!isJsonObject(json)) {
     return invalid(415, "unsupported_media_type", "Model invocation bodies must be JSON objects; multipart and file uploads are not supported.")
   }
+  if (hasClientBedrockGuardrail(request.headers, json)) return invalid(400, "unsupported_gateway_resource", "Your organization's guardrail is managed by your administrator. Remove guardrail settings from the client request.")
   if (typeof json.model === "string" && json.model.length > 0 && json.model.length <= 255) requestedModel = json.model
   stream = json.stream === true || stream
   const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId)
@@ -455,10 +478,10 @@ function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstr
   if (modified) prepared.body = JSON.stringify(json)
 }
 
-function buildUpstreamHeaders(request: Request, family: ProtocolFamily, openworkRequestId: string) {
+function buildUpstreamHeaders(request: Request, family: ProtocolFamily, providerHeaders: readonly string[], openworkRequestId: string) {
   const headers = new Headers()
   request.headers.forEach((value, name) => {
-    if (name.toLowerCase() !== GATEWAY_GRANT_HEADER && name.toLowerCase() !== GATEWAY_REQUEST_MODEL_HEADER && isAllowedRequestHeader(family, name)) headers.set(name, value)
+    if (name.toLowerCase() !== GATEWAY_GRANT_HEADER && name.toLowerCase() !== GATEWAY_REQUEST_MODEL_HEADER && isAllowedRequestHeader(family, name, providerHeaders)) headers.set(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
   return headers
@@ -470,6 +493,10 @@ function relayHeaders(upstream: Response, openworkRequestId: string) {
     if (!droppedResponseHeaders.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-openwork-")) headers.append(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
+  if (isEventStreamContentType(upstream.headers.get("content-type"))) {
+    headers.set("x-accel-buffering", "no")
+    if (!headers.get("cache-control")?.trim()) headers.set("cache-control", "no-cache")
+  }
   return headers
 }
 
@@ -580,7 +607,15 @@ function recordUsage(recorder: RequestLogRecorder, usage: ParsedUsage, source: "
   })
 }
 
-function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>) {
+function relayStreamResponse(
+  upstream: Response,
+  protocol: GatewayRequestProtocol,
+  headers: Headers,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+  sseKeepaliveMs = env.relayKeepaliveMs,
+  leadingHeartbeatEmitted: boolean | (() => boolean) = false,
+) {
   if (!upstream.body) {
     lifetime.dispose()
     void recorder.finish({
@@ -592,20 +627,24 @@ function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtoco
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers })
   }
 
-  const parser = createStreamUsageParser(protocol, upstream.headers.get("content-type"))
+  const contentType = upstream.headers.get("content-type")
+  const parser = createStreamUsageParser(protocol, contentType)
   const decoder = new TextDecoder()
   let responseBytes = 0
-  const finish = (outcome: GatewayRequestOutcome) => {
+  const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {
     try {
-      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(upstream.headers.get("content-type")) ? "json" : "stream", parser.complete?.() ?? false)
+      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(contentType) ? "json" : "stream", parser.complete?.() ?? false)
     } catch {}
     void recorder.finish({
       status: upstream.status,
       outcome,
+      errorCode,
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes,
     })
   }
+  const plaintextEventStream = isEventStreamContentType(contentType)
+    && isIdentityContentEncoding(upstream.headers.get("content-encoding"))
   const body = trackStream(upstream.body, {
     chunk(value) {
       if (value.byteLength) recorder.markFirstByte()
@@ -621,9 +660,9 @@ function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtoco
       if (outcome === "client_aborted") gatewayLog.debug("inference response cancelled", {
         component: "relay", request_id: headers.get("x-openwork-request-id") ?? undefined, http_status_code: upstream.status,
       })
-      finish(outcome)
+      finish(outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
-  }, lifetime)
+  }, lifetime, plaintextEventStream ? { sseKeepaliveMs, leadingHeartbeatEmitted } : undefined)
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
 }
 
@@ -703,6 +742,8 @@ async function readAutoBody(raw: Request): Promise<{ request: Request; body: Jso
   const request = new Request(raw.url, { method: raw.method, headers: raw.headers, body: bytes, signal: raw.signal })
   let body: unknown = null
   try { body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) } catch { return { request, body: null, routerId: null } }
+  const guardrailRejection = clientGuardrailRejection(raw, body)
+  if (guardrailRejection) return { error: guardrailRejection }
   const routerId = isJsonObject(body) ? autoRouterIdFromModel(body.model) : null
   return isJsonObject(body) && routerId ? { request, body, routerId } : { request, body: null, routerId: null }
 }
@@ -715,6 +756,7 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
+    bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
     checkUsage: input.checkUsage ?? checkGatewayUsage,
     fetch: input.fetch,
     insertRequestLog: input.insertRequestLog,
@@ -741,6 +783,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }),
     autoRouterReasoning: input.autoRouterReasoning ?? createDbReasoningStore(),
     autoRouterRoutingConfigured: input.autoRouterRoutingConfigured ?? Boolean(env.autoRouter.typesafeApiKey),
+    responseStartMs: input.responseStartMs,
+    responseHeartbeatMs: input.responseHeartbeatMs,
+    relayKeepaliveMs: input.relayKeepaliveMs,
   }
 
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
@@ -761,10 +806,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (!provider) {
       return gatewayError(404, "provider_not_found", `Unknown inference provider: ${inferenceProviderId}.`)
     }
-    const entraMode = usesLiteLlmEntra(provider)
+    const entraMode = usesLiteLlmTokenSignIn(provider)
     if (entraMode) {
       const current = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
-      if (!current || !usesLiteLlmEntra(current) || liteLlmEntraScope(current) === null) {
+      if (!current || !usesLiteLlmTokenSignIn(current) || !liteLlmTokenSignInConfigured(current) || liteLlmKeySource(current) !== liteLlmKeySource(provider)) {
         return gatewayError(503, "provider_configuration_changed", "The inference provider changed. Retry the same selection.")
       }
       provider = current
@@ -785,13 +830,18 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId)) })
     }
     const resolved = resolveUpstream(provider, catalog, rest, target?.search ?? requestUrl.search)
+    const attribution = requestOutcome(c.req.raw)
+    if (!("error" in resolved)) {
+      attribution.routeFamily = resolved.family
+      attribution.protocol = resolved.protocol
+    }
     let selection: GatewayGrantSelection | null = null
     const headerModel = c.req.header(GATEWAY_REQUEST_MODEL_HEADER)
     const modelHint = parseGatewayModelAlias(headerModel) ? headerModel ?? null : null
     let gatewayUsage: import("@openwork-ee/den-db/gateway-usage-limits").GatewayUsageSnapshot | undefined
     let requestPricing: PricingCatalog | undefined
     let spendTracking = true
-    const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now })
+    const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now, request: c.req.raw })
     const startRecorder = (state: {
       protocol: GatewayRequestProtocol
       url: URL | null
@@ -953,7 +1003,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           return reject(response, "member_auth_required", `Member credential required (${credential.googleReason ?? credential.reason})`)
         }
         case "configuration_required": {
-          const client = resolved.family === "microsoft_foundry" || liteLlmEntraScope(provider) !== null ? "Microsoft Entra ID app registration (check that its client secret has not expired)" : "Google OAuth client"
+          const client = resolved.family === "microsoft_foundry" || liteLlmEntraScope(provider) !== null ? "Microsoft Entra ID app registration (check that its client secret has not expired)"
+            : liteLlmOidcSettings(provider) !== null ? "company sign-in app (check its client ID and secret in AI Gateway)" : "Google OAuth client"
           return reject(
             gatewayError(502, "provider_misconfigured", `The ${client} requires administrator repair. Contact your organization administrator.`, { provider_id: provider.id }),
             "provider_misconfigured",
@@ -1024,9 +1075,26 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       requestBytes: prepared.body === null ? null : Buffer.byteLength(prepared.body),
     })
 
-    const headers = buildUpstreamHeaders(request, resolved.family, openworkRequestId)
-    if (auth.kind === "header") headers.set(auth.header.name, auth.header.value)
-    else auth.sign({ method, url: prepared.url, headers, body: prepared.body })
+    let guardrailsEnabled = false
+    if (hasBedrockGuardrail(provider.settings)) {
+      try { guardrailsEnabled = await dependencies.bedrockGuardrailsEnabled(identity.organizationId) } catch {
+        return reject(gatewayError(503, "bedrock_guardrail_policy_unavailable", "Your organization's guardrail policy could not be verified. Retry shortly or contact your administrator."), "bedrock_guardrail_policy_unavailable", "Bedrock guardrail policy unavailable")
+      }
+    }
+    let guardrailApplied = false
+    const authenticate = () => {
+      const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
+      const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings: provider.settings, family: resolved.family, url: prepared.url, headers, body: prepared.body })
+      if ("error" in guarded) return guarded
+      prepared.body = guarded.body
+      guardrailApplied = guarded.applied
+      if (auth.kind === "header") headers.set(auth.header.name, auth.header.value)
+      else auth.sign({ method, url: prepared.url, headers, body: prepared.body })
+      return { headers }
+    }
+    const authenticated = authenticate()
+    if ("error" in authenticated) return reject(Response.json({ message: authenticated.error, error: { code: "bedrock_guardrail_unsupported", type: "invalid_request_error", message: authenticated.error } }, { status: 400 }), "bedrock_guardrail_unsupported", "Bedrock guardrail could not be applied")
+    const { headers } = authenticated
 
     if (await recorder.whenStarted?.() === false) {
       return reject(gatewayError(503, "request_log_unavailable", REQUEST_LOG_UNAVAILABLE_MESSAGE), "request_log_unavailable", "Request log unavailable")
@@ -1049,6 +1117,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     const lifetime = upstreamLifetime(request.signal, env.upstreamTimeoutMs)
+    let committedEarly = false
+    const relayKeepaliveMs = dependencies.relayKeepaliveMs ?? dependencies.responseHeartbeatMs ?? env.relayKeepaliveMs
     const dispatch = async (): Promise<Response> => {
       let upstream: Response
       try {
@@ -1069,18 +1139,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
               provider_output_limit: rejection.limit,
             })
             prepared.body = JSON.stringify(prepared.json)
-            const retryHeaders = buildUpstreamHeaders(request, resolved.family, openworkRequestId)
-            if (auth.kind === "header") retryHeaders.set(auth.header.name, auth.header.value)
-            else auth.sign({ method, url: prepared.url, headers: retryHeaders, body: prepared.body })
+            const retry = authenticate()
+            if ("error" in retry) throw new Error(retry.error)
             lifetime.signal.throwIfAborted()
-            upstream = await dependencies.fetch(prepared.url, { method, headers: retryHeaders, body: prepared.body, signal: lifetime.signal, redirect: "error" })
+            upstream = await dependencies.fetch(prepared.url, { method, headers: retry.headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
           } else {
             upstream = new Response(refusal, { status: upstream.status, statusText: upstream.statusText, headers: upstream.headers })
           }
         }
       } catch (error) {
         const failure = describeUpstreamFetchFailure(error, {
-          clientAborted: request.signal.aborted,
+          clientAborted: request.signal.aborted || (lifetime.signal.aborted && !lifetime.timedOut),
           timedOut: lifetime.timedOut,
           target: `the model provider at ${prepared.url.hostname}`,
         })
@@ -1108,6 +1177,20 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           upstreamUrl: `${prepared.url.origin}${prepared.url.pathname}`,
           status: upstream.status,
         })
+      }
+
+      attribution.upstreamStatus = upstream.status
+      if ((upstream.status === 401 || upstream.status === 403) && selection.row.credentialSet.credential_mode === "org"
+        && await input.sponsoredTrialEnded?.(identity.organizationId, selection.row.credentialSet.id).catch(() => false)) {
+        const code = "sandbox_trial_ended"
+        const response = gatewayError(403, code, "This sandbox trial has ended. Ask a platform admin to reopen it to use this model.", {
+          source: "openwork_gateway", provider_id: provider.id,
+        })
+        response.headers.set("x-openwork-request-id", openworkRequestId)
+        void recorder.finish({ status: 403, outcome: "rejected", errorCode: code, upstreamRequestId: upstreamRequestId(upstream.headers) })
+        lifetime.dispose()
+        await upstream.body?.cancel().catch(() => {})
+        return response
       }
 
       if ((resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") && (upstream.status === 401 || upstream.status === 403)) {
@@ -1204,9 +1287,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return result.response
       }
 
+      if (guardrailApplied && upstream.ok) upstream = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
-      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
+      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, relayKeepaliveMs, () => committedEarly)
     }
     const pending = dispatch()
     const earlyProtocol = earlyStreamProtocol(resolved.protocol, prepared)
@@ -1214,10 +1298,12 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     return respondBeforeUpstream({
       pending,
       protocol: earlyProtocol,
-      commitAfterMs: env.responseStartMs,
-      heartbeatMs: env.responseHeartbeatMs,
+      commitAfterMs: dependencies.responseStartMs ?? env.responseStartMs,
+      heartbeatMs: dependencies.responseHeartbeatMs ?? env.responseHeartbeatMs,
       headers: { "x-openwork-request-id": openworkRequestId },
       onCommit() {
+        committedEarly = true
+        attribution.committedStatus = 200
         console.info("[gateway] Committed stream before upstream headers", {
           openworkRequestId,
           organizationId: identity.organizationId,
@@ -1226,6 +1312,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         })
       },
       onCancel: () => lifetime.abort(),
+      onFailure() { attribution.outcome ??= "upstream_error" },
     })
   }
 
@@ -1283,6 +1370,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
     }
     if (!isJsonObject(body)) return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
+    const guardrailRejection = clientGuardrailRejection(c.req.raw, body)
+    if (guardrailRejection) return finish(guardrailRejection)
     return finish(await handleCursorChat({
       request: c.req.raw,
       body,
@@ -1328,6 +1417,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const finish = (response: Response) => { response.headers.set("x-openwork-request-id", requestId); return response }
     const body = await claudeCodeBody(c)
     if (body instanceof Response) return finish(body)
+    const guardrailRejection = clientGuardrailRejection(c.req.raw, body)
+    if (guardrailRejection) return finish(guardrailRejection)
     return finish(await handleClaudeCodeMessages({
       request: c.req.raw,
       body,
@@ -1362,6 +1453,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
     }
     if (!isJsonObject(body)) return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
+    const guardrailRejection = clientGuardrailRejection(c.req.raw, body)
+    if (guardrailRejection) return finish(guardrailRejection)
     return finish(await handleCodexResponses({
       request: c.req.raw,
       body,

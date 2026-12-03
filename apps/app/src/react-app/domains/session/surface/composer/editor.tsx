@@ -46,11 +46,16 @@ import {
   createChipIconDom,
   fileMentionBadge,
   pastedTextBadge,
+  personalAgentBadge,
   renderAttachmentFileChipDom,
   renderComposerBadgeDom,
   sessionReferenceBadge,
   type ComposerBadge,
 } from "./composer-chips";
+import {
+  encodePersonalAgentToken,
+  type PersonalAgentTokenValue,
+} from "./personal-agent-token";
 import {
   encodeSessionReferenceToken,
   type SessionReferenceTokenValue,
@@ -79,6 +84,8 @@ type EditorProps = {
   pastedText?: PastedTextToken[];
   attachments?: ComposerAttachmentToken[];
   submitDisabled: boolean;
+  readOnly?: boolean;
+  ariaLabel?: string;
   placeholder: string;
   placeholderShortcut?: string;
   onChange: (value: string) => void;
@@ -104,6 +111,8 @@ export type LexicalPromptEditorHandle = {
   insertMentionAtSelection: (kind: ComposerMentionKind, value: string, inline?: boolean) => string | null;
   insertConnectorAtSelection: (connectorName: string) => void;
   insertSessionReferenceAtSelection: (reference: SessionReferenceTokenValue, inline?: boolean) => string | null;
+  insertPersonalAgentAtSelection: (agent: PersonalAgentTokenValue, inline?: boolean) => string | null;
+  replaceInlineMentionWithText: (replacement: string) => string | null;
   insertFileMentionAtSelection: (path: string) => string;
   draftOffsetAtSelection: () => number | null;
   draftSelectionRange: () => { start: number; end: number } | null;
@@ -533,6 +542,87 @@ function $createComposerSessionReferenceNode(reference: SessionReferenceTokenVal
   return $applyNodeReplacement(new ComposerSessionReferenceNode(reference));
 }
 
+type SerializedComposerPersonalAgentNode = Spread<
+  {
+    agentId: string;
+    agentName: string;
+    type: "composer-personal-agent";
+    version: 1;
+  },
+  SerializedTextNode
+>;
+
+class ComposerPersonalAgentNode extends TextNode {
+  __agent: PersonalAgentTokenValue;
+
+  static override getType() {
+    return "composer-personal-agent";
+  }
+
+  static override clone(node: ComposerPersonalAgentNode) {
+    return new ComposerPersonalAgentNode(node.__agent, node.__key);
+  }
+
+  static override importJSON(serializedNode: SerializedComposerPersonalAgentNode) {
+    return $createComposerPersonalAgentNode({
+      agentId: serializedNode.agentId,
+      name: serializedNode.agentName,
+    });
+  }
+
+  constructor(agent: PersonalAgentTokenValue = { agentId: "", name: "" }, key?: NodeKey) {
+    super(encodePersonalAgentToken(agent) ?? "", key);
+    this.__agent = agent;
+  }
+
+  override exportJSON(): SerializedComposerPersonalAgentNode {
+    return {
+      ...super.exportJSON(),
+      agentId: this.__agent.agentId,
+      agentName: this.__agent.name,
+      type: "composer-personal-agent",
+      version: 1,
+    };
+  }
+
+  override createDOM(_config: EditorConfig) {
+    const dom = document.createElement("span");
+    renderComposerBadgeDom(dom, personalAgentBadge(this.__agent.name));
+    dom.contentEditable = "false";
+    dom.setAttribute("spellcheck", "false");
+    return dom;
+  }
+
+  override updateDOM(prevNode: ComposerPersonalAgentNode, dom: HTMLElement) {
+    const prev = prevNode.__agent;
+    const next = this.__agent;
+    if (prev.agentId !== next.agentId || prev.name !== next.name) {
+      renderComposerBadgeDom(dom, personalAgentBadge(next.name));
+    }
+    return false;
+  }
+
+  override canInsertTextBefore(): false {
+    return false;
+  }
+
+  override canInsertTextAfter(): false {
+    return false;
+  }
+
+  override isTextEntity(): true {
+    return true;
+  }
+
+  override isToken(): true {
+    return true;
+  }
+}
+
+function $createComposerPersonalAgentNode(agent: PersonalAgentTokenValue) {
+  return $applyNodeReplacement(new ComposerPersonalAgentNode(agent));
+}
+
 function renderPastedTextChipDom(dom: HTMLElement, label: string, lines: number) {
   const expand = document.createElement("button");
   expand.type = "button";
@@ -856,6 +946,7 @@ type ComposerInlineTokenNode =
   | ComposerSkillNode
   | ComposerConnectorNode
   | ComposerSessionReferenceNode
+  | ComposerPersonalAgentNode
   | ComposerPastedTextNode
   | ComposerAttachmentNode;
 
@@ -865,6 +956,7 @@ function isComposerInlineTokenNode(node: unknown): node is ComposerInlineTokenNo
     || node instanceof ComposerSkillNode
     || node instanceof ComposerConnectorNode
     || node instanceof ComposerSessionReferenceNode
+    || node instanceof ComposerPersonalAgentNode
     || node instanceof ComposerPastedTextNode
     || node instanceof ComposerAttachmentNode;
 }
@@ -942,6 +1034,10 @@ function setPrompt(
     }
     if (pill?.kind === "session") {
       paragraph.append($createComposerSessionReferenceNode(pill));
+      continue;
+    }
+    if (pill?.kind === "personal-agent") {
+      paragraph.append($createComposerPersonalAgentNode(pill));
       continue;
     }
     if (pill?.kind === "connect-skill") {
@@ -1053,6 +1149,18 @@ function insertSessionReferenceAtSelection(reference: SessionReferenceTokenValue
   const end = match.end + (match.node.getTextContent()[match.end] === " " ? 1 : 0);
   const selection = match.node.select(match.start, end);
   const chip = $createComposerSessionReferenceNode(reference);
+  const space = $createTextNode(" ");
+  selection.insertNodes([chip, space]);
+  space.selectEnd();
+  return true;
+}
+
+function insertPersonalAgentAtSelection(agent: PersonalAgentTokenValue, inline: boolean) {
+  const match = inline ? inlineMentionAtSelection() : mentionAtSelection();
+  if (!match || !encodePersonalAgentToken(agent)) return false;
+  const end = match.end + (match.node.getTextContent()[match.end] === " " ? 1 : 0);
+  const selection = match.node.select(match.start, end);
+  const chip = $createComposerPersonalAgentNode(agent);
   const space = $createTextNode(" ");
   selection.insertNodes([chip, space]);
   space.selectEnd();
@@ -1204,7 +1312,7 @@ function SyncPlugin(props: {
   return null;
 }
 
-function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; disabled: boolean }) {
+function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; disabled: boolean; readOnly?: boolean }) {
   const [editor] = useLexicalComposerContext();
   const onSubmitRef = useRef(props.onSubmit);
 
@@ -1213,10 +1321,11 @@ function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void |
   }, [props.onSubmit]);
 
   useEffect(() => {
+    if (props.readOnly !== undefined) editor.setEditable(!props.readOnly);
     return editor.registerCommand(
       KEY_ENTER_COMMAND,
       (event: KeyboardEvent | null) => {
-        if (props.disabled) return false;
+        if (props.disabled || props.readOnly) return false;
         if (event?.isComposing === true || event?.keyCode === 229) return false;
         if (event?.shiftKey) return false;
         const selection = $getSelection();
@@ -1227,7 +1336,7 @@ function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void |
       },
       COMMAND_PRIORITY_HIGH,
     );
-  }, [editor, props.disabled]);
+  }, [editor, props.disabled, props.readOnly]);
 
   return null;
 }
@@ -1613,6 +1722,27 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
       }, { discrete: true });
       return draft;
     },
+    insertPersonalAgentAtSelection(agent, inline = false) {
+      let draft: string | null = null;
+      editor.update(() => {
+        if (insertPersonalAgentAtSelection(agent, inline)) draft = serializePromptFromRoot();
+      }, { discrete: true });
+      return draft;
+    },
+    replaceInlineMentionWithText(replacement: string) {
+      let draft: string | null = null;
+      editor.update(() => {
+        const match = inlineMentionAtSelection();
+        if (!match) return;
+        const nextChar = match.node.getTextContent()[match.end];
+        const inserted = nextChar === " " ? replacement : `${replacement} `;
+        const selection = match.node.select(match.start, match.end);
+        selection.insertText(inserted);
+        draft = serializePromptFromRoot();
+      }, { discrete: true });
+      editor.focus();
+      return draft;
+    },
     insertFileMentionAtSelection(path: string) {
       let draft = "";
       editor.update(() => {
@@ -1753,7 +1883,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
         throw error;
       },
       editable: true,
-      nodes: [ComposerMentionNode, ComposerSlashCommandNode, ComposerSkillNode, ComposerConnectorNode, ComposerSessionReferenceNode, ComposerPastedTextNode, ComposerAttachmentNode],
+      nodes: [ComposerMentionNode, ComposerSlashCommandNode, ComposerSkillNode, ComposerConnectorNode, ComposerSessionReferenceNode, ComposerPersonalAgentNode, ComposerPastedTextNode, ComposerAttachmentNode],
       editorState: () => {
         setPrompt(props.value, props.mentions, props.pastedText, props.attachments);
       },
@@ -1786,6 +1916,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
               data-composer-editor=""
               className="min-h-6 max-h-[min(160px,30dvh)] lg:min-h-[60px] lg:max-h-[280px] w-full resize-none overflow-y-auto bg-transparent text-base leading-6 text-dls-text outline-none placeholder:text-dls-secondary lg:text-[13px] lg:leading-[1.55] [&_p]:min-h-[1.5rem] [&_p]:m-0"
               aria-placeholder={props.placeholder}
+              aria-label={props.ariaLabel}
               placeholder={<span />}
               onPaste={props.onPaste}
               onDrop={props.onDrop}
@@ -1813,7 +1944,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
           pastedText={props.pastedText}
           attachments={props.attachments}
         />
-        <SubmitPlugin onSubmit={props.onSubmit} disabled={props.submitDisabled} />
+        <SubmitPlugin onSubmit={props.onSubmit} disabled={props.submitDisabled} readOnly={props.readOnly} />
         <PasteChipPlugin onPasteText={props.onPasteText} />
         <PastedTextExpandPlugin pastedText={props.pastedText} onExpandPastedText={props.onExpandPastedText} />
         <AttachmentChipPlugin onRemoveAttachment={props.onRemoveAttachment} onExpandAttachment={props.onExpandAttachment} />

@@ -9,6 +9,8 @@ import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/ga
 import type { GatewaySelectionConflict, GatewayUsableModel } from "@openwork/types/den/gateway"
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterModelId, autoRouterModelName } from "@openwork/types/den/auto-router"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
+import { ssoModelSignInEnabled } from "./features.js"
+import { gatewayLog } from "./log.js"
 
 export type GatewayAccessScope = GatewayContext & { gatewayProviderId: typeof GatewayProviderTable.$inferSelect.id }
 export type GatewayAccessRow = {
@@ -24,11 +26,19 @@ export type LoadMemberGatewayAccess = (scope: GatewayContext) => Promise<Gateway
 type AccessDb = Pick<typeof import("./db.js").db, "select">
 
 export async function loadGatewayAccess(scope: GatewayAccessScope, executor: AccessDb): Promise<GatewayAccessRow[]> {
-  return gatewayAccessQuery(scope, executor)
+  return withoutDisabledSignIn(scope.organizationId, await gatewayAccessQuery(scope, executor))
 }
 
 export async function loadMemberGatewayAccess(scope: GatewayContext, executor: AccessDb): Promise<GatewayMemberAccessRow[]> {
-  return gatewayAccessQuery({ ...scope, gatewayProviderId: undefined }, executor)
+  return withoutDisabledSignIn(scope.organizationId, await gatewayAccessQuery({ ...scope, gatewayProviderId: undefined }, executor))
+}
+
+export async function withoutDisabledSignIn<T extends { provider: GatewayAccessProvider }>(organizationId: string, rows: T[], enabled = ssoModelSignInEnabled): Promise<T[]> {
+  if (!rows.some((row) => row.provider.litellmKeySource === "oidc")) return rows
+  if (await enabled(organizationId)) return rows
+  const kept = rows.filter((row) => row.provider.litellmKeySource !== "oidc")
+  gatewayLog.info("gateway_sso_sign_in_rows_hidden", { organization_id: organizationId, hidden: rows.length - kept.length, reason: "feature_disabled" })
+  return kept
 }
 
 export const loadMemberGatewayAccessFromDb: LoadMemberGatewayAccess = async (scope) => loadMemberGatewayAccess(scope, (await import("./db.js")).db)

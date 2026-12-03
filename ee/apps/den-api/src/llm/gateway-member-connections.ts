@@ -24,7 +24,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
       eq(GatewayProviderCredentialTable.org_membership_id, input.memberId),
       inArray(GatewayProviderCredentialTable.gateway_provider_id, providerIds),
       inArray(GatewayProviderCredentialTable.credential_set_id, sets.map((set) => set.id)),
-      inArray(GatewayProviderCredentialTable.kind, ["oauth_google", "oauth_azure", "aws_sso"]),
+      inArray(GatewayProviderCredentialTable.kind, ["oauth_google", "oauth_azure", "oauth_oidc", "aws_sso"]),
       inArray(GatewayProviderCredentialTable.status, ["active", "refresh_failed"]),
     ))
     const groups = await tx.select().from(GatewayModelGroupTable).where(and(inArray(GatewayModelGroupTable.gateway_provider_id, providerIds), eq(GatewayModelGroupTable.status, "active")))
@@ -58,6 +58,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
           && !gatewayConfigurationError(provider.provider_config, provider.settings)
         const identity = parsed?.kind === "oauth_google" ? { revision: parsed.token.googleIdentity?.authorizationRevision ?? null, account: parsed.token.googleIdentity?.emailVerified === true ? parsed.token.googleIdentity.email : null }
           : parsed?.kind === "oauth_azure" ? { revision: parsed.token.microsoftIdentity?.authorizationRevision ?? null, account: parsed.token.microsoftIdentity?.userName ?? null }
+            : parsed?.kind === "oauth_oidc" ? { revision: parsed.token.oidcIdentity?.authorizationRevision ?? null, account: parsed.token.oidcIdentity?.userName ?? null }
             : parsed?.kind === "aws_sso" ? { revision: parsed.awsSso.identity.authorizationRevision, account: parsed.awsSso.identity.userName }
               : { revision: null, account: null }
         connections.push({ providerId: provider.id, signInMethod: method, credentialSetId: set.id, providerName: provider.name, name: set.name,

@@ -1,7 +1,8 @@
-import type { Hono } from "hono"
+import { connectorResultFailure, markConnectorFailure } from "../observability/connector-outcome.js"
+import { personalAgentOperationGate } from "../personal-agents/builtin-connection.js"
 import { createInternalCapabilityConnectorHeader, createInternalMcpPrincipalHeader, INTERNAL_CAPABILITY_CONNECTOR_HEADER } from "../session.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
-import type { McpToolOperation } from "./catalog.js"
+import type { InternalApp, McpToolOperation } from "./catalog.js"
 import { requiredScopeForMethod } from "./policy.js"
 import { buildRestToolContent } from "./tool-content.js"
 
@@ -63,6 +64,7 @@ function buildInternalRequest(input: {
   toolInput: ToolInput
   principal: McpPrincipal
   nativeConnectionId?: string
+  runAgentId?: string | null
 }) {
   const path = buildPath(input.operation.path, input.toolInput.path ?? {})
   const url = new URL(path, "http://den-api.local")
@@ -80,6 +82,7 @@ function buildInternalRequest(input: {
       userId: input.principal.userId,
       organizationId: input.principal.organizationId,
       credentialId: mcpPrincipalCredentialId(input.principal),
+      agentId: input.runAgentId,
     }),
   })
   if (input.nativeConnectionId) {
@@ -110,25 +113,35 @@ export type McpOperationResult = {
 }
 
 export async function invokeMcpOperation(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   operation: McpToolOperation
   principal: McpPrincipal
   nativeConnectionId?: string
+  nativeConnectionName?: string
   toolInput: ToolInput
   includePayload?: boolean
 }): Promise<McpOperationResult> {
+  const { refusal, agentId: runAgentId } = await personalAgentOperationGate({
+    scopes: input.principal.scopes,
+    organizationId: input.principal.organizationId,
+    userId: input.principal.userId,
+    operation: input.operation,
+    toolInput: { path: input.toolInput.path, body: normalizeToolBody(input.toolInput.body) },
+    ...(input.nativeConnectionId ? { connection: { id: input.nativeConnectionId, name: input.nativeConnectionName ?? input.nativeConnectionId } } : {}),
+  })
+  if (refusal) return markConnectorFailure({ isError: true, content: [{ type: "text", text: JSON.stringify(refusal) }], payload: refusal }, "policy_block")
   const requiredScope = requiredScopeForMethod(input.operation.method)
   if (!input.principal.scopes.has(requiredScope)) {
-    return {
+    return markConnectorFailure({
       isError: true,
       content: [{ type: "text" as const, text: JSON.stringify({ error: "insufficient_mcp_scope", requiredScope }) }],
-    }
+    }, "policy_block")
   }
 
   let request: Request
   try {
-    request = buildInternalRequest(input)
+    request = buildInternalRequest({ ...input, runAgentId })
   } catch (error) {
     return {
       isError: true,
@@ -140,9 +153,13 @@ export async function invokeMcpOperation(input: {
   const contentType = response.headers.get("content-type") ?? ""
   const payload = contentType.includes("application/json") ? await response.json() : await response.text()
 
-  return {
+  const result = {
     isError: response.status >= 400,
     content: await buildRestToolContent(payload),
     ...(input.includePayload ? { payload } : {}),
   }
+  if (!input.nativeConnectionId) return result
+  const failure = connectorResultFailure(payload)
+    ?? (response.status === 401 ? "needs_reauthorization" : response.status === 504 ? "timeout" : response.status >= 502 ? "provider_error" : null)
+  return failure ? markConnectorFailure(result, failure) : result
 }

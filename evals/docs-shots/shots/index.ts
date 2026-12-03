@@ -14,6 +14,16 @@ import {
   denLegacyProviders,
   desktopCloudProviders,
 } from "./providers.ts";
+import {
+  denLiteLlmCompanySsoForm,
+  denLiteLlmCompanySsoSetupFix,
+  denLiteLlmCompanySsoSetupNew,
+  denLiteLlmCompanySsoSetupVerified,
+  memberLiteLlmCompanySsoAdminFix,
+  memberLiteLlmCompanySsoConnected,
+  memberLiteLlmCompanySsoContinue,
+  memberLiteLlmCompanySsoRetry,
+} from "./litellm-company-sso.ts";
 import { openworkWebTab } from "./web-tab.ts";
 
 export const shots: Shot[] = [
@@ -31,4 +41,12 @@ export const shots: Shot[] = [
   denLegacyProviderCustomForm,
   denLegacyProviderDetail,
   desktopCloudProviders,
+  denLiteLlmCompanySsoForm,
+  denLiteLlmCompanySsoSetupNew,
+  memberLiteLlmCompanySsoContinue,
+  memberLiteLlmCompanySsoRetry,
+  memberLiteLlmCompanySsoAdminFix,
+  denLiteLlmCompanySsoSetupFix,
+  memberLiteLlmCompanySsoConnected,
+  denLiteLlmCompanySsoSetupVerified,
 ];

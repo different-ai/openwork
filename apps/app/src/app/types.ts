@@ -106,6 +106,7 @@ export type ComposerPart =
   | { type: "file"; path: string; label?: string }
   | { type: "computer"; target: "cloud" | "desktop" }
   | { type: "session"; workspaceId: string; sessionId: string; title: string }
+  | { type: "personal-agent"; agentId: string; name: string }
   | { type: "paste"; id: string; label: string; text: string; lines: number };
 
 export type ComposerAttachment = {
@@ -410,6 +411,8 @@ export type ModelBehaviorOption = {
   description: string;
 };
 
+export type GatewayModelAuthorization = { cloudProviderId: string; credentialSetId: string };
+
 export type ModelOption = {
   providerID: string;
   modelID: string;
@@ -427,7 +430,7 @@ export type ModelOption = {
   isRecommended?: boolean;
   source?: "cloud" | "gateway" | "local";
   organizationPinOrder?: number;
-  gatewayAuthorization?: { cloudProviderId: string; credentialSetId: string };
+  gatewayAuthorization?: GatewayModelAuthorization;
 };
 
 export type SelectedSessionSnapshot = {

@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react"
+import { useState } from "react"
+import { Maximize2, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -6,33 +7,53 @@ import { t } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { useLocal } from "@/react-app/kernel/local-provider"
 import type { RemoteThreadPanelTab } from "../panel/panel-tab-store"
-import { answerRemoteThread } from "./remote-thread-actions"
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
-import { RemoteThreadAnswerCard } from "./remote-thread-answer-card"
+import { RemoteThreadAnswerSlot } from "./remote-thread-answer-card"
 import { useFollowRemoteThread, useRemoteThread, type RemoteThreadEntry } from "./remote-thread-store"
 import { REMOTE_THREAD_PAGE_MAX, REMOTE_THREAD_PAGE_SIZE, useRemoteThreadConversation } from "./use-remote-thread-conversation"
 import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
-import { RemoteTranscriptView } from "./remote-transcript-view"
+import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcript-view"
 
-export function RemoteThreadPanel({ tab }: { tab: RemoteThreadPanelTab }) {
+export function RemoteThreadPanel({ tab, onClose, onExpand }: {
+  tab: RemoteThreadPanelTab
+  onClose?: () => void
+  onExpand?: () => void
+}) {
   const entry = useRemoteThread(tab.threadKey)
   useFollowRemoteThread(entry?.start ?? null, tab.owner, null)
   if (!entry) {
-    return <div className="p-4 text-sm text-muted-foreground">{t("session.remote_task_read_failed")}</div>
+    return (
+      <div className="flex h-full flex-col bg-dls-surface">
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-dls-text">{tab.label}</span>
+          {onClose ? (
+            <Button variant="ghost" size="icon-xs" aria-label={t("session_management.close_split_view")} title={t("session_management.close_split_view")} onClick={onClose}>
+              <X />
+            </Button>
+          ) : null}
+        </div>
+        <div className="p-4 text-sm text-muted-foreground">{t("session.remote_task_read_failed")}</div>
+      </div>
+    )
   }
-  return <RemoteThreadConversation key={entry.start.key} entry={entry} />
+  return <RemoteThreadConversation key={entry.start.key} entry={entry} onClose={onClose} onExpand={onExpand} />
 }
 
-function RemoteThreadConversation({ entry }: { entry: RemoteThreadEntry }) {
-  const questionMinimizeEnabled = useDesktopFeature("questionMinimize")
+function RemoteThreadConversation({ entry, onClose, onExpand }: {
+  entry: RemoteThreadEntry
+  onClose?: () => void
+  onExpand?: () => void
+}) {
   const conversation = useRemoteThreadConversation(entry)
-  const { view, stopping, page } = conversation
+  const { view, stopping } = conversation
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-remote-thread-panel={entry.start.key} data-remote-thread-state={view.state}>
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{view.title}</span>
-        <span className="shrink-0 text-xs text-muted-foreground" data-remote-thread-computer="">{view.computer}</span>
+    <div className="flex h-full min-h-0 flex-col bg-dls-surface" data-remote-thread-panel={entry.start.key} data-remote-thread-state={view.state}>
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border bg-dls-surface px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1 text-xs">
+          <span className="max-w-36 shrink-0 truncate text-dls-secondary" data-remote-thread-computer="">{view.computer}</span>
+          <span aria-hidden="true" className="text-dls-secondary/50">/</span>
+          <span className="min-w-0 truncate font-medium text-dls-text" title={view.title}>{view.title}</span>
+        </div>
         {view.active && view.started ? (
           <Button
             variant="ghost"
@@ -44,21 +65,37 @@ function RemoteThreadConversation({ entry }: { entry: RemoteThreadEntry }) {
             {t(stopping ? "session.remote_task_stopping_short" : "session.remote_task_stop_short")}
           </Button>
         ) : null}
+        {onExpand ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("session_management.expand_side_chat")}
+            title={t("session_management.expand_side_chat")}
+            onClick={onExpand}
+          >
+            <Maximize2 />
+          </Button>
+        ) : null}
+        {onClose ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("session_management.close_split_view")}
+            title={t("session_management.close_split_view")}
+            onClick={onClose}
+          >
+            <X />
+          </Button>
+        ) : null}
       </div>
 
       <RemoteThreadTranscriptBody
         entry={entry}
         conversation={conversation}
-        className="[&_.md\:px-10]:md:px-3 [&_.md\:px-8]:md:px-2"
+        className="py-4 [&_.md\:px-10]:md:px-4 [&_.md\:px-8]:md:px-3"
       />
 
-      {view.waitingFor && page?.pending?.kind === view.waitingFor ? (
-        <RemoteThreadAnswerCard pending={page.pending} computer={view.computer} collapsible={questionMinimizeEnabled} onAnswer={(answer) => answerRemoteThread(entry, answer)} />
-      ) : view.waitingFor ? (
-        <div className="shrink-0 border-t border-border px-4 py-2 text-xs text-amber-11" data-remote-thread-waiting={view.waitingFor}>
-          {t("session.remote_task_answer_there", { computer: view.computer })}
-        </div>
-      ) : null}
+      <RemoteThreadAnswerSlot entry={entry} conversation={conversation} />
 
       <RemoteFollowUpComposer
         draft={conversation.draft}
@@ -76,11 +113,10 @@ function RemoteThreadConversation({ entry }: { entry: RemoteThreadEntry }) {
   )
 }
 
-export function RemoteThreadTranscriptBody({ entry, conversation, className, children }: {
+export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
   entry: RemoteThreadEntry
   conversation: ReturnType<typeof useRemoteThreadConversation>
   className?: string
-  children?: ReactNode
 }) {
   const local = useLocal()
   const [developerMode] = useState(() => typeof window !== "undefined" && window.localStorage.getItem("openwork.developerMode") === "1")
@@ -94,7 +130,6 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className, chi
       onScroll={(event) => conversation.onScroll(event.currentTarget)}
     >
       <div className="flex flex-col gap-3">
-        {children}
         {page && transcript.length >= limit && limit < REMOTE_THREAD_PAGE_MAX ? (
           <Button variant="ghost" size="xs" className="self-center" onClick={() => setLimit((current) => Math.min(REMOTE_THREAD_PAGE_MAX, current + REMOTE_THREAD_PAGE_SIZE))}>
             {t("session.remote_task_earlier")}
@@ -104,6 +139,8 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className, chi
           threadKey={entry.start.key}
           messages={messages}
           running={running && page !== null}
+          waiting={Boolean(view.waitingFor)}
+          runStartedAt={entry.activeSince}
           showThinking={local.prefs.showThinking}
           developerMode={developerMode}
         />

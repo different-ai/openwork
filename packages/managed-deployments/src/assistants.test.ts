@@ -70,10 +70,12 @@ test("AWS install defaults and explicit update parameters have identical assista
   }
   const url = new URL(quickCreateUrl(input))
   const params = new URLSearchParams(url.hash.split("?")[1])
-  for (const [key, value] of Object.entries({ HeadlessRunnerEnabled: "true", WorkbotEnabled: "true", SlackAssistantEnabled: "true", HeadlessModelProtocol: "anthropic", HeadlessModelBaseUrl: assistants.modelBaseUrl, HeadlessModel: assistants.model, HeadlessModelSecretArn: modelSecretArn, HeadlessComputerProvider: "freestyle", HeadlessComputerSecretArn: computerSecretArn, HeadlessComputerSnapshot: "", DaytonaApiUrl: "https://app.daytona.io/api", DaytonaTarget: "us" })) {
+  for (const [key, value] of Object.entries({ HeadlessRunnerEnabled: "true", WorkbotEnabled: "true", SlackAssistantEnabled: "true", HeadlessModelProtocol: "anthropic", HeadlessModelBaseUrl: assistants.modelBaseUrl, HeadlessModel: assistants.model, HeadlessModelSecretArn: modelSecretArn, HeadlessComputerProvider: "freestyle", HeadlessComputerSecretArn: computerSecretArn, HeadlessComputerSnapshot: "" })) {
     assert.equal(params.get(`param_${key}`) ?? quickCreateDefaults.get(key), value)
     assert.ok(updateStackCommand(input).includes(JSON.stringify({ ParameterKey: key, ParameterValue: value })))
   }
+  assert.equal([...params.keys()].some((key) => /daytona/i.test(key)), false, "no Daytona value is sent unless Daytona computers are selected")
+  assert.doesNotMatch(updateStackCommand(input), /daytona/i)
   const legacy = new URLSearchParams(new URL(quickCreateUrl({ ...input, target: awsTargetSchema.parse(target) })).hash.split("?")[1])
   assert.equal(legacy.has("param_HeadlessRunnerEnabled"), false, "legacy installer templates receive no new parameters")
   const disabled = new URLSearchParams(new URL(quickCreateUrl({ ...input, includeAssistantParameters: true, target: awsTargetSchema.parse(target) })).hash.split("?")[1])

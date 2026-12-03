@@ -19,16 +19,14 @@ import { attributeAuditRequest, auditServiceAttribution } from "../../audit/requ
 import { db } from "../../db.js"
 import { organizationFeatureEnabled, requireFeature } from "../../features.js"
 import { markFeaturesUsed } from "../../feature-usage.js"
-import { type ManagedDeploymentRelease } from "../../managed-deployments/config.js"
+import { awsRelease, gcpRelease, releaseReadiness } from "../../managed-deployments/config.js"
 import { appliedConfiguration, approvalClaimed, configurationChangeRecord, configurationView, heldByCloud, withdrawConfigurationChange, type DeploymentRow, type RunRow } from "../../managed-deployments/configuration.js"
-import { effectiveInstallerReadiness, effectiveInstallerRelease } from "../../managed-deployments/releases.js"
 import { jsonValidator, orgPermissionRoute, paramValidator, tokenRoute } from "../../middleware/index.js"
 import { jsonResponse } from "../../openapi.js"
 import { checkFixedWindowRateLimit, checkRateLimit } from "../../utils/rate-limit.js"
 import type { OrgRouteVariables } from "./shared.js"
 
 const PATH = "/v1/managed-deployments"
-const GOOGLE_CLOUD_FEATURE = "managedGoogleCloudDeployments" as const
 export const RUN_LIFETIME_MS = 3 * 60 * 60 * 1000
 const MAX_HEARTBEAT_BYTES = 16_384
 export const deploymentParam = z.object({ deploymentId: z.string().uuid() })
@@ -60,10 +58,6 @@ export function operation(summary: string, description: string, response: z.ZodT
 
 function awsTarget(row: DeploymentRow) {
   return normalizeAwsTargetForView(row.target)
-}
-
-async function releaseFor(row: DeploymentRow): Promise<ManagedDeploymentRelease | null> {
-  return row.provider === "aws" || row.provider === "gcp" ? effectiveInstallerRelease(row.provider) : null
 }
 
 export function launchDetails(row: DeploymentRow, run: RunRow, signIn: AwsSignIn | null = null) {
@@ -120,7 +114,6 @@ function gcpCloudShellUrl(projectId: string) {
 }
 
 export async function awsSignInFor(org: { organization: { id: DeploymentRow["org_id"] }; currentMember: { userId: string } }, database: typeof db | typeof db.$primary = db): Promise<AwsSignIn | null> {
-  if (!await organizationFeatureEnabled(org.organization.id, "managedDeploymentAwsSignIn", { userId: org.currentMember.userId })) return null
   const [row] = await database.select().from(ManagedDeploymentAwsSignInTable).where(eq(ManagedDeploymentAwsSignInTable.org_id, org.organization.id)).limit(1)
   if (!row) return null
   const saved = awsSignInSchema.safeParse({ portalUrl: row.portal_url, roleName: row.role_name })
@@ -134,7 +127,8 @@ async function deploymentViews(rows: DeploymentRow[], signIn: AwsSignIn | null, 
   const history = options.configuration ? await database.select().from(ManagedDeploymentRunTable).where(inArray(ManagedDeploymentRunTable.deployment_id, rows.map((row) => row.id))) : null
   const events = runIds.length ? await database.select().from(ManagedDeploymentEventTable).where(inArray(ManagedDeploymentEventTable.run_id, runIds)).orderBy(asc(ManagedDeploymentEventTable.sequence)) : []
   const health = await database.select().from(ManagedDeploymentHealthTable).where(inArray(ManagedDeploymentHealthTable.deployment_id, rows.map((row) => row.id)))
-  const [aws, gcp] = await Promise.all([effectiveInstallerRelease("aws"), effectiveInstallerRelease("gcp")])
+  const aws = awsRelease()
+  const gcp = gcpRelease()
   return rows.map((row) => {
     const run = runs.find((entry) => entry.id === row.active_run_id) ?? null
     const report = health.find((entry) => entry.deployment_id === row.id) ?? null
@@ -182,8 +176,8 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
     orgPermissionRoute("deployments.view"), requireFeature("managedDeployments"), async (c) => {
       const org = c.get("organizationContext")
       if (!org) return c.json({ error: "organization_not_found" }, 404)
-      const [aws, gcpEnabled] = await Promise.all([effectiveInstallerReadiness("aws"), organizationFeatureEnabled(org.organization.id, GOOGLE_CLOUD_FEATURE)])
-      const gcp = gcpEnabled ? await effectiveInstallerReadiness("gcp") : { provider: "gcp", available: false, version: null, reason: "feature_disabled" }
+      const aws = releaseReadiness("aws")
+      const gcp = releaseReadiness("gcp")
       return c.json(managedDeploymentConfigurationSchema.parse({
         providers: [
           aws,
@@ -191,20 +185,19 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
           gcp,
         ],
         updateMode: "approval",
-        assistantsAvailable: await organizationFeatureEnabled(org.organization.id, "managedDeploymentAssistants", { userId: org.currentMember.userId }),
+        assistantsAvailable: true,
         awsSignIn: await awsSignInFor(org),
       }))
     })
 
   app.put(`${PATH}/aws-sign-in`, operation("Save how the organization signs in to AWS", "Saves the organization's AWS access portal URL and optional role to open the console with, or removes them with awsSignIn null. Without a saved role, the portal asks the person to choose one. While saved, every AWS link (approval link, CloudShell, CloudFormation stack) opens through the portal in the deployment's own account, so an approver lands signed in to the right account. Only AWS-hosted access portal addresses are accepted.", awsSignInInputSchema, { mcp: false }),
-    orgPermissionRoute("deployments.manage"), requireFeature("managedDeployments"), requireFeature("managedDeploymentAwsSignIn"), jsonValidator(awsSignInInputSchema), async (c) => {
+    orgPermissionRoute("deployments.manage"), requireFeature("managedDeployments"), jsonValidator(awsSignInInputSchema), async (c) => {
       const org = c.get("organizationContext")
       if (!org) return c.json({ error: "organization_not_found" }, 404)
       const { awsSignIn } = c.req.valid("json")
       if (!awsSignIn) await db.delete(ManagedDeploymentAwsSignInTable).where(eq(ManagedDeploymentAwsSignInTable.org_id, org.organization.id))
       else await db.insert(ManagedDeploymentAwsSignInTable).values({ org_id: org.organization.id, portal_url: awsSignIn.portalUrl, role_name: awsSignIn.roleName ?? "" })
         .onDuplicateKeyUpdate({ set: { portal_url: awsSignIn.portalUrl, role_name: awsSignIn.roleName ?? "" } })
-      markFeaturesUsed({ organizationId: org.organization.id, memberId: org.currentMember.id, keys: ["managedDeploymentAwsSignIn"] })
       return c.json({ awsSignIn })
     })
 
@@ -213,7 +206,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       const org = c.get("organizationContext")
       if (!org) return c.json({ error: "organization_not_found" }, 404)
       const rows = await db.select().from(ManagedDeploymentTable).where(eq(ManagedDeploymentTable.org_id, org.organization.id)).limit(100)
-      return c.json({ deployments: await deploymentViews(rows, await awsSignInFor(org), new Date(), db, { configuration: org.features.managedDeploymentConfigUpdates }) })
+      return c.json({ deployments: await deploymentViews(rows, await awsSignInFor(org), new Date(), db, { configuration: true }) })
     })
 
   app.post(PATH, operation("Create a managed deployment", "Records a new installation target; nothing is launched or billed until the owner approves it in their cloud. Confirm the account/project, address and billing first. When configuration.assistantsAvailable is true, new AWS targets default to runtimeProfile gateway: Den, the native model gateway, managed runner, Workbot and Slack/Automations are included. Use that profile for new managed runtimes; explicit legacy preserves the core-only profile. Configure upstream providers and credentials in Models inside the installed Den after first sign-in, and the customer's Slack app in its Connectors. Never request or send a hosted model key, upstream endpoint or raw provider credentials here. Only computers are optional (off by default): Daytona is preferred and needs a computer snapshot; Daytona/Freestyle require the customer's plain-string Secrets Manager key ARN in this account/region and execute outside AWS. GCP retains its existing legacy flow.", managedDeploymentSchema, { mcp: true }),
@@ -221,20 +214,15 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       const org = c.get("organizationContext")
       if (!org) return c.json({ error: "organization_not_found" }, 404)
       const body = c.req.valid("json")
-      if (body.provider === "aws" && !await effectiveInstallerRelease("aws")) return c.json({ error: "release_not_configured" }, 503)
+      if (body.provider === "aws" && !awsRelease()) return c.json({ error: "release_not_configured" }, 503)
       const id = randomUUID()
       const created = await db.transaction(async (tx) => {
         if (!await organizationFeatureEnabled(org.organization.id, "managedDeployments", { database: tx, lock: "share", userId: org.currentMember.userId })) return launchError("feature_disabled", 404)
-        if (body.provider === "gcp") {
-          if (!await organizationFeatureEnabled(org.organization.id, GOOGLE_CLOUD_FEATURE, { database: tx, lock: "share" })) return launchError("feature_disabled", 404)
-          if (!await effectiveInstallerRelease("gcp")) return { error: "release_not_configured", status: 503 } as const
-        }
+        if (body.provider === "gcp" && !gcpRelease()) return { error: "release_not_configured", status: 503 } as const
         let target: Record<string, unknown> = body.target
         if (body.provider === "aws") {
-          const available = await organizationFeatureEnabled(org.organization.id, "managedDeploymentAssistants", { database: tx, lock: "share", userId: org.currentMember.userId })
-          if (!available && (body.target.runtimeProfile === "gateway" || assistantsEnabled(body.target.assistants))) return launchError("feature_disabled", 404)
           try {
-            const normalized = normalizeAwsTargetForCreate(body.target, { gatewayByDefault: available })
+            const normalized = normalizeAwsTargetForCreate(body.target, { gatewayByDefault: true })
             if (normalized.runtimeProfile === "legacy" && assistantsEnabled(normalized.assistants)) return launchError("gateway_profile_required", 400)
             target = normalized.runtimeProfile === "legacy"
               ? { accountId: normalized.accountId, region: normalized.region, route53ZoneId: normalized.route53ZoneId, network: normalized.network, ...(body.target.runtimeProfile ? { runtimeProfile: normalized.runtimeProfile } : {}) }
@@ -252,8 +240,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       if ("error" in created) return c.json({ error: created.error }, created.status)
       const [row] = await db.$primary.select().from(ManagedDeploymentTable).where(eq(ManagedDeploymentTable.id, id)).limit(1)
       if (!row) return c.json({ error: "deployment_not_found" }, 404)
-      if (row.provider === "aws" && awsTarget(row).runtimeProfile === "gateway") markFeaturesUsed({ organizationId: org.organization.id, memberId: org.currentMember.id, keys: ["managedDeploymentAssistants"] })
-      return c.json(await oneView(row, await awsSignInFor(org), { configuration: org.features.managedDeploymentConfigUpdates }))
+      return c.json(await oneView(row, await awsSignInFor(org), { configuration: true }))
     })
 
   app.delete(`${PATH}/:deploymentId`, operation("Remove a deployment that was never installed", "Deletes a deployment record that never reached the customer's cloud. Installed deployments stay tracked and answer 409.", acceptedSchema, { mcp: false }),
@@ -286,7 +273,6 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
         const [row] = await tx.select().from(ManagedDeploymentTable).where(and(eq(ManagedDeploymentTable.id, id), eq(ManagedDeploymentTable.org_id, org.organization.id))).limit(1).for("update")
         if (!row) return { error: "deployment_not_found", status: 404 } as const
         if (!await organizationFeatureEnabled(org.organization.id, "managedDeployments", { database: tx, lock: "share", userId: org.currentMember.userId })) return { error: "feature_disabled", status: 404 } as const
-        if (row.provider === "gcp" && !await organizationFeatureEnabled(row.org_id, GOOGLE_CLOUD_FEATURE, { database: tx, lock: "share" })) return launchError("feature_disabled", 404)
         if ((assistants || runtimeProfile) && row.provider !== "aws") return launchError("assistants_aws_only", 400)
         const storedTarget = row.provider === "aws" ? awsTarget(row) : null
         const changedTarget = storedTarget && (assistants || runtimeProfile) ? awsTargetSchema.safeParse({
@@ -294,9 +280,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
         }) : null
         const target = changedTarget?.success ? changedTarget.data : storedTarget
         const runtimeSettingsChanged = Boolean(changedTarget?.success && storedTarget && target && (storedTarget.runtimeProfile !== target.runtimeProfile || JSON.stringify(storedTarget.assistants) !== JSON.stringify(target.assistants)))
-        if (target && (runtimeProfile || assistants || target.runtimeProfile === "gateway" || (storedTarget && assistantsEnabled(storedTarget.assistants)))
-          && !await organizationFeatureEnabled(org.organization.id, "managedDeploymentAssistants", { database: tx, lock: "share", userId: org.currentMember.userId })) return launchError("feature_disabled", 404)
-        const release = await releaseFor(row)
+        const release = row.provider === "aws" ? awsRelease() : row.provider === "gcp" ? gcpRelease() : null
         if (!release) return { error: "release_not_configured", status: 503 } as const
         const [active] = row.active_run_id ? await tx.select().from(ManagedDeploymentRunTable).where(eq(ManagedDeploymentRunTable.id, row.active_run_id)).limit(1) : []
         const live = active && (heldByCloud(active) || (active.expires_at > now && (active.state === "awaiting_approval" || active.state === "provisioning")))
@@ -329,10 +313,9 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
         return { row: { ...row, active_run_id: runId, target: nextTarget }, run }
       })
       if ("error" in result) return c.json({ error: result.error }, result.status)
-      if (runtimeProfile || assistants || (result.row.provider === "aws" && (awsTarget(result.row).runtimeProfile === "gateway" || assistantsEnabled(awsTarget(result.row).assistants)))) markFeaturesUsed({ organizationId: org.organization.id, memberId: org.currentMember.id, keys: ["managedDeploymentAssistants"] })
       const signIn = await awsSignInFor(org, db.$primary)
       return c.json(managedDeploymentLaunchSchema.parse({
-        deployment: await oneView(result.row, signIn, { primary: true, configuration: org.features.managedDeploymentConfigUpdates }), kind: result.run.kind,
+        deployment: await oneView(result.row, signIn, { primary: true, configuration: true }), kind: result.run.kind,
         ...launchDetails(result.row, result.run, signIn),
         expiresAt: result.run.expires_at.toISOString(),
       }))
@@ -345,7 +328,7 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
       const [run] = await db.select().from(ManagedDeploymentRunTable).where(and(eq(ManagedDeploymentRunTable.id, runId), eq(ManagedDeploymentRunTable.deployment_id, deploymentId))).limit(1)
       if (!row || !run || row.active_run_id !== run.id || (row.provider !== "aws" && row.provider !== "gcp")) return c.json({ error: "deployment_not_found" }, 404)
       if (run.state !== "awaiting_approval" || run.expires_at < new Date()) return c.json({ error: "deployment_run_conflict" }, 409)
-      if (row.provider === "gcp" && !await organizationFeatureEnabled(row.org_id, GOOGLE_CLOUD_FEATURE)) return c.json({ error: "feature_disabled" }, 404)
+      if (row.provider === "gcp" && !await organizationFeatureEnabled(row.org_id, "managedDeployments")) return c.json({ error: "feature_disabled" }, 404)
       const retryAfter = await checkRateLimit(`managed-enroll:${runId}`, 10, 60_000, Date.now())
       if (retryAfter !== null) {
         c.header("Retry-After", String(retryAfter))
@@ -371,8 +354,8 @@ export function registerManagedDeploymentRoutes<T extends { Variables: OrgRouteV
         if (!deployment || deployment.active_run_id !== runId) return null
         const [current] = await tx.select().from(ManagedDeploymentRunTable).where(eq(ManagedDeploymentRunTable.id, runId)).limit(1).for("update")
         if (!current || current.state !== "awaiting_approval" || current.expires_at < new Date()) return null
-        if (deployment.provider === "gcp" && !await organizationFeatureEnabled(deployment.org_id, GOOGLE_CLOUD_FEATURE, { database: tx, lock: "share" })) return "feature_disabled" as const
-        if (current.kind === "configure" && !approvalClaimed(current) && !await organizationFeatureEnabled(deployment.org_id, "managedDeploymentConfigUpdates", { database: tx, lock: "share", userId: configurationChangeRecord(current).requestedBy.userId })) {
+        if (deployment.provider === "gcp" && !await organizationFeatureEnabled(deployment.org_id, "managedDeployments", { database: tx, lock: "share" })) return "feature_disabled" as const
+        if (current.kind === "configure" && !approvalClaimed(current) && !await organizationFeatureEnabled(deployment.org_id, "managedDeployments", { database: tx, lock: "share", userId: configurationChangeRecord(current).requestedBy.userId })) {
           await withdrawConfigurationChange(tx, deployment, current)
           return null
         }

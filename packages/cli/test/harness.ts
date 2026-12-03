@@ -4,8 +4,8 @@ import { join } from "node:path"
 import type { Io } from "../src/io.ts"
 import { main } from "../src/main.ts"
 
-export type Call = { method: string; path: string; query: string; headers: Headers; body: unknown }
-export type Reply = { status?: number; body?: unknown; text?: string; headers?: Record<string, string> }
+export type Call = { method: string; path: string; query: string; headers: Headers; body: unknown; rawBody?: Uint8Array }
+export type Reply = { status?: number; body?: unknown; text?: string; bytes?: Uint8Array; headers?: Record<string, string> }
 export type Route = (call: Call) => Reply | undefined
 
 export const ORG = { id: "organization_1", name: "Acme", slug: "acme", role: "owner", planTier: "team", memberCount: 2, isActive: true }
@@ -22,7 +22,11 @@ export const DETAILS = {
 }
 
 /** A stand-in for the API: device sign-in, the reads every command uses, and per-test routes first. */
-export function harness(options: { interactive?: boolean; env?: Record<string, string>; routes?: Route; confirm?: boolean } = {}) {
+export type Started = { program: string; args: string[]; env: Record<string, string | undefined> }
+export type Finished = { code?: number; stdout?: string[]; stderr?: string[] }
+
+export function harness(options: { interactive?: boolean; env?: Record<string, string>; routes?: Route; confirm?: boolean; exec?: (started: Started) => Finished; piped?: string; hidden?: string } = {}) {
+  const started: Started[] = []
   const calls: Call[] = []
   const out: string[] = []
   const err: string[] = []
@@ -35,13 +39,39 @@ export function harness(options: { interactive?: boolean; env?: Record<string, s
     out: (text) => out.push(text),
     err: (text) => err.push(text),
     confirm: async () => options.confirm ?? false,
+    piped: async () => options.piped ?? null,
+    hidden: async (question) => {
+      err.push(question)
+      return options.hidden ?? ""
+    },
     sleep: async () => {},
+    exec: async (program, args, execOptions) => {
+      const call = { program, args, env: execOptions.env }
+      started.push(call)
+      const finished = options.exec?.(call) ?? {}
+      const shown = [...(finished.stdout ?? []).map((text) => execOptions.out.push(text)), execOptions.out.end()].join("")
+      const failed = [...(finished.stderr ?? []).map((text) => execOptions.err.push(text)), execOptions.err.end()].join("")
+      if (shown) out.push(shown)
+      if (failed) err.push(failed)
+      return finished.code ?? 0
+    },
     fetch: async (input, init) => {
       const url = new URL(String(input))
-      const call: Call = { method: init?.method ?? "GET", path: url.pathname, query: url.search, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined }
+      const headers = new Headers(init?.headers)
+      let body: unknown = undefined
+      let rawBody: Uint8Array | undefined = undefined
+      if (init?.body instanceof Uint8Array) {
+        rawBody = new Uint8Array(init.body)
+      } else if (init?.body !== undefined && init?.body !== null) {
+        body = JSON.parse(String(init.body))
+      }
+      const call: Call = { method: init?.method ?? "GET", path: url.pathname, query: url.search, headers, body, ...(rawBody ? { rawBody } : {}) }
       calls.push(call)
       const reply = options.routes?.(call) ?? builtIn(call)
-      return new Response(reply.text ?? (reply.body === undefined ? null : JSON.stringify(reply.body)), { status: reply.status ?? 200, headers: reply.headers })
+      const responseBody = reply.bytes !== undefined
+        ? new Uint8Array(reply.bytes)
+        : reply.text ?? (reply.body === undefined ? null : JSON.stringify(reply.body))
+      return new Response(responseBody, { status: reply.status ?? 200, headers: reply.headers })
     },
   }
   function builtIn(call: Call): Reply {
@@ -59,5 +89,5 @@ export function harness(options: { interactive?: boolean; env?: Record<string, s
   }
   const run = (...argv: string[]) => main(argv, io)
   const sent = (method: string, path: string) => calls.filter((call) => call.method === method && call.path === path)
-  return { io, calls, out, err, run, sent, configDir, profilesPath: join(configDir, "profiles.json") }
+  return { io, calls, out, err, run, sent, started, configDir, profilesPath: join(configDir, "profiles.json") }
 }

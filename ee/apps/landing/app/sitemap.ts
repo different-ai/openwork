@@ -6,7 +6,9 @@ const BASE_URL = "https://openworklabs.com";
 const paths: { path: string; priority: number }[] = [
   { path: "/", priority: 1 },
   { path: "/alternatives/claude-cowork", priority: 0.9 },
+  { path: "/alternatives/claude-desktop", priority: 0.9 },
   { path: "/alternatives/claude-cowork-3p", priority: 0.8 },
+  { path: "/alternatives/open-source-claude", priority: 0.8 },
   { path: GUIDES_PATH, priority: 0.8 },
   ...guides.map((guide) => ({ path: guidePath(guide), priority: 0.8 })),
   { path: "/glm-5.2", priority: 0.8 },
@@ -17,6 +19,7 @@ const paths: { path: string; priority: number }[] = [
   { path: "/dashboard", priority: 0.8 },
   { path: "/download", priority: 0.7 },
   { path: "/enterprise", priority: 0.7 },
+  { path: "/bring-to-your-team", priority: 0.6 },
   { path: "/shadow-ai", priority: 0.8 },
   { path: "/ai-governance", priority: 0.8 },
   { path: "/sovereign-ai", priority: 0.8 },

@@ -1,8 +1,10 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies"
 import { and, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { MemberTable, OrganizationTable, WorkerTable } from "@openwork-ee/den-db/schema"
 import { ManagedModelsPolicyError, readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import { db } from "./db.js"
 import { updateOrganizationMetadata } from "./organization-metadata.js"
+import { peopleMemberCondition } from "./setup-agent-members.js"
 
 export const DEFAULT_ORGANIZATION_LIMITS = {
   members: 5,
@@ -34,6 +36,7 @@ type OrganizationId = typeof OrganizationTable.$inferSelect.id
 export type OrganizationMetadata = {
   limits: OrganizationLimits
   seatsFreeAdditional?: number
+  desktopUpdateMode?: DesktopUpdateMode
   allowedDesktopVersions?: string[]
   requireSso?: boolean
   restrictDomainToSso?: boolean
@@ -165,7 +168,7 @@ async function countOrganizationMembers(organizationId: OrganizationId) {
   const rows = await db
     .select({ count: sql<number>`count(*)` })
     .from(MemberTable)
-    .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
+    .where(and(eq(MemberTable.organizationId, organizationId), peopleMemberCondition()))
 
   return Number(rows[0]?.count ?? 0)
 }

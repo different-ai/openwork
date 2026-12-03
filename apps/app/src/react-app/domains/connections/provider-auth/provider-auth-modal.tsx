@@ -142,6 +142,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const returnProviderIdRef = useRef<string | null>(null);
   const previousViewRef = useRef(view);
   const providerPollRef = useRef<number | null>(null);
+  const providerPollsInFlight = useRef(0);
   const oauthAutoPollRef = useRef<number | null>(null);
   const oauthCodeCopiedResetRef = useRef<number | null>(null);
   const autoOpenedPreferredProviderIdRef = useRef<string | null>(null);
@@ -437,12 +438,14 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   const pollProviders = async () => {
     const id = activeProviderId;
-    if (!id || pollingBusy) return;
+    if (!id || providerPollsInFlight.current > 0) return;
+    providerPollsInFlight.current += 1;
     setPollingBusy(true);
     try {
       await props.onRefreshProviders?.();
     } finally {
-      setPollingBusy(false);
+      providerPollsInFlight.current -= 1;
+      setPollingBusy(providerPollsInFlight.current > 0);
     }
     if ((props.connectedProviderIds ?? []).includes(id)) {
       handleClose();

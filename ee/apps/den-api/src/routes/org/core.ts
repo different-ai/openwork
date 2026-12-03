@@ -1,8 +1,11 @@
+import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
+import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
+import { WorkspaceLimitReachedError, recordWorkspaceLimitReached, workspaceLimitReachedSchema } from "../../workspace-create-limit.js"
 import { deploymentCapabilitiesSchema } from "@openwork/types/den/deployment-capabilities"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { OrganizationTable, ScimProviderTable, SsoConnectionTable } from "@openwork-ee/den-db/schema"
+import { OrganizationTable, SandboxOrganizationTable, ScimProviderTable, SsoConnectionTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
@@ -28,6 +31,8 @@ import { jsonValidator, memberPermissionsForOrganizationContext, orgMemberRoute,
 import { sortedPermissionKeys } from "../../permissions/effective.js"
 import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import { validateInvitationAcceptVerification } from "../../organization-join-verification.js"
+import { desktopUpdateModeSchema } from "@openwork/types/den/desktop-policies"
+import { roleIncludesPrivileged } from "../../organization-member-guards.js"
 import { normalizeOrganizationMetadata } from "../../organization-limits.js"
 import { workbotOrigin } from "../../workbot/config.js"
 import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
@@ -58,6 +63,7 @@ const createOrganizationSchema = z.object({
 const updateOrganizationSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   allowedEmailDomains: z.array(z.string().trim().min(1).max(255)).max(100).nullable().optional(),
+  desktopUpdateMode: desktopUpdateModeSchema.optional(),
   allowedDesktopVersions: z.array(z.string().trim().min(1).max(32)).max(200).nullable().optional(),
   requireSso: z.boolean().optional(),
   restrictDomainToSso: z.boolean().optional(),
@@ -68,7 +74,7 @@ const updateOrganizationSchema = z.object({
   brandLogoUrl: z.string().url().max(2048).nullable().optional(),
   brandIconUrl: z.string().url().max(2048).nullable().optional(),
   brandAccentColor: z.string().trim().min(1).max(32).nullable().optional(),
-}).strict().refine((value) => value.name !== undefined || value.allowedEmailDomains !== undefined || value.allowedDesktopVersions !== undefined || value.requireSso !== undefined || value.restrictDomainToSso !== undefined || value.sessionLengthHours !== undefined || value.maxSessionLengthDays !== undefined || value.adminReauthMinutes !== undefined || value.brandAppName !== undefined || value.brandLogoUrl !== undefined || value.brandIconUrl !== undefined || value.brandAccentColor !== undefined, {
+}).strict().refine((value) => value.name !== undefined || value.allowedEmailDomains !== undefined || value.allowedDesktopVersions !== undefined || value.desktopUpdateMode !== undefined || value.requireSso !== undefined || value.restrictDomainToSso !== undefined || value.sessionLengthHours !== undefined || value.maxSessionLengthDays !== undefined || value.adminReauthMinutes !== undefined || value.brandAppName !== undefined || value.brandLogoUrl !== undefined || value.brandIconUrl !== undefined || value.brandAccentColor !== undefined, {
   message: "Provide at least one organization field to update.",
 })
 
@@ -304,6 +310,10 @@ export type UpdateOrganizationInput = z.infer<typeof updateOrganizationSchema>
 
 export async function updateOrganizationAction(c: ResourceActionContext, payload: ResourceOrganizationContext, input: UpdateOrganizationInput) {
 
+      if (input.desktopUpdateMode !== undefined && !roleIncludesPrivileged(payload.currentMember.role)) {
+        return c.json({ error: "forbidden", message: "Only organization admins can change desktop update mode." }, 403)
+      }
+
       const normalizedDomains: { domains: string[] | null | undefined; invalidDomains: string[] } = input.allowedEmailDomains === undefined
         ? { domains: undefined, invalidDomains: [] }
         : normalizeAllowedEmailDomains(input.allowedEmailDomains)
@@ -364,6 +374,7 @@ export async function updateOrganizationAction(c: ResourceActionContext, payload
         name: input.name,
         allowedEmailDomains: normalizedDomains.domains,
         allowedDesktopVersions: input.allowedDesktopVersions,
+        desktopUpdateMode: input.desktopUpdateMode,
         requireSso: input.requireSso,
         restrictDomainToSso: input.restrictDomainToSso,
         sessionLengthHours: input.sessionLengthHours,
@@ -402,7 +413,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         201: jsonResponse("Organization created successfully.", organizationResponseSchema),
         400: jsonResponse("The organization creation request body was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to create an organization.", unauthorizedSchema),
-        403: jsonResponse("API keys cannot create organizations.", forbiddenSchema),
+        403: jsonResponse("API keys cannot create organizations, or the person reached their workspace limit.", forbiddenSchema.or(workspaceLimitReachedSchema)),
         409: jsonResponse("Organization creation is disabled in single-org mode.", singleOrgModeSchema),
       },
     }),
@@ -419,10 +430,15 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
     const user = c.get("user")
     const input = c.req.valid("json")
 
-    const organizationId = await createOrganizationForUser({
-      userId: normalizeDenTypeId("user", user.id),
-      name: input.name,
-    })
+    const userId = normalizeDenTypeId("user", user.id)
+    let organizationId: Awaited<ReturnType<typeof createOrganizationForUser>>
+    try {
+      organizationId = await createOrganizationForUser({ userId, name: input.name, enforceCreateLimit: true })
+    } catch (error) {
+      if (!(error instanceof WorkspaceLimitReachedError)) throw error
+      await recordWorkspaceLimitReached({ requestId: c.get("requestId"), method: "POST", route: "/v1/org", userId })
+      return c.json(error.body, 403)
+    }
 
     await setRequestActiveOrganization(c, organizationId)
 
@@ -439,6 +455,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/orgs/invitations/preview",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       security: [],
       summary: "Preview organization invitation",
@@ -468,6 +485,8 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/orgs/invitations/accept",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Invitations"],
       security: [{ bearerAuth: [] }],
       summary: "Accept organization invitation",
@@ -570,15 +589,16 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Update organization",
-      description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs.",
+      description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs. Only OpenWork Desktop versions with IT-managed updates support enforce desktopUpdateMode; older versions keep updating themselves.",
       responses: {
         200: jsonResponse("Organization updated successfully.", organizationResponseSchema),
         400: jsonResponse("The organization update request body was invalid, contained malformed email domains, or contained an invalid brand icon URL.", updateOrganizationBadRequestSchema),
         401: jsonResponse("The caller must be signed in to update an organization.", unauthorizedSchema),
         402: jsonResponse("Enabling enforced SSO or desktop version controls requires an Enterprise plan.", enterprisePlanRequiredSchema),
-        403: jsonResponse("The caller does not have permission to update the requested organization fields.", forbiddenSchema),
+        403: jsonResponse("The caller does not have permission to update the requested organization fields. Changing desktopUpdateMode requires an organization admin.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
         409: jsonResponse("requiring SSO needs the caller's session to have signed in through this organization's SSO.", z.object({ error: z.literal("sso_session_required"), message: z.string(), signInPath: z.string(), signInUrl: z.string().url() })),
       },
@@ -687,9 +707,28 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
     },
   )
 
+  app.get("/v1/org/sandbox-status", describeRoute({
+    "x-mcp": true,
+    tags: ["Organizations"], summary: "Get the current organization's sandbox trial status",
+    description: "Returns the sandbox lifecycle state for the signed-in member. A null state means the organization has no sandbox notice.",
+    responses: {
+      200: jsonResponse("Sandbox status for the active organization.", memberSandboxStatusSchema),
+      401: jsonResponse("Sign-in required.", unauthorizedSchema),
+      404: jsonResponse("Organization unavailable.", notFoundSchema),
+    },
+  }), orgMemberRoute(), async c => {
+    c.header("Cache-Control", "no-store")
+    const { organization, features } = c.get("organizationContext")
+    if (!features.endedSandboxNotice) return c.json({ state: null })
+    const [row] = await db.select({ expiresAt: SandboxOrganizationTable.expiresAt, closedAt: SandboxOrganizationTable.closedAt })
+      .from(SandboxOrganizationTable).where(eq(SandboxOrganizationTable.organizationId, organization.id)).limit(1)
+    return c.json({ state: row ? sandboxState(row) : null })
+  })
+
   app.get(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get active organization",
       description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships.",

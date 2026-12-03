@@ -1,6 +1,9 @@
 import { FAST_DEFAULT_VARIANT, fastVariantId } from "@openwork/types/cloud-model-fast";
 import type { ModelOption } from "@/app/types";
+import { nameWords, normalizeSearchText as normalize, wordScore } from "@/react-app/kernel/fuzzy-words";
 import { isAutoModel, modelTitle } from "./model-catalog";
+
+export { nameWords, wordScore };
 
 export type ModelSearchIntent = { fast?: true; effort?: string };
 
@@ -32,56 +35,6 @@ const FAMILIES: Record<string, readonly string[]> = {
   mistral: ["mistral", "codestral", "devstral"], xai: ["grok"], deepseek: ["deepseek"],
 };
 
-const normalize = (value: string) => value.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
-
-export function nameWords(value: string): string[] {
-  return normalize(value).split(/[\s/_:()[\],]+|-(?!\d)|(?<=[a-z])-(?=\d)/).flatMap((word) => {
-    const trimmed = word.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
-    if (!trimmed) return [];
-    const parts = trimmed.match(/[a-z]+|\d+(?:\.\d+)*/g) ?? [];
-    return parts.length > 1 ? [trimmed, ...parts] : [trimmed];
-  });
-}
-
-function editDistance(a: string, b: string, limit: number): number {
-  if (Math.abs(a.length - b.length) > limit) return limit + 1;
-  let older: number[] = [];
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i];
-    for (let j = 1; j <= b.length; j++) {
-      let value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) value = Math.min(value, older[j - 2] + 1);
-      current.push(value);
-    }
-    if (Math.min(...current) > limit) return limit + 1;
-    older = previous;
-    previous = current;
-  }
-  return previous[b.length];
-}
-
-function isSubsequence(query: string, word: string) {
-  let index = 0;
-  for (const char of word) if (char === query[index]) index++;
-  return index === query.length;
-}
-
-export function wordScore(query: string, word: string): number {
-  if (query === word) return 100;
-  if (/\d/.test(query)) {
-    return word.startsWith(query) && (word.length === query.length || word[query.length] === ".") ? 85 : 0;
-  }
-  if (word.startsWith(query)) return query.length >= 2 || word.length <= 3 ? 80 : 50;
-  if (query.length < 3) return 0;
-  if (word.includes(query)) return 55;
-  const limit = query.length >= 8 ? 2 : query.length >= 4 ? 1 : 0;
-  if (limit && editDistance(query, word, limit) <= limit) return 60;
-  if (limit && word.length > query.length && editDistance(query, word.slice(0, query.length), limit) <= limit) return 50;
-  if (query.length >= 4 && isSubsequence(query, word)) return 40;
-  return 0;
-}
-
 function bestScore(query: string, words: Iterable<string>) {
   let best = 0;
   for (const word of words) best = Math.max(best, wordScore(query, word));
@@ -90,7 +43,7 @@ function bestScore(query: string, words: Iterable<string>) {
 
 type ProviderHint = { key: string; label: string; ids: Set<string>; words: Set<string> };
 
-function providerIndex(options: readonly ModelOption[], scoped: boolean): ProviderHint[] {
+function providerIndex(options: readonly ModelOption[]): ProviderHint[] {
   const hints = new Map<string, ProviderHint>();
   const add = (key: string, label: string, words: readonly string[], id?: string) => {
     const hint = hints.get(key) ?? { key, label, ids: new Set<string>(), words: new Set<string>() };
@@ -102,14 +55,12 @@ function providerIndex(options: readonly ModelOption[], scoped: boolean): Provid
   for (const option of options) {
     const label = option.description?.trim() || option.providerID;
     const words = [...nameWords(option.providerID), ...nameWords(label)];
-    if (scoped) {
-      const known = Object.keys(KNOWN_PROVIDERS).filter((key) => words.includes(key)
-        || normalize(KNOWN_PROVIDERS[key]) === normalize(label)
-        || (key === "openwork" && isAutoModel(option)));
-      if (known.length) {
-        for (const key of known) add(key, KNOWN_PROVIDERS[key], [], option.providerID);
-        continue;
-      }
+    const known = Object.keys(KNOWN_PROVIDERS).filter((key) => words.includes(key)
+      || normalize(KNOWN_PROVIDERS[key]) === normalize(label)
+      || (key === "openwork" && isAutoModel(option)));
+    if (known.length) {
+      for (const key of known) add(key, KNOWN_PROVIDERS[key], [], option.providerID);
+      continue;
     }
     const key = isAutoModel(option) || option.providerID === "openwork" ? "openwork"
       : Object.keys(KNOWN_PROVIDERS).find((known) => words.includes(known) || normalize(KNOWN_PROVIDERS[known]) === normalize(label)) ?? normalize(label);
@@ -130,15 +81,14 @@ function matchProvider(word: string, hints: readonly ProviderHint[]): ProviderHi
   return best?.hint;
 }
 
-export function searchModels(options: readonly ModelOption[], query: string, settings: { providerFilterSyncFix?: boolean } = {}): ModelSearchResult {
-  const scoped = settings.providerFilterSyncFix === true;
+export function searchModels(options: readonly ModelOption[], query: string): ModelSearchResult {
   const typed = normalize(query).split(/[\s,]+/).map((word) => word.replace(/^[^a-z0-9]+|[^a-z0-9.]+$/g, "")).filter(Boolean);
   const indexed = options.filter((option) => !option.disabled).map((option) => {
     const title = modelTitle(option);
     return { option, title, words: new Set([...nameWords(title), ...nameWords(option.modelID)]) };
   });
   const allWords = new Set(indexed.flatMap((entry) => [...entry.words]));
-  const hints = providerIndex(indexed.map((entry) => entry.option), scoped);
+  const hints = providerIndex(indexed.map((entry) => entry.option));
   const intent: ModelSearchIntent = {};
   const modelWords: string[] = [];
   const optionalWords: string[] = [];
@@ -173,10 +123,10 @@ export function searchModels(options: readonly ModelOption[], query: string, set
       if (value > 0) matched++;
       score += value;
     }
-    if (scoped ? matched !== modelWords.length : modelWords.length > 0 && matched === 0) continue;
+    if (matched !== modelWords.length) continue;
     for (const word of optionalWords) if (bestScore(word, entry.words) >= 80) score += 15;
     const providerHits = providers.filter((hint) => servedBy(hint, entry)).length;
-    if (scoped ? providerHits !== providers.length : modelWords.length === 0 && providers.length > 0 && providerHits === 0) continue;
+    if (providerHits !== providers.length) continue;
     const complete = matched === modelWords.length;
     const honoured = intent.fast || intent.effort ? resolveSearchIntent(entry.option, intent).applied.length : 0;
     score += (complete ? 1_000 : matched * 100) + providerHits * 300 + honoured * 150 - entry.title.length / 100;
@@ -185,7 +135,7 @@ export function searchModels(options: readonly ModelOption[], query: string, set
   matches.sort((a, b) => b.score - a.score);
   return {
     matches, intent, modelWords,
-    ...(scoped && providerWords.length ? { providerQuery: providerWords.join(" ") } : {}),
+    ...(providerWords.length ? { providerQuery: providerWords.join(" ") } : {}),
     ...(providers.length ? { provider: {
       label: providers.map((hint) => hint.label).join(" "),
       found: matches.some((match) => match.complete && match.preferredProvider),

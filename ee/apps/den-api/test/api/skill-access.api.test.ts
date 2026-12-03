@@ -2,7 +2,7 @@
  * Skill access over MCP: a member without access cannot list, find or load a
  * plugin's skill; once given access they can; and they cannot share it on
  * or change it.
- * Ported from evals/core/den-manage-plugins.e2e.test.ts ("Omar's agent loads
+ * Ported from evals/core/den-manage-plugins.e2e.test.ts ("a member's agent loads
  * the skill") and evals/specs/skill-grant-access.test.ts.
  */
 import assert from "node:assert/strict"

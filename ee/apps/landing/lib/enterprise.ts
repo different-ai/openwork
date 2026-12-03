@@ -7,7 +7,7 @@ export const enterpriseFaq = [
   {
     question: "Which agents work with the AI gateway?",
     answer:
-      "OpenWork and OpenCode with the opencode-openwork plugin can use your organization's AI gateway models. Claude Code, Codex, and Cursor can access shared skills and connections through the MCP gateway. AI gateway model integration for those clients is in progress. Connecting an MCP server alone does not route a client's model traffic."
+      "OpenWork and OpenCode with the opencode-openwork plugin can use your organization's AI gateway models. Claude Code, Codex, and Cursor can access shared skills and connections through the MCP gateway, and can use the same models with an AI Gateway API key that each person creates once an admin allows 3rd party tools. Connecting an MCP server alone does not route a client's model traffic."
   },
   {
     question: "Can we use AWS Bedrock and our identity provider?",
@@ -17,7 +17,7 @@ export const enterpriseFaq = [
   {
     question: "Does company data leave the employee's computer?",
     answer:
-      "In the local desktop model-gateway setup, files and the workspace stay on the employee's computer. Prompts, responses, and file content included as model context travel through the gateway to the selected model provider. Local-first does not mean remote inference never sees company data. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows to review."
+      "In the desktop model-gateway setup, files and the workspace stay on the employee's computer. Prompts, responses, and file content included as model context travel through the gateway to the selected model provider. Remote inference sees the company data in that context. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows to review."
   },
   {
     question: "How would an enterprise rollout work?",
@@ -27,6 +27,6 @@ export const enterpriseFaq = [
   {
     question: "Can we self-host or use a managed deployment?",
     answer:
-      "OpenWork offers a local-first desktop app, an organizational control plane, and self-hosted deployment options. Discuss managed private deployment requirements with the team, or review the source and deployment documentation. The right setup depends on your infrastructure, identity provider, approved model providers, and operational responsibilities."
+      "OpenWork offers a desktop app, an organizational control plane, and self-hosted deployment options. Discuss managed private deployment requirements with the team, or review the source and deployment documentation. The right setup depends on your infrastructure, identity provider, approved model providers, and operational responsibilities."
   }
 ];

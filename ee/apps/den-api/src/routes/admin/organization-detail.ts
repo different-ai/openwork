@@ -24,7 +24,7 @@ async function organizationDetail(id: typeof OrganizationTable.$inferSelect.id, 
   const [organization] = await db.select({ id: OrganizationTable.id, name: OrganizationTable.name, slug: OrganizationTable.slug, metadata: OrganizationTable.metadata, createdAt: OrganizationTable.createdAt })
     .from(OrganizationTable).where(eq(OrganizationTable.id, id)).limit(1)
   if (!organization) return null
-  const scope = and(eq(MemberTable.organizationId, id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false))
+  const scope = and(eq(MemberTable.organizationId, id), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false), isNull(MemberTable.sponsorMemberId))
   const pattern = `%${sanitizeAdminSearchForLike(request.search)}%`
   const filter = and(scope, request.search ? sql`(lower(${AuthUserTable.name}) like ${pattern} escape '|' or lower(${AuthUserTable.email}) like ${pattern} escape '|' or lower(${MemberTable.role}) like ${pattern} escape '|')` : undefined)
   const [members, totals, matching] = await Promise.all([
@@ -71,6 +71,7 @@ export function registerAdminOrganizationDetailRoutes<T extends { Variables: Aut
     const insights = section === "insights"
     app.get(`/v1/admin/organizations/:organizationId${section === "members" ? "" : `/${section}`}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["Admin"], summary: insights ? "Get organization activity, people and model insights" : usage ? "Get organization usage and a bounded member page" : "Get an organization and a bounded member page",
         description: insights ? "Returns two 30-day UTC usage periods, 30 daily totals, at most eight people and eight models ranked by requests. Adoption counts current non-setup memberships with recorded gateway use. Totals include historical members, preserve unknown accounting coverage and never read prompts or conversation content." : usage ? "Returns the organization's last 30 UTC days of gateway usage, with requests, reported tokens, recorded cost and accounting coverage. Member usage is bounded to the requested member page; organization totals include all members, including removed members. Raw and retained usage use the same accounting as the organization dashboard." : "Returns organization identity, the resolved plan (tier, who pays, users and the user limit every join path enforces, optional end date), and active memberships. Members are searched and paginated on the server. Does not calculate usage or resolve feature maps.",
         responses: {

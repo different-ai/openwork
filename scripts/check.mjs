@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// The required PR checks that need no database or packaging, run locally:
-// `pnpm check`. The pre-push hook runs it, and CI ("Quick check") runs the
-// same commands, so a red check is found here before a push instead of after.
+// The required PR checks that need no packaging, run locally: `pnpm check`.
+// The pre-push hook runs it, and CI ("Quick check") runs the same commands, so
+// a red check is found here before a push instead of after. api-contract also
+// needs local MySQL and is skipped without it; the API Contract workflow runs
+// the same lint after a merge to dev.
 //
 // Usage: node scripts/check.mjs [--list] [name ...]
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { contractDatabaseUnavailable } from "./den-contract-database.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17,6 +20,46 @@ export const CHECKS = [
     name: "typecheck",
     command: ["node", ".github/scripts/typecheck-shipped.mjs", "--all"],
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
+  },
+  {
+    name: "desktop-packaging-order",
+    command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs"],
+    fix: "Build the embedded server's runtime dependencies before staging them for packaging.",
+  },
+  {
+    name: "desktop-electron",
+    command: [
+      "node",
+      "--test",
+      "apps/desktop/electron/media-permissions.test.mjs",
+      "apps/desktop/electron/floating-view-window.test.mjs",
+      "apps/desktop/electron/context-menu.test.mjs",
+      "apps/desktop/electron/client-certificates.test.mjs",
+      "apps/desktop/electron/desktop-analytics.test.mjs",
+      "apps/desktop/electron/computer-diagnostics.test.mjs",
+      "scripts/release/verify-macos-manifest-min-os.test.mjs",
+    ],
+    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+  },
+  {
+    name: "desktop-update-policy-contract",
+    command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
+    fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
+  },
+  {
+    name: "desktop-updater",
+    command: ["pnpm", "--dir", "apps/desktop", "test:updater"],
+    fix: "Restore desktop updater enforcement for managed policy, activation grace and native update boundaries.",
+  },
+  {
+    name: "desktop-update-cache",
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--conditions=development", "--test", "test/desktop-update-mode-cache.test.ts"],
+    fix: "Restore authenticated policy refresh and offline fallback behavior across session and organization changes.",
+  },
+  {
+    name: "desktop-updater-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/electron-updater-managed.test.tsx", "tests/electron-updater-check-now.test.ts", "tests/electron-updater-install-policy.test.ts"],
+    fix: "Restore the renderer's managed and pending states, update checks, and restart controls.",
   },
   {
     name: "demo-desktops-types",
@@ -30,8 +73,13 @@ export const CHECKS = [
   },
   {
     name: "browser-secrets",
-    command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs"],
+    command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs", "apps/desktop/electron/private-value-standing.test.mjs"],
     fix: "Fix the secret isolation, approval or redaction regression above before enabling browser secret handles or private values.",
+  },
+  {
+    name: "computer-local-diagnostics",
+    command: ["node", "--conditions=development", "--test", "apps/desktop/electron/computer-local-diagnostics.test.mjs"],
+    fix: "Fix the computer-use log regression above; never let a helper line that is not a declared event reach the file.",
   },
   {
     name: "node-source-imports",
@@ -73,6 +121,12 @@ export const CHECKS = [
     name: "prose-habits",
     command: ["node", "scripts/check-prose-habits.mjs"],
     fix: "Rewrite the flagged markdown line as the message says. Code blocks and inline code are not checked.",
+  },
+  {
+    name: "api-contract",
+    command: ["node", "scripts/check-api-contract.mjs"],
+    unavailable: () => contractDatabaseUnavailable(),
+    fix: "Fix the new API lint findings above (docs/api-style.md), or document a deliberate exception in .spectral.yaml overrides. Never raise the baseline.",
   },
   {
     name: "spec-lint",
@@ -125,7 +179,7 @@ async function main(argv) {
   const selected = selectChecks(argv.filter((arg) => !arg.startsWith("--")));
   const runnable = [];
   for (const check of selected) {
-    const reason = skipReason(check);
+    const reason = skipReason(check) ?? (check.unavailable ? await check.unavailable() : null);
     if (reason) console.log(`skip ${check.name}: ${reason}; CI still runs it.`);
     else runnable.push(check);
   }

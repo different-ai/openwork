@@ -71,7 +71,7 @@ export const automationCalendarScheduleSchema = z.object({
   }).strict().default({ withExternalAttendees: false }),
 }).describe("Runs offsetMinutes (negative is before) from the start or end of each meeting on the owner's primary Google Calendar: timed meetings they accepted or organize, with someone else invited. Cloud Automations only; needs Google Calendar connected and the organization's before-and-after-meeting Automations.")
 
-export const automationScheduleSchema = z.discriminatedUnion("kind", [
+export const scheduledAutomationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("once"), timezone: timezoneSchema, at: timestampSchema }),
   z.object({
     kind: z.literal("daily"),
@@ -88,6 +88,11 @@ export const automationScheduleSchema = z.discriminatedUnion("kind", [
   }),
   automationIntervalScheduleSchema,
   automationCalendarScheduleSchema,
+])
+
+export const automationScheduleSchema = z.discriminatedUnion("kind", [
+  ...scheduledAutomationSchema.options,
+  z.object({ kind: z.literal("event") }).strict(),
 ])
 /**
  * Why a run starts: a clock schedule or, for `calendar`, a moment around each
@@ -116,7 +121,7 @@ export const AUTOMATION_LEGACY_SCHEDULE_KINDS = ["once", "daily", "weekly"] as c
 export const AUTOMATION_SCHEDULE_KINDS_HEADER = "x-openwork-automation-schedule-kinds" as const
 
 function isAutomationScheduleKind(value: string): value is AutomationScheduleKind {
-  return AUTOMATION_SCHEDULE_KINDS.some((kind) => kind === value)
+  return value === "event" || AUTOMATION_SCHEDULE_KINDS.some((kind) => kind === value)
 }
 
 /**
@@ -249,6 +254,7 @@ export const automationSchema = z.object({
   latestSuccessfulRunId: idSchema.nullable().optional(),
   latestSuccessfulResult: z.unknown().optional(),
   needsAttentionReason: automationNeedsAttentionReasonSchema.nullable(),
+  agentId: idSchema.nullable().optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   archivedAt: nullableTimestampSchema,
@@ -275,6 +281,7 @@ export const automationRevisionSchema = z.object({
   action: automationActionSchema.optional(),
   executionTarget: z.enum(["desktop", "cloud"]).optional(),
   workspaceId: automationWorkspaceIdSchema.nullable().optional(),
+  agentRevisionId: idSchema.nullable().optional(),
   maximumRuntimeMs: z.number().int().min(10_000).max(60 * 60 * 1_000),
   digest: z.string().trim().min(16).max(128),
   createdAt: timestampSchema,
@@ -363,6 +370,8 @@ export const REMOTE_SESSION_ACCESS_RUNNER_CAPABILITY = "remote_session_access_v1
  * allowed.
  */
 export const REMOTE_SESSION_CHOICE_RUNNER_CAPABILITY = "remote_session_choice_v1"
+/** The runner can claim shell commands scoped to its shared sandbox folders. */
+export const COMPUTER_SHELL_RUNNER_CAPABILITY = "computer_shell_v1"
 export const AUTOMATION_MODEL_ATTENTION_CAPABILITY_HEADER = "x-openwork-automation-model-attention" as const
 export const automationDesktopRunnerCapabilitySchema = z.enum([
   AUTOMATION_MODEL_ATTENTION_CAPABILITY,
@@ -373,6 +382,7 @@ export const automationDesktopRunnerCapabilitySchema = z.enum([
   REMOTE_SESSION_ANSWER_RUNNER_CAPABILITY,
   REMOTE_SESSION_ACCESS_RUNNER_CAPABILITY,
   REMOTE_SESSION_CHOICE_RUNNER_CAPABILITY,
+  COMPUTER_SHELL_RUNNER_CAPABILITY,
 ])
 /**
  * Released Dens accept at most five capabilities and answer 400 to more, so a
@@ -736,6 +746,7 @@ export const remoteSessionCommandSessionReportSchema = z.object({
   messageCount: z.number().int().min(0).optional(),
   latestStep: z.string().max(REMOTE_SESSION_LATEST_STEP_MAX_LENGTH).nullable().optional(),
   pending: remoteSessionPendingSchema.nullable().optional(),
+  tail: z.lazy(() => remoteSessionReadResultSchema).nullable().optional(),
   observedAt: timestampSchema,
 })
 export type RemoteSessionCommandSessionReport = z.infer<typeof remoteSessionCommandSessionReportSchema>
@@ -1172,6 +1183,7 @@ export const automationProposalSchema = z.object({
 export type AutomationProposal = z.infer<typeof automationProposalSchema>
 
 export const updateAutomationSchema = z.object({
+  maximumRuntimeMs: automationRevisionSchema.shape.maximumRuntimeMs.optional().describe("Maximum Cloud agent run time in milliseconds, from 10 seconds to 60 minutes. Requires automationHourRuntime. Omitting it preserves the saved limit."),
   name: z.string().trim().min(1).max(120).optional(),
   instructions: z.string().trim().min(1).max(100_000).optional(),
   schedule: automationScheduleSchema.optional(),

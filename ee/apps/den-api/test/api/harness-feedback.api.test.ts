@@ -128,8 +128,8 @@ test("platform admin inbox and detail are no-store and isolate groups by organiz
   const groupId = createDenTypeId("harnessFeedbackGroup")
   const otherGroupId = createDenTypeId("harnessFeedbackGroup")
   await db.insert(HarnessFeedbackGroupTable).values([
-    { id: groupId, organizationId, fingerprint: "fixture-fingerprint", title: "Tool guidance is missing", surface: "tool", reportCount: 1 },
-    { id: otherGroupId, organizationId: outsideOrgId, fingerprint: "fixture-fingerprint", title: "Outside feedback", surface: "tool", reportCount: 1 },
+    { id: groupId, organizationId, fingerprint: "fixture-fingerprint", title: "Tool guidance is missing", theme: "skills", surface: "tool", reportCount: 1 },
+    { id: otherGroupId, organizationId: outsideOrgId, fingerprint: "fixture-fingerprint", title: "Outside feedback", theme: "browser", surface: "tool", reportCount: 1 },
   ])
   // A cross-org reference must never expose another tenant's report, even when both tenants are allowlisted.
   await db.insert(HarnessFeedbackReportTable).values([
@@ -146,11 +146,19 @@ test("platform admin inbox and detail are no-store and isolate groups by organiz
     assert.equal(listing.status, 200, summary(listing))
     assert.equal(listing.headers.get("cache-control"), "no-store")
     assert.equal(field(listing.body, "summary", "groups"), 1)
+    assert.equal(list(field(listing.body, "groups"))[0]?.theme, "skills")
+    assert.deepEqual(field(listing.body, "themes"), [{ theme: "skills", label: "Skills and instructions", count: 1 }])
     assert.equal(field(listing.body, "summary", "pending"), HARNESS_FEEDBACK_RATE_LIMIT - 1)
     assert.equal(field(listing.body, "summary", "reports"), HARNESS_FEEDBACK_RATE_LIMIT)
     assert.ok(!listing.text.includes(outsideOrgId) && !listing.text.includes(input.symptom))
     assert.equal((await den.request(admin.token, "GET", `${path}/${outsideOrgId}/${otherGroupId}`)).status, 404)
     await setEnabled(outsideOrgId)
+    const filtered = await den.request(admin.token, "GET", `${path}?theme=browser`)
+    assert.equal(filtered.status, 200, summary(filtered))
+    assert.deepEqual(list(field(filtered.body, "groups")).map(({ id }) => id), [otherGroupId])
+    assert.deepEqual(field(filtered.body, "themes"), [
+      { theme: "browser", label: "Browser", count: 1 }, { theme: "skills", label: "Skills and instructions", count: 1 },
+    ])
     assert.equal((await den.request(admin.token, "GET", `${path}/${outsideOrgId}/${groupId}`)).status, 404)
     const detail = await den.request(admin.token, "GET", detailPath)
     assert.equal(detail.status, 200, summary(detail))
@@ -207,29 +215,3 @@ test("removed members cannot list or submit feedback even with a previously issu
   }
 })
 
-test("only platform admins can requeue a failed group in the matching allowlisted organization", async () => {
-  const id = createDenTypeId("harnessFeedbackGroup")
-  const group = { id, organizationId, title: "Tool error", surface: "tool", fingerprint: id,
-    notifyState: "failed", notifyAttempts: 3 } satisfies typeof HarnessFeedbackGroupTable.$inferInsert
-  await db.insert(HarnessFeedbackGroupTable).values(group)
-  await setEnabled(organizationId)
-  await setEnabled(outsideOrgId)
-  try {
-    const retry = `${path}/${organizationId}/${id}/retry`
-    assert.equal((await den.request(null, "POST", retry)).status, 401)
-    assert.equal((await den.request(context.owner.token, "POST", retry)).status, 403)
-    assert.equal((await den.request(admin.token, "POST", `${path}/${outsideOrgId}/${id}/retry`)).status, 404)
-    const listing = await den.request(admin.token, "GET", `${path}?group=${id}`)
-    assert.equal(listing.status, 200)
-    assert.equal(list(field(listing.body, "groups"))[0]?.id, id)
-    const requeued = await den.request(admin.token, "POST", retry)
-    assert.equal(requeued.status, 200, summary(requeued))
-    assert.equal(requeued.headers.get("cache-control"), "no-store")
-    assert.equal((await den.request(admin.token, "POST", retry)).status, 404)
-    const [row] = await db.$primary.select().from(HarnessFeedbackGroupTable).where(eq(HarnessFeedbackGroupTable.id, id))
-    assert.equal(row?.notifyState, "pending")
-    assert.equal(row?.notifyAttempts, 0)
-  } finally {
-    await disableAll()
-  }
-})

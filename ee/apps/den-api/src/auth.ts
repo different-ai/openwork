@@ -1,5 +1,7 @@
+import { deleteCloudCodingMemberData } from "./cloud-coding/links.js";
 import * as crypto from "node:crypto";
-import { recordFreeAutoFounder, recordFreeAutoSignIn } from "@openwork-ee/den-db";
+import { recordFreeAutoSignIn } from "@openwork-ee/den-db";
+import { WorkspaceLimitReachedError, recordFounderWithinLimit, recordWorkspaceLimitReached } from "./workspace-create-limit.js";
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy";
 import { invalidateTeamInferenceOAuth, revokeMemberGatewayCredentials } from "./llm/inference-provider-lifecycle.js";
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js";
@@ -127,7 +129,8 @@ import { extendOAuthProvider, oauthProvider } from "@better-auth/oauth-provider"
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getOAuthState } from "better-auth/api";
+import { correlateSocialCallbackAttempt, setAuthAttemptReason } from "./routes/auth/attempt-outcome.js";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { deleteSessionCookie } from "better-auth/cookies";
 import { and, eq, gt, sql } from "@openwork-ee/den-db/drizzle";
@@ -346,6 +349,7 @@ async function deleteOrganizationMemberConnectedAccounts(input: {
       eq(schema.LlmProviderMemberCredentialTable.organizationId, organizationId),
       eq(schema.LlmProviderMemberCredentialTable.orgMembershipId, orgMembershipId),
     ));
+  await deleteCloudCodingMemberData({ organizationId, memberId: orgMembershipId });
 }
 
 function throwMemberLifecycleError(message: string): never {
@@ -1274,6 +1278,7 @@ export const auth = betterAuth({
         const bootstrapGrant = readInitialAdminBootstrapGrantFromBody(ctx.body);
         const violation = invitationAllowsSignup || bootstrapGrant ? null : await getSingleOrgEmailSignupPolicyViolation(email);
         if (violation) {
+          setAuthAttemptReason(violation.error);
           throw new APIError("FORBIDDEN", { message: violation.message });
         }
       }
@@ -1287,6 +1292,7 @@ export const auth = betterAuth({
         return;
       }
 
+      setAuthAttemptReason("sso_required");
       throw new APIError("FORBIDDEN", {
         message: "This account is managed by an organization. Use SSO to sign in.",
       });
@@ -1385,6 +1391,9 @@ export const auth = betterAuth({
         return;
       }
 
+      const oauthState = await getOAuthState();
+      correlateSocialCallbackAttempt(oauthState?.den_callback_attempt_id);
+
       const newSession = ctx.context.newSession;
       if (!newSession) {
         return;
@@ -1404,6 +1413,7 @@ export const auth = betterAuth({
       await ctx.context.internalAdapter.deleteSession(newSession.session.token);
       await cache.auth.revokeSession(newSession.session.token);
       deleteSessionCookie(ctx);
+      setAuthAttemptReason("sso_required");
       throw ctx.redirect(getEnterpriseAuthRedirectUrl({
         signInPath: requirement.signInPath,
         email: newSession.user.email,
@@ -1517,6 +1527,7 @@ export const auth = betterAuth({
     enabled: true,
     autoSignIn: true,
     requireEmailVerification: env.requireEmailVerification,
+    onExistingUserSignUp: async () => { setAuthAttemptReason("user_already_exists"); },
     revokeSessionsOnPasswordReset: true,
     async sendResetPassword({ user, url }) {
       await sendEmail({
@@ -1589,7 +1600,14 @@ export const auth = betterAuth({
           }
         },
         afterCreateOrganization: async ({ organization, user }) => {
-          await recordFreeAutoFounder(db, normalizeDenTypeId("organization", organization.id), normalizeDenTypeId("user", user.id));
+          const userId = normalizeDenTypeId("user", user.id);
+          try {
+            await recordFounderWithinLimit(normalizeDenTypeId("organization", organization.id), userId);
+          } catch (error) {
+            if (!(error instanceof WorkspaceLimitReachedError)) throw error;
+            await recordWorkspaceLimitReached({ requestId: null, method: "POST", route: "/api/auth/organization/create", userId });
+            throw new APIError("FORBIDDEN", { ...error.body, code: error.body.error });
+          }
         },
         beforeUpdateOrganization: async ({ organization }) => {
           if ("metadata" in organization) {

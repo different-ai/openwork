@@ -53,13 +53,13 @@ export type EnterpriseAgent = {
 export const enterpriseAgents: EnterpriseAgent[] = [
   { id: "openwork", name: "OpenWork", via: "Desktop app", skills: "ready", models: "ready" },
   { id: "opencode", name: "OpenCode", via: "With the opencode-openwork plugin", skills: "ready", models: "ready" },
-  { id: "claude-code", name: "Claude Code", via: "Through the MCP gateway", skills: "ready", models: "in-progress" },
-  { id: "codex", name: "Codex", via: "Through the MCP gateway", skills: "ready", models: "in-progress" },
-  { id: "cursor", name: "Cursor", via: "Through the MCP gateway", skills: "ready", models: "in-progress" }
+  { id: "claude-code", name: "Claude Code", via: "MCP gateway and an AI Gateway API key", skills: "ready", models: "ready" },
+  { id: "codex", name: "Codex", via: "MCP gateway and an AI Gateway API key", skills: "ready", models: "ready" },
+  { id: "cursor", name: "Cursor", via: "MCP gateway and an AI Gateway API key", skills: "ready", models: "ready" }
 ];
 
 export const enterpriseAgentsNote =
-  "AI gateway model integration for Claude Code, Codex, and Cursor is in progress. Connecting an MCP server alone does not route a client’s model traffic.";
+  "Claude Code, Codex, and Cursor use AI gateway models with an AI Gateway API key that each person creates. Cursor’s cloud agents are not supported yet. Connecting an MCP server alone does not route a client’s model traffic.";
 
 export const enterpriseDataPath = {
   local: ["Files and folders", "Workspace processing"],
@@ -69,11 +69,11 @@ export const enterpriseDataPath = {
 export const enterpriseDataBoundary: EnterpriseFact[] = [
   {
     title: "On the employee’s computer",
-    detail: "In the local desktop setup, files and the workspace stay on the computer. SSO configuration and model traffic leave it, not a copy of the workspace."
+    detail: "In the desktop setup, files and the workspace stay on the computer. SSO configuration and model traffic leave it, not a copy of the workspace."
   },
   {
     title: "Through the model path",
-    detail: "Prompts, responses, and file content selected as context travel through the gateway to your provider. Local-first does not mean a remote model never sees company data."
+    detail: "Prompts, responses, and file content selected as context travel through the gateway to your provider. A remote model sees the company data they contain."
   },
   {
     title: "Other data flows",
@@ -90,7 +90,7 @@ export type EnterpriseDeployment = EnterpriseFact & {
 export const enterpriseDeployments: EnterpriseDeployment[] = [
   {
     label: "macOS, Windows, and Linux",
-    title: "Local-first desktop",
+    title: "Desktop app",
     detail: "Start with a per-user install and connect the organization’s approved services.",
     href: "/download",
     link: "Download OpenWork"

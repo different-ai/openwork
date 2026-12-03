@@ -1,5 +1,6 @@
 import { LandingHome } from "../components/landing-home";
 import { getGithubData } from "../lib/github";
+import { downloadLinkEmailEnabled, isPhoneUserAgent } from "../lib/download-link-email";
 import { headers } from "next/headers";
 import { StructuredData } from "../components/structured-data";
 import { faqSchema, homeFaq } from "../lib/faq";
@@ -13,7 +14,7 @@ export const metadata = withSocialMetadata({
     ...baseOpenGraph,
     title: "OpenWork — Free, open-source Claude Cowork alternative",
     description:
-      "Free, open-source desktop AI agent app for macOS, Windows, and Linux. Any model, local models, your own keys. Share skills and MCPs with your team.",
+      "Free, open-source desktop AI agent app for macOS, Windows, and Linux. Any model, your own keys. Share skills and MCPs with your team.",
     url: "https://openworklabs.com"
   }
 });
@@ -23,7 +24,7 @@ const softwareApplicationSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork",
   description:
-    "Free, open-source Claude Cowork alternative. Desktop app for macOS, Windows, and Linux that works with 50+ model providers, local models, and your own API keys, with shared skills and MCP servers for teams.",
+    "Free, open-source Claude Cowork alternative. Desktop app for macOS, Windows, and Linux that works with 50+ model providers and your own API keys, with shared skills and MCP servers for teams.",
   url: "https://openworklabs.com",
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",
@@ -43,8 +44,8 @@ const softwareApplicationSchema = {
 export default async function Home() {
   const github = await getGithubData();
   const cal = process.env.NEXT_PUBLIC_CAL_URL || "/enterprise#book";
-  const userAgent = (await headers()).get("user-agent")?.toLowerCase() || "";
-  const isMobileVisitor = /android|iphone|ipad|ipod|mobile/.test(userAgent);
+  const isMobileVisitor = isPhoneUserAgent((await headers()).get("user-agent") ?? "");
+  const emailDownloadLink = isMobileVisitor && (await downloadLinkEmailEnabled());
 
   return (
     <>
@@ -57,6 +58,7 @@ export default async function Home() {
         linuxDownloadHref={github.downloads.linux}
         callHref={cal}
         isMobileVisitor={isMobileVisitor}
+        emailDownloadLink={emailDownloadLink}
       />
     </>
   );

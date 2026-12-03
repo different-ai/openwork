@@ -86,6 +86,7 @@ import {
   PermissionSetTable,
   PermissionSetMemberTable,
   PermissionSetTeamTable,
+  PersonalAgentSlackChannelTable,
   PluginAccessGrantTable,
   PluginConfigObjectTable,
   PluginMcpRequirementBindingTable,
@@ -102,6 +103,7 @@ import {
   TelemetryEventTable,
   TelemetrySessionDimensionTable,
   WorkerBundleTable,
+  CloudComputerGrantTable,
   WorkerInstanceTable,
   WorkerTable,
   WorkerTokenTable,
@@ -113,6 +115,7 @@ import {
   McpEventReceiptTable,
   McpEventSubscriptionTable,
   McpEventTurnTable,
+  RemoteSessionTailTable,
   HeadlessResumeRevocationTable,
   SandboxOrganizationTable,
 } from "@openwork-ee/den-db/schema"
@@ -123,6 +126,10 @@ import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { deleteOrganizationAgentPermissions } from "../../agent-permissions.js"
+import { deleteOrganizationManagedOpencodeConfigs } from "../../managed-opencode-configs.js"
+import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteOrganizationOrgSecrets } from "../../secrets/cleanup.js"
+import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
 import { deleteOrganizationFeatureIntroStates } from "../../feature-intros.js"
@@ -142,6 +149,7 @@ import { ORGANIZATION_DELETION_METADATA_KEY, updateOrganizationMetadata } from "
 import { invalidateWebOriginApprovalCache } from "../../organization-web-origins.js"
 import { cancelOrganizationSubscriptions } from "../../stripe-billing.js"
 import { deleteSandboxModelKeyForOrganization } from "../../sandbox-organizations.js"
+import { deleteOrganizationMcpAppStorage } from "../../mcp-app-storage/lifecycle.js"
 import { purgeOrganizationHistory } from "./delete-organization-purge.js"
 import { ensureOwner, orgAccessFailureStatus, type OrgRouteVariables } from "./shared.js"
 
@@ -416,6 +424,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
     "/v1/org",
     orgRoleRoute(["owner"]),
     describeRoute({
+      "x-mcp": false,
       tags: ["Organizations"],
       summary: "Delete organization",
       description: "Permanently deletes the active organization and its organization-scoped data. Owners must have a fresh privileged session.",
@@ -463,6 +472,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
       }
 
       await purgeOrganizationHistory(organizationId)
+      await deleteOrganizationMcpAppStorage(organizationId)
 
       let affectedSessions: Array<{ id: typeof AuthSessionTable.$inferSelect.id; token: typeof AuthSessionTable.$inferSelect.token }> = []
       let alreadyDeleted = false
@@ -527,8 +537,10 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(CloudRuntimeInstanceTable).where(inArray(CloudRuntimeInstanceTable.worker_id, workerIds))
           await tx.delete(DaytonaSandboxTable).where(inArray(DaytonaSandboxTable.worker_id, workerIds))
           await tx.delete(WorkerTokenTable).where(inArray(WorkerTokenTable.worker_id, workerIds))
+          await tx.delete(CloudComputerGrantTable).where(inArray(CloudComputerGrantTable.worker_id, workerIds))
           await tx.delete(WorkerBundleTable).where(inArray(WorkerBundleTable.worker_id, workerIds))
         }
+        await tx.delete(PersonalAgentSlackChannelTable).where(eq(PersonalAgentSlackChannelTable.organization_id, organizationId))
 
         const teamIds = (await tx
           .select({ id: TeamTable.id })
@@ -640,6 +652,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(McpEventReceiptTable).where(eq(McpEventReceiptTable.organizationId, organizationId))
         await tx.delete(McpEventSubscriptionTable).where(eq(McpEventSubscriptionTable.organizationId, organizationId))
         await tx.delete(McpEventTurnTable).where(eq(McpEventTurnTable.organizationId, organizationId))
+        await tx.delete(RemoteSessionTailTable).where(eq(RemoteSessionTailTable.org_id, organizationId))
         await deleteHeadlessSessionIndexForOrganization(tx, organizationId)
         await unlessResumeTableMissing("headless_resume_grant", () => tx.delete(HeadlessResumeGrantTable).where(eq(HeadlessResumeGrantTable.organizationId, organizationId)))
         await unlessResumeTableMissing("headless_resume_revocation", () => tx.delete(HeadlessResumeRevocationTable).where(eq(HeadlessResumeRevocationTable.organizationId, organizationId)))
@@ -660,6 +673,10 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
 
         await tx.delete(DesktopPolicyMemberTable).where(eq(DesktopPolicyMemberTable.organizationId, organizationId))
         await deleteOrganizationAgentPermissions(tx, organizationId)
+        await deleteOrganizationManagedOpencodeConfigs(tx, organizationId)
+        await deleteComputerTeamGrants(tx, organizationId)
+        await deleteOrganizationOrgSecrets(tx, organizationId)
+        await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)
         await deleteOrganizationPrompts(tx, organizationId)

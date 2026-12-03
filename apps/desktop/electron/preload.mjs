@@ -155,9 +155,24 @@ try {
   desktopDistribution = null;
 }
 
+let durableAnalyticsEnabled = false;
+ipcRenderer.on("openwork:analytics:mode", (_event, enabled) => {
+  durableAnalyticsEnabled = enabled === true;
+});
+
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
+  },
+  analytics: {
+    launchId: ipcRenderer.sendSync("openwork:analytics:launch-id"),
+    configure(config) {
+      durableAnalyticsEnabled = ipcRenderer.sendSync("openwork:analytics:configure", config) === true;
+    },
+    enqueue(event, properties) {
+      return durableAnalyticsEnabled ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
+    },
+    flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },
   },
   sessionPins: {
     read() { return ipcRenderer.sendSync("openwork:session-pins:read"); },
@@ -264,6 +279,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   },
   recovery: {
     recordHealthy() {
+      ipcRenderer.send("openwork:analytics:ready");
       return ipcRenderer.invoke("openwork:recovery:recordHealthy");
     },
     list(policy) {
@@ -308,7 +324,6 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     closeSessionTabs(sessionId) { return ipcRenderer.invoke("openwork:browser:closeSessionTabs", sessionId); },
     selectTab(tabId) { return ipcRenderer.invoke("openwork:browser:selectTab", tabId); },
     reorderTabs(tabIds) { return ipcRenderer.invoke("openwork:browser:reorderTabs", tabIds); },
-    taskControl(tabId, action) { return ipcRenderer.invoke("openwork:browser:taskControl", tabId, action); },
     setProxy(proxy) { return ipcRenderer.invoke("openwork:browser:setProxy", proxy); },
     setControlEnabled(enabled) { return ipcRenderer.invoke("openwork:browser:setControlEnabled", enabled); },
     setTabPageSize(tabId, key) { return ipcRenderer.invoke("openwork:browser:setTabPageSize", tabId, key); },

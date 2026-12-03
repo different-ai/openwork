@@ -2,11 +2,11 @@
 
 import { useState } from "react"
 import type { DynamicToolUIPart } from "ai"
-import { ChevronRight, ExternalLink, LoaderCircle, Lock, RefreshCcw } from "lucide-react"
+import { ChevronRight, ExternalLink, LoaderCircle, Lock, Monitor, RefreshCcw } from "lucide-react"
 
 import { useCreatedSkills } from "@/components/chat/created-skill-card"
 import { useOptionalMessageList } from "@/components/chat/message-list-provider"
-import { describeChatToolFailure } from "@/components/tools/error-attribution"
+import { describeChatToolFailure, toolErrorMessage } from "@/components/tools/error-attribution"
 import {
   useChatToolReconnect,
   type ChatToolReconnectCallbacks,
@@ -29,7 +29,7 @@ import { TextTechnicalDetails } from "./text-activity-details"
 import { splitSentence } from "@/lib/text-activity"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 
 type CapabilityCallLineProps = ChatToolReconnectCallbacks & {
   part: DynamicToolUIPart
@@ -50,6 +50,15 @@ export const OPENWORK_IDENTITY: ConnectorToolIdentity = {
   serviceUrl: null,
   toolNamespace: null,
   connectionId: null,
+}
+
+export const COMPUTER_IDENTITY: ConnectorToolIdentity = {
+  id: "computer",
+  name: "Computer",
+  iconUrl: null,
+  serviceUrl: null,
+  toolNamespace: null,
+  connectionId: "computer",
 }
 
 const OPENWORK_MARK_SRC = resolveExtensionIconSrc("/openwork-sidebar-mark.svg")
@@ -85,6 +94,13 @@ export function ConnectorMark({ connector }: { connector: ConnectorToolIdentity 
     return (
       <span data-connector-icon={connector.id} data-connector-name={connector.name} title={connector.name} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
         <OpenWorkMark className="size-3.5 text-foreground" />
+      </span>
+    )
+  }
+  if (connector.id === COMPUTER_IDENTITY.id) {
+    return (
+      <span data-connector-icon={connector.id} data-connector-name={connector.name} title={connector.name} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
+        <Monitor className="size-3.5 text-foreground" strokeWidth={1.8} />
       </span>
     )
   }
@@ -158,10 +174,19 @@ function scriptSource(input: unknown): { code: string } | null {
   return typeof code === "string" ? { code: code.trim() } : null
 }
 
+function hasInput(input: unknown): boolean {
+  return input !== undefined && input !== null && !(typeof input === "object" && Object.keys(input).length === 0)
+}
+
+export function hasTechnicalDetails(part: DynamicToolUIPart): boolean {
+  return Boolean(part.state === "output-error" && part.errorText.trim()) || hasInput(part.input)
+    || ("output" in part && part.output !== undefined && part.output !== null && part.output !== "")
+}
+
 export function TechnicalDetailsPanel({ part }: { part: DynamicToolUIPart }) {
   const script = scriptSource(part.input)
 
-  const input = part.input !== undefined && part.input !== null && !(typeof part.input === "object" && Object.keys(part.input).length === 0)
+  const input = hasInput(part.input)
   return (
     <div className="mt-1.5">
       <TextTechnicalDetails>
@@ -174,6 +199,10 @@ export function TechnicalDetailsPanel({ part }: { part: DynamicToolUIPart }) {
       </TextTechnicalDetails>
     </div>
   )
+}
+
+function RepeatCount({ count }: { count: number }) {
+  return <span data-capability-repeat={count} className="shrink-0 text-xs tabular-nums text-muted-foreground">{count} times</span>
 }
 
 export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: {
@@ -195,7 +224,7 @@ export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: 
 
 export function isOpenWorkActivity(part: DynamicToolUIPart): boolean {
   if (OPENWORK_NATIVE_TOOL.test(part.toolName)) return true
-  if (!/^(?:openwork|openwork-cloud)_/.test(part.toolName)) return false
+  if (!/^(?:(?:openwork|openwork-cloud)_|(?:execute_capability|search_capabilities|request_agent_connector_access)$)/.test(part.toolName)) return false
   const input = part.input
   const name = typeof input === "object" && input !== null && "name" in input && typeof input.name === "string" ? input.name : ""
   return !/^(?:mcp|native|plugin):/.test(name)
@@ -231,7 +260,12 @@ export function CapabilityCallLine({
   const shareRequest = skillShareRequest(part)
   const skillSentence = savedSkillSentence(part)
     ?? (shareRequest ? skillShareSentence(shareLabels.get(part.toolCallId) ?? null) : null)
-  const mark = connector ?? (isOpenWorkSkillCall(part) || isOpenWorkActivity(part) ? OPENWORK_IDENTITY : null)
+  const mark = connector
+    ?? (part.toolName === "bash" || part.toolName === "look"
+      ? COMPUTER_IDENTITY
+      : isOpenWorkSkillCall(part) || isOpenWorkActivity(part)
+        ? OPENWORK_IDENTITY
+        : null)
   const nativeSentence = openWorkNativeSentence(part)
   const sentenceFor = (includeQuery: boolean): CapabilityCallSentence => skillSentence
     ? { service: null, ...skillSentence }
@@ -274,7 +308,8 @@ export function CapabilityCallLine({
         <div className={RAIL_LINE}>
           <TextSentenceLine {...splitSentence(label)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone="failed" className="shrink-0" />
           {quietReason ? <span data-capability-failure-reason className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={quietReason}>{quietReason}</span> : null}
-          <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={label} alwaysVisible />
+          {repeat > 1 ? <RepeatCount count={repeat} /> : null}
+          {hasTechnicalDetails(part) ? <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={label} alwaysVisible /> : null}
         </div>
         {open ? <TechnicalDetailsPanel part={part} /> : null}
       </div>
@@ -287,12 +322,13 @@ export function CapabilityCallLine({
     const reason = reconnectState === "connected"
       ? "Connection restored. Check whether the action finished before retrying."
       : reconnectAction ? failureInstruction(part, reconnectAction.connectionName)
-        : shortFailureText(part.state === "output-error" ? part.errorText : reportedFailure)
+        : shortFailureText(toolErrorMessage((part.state === "output-error" ? part.errorText : reportedFailure) ?? "").message)
     return (
       <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
         <div className="flex min-h-6.5 min-w-0 items-center gap-2 text-sm">
           <TextSentenceLine {...splitSentence(failureLabel)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone="failed" />
-          <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={failureLabel} alwaysVisible />
+          {repeat > 1 ? <RepeatCount count={repeat} /> : null}
+          {hasTechnicalDetails(part) ? <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={failureLabel} alwaysVisible /> : null}
         </div>
         {reason || (reconnectAction && onReconnect) ? (
           <div className="flex min-w-0 items-center gap-3 pb-1 text-xs text-muted-foreground">
@@ -338,7 +374,7 @@ export function CapabilityCallLine({
     <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
       <div className={RAIL_LINE}>
         <TextSentenceLine {...splitSentence(line)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone={shimmer && inFlight ? "running" : "normal"} />
-        {repeat > 1 ? <span className="shrink-0 text-xs text-muted-foreground">{repeat} times</span> : null}
+        {repeat > 1 ? <RepeatCount count={repeat} /> : null}
         <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={line} />
       </div>
       {open ? <TechnicalDetailsPanel part={part} /> : null}

@@ -1,4 +1,4 @@
-import { relations } from "drizzle-orm"
+import { relations, sql } from "drizzle-orm"
 import {
   bigint,
   boolean,
@@ -7,6 +7,7 @@ import {
   json,
   mysqlEnum,
   mysqlTable,
+  primaryKey,
   smallint,
   timestamp,
   uniqueIndex,
@@ -257,6 +258,8 @@ export const GatewayUsageRollupTable = mysqlTable(
     granularity: mysqlEnum("granularity", GATEWAY_ROLLUP_GRANULARITIES).notNull(),
     bucket_start: timestamp("bucket_start", { fsp: 3 }).notNull(),
     dimension_key: varchar("dimension_key", { length: 64 }).notNull(),
+    http_status: smallint("http_status"),
+    upstream_error_count: bigint("upstream_error_count", { mode: "number" }),
     organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
     org_membership_id: denTypeIdColumn("member", "org_membership_id").notNull(),
     gateway_provider_id: denTypeIdColumn("inferenceProvider", "gateway_provider_id"),
@@ -565,6 +568,18 @@ export const FreeAutoOrgFounderTable = mysqlTable("free_auto_org_founder", {
   organization_id: denTypeIdColumn("organization", "organization_id").notNull().primaryKey(),
   founder_user_id: denTypeIdColumn("user", "founder_user_id").notNull(),
 }, (table) => [index("free_auto_org_founder_user").on(table.founder_user_id)])
+
+export const WorkspaceCreateLimitRuleTable = mysqlTable("workspace_create_limit_rule", {
+  scope: mysqlEnum("scope", ["email", "domain"]).notNull(),
+  value: varchar("value", { length: 320 }).notNull(),
+  workspace_limit: int("workspace_limit"),
+  set_by_user_id: denTypeIdColumn("user", "set_by_user_id").notNull(),
+  updated_at: timestamp("updated_at", { fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)`),
+}, (table) => [primaryKey({ columns: [table.scope, table.value] })])
+
+export const WorkspaceCreateIdentityTable = mysqlTable("workspace_create_identity", {
+  identity: varchar("identity", { length: 320 }).notNull().primaryKey(),
+})
 
 export const InferenceFreeUsageTable = mysqlTable("inference_free_usage", {
   desktop_hash: varchar("desktop_hash", { length: 64 }),

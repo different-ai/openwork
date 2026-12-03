@@ -70,13 +70,13 @@
     {
       "file": "apps/app/src/components/chat/capability-call-line.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
       "file": "apps/app/src/components/chat/code-mode-tool.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -106,7 +106,7 @@
     {
       "file": "apps/app/src/components/chat/connection-card.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -166,12 +166,6 @@
     {
       "file": "apps/app/src/components/chat/message-list-provider.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list-provider.tsx",
-      "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/models/model-catalog",
       "count": 1
     },
@@ -209,6 +203,12 @@
       "file": "apps/app/src/components/chat/message-list-provider.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/sync/reply-model",
+      "count": 1
+    },
+    {
+      "file": "apps/app/src/components/chat/message-list-provider.tsx",
+      "rule": "legacy-react-app",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -251,12 +251,6 @@
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/cloud/usage-limit-state",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list.tsx",
-      "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -341,6 +335,12 @@
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/sync/transcript-reconcile",
+      "count": 1
+    },
+    {
+      "file": "apps/app/src/components/chat/message-list.tsx",
+      "rule": "legacy-react-app",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -782,12 +782,6 @@
       "count": 1
     },
     {
-      "file": "apps/app/src/react-app/domains/automations/automation-failure-notifier.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/cloud/use-org-feature",
-      "count": 1
-    },
-    {
       "file": "apps/app/src/react-app/domains/automations/automation-runner-bridge.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/cloud/den-auth-provider",
@@ -815,12 +809,6 @@
       "file": "apps/app/src/react-app/domains/automations/automations-page.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/cloud/den-auth-provider",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/automations/use-automation-editor-setup.ts",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -1108,12 +1096,6 @@
     {
       "file": "apps/app/src/react-app/domains/dashboard/dashboard-connection-card.tsx",
       "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/dashboard/dashboard-connection-card.tsx",
-      "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/session/surface/mcp-chat-reconnect",
       "count": 1
     },
@@ -1241,12 +1223,6 @@
       "file": "apps/app/src/react-app/domains/models/model-picker-list.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/session/models/model-collections-store",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/models/model-picker-list.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/session/status/use-desktop-feature",
       "count": 1
     },
     {
@@ -1690,12 +1666,6 @@
     {
       "file": "apps/app/src/react-app/domains/session/surface/session-surface.tsx",
       "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/session/surface/session-surface.tsx",
-      "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/connections/mcp-silent-reauth",
       "count": 1
     },
@@ -1937,7 +1907,7 @@
       "file": "apps/app/src/react-app/domains/settings/pages/cloud-providers-view.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/connections/provider-auth/cloud-provider-config",
-      "count": 2
+      "count": 1
     },
     {
       "file": "apps/app/src/react-app/domains/settings/pages/cloud-providers-view.tsx",

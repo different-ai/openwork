@@ -8,7 +8,7 @@ import { shadowAiFaq } from "../../lib/shadow-ai";
 
 export const metadata = withSocialMetadata({
   title: "Shadow AI governance — Manage shadow AI with OpenWork",
-  description: "Manage shadow AI with a practical governance framework, AI usage policy, and approved AI gateway. Company SSO, AWS Bedrock, permissions, and local-first work.",
+  description: "Manage shadow AI with a practical governance framework, AI usage policy, and approved AI gateway. Company SSO, AWS Bedrock, and permissions.",
   alternates: { canonical: "/shadow-ai" },
   openGraph: { url: "https://openworklabs.com/shadow-ai" }
 });
@@ -71,15 +71,15 @@ export default async function ShadowAiPage() {
 
       <GovernanceSection id="tools" label="Different tools, shared capabilities" title="Governance shouldn’t mean one agent for everyone.">
         <p>Support multiple AI coding tools and agents so teams keep the tools they like. OpenWork and <Link href="/guides/openwork-and-opencode">OpenCode with the OpenWork plugin</Link> can use company AI gateway models.</p>
-        <p>Claude Code, Codex, and Cursor can use the <Link href="/connect">MCP gateway</Link> for shared skills and connections. AI gateway model integration for those clients is in progress. Adding MCP alone does not route their model traffic.</p>
+        <p>Claude Code, Codex, and Cursor can use the <Link href="/connect">MCP gateway</Link> for shared skills and connections, and company AI gateway models with an <Link href="/docs/ai-gateway/third-party-tools">AI Gateway API key</Link>. Adding MCP alone does not route their model traffic.</p>
         <Link href="/guides/claude-code-codex-cursor" className="governance-link inline-block">Explore AI coding tools and agents</Link>
       </GovernanceSection>
 
       <section aria-labelledby="data-heading" className="governance-section rounded-[24px] bg-[var(--lp-tonal)] p-6 md:p-12">
         <p className="governance-label">Know the data boundary</p>
-        <h2 id="data-heading" className="governance-heading mt-3">Local files. Not zero data flow.</h2>
+        <h2 id="data-heading" className="governance-heading mt-3">What stays on the PC. What leaves it.</h2>
         <div className="mt-6 grid gap-6 text-base leading-7 text-[var(--lp-body)] md:grid-cols-2 md:gap-12">
-          <p>In the local desktop model-gateway setup, files and the workspace stay on the user&apos;s PC. Workspace processing sends SSO configuration and model traffic, not a copy of the workspace. You do not need to move work into a cloud worker to govern model access.</p>
+          <p>In the desktop model-gateway setup, files and the workspace stay on the user&apos;s PC. Workspace processing sends SSO configuration and model traffic, not a copy of the workspace. You do not need to move work into a cloud worker to govern model access.</p>
           <p>Model traffic includes prompts, responses, and file content the agent includes as context. Remote models may therefore see company data. Product analytics, diagnostics, update checks, optional cloud workers, and connected services have separate data flows.</p>
         </div>
         <Link href="/privacy" className="governance-link mt-6 inline-block">Read the privacy policy</Link>

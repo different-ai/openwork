@@ -1,4 +1,9 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies"
+import { deleteCloudCodingMemberData, revokeCloudCodingTokens } from "./cloud-coding/links.js"
+import { suspendDepartedOwnerRoutines } from "./automations/repository.js"
+import { removeMemberPersonalAgentShares } from "./personal-agents/share-cleanup.js"
 import { recordFreeAutoFounder } from "@openwork-ee/den-db"
+import { assertWorkspaceCreateAllowed } from "./workspace-create-limit.js"
 import { peopleMemberCondition } from "./setup-agent-members.js"
 import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import { listAuthoritativeTeamMemberships } from "@openwork-ee/den-db/permissions"
@@ -8,6 +13,7 @@ import {
   ConfigObjectAccessGrantTable,
   ConnectedAccountTable,
   ConnectorInstanceAccessGrantTable,
+  CloudComputerGrantTable,
   DesktopPolicyMemberTable,
   ExternalMcpConnectionAccessGrantTable,
   AutomationShareTable,
@@ -31,10 +37,13 @@ import {
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { revokeOrganizationApiKeysForMember } from "./api-keys.js"
-import { appendDomainChanges } from "./audit/domain/legacy.js"
+import { appendDomainChanges, writeLegacyOrChangesInTx } from "./audit/domain/legacy.js"
+import { ORGANIZATION_AUDIT_ACTIONS } from "./audit-events.js"
 import { memberOwnershipTransferredEvent, memberRemovedEvent, memberRoleUpdatedEvent } from "./audit/domain/members.js"
 import { currentAuditChangeCapture } from "./audit/request-capture.js"
 import { cache } from "./cache.js"
+import { deleteMemberManagedOpencodeConfig } from "./managed-opencode-configs.js"
+import { deleteMemberListeners } from "./listeners/repository.js"
 import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
@@ -42,6 +51,7 @@ import { db } from "./db.js"
 import { env } from "./env.js"
 import { parseOrganizationPlan, type PlanTier } from "./entitlements.js"
 import { getOrganizationFeatures, readOrganizationForAuthorization, type FeatureMap } from "./features.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 import {
   getRoleValueAfterOwnershipTransfer,
   roleIncludesAdmin,
@@ -62,6 +72,7 @@ import {
   serializeOrganizationMetadata,
   type ManagedBrandAssetMetadata,
 } from "./organization-limits.js"
+import { rememberMemberTeamMembershipRevision } from "./member-teams.js"
 import { ensureDefaultDesktopPolicyForOrganization } from "./desktop-policies.js"
 import {
   ASSIGNABLE_ORGANIZATION_ROLES,
@@ -78,6 +89,7 @@ import { permissionDeniedMessage } from "./permissions/effective.js"
 import type { PermissionDatabase } from "@openwork-ee/den-db/permissions"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { appLogger } from "./observability/logger.js"
+import { captureProductEvent, inviteRoleForAnalytics, type ProductEvents } from "./product-analytics.js"
 import { isSingleOrgOwnerEmailEligible, resolveSingleOrgMembershipRole } from "./single-org-policy.js"
 import type { AdminReauthMinutes, MaxSessionLengthDays, SessionLengthHours } from "./session-security-settings.js"
 
@@ -608,6 +620,82 @@ export async function acceptPendingInvitationForBootstrapMembership(input: {
   return accepted?.status === "accepted" ? accepted.member : null
 }
 
+export type ScimInvitationClaim = { memberId: MemberId; invitationId: InvitationRow["id"] }
+
+export async function claimPendingInvitationForScimUser(input: {
+  organizationId: OrgId
+  userId: UserId
+  email: string
+}): Promise<ScimInvitationClaim | null> {
+  const email = input.email.trim().toLowerCase()
+  if (!email) return null
+
+  const now = new Date()
+  const [invitation] = await db.$primary
+    .select()
+    .from(InvitationTable)
+    .where(and(
+      eq(InvitationTable.organizationId, input.organizationId),
+      eq(InvitationTable.status, "pending"),
+      gt(InvitationTable.expiresAt, now),
+      sql`lower(${InvitationTable.email}) = ${email}`,
+    ))
+    .limit(1)
+  if (!invitation) return null
+
+  return withOrganizationMembershipUsageMutation(input.organizationId, async (tx) => {
+    const [currentInvitation] = await tx
+      .select()
+      .from(InvitationTable)
+      .where(and(eq(InvitationTable.id, invitation.id), eq(InvitationTable.organizationId, input.organizationId)))
+      .for("update")
+    if (!currentInvitation || getInvitationStatus(currentInvitation) !== "pending") return null
+
+    const [placeholder] = await tx
+      .select()
+      .from(MemberTable)
+      .where(and(
+        eq(MemberTable.organizationId, input.organizationId),
+        eq(MemberTable.inviteId, currentInvitation.id),
+        isNull(MemberTable.userId),
+        isNull(MemberTable.removedAt),
+      ))
+      .limit(1)
+      .for("update")
+    if (!placeholder) return null
+
+    const [provisioned] = await tx
+      .select()
+      .from(MemberTable)
+      .where(and(eq(MemberTable.organizationId, input.organizationId), eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt)))
+      .limit(1)
+      .for("update")
+    if (!provisioned || provisioned.id === placeholder.id) return null
+
+    await moveUsageMemberAssignments(tx, input.organizationId, provisioned.id, placeholder.id)
+    await tx.delete(MemberTable).where(eq(MemberTable.id, provisioned.id))
+    await tx
+      .update(MemberTable)
+      .set({ userId: input.userId, role: provisioned.role, joinedAt: provisioned.joinedAt ?? now })
+      .where(eq(MemberTable.id, placeholder.id))
+    await tx
+      .update(InvitationTable)
+      .set({ status: "accepted" })
+      .where(and(eq(InvitationTable.id, currentInvitation.id), eq(InvitationTable.status, "pending")))
+    await writeLegacyOrChangesInTx(tx, null, {
+      organizationId: input.organizationId,
+      actorUserId: input.userId,
+      action: ORGANIZATION_AUDIT_ACTIONS.scimMemberClaimed,
+      payload: { memberId: placeholder.id, invitationId: currentInvitation.id, replacedMemberId: provisioned.id },
+    }, [])
+    return { memberId: placeholder.id, invitationId: currentInvitation.id }
+  }, async (tx) => (await tx
+    .select({ id: MemberTable.id })
+    .from(MemberTable)
+    .where(and(eq(MemberTable.organizationId, input.organizationId), or(eq(MemberTable.userId, input.userId), eq(MemberTable.inviteId, invitation.id)))))
+    .map((row) => row.id))
+}
+
 export async function reconcilePendingInvitationsForUser(userId: UserId) {
   const userRows = await db.$primary
     .select({ email: AuthUserTable.email })
@@ -661,6 +749,15 @@ async function acceptInvitation(invitation: InvitationRow, userId: UserId, optio
       organizationId: accepted.invitation.organizationId,
       memberId: accepted.member.id,
       change: "added",
+    })
+    captureProductEvent({
+      event: "den_invite_accepted",
+      organizationId: accepted.invitation.organizationId,
+      actor: { userId },
+      properties: {
+        role: inviteRoleForAnalytics(accepted.invitation.role),
+        seconds_since_invite: Math.max(0, Math.round((Date.now() - accepted.invitation.createdAt.getTime()) / 1000)),
+      },
     })
   }
   return accepted
@@ -1030,6 +1127,8 @@ async function createOrganizationRecord(input: {
   slug?: string
   logo?: string | null
   metadata?: Record<string, unknown> | null
+  enforceCreateLimit?: boolean
+  kind: ProductEvents["den_organization_created"]["kind"]
 }) {
   const organizationId = createDenTypeId("organization")
   const metadata =
@@ -1042,6 +1141,7 @@ async function createOrganizationRecord(input: {
 
   const ownerMemberId = createDenTypeId("member")
   await db.transaction(async (tx) => {
+    if (input.enforceCreateLimit) await assertWorkspaceCreateAllowed(tx, input.userId)
     await tx.insert(OrganizationTable).values({
       id: organizationId,
       name: input.name,
@@ -1062,6 +1162,13 @@ async function createOrganizationRecord(input: {
   await ensureDefaultDesktopPolicyForOrganization({
     organizationId,
     createdByOrgMemberId: ownerMemberId,
+  })
+
+  captureProductEvent({
+    event: "den_organization_created",
+    organizationId,
+    actor: { userId: input.userId },
+    properties: { kind: input.kind },
   })
 
   return organizationId
@@ -1145,6 +1252,7 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
         userId,
         name: env.singleOrg.name,
         slug: env.singleOrg.slug,
+        kind: "singleton",
       })
       return organizationId
     } catch {
@@ -1235,6 +1343,7 @@ export async function ensurePersonalOrganizationForUser(userId: UserId) {
       name: user?.name,
       email: user?.email,
     }),
+    kind: "personal",
   })
 
   return organizationId
@@ -1243,10 +1352,13 @@ export async function ensurePersonalOrganizationForUser(userId: UserId) {
 export async function createOrganizationForUser(input: {
   userId: UserId
   name: string
+  enforceCreateLimit?: boolean
 }) {
   return createOrganizationRecord({
     userId: input.userId,
     name: input.name.trim(),
+    enforceCreateLimit: input.enforceCreateLimit,
+    kind: "created",
   })
 }
 
@@ -1264,6 +1376,7 @@ export async function updateOrganizationSettings(input: {
   organizationId: OrgId
   name?: string
   allowedEmailDomains?: readonly string[] | null
+  desktopUpdateMode?: DesktopUpdateMode
   allowedDesktopVersions?: readonly string[] | null
   requireSso?: boolean
   restrictDomainToSso?: boolean
@@ -1290,7 +1403,7 @@ export async function updateOrganizationSettings(input: {
     if (input.allowedEmailDomains !== undefined) {
       updates.allowedEmailDomains = normalizeAllowedEmailDomains(input.allowedEmailDomains).domains
     }
-    if (input.allowedDesktopVersions !== undefined || input.requireSso !== undefined || input.restrictDomainToSso !== undefined || input.sessionLengthHours !== undefined || input.maxSessionLengthDays !== undefined || input.adminReauthMinutes !== undefined || input.brandAppName !== undefined || input.brandLogoUrl !== undefined || input.brandIconUrl !== undefined || input.brandLogoAsset !== undefined || input.brandIconAsset !== undefined || input.brandAccentColor !== undefined) {
+    if (input.desktopUpdateMode !== undefined || input.allowedDesktopVersions !== undefined || input.requireSso !== undefined || input.restrictDomainToSso !== undefined || input.sessionLengthHours !== undefined || input.maxSessionLengthDays !== undefined || input.adminReauthMinutes !== undefined || input.brandAppName !== undefined || input.brandLogoUrl !== undefined || input.brandIconUrl !== undefined || input.brandLogoAsset !== undefined || input.brandIconAsset !== undefined || input.brandAccentColor !== undefined) {
       const rows = await tx
         .select({ metadata: OrganizationTable.metadata })
         .from(OrganizationTable)
@@ -1307,6 +1420,7 @@ export async function updateOrganizationSettings(input: {
         ...normalizeOrganizationMetadata(existingOrganization.metadata).metadata,
       }
 
+      if (input.desktopUpdateMode !== undefined) nextMetadata.desktopUpdateMode = input.desktopUpdateMode
       if (input.allowedDesktopVersions !== undefined) {
         if (input.allowedDesktopVersions === null) {
           delete nextMetadata.allowedDesktopVersions
@@ -1540,16 +1654,41 @@ export async function getOrganizationContextForUser(input: {
   }
   const { organization } = organizationRead
 
-  const [currentMemberRows, features] = await Promise.all([
-    db
-      .select()
+  const loadCurrentMember = async () => {
+    if (!shouldReadFromPrimary()) {
+      const cached = await cache.org.membership({ organizationId: organization.id, userId: input.userId })
+      if (!cached) return null
+      if (cached.createdAt !== undefined && cached.joinedAt !== undefined && cached.openworkWeb !== undefined) {
+        return {
+          id: cached.id,
+          userId: input.userId,
+          role: cached.role,
+          createdAt: cached.createdAt,
+          joinedAt: cached.joinedAt,
+          openworkWeb: cached.openworkWeb,
+        }
+      }
+    }
+    const rows = await db
+      .select({
+        id: MemberTable.id,
+        userId: MemberTable.userId,
+        role: MemberTable.role,
+        createdAt: MemberTable.createdAt,
+        joinedAt: MemberTable.joinedAt,
+        openworkWeb: MemberTable.openworkWeb,
+      })
       .from(MemberTable)
       .where(and(eq(MemberTable.organizationId, organization.id), eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt)))
-      .limit(1),
+      .limit(1)
+    return rows[0] ?? null
+  }
+
+  const [currentMember, features] = await Promise.all([
+    loadCurrentMember(),
     getOrganizationFeatures(organization.id, { userId: input.userId }),
   ])
 
-  const currentMember = currentMemberRows[0]
   if (!currentMember) {
     return null
   }
@@ -1558,7 +1697,17 @@ export async function getOrganizationContextForUser(input: {
     return null
   }
 
-  const currentAdminTeams = await listMemberAdminTeams({ organizationId: organization.id, memberId: currentMember.id })
+  rememberMemberTeamMembershipRevision({
+    organizationId: organization.id,
+    memberId: currentMember.id,
+    revision: organization.teamMembershipRevision,
+  })
+
+  const currentAdminTeams = await listMemberAdminTeams({
+    organizationId: organization.id,
+    memberId: currentMember.id,
+    teamMembershipRevision: organization.teamMembershipRevision,
+  })
 
   return {
     organization: {
@@ -1982,6 +2131,7 @@ export async function removeOrganizationMember(input: {
   requiredPermission?: PermissionKey
   actorlessAuthorityUserId?: typeof AuthUserTable.$inferSelect["id"] | null
 }): Promise<MemberMutationResult> {
+  let githubTokens: string[] = []
   let gatewayCredentials: Awaited<ReturnType<typeof revokeInferenceCredentialsForMembers>> = []
   const capture = currentAuditChangeCapture(input.organizationId)
   if (input.removedByOrgMemberId) {
@@ -2071,6 +2221,7 @@ export async function removeOrganizationMember(input: {
     }
 
     gatewayCredentials = await revokeInferenceCredentialsForMembers(tx, [member.id])
+    githubTokens = await deleteCloudCodingMemberData({ organizationId: input.organizationId, memberId: member.id }, tx)
     await tx
       .delete(ConnectedAccountTable)
       .where(and(
@@ -2130,6 +2281,16 @@ export async function removeOrganizationMember(input: {
       ))
 
     await tx
+      .delete(CloudComputerGrantTable)
+      .where(and(
+        eq(CloudComputerGrantTable.organization_id, input.organizationId),
+        eq(CloudComputerGrantTable.member_id, member.id),
+      ))
+
+    await deleteMemberManagedOpencodeConfig(tx, input.organizationId, member.id)
+    await deleteMemberListeners(tx, input.organizationId, member.id)
+
+    await tx
       .update(MarketplaceAccessGrantTable)
       .set({ removedAt })
       .where(and(
@@ -2169,6 +2330,10 @@ export async function removeOrganizationMember(input: {
       .update(MemberTable)
       .set({ removedAt, removedByOrgMember: input.removedByOrgMemberId ?? null })
       .where(and(eq(MemberTable.id, member.id), eq(MemberTable.organizationId, input.organizationId), isNull(MemberTable.removedAt)))
+    if (env.features.deployment === "cloud") {
+      await suspendDepartedOwnerRoutines(tx, { organizationId: input.organizationId, ownerMemberId: member.id, now: removedAt })
+      await removeMemberPersonalAgentShares(tx, input.organizationId, member.id)
+    }
     const auditEventIds = await appendDomainChanges(tx, capture, [memberRemovedEvent({ organizationId: input.organizationId, member, removedByMemberId: input.removedByOrgMemberId })])
 
     return { ok: true, member, auditEventIds }
@@ -2179,6 +2344,7 @@ export async function removeOrganizationMember(input: {
   }
 
   await revokeUpstreamCredentials(gatewayCredentials)
+  await revokeCloudCodingTokens(githubTokens)
 
   await revokeOrganizationApiKeysForMember({
     organizationId: input.organizationId,

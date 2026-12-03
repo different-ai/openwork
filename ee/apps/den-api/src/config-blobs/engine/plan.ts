@@ -63,6 +63,7 @@ export type BuildPlanInput = {
   sourceInstanceId?: string
   sameOrganization?: boolean
   baseSpecs?: ReadonlyMap<string, ConfigSpec>
+  legacyTargetRevs?: ReadonlyMap<string, string>
   ctx?: ConfigAreaContext
   visibleAreas?: ReadonlySet<ConfigAreaKey>
   mayInvite?: boolean
@@ -456,6 +457,7 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
           threeWay: input.sameOrganization === true,
           override: overrides.has(key),
           baseSpec: baseSpec ? hideNames(baseSpec) : undefined,
+          legacyTargetRev: input.legacyTargetRevs?.get(`${area.key}/${match.target.id}`),
         })
         item.op = classification.op
         fields = classification.fields

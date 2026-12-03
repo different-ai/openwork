@@ -347,7 +347,11 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     updatePasteParts(continuationHolderRef.current.state.pasteParts.filter((item) => item.id !== id));
   };
 
-  const handleDraftChange = (value: string) => {
+  const handleDraftChange = (value: string, options?: { preserveAttachments?: boolean }) => {
+    if (options?.preserveAttachments) {
+      updateDraft(value);
+      return;
+    }
     const idsInDraft = new Set(
       [...value.matchAll(/\[attachment ([^\]]+)\]/g)].map((match) => match[1]).filter((id): id is string => Boolean(id)),
     );

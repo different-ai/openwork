@@ -9,11 +9,12 @@ import { LpCta } from "./lp-cta";
 import { LpHeroBackground } from "./lp-hero-background";
 import { LpParityTable } from "./lp-parity-table";
 import { LpProductsShowcase } from "./lp-products-showcase";
-import { LpSectionHeader } from "./lp-primitives";
+import { LpArrowLink, LpSectionHeader } from "./lp-primitives";
 import { SiteFooter } from "./site-footer";
 import { SiteNav } from "./site-nav";
 import { LpTrustRow } from "./lp-trust-row";
 import { HeroDownloadButton } from "./hero-download-button";
+import { DownloadLinkEmailForm } from "./download-link-email-form";
 
 type Props = {
   stars: string;
@@ -22,6 +23,7 @@ type Props = {
   linuxDownloadHref: string;
   callHref: string;
   isMobileVisitor: boolean;
+  emailDownloadLink: boolean;
 };
 
 const CLOUD_SIGNUP_URL = "https://app.openworklabs.com";
@@ -29,6 +31,7 @@ const CLOUD_SIGNUP_URL = "https://app.openworklabs.com";
 export function LandingHome(props: Props) {
   const primaryHref = props.isMobileVisitor ? CLOUD_SIGNUP_URL : "/download";
   const primaryLabel = props.isMobileVisitor ? "Open in browser" : "Download OpenWork";
+  const emailsLink = props.isMobileVisitor && props.emailDownloadLink;
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[var(--lp-page)] text-[var(--lp-ink)]">
@@ -75,12 +78,12 @@ export function LandingHome(props: Props) {
                 <span className="block">Without vendor lock-in.</span>
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
-                The open-source alternative to Claude Cowork and Codex. Run any
-                model on any infrastructure.
+                The open-source Claude Cowork alternative, and an alternative to Codex. Run any model on any infrastructure.
               </p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-3">
-                {props.isMobileVisitor ? (
+              {emailsLink ? <DownloadLinkEmailForm phone className="mt-8" /> : null}
+              <div className={`${emailsLink ? "mt-5" : "mt-8"} flex flex-wrap items-center gap-3`}>
+                {emailsLink ? null : props.isMobileVisitor ? (
                   <a
                     href={CLOUD_SIGNUP_URL}
                     className="doc-button inline-flex items-center gap-2"
@@ -137,6 +140,9 @@ export function LandingHome(props: Props) {
             </a>
             <div className="mt-10">
               <LpParityTable />
+            </div>
+            <div className="mt-6">
+              <LpArrowLink href="/alternatives/claude-cowork">Compare Claude Cowork alternatives</LpArrowLink>
             </div>
           </section>
 

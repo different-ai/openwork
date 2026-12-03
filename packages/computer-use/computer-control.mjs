@@ -123,8 +123,8 @@ const validValueFills = (fills) => {
   if (fields.length < 1 || fields.length > MAX_VALUE_FILLS || fills.slice(0, fields.length).some(isUnlock)) return false;
   return fields.every((fill) => typeof fill.field === "string" && fill.field.length <= 80 && fill.field.trim().length >= 1
       && (fill.ask === undefined
-        ? validValueCommand(fill.command) && fill.kept === undefined && (fill.needs === undefined || keys.filter((key) => reads(fill, key)).length === 1)
-        : fill.command === undefined && fill.needs === undefined && validValueAsk(fill.ask) && (fill.kept === undefined || fill.kept === true)))
+        ? validValueCommand(fill.command) && fill.kept === undefined && (fill.remembered === undefined || fill.remembered === true) && (fill.needs === undefined || keys.filter((key) => reads(fill, key)).length === 1)
+        : fill.command === undefined && fill.needs === undefined && fill.remembered === undefined && validValueAsk(fill.ask) && (fill.kept === undefined || fill.kept === true)))
     && keys.every((key) => key.field === undefined && key.command === undefined && typeof key.program === "string"
       && validValueUnlock({ env: key.unlock, ask: key.ask }) && (key.kept === undefined || key.kept === true)
       && fields.some((fill) => reads(fill, key)));
@@ -149,7 +149,8 @@ const validValueUseTarget = (use) => {
   if (!use || typeof use !== "object") return false;
   const target = /** @type {Record<string, unknown>} */ (use);
   if (target.kind === "run") return Object.keys(target).length === 2 && validValueCommand(target.command);
-  if (target.kind !== "request" || Object.keys(target).length !== (target.seal === undefined ? 4 : 5)) return false;
+  if (target.kind !== "request" || Object.keys(target).length !== 4 + (target.seal === undefined ? 0 : 1) + (target.digest === undefined ? 0 : 1)) return false;
+  if (target.digest !== undefined && (typeof target.digest !== "string" || !/^[a-f0-9]{64}$/.test(target.digest))) return false;
   if (typeof target.method !== "string" || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(target.method)) return false;
   if (typeof target.url !== "string" || target.url.length > 2000 || typeof target.origin !== "string") return false;
   if (target.seal !== undefined && !validShownSeal(target.seal)) return false;
@@ -158,11 +159,20 @@ const validValueUseTarget = (use) => {
     return url.protocol === "https:" && url.origin === target.origin && `${url.origin}${url.pathname}` === target.url && !url.username && !url.password;
   } catch { return false; }
 };
-/** The key a standing "Always" is kept under for a use, as the person's list shows it. @param {ValueUse} use */
+/** A use as the person's list of "Always" shows it. @param {ValueUse} use */
 const useKey = (use) => use.kind === "run" ? `run ${use.command.join(" ")}` : `${use.method} ${use.url}`;
+/**
+ * What makes a use exactly this use and no other, kept beside what the list shows: a program's arguments one by
+ * one, so no two commands read alike, or a request's method, whole address, headers and body as one digest. A
+ * request whose digest is not known is its method and address alone.
+ * @param {ValueUse} use
+ */
+const useIdentity = (use) => use.kind === "run" ? [...use.command] : use.digest ?? null;
+/** A value the person pasted earlier and kept for this chat, as a row of the card. */
+const isKeptValue = (fill) => !isUnlock(fill) && fill.ask !== undefined && fill.kept === true;
 /** One row of the card as the person is shown it, and nothing else that came with it. */
 const shownValueFill = (fill) => isUnlock(fill) ? { unlock: fill.unlock, program: fill.program, ask: fill.ask, ...(fill.kept ? { kept: /** @type {const} */ (true) } : {}) }
-  : fill.ask === undefined ? { field: fill.field, command: [...fill.command], ...(fill.needs === undefined ? {} : { needs: fill.needs }) }
+  : fill.ask === undefined ? { field: fill.field, command: [...fill.command], ...(fill.needs === undefined ? {} : { needs: fill.needs }), ...(fill.remembered ? { remembered: /** @type {const} */ (true) } : {}) }
   : { field: fill.field, ask: fill.ask, ...(fill.kept ? { kept: /** @type {const} */ (true) } : {}) };
 /** A value the person pasted into the card: long enough to be told apart from ordinary text, and one text value. */
 const validPastedValue = (value) => typeof value === "string" && value.length >= 4 && value.length <= 4096;
@@ -173,11 +183,14 @@ const validPastedValue = (value) => typeof value === "string" && value.length >=
  * A card shown with `paste: false` takes no pasted value at all, and one with `keep: false` keeps none: the
  * person's own settings or their organization's turned that off before the card was shown.
  * @param {ValueFillApproval[]} fills @param {unknown} values @param {unknown} keep
- * @param {{ paste?: boolean, keep?: boolean }} [limits]
- * @returns {{ values: Array<string | null>, keep: boolean[] }}
+ * `remember` marks the command rows the person asked to remember as sources; it is taken only on a card that offers it.
+ * @param {{ paste?: boolean, keep?: boolean, remember?: boolean }} [limits]
+ * @param {unknown} [remember]
+ * @returns {{ values: Array<string | null>, keep: boolean[], remember?: boolean[] }}
  */
-function pastedValues(fills, values, keep, limits = {}) {
+function pastedValues(fills, values, keep, limits = {}, remember = undefined) {
   if (values !== undefined && (!Array.isArray(values) || values.length !== fills.length)) throw new Error("This request changed. Review the current one.");
+  if (remember !== undefined && (!Array.isArray(remember) || remember.length !== fills.length)) throw new Error("This request changed. Review the current one.");
   if (keep !== undefined && (!Array.isArray(keep) || keep.length !== fills.length)) throw new Error("This request changed. Review the current one.");
   const given = fills.map((fill, index) => {
     const value = values?.[index] ?? null;
@@ -189,7 +202,11 @@ function pastedValues(fills, values, keep, limits = {}) {
     if (value === null && fill.ask !== undefined && fill.kept !== true && needed) throw new Error("Paste the value first.");
     return value;
   });
-  return { values: given, keep: fills.map((fill, index) => limits.keep !== false && keep?.[index] === true && given[index] !== null && fill.ask !== undefined) };
+  // A command is remembered only when it is the source used: not a row the person pasted over, and never a key.
+  const remembered = limits.remember === true && Array.isArray(remember)
+    ? fills.map((fill, index) => remember[index] === true && given[index] === null && !isUnlock(fill) && fill.ask === undefined && fill.command !== undefined) : undefined;
+  return { values: given, keep: fills.map((fill, index) => limits.keep !== false && keep?.[index] === true && given[index] !== null && fill.ask !== undefined),
+    ...(remembered?.some(Boolean) ? { remember: remembered } : {}) };
 }
 const uiNumber = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= 0 && value <= max;
 /** The Mac and Windows helpers take at most this many drag points. */
@@ -300,9 +317,9 @@ function deadline(ms) {
  * @typedef {{ isError?: boolean, content: Array<{ type: string, text?: string, data?: string, mimeType?: string }> }} ComputerResult
  * @typedef {{ sessionId?: string, rootSessionId?: string, agentName?: string }} ChatInput
  * @typedef {{ ok?: boolean, error?: { code: string, message: string }, mayHaveActed?: boolean, [key: string]: unknown }} ScriptResult
- * @typedef {{ id: string, reason: "setup" | "script" | "files" | "credential", computer: string, placement: "local" | "remote", detail?: string, appId?: string, purpose?: string, standing?: boolean, script?: { app: string, code: string }, files?: { app: string, names: string[], save?: boolean }, credential?: { site?: string, use?: ValueUse, app?: string, appId?: string, secret?: SecretApproval, fills?: ValueFillApproval[], paste?: false, keep?: false } }} ComputerRequest
- * @typedef {{ everyTime?: boolean, paste?: boolean, keep?: boolean }} ValueFillLimits
- * @typedef {{ kind: "run", command: string[] } | { kind: "request", method: string, url: string, origin: string, seal?: Array<{ name: string, from: string, for: string }> }} ValueUse
+ * @typedef {{ id: string, reason: "setup" | "script" | "files" | "credential", computer: string, placement: "local" | "remote", detail?: string, appId?: string, purpose?: string, standing?: boolean, script?: { app: string, code: string }, files?: { app: string, names: string[], save?: boolean }, credential?: { site?: string, use?: ValueUse, app?: string, appId?: string, secret?: SecretApproval, fills?: ValueFillApproval[], paste?: false, keep?: false, everywhere?: true, remember?: true } }} ComputerRequest
+ * @typedef {{ everyTime?: boolean, paste?: boolean, keep?: boolean, everywhere?: boolean, remember?: boolean }} ValueFillLimits
+ * @typedef {{ kind: "run", command: string[] } | { kind: "request", method: string, url: string, origin: string, digest?: string, seal?: Array<{ name: string, from: string, for: string }> }} ValueUse
  * @typedef {{ label: string, kind: "password" | "code" | "token", field: string }} SecretApproval
  * @typedef {{ field: string, command: string[], needs?: string, ask?: undefined, kept?: undefined, unlock?: undefined } | { field: string, ask: string, kept?: true, command?: undefined, needs?: undefined, unlock?: undefined } | { unlock: string, program: string, ask: string, kept?: true, field?: undefined, command?: undefined, needs?: undefined }} ValueFillApproval
  * @typedef {{ targets?: Record<string, string>, computer?: string }} SavedChoices
@@ -352,8 +369,6 @@ const WEB_BROWSER_PARTS = new Set(["chrome", "chromium", "edge", "msedge", "edge
 const isWebBrowser = (app) => String(app).toLowerCase().split(/[^a-z0-9]+/).some((part) => WEB_BROWSER_PARTS.has(part));
 /** Cursor colors for a chat's subagents, in the order they start; none is OpenWork's own blue. */
 const AGENT_COLORS = ["#30a46c", "#f76b15", "#8e4ec6", "#d6409f", "#12a594", "#e5484d"];
-/** The most agents' windows a stage tiles, as the Mac helper's WindowArrangement.stageLimit. */
-const STAGE_LIMIT = 6;
 
 /**
  * Adapters are trusted main-process dependencies, never renderer or model
@@ -381,7 +396,7 @@ const STAGE_LIMIT = 6;
  *   saveFolder?: (sessionId: string) => Promise<string | null>,
  *   requestMs?: number,
  *   runScript?: (request: { app: string, code: string, timeoutMs: number }, signal: AbortSignal) => Promise<ScriptResult>,
- *   onTiming?: (sessionId: string, step: { name: string, computerMs: number, modelMs?: number, followed?: boolean }) => void,
+ *   onTiming?: (sessionId: string, step: { name: string, computerMs: number, modelMs?: number }) => void,
  *   cleanupMs?: number, operationMs?: number, pollMs?: number, idleMs?: number, now?: () => number, platform?: string,
  * }} options
  */
@@ -426,13 +441,11 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   const savedFiles = new Map();
   /** Per computer: whose control call has the keyboard and pointer, and who waits. */
   const slots = new Map();
-  /** Chats on screen in a visible OpenWork window, as the desktop reports them (debounced there). */
-  const watched = new Set();
   let remoteGeneration = 0;
   let remoteUpdateRevision = 0;
-  // `remoteComputers`: off, VMs are hidden and every chat uses a local computer.
-  let remoteEnabled = false;
-  let remoteRequested = false;
+  // Remote computers are GA; keep `setRemoteEnabled` for tests/runtime toggling.
+  let remoteEnabled = true;
+  let remoteRequested = true;
   let saved = null;
   let loadingChoices = null;
   let remembering = Promise.resolve();
@@ -477,37 +490,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   const shownLease = (grant) => { const own = shownLeases(grant); return own.find((current) => current.presentation?.phase === "paused") ?? own.find((current) => current.busy)
     ?? own.reduce((shown, current) => !shown || (current.usedAt ?? 0) > (shown.usedAt ?? 0) ? current : shown, null); };
   const leased = (current) => leases.get(current.key) === current;
-  /**
-   * The person watches this chat, so This Mac's helper works in front, beside OpenWork, and
-   * otherwise in the background. `beside` is false while the chat has several apps open:
-   * the agent arranges those itself.
-   */
-  const followArgs = (grant, current) => current.adapter.parallel === true
-    ? { following: isWatched(grant), beside: [...grant.apps.values()].every((app) => app === current.app) && !othersOpen(grant), ...stageOf(grant, current) } : {};
-  /**
-   * While the person watches a chat with two or more agents working in apps, the chat owns one
-   * stage: each agent's window gets a tile, in the order the apps opened, and every helper
-   * moves only its own window there (see WindowArrangement.stage). A count of zero clears it.
-   */
-  function stageOf(grant, current) {
-    const members = crewLeases(grant).filter((other) => other.adapter.parallel === true && !other.closing && (other.app || other === current))
-      .sort((a, b) => (a.openedAt ?? 0) - (b.openedAt ?? 0));
-    const slot = members.indexOf(current);
-    const staged = watched.has(chatKey(grant)) && new Set(members.map((other) => other.grant)).size >= 2 && slot >= 0 && members.length <= STAGE_LIMIT;
-    return staged ? { stage_slot: slot, stage_count: members.length } : { stage_count: 0 };
-  }
-  /** A subagent's work is in view while the person watches its chat, or its own thread. */
-  const isWatched = (grant) => watched.has(grant.sessionId) || watched.has(chatKey(grant));
-  /** Another of the chat's agents has an app open, so neither goes beside OpenWork on its own. */
-  const othersOpen = (grant) => crewLeases(grant).some((other) => other.grant !== grant && !other.closing);
-  /** Tells each helper of the chat's agents whether the person watches. Their own close handling covers a lost helper. */
-  function tellFollowing(grant) {
-    for (const current of crewLeases(grant)) {
-      const id = current.presentation?.id;
-      if (!id || !current.transport?.notifyUi || current.closing || current.adapter.parallel !== true) continue;
-      void current.transport.notifyUi({ id, action: "watch", ...followArgs(current.grant, current) }).catch(() => {});
-    }
-  }
   /** Orders the chat's apps by their last call. */
   let uses = 0;
   const listApps = (grant) => [...grant.apps.values()].map((app) => ({ session_id: app.id, app_id: app.lastOpen.app_id,
@@ -568,14 +550,14 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
    * Per chat: how long the computer took for each step, and how long the model took
    * since the previous step returned. Both stay on this computer.
    */
-  function recordStep(grant, name, startedAt, followed) {
+  function recordStep(grant, name, startedAt) {
     const finished = now();
     const computerMs = Math.max(0, finished - startedAt);
     const modelMs = grant.lastStepAt === undefined ? undefined : Math.max(0, startedAt - grant.lastStepAt);
     grant.lastStepAt = finished;
     const timing = grant.timing ??= { steps: 0, computerMs: 0, modelMs: 0 };
     timing.steps++; timing.computerMs += computerMs; timing.modelMs += modelMs ?? 0;
-    timing.last = { name, computerMs, ...(modelMs === undefined ? {} : { modelMs }), ...(typeof followed === "boolean" ? { followed } : {}) };
+    timing.last = { name, computerMs, ...(modelMs === undefined ? {} : { modelMs }) };
     try { onTiming(grant.sessionId, timing.last); } catch { /* Reporting never affects the step. */ }
   }
   /**
@@ -682,39 +664,53 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
    * field the card shows where its value comes from: a command OpenWork runs on this computer, typing what it
    * prints, or a name under which the person pastes the value into the card itself. One card lists them all.
    * "Always" covers exactly a card of commands alone: the same command into the same kind of field on the same
-   * site, for this chat. Nothing pasted is ever standing, and a standing "always" for typed credentials never
-   * covers a command, nor a command anything else.
+   * site, for this chat. Nothing pasted on a card is ever standing, and a standing "always" for typed credentials
+   * never covers a command, nor a command anything else.
+   * A use outside a page that takes values kept for this chat, with nothing to paste, offers "Always" too: it
+   * covers the same program or the same site with the same kept values, for this chat, and ends when one of them
+   * has to be pasted again.
    * `values` holds what the person pasted, one place per fill and null where none was; `keep` marks the ones to
    * keep for this chat. Both are all empty unless the answer is a yes.
    * `limits` narrow the card, never widen it: `everyTime` asks whatever was approved before and offers no
    * "Always", `paste: false` takes no pasted value, `keep: false` keeps none for the chat.
    * A value used outside a page names `use` instead of `site`: the program it is given to, or the request it is sent in.
    * @param {{ site?: string, use?: ValueUse, fills: ValueFillApproval[], limits?: ValueFillLimits }} asked
-   * @returns {Promise<{ answer: "allow" | "always" | "dismiss" | "aborted" | "timeout" | "busy" | "too_many", values: Array<string | null>, keep: boolean[] }>}
+   * @returns {Promise<{ answer: "allow" | "always" | "always_everywhere" | "dismiss" | "aborted" | "timeout" | "busy" | "too_many", values: Array<string | null>, keep: boolean[], remember?: boolean[], asked?: false }>}
    */
   async function approveValues(grant, asked, signal) {
     const { site: page, use, fills, limits = {} } = asked;
     if (!validValueFills(fills)) return { answer: "too_many", values: [], keep: [] };
-    /** @type {{ values: Array<string | null>, keep: boolean[] }} */
+    /** @type {{ values: Array<string | null>, keep: boolean[], remember?: boolean[] }} */
     let given = { values: fills.map(() => null), keep: fills.map(() => false) };
     const none = given;
     if (use !== undefined ? page !== undefined || !validValueUseTarget(use)
       : typeof page !== "string" || page.length > 200 || !canonicalBrowserSite(page) || !page.startsWith("https://")) return { answer: "too_many", ...none };
     const site = use === undefined ? /** @type {string} */ (page) : useKey(use);
     const sealing = use?.kind === "request" && use.seal !== undefined;
-    const standing = limits.everyTime !== true && !sealing && fills.every((fill) => fill.ask === undefined) ? fills.map((fill) => JSON.stringify([site, fill.field, fill.command])) : null;
-    if (standing?.every((key) => grant.valuesAlwaysFor?.has(key))) return { answer: "always", ...none };
+    const identity = use === undefined ? null : useIdentity(use);
+    const keyOf = (fill) => JSON.stringify([site, fill.field, fill.ask === undefined ? fill.command : null, identity]);
+    if (use !== undefined) for (const fill of fills) if (!isUnlock(fill) && fill.ask !== undefined && fill.kept !== true) grant.valuesAlwaysFor?.delete(keyOf(fill));
+    const commandsAlone = fills.every((fill) => fill.ask === undefined);
+    const keptUse = use !== undefined && !commandsAlone && fills.every((fill) => fill.ask === undefined || isKeptValue(fill));
+    const standing = limits.everyTime === true || sealing ? null : commandsAlone || keptUse ? fills.map(keyOf) : null;
+    // Kept across chats only where the host says so, and never with a key or anything pasted: those are in memory alone.
+    const everywhere = standing !== null && limits.everywhere === true && commandsAlone && fills.every((fill) => fill.needs === undefined);
+    const remember = limits.remember === true && fills.some((fill) => fill.ask === undefined && !isUnlock(fill));
+    if (standing?.every((key) => grant.valuesAlwaysFor?.has(key))) return { answer: "always", ...none, asked: false };
     if (scriptRequests.has(chatKey(grant))) return { answer: "busy", ...none };
     const target = targetFor(grant);
     const answer = await approve(grant, { id: randomUUID(), reason: /** @type {const} */ ("credential"), computer: target.label, placement: target.placement,
       ...(standing ? {} : { standing: false }),
-      credential: { ...(use === undefined ? { site } : { use: use.kind === "run" ? { kind: use.kind, command: [...use.command] } : { kind: use.kind, method: use.method, url: use.url, origin: use.origin, ...(use.seal ? { seal: use.seal.map((entry) => ({ name: entry.name, from: entry.from, for: entry.for })) } : {}) } }), fills: fills.map(shownValueFill), ...(limits.paste === false ? { paste: /** @type {const} */ (false) } : {}),
-        ...(limits.keep === false ? { keep: /** @type {const} */ (false) } : {}) } }, signal, (pasted) => { given = pasted; },
+      credential: { ...(use === undefined ? { site } : { use: use.kind === "run" ? { kind: use.kind, command: [...use.command] } : { kind: use.kind, method: use.method, url: use.url, origin: use.origin, ...(use.digest ? { digest: use.digest } : {}), ...(use.seal ? { seal: use.seal.map((entry) => ({ name: entry.name, from: entry.from, for: entry.for })) } : {}) } }), fills: fills.map(shownValueFill), ...(limits.paste === false ? { paste: /** @type {const} */ (false) } : {}),
+        ...(limits.keep === false ? { keep: /** @type {const} */ (false) } : {}),
+        ...(everywhere ? { everywhere: /** @type {const} */ (true) } : {}), ...(remember ? { remember: /** @type {const} */ (true) } : {}) } }, signal, (pasted) => { given = pasted; },
       limits.everyTime === true ? "Your organization asks you to approve each fill. Choose Fill." : undefined);
-    if (answer !== "allow" && answer !== "always") return { answer, ...none };
+    if (answer !== "allow" && answer !== "always" && answer !== "always_everywhere") return { answer, ...none };
+    const remembered = remember && given.remember?.some(Boolean) ? { remember: given.remember } : {};
+    if (answer === "always_everywhere") return everywhere && given.values.every((value) => value === null) ? { answer, ...none, ...remembered } : { answer: "allow", ...given };
     if (answer === "always" && standing && given.values.every((value) => value === null)) {
       for (const key of standing) (grant.valuesAlwaysFor ??= new Set()).add(key);
-      return { answer, ...none };
+      return { answer, ...none, ...remembered };
     }
     return { answer: "allow", ...given };
   }
@@ -727,7 +723,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   /**
    * One in-chat approval at a time per chat; answered through answerRequest. `collect` receives what the person
    * typed into the card along with a yes, before the answer resolves; a request without it takes nothing typed.
-   * @param {(given: { values: Array<string | null>, keep: boolean[] }) => void} [collect]
+   * @param {(given: { values: Array<string | null>, keep: boolean[], remember?: boolean[] }) => void} [collect]
    * @param {string} [alwaysRejection] Copy to show when a value-fill request refuses "Always".
    */
   function approve(grant, request, signal, collect, alwaysRejection) {
@@ -969,10 +965,10 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
     if (value.kind === "frame") {
       if (value.sequence <= current.frameSequence || !uiNumber(value.capturedAt)
         || !uiNumber(value.width, 8192) || !value.width || !uiNumber(value.height, 8192) || !value.height || value.width * value.height > 16_777_216
-        || value.mimeType !== "image/png" || !uiText(value.data, 4 * 1024 * 1024) || !value.data.startsWith("iVBORw0KGgo")
+        || value.mimeType !== "image/jpeg" || !uiText(value.data, 4 * 1024 * 1024) || !value.data.startsWith("/9j/")
         || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value.data)) return;
       current.frameSequence = value.sequence;
-      presentation.frame = { sequence: value.sequence, capturedAt: value.capturedAt, width: value.width, height: value.height, mimeType: "image/png", data: value.data };
+      presentation.frame = { sequence: value.sequence, capturedAt: value.capturedAt, width: value.width, height: value.height, mimeType: "image/jpeg", data: value.data };
     } else {
       if (value.sequence <= current.inputSequence || !uiNumber(value.at)
         || !["move", "click", "double_click", "triple_click", "drag", "scroll", "key", "type", "press", "set_value", "enter_value", "focus", "right_click", "press_and_hold", "show_menu"].includes(value.action)
@@ -1035,8 +1031,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         current.cleanupPending = false;
         if (current.grant.handoff) current.grant.handoff.canContinue = true;
         if (leased(current)) leases.delete(current.key);
-        // One agent fewer on the chat's stage: the others re-tile.
-        tellFollowing(current.grant);
         return true;
       })().catch(() => false).finally(() => { current.cleanup = null; });
     }
@@ -1233,7 +1227,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         forget(grant, call.app);
         return { content: [{ type: "text", text: JSON.stringify({ ok: true, state: "closed" }) }] };
       }
-      const current = own ?? { key: randomUUID(), grant, app: opening ? null : call.app, adapter: target, background: several, controller: new AbortController(), nativeId: null, session: null, busy: false, handoffGeneration: 0, openedAt: ++uses };
+      const current = own ?? { key: randomUUID(), grant, app: opening ? null : call.app, adapter: target, background: several, controller: new AbortController(), nativeId: null, session: null, busy: false, handoffGeneration: 0 };
       if (!own) leases.set(current.key, current);
       if (!opening) current.app ??= call.app;
       clearTimeout(current.idleTimer);
@@ -1259,9 +1253,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         // selecting its window until its input is sent, so keys never land in another chat's window.
         const mode = name === "computer_open" ? args.mode : current.app?.lastOpen?.mode;
         const renewing = !current.nativeId && current.app?.lastTarget === current.adapter.id && !["computer_discover", "computer_close"].includes(name);
-        // A chat the person watches works in front, so it takes turns at the keyboard too.
-        const delivery = current.adapter.parallel === true && isWatched(grant) ? "foreground"
-          : current.delivery ?? (current.background ? "background" : "foreground");
+        const delivery = current.delivery ?? (current.background ? "background" : "foreground");
         if (mode === "control" && delivery === "foreground" && (["computer_open", "computer_observe", "computer_act"].includes(name) || renewing)) {
           // Waiting for its turn shows on the chat's crew view.
           current.waitingTurn = true;
@@ -1294,7 +1286,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
           // Input from its old observation is never replayed into the new session.
           const args = current.app.lastOpen;
           current.opening = { args, signal: active, assertActive: progress };
-          const opened = await current.transport.callTool("computer_open_session", { ...withClipboard(current, args), ...followArgs(grant, current) }, { signal: active });
+          const opened = await current.transport.callTool("computer_open_session", withClipboard(current, args), { signal: active });
           progress();
           current.opening = null;
           const state = stateOf(opened);
@@ -1325,7 +1317,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         }
         current.expectedClose = name === "computer_close";
         const nativeArgs = { ...(name === "computer_open" ? withClipboard(current, args) : args), ...(current.nativeId && name !== "computer_discover" ? { session_id: current.nativeId } : {}),
-          ...(name === "computer_act" ? { request_id: randomUUID() } : {}), ...(name === "computer_open" ? followArgs(grant, current) : {}) };
+          ...(name === "computer_act" ? { request_id: randomUUID() } : {}) };
         if (["computer_open", "computer_observe", "computer_act", "computer_close"].includes(name)) invalidateObservation(current);
         const generation = current.handoffGeneration;
         const observationGeneration = current.observationGeneration;
@@ -1347,8 +1339,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
           // Elsewhere the new app replaces the chat's one; here it replaces only a released session in its window.
           for (const other of [...grant.apps.values()]) if (!several || other.lastOpen.window_id === app.lastOpen.window_id && !leaseOf(grant, other)) forget(grant, other);
           grant.apps.set(app.id, app); grant.latest = app.id; current.app = app;
-          // A second app open, the chat's or another agent's: the first no longer goes beside OpenWork on its own.
-          if (grant.apps.size > 1 || othersOpen(grant)) tellFollowing(grant);
         }
         if (!state || typeof state.ok !== "boolean") throw new Error("The native computer response was unreadable; its outcome is uncertain.");
         if (name === "computer_open" && state.ok && !current.nativeId) throw new Error("The native helper returned no session identity.");
@@ -1609,22 +1599,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
       }
       return current.presentation?.id === id ? structuredClone(current.presentation) : null;
     },
-    /**
-     * Whether the person watches this chat: it is on screen in a visible OpenWork window.
-     * The desktop debounces the signal, so quick thread switches do not flip it.
-     */
-    follow(input) {
-      if (!input || typeof input.watching !== "boolean" || typeof input.sessionId !== "string" || !input.sessionId
-        || Object.keys(input).some((key) => !["sessionId", "watching"].includes(key))) throw new Error("A chat and whether it is watched are required.");
-      if (input.watching === watched.has(input.sessionId)) return;
-      if (input.watching) {
-        // A few chats are on screen at once; an unbounded set would only grow from a broken renderer.
-        if (watched.size >= 16) watched.delete(watched.values().next().value);
-        watched.add(input.sessionId);
-      } else watched.delete(input.sessionId);
-      const grant = grants.get(input.sessionId);
-      if (grant) tellFollowing(grant);
-    },
     async interact(input) {
       if (!input || !["takeover", "resume"].includes(input.action) || !uiText(input.id, 128) || !input.id
         || Object.keys(input).some((key) => !["sessionId", "id", "action"].includes(key))) throw new Error("Choose Take over or Continue for this computer session.");
@@ -1812,15 +1786,18 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
      * A card that lists fields to fill takes, with a yes, the values the person pasted into it: `values`, one
      * place per field and null where none was pasted, and `keep` for the ones to keep for this chat. A field that
      * is only asked for needs its value, and nothing pasted is approved as "always".
-     * @param {ChatInput & { answer?: "dismiss" | "allow" | "always" | "remember", id?: string, values?: Array<string | null>, keep?: boolean[] }} input
+     * @param {ChatInput & { answer?: "dismiss" | "allow" | "always" | "always_everywhere" | "remember", id?: string, values?: Array<string | null>, keep?: boolean[], remember?: boolean[] }} input
      */
-    async answerRequest({ sessionId, answer, id, values, keep } = {}) {
+    async answerRequest({ sessionId, answer, id, values, keep, remember } = {}) {
       const grant = await grantFor(sessionId);
       const pending = scriptRequests.get(chatKey(grant));
       if (pending) {
         // A script runs only on the person's answer to the exact request they saw.
         if (typeof id !== "string" || id !== pending.request.id) throw new Error("This script request changed. Review the current one.");
-        if (!["allow", "always", "dismiss", "remember"].includes(answer)) throw new Error("Choose allow, always allow or don't allow.");
+        if (!["allow", "always", "always_everywhere", "dismiss", "remember"].includes(answer)) throw new Error("Choose allow, always allow or don't allow.");
+        if (answer === "always_everywhere" && !(pending.request.reason === "credential" && pending.request.credential?.everywhere === true)) {
+          throw new Error("Always in every chat is not available for this request. Choose Always for this chat.");
+        }
         if (answer === "remember" && !(pending.request.reason === "files" && pending.request.files?.canRemember === true && canonicalBrowserSite(pending.request.files.site))) {
           throw new Error("Remembering is only available for this browser file request.");
         }
@@ -1828,10 +1805,10 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
           throw new Error("This browser upload needs approval each time.");
         }
         const fills = pending.request.reason === "credential" ? pending.request.credential?.fills : undefined;
-        const yes = answer === "allow" || answer === "always";
-        if (!(fills && yes) && (values !== undefined || keep !== undefined)) throw new Error("This request takes no pasted value.");
-        const given = fills && yes ? pastedValues(fills, values, keep, pending.request.credential) : undefined;
-        if (given && answer === "always" && (pending.request.standing === false || given.values.some((value) => value !== null))) {
+        const yes = answer === "allow" || answer === "always" || answer === "always_everywhere";
+        if (!(fills && yes) && (values !== undefined || keep !== undefined || remember !== undefined)) throw new Error("This request takes no pasted value.");
+        const given = fills && yes ? pastedValues(fills, values, keep, pending.request.credential, remember) : undefined;
+        if (given && answer !== "allow" && (pending.request.standing === false || given.values.some((value) => value !== null))) {
           throw new Error(pending.alwaysRejection ?? "A pasted value is used once. Choose Fill.");
         }
         pending.settle(answer, given);
@@ -1925,24 +1902,28 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
      * without asking. With a yes come the pasted values, one place per fill and null where none was pasted, and
      * which of them to keep for this chat; they are returned to the caller alone and stored nowhere here.
      * @param {ChatInput & { site?: string, use?: ValueUse, fills?: ValueFillApproval[], limits?: ValueFillLimits }} input
-     * @returns {Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[] }>}
+     * @returns {Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[], scope?: "chat" | "always", remember?: boolean[], asked?: false }>}
      */
     async approveValues({ sessionId, site, use, fills, limits } = {}, { signal = new AbortController().signal } = {}) {
       const no = { approved: false, values: [], keep: [] };
       if (closed || resetting || (use === undefined ? typeof site !== "string" : !validValueUseTarget(use)) || !validValueFills(fills)) return no;
       const grant = await grantFor(sessionId);
-      const { answer, values, keep } = await approveValues(grant, { ...(use === undefined ? { site } : { use }), fills, limits }, signal);
-      return answer === "allow" || answer === "always" ? { approved: true, values, keep } : no;
+      const { answer, values, keep, remember, asked } = await approveValues(grant, { ...(use === undefined ? { site } : { use }), fills, limits }, signal);
+      if (answer !== "allow" && answer !== "always" && answer !== "always_everywhere") return no;
+      // How long the yes holds: this once, this chat (in memory here), or always (the host keeps it, for exactly this).
+      const scope = answer === "always_everywhere" ? "always" : answer === "always" ? "chat" : "once";
+      return { approved: true, values, keep, ...(scope === "once" ? {} : { scope }), ...(remember ? { remember } : {}), ...(asked === false ? { asked: false } : {}) };
     },
     /**
-     * Every command the person chose "Always" for, in every chat: the chat it holds in, the site, the kind of
-     * field and the command. Kept in memory only, so quitting OpenWork ends them all.
-     * @returns {Array<{ id: string, sessionId: string, site: string, field: string, command: string[] }>}
+     * Every "Always" the person chose, in every chat: the chat it holds in, the site, the kind of field and the
+     * command, or `kept` in its place for a value kept for the chat, where `site` is the program or the site it
+     * covers. Kept in memory only, so quitting OpenWork ends them all.
+     * @returns {Array<{ id: string, sessionId: string, site: string, field: string, command?: string[], kept?: true }>}
      */
     listValueGrants() {
       return [...grants.values()].flatMap((grant) => [...grant.valuesAlwaysFor ?? []].map((key) => {
         const [site, field, command] = JSON.parse(key);
-        return { id: JSON.stringify([grant.sessionId, key]), sessionId: chatKey(grant), site, field, command };
+        return { id: JSON.stringify([grant.sessionId, key]), sessionId: chatKey(grant), site, field, ...(command === null ? { kept: /** @type {const} */ (true) } : { command }) };
       }));
     },
     /** Ends one "Always", or with no id every one, so the next such fill asks again. @param {string} [id] */
@@ -2186,7 +2167,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
             if (files.size < 200) savedFiles.set(id, files.add(saved.saved_file.path));
           }
         }
-        recordStep(grant, name, started, stateOf(result)?.desktop?.followed);
+        recordStep(grant, name, started);
         if (result.isError && stateOf(result)?.code === "permissions_required" && targetFor(grant).placement === "local") return await recoverPermissions(grant, name, args, signal);
         let delivered = deliverResult(call, result);
         // With several apps open, the model gets every session_id it can pass.

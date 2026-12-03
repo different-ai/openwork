@@ -27,6 +27,7 @@ const EnvSchema = z
     GATEWAY_UPSTREAM_TIMEOUT_MS: z.number().int().min(1000).max(24 * 60 * 60_000),
     GATEWAY_RESPONSE_START_MS: z.number().int().min(1000).max(24 * 60 * 60_000),
     GATEWAY_RESPONSE_HEARTBEAT_MS: z.number().int().min(1000).max(90000),
+    GATEWAY_RELAY_KEEPALIVE_MS: z.number().int().refine((value) => value === 0 || (value >= 1000 && value <= 90000)),
     GATEWAY_WEBHOOK_SECRET: z.string().optional(),
     GATEWAY_CREDITS_PER_DOLLAR: z.string().optional(),
     TYPESAFE_API_KEY: z.string().optional(),
@@ -61,7 +62,19 @@ const EnvSchema = z
     }
   });
 
+export function parseRelayKeepaliveMs(value: string | undefined, fallback: number) {
+  if (value === undefined) return fallback;
+  if (value === "0") return 0;
+  const number = Number(value);
+  if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(number) || number < 1000 || number > 90000) {
+    throw new Error("GATEWAY_RELAY_KEEPALIVE_MS must be 0 or an integer between 1000 and 90000");
+  }
+  return number;
+}
+
 export const isDevMode = process.env.OPENWORK_DEV_MODE === "1" && process.env.NODE_ENV !== "production";
+
+const responseHeartbeatMs = gatewayInteger(process.env.GATEWAY_RESPONSE_HEARTBEAT_MS, "GATEWAY_RESPONSE_HEARTBEAT_MS", 15000, 1000, 90000);
 
 const input = {
   ...process.env,
@@ -71,7 +84,8 @@ const input = {
   GATEWAY_UPSTREAM_TIMEOUT_MS: gatewayInteger(process.env.GATEWAY_UPSTREAM_TIMEOUT_MS ?? process.env.INFERENCE_UPSTREAM_TIMEOUT_MS, "GATEWAY_UPSTREAM_TIMEOUT_MS", 30 * 60_000, 1000, 24 * 60 * 60_000),
   GATEWAY_STREAM_IDLE_MS: gatewayInteger(process.env.GATEWAY_STREAM_IDLE_MS ?? process.env.INFERENCE_STREAM_IDLE_MS, "GATEWAY_STREAM_IDLE_MS", 120000, 1000, 900000),
   GATEWAY_RESPONSE_START_MS: gatewayInteger(process.env.GATEWAY_RESPONSE_START_MS, "GATEWAY_RESPONSE_START_MS", 20000, 1000, 24 * 60 * 60_000),
-  GATEWAY_RESPONSE_HEARTBEAT_MS: gatewayInteger(process.env.GATEWAY_RESPONSE_HEARTBEAT_MS, "GATEWAY_RESPONSE_HEARTBEAT_MS", 15000, 1000, 90000),
+  GATEWAY_RESPONSE_HEARTBEAT_MS: responseHeartbeatMs,
+  GATEWAY_RELAY_KEEPALIVE_MS: parseRelayKeepaliveMs(process.env.GATEWAY_RELAY_KEEPALIVE_MS, responseHeartbeatMs),
   GATEWAY_SHUTDOWN_DRAIN_MS: gatewayInteger(process.env.GATEWAY_SHUTDOWN_DRAIN_MS, "GATEWAY_SHUTDOWN_DRAIN_MS", 25000, 0, 600000),
   GATEWAY_CREDITS_PER_DOLLAR: process.env.GATEWAY_CREDITS_PER_DOLLAR ?? process.env.INFERENCE_CREDITS_PER_DOLLAR,
   DATABASE_URL:
@@ -160,6 +174,7 @@ export const env = {
   streamIdleMs: parsed.GATEWAY_STREAM_IDLE_MS,
   responseStartMs: parsed.GATEWAY_RESPONSE_START_MS,
   responseHeartbeatMs: parsed.GATEWAY_RESPONSE_HEARTBEAT_MS,
+  relayKeepaliveMs: parsed.GATEWAY_RELAY_KEEPALIVE_MS,
   shutdownDrainMs: parsed.GATEWAY_SHUTDOWN_DRAIN_MS,
   corsOrigins: splitCsv(parsed.CORS_ORIGINS).map((origin) => gatewayDeployment.enabled ? gatewayOrigin(origin, "CORS_ORIGINS", !isDevMode, true) : origin),
   databaseUrl: parsed.DATABASE_URL,

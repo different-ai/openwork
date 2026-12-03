@@ -46,6 +46,7 @@ import type {
   NukeManifestPreview,
   NukeOptions,
   NukeReceipt,
+  UpdaterEnvironment,
   WorkspaceList,
 } from "./desktop-types";
 import type {
@@ -101,6 +102,12 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      analytics?: {
+        launchId: string | null;
+        configure: (config: { host: string; key: string; distinctId: string } | null) => void;
+        enqueue: (event: string, properties: Record<string, string | number | boolean | null>) => false | Promise<boolean>;
+        flush: () => void;
+      };
       invokeDesktop?: <C extends DesktopCommandName>(
         command: C,
         ...args: DesktopCommandArgs<C>
@@ -176,14 +183,26 @@ declare global {
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         setChannel?: (channel: "stable" | "alpha") => Promise<{
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
+          unsupportedOs?: boolean;
+          minimumSystemVersion?: string | null;
+          minimumMacOSVersion?: string | null;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -194,8 +213,8 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; reason?: string }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string }>;
+        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;
@@ -237,7 +256,6 @@ declare global {
         closeSessionTabs?: (sessionId: string) => Promise<string[]>;
         selectTab?: (tabId: string) => Promise<string>;
         reorderTabs?: (tabIds: string[]) => Promise<BrowserPanelTab[]>;
-        taskControl?: (tabId: string, action: "pause" | "resume") => Promise<void>;
         listTabs?: () => Promise<BrowserPanelTab[]>;
         setProxy?: (proxy?: string | null) => Promise<BrowserProxyState>;
         getProxy?: () => Promise<BrowserProxyState>;

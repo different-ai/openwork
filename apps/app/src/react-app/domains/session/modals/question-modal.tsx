@@ -3,7 +3,6 @@ import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
 import type { QuestionInfo } from "@opencode-ai/sdk/v2/client";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, HelpCircle, X } from "lucide-react";
 
-import { markFeatureUsed } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { t } from "@/i18n";
@@ -190,7 +189,6 @@ export function QuestionPanel(props: QuestionPanelProps) {
   }, [draftKey, state, collapsed]);
 
   const changeCollapsed = (next: boolean) => {
-    if (next) markFeatureUsed("questionMinimize");
     setCollapsed(next);
   };
   const handleCollapseChord = useEffectEvent((event: KeyboardEvent) => {
@@ -238,9 +236,10 @@ export function QuestionPanel(props: QuestionPanelProps) {
   const options = currentQuestion?.options ?? [];
   const isLastQuestion = state.currentIndex === props.questions.length - 1;
   const customAnswerEnabled = currentQuestion?.custom !== false;
+  const textOnly = options.length === 0;
   const customAnswerVisible =
     customAnswerEnabled &&
-    (state.customAnswerActive || state.customInput.trim().length > 0);
+    (textOnly || state.customAnswerActive || state.customInput.trim().length > 0);
   const canProceed = (() => {
     if (!currentQuestion) return false;
     if (customAnswerEnabled && state.customInput.trim().length > 0) return true;
@@ -454,6 +453,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   key={`${opt.label}:${idx}`}
                   type="button"
                   disabled={props.busy}
+                  aria-pressed={isSelected}
                   className={`flex w-full items-start justify-between gap-3 rounded-xl border px-3 py-2.5 text-left text-sm transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-60
                         ${
                           isSelected
@@ -485,13 +485,16 @@ export function QuestionPanel(props: QuestionPanelProps) {
         ) : null}
 
         {customAnswerEnabled ? (
-          <div className="border-t border-dls-border pt-3">
-            <label className="block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide">
-              {t("question_modal.custom_answer_label")}
-            </label>
+          <div className={textOnly ? undefined : "border-t border-dls-border pt-3"}>
+            {textOnly ? null : (
+              <label className="block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide">
+                {t("question_modal.custom_answer_label")}
+              </label>
+            )}
             <div className="flex items-center gap-2">
               <input
                 type="text"
+                aria-label={textOnly ? currentQuestion.question : undefined}
                 value={state.customInput}
                 onFocus={() => dispatch({ type: "setCustomAnswerActive", value: true })}
                 onClick={() => dispatch({ type: "setCustomAnswerActive", value: true })}

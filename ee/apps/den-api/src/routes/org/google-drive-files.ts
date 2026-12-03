@@ -244,6 +244,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   }
 
   app.get("/v1/direct-downloads/google-workspace/drive-files/:fileId", describeRoute({
+    "x-mcp": false,
     operationId: "describeHostGoogleDriveDownload", tags: ["Direct uploads"], security: [{ mcpAccessToken: [] }],
     summary: "Describe a Google Drive file pull for host file transport",
     description: "Returns the file's revision, checksum and the exact format and size a pull would save, without downloading content. Hosts then fetch the content route in ranged chunks. Optional connectionId selects a native Google Workspace connection; unavailable selections never fall back to the default.",
@@ -258,6 +259,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   })
 
   app.get("/v1/direct-downloads/google-workspace/drive-files/:fileId/content", describeRoute({
+    "x-mcp": false,
     operationId: "downloadHostGoogleDriveFile", tags: ["Direct uploads"], security: [{ mcpAccessToken: [] }],
     summary: "Stream a Google Drive file's bytes to host file transport",
     description: "Streams stored files as-is (Range: bytes=START-END, up to 8 MiB per request) or exports Google files whole in the requested format. Den does not keep or inspect the bytes. Responses stop at the pull size limit.",
@@ -273,6 +275,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   })
 
   app.post("/v1/capabilities/google-workspace/drive-download-links", describeRoute({
+    "x-mcp": true,
     operationId: "createGoogleDriveDownloadLink", tags: ["Capability Sources"],
     summary: "Create a five-minute download link for one Google Drive file, for clients with a shell",
     description: "For clients without OpenWork host file transport but with a shell, such as a Workbot computer or a coding agent. Download with curl into a file instead of reading the file into context; Docs, Sheets and Slides export to Office formats by default. To save edits back, prepare createGoogleDriveUploadSession with fileId and this revision as baseRevision. Uses the selected connection.",
@@ -300,6 +303,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   })
 
   app.get("/v1/direct-downloads/google-workspace/drive-link", describeRoute({
+    "x-mcp": false,
     operationId: "downloadGoogleDriveFileByLink", tags: ["Direct uploads"], security: [],
     summary: "Download one Google Drive file with a short-lived link",
     description: "The signed link names one member, connection, file and format and expires after five minutes. The member's current organization access and Google connection are checked again on every download.",

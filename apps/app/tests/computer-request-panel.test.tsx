@@ -202,7 +202,7 @@ test("commands are listed whole with their fields, and can be run once or always
 test("a value the agent asks for is pasted into a private field, and Fill waits for it", async () => {
   const container = await render(values([ASKED], { standing: false }))
   expect(container.querySelector('[data-testid="session-computer-credential-title"]')?.textContent).toBe("Fill this field on app.example?")
-  expect(container.textContent).toContain("the agent never sees it")
+  expect(container.querySelector('[data-testid="session-computer-credential-unseen"]')?.textContent).toBe("The model never sees this value.")
   expect(rows(container).map((row) => row.dataset.source)).toEqual(["paste"])
   expect(container.querySelector('[data-testid="session-computer-credential-ask"]')?.textContent).toBe("Example password")
   const [field] = pasteFields(container)
@@ -291,6 +291,144 @@ test("a value kept for the chat fills with one click, or a different one can be 
   expect(answers).toEqual([{ sessionId: "chat_1", answer: "allow", id: "req_7" }, { sessionId: "chat_1", answer: "allow", id: "req_7", values: ["another-pasted"], keep: [false] }])
 })
 
+const keptKey = { field: "$GEMINI_API_KEY", ask: "Gemini API key", kept: true } as const
+const used = (use: NonNullable<NonNullable<ComputerRequest["credential"]>["use"]>, fills: NonNullable<NonNullable<ComputerRequest["credential"]>["fills"]>, extra: Partial<ComputerRequest> = {}): ComputerRequest => ({
+  id: "req_7", reason: "credential", computer: "This Mac", placement: "local", ...extra, credential: { use, fills },
+})
+
+test("a program run with a value kept for the chat says the model never sees it, and Always covers exactly that command", async () => {
+  const container = await render(used({ kind: "run", command: ["/usr/local/bin/node", "/tmp/probe-history.mjs"] }, [keptKey]))
+  expect(container.querySelector('[data-testid="session-computer-credential-title"]')?.textContent).toBe("Run this command with a private value?")
+  expect(container.querySelector('[data-testid="session-computer-credential-field"]')?.textContent).toBe("As $GEMINI_API_KEY, from what you kept for this chat")
+  expect(container.querySelector('[data-testid="session-computer-credential-unseen"]')?.textContent)
+    .toBe("The model never sees this value. Always covers exactly this command with the value you kept, and nothing else.")
+  expect([button(container, "dismiss")?.textContent, button(container, "always")?.textContent, button(container, "allow")?.textContent])
+    .toEqual(["Don't run", "Always for this command in this chat", "Run"])
+  expect(button(container, "always-everywhere")).toBeNull()
+  const { answers, press } = answersFrom(container)
+  try {
+    await press("always")
+    await act(async () => button(container, "switch")?.click())
+    expect(button(container, "always")).toBeNull()
+    expect(container.querySelector('[data-testid="session-computer-credential-unseen"]')?.textContent).toBe("The model never sees this value.")
+  } finally {
+    Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__")
+  }
+  expect(answers).toEqual([{ sessionId: "chat_1", answer: "always", id: "req_7" }])
+})
+
+test("a request sent with a kept value offers Always for that request, and a value to paste or an organization that asks every time offers none", async () => {
+  const request = { kind: "request", method: "GET", url: "https://api.example/v1/models", origin: "https://api.example" } as const
+  const kept = await render(used(request, [{ field: "header Authorization", ask: "Example token", kept: true }]))
+  expect(button(kept, "always")?.textContent).toBe("Always for this request in this chat")
+  expect(kept.querySelector('[data-testid="session-computer-credential-covered"]')?.textContent).toBe(" Always covers exactly this request with the value you kept, and nothing else.")
+  const pasted = await render(used({ kind: "run", command: ["node", "probe.mjs"] }, [{ field: "$GEMINI_API_KEY", ask: "Gemini API key" }], { standing: false }))
+  expect([button(pasted, "always"), pasted.querySelector('[data-testid="session-computer-credential-covered"]')]).toEqual([null, null])
+  expect(pasted.querySelector('[data-testid="session-computer-credential-unseen"]')?.textContent).toBe("The model never sees this value.")
+  const everyTime = await render(used({ kind: "run", command: ["node", "probe.mjs"] }, [keptKey], { standing: false }))
+  expect([button(everyTime, "always"), everyTime.querySelector('[data-testid="session-computer-credential-covered"]')]).toEqual([null, null])
+  const command = await render(used({ kind: "run", command: ["gh", "api", "user"] }, [{ field: "$GH_TOKEN", command: ["op", "read", "op://Private/GitHub/token"] }]))
+  expect(button(command, "always")?.textContent).toBe("Always for this command in this chat")
+  expect(command.querySelector('[data-testid="session-computer-credential-covered"]')?.textContent).toBe(" Always covers exactly this command, and nothing else.")
+})
+
+test("where the app can keep it, a card of commands offers once, this chat or every chat, and says every chat is kept until removed", async () => {
+  const container = await render({ ...values([READ_PASSWORD]), credential: { site: "https://app.example", fills: [READ_PASSWORD], everywhere: true } })
+  expect([button(container, "dismiss")?.textContent, button(container, "always-everywhere")?.textContent, button(container, "always")?.textContent, button(container, "allow")?.textContent])
+    .toEqual(["Don't run", "Always, in every chat", "Always for this site in this chat", "Run and fill"])
+  expect(container.querySelector('[data-testid="session-computer-credential-covered"]')?.textContent)
+    .toBe(" Always covers exactly this source into this field on this site, and nothing else. In every chat, it is kept on this computer until you remove it in Settings.")
+  const { answers, press } = answersFrom(container)
+  try {
+    await press("always-everywhere")
+    // Once the person pastes over the command there is nothing to make standing, in this chat or any other.
+    await act(async () => button(container, "switch")?.click())
+    expect([button(container, "always"), button(container, "always-everywhere")]).toEqual([null, null])
+  } finally {
+    Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__")
+  }
+  expect(answers).toEqual([{ sessionId: "chat_1", answer: "always_everywhere", id: "req_7" }])
+})
+
+test("a command can be remembered by ticking it, one already remembered says so, and remembering is sent apart from the answer", async () => {
+  const known = { ...READ_CODE, remembered: true as const }
+  const container = await render({ ...values([READ_PASSWORD, known, ASKED], { standing: false }), credential: { site: "https://app.example", fills: [READ_PASSWORD, known, ASKED], remember: true } })
+  const ticks = () => [...container.querySelectorAll<HTMLElement>('[data-testid="session-computer-credential-remember"]')]
+  expect(ticks()).toHaveLength(1)
+  expect(rows(container).map((row) => row.querySelector('[data-testid="session-computer-credential-remembered"]')?.textContent ?? null))
+    .toEqual([null, "You asked OpenWork to remember this command. You are still asked before each use.", null])
+  expect(container.textContent).toContain("Remember this command for other chats. It is listed in Settings, and you are still asked each time.")
+  const { answers, press } = answersFrom(container)
+  try {
+    await act(async () => ticks()[0]?.closest("label")?.click())
+    await paste(pasteFields(container)[0], "made-up-account-number")
+    await press("allow")
+  } finally {
+    Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__")
+  }
+  expect(answers).toEqual([{ sessionId: "chat_1", answer: "allow", id: "req_7", values: [null, null, "made-up-account-number"], keep: [false, false, false], remember: [true, false, false] }])
+  if (root) await act(async () => root?.unmount())
+  root = null
+  document.body.innerHTML = ""
+  const plain = await render(values([READ_PASSWORD]))
+  expect(plain.querySelector('[data-testid="session-computer-credential-remember"]')).toBeNull()
+})
+
+test("what was pasted or ticked for one request never carries into the next, in the same chat or another", async () => {
+  const container = await render(values([ASKED], { standing: false }))
+  await paste(pasteFields(container)[0], "made-up-value-for-the-first-request")
+  await act(async () => container.querySelector<HTMLElement>('[data-testid="session-computer-credential-keep"]')?.closest("label")?.click())
+  expect(button(container, "allow")?.disabled).toBe(false)
+  const rerender = (sessionId: string, request: ComputerRequest) => act(async () => root?.render(<MemoryRouter><ComputerRequestPanel sessionId={sessionId} request={request} /></MemoryRouter>))
+  for (const [sessionId, id] of [["chat_1", "req_8"], ["chat_2", "req_8"]]) {
+    await rerender(sessionId, { ...values([ASKED], { standing: false }), id })
+    expect(pasteFields(container).map((field) => field.value)).toEqual([""])
+    expect(container.querySelector('[data-testid="session-computer-credential-keep"]')?.getAttribute("aria-checked")).toBe("false")
+    expect(button(container, "allow")?.disabled).toBe(true)
+    expect(container.innerHTML).not.toContain("made-up-value-for-the-first-request")
+    await paste(pasteFields(container)[0], "made-up-value-for-the-first-request")
+  }
+})
+
+test("steering the chat lets go of what was pasted into its card and leaves the request to be answered", async () => {
+  const request: ComputerRequest = { ...values([ASKED, READ_PASSWORD], { standing: false }), credential: { site: "https://app.example", fills: [ASKED, READ_PASSWORD], remember: true } }
+  const container = await render(request)
+  const { useComputerStore, clearPrivateInput } = await import("../src/react-app/domains/session/computer/computer-store")
+  useComputerStore.getState().setRequest("chat_1", request)
+  const pasted = "made-up-value-pasted-before-the-steer"
+  const fill = async () => {
+    await paste(pasteFields(container)[0], pasted)
+    await act(async () => container.querySelector<HTMLElement>('[data-testid="session-computer-credential-keep"]')?.closest("label")?.click())
+    await act(async () => container.querySelector<HTMLElement>('[data-testid="session-computer-credential-remember"]')?.closest("label")?.click())
+  }
+  await fill()
+  expect(pasteFields(container).map((field) => field.value)).toEqual([pasted])
+  const before = pasteFields(container)[0]
+
+  await act(async () => clearPrivateInput("another chat"))
+  expect(pasteFields(container)[0]?.value).toBe(pasted)
+
+  await act(async () => clearPrivateInput("chat_1"))
+  expect(before?.value).toBe("")
+  expect(pasteFields(container).map((field) => field.value)).toEqual([""])
+  expect(container.innerHTML).not.toContain(pasted)
+  expect(["keep", "remember"].map((name) => container.querySelector(`[data-testid="session-computer-credential-${name}"]`)?.getAttribute("aria-checked"))).toEqual(["false", "false"])
+  expect(button(container, "allow")?.disabled).toBe(true)
+  expect(useComputerStore.getState().requests.chat_1).toBe(request)
+  expect(container.querySelector('[data-testid="session-computer-request"]')).not.toBeNull()
+
+  // Nothing of the cleared value is sent with a later answer.
+  const { answers, press } = answersFrom(container)
+  try {
+    await paste(pasteFields(container)[0], "made-up-value-pasted-after")
+    await press("allow")
+  } finally {
+    Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__")
+    useComputerStore.getState().setRequest("chat_1", null)
+  }
+  expect(answers).toEqual([{ sessionId: "chat_1", answer: "allow", id: "req_7", values: ["made-up-value-pasted-after", null], keep: [false, false] }])
+})
+
 test("hidden characters in a command or a name are shown and warned about, and a card with no site fills nothing", async () => {
   const container = await render(values([{ field: "password", ask: "Example‮password" }, { field: "text", command: ["op", "read​"] }], { standing: false }))
   expect(container.querySelector('[data-testid="session-computer-credential-ask"]')?.textContent).toBe("Example<U+202E>password")
@@ -330,7 +468,7 @@ test("a command that needs a key shows the key as its own row, pasted once and k
   expect(text(rows(container)[1], "field")).toBe("Into a number field")
   expect([text(rows(container)[2], "ask"), text(rows(container)[2], "field")]).toEqual(["Bitwarden session key", "Given to /opt/homebrew/bin/bw as BW_SESSION, for this run only"])
   expect(container.textContent).toContain("with the key you paste here")
-  expect(container.textContent).toContain("never sees the key or the result")
+  expect(container.querySelector('[data-testid="session-computer-credential-unseen"]')?.textContent).toBe("The model never sees these values.")
   expect(pasteFields(container).map((field) => field.getAttribute("placeholder"))).toEqual(["Paste the key here"])
   expect([button(container, "always"), button(container, "dismiss")?.textContent, button(container, "allow")?.textContent, button(container, "allow")?.disabled]).toEqual([null, "Don't run", "Run and fill", true])
   const keep = container.querySelector<HTMLButtonElement>('[data-testid="session-computer-credential-keep"]')

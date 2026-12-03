@@ -1,24 +1,12 @@
 import { api } from "../api.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, splitList, withRecentSignIn, type Context } from "../context.ts"
 import { parseOrgDetails, parseTeamId, type OrgDetails, type Team } from "../den.ts"
+import { membersByIdOrEmail, teamByIdOrName } from "../directory.ts"
 import { CliError } from "../io.ts"
 import { emit, table } from "../output.ts"
 
-function teamByIdOrName(details: OrgDetails, wanted: string): Team {
-  const byId = details.teams.find((team) => team.id === wanted)
-  if (byId) return byId
-  const named = details.teams.filter((team) => team.name.toLowerCase() === wanted.toLowerCase())
-  if (named.length === 1 && named[0]) return named[0]
-  throw new CliError(named.length ? "ambiguous_team" : "unknown_team", named.length
-    ? `${named.length} teams are named "${wanted}". Use the id from \`openwork teams list\`.`
-    : `No team with the id or name "${wanted}". Run \`openwork teams list\`.`)
-}
-
 function memberIds(details: OrgDetails, wanted: string[]): string[] {
-  const found = wanted.map((entry) => details.members.find((member) => member.id === entry || member.email.toLowerCase() === entry.toLowerCase()))
-  const unknown = wanted.filter((_, index) => !found[index])
-  if (unknown.length) throw new CliError("unknown_member", `Not members of this organization: ${unknown.join(", ")}. Run \`openwork members list\`.`)
-  return found.flatMap((member) => (member ? [member.id] : []))
+  return membersByIdOrEmail(details, wanted).map((member) => member.id)
 }
 
 function emails(details: OrgDetails, team: Team): string[] {

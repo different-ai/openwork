@@ -50,7 +50,7 @@ const asOlive = den.as(olive, orgId)
 const asAdmin = den.as(admin, orgId)
 const asElsewhere = den.as(elsewhere.owner, elsewhere.orgId)
 
-const CAPABILITIES = ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1"]
+const CAPABILITIES = ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"]
 const WORKSPACE = "workspace-notes"
 const LOCAL_SESSION = "ses_startedonthelaptop"
 const REMOTE_SESSION = "ses_startedfromthephone"
@@ -183,7 +183,7 @@ function runnerCalls(computer: Computer, commandId: string, requestId: string) {
     ["work", () => computer.call("GET", "/v1/session-runners/work")],
     ["automation work", () => computer.call("GET", "/v1/automation-runner/work")],
     ["inventory", () => computer.call("PUT", "/v1/session-runners/inventory", { computer: { label: computer.label, platform: "darwin", appVersion: "1.6.0" }, workspaces: [] })],
-    ["sessions report", () => computer.call("PUT", "/v1/session-runners/sessions", { access: "created", sessions: [] })],
+    ["sessions report", () => computer.call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })],
     ["command claim", () => computer.call("POST", `/v1/remote-session-commands/${commandId}/claim`, {})],
     ["command complete", () => computer.call("POST", `/v1/remote-session-commands/${commandId}/complete`, { status: "delivered", sessionId: REMOTE_SESSION, workspaceId: WORKSPACE })],
     ["session report", () => computer.call("POST", `/v1/remote-session-commands/${commandId}/session`, { status: "idle", finalText: "Done", observedAt: Date.now() })],
@@ -211,7 +211,7 @@ test("a member disconnects their own computer: Den refuses that install at once 
   // What was going through the laptop: a session Milo attached to, one he started remotely, a task it had
   // just taken, a task waiting for it, two requests and an Automation run.
   const localSession = { workspaceId: WORKSPACE, sessionId: LOCAL_SESSION, title: "Draft the release notes", engine: "v2", updatedAt: Date.now() - 60_000, working: false }
-  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", sessions: [localSession] })).status, 200)
+  assert.equal((await laptop.call("PUT", "/v1/session-runners/sessions", { access: "all", chosen: true, sessions: [localSession] })).status, 200)
   const attach = remoteSessionAttachResponseSchema.parse((await asMilo("POST", "/v1/remote-sessions/attach", attachBody)).body)
   assert.equal((await laptop.call("POST", `/v1/remote-session-commands/${attach.commandId}/claim`, {})).status, 200)
   assert.equal((await laptop.call("POST", `/v1/remote-session-commands/${attach.commandId}/complete`, { status: "delivered", sessionId: LOCAL_SESSION, workspaceId: WORKSPACE })).status, 200)
@@ -356,6 +356,9 @@ test("signing in on the computer again connects it again, and nothing else does"
   const token = text(field(minted.body, "token"), "runner token")
   assert.equal((await den.request(token, "GET", "/v1/session-runners/work")).status, 200)
   assert.ok(memberSessionListResponseSchema.parse((await asMilo("GET", "/v1/sessions")).body).computers.some((computer) => computer.computerId === laptop.computerId))
+  // Disconnecting forgot what the laptop had reported, so the app says again that its owner allows tasks from other devices.
+  const allowed = await den.request(token, "PUT", "/v1/session-runners/sessions", { body: { access: "all", chosen: true, sessions: [] } })
+  assert.equal(allowed.status, 200, summary(allowed))
   // The session he had started remotely there is reachable again; the laptop is simply not answering in this test.
   const read = await asMilo("POST", "/v1/remote-sessions/read", { commandId: remoteCommandId })
   assert.deepEqual([read.status, field(read.body, "state"), field(read.body, "computerId")], [200, "delivered", laptop.computerId], summary(read))

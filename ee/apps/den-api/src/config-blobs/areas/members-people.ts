@@ -23,7 +23,7 @@ import { removeMemberAction, updateMemberRoleAction } from "../../routes/org/mem
 import { updateTeam } from "../../routes/org/teams.js"
 import { getScimManagedTeamIds } from "../../scim-groups.js"
 import { getOrganizationSeatAddEligibility } from "../../stripe-billing.js"
-import { defineConfigArea, type ConfigApplyOp, type ConfigAreaContext, type ConfigItem, type ConfigPreflightResult } from "../area.js"
+import { defineConfigArea, type ConfigApplyOp, type ConfigAreaContext, type ConfigItem, type ConfigPreflightInfo, type ConfigPreflightResult } from "../area.js"
 import { normalizeName } from "../engine/match.js"
 import { SEND_INVITE_EMAIL_FIELD } from "../engine/refs.js"
 import {
@@ -154,6 +154,7 @@ async function listPeopleRows(ctx: ConfigAreaContext, memberIds: readonly Member
       eq(MemberTable.organizationId, organizationId),
       isNull(MemberTable.removedAt),
       eq(MemberTable.isSetupAgent, false),
+      isNull(MemberTable.sponsorMemberId),
       memberIds ? inArray(MemberTable.id, [...memberIds]) : undefined,
     ))
     .orderBy(asc(MemberTable.createdAt), asc(MemberTable.id))
@@ -250,6 +251,7 @@ async function invite(ctx: ConfigAreaContext, rc: ConfigRouteContext, input: { e
   const response = await createInvitationAction(rc.c, rc.payload, await actorUser(ctx), { email: input.email, role: input.role }, currentAuditChangeCapture(ctx.organizationId), {
     sendEmail: input.sendEmail,
     memberId: preferredMemberId(input.memberId),
+    lifetimeDays: 90,
   })
   const body = await expectRouteOk(response, `Invite ${input.email}`)
   const invitationId = stringField(body, "invitationId")
@@ -269,7 +271,7 @@ async function syncTeams(ctx: ConfigAreaContext, rc: ConfigRouteContext, log: Co
   for (const teamId of changed) {
     const team = normalizeDenTypeId("team", teamId)
     if (scimTeams.has(team)) {
-      warnings.push(`${label}: team membership of a SCIM-managed team was left to the identity provider.`)
+      warnings.push(scimTeamWarning(label))
       continue
     }
     const adding = next.has(teamId)
@@ -293,11 +295,29 @@ function refTeamNames(refs: unknown): Map<string, string> {
   return out
 }
 
+const SCIM_OWNED = "Managed by your identity provider (SCIM)"
+
+async function isScimManaged(ctx: ConfigAreaContext, person: PersonRow): Promise<boolean> {
+  if (!person.userId) return false
+  return (await managedByUsers(ctx, [person.userId])).get(person.userId) === "scim"
+}
+
 async function refuseScimManaged(ctx: ConfigAreaContext, person: PersonRow) {
-  if (!person.userId) return
-  if ((await managedByUsers(ctx, [person.userId])).get(person.userId) === "scim") {
+  if (await isScimManaged(ctx, person)) {
     throw new ConfigApplyError("scim_managed_member", `${person.email} is managed by your identity provider (SCIM); change them there.`, 409)
   }
+}
+
+function scimRoleWarning(email: string, role: string): string {
+  return `${email}: role — ${SCIM_OWNED}; left as ${role}.`
+}
+
+function scimEmailWarning(email: string): string {
+  return `${email}: email — ${SCIM_OWNED}; it is not changed by import.`
+}
+
+function scimTeamWarning(label: string): string {
+  return `${label}: membership of a team synced from your identity provider — ${SCIM_OWNED}; left as it is.`
 }
 
 function sendsInviteEmail(spec: { [key: string]: unknown }): boolean {
@@ -371,11 +391,58 @@ function similarity(blob: ConfigItem, target: ConfigItem): { score: number; reas
   return { score: 0, reasons: [] }
 }
 
-async function peoplePreflight(ctx: ConfigAreaContext, op: ConfigApplyOp): Promise<ConfigPreflightResult | null> {
-  if (op.kind === "update") return ownershipPreflight(op)
+function wantedTeamIds(op: ConfigApplyOp & { kind: "create" | "update" }, info: ConfigPreflightInfo | undefined): { ids: Set<string>; complete: boolean } {
+  const ids = new Set<string>()
+  let complete = true
+  const refs = info?.refs?.filter((ref) => ref.path === "teams" || ref.path.startsWith("teams[")) ?? []
+  for (const ref of refs) {
+    if (ref.resolution === "drop") continue
+    if (ref.resolution === "target" && ref.id) ids.add(ref.id)
+    else complete = false
+  }
+  if (refs.length === 0 && Array.isArray(op.item.spec.teams)) {
+    for (const entry of op.item.spec.teams) {
+      if (isJsonObject(entry) && typeof entry.id === "string" && entry.id) ids.add(entry.id)
+      else complete = false
+    }
+  }
+  return { ids, complete }
+}
+
+async function scimMemberPreflight(ctx: ConfigAreaContext, op: ConfigApplyOp & { kind: "create" | "update" }, target: PersonRow, info: ConfigPreflightInfo | undefined): Promise<ConfigPreflightResult | null> {
+  if (!(await isScimManaged(ctx, target))) return null
+  const inScope = (path: string) => op.kind === "create" || touches(op.changes, path)
+  const warnings: string[] = []
+  const email = typeof op.item.spec.email === "string" ? normalizeEmail(op.item.spec.email) : target.email
+  const role = typeof op.item.spec.role === "string" ? canonicalRole(op.item.spec.role) : canonicalRole(target.role)
+  if (inScope("role") && role !== canonicalRole(target.role)) warnings.push(scimRoleWarning(target.email, target.role))
+  if (inScope("email") && email !== target.email) warnings.push(scimEmailWarning(target.email))
+  let manualTeamChanges = false
+  if (inScope("teams") && target.memberId) {
+    const wanted = wantedTeamIds(op, info)
+    const current = new Set(((await teamIdsByMember(ctx, [target.memberId])).get(target.memberId) ?? []).map((team) => team.id))
+    const scimTeams = await getScimManagedTeamIds(normalizeDenTypeId("organization", ctx.organizationId), ctx.db)
+    const changed = [...new Set([...current, ...wanted.ids])].filter((id) => current.has(id) !== wanted.ids.has(id))
+    if (changed.some((id) => scimTeams.has(normalizeDenTypeId("team", id)))) warnings.push(scimTeamWarning(target.email))
+    manualTeamChanges = !wanted.complete || changed.some((id) => !scimTeams.has(normalizeDenTypeId("team", id)))
+  }
+  if (manualTeamChanges) return warnings.length > 0 ? { warnings } : null
+  return warnings.length > 0 ? { skip: warnings.join(" ") } : null
+}
+
+async function peoplePreflight(ctx: ConfigAreaContext, op: ConfigApplyOp, info?: ConfigPreflightInfo): Promise<ConfigPreflightResult | null> {
+  if (op.kind === "update") {
+    const target = await readTarget(ctx, op.targetId)
+    const scim = target ? await scimMemberPreflight(ctx, op, target, info) : null
+    if (scim) return scim
+    return ownershipPreflight(op)
+  }
   if (op.kind !== "create" || typeof op.item.spec.email !== "string") return null
   const email = normalizeEmail(op.item.spec.email)
   const rules = await readInviteRules(ctx)
+  const existingId = rules.scim ? await activeMemberByEmail(ctx, email) : null
+  const existing = existingId ? await readTarget(ctx, existingId) : null
+  if (existing && await isScimManaged(ctx, existing)) return scimMemberPreflight(ctx, op, existing, info)
   if (op.item.spec.managedBy === "scim" && rules.scim) {
     return { skip: `${email} is provisioned by the identity provider (SCIM) on the source: this organization's SCIM provisions them` }
   }
@@ -416,7 +483,7 @@ export const membersPeopleArea = defineConfigArea({
     return null
   },
 
-  preflight: (ctx, op) => peoplePreflight(ctx, op),
+  preflight: (ctx, op, info) => peoplePreflight(ctx, op, info),
 
   irreversible: (op) => {
     const email = op.kind === "delete" ? emailOf(op.previous) ?? op.previous.name : typeof op.item.spec.email === "string" ? normalizeEmail(op.item.spec.email) : op.item.name
@@ -507,12 +574,14 @@ export const membersPeopleArea = defineConfigArea({
       }
 
       const inScope = (path: string) => op.kind === "create" || touches(op.changes, path)
-      await refuseScimManaged(ctx, target)
-      if (inScope("email") && target.email !== email) warnings.push(`${target.email} keeps their email; it is not changed by import.`)
+      const scimManaged = await isScimManaged(ctx, target)
+      if (inScope("email") && target.email !== email) warnings.push(scimManaged ? scimEmailWarning(target.email) : `${target.email} keeps their email; it is not changed by import.`)
       if (spec.status === "active" && target.status === "invited") warnings.push(`${target.email} has not accepted their invitation yet.`)
 
       if (inScope("role") && canonicalRole(target.role) !== role) {
-        if (roleIncludesOwner(role) !== roleIncludesOwner(target.role)) {
+        if (scimManaged) {
+          warnings.push(scimRoleWarning(target.email, target.role))
+        } else if (roleIncludesOwner(role) !== roleIncludesOwner(target.role)) {
           warnings.push(`${target.email}: ownership is only moved by transferring it; role left as ${target.role}.`)
         } else if (target.status === "active" && target.memberId) {
           const memberId = target.memberId

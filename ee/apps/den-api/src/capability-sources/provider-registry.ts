@@ -85,6 +85,11 @@ export const NATIVE_OAUTH_PROVIDERS: Record<string, NativeOAuthProviderConfig> =
       sitesRead: ["Sites.Read.All"],
       teamsChatRead: ["Chat.Read"],
       teamsChatSend: ["Chat.Read", "ChatMessage.Send"],
+      teamsTranscriptRead: ["OnlineMeetings.Read", "OnlineMeetingTranscript.Read.All"],
+      directoryRead: ["User.ReadBasic.All"],
+      teamsChannelList: ["Team.ReadBasic.All", "Channel.ReadBasic.All"],
+      teamsChannelRead: ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"],
+      teamsChannelSend: ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send"],
     },
     scopeImplications: {
       "Mail.ReadWrite": ["Mail.Read"],
@@ -94,6 +99,7 @@ export const NATIVE_OAUTH_PROVIDERS: Record<string, NativeOAuthProviderConfig> =
       "Files.ReadWrite.All": ["Files.Read", "Files.ReadWrite", "Files.Read.All"],
       "Sites.ReadWrite.All": ["Sites.Read.All"],
       "Chat.ReadWrite": ["Chat.Read", "ChatMessage.Send"],
+      "OnlineMeetings.ReadWrite": ["OnlineMeetings.Read"],
     },
     usesPkce: true,
     tenantIdExtraKey: "tenantId",
@@ -160,4 +166,14 @@ export function clientSelectedFeatures(provider: NativeOAuthProviderConfig, extr
     if (!features.includes(feature)) features.push(feature)
   }
   return features
+}
+
+export function nativeCapabilityPathPrefix(providerKey: string): string {
+  return `/v1/capabilities/${providerKey}/`
+}
+
+const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS).map(nativeCapabilityPathPrefix)
+
+export function isNativeCapabilityPath(path: string): boolean {
+  return NATIVE_CAPABILITY_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))
 }

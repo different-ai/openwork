@@ -1,17 +1,18 @@
+import { personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { Tool, toolError } from "@openwork/codemode"
 import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { Effect } from "effect"
-import type { Hono } from "hono"
 import { z } from "zod"
 import type { ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
 import type { NativeProviderConnectionEntry } from "../capability-sources/native-provider-connections.js"
 import { listExternalMcpTools } from "../capability-sources/external-mcp-client-runtime.js"
 import { createExternalMcpLifecycleDeadline, EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS } from "../capability-sources/external-mcp-client.js"
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
-import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
+import { isNativeCapabilityPath } from "../capability-sources/provider-registry.js"
+import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
 import type { McpPrincipal } from "./auth.js"
-import type { McpToolOperation } from "./catalog.js"
+import type { InternalApp, McpToolOperation } from "./catalog.js"
 import {
   codemodeScriptPath,
   resolveCodemodeConnectionNamespaceContext,
@@ -20,6 +21,7 @@ import {
 import {
   buildExternalCapabilityName,
   executeExternalCapability,
+  externalMcpToolWithheld,
   EXTERNAL_MCP_SEARCH_CONCURRENCY,
   parseExternalCapabilityName,
   providerMarksReadOnly,
@@ -139,15 +141,12 @@ function toolResultError(value: unknown): string {
   return text || "Capability execution failed."
 }
 
-const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS)
-  .map((providerKey) => `/v1/capabilities/${providerKey}/`)
-
 export function isCredentialBoundNativeOperation(operation: Pick<McpToolOperation, "path">): boolean {
-  return NATIVE_CAPABILITY_PATH_PREFIXES.some((pathPrefix) => operation.path.startsWith(pathPrefix))
+  return isNativeCapabilityPath(operation.path)
 }
 
 export function buildDenCatalogToolTree(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
   principal: McpPrincipal
@@ -203,7 +202,7 @@ export function buildNativeProviderManifest(input: {
 }
 
 export async function buildNativeProviderToolTree(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
   principal: McpPrincipal
@@ -307,12 +306,30 @@ export async function buildExternalMcpToolTree(input: {
     organizationId: input.organizationId,
     member: memberIdentity,
   })
-  const connections = connectionsRequiredBy(namespaceContext.codemodeExternalMcpConnections, input.required)
+  const access = await personalAgentConnectorAccess({ scopes: input.scopes, organizationId: input.organizationId, memberId: memberIdentity.orgMembershipId })
+  const once = new Map<string, Set<string>>()
+  const candidates = connectionsRequiredBy(namespaceContext.codemodeExternalMcpConnections, input.required)
+  const connections = (await Promise.all(candidates.map(async (connection) => {
+    const state = access?.state(connection.id)
+    if (state === "blocked") return null
+    if (state === "off" && access) {
+      const tools = await access.tools(connection.id)
+      if (!tools.size) return null
+      once.set(connection.id, tools)
+    }
+    return connection
+  }))).filter((connection) => connection !== null)
+  const toolAvailable = (connection: ExternalMcpConnectionRow, tool: { name: string }) => (
+    !isToolDisabled(connection.toolPolicy, tool.name)
+    && !externalMcpToolWithheld(memberIdentity, connection.id, tool.name)
+    && !access?.toolBlocked(connection.id, tool.name)
+    && (once.get(connection.id)?.has(tool.name) ?? true)
+  )
   const deadline = createExternalMcpLifecycleDeadline(EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS)
   const listed = (await mapConcurrent(connections, EXTERNAL_MCP_SEARCH_CONCURRENCY, async (connection) => {
     try {
       const member = connection.credentialMode === "per_member"
-        ? { orgMembershipId: memberIdentity.orgMembershipId }
+        ? { orgMembershipId: await personalAgentCredentialMember({ scopes: input.scopes, connection, actingMemberId: memberIdentity.orgMembershipId }) }
         : undefined
       const tools = await listExternalMcpTools(
         connection,
@@ -330,7 +347,7 @@ export async function buildExternalMcpToolTree(input: {
   const namespaceEntries = listed.flatMap(({ connection, tools }) => {
     const namespace = namespaces.get(connection.id)
     if (!namespace) return []
-    const enabledTools = tools.filter((tool) => !isToolDisabled(connection.toolPolicy, tool.name))
+    const enabledTools = tools.filter((tool) => toolAvailable(connection, tool))
     const definitions = enabledTools.map((tool) => [tool.name, Tool.make({
       description: tool.description ?? tool.title ?? tool.name,
       input: tool.inputSchema,
@@ -345,7 +362,7 @@ export async function buildExternalMcpToolTree(input: {
         usageSource: input.usageSource,
       })).pipe(Effect.flatMap((result) => result.ok
         ? Effect.succeed(toolResultValue(result.result))
-        : Effect.fail(toolError(result.message)))),
+        : Effect.fail(toolError(result.error === "needs_approval" ? `needs_approval: ${result.message}` : result.message)))),
     })] satisfies [string, Tool.Definition])
     return [[namespace, Object.fromEntries(definitions)] satisfies [string, Record<string, Tool.Definition>]]
   })
@@ -355,7 +372,7 @@ export async function buildExternalMcpToolTree(input: {
       const namespace = namespaces.get(connection.id)
       if (!namespace) return []
       return tools
-        .filter((tool) => !isToolDisabled(connection.toolPolicy, tool.name))
+        .filter((tool) => toolAvailable(connection, tool))
         .map((tool) => ({
           scriptPath: codemodeScriptPath(namespace, tool.name),
           capabilityName: buildExternalCapabilityName(connection.id, tool.name),

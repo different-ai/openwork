@@ -102,62 +102,41 @@ final class SharedDesktopTests: XCTestCase {
 
     func testTheFrontGoesBackToTheAppThatHadIt() {
         var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 1, at: 10)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10)
         // A second raise in the same moment does not replace who had the front.
-        handBack.record(frontmost: 50, target: 7, own: 3, host: 1, at: 11)
+        handBack.record(frontmost: 50, target: 7, own: 3, at: 11)
         XCTAssertEqual(handBack.take(frontmost: 7, target: 7, lastKey: 9, lastClick: 9), 40)
         XCTAssertNil(handBack.pid)
         // The target itself and the helper are never handed the front.
-        handBack.record(frontmost: 7, target: 7, own: 3, host: 1, at: 12)
-        handBack.record(frontmost: 3, target: 7, own: 3, host: 1, at: 12)
+        handBack.record(frontmost: 7, target: 7, own: 3, at: 12)
+        handBack.record(frontmost: 3, target: 7, own: 3, at: 12)
         XCTAssertNil(handBack.pid)
     }
 
     func testAPersonWhoAlreadyMovedOnIsLeftWhereTheyAre() {
         var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 1, at: 10)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10)
         XCTAssertNil(handBack.take(frontmost: 60, target: 7, lastKey: 9, lastClick: 9))
         XCTAssertNil(handBack.pid)
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 1, at: 10)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10)
         handBack.forget()
         XCTAssertNil(handBack.take(frontmost: 7, target: 7, lastKey: 9, lastClick: 9))
     }
 
-    func testTakenFromOpenWorkTheFrontStaysUntilThePersonGoesBack() {
+    func testTakenFromOpenWorkTheFrontGoesBackAfterTheStepLikeFromAnyApp() {
         var handBack = SharedDesktop.HandBack()
-        // The person asked from the chat and is watching: no hand-back after each step.
-        handBack.record(frontmost: 5, target: 7, own: 3, host: 5, at: 10)
-        XCTAssertFalse(handBack.eachMoment)
-        XCTAssertEqual(handBack.pid, 5, "the chat still gets the front back when the session ends")
-        // Later steps find the agent's window still in front.
-        handBack.record(frontmost: 7, target: 7, own: 3, host: 5, at: 11)
-        XCTAssertFalse(handBack.eachMoment)
-        // The person went back to the chat while the agent worked: from now on each step gives it back.
-        handBack.record(frontmost: 5, target: 7, own: 3, host: 5, at: 12)
-        XCTAssertTrue(handBack.eachMoment)
+        // The agent works in the background even while the person watches the chat: a step
+        // that needed the front gives it back to OpenWork once its moment ends.
+        handBack.record(frontmost: 5, target: 7, own: 3, at: 10)
         XCTAssertEqual(handBack.take(frontmost: 7, target: 7, lastKey: 9, lastClick: 9), 5)
-        handBack.record(frontmost: 5, target: 7, own: 3, host: 5, at: 13)
-        XCTAssertTrue(handBack.eachMoment, "once the person wants it back, it stays that way for the session")
+        handBack.record(frontmost: 5, target: 7, own: 3, at: 11)
         handBack.reset()
-        XCTAssertFalse(handBack.eachMoment)
         XCTAssertNil(handBack.pid)
-    }
-
-    func testTakenFromThePersonsOtherWorkTheFrontGoesBackEachStep() {
-        var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 5, at: 10)
-        XCTAssertTrue(handBack.eachMoment, "their keys must not land in the agent's window between steps")
-        var interrupted = SharedDesktop.HandBack()
-        interrupted.record(frontmost: 5, target: 7, own: 3, host: 5, at: 10)
-        // A step the person interrupted forgets who had the front, but not that something moved it.
-        interrupted.forget()
-        interrupted.record(frontmost: 40, target: 7, own: 3, host: 5, at: 11)
-        XCTAssertTrue(interrupted.eachMoment)
     }
 
     func testTypingInTheAgentsWindowKeepsTheFrontThere() {
         var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 1, at: 10)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10)
         // A key of the person's moments after the front was taken keeps it in the
         // agent's window, so their later keys stay there too.
         XCTAssertNil(handBack.take(frontmost: 7, target: 7, lastKey: 10.02, lastClick: 9))
@@ -327,68 +306,64 @@ final class SharedDesktopTests: XCTestCase {
 
     func testTakenWhileTheyWriteTheFrontGoesBackAtOnce() {
         var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 5, at: 10, typing: true, inField: true)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10, typing: true, inField: true)
         XCTAssertTrue(handBack.immediate, "no handBackDelay while they are writing")
         XCTAssertEqual(handBack.take(frontmost: 7, target: 7, lastKey: 9, lastClick: 9), 40)
         XCTAssertFalse(handBack.immediate, "only that moment")
-        XCTAssertTrue(handBack.eachMoment)
     }
 
     func testTakenWhileTheyWriteInOpenWorkTheFrontGoesBackEachStep() {
         var handBack = SharedDesktop.HandBack()
         // Typing in the composer while the agent works: not a person watching the agent.
-        handBack.record(frontmost: 5, target: 7, own: 3, host: 5, at: 10, typing: true)
-        XCTAssertTrue(handBack.eachMoment)
+        handBack.record(frontmost: 5, target: 7, own: 3, at: 10, typing: true)
         XCTAssertTrue(handBack.immediate)
         XCTAssertEqual(handBack.take(frontmost: 7, target: 7, lastKey: 9, lastClick: 9), 5)
     }
 
     func testTypingInTheChatWhileTheAgentHeldTheFrontGetsItBack() {
         var handBack = SharedDesktop.HandBack()
-        // Taken from OpenWork and held between steps while the person watched.
+        // Taken from OpenWork and still held when the next step begins.
         handBack.beginMoment()
-        handBack.record(frontmost: 5, target: 7, own: 3, host: 5, at: 10)
-        XCTAssertFalse(handBack.eachMoment)
+        handBack.record(frontmost: 5, target: 7, own: 3, at: 10)
         // A later step finds them typing in the composer: a new take from there and then.
         handBack.beginMoment()
-        handBack.record(frontmost: 5, target: 7, own: 3, host: 5, at: 20, typing: true)
+        handBack.record(frontmost: 5, target: 7, own: 3, at: 20, typing: true)
         XCTAssertEqual(handBack.takenAt, 20)
         XCTAssertTrue(handBack.immediate)
         // Their click into the chat and their typing came before this take, not after it.
         XCTAssertEqual(handBack.take(frontmost: 7, target: 7, lastKey: 19.5, lastClick: 15), 5)
         // Within one moment, the first app in front still wins.
         handBack.beginMoment()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 5, at: 30)
-        handBack.record(frontmost: 50, target: 7, own: 3, host: 5, at: 31)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 30)
+        handBack.record(frontmost: 50, target: 7, own: 3, at: 31)
         XCTAssertEqual(handBack.pid, 40)
     }
 
     func testKeysMeantForTheirFieldSendTheFrontBack() {
         var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 1, at: 10, inField: true)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10, inField: true)
         // They kept typing and their keys reached the agent's window: back to their field,
         // instead of the front staying with the agent for good.
         XCTAssertEqual(handBack.take(frontmost: 7, target: 7, lastKey: 10.3, lastClick: 9), 40)
         // A click in the agent's window still means they chose it.
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 1, at: 10, inField: true)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10, inField: true)
         XCTAssertNil(handBack.take(frontmost: 7, target: 7, lastKey: 10.3, lastClick: 10.2))
     }
 
     func testAStepStoppedByKeysForTheirFieldHandsBackImmediately() {
         var handBack = SharedDesktop.HandBack()
-        handBack.record(frontmost: 40, target: 7, own: 3, host: 5, at: 10, inField: true)
+        handBack.record(frontmost: 40, target: 7, own: 3, at: 10, inField: true)
         handBack.interrupted(clicked: false)
         XCTAssertEqual(handBack.pid, 40)
         XCTAssertTrue(handBack.immediate)
-        XCTAssertTrue(handBack.eachMoment)
         // A click stops the step and leaves the front where it is, as before.
         var clicked = SharedDesktop.HandBack()
-        clicked.record(frontmost: 40, target: 7, own: 3, host: 5, at: 10, inField: true)
+        clicked.record(frontmost: 40, target: 7, own: 3, at: 10, inField: true)
         clicked.interrupted(clicked: true)
         XCTAssertNil(clicked.pid)
         // So do keys from someone who was not writing in a field.
         var elsewhere = SharedDesktop.HandBack()
-        elsewhere.record(frontmost: 40, target: 7, own: 3, host: 5, at: 10)
+        elsewhere.record(frontmost: 40, target: 7, own: 3, at: 10)
         elsewhere.interrupted(clicked: false)
         XCTAssertNil(elsewhere.pid)
         XCTAssertFalse(elsewhere.immediate)

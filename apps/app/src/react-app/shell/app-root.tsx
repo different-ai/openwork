@@ -26,6 +26,7 @@ import { Button } from "../../components/ui/button";
 import { t } from "../../i18n";
 import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useMemberActivitySync } from "../domains/cloud/use-member-activity-sync";
+import { useOrgFeature } from "../domains/cloud/use-org-feature";
 import { useDesktopConfig } from "../domains/cloud/desktop-config-provider";
 import {
   clearCloudInventoryCache,
@@ -39,6 +40,7 @@ import { ChatDeepLinkListener } from "./chat-deep-link-listener";
 import { NewProvidersListener } from "./new-providers-listener";
 import { LowStorageNotifier } from "./low-storage-notifier";
 import { AutomationFailureNotifier } from "@/react-app/domains/automations/automation-failure-notifier";
+import { NotifyDesktopWatcher } from "./notify-desktop-watcher";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
 import { useVisualViewportInset } from "../../hooks/use-visual-viewport-inset";
@@ -57,7 +59,7 @@ import {
 } from "./control/control-provider";
 import { OpenworkContextPublisher } from "./openwork-context-publisher";
 import { SessionRoute } from "./session-route";
-import { DesktopUpdaterProvider } from "../domains/settings/state/desktop-updater-provider";
+import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/state/desktop-updater-provider";
 import { SettingsRoute } from "./settings-route";
 import { ShellConfigProvider } from "./shell-config";
 import { WelcomeRoute } from "./welcome-route";
@@ -73,6 +75,11 @@ import { StartupScreen } from "./startup-screen";
 import { WebStartupScreen } from "./workspace-startup-status";
 import { isOpenworkGatewayRuntime } from "../../app/lib/gateway-runtime";
 
+
+function DesktopDeviceReporting() {
+  const computersEnabled = useOrgFeature("computers");
+  return <DeviceReporter computersEnabled={computersEnabled} />;
+}
 
 type DenSigninGateProps = {
   children: ReactNode;
@@ -452,6 +459,13 @@ function useOutboundEgressAllowed() {
   });
 }
 
+function DesktopSigninPage() {
+  const { updateEnv } = useDesktopUpdater();
+  const updateNotice = updateEnv?.pending ? t("settings.updates_policy_pending")
+    : updateEnv?.managed && updateEnv.policySource === "den" ? t("settings.updates_managed_by_it") : null;
+  return <ForcedSigninPage developerMode={false} updateNotice={updateNotice} />;
+}
+
 export function AppRoot() {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
@@ -494,13 +508,13 @@ export function AppRoot() {
               <OpenWorkWebAccessGate>
                 <CloudWorkspaceStatusProvider>
                   {isElectronRuntime() ? <ComputerBridge /> : null}
-                  {isElectronRuntime() ? <DeviceReporter /> : null}
+                  {isElectronRuntime() ? <DesktopDeviceReporting /> : null}
                   <Routes>
               <Route
                 path="/signin"
                 element={
                   <DevProfiler id="SigninRoute">
-                    <ForcedSigninPage developerMode={false} />
+                    <DesktopSigninPage />
                   </DevProfiler>
                 }
               />
@@ -623,6 +637,7 @@ export function AppRoot() {
       </DevProfiler>
       <NewProvidersListener />
       <AutomationFailureNotifier />
+      <NotifyDesktopWatcher />
       <LowStorageNotifier />
       <DevProfilerOverlay />
       <ReactRenderWatchdogOverlay />

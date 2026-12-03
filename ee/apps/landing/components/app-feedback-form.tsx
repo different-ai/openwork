@@ -2,6 +2,7 @@
 
 import { AlertCircle, ArrowLeft, Check, CheckCircle2, Copy } from "lucide-react";
 import { useMemo, useState } from "react";
+import { capturePosthogEvent } from "../lib/posthog-client";
 
 export type AppFeedbackPrefill = {
   source: string;
@@ -191,6 +192,13 @@ export function AppFeedbackForm(props: Props) {
         return;
       }
 
+      capturePosthogEvent(
+        variant === "contact" ? "contact_form_submitted" : "feedback_form_submitted",
+        {
+          variant,
+          source_path: window.location.pathname,
+        },
+      );
       setState("success");
       setMessage(INITIAL_MESSAGE);
     } catch (error) {

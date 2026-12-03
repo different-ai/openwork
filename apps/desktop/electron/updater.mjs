@@ -1,8 +1,21 @@
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { execFile } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveUpdatePolicy, UPDATE_POLICY_PENDING_MESSAGE } from "./update-policy.mjs";
+import {
+  MACOS_MANAGED_UPDATE_DOMAIN,
+  MANAGED_UPDATES_MESSAGE,
+  MANAGED_UPDATES_REASON,
+  readManagedUpdatePolicy as readOsManagedUpdatePolicy,
+} from "./managed-updates.mjs";
+import {
+  evaluateUpdateOsSupport,
+  parseManifestMinimumOs,
+  readRuntimeSystemVersion,
+  unsupportedOsUpdateReason,
+} from "./os-version-gate.mjs";
 import {
   cacheVerifiedRecoveryArtifact,
   compatibleRecoveryReleases,
@@ -17,6 +30,8 @@ import {
   stableVersion,
   verifyCachedRecoveryArtifact,
 } from "./recovery.mjs";
+
+import { classifyUpdateError, createPendingUpdateMarker, updateError, updateFailure } from "./updater-telemetry.mjs";
 
 const ELECTRON_UPDATER_CHANNEL_FILENAME = "electron-updater-channel.v1.json";
 
@@ -188,14 +203,14 @@ function isVersionNewer(candidate, current) {
 export function targetedStableUpdaterFeed(currentVersion, targetVersion, allowOlder = false) {
   const normalizedTarget = normalizeStableTargetVersion(targetVersion);
   if (!normalizedTarget) {
-    throw new Error("Target update version must use the stable x.y.z format.");
+    throw updateError("OPENWORK_INVALID_TARGET", "Target update version must use the stable x.y.z format.");
   }
   const comparison = compareVersions(normalizedTarget, currentVersion);
   if (comparison === null) {
-    throw new Error("Installed version could not be validated for a targeted update.");
+    throw updateError("OPENWORK_INVALID_TARGET", "Installed version could not be validated for a targeted update.");
   }
   if (comparison === 0 || (!allowOlder && comparison < 0)) {
-    throw new Error(allowOlder
+    throw updateError("OPENWORK_INVALID_TARGET", allowOlder
       ? "Recovery target version must differ from the installed version."
       : "Target update version must be newer than the installed version.");
   }
@@ -226,7 +241,7 @@ async function applyElectronUpdaterFeed(
     ? await readElectronUpdaterChannel(app, manifestChannel)
     : normalizeElectronUpdaterChannel(channelOverride, manifestChannel);
   if (targetVersion && channel !== "stable") {
-    throw new Error("Version-specific update feeds are supported only on the stable channel.");
+    throw updateError("OPENWORK_INVALID_TARGET", "Version-specific update feeds are supported only on the stable channel.");
   }
   const currentVersion = resolveAppVersion(app);
   const state = targetVersion
@@ -255,20 +270,10 @@ async function applyElectronUpdaterFeed(
   return state;
 }
 
-function runDefaults(args) {
-  return new Promise((resolve) => {
-    execFile("/usr/bin/defaults", args, (error) => {
-      // Best-effort: a failure here just means we fall back to Squirrel's
-      // default move-based install. Never block the update on it.
-      if (error) console.warn("[updater] defaults write failed", error?.message ?? error);
-      resolve(undefined);
-    });
-  });
-}
-
-// Squirrel.Mac's `ShipIt` helper (which swaps the .app on macOS) reads its
-// options from this NSUserDefaults domain.
+// Squirrel.Mac's `ShipIt` helper uses this domain for its cache directory under
+// ~/Library/Caches.
 const SHIP_IT_DEFAULTS_DOMAIN = "com.differentai.openwork.ShipIt";
+const SQUIRREL_DIRECT_CONTENTS_WRITE_KEY = "SquirrelMacEnableDirectContentsWrite";
 
 // Squirrel.Mac defaults to moving the *entire* app bundle through a temp
 // directory. On repeat installs that move can leave the staged bundle missing,
@@ -276,15 +281,36 @@ const SHIP_IT_DEFAULTS_DOMAIN = "com.differentai.openwork.ShipIt";
 //   "Failed to copy bundle … no such file or directory"
 //   "Too many attempts to install, aborting update"
 // and silently relaunching the OLD app (so the in-app version looks updated
-// while the on-disk renderer stays stale). Enabling DirectContentsWrite makes
-// ShipIt write file contents in place instead of moving whole bundles, which
-// avoids the ENOENT abort.
-async function enableSquirrelDirectContentsWrite(
-  shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN,
-  writeDefaults = runDefaults,
+// while the on-disk renderer stays stale). Writing DirectContentsWrite once in
+// the app's own NSUserDefaults domain before the first native update check
+// lets both Squirrel.Mac's launcher and ShipIt replace Contents in place
+// without triggering admin elevation on writable bundles inside a protected
+// /Applications folder, while preserving any explicit false set by IT or the
+// user.
+export function enableSquirrelDirectContentsWrite(
+  systemPreferences,
+  platform = process.platform,
 ) {
-  if (process.platform !== "darwin") return;
-  await writeDefaults(["write", shipItDefaultsDomain, "SquirrelMacEnableDirectContentsWrite", "-bool", "YES"]);
+  if (platform !== "darwin") return false;
+  if (
+    typeof systemPreferences?.getUserDefault !== "function"
+    || typeof systemPreferences?.setUserDefault !== "function"
+  ) {
+    return false;
+  }
+  try {
+    // getUserDefault(..., "boolean") returns false for both absent keys and
+    // explicit false values. Reading as "string" queries NSUserDefaults
+    // stringForKey (covering both user and managed domains), returning "" only
+    // when absent and "0"/"1" for persisted booleans.
+    const existing = systemPreferences.getUserDefault(SQUIRREL_DIRECT_CONTENTS_WRITE_KEY, "string");
+    if (typeof existing !== "string" || existing.length > 0) return false;
+    systemPreferences.setUserDefault(SQUIRREL_DIRECT_CONTENTS_WRITE_KEY, "boolean", true);
+    return true;
+  } catch (error) {
+    console.warn("[updater] failed to configure Squirrel direct contents write", error?.message ?? error);
+    return false;
+  }
 }
 
 // Home the ShipIt cache is resolved against. Everything else in the process
@@ -300,16 +326,26 @@ export function staleUpdaterStateHome(app, env = process.env) {
 
 // Path of the ShipIt cache that, when stuck, keeps aborting future installs.
 // Exported for tests.
-export function staleUpdaterStatePaths(app, shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN, env = process.env) {
-  if (process.platform !== "darwin") return [];
+export function staleUpdaterStatePaths(
+  app,
+  shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN,
+  env = process.env,
+  platform = process.platform,
+) {
+  if (platform !== "darwin") return [];
   return [path.join(staleUpdaterStateHome(app, env), "Library", "Caches", shipItDefaultsDomain)];
 }
 
 // Remove a previously-failed, half-applied update so the next attempt starts
 // from a clean slate. A stuck `ShipIt` state (after "Too many attempts to
 // install, aborting update") can otherwise keep aborting future installs.
-async function cleanStaleUpdaterState(app, shipItDefaultsDomain) {
-  for (const target of staleUpdaterStatePaths(app, shipItDefaultsDomain)) {
+async function cleanStaleUpdaterState(
+  app,
+  shipItDefaultsDomain,
+  env = process.env,
+  platform = process.platform,
+) {
+  for (const target of staleUpdaterStatePaths(app, shipItDefaultsDomain, env, platform)) {
     try {
       await rm(target, { recursive: true, force: true });
     } catch (error) {
@@ -324,21 +360,32 @@ export function preventPendingUpdaterInstall(updater) {
   if (updater) updater.autoInstallOnAppQuit = false;
 }
 
+function armPendingUpdaterInstall(updater, sessionEnding) {
+  updater.autoInstallOnAppQuit = !sessionEnding;
+  // BaseUpdater skips quit-listener registration when download completes disarmed.
+  if (updater.autoInstallOnAppQuit) updater.addQuitHandler?.();
+}
+
 export function registerUpdaterIpc({
   app,
   ipcMain,
   getMainWindow,
   loadAutoUpdater = () => import("electron-updater"),
   manifestChannel = "latest",
+  appIdentifier = MACOS_MANAGED_UPDATE_DOMAIN,
   shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN,
-  writeDefaults = runDefaults,
+  systemPreferences = null,
   nativeStagingTimeoutMs = 120_000,
   electronNet = null,
   shell = null,
   distribution = "public",
   platform = process.platform,
   arch = process.arch,
+  osRelease = os.release(),
+  systemVersion = undefined,
   env = process.env,
+  readManagedUpdatePolicy = () => readOsManagedUpdatePolicy({ platform, domain: appIdentifier, env }),
+  readUpdatePolicy = async (_refresh = false) => resolveUpdatePolicy(await readManagedUpdatePolicy(), null, distribution),
   // Throws while the installation still has to be activated. Until then no Den
   // is known, so the organization's allowed-versions policy cannot be honoured
   // and the renderer must not be able to check for, stage, or install updates.
@@ -349,14 +396,82 @@ export function registerUpdaterIpc({
   let checkedUpdateVersion = null;
   let checkedUpdateTargetVersion = null;
   let checkedUpdateChannel = null;
+  let checkedUpdateInfo = null;
   let updateDownloaded = false;
   let macStagedVersion = null;
+  let nativeMacStageStarted = false;
   let stagedUpdate = null;
+  let stagedUpdateInfo = null;
+  const loggedUnsupportedOsKeys = new Set();
   let recoveryReleases = [];
   const recoveryWitness = { installRequests: [], openedArtifactUrls: [], quitRequested: false };
   let updaterOperationQueue = Promise.resolve();
   // Set once Windows starts ending the session; never cleared for this process.
   let sessionEnding = false;
+  const pendingApply = createPendingUpdateMarker(() => app.getPath("userData"), app.isPackaged && distribution !== "enterprise");
+  let previousInstall;
+  let explicitInstallRequested = false;
+  let explicitInstallError = null;
+  let invokingExplicitInstall = false;
+  app.on?.("quit", (_event, exitCode) => {
+    if (exitCode !== 0 || sessionEnding || explicitInstallRequested || !updateDownloaded ||
+      !stagedUpdate?.version || !autoUpdaterInstance?.autoInstallOnAppQuit) return;
+    pendingApply.write(resolveAppVersion(app), stagedUpdate.version, "quit");
+  });
+
+  function activateForUpdate(stage, targetVersion, attemptId = null) {
+    try {
+      assertActivation();
+      return null;
+    } catch (error) {
+      return {
+        reason: String(error?.message ?? error),
+        telemetry: updateFailure(stage, "policy_blocked", targetVersion, attemptId),
+      };
+    }
+  }
+
+  function installStagedPackage(updater, version, trigger) {
+    const attemptId = pendingApply.write(resolveAppVersion(app), version, trigger);
+    explicitInstallError = null;
+    invokingExplicitInstall = true;
+    explicitInstallRequested = true;
+    try {
+      updater.quitAndInstall(false, true);
+      if (explicitInstallError) throw explicitInstallError;
+      return { ok: true };
+    } catch (error) {
+      explicitInstallRequested = false;
+      pendingApply.clear();
+      return {
+        ok: false,
+        reason: String(error?.message ?? error),
+        telemetry: classifyUpdateError("install", error, version, attemptId),
+      };
+    } finally {
+      invokingExplicitInstall = false;
+      explicitInstallError = null;
+    }
+  }
+
+  const runtimeOs = {
+    platform,
+    osRelease,
+    systemVersion: systemVersion === undefined ? readRuntimeSystemVersion() : systemVersion,
+  };
+
+  function logUnsupportedOsSkip(version, osSupport) {
+    const required = osSupport.minimumMacOSVersion
+      ? `macOS ${osSupport.minimumMacOSVersion}`
+      : `OS kernel ${osSupport.minimumSystemVersion}`;
+    const running = osSupport.runningVersion ?? "unknown";
+    const key = `${version ?? "unknown"}:${required}:${running}`;
+    if (loggedUnsupportedOsKeys.has(key)) return;
+    loggedUnsupportedOsKeys.add(key);
+    console.info(
+      `[updater] skipping update ${version ?? "unknown"}: requires ${required} (running ${running})`,
+    );
+  }
 
   function queueUpdaterOperation(operation) {
     const result = updaterOperationQueue.then(operation, operation);
@@ -393,12 +508,58 @@ export function registerUpdaterIpc({
     }
   }
 
+  async function updatePolicy(refresh = false) {
+    try {
+      return await readUpdatePolicy(refresh);
+    } catch (error) {
+      console.warn("[updater] failed to read update policy", error);
+      return resolveUpdatePolicy(null, null, distribution);
+    }
+  }
+
+  async function blockedUpdate(refresh = false) {
+    const policy = await updatePolicy(refresh);
+    if (!policy.managed && !policy.pending) return null;
+    await disarmManagedUpdater();
+    return { ...policy, reason: policy.managed ? MANAGED_UPDATES_REASON : "policy-pending" };
+  }
+
+  async function disarmManagedUpdater() {
+    checkedUpdateVersion = null;
+    checkedUpdateTargetVersion = null;
+    checkedUpdateChannel = null;
+    checkedUpdateInfo = null;
+    updateDownloaded = false;
+    macStagedVersion = null;
+    stagedUpdate = null;
+    stagedUpdateInfo = null;
+    preventPendingUpdaterInstall(autoUpdaterInstance);
+    try {
+      autoUpdaterInstance?.closeServerIfExists?.();
+    } catch {
+      // Best-effort cleanup of any loopback Squirrel proxy server.
+    }
+    if (nativeMacStageStarted) {
+      // ShipIt is launched outside the app's environment and rereads its request after quit.
+      const nativeCache = path.join(app.getPath("home"), "Library", "Caches", shipItDefaultsDomain);
+      await rm(path.join(nativeCache, "ShipItState.plist"), { force: true }).catch(error => {
+        console.warn("[updater] failed to cancel the native ShipIt request", error?.message);
+      });
+    }
+    await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
+  }
+
   async function ensureAutoUpdater() {
     if (!app.isPackaged) return null;
+    if (await blockedUpdate()) return null;
     if (!autoUpdaterLoadPromise) {
       autoUpdaterLoadPromise = (async () => {
         try {
           const mod = await loadAutoUpdater();
+          if (await blockedUpdate()) {
+            autoUpdaterLoadPromise = null;
+            return null;
+          }
           autoUpdaterInstance = mod.autoUpdater ?? mod.default?.autoUpdater ?? null;
           if (autoUpdaterInstance) {
             autoUpdaterInstance.autoDownload = false;
@@ -410,9 +571,11 @@ export function registerUpdaterIpc({
             // full zip instead — alpha builds are swapped wholesale anyway.
             autoUpdaterInstance.disableDifferentialDownload = true;
             // Make Squirrel.Mac write contents in place rather than moving whole
-            // bundles (see enableSquirrelDirectContentsWrite for why).
-            await enableSquirrelDirectContentsWrite(shipItDefaultsDomain, writeDefaults);
+            // bundles, set once in the app's own defaults domain before the
+            // first native update check (see enableSquirrelDirectContentsWrite).
+            enableSquirrelDirectContentsWrite(systemPreferences, platform);
             autoUpdaterInstance.on("error", (err) => {
+              if (invokingExplicitInstall) explicitInstallError = err;
               // Do not invalidate a staged download on arbitrary updater errors.
               // A later transient check failure does not delete the downloaded
               // update; quitAndInstall reports a descriptive failure if it is gone.
@@ -445,10 +608,15 @@ export function registerUpdaterIpc({
   }
 
   async function downloadAndStageUpdate(updater, version) {
+    const policy = await blockedUpdate();
+    if (policy) return policy;
     if (platform !== "darwin") {
-      updater.autoInstallOnAppQuit = !sessionEnding;
+      preventPendingUpdaterInstall(updater);
       await updater.downloadUpdate();
-      return;
+      const afterDownload = await blockedUpdate();
+      if (afterDownload) return afterDownload;
+      armPendingUpdaterInstall(updater, sessionEnding);
+      return null;
     }
 
     updateDownloaded = false;
@@ -457,17 +625,35 @@ export function registerUpdaterIpc({
     // MacUpdater exposes this property at runtime. Never treat ZIP completion
     // (or its sticky squirrelDownloadedUpdate flag) as native install readiness.
     const nativeUpdater = updater.nativeUpdater;
-    if (!nativeUpdater) throw new Error("Native macOS updater is unavailable.");
+    if (!nativeUpdater) {
+      const error = updateError("OPENWORK_NATIVE_UPDATER_UNAVAILABLE", "Native macOS updater is unavailable.");
+      throw Object.assign(new Error(error.message, { cause: error }), { updateStage: "stage" });
+    }
 
     // With autoInstallOnAppQuit disabled, even a cached ZIP rebuilds the proxy
     // feed without starting Squirrel. Own that check so errors after ZIP transfer
     // and a stalled native stage cannot leave downloadUpdate pending forever.
     await updater.downloadUpdate();
+    const afterDownload = await blockedUpdate();
+    if (afterDownload) return afterDownload;
+    try {
+      await stageNativeUpdate(nativeUpdater);
+    } catch (error) {
+      throw Object.assign(new Error(String(error?.message ?? error), { cause: error }), { updateStage: "stage" });
+    }
+    const afterStage = await blockedUpdate();
+    if (afterStage) return afterStage;
+    macStagedVersion = version;
+    updater.autoInstallOnAppQuit = true;
+    return null;
+  }
+
+  async function stageNativeUpdate(nativeUpdater) {
     const feedUrl = nativeUpdater.getFeedURL();
-    if (!feedUrl) throw new Error("Native macOS update feed is unavailable.");
+    if (!feedUrl) throw updateError("OPENWORK_NATIVE_UPDATER_UNAVAILABLE", "Native macOS update feed is unavailable.");
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        finish(new Error("Timed out preparing the macOS update. Please retry the download."));
+        finish(updateError("OPENWORK_STAGING_TIMEOUT", "Timed out preparing the macOS update. Please retry the download."));
       }, nativeStagingTimeoutMs);
       function finish(error) {
         clearTimeout(timer);
@@ -488,30 +674,42 @@ export function registerUpdaterIpc({
       nativeUpdater.on("update-downloaded", onDownloaded);
       nativeUpdater.on("error", onError);
       try {
+        nativeMacStageStarted = true;
         nativeUpdater.checkForUpdates();
       } catch (error) {
         finish(error);
       }
     });
-    macStagedVersion = version;
-    updater.autoInstallOnAppQuit = true;
   }
 
-  async function resolveRecoveryArtifact(version) {
-    if (!electronNet?.fetch) return null;
+  async function inspectRecoveryArtifact(version) {
+    if (!electronNet?.fetch) return { artifact: null, unsupportedOs: false };
     try {
       const manifestUrl = `https://github.com/different-ai/openwork/releases/download/v${version}/${recoveryManifestName(platform, arch, distribution)}`;
       const response = await electronNet.fetch(manifestUrl, { headers: { Accept: "text/yaml, text/plain, */*" } });
-      if (!response.ok) return null;
-      return selectRecoveryArtifact(parseRecoveryManifest(await response.text()), {
-        version,
-        platform,
-        arch,
-        distribution,
-      });
+      if (!response.ok) return { artifact: null, unsupportedOs: false };
+      const rawManifest = await response.text();
+      const osSupport = evaluateUpdateOsSupport(parseManifestMinimumOs(rawManifest), runtimeOs);
+      if (!osSupport.supported) {
+        logUnsupportedOsSkip(version, osSupport);
+        return { artifact: null, unsupportedOs: true };
+      }
+      return {
+        artifact: selectRecoveryArtifact(parseRecoveryManifest(rawManifest), {
+          version,
+          platform,
+          arch,
+          distribution,
+        }),
+        unsupportedOs: false,
+      };
     } catch {
-      return null;
+      return { artifact: null, unsupportedOs: false };
     }
+  }
+
+  async function resolveRecoveryArtifact(version) {
+    return (await inspectRecoveryArtifact(version)).artifact;
   }
 
   async function cacheCurrentHealthyRelease() {
@@ -624,6 +822,10 @@ export function registerUpdaterIpc({
     };
   });
 
+  function recoveryBlocked(policy) {
+    return { ok: false, ...policy, reason: policy.managed ? MANAGED_UPDATES_MESSAGE : UPDATE_POLICY_PENDING_MESSAGE };
+  }
+
   async function useRecoveryRelease(rawId) {
     const id = stableVersion(rawId);
     const release = id ? recoveryReleases.find((candidate) => candidate.id === id) : null;
@@ -636,6 +838,8 @@ export function registerUpdaterIpc({
       }
       return { ok: true, action: "eval" };
     }
+    const recoveryBlock = await blockedUpdate();
+    if (recoveryBlock) return recoveryBlocked(recoveryBlock);
     if (compareStableVersions(release.version, resolveAppVersion(app)) === 0) {
       return { ok: false, reason: "That version is already installed." };
     }
@@ -644,6 +848,8 @@ export function registerUpdaterIpc({
         return { ok: false, reason: "The cached recovery installer could not be verified. Retry while online." };
       }
       if (!shell?.openPath) return { ok: false, reason: "This package cannot open the recovery installer." };
+      const policy = await blockedUpdate();
+      if (policy) return recoveryBlocked(policy);
       const openError = await shell.openPath(release.cachedFilePath);
       if (openError) return { ok: false, reason: openError };
       return {
@@ -652,7 +858,11 @@ export function registerUpdaterIpc({
         message: "The verified installer is open. Follow the operating system steps to finish.",
       };
     }
-    const freshArtifact = await resolveRecoveryArtifact(release.version);
+    const inspected = await inspectRecoveryArtifact(release.version);
+    if (inspected.unsupportedOs) {
+      return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true };
+    }
+    const freshArtifact = inspected.artifact;
     if (!freshArtifact || freshArtifact.url !== release.artifact.url || freshArtifact.sha512 !== release.artifact.sha512) {
       return { ok: false, reason: "This installer could not be verified. Refresh the list and try again." };
     }
@@ -661,15 +871,27 @@ export function registerUpdaterIpc({
     if (updater && app.isPackaged) {
       try {
         await applyElectronUpdaterFeed(app, updater, release.version, manifestChannel, true);
+        const beforeCheck = await blockedUpdate();
+        if (beforeCheck) return recoveryBlocked(beforeCheck);
         const result = await updater.checkForUpdates();
         if (compareVersions(result?.updateInfo?.version ?? "", release.version) !== 0) {
           throw new Error("Recovery manifest resolved to a different version.");
         }
+        const osSupport = evaluateUpdateOsSupport(result?.updateInfo, runtimeOs);
+        if (!osSupport.supported) {
+          logUnsupportedOsSkip(release.version, osSupport);
+          throw new Error(unsupportedOsUpdateReason(platform));
+        }
+        if (result?.isUpdateAvailable === false) {
+          throw new Error("That recovery version is not available for this system.");
+        }
         if (compareStableVersions(release.version, currentVersion) === null) {
           throw new Error("Installed version could not be validated.");
         }
-        await downloadAndStageUpdate(updater, release.version);
-        updater.quitAndInstall(false, true);
+        const stagingBlock = await downloadAndStageUpdate(updater, release.version);
+        if (stagingBlock) return recoveryBlocked(stagingBlock);
+        const install = installStagedPackage(updater, release.version, "recovery");
+        if (!install.ok) throw new Error(install.reason);
         return { ok: true, action: "install" };
       } catch (error) {
         preventPendingUpdaterInstall(updater);
@@ -678,6 +900,8 @@ export function registerUpdaterIpc({
     }
     if (!electronNet?.fetch || !shell?.openPath) return { ok: false, reason: "Automatic recovery is unavailable on this package." };
     try {
+      const policyBeforeDownload = await blockedUpdate();
+      if (policyBeforeDownload) return recoveryBlocked(policyBeforeDownload);
       const filePath = await cacheVerifiedRecoveryArtifact({
         app,
         artifact: freshArtifact,
@@ -686,6 +910,8 @@ export function registerUpdaterIpc({
       if (!(await verifyCachedRecoveryArtifact(filePath, freshArtifact))) {
         return { ok: false, reason: "The downloaded recovery installer could not be verified." };
       }
+      const policy = await blockedUpdate();
+      if (policy) return recoveryBlocked(policy);
       const openError = await shell.openPath(filePath);
       if (openError) return { ok: false, reason: openError };
       return { ok: true, action: "installer", message: "The verified installer is open. Follow the operating system steps to finish." };
@@ -709,16 +935,28 @@ export function registerUpdaterIpc({
   }));
 
   ipcMain.handle("openwork:updater:getChannel", async () => queueUpdaterOperation(async () => {
+    const policy = await updatePolicy();
+    if (policy.managed || policy.pending) await disarmManagedUpdater();
     const channel = await readElectronUpdaterChannel(app, manifestChannel);
-    return updaterChannelState(app, channel, null, manifestChannel);
+    previousInstall ??= { pendingInstall: pendingApply.take() };
+    return { ...updaterChannelState(app, channel, null, manifestChannel), ...previousInstall, ...policy };
   }));
 
   ipcMain.handle("openwork:updater:setChannel", async (_event, rawChannel) => queueUpdaterOperation(async () => {
+    const policy = await blockedUpdate();
+    if (policy) {
+      const channel = await readElectronUpdaterChannel(app, manifestChannel);
+      return { ...updaterChannelState(app, channel, null, manifestChannel), ...policy };
+    }
     const channel = await writeElectronUpdaterChannel(app, rawChannel, manifestChannel);
     checkedUpdateVersion = null;
     checkedUpdateTargetVersion = null;
     checkedUpdateChannel = null;
+    checkedUpdateInfo = null;
     updateDownloaded = false;
+    macStagedVersion = null;
+    stagedUpdate = null;
+    stagedUpdateInfo = null;
     const updater = await ensureAutoUpdater();
     if (updater) {
       // A channel change invalidates any previously downloaded update. This
@@ -731,17 +969,31 @@ export function registerUpdaterIpc({
   }));
 
   ipcMain.handle("openwork:updater:check", async (_event, rawChannel, rawTargetVersion, options) => queueUpdaterOperation(async () => {
-    assertActivation();
     // A check selects a feed for this operation only. The persisted preference
     // belongs exclusively to setChannel so a stale check cannot undo a choice.
     const channel = rawChannel === undefined
       ? await readElectronUpdaterChannel(app, manifestChannel)
       : normalizeElectronUpdaterChannel(rawChannel, manifestChannel);
+    const policy = await blockedUpdate();
+    if (policy) {
+      return {
+        available: false,
+        ...policy,
+        totalBytes: null,
+        ...(options?.preserveStaged === true ? { stagedVersion: null } : {}),
+        ...updaterChannelState(app, channel, null, manifestChannel),
+      };
+    }
+    const targetVersion = normalizeStableTargetVersion(rawTargetVersion);
+    const activation = activateForUpdate("check", targetVersion);
+    if (activation) return { available: false, currentVersion: resolveAppVersion(app), ...activation };
+    let candidate = targetVersion;
     const preserveStaged = options?.preserveStaged === true;
     if (preserveStaged && updateDownloaded && stagedUpdate?.channel !== channel) {
       return {
         available: false,
         reason: "Cannot check a different channel while preserving a staged update.",
+        telemetry: updateFailure("check", "staged_channel_conflict", targetVersion),
         totalBytes: null,
         stagedVersion: stagedUpdate?.version ?? null,
         ...updaterChannelState(app, channel, null, manifestChannel),
@@ -752,39 +1004,62 @@ export function registerUpdaterIpc({
       ? { stagedVersion: updateDownloaded ? (platform === "darwin" ? macStagedVersion : stagedUpdate?.version ?? null) : null }
       : {};
     try {
-      const targetVersion = rawTargetVersion === undefined
-        ? null
-        : normalizeStableTargetVersion(rawTargetVersion);
       if (rawTargetVersion !== undefined && !targetVersion) {
-        throw new Error("Target update version must use the stable x.y.z format.");
+        throw updateError("OPENWORK_INVALID_TARGET", "Target update version must use the stable x.y.z format.");
       }
       const channelState = updater
         ? await applyElectronUpdaterFeed(app, updater, targetVersion, manifestChannel, false, channel)
         : updaterChannelState(app, channel, targetVersion, manifestChannel);
-      if (!updater) return { available: false, reason: "unavailable", totalBytes: null, ...stagedResponse(), ...channelState };
+      if (!updater) return {
+        available: false, reason: "unavailable", totalBytes: null, ...stagedResponse(), ...channelState,
+        ...(app.isPackaged ? { telemetry: updateFailure("check", "updater_unavailable", targetVersion) } : {}),
+      };
 
+      const beforeCheck = await blockedUpdate();
+      if (beforeCheck) return { available: false, ...beforeCheck, totalBytes: null, ...stagedResponse(), ...channelState };
       const result = await updater.checkForUpdates();
       const info = result?.updateInfo ?? null;
       const currentVersion = resolveAppVersion(app);
+      candidate ??= info?.version && isVersionNewer(info.version, currentVersion) ? info.version : null;
       if (targetVersion && compareVersions(info?.version ?? "", targetVersion) !== 0) {
-        throw new Error(`Target update manifest did not resolve to v${targetVersion}.`);
+        throw updateError("OPENWORK_MANIFEST_MISMATCH", `Target update manifest did not resolve to v${targetVersion}.`);
       }
-      const available = Boolean(info?.version && isVersionNewer(info.version, currentVersion));
-      if (!preserveStaged && platform === "darwin" && info?.version !== macStagedVersion) {
+      const osSupport = evaluateUpdateOsSupport(info, runtimeOs);
+      const unsupportedOs = !osSupport.supported;
+      if (unsupportedOs) {
+        logUnsupportedOsSkip(targetVersion ?? info?.version ?? null, osSupport);
+      }
+      const updaterRejected = result?.isUpdateAvailable === false;
+      const available = !unsupportedOs
+        && !updaterRejected
+        && Boolean(info?.version && isVersionNewer(info.version, currentVersion));
+      if (!preserveStaged && platform === "darwin" && (!available || info?.version !== macStagedVersion)) {
         updateDownloaded = false;
+        macStagedVersion = null;
+        stagedUpdate = null;
+        stagedUpdateInfo = null;
         preventPendingUpdaterInstall(updater);
       }
       checkedUpdateVersion = available ? info.version : null;
       checkedUpdateTargetVersion = available ? targetVersion : null;
       checkedUpdateChannel = available ? channelState.channel : null;
-      if (!available && !preserveStaged) updateDownloaded = false;
+      checkedUpdateInfo = available ? info : null;
+      if (!available && !preserveStaged) {
+        updateDownloaded = false;
+        stagedUpdate = null;
+        stagedUpdateInfo = null;
+        preventPendingUpdaterInstall(updater);
+      }
       return {
         available,
+        ...(unsupportedOs ? { unsupportedOs: true } : {}),
+        ...(osSupport.minimumSystemVersion ? { minimumSystemVersion: osSupport.minimumSystemVersion } : {}),
+        ...(osSupport.minimumMacOSVersion ? { minimumMacOSVersion: osSupport.minimumMacOSVersion } : {}),
         currentVersion,
         latestVersion: targetVersion ?? info?.version ?? null,
         releaseDate: info?.releaseDate ?? null,
         releaseNotes: info?.releaseNotes ?? null,
-        totalBytes: updateTotalBytes(info, updater),
+        totalBytes: unsupportedOs ? null : updateTotalBytes(info, updater),
         ...stagedResponse(),
         ...channelState,
       };
@@ -792,10 +1067,12 @@ export function registerUpdaterIpc({
       checkedUpdateVersion = null;
       checkedUpdateTargetVersion = null;
       checkedUpdateChannel = null;
+      checkedUpdateInfo = null;
       // A transient failed check must not invalidate an already-downloaded update.
       return {
         available: false,
         reason: String(error?.message ?? error),
+        telemetry: classifyUpdateError("check", error, candidate),
         totalBytes: null,
         ...stagedResponse(),
         ...updaterChannelState(
@@ -809,9 +1086,14 @@ export function registerUpdaterIpc({
   }));
 
   ipcMain.handle("openwork:updater:download", async () => queueUpdaterOperation(async () => {
-    assertActivation();
+    const policy = await blockedUpdate();
+    if (policy) return { ok: false, ...policy };
+    let candidate = checkedUpdateVersion;
+    let stage = "check";
+    const activation = activateForUpdate(stage, candidate);
+    if (activation) return { ok: false, ...activation };
     const updater = await ensureAutoUpdater();
-    if (!updater) return { ok: false, reason: "unavailable" };
+    if (!updater) return { ok: false, reason: "unavailable", telemetry: updateFailure(stage, "updater_unavailable", candidate) };
     try {
       const channelState = await applyElectronUpdaterFeed(
         app,
@@ -823,54 +1105,97 @@ export function registerUpdaterIpc({
       );
       const currentVersion = resolveAppVersion(app);
       if (!checkedUpdateVersion || !isVersionNewer(checkedUpdateVersion, currentVersion)) {
+        candidate = checkedUpdateTargetVersion;
+        const beforeCheck = await blockedUpdate();
+        if (beforeCheck) return { ok: false, ...beforeCheck };
         const result = await updater.checkForUpdates();
         const info = result?.updateInfo ?? null;
+        candidate ??= info?.version && isVersionNewer(info.version, currentVersion) ? info.version : null;
         if (
           checkedUpdateTargetVersion &&
           compareVersions(info?.version ?? "", checkedUpdateTargetVersion) !== 0
         ) {
-          throw new Error(`Target update manifest did not resolve to v${checkedUpdateTargetVersion}.`);
+          throw updateError("OPENWORK_MANIFEST_MISMATCH", `Target update manifest did not resolve to v${checkedUpdateTargetVersion}.`);
+        }
+        const osSupport = evaluateUpdateOsSupport(info, runtimeOs);
+        if (!osSupport.supported) {
+          logUnsupportedOsSkip(checkedUpdateTargetVersion ?? info?.version ?? null, osSupport);
+          preventPendingUpdaterInstall(updater);
+          updateDownloaded = false;
+          checkedUpdateVersion = null;
+          checkedUpdateInfo = null;
+          return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true, telemetry: updateFailure(stage, "unsupported_os", candidate) };
+        }
+        if (result?.isUpdateAvailable === false) {
+          checkedUpdateVersion = null;
+          checkedUpdateInfo = null;
+          return { ok: false, reason: "No update available.", telemetry: updateFailure(stage, "no_update_available", candidate) };
         }
         checkedUpdateVersion = info?.version && isVersionNewer(info.version, currentVersion)
           ? info.version
           : null;
+        checkedUpdateInfo = checkedUpdateVersion ? info : null;
       }
       if (!checkedUpdateVersion) {
-        return { ok: false, reason: "No update available." };
+        return { ok: false, reason: "No update available.", telemetry: updateFailure(stage, "no_update_available", candidate) };
+      }
+      const checkedOsSupport = evaluateUpdateOsSupport(checkedUpdateInfo, runtimeOs);
+      if (!checkedOsSupport.supported) {
+        logUnsupportedOsSkip(checkedUpdateVersion, checkedOsSupport);
+        preventPendingUpdaterInstall(updater);
+        updateDownloaded = false;
+        checkedUpdateVersion = null;
+        checkedUpdateInfo = null;
+        return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true, telemetry: updateFailure(stage, "unsupported_os", candidate) };
       }
       await cacheCurrentHealthyRelease().catch((error) => {
         console.warn("[updater] could not cache the current healthy installer", error);
       });
       // Clear any stuck ShipIt state from a prior aborted install so this
       // download applies cleanly on quit.
-      await cleanStaleUpdaterState(app, shipItDefaultsDomain);
-      await downloadAndStageUpdate(updater, checkedUpdateVersion);
+      await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
+      stage = "download";
+      const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion);
+      if (stagingBlock) return { ok: false, ...stagingBlock };
       stagedUpdate = { version: checkedUpdateVersion, channel: channelState.channel };
+      stagedUpdateInfo = checkedUpdateInfo;
       updateDownloaded = true;
       // The main-process log is the only place an installed app records this;
       // support and the packaged-update journey read it.
       console.info(`[updater] update ${checkedUpdateVersion} is staged and installs on quit`);
-      return { ok: true };
+      return { ok: true, telemetry: { targetVersion: stagedUpdate.version } };
     } catch (error) {
       updateDownloaded = false;
-      return { ok: false, reason: String(error?.message ?? error) };
+      return {
+        ok: false,
+        reason: String(error?.message ?? error),
+        telemetry: classifyUpdateError(error?.updateStage ?? stage, error?.updateStage ? error.cause : error, candidate),
+      };
     }
   }));
 
   ipcMain.handle("openwork:updater:installAndRestart", async () => queueUpdaterOperation(async () => {
-    assertActivation();
-    if (!updateDownloaded) return { ok: false, reason: "update-not-downloaded" };
+    const policy = await blockedUpdate();
+    if (policy) return { ok: false, ...policy };
+    const candidate = updateDownloaded ? stagedUpdate?.version ?? macStagedVersion : null;
+    const activation = activateForUpdate("install", candidate);
+    if (activation) return { ok: false, ...activation };
+    if (!updateDownloaded) return { ok: false, reason: "update-not-downloaded", telemetry: updateFailure("install", "not_staged", candidate) };
     const updater = await ensureAutoUpdater();
-    if (!updater) return { ok: false, reason: "unavailable" };
-    try {
-      // Re-assert the in-place-write default right before the swap; the ShipIt
-      // defaults domain may have been wiped when stale state was cleaned.
-      await enableSquirrelDirectContentsWrite(shipItDefaultsDomain, writeDefaults);
-      updater.quitAndInstall(false, true);
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: String(error?.message ?? error) };
+    if (!updater) return { ok: false, reason: "unavailable", telemetry: updateFailure("install", "updater_unavailable", candidate) };
+    const stagedOsSupport = evaluateUpdateOsSupport(stagedUpdateInfo, runtimeOs);
+    if (!stagedOsSupport.supported) {
+      logUnsupportedOsSkip(stagedUpdate?.version ?? macStagedVersion ?? null, stagedOsSupport);
+      preventPendingUpdaterInstall(updater);
+      updateDownloaded = false;
+      macStagedVersion = null;
+      stagedUpdate = null;
+      stagedUpdateInfo = null;
+      return { ok: false, reason: unsupportedOsUpdateReason(platform), unsupportedOs: true, telemetry: updateFailure("install", "unsupported_os", candidate) };
     }
+    const latestPolicy = await blockedUpdate();
+    if (latestPolicy) return { ok: false, ...latestPolicy };
+    return installStagedPackage(updater, candidate, "manual");
   }));
 
   // Windows is shutting down, restarting or signing out. Windows does not wait
@@ -884,5 +1209,17 @@ export function registerUpdaterIpc({
     preventPendingUpdaterInstall(autoUpdaterInstance);
   }
 
-  return { ensureAutoUpdater, holdInstallForSessionEnd };
+  async function prepareForQuit(canArm = () => true) {
+    const updater = autoUpdaterInstance;
+    const wasArmed = updater?.autoInstallOnAppQuit === true;
+    const staged = stagedUpdate;
+    preventPendingUpdaterInstall(updater);
+    const blocked = await blockedUpdate(updateDownloaded || (staged !== null && wasArmed));
+    if (!blocked && staged !== null && staged === stagedUpdate && wasArmed && !sessionEnding && canArm()) {
+      if (platform === "darwin") updater.autoInstallOnAppQuit = true;
+      else armPendingUpdaterInstall(updater, sessionEnding);
+    }
+  }
+
+  return { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit };
 }

@@ -1,4 +1,5 @@
 import { createHash, webcrypto } from "node:crypto";
+import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { readFile } from "node:fs/promises";
 import type { createOpencodeClient, McpStatus, ToolIds, ToolList } from "@opencode-ai/sdk/v2/client";
 import { ApiError } from "./errors.js";
@@ -35,8 +36,9 @@ export const OPENWORK_CLOUD_PLUGIN_CANARIES = [
 ] satisfies string[];
 
 const POLL_DELAYS_MS = [0, 250, 750, 1500, 3000];
+export const CLOUD_MCP_PROBE_TIMEOUT_MS = 15_000;
 function engineProbeTimeoutMs(): number {
-  return Number(process.env.OPENWORK_CLOUD_MCP_PROBE_TIMEOUT_MS ?? "") || 5_000;
+  return Number(process.env.OPENWORK_CLOUD_MCP_PROBE_TIMEOUT_MS ?? "") || CLOUD_MCP_PROBE_TIMEOUT_MS;
 }
 
 type WorkspaceOpencodeClient = ReturnType<typeof createOpencodeClient>;
@@ -412,10 +414,20 @@ type DirectCloudToolsSnapshot = {
   failure?: CloudMcpFailure;
 };
 
+export const DIRECT_CLOUD_TOOLS_CACHE_TTL_MS = 3 * 60 * 1_000;
+const DIRECT_CLOUD_TOOLS_CACHE_MAX_ENTRIES = 64;
+
+type CachedDirectCloudToolsProbe = {
+  value: DirectCloudToolsSnapshot;
+  expiresAt: number;
+};
+
 const directCloudToolsProbeFlights = new Map<string, Promise<DirectCloudToolsSnapshot>>();
+const directCloudToolsProbeCache = new Map<string, CachedDirectCloudToolsProbe>();
 
 export function clearOpenworkCloudMcpProbeFlights(): void {
   directCloudToolsProbeFlights.clear();
+  directCloudToolsProbeCache.clear();
 }
 
 type ProviderProjectionSnapshot = {
@@ -723,9 +735,8 @@ export async function isTrustedCloudMcpEndpointForGlobalPersist(rawUrl: string):
   if (isLoopbackHostname(url.hostname)) return true;
   if (url.protocol !== "https:") return false;
   if (BUILT_IN_CLOUD_MCP_ORIGINS.has(url.origin)) return true;
-  const { readActivatedEnterpriseDenOrigin } = await import("./enterprise-den-origin.js");
-  const enterpriseOrigin = await readActivatedEnterpriseDenOrigin();
-  return enterpriseOrigin !== null && url.origin === enterpriseOrigin;
+  const { isActivatedEnterpriseDenOrigin } = await import("./enterprise-den-origin.js");
+  return await isActivatedEnterpriseDenOrigin(url.origin);
 }
 
 function normalizeCloudMcpConfig(input: unknown): Record<string, unknown> {
@@ -1336,6 +1347,14 @@ function describeTransportError(error: unknown): Record<string, unknown> {
   return { ...first, ...(chain.length > 1 ? { causes: chain.slice(1) } : {}) };
 }
 
+export function cloudMcpProbeHeaders(authorization: string): Record<string, string> {
+  return withCloudCodingWorkerProof({
+    accept: "application/json, text/event-stream",
+    authorization,
+    "content-type": "application/json",
+  });
+}
+
 async function readDirectCloudTools(config: Record<string, unknown>): Promise<DirectCloudToolsSnapshot> {
   const url = readString(config.url);
   const authorization = authorizationHeader(config);
@@ -1383,11 +1402,7 @@ async function readDirectCloudTools(config: Record<string, unknown>): Promise<Di
     return { ...directToolsNotChecked(), checked: true, missing: expectedDirectToolNames(), trace: trace(), error: failureResult.details, failure: failureResult };
   }
 
-  const baseHeaders: Record<string, string> = {
-    accept: "application/json, text/event-stream",
-    authorization,
-    "content-type": "application/json",
-  };
+  const baseHeaders = cloudMcpProbeHeaders(authorization);
   try {
     const initialized = await timed({
       step: "initialize",
@@ -1499,24 +1514,65 @@ function successfulDirectCloudToolsProbe(value: DirectCloudToolsSnapshot): boole
     && value.trace.steps.every((step) => step.ok);
 }
 
-async function readDirectCloudToolsSingleFlight(input: {
+function directCloudToolsCacheKey(input: {
   serverConfig: ServerConfig;
   workspace: WorkspaceInfo;
   directory: string | null;
-  desiredConfig: Record<string, unknown>;
   desiredRevision: string;
-}): Promise<DirectCloudToolsSnapshot> {
-  const key = hashString(JSON.stringify({
+}): string {
+  return hashString(JSON.stringify({
     configPath: input.serverConfig.configPath,
     serverStartedAt: input.serverConfig.startedAt,
     workspaceId: input.workspace.id,
     directory: input.directory,
     desiredRevision: input.desiredRevision,
   }));
+}
+
+function readCachedDirectCloudTools(key: string): DirectCloudToolsSnapshot | null {
+  const cached = directCloudToolsProbeCache.get(key);
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now()) {
+    directCloudToolsProbeCache.delete(key);
+    return null;
+  }
+  return cached.value;
+}
+
+function writeCachedDirectCloudTools(key: string, value: DirectCloudToolsSnapshot): void {
+  if (!successfulDirectCloudToolsProbe(value)) return;
+  directCloudToolsProbeCache.delete(key);
+  directCloudToolsProbeCache.set(key, { value, expiresAt: Date.now() + DIRECT_CLOUD_TOOLS_CACHE_TTL_MS });
+  while (directCloudToolsProbeCache.size > DIRECT_CLOUD_TOOLS_CACHE_MAX_ENTRIES) {
+    const oldest = directCloudToolsProbeCache.keys().next().value;
+    if (oldest === undefined) break;
+    directCloudToolsProbeCache.delete(oldest);
+  }
+}
+
+async function readDirectCloudToolsSingleFlight(input: {
+  serverConfig: ServerConfig;
+  workspace: WorkspaceInfo;
+  directory: string | null;
+  desiredConfig: Record<string, unknown>;
+  desiredRevision: string;
+  bypassCache?: boolean;
+}): Promise<DirectCloudToolsSnapshot> {
+  const key = directCloudToolsCacheKey(input);
+  if (input.bypassCache) {
+    directCloudToolsProbeCache.delete(key);
+  } else {
+    const cached = readCachedDirectCloudTools(key);
+    if (cached) return cached;
+  }
   const active = directCloudToolsProbeFlights.get(key);
-  if (active) return active;
+  if (!input.bypassCache && active) return active;
 
   const value = readDirectCloudTools(input.desiredConfig)
+    .then((result) => {
+      writeCachedDirectCloudTools(key, result);
+      return result;
+    })
     .finally(() => {
       if (directCloudToolsProbeFlights.get(key) === value) directCloudToolsProbeFlights.delete(key);
     });
@@ -1875,6 +1931,7 @@ async function inspectOpenworkCloud(input: {
   desiredConfig: Record<string, unknown>;
   desiredRevision: string;
   directProbeReuse?: DirectProbeReuse;
+  bypassDirectProbeCache?: boolean;
   providerModel?: CloudMcpProviderModelContext;
   probe: boolean;
   refreshRegistrationFromLiveStatus?: CloudMcpLiveStatusObserver;
@@ -1957,6 +2014,14 @@ async function inspectOpenworkCloud(input: {
     && successfulDirectCloudToolsProbe(input.directProbeReuse.value)
     ? input.directProbeReuse.value
     : null;
+  const cachedDirectTools = !input.probe
+    ? readCachedDirectCloudTools(directCloudToolsCacheKey({
+      serverConfig: input.config,
+      workspace: input.workspace,
+      directory: input.directory,
+      desiredRevision: input.desiredRevision,
+    }))
+    : null;
   const directTools = input.probe
     ? reusableDirectTools ?? await readDirectCloudToolsSingleFlight({
       serverConfig: input.config,
@@ -1964,8 +2029,9 @@ async function inspectOpenworkCloud(input: {
       directory: input.directory,
       desiredConfig: input.desiredConfig,
       desiredRevision: input.desiredRevision,
+      bypassCache: input.bypassDirectProbeCache,
     })
-    : emptyDirectTools;
+    : cachedDirectTools ?? emptyDirectTools;
   if (input.probe) {
     if (directTools.failure && directTools.failure.code !== "probe_unreachable") {
       failures.push(directTools.failure);
@@ -2186,7 +2252,7 @@ type DirectProbeReuse = {
 };
 
 async function readOpenworkCloudMcpHealthInternal(
-  input: ReadOpenworkCloudMcpHealthInput & { directProbeReuse?: DirectProbeReuse },
+  input: ReadOpenworkCloudMcpHealthInput & { directProbeReuse?: DirectProbeReuse; bypassDirectProbeCache?: boolean },
 ): Promise<CloudMcpHealth> {
   const checkedAt = new Date().toISOString();
   const startedAtMs = Date.now();
@@ -2264,6 +2330,7 @@ async function readOpenworkCloudMcpHealthInternal(
       desiredConfig: desired.config,
       desiredRevision: desired.revision,
       directProbeReuse: input.directProbeReuse,
+      bypassDirectProbeCache: input.bypassDirectProbeCache,
       providerModel: input.providerModel,
       probe: input.probe === true,
       refreshRegistrationFromLiveStatus: input.refreshRegistrationFromLiveStatus,
@@ -2444,6 +2511,7 @@ async function reconcileConnectMcpCatalog(input: {
   directory: string;
   cloudMcp: Record<string, unknown>;
   appHostAuthorization?: string;
+  force?: boolean;
   createWorkspaceOpencodeClient: ReadOpenworkCloudMcpHealthInput["createWorkspaceOpencodeClient"];
   nativeEngineForWorkspace?: CloudMcpNativeEngineResolver;
 }) {
@@ -2469,7 +2537,7 @@ export async function refreshOpenworkCloudMcpCatalog(input: ReadOpenworkCloudMcp
   if (input.config.readOnly || !input.directory || !health.usable || health.appHostAuthorizationReady !== true) return health;
   const cloudMcp = await readPersistedDesiredConfig(input.config, input.workspace.id);
   if (!cloudMcp || cloudMcp.enabled === false) return health;
-  const servers = await reconcileConnectMcpCatalog({ ...input, directory: input.directory, cloudMcp });
+  const servers = await reconcileConnectMcpCatalog({ ...input, directory: input.directory, cloudMcp, force: true });
   if (servers.directNames.length > 0) {
     void input.registerRuntimeMcp(input.config, input.workspace, servers.directNames, { throwOnFailure: false })
       .catch(() => undefined);
@@ -2502,6 +2570,7 @@ export async function reconcileOpenworkCloudMcp(input: {
       nativeEngineForWorkspace: input.nativeEngineForWorkspace,
       probe: true,
       directProbeReuse,
+      bypassDirectProbeCache: !directProbeReuse,
       refreshRegistrationFromLiveStatus: input.refreshRegistrationFromLiveStatus,
     }),
     ...(connectCatalogDiagnostic === undefined ? {} : { connectCatalogDiagnostic }),
@@ -2566,6 +2635,7 @@ export async function reconcileOpenworkCloudMcp(input: {
     directory: input.directory,
     cloudMcp: desiredConfig,
     appHostAuthorization: readString(input.body.appHostAuthorization) ?? undefined,
+    force: true,
   });
   connectCatalogDiagnostic = connectServers.diagnostic;
 

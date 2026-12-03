@@ -1,16 +1,17 @@
 import { and, eq, gt, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, AuthUserTable, InvitationTable, MemberTable, OrganizationTable, RateLimitTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, agentPermissionRulesForClient } from "@openwork/types/den/agent-permissions"
+import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config"
+import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, agentPermissionRulesForClient } from "@openwork/types/den/agent-permissions"
 import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
-import { PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills"
+import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueEventReportSchema, privateValueFillReportResponseSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills"
 import { desktopConfigSchema } from "@openwork/types/den/desktop-policies"
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { OPENWORK_DOWNLOAD_URL } from "../../CONSTS.js"
 import { recordProfileUpdated } from "../../audit/domain/account.js"
-import { privateValueFillEvent } from "../../audit/domain/private-values.js"
+import { privateValueChangeEvent, privateValueFillEvent } from "../../audit/domain/private-values.js"
 import { recordSessionOrganizationEntered } from "../../audit/domain/sessions.js"
 import { auditText } from "../../audit/domain/snapshot.js"
 import { appendAuditChanges, auditChangeCapture } from "../../audit/request-capture.js"
@@ -25,10 +26,12 @@ import { resolveUserOrganizations, setSessionActiveOrganization, type UserOrgSum
 import type { AuthContextVariables } from "../../session.js"
 import { calculateDesktopPolicyForOrgMember } from "../../desktop-policies.js"
 import { readAgentPermissionRulesForMember } from "../../agent-permissions.js"
+import { recordManagedOpencodeConfigDelivery, resolveManagedOpencodeConfigForMember, withoutManagedOpencodeConfigActions } from "../../managed-opencode-configs.js"
 import { desktopConfigDefaultModel } from "../../default-model.js"
+import { listTeamsForMember } from "../../member-teams.js"
 import { readPromptsForMember } from "../../prompts.js"
 import { memberPromptsSchema } from "@openwork/types/den/prompts"
-import { getOrganizationFeatures, requireFeature } from "../../features.js"
+import { requireFeature } from "../../features.js"
 import { DenEmailSendError, sendEmail } from "../../utils/email/send-email.js"
 import { findSsoAccessBlock, listMemberSsoSignIns, ssoRequiredErrorBody, ssoSignInUrl } from "../../organization-sso-access.js"
 import { registerMeActivationRoutes } from "./activation.js"
@@ -215,6 +218,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user",
       description: "Returns the currently authenticated user and active session details for the caller.",
@@ -250,6 +254,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/orgs",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "List current user's organizations",
       description: "Lists the organizations visible to the current user and marks which organization is currently active.",
@@ -276,6 +281,8 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/sso-sign-in",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Users"],
       summary: "List current user's organization SSO sign-ins",
       description: "Lists the signed-in person's organizations that have ready SSO (enabled connection on a verified domain), with each organization's SSO sign-in URL and whether only SSO may sign in there. Used to confirm identity before sensitive changes; unlike the sign-in page's email preflight it includes SSO that is offered but not required.",
@@ -300,6 +307,8 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/invitations",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Users"],
       summary: "List current user's pending invitations",
       description: "Lists unexpired invitations sent to the signed-in person's verified email for organizations they have not joined yet. Always empty for an unverified email, whatever the deployment's verification setting. Accept one with POST /v1/orgs/invitations/accept.",
@@ -342,6 +351,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.post(
     "/v1/me/send-download-link",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Send current user the OpenWork desktop download link",
       description: "Emails the authenticated user a link to download the OpenWork desktop app.",
@@ -399,6 +409,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.patch(
     "/v1/me/profile",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Update current user profile",
       description: "Updates the signed-in user's display name.",
@@ -494,6 +505,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
   app.get(
     "/v1/me/prompts",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user's prompts",
       description: "Returns the system prompts that apply to the caller in their active organization, in the order desktops append them to OpenWork's instructions: prompts for everyone, then each of the caller's teams' prompts by team name, then prompts assigned to the caller. Desktops read it with their provider sync.",
@@ -539,12 +551,42 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
     },
   )
 
+  app.post(
+    PRIVATE_VALUE_EVENTS_ROUTE,
+    describeDesktopRoute({
+      tags: ["Users"],
+      operationId: "reportPrivateValueChoice",
+      "x-mcp": false,
+      summary: "Report a kept private-value choice",
+      description: "Records in the organization audit log that the signed-in person kept, ended or removed a choice about private values on their desktop: an Always for one source and use, a remembered source command, or a program let back into the agent's terminal. Only the kind, a site or program name and the field are sent; never a value, command arguments, a URL path or a request body. Available only when private values are on for the organization.",
+      responses: {
+        200: jsonResponse("Whether the choice was recorded in the organization audit log.", privateValueFillReportResponseSchema),
+        400: jsonResponse("The report was invalid.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to report a choice.", unauthorizedSchema),
+        404: jsonResponse("The organization is unavailable or private values are off.", z.object({ error: z.enum(["organization_not_found", "feature_disabled"]), feature: z.string().optional() })),
+      },
+    }),
+    orgMemberRoute(),
+    requireFeature("privateValues"),
+    jsonValidator(privateValueEventReportSchema.refine(({ id }) => auditText(id) === id, { path: ["id"], message: "Invalid report identifier." })),
+    async (c) => {
+      const capture = auditChangeCapture(c)
+      if (!capture) return c.json({ recorded: false })
+      const { organization } = c.get("organizationContext")
+      const event = privateValueChangeEvent(organization.id, c.req.valid("json"))
+      if (!event) return c.json({ recorded: false })
+      const ids = await db.transaction((tx) => appendAuditChanges(tx, capture, [event]))
+      return c.json({ recorded: ids.length > 0 })
+    },
+  )
+
   app.get(
     "/v1/me/desktop-config",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user's desktop config",
-      description: "Returns the authenticated desktop app restrictions for the caller's active organization, including the caller's agent permissions as ordered OpenCode permission rules and the model new chats start with (defaultModel, applied by OpenCode v2 desktops only) when the organization has chosen one the caller can use. Computer use, Mac app scripting and outside-folder rules follow the organization's agent permission settings. X-OpenWork-Browser-Upload-Permissions: 1 clients receive browserUploadPermissions with the verified organization and member scope, and the organization's browser_upload rules. Older clients receive a conservative website block when an active managed upload rule cannot be enforced. X-OpenWork-Sandbox-Only: 1 clients receive the organization's host_execution rule (sandbox-only when it denies); other clients receive blocks for commands, file edits, outside folders, computer use, local MCP servers and websites while it is required, whether or not the sandbox rollout is on. Clients that send X-OpenWork-Sandbox-Modes: 1 also receive sandbox_opt_out rules for the Use OpenWork Sandbox requirement.",
+      description: "Returns the authenticated desktop app restrictions for the caller's active organization, including the organization-scoped desktop update mode and the caller's agent permissions as ordered OpenCode permission rules and the model new chats start with (defaultModel, applied by OpenCode v2 desktops only) when the organization has chosen one the caller can use. Computer use, Mac app scripting and outside-folder rules follow the organization's agent permission settings. X-OpenWork-Browser-Upload-Permissions: 1 clients receive browserUploadPermissions with the verified organization and member scope, and the organization's browser_upload rules. Older clients receive a conservative website block when an active managed upload rule cannot be enforced. X-OpenWork-Sandbox-Only: 1 clients receive the organization's host_execution rule (sandbox-only when it denies); other clients receive blocks for commands, file edits, outside folders, computer use, local MCP servers and websites while it is required, whether or not the sandbox rollout is on. Clients that send X-OpenWork-Sandbox-Modes: 1 also receive sandbox_opt_out rules for the Use OpenWork Sandbox requirement. Clients that send X-OpenWork-Mcp-Skill-Permissions: 1 also receive mcp_skill rules for skills from MCP servers.",
       responses: {
         200: jsonResponse("Current user desktop config returned successfully.", meDesktopConfigResponseSchema),
         401: jsonResponse("The caller must be signed in to read desktop config.", unauthorizedSchema),
@@ -552,24 +594,52 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
     }),
     orgMemberRoute(),
     async (c) => {
-      const organization = c.get("organizationContext").organization
-      const currentMember = c.get("organizationContext").currentMember
+      const { organization, currentMember, features } = c.get("organizationContext")
       const metadata = normalizeOrganizationMetadata(organization.metadata).metadata
-      const desktopPolicy = await calculateDesktopPolicyForOrgMember({
-        organizationId: organization.id,
-        orgMemberId: currentMember.id,
-      })
-      const features = await getOrganizationFeatures(organization.id, { userId: currentMember.userId })
-      const rules = await readAgentPermissionRulesForMember({ organizationId: organization.id, orgMemberId: currentMember.id })
+      const memberTeams = await listTeamsForMember({ organizationId: organization.id, memberId: currentMember.id })
+      const [desktopPolicy, rules, defaultModel] = await Promise.all([
+        calculateDesktopPolicyForOrgMember({
+          organizationId: organization.id,
+          orgMemberId: currentMember.id,
+          memberRole: currentMember.directRole,
+          teamIds: memberTeams.map((team) => team.id),
+          adminViaTeam: currentMember.adminTeams.length > 0,
+        }),
+        readAgentPermissionRulesForMember({
+          organizationId: organization.id,
+          orgMemberId: currentMember.id,
+          teams: memberTeams,
+        }),
+        desktopConfigDefaultModel({
+          organizationId: organization.id,
+          memberId: currentMember.id,
+          teams: memberTeams,
+          verifiedActiveMember: true,
+        }),
+      ])
       const supportsBrowserUploads = c.req.header("X-OpenWork-Browser-Upload-Permissions") === "1"
       const supportsFileSends = c.req.header("X-OpenWork-File-Send-Permissions") === "1"
       const supportsSandboxOnly = c.req.header(AGENT_SANDBOX_ONLY_CAPABILITY_HEADER) === "1"
       const supportsSandboxModes = c.req.header(AGENT_SANDBOX_MODES_CAPABILITY_HEADER) === "1"
       const supportsPrivateValues = c.req.header(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER) === "1" && features.privateValues === true
-      const agentPermissions = {
-        rules: agentPermissionRulesForClient(rules, { browserUploads: supportsBrowserUploads, fileSends: supportsFileSends, sandboxOnly: supportsSandboxOnly, sandboxModes: supportsSandboxModes, privateValues: supportsPrivateValues }),
+      const managedConfig = features.managedOpencodeConfig === true && c.req.header(MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER) === "1"
+        ? await resolveManagedOpencodeConfigForMember({ organizationId: organization.id, memberId: currentMember.id, teams: memberTeams })
+        : null
+      const managedConfigLocked = managedConfig !== null && managedConfig.locked
+      if (managedConfig) {
+        const applied = c.req.header(MANAGED_OPENCODE_CONFIG_APPLIED_HEADER)
+        await recordManagedOpencodeConfigDelivery({
+          organizationId: organization.id,
+          memberId: currentMember.id,
+          config: managedConfig,
+          appliedHash: applied && /^[a-f0-9]{64}$/.test(applied) ? applied : null,
+          restored: managedConfigLocked && c.req.header(MANAGED_OPENCODE_CONFIG_RESTORED_HEADER) === managedConfig.hash,
+        })
       }
-      const defaultModel = await desktopConfigDefaultModel({ organizationId: organization.id, memberId: currentMember.id })
+      const supportsMcpSkills = c.req.header(AGENT_MCP_SKILLS_CAPABILITY_HEADER) === "1"
+      const agentPermissions = {
+        rules: agentPermissionRulesForClient(managedConfig ? withoutManagedOpencodeConfigActions(rules) : rules, { browserUploads: supportsBrowserUploads, fileSends: supportsFileSends, sandboxOnly: supportsSandboxOnly, sandboxModes: supportsSandboxModes, privateValues: supportsPrivateValues, mcpSkills: supportsMcpSkills }),
+      }
       const automations = automationAvailabilityFor({
         metadata: organization.metadata,
         headlessRunnerConfigured: headlessAutomationsConfigured(),
@@ -577,6 +647,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
 
       return c.json({
         ...desktopPolicy,
+        desktopUpdatePolicy: { mode: metadata.desktopUpdateMode === "managed" ? "managed" : "in_app", organizationId: organization.id, memberId: currentMember.id },
         allowLocalModels: desktopPolicy.allowLocalModels,
         automationsEnabled: env.automations.enabled && (automations.desktop || automations.cloud),
         desktopAutomationsEnabled: automations.desktop,
@@ -589,6 +660,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         localProviderMirror: true,
         removeOpencodeZen: true,
         agentPermissions,
+        ...(managedConfig ? { managedOpencodeConfig: { name: managedConfig.name, hash: managedConfig.hash, version: managedConfig.version, source: managedConfig.source, config: managedConfig.config, ...(managedConfigLocked ? { locked: true } : {}) } } : {}),
         ...(supportsBrowserUploads ? { browserUploadPermissions: { enabled: true, organizationId: organization.id, memberId: currentMember.id } } : {}),
         ...(supportsFileSends ? { fileSendPermissions: { enabled: true, organizationId: organization.id, memberId: currentMember.id } } : {}),
         ...(defaultModel ? { defaultModel } : {}),

@@ -58,7 +58,7 @@ review configuration changes as a diff, or to move between deployments.
   skills always carry a `key`: see [Keys of plugins and skills](#keys-of-plugins-and-skills).
 - **References** to other items are `{ "$ref": "members.teams/tem_…", "name": "Platform" }`.
   People are referenced by email: `{ "$ref": "people/ada@example.com" }`.
-- Files are limited to 5 MB.
+- Inline JSON files are limited to 5 MB. When exported skill supporting files exceed 5 MB (skills can carry up to 30 MB total and 10 MB per file), export automatically switches to a single `.zip` archive (`blob.json` + deduplicated `assets/<sha256>`). Settings › Config and `openwork config` both download and upload `.json` and `.zip` files as one step, verifying every supporting file by SHA-256 before review. If an archive upload is abandoned, cancelled, or fails before apply, any uploaded attachment bytes stay encrypted inside the destination organization's content-addressed `skill_file_blob` store, are reused on retry, are unreachable by members or agents until an applied change request references them, and are deleted if the organization is deleted.
 
 The JSON Schema for editors and CI is public, needs no authentication and is not
 behind the feature flag:
@@ -138,11 +138,14 @@ Some areas carry only part of what their screen shows:
   the domain, test, then enable it); SCIM tokens are never carried.
 - **Skills** that a source syncs are not imported (the source brings them), and the
   Workbot "Your agent" template travels with `workbot.proactive`.
-- **Plugins and skills** are exported only when they are shared with the
-  organization (with everyone, a team or other people). Personal ones, which only
-  their creator can reach (each member's own Workflows plugin, a skill someone made
-  and never shared), are left out, and an import never touches them. Share an item
-  before exporting if it should travel.
+- **Plugins and skills** include private server-stored items. Config exports, including
+  downloads made with a Config token scoped to export skills, contain private skill
+  content. Keep the export file confidential. Private items whose creator left the
+  organization are omitted; if a private plugin references an omitted skill, review
+  flags the unresolved reference. Creator-only items are not matched by name.
+  Exporting `plugins.skills` without `plugins.plugins` copies the skill records but
+  not their plugin links, so agents cannot load the imported skills. Use **Whole
+  organization** to carry People, Plugins, and Skills together.
 - **OAuth apps** (`connectors.oauth-clients`) are the organization's own apps for
   the built-in providers, such as Google Workspace or Microsoft 365. The client ID,
   the optional features chosen and the tenant ID are exported; the client secret
@@ -413,7 +416,9 @@ All routes take the token in `x-api-key`; the organization comes from the token.
 | --- | --- | --- |
 | `GET /v1/config-blobs/schema/{formatVersion}` | public | JSON Schema |
 | `GET /v1/config-blobs/areas` | any | Areas on this server and what you may do |
-| `GET /v1/config-blobs/export?areas=a,b` | `config:export` | Download a file (all areas you can view by default) |
+| `GET /v1/config-blobs/export?areas=a,b` | `config:export` | Download a `.json` file, or a `.zip` archive (`blob.json` + `assets/<sha256>`) when skill supporting files exceed 5 MB or `format=zip` |
+| `POST /v1/config-blobs/skill-files/check` | `config:submit` | `{ files: [{ sha256, size }] }` → `{ present, missing }` in the target organization |
+| `PUT /v1/config-blobs/skill-files/{sha256}` | `config:submit` | Upload one raw skill supporting file (up to 10 MiB, `application/octet-stream`), verified against `{sha256}` |
 | `POST /v1/config-blobs/change-requests` | `config:submit` | `{ blob, mode?, title?, autoApply? }` → `202 { changeRequest }` |
 | `POST /v1/config-blobs/change-requests?dryRun=true` | `config:submit` | Same body → `200 { dryRun, plan, errors }`; stores nothing |
 | `GET /v1/config-blobs/change-requests?state=open\|closed` | `config:submit` | The queue |
@@ -487,20 +492,22 @@ curl -sS -H "x-api-key: $CONFIG_TOKEN" "$DEN_API_URL/v1/config-blobs/change-requ
 Use this to start a second organization from an existing one, on the same server
 or another.
 
-1. **In the source organization**, share what should travel: personal plugins and
-   skills are not exported. Then export (Settings › Config › Export).
+1. **In the source organization**, export **Whole organization** from Settings › Config › Export.
 2. **In the target organization**, upload the file in Settings › Config › Import,
-   in `merge` mode.
-3. **Review the plan.** Plugins and skills the target already has under the same
-   key or name are matched, not duplicated; the rest are created. People become
-   invitations. Map or drop references to people and teams the target lacks.
+   in `merge` mode. If the target uses SCIM, provision people before importing.
+3. **Review the plan.** Shared items can match by name; creator-only items match
+   by ID or stable key. People who are not yet members can become pending invitations
+   and hold seats while those invitations are valid. They need an allowed email
+   domain. Config-created invitations last 90 days; regular invitations still
+   last seven days.
 4. **Secrets:** enter each API key, request header value and OAuth client secret
    again, or leave it unset and finish on the resource's page.
 5. **Approve and apply.**
 6. **Afterwards:** add the connections to built-in providers (Google Workspace,
    Microsoft 365…) in the target's Connectors; sign in to shared OAuth connections; ask members to connect their own accounts and enter
-   their own keys. A skill someone kept personal has to be shared in the source and
-   exported again, or recreated.
+   their own keys. If the destination uses SCIM and a person is not provisioned yet,
+   return to review after provisioning that person. The import cannot invite someone
+   whose account is managed by SCIM.
 7. **Later copies** of the same source start with your earlier answers and match
    plugins and skills by key, so only what changed shows up.
 
