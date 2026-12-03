@@ -162,7 +162,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   secrets: {
     list: { usage: "secrets list", summary: "List the organization's secrets: what each is for, who can use it and when it was last used", run: secrets.list },
     show: { usage: "secrets show <id-or-name>", summary: "Show one secret: what it is for, who can use it, its approval rules and recent activity", run: secrets.show },
-    add: { usage: `secrets add <name> --file <path> (--command <binary> [--env-var <NAME>] | --site <host> --username <name>) [--rule <always|ask|never>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>] [--boundary <cloud-only|desktop-allowed>] [--type <cli-env|login|mcp-header|http-header|ssh-key>] [--connector <id-or-name>] [--host <hostname>] [--header <name>] [--prefix <text>]`, summary: "Store a command-line secret or a website login. The value is read from a file and never shown again", run: secrets.add },
+    add: { usage: `secrets add <name> --file <path> (--host <hostname> [--header <name>] [--prefix <text>] | --site <host> --username <name> | --command <binary> [--env-var <NAME>]) [--rule <always|ask|never>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>] [--boundary <cloud-only|desktop-allowed>] [--type <api-key|login|command>]`, summary: "Store an API key, a website login or a command-line secret. The value is read from a file and never shown again", run: secrets.add },
     rotate: { usage: "secrets rotate <id-or-name> --file <path>", summary: "Replace a secret's value without changing what it is for", run: secrets.rotate },
     remove: { usage: "secrets remove <id-or-name> [--force]", summary: "Delete a secret and everyone's access to it", run: secrets.remove },
     allow: { usage: `secrets allow <id-or-name> ${AUDIENCE_USAGE} | secrets allow <id-or-name> --agent <id-or-name>`, summary: "Let everyone, teams, people or an agent use a secret without seeing it", run: secrets.allow },
@@ -171,8 +171,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     activity: { usage: "secrets activity [<id-or-name>] [--members <email>] [--mine] [--limit <n>]", summary: "See who used which secret, for what, and how it ended", run: secrets.activity },
     mine: { usage: "secrets mine", summary: "List the secrets shared with you and when you are asked before one is used", run: secrets.mine },
     "my-rule": { usage: "secrets my-rule <name> (--rule <always|ask|never> | --reset)", summary: "Choose for yourself whether a secret is used always, after asking, or never", run: secrets.myRule },
+    request: { usage: 'secrets request <name> <METHOD> <https-url> [--data <text> | --file <path>] [--header "Name: value"]', summary: "Send a request with an API key that stays in OpenWork Cloud; the response is shown with the key replaced", run: secrets.request },
     run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
-    "sign-ssh": { usage: "secrets sign-ssh <id-or-name> --host <hostname> --challenge <base64> [--agent <id-or-name>] [--approval <once|always>]", summary: "Sign one SSH challenge in Cloud without downloading the private key", run: secrets.signSsh },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -238,7 +238,7 @@ const TEXT_OPTIONS = [
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
-  "host", "connector", "command", "boundary", "header", "prefix", "env-var", "rule", "challenge", "approval", "site", "username", "link", "via", "key",
+  "host", "command", "boundary", "header", "prefix", "env-var", "rule", "site", "username", "data", "link", "via", "key",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -381,17 +381,15 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       mine: values.mine === true,
       site: textOption(values, "site"),
       username: textOption(values, "username"),
+      data: textOption(values, "data"),
       urgent: values.urgent === true,
       host: textOption(values, "host"),
-      connector: textOption(values, "connector"),
       command: textOption(values, "command"),
       boundary: textOption(values, "boundary"),
       header: textOption(values, "header"),
       prefix: textOption(values, "prefix"),
       envVar: textOption(values, "env-var"),
       rule: textOption(values, "rule"),
-      challenge: textOption(values, "challenge"),
-      approval: textOption(values, "approval"),
       link: textOption(values, "link"),
       via: textOption(values, "via"),
       key: textOption(values, "key"),

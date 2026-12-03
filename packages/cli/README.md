@@ -118,11 +118,12 @@ openwork computers grants build-box
 openwork computers revoke build-box sam@example.com
 openwork opencode-config publish secops ./opencode.json
 openwork opencode-config assign secops --teams "SecOps Pilot"
-openwork secrets add prod-db --command psql --env-var PGPASSWORD --file ./pw.txt --members sam@example.com
-openwork secrets activity prod-db
+openwork secrets add billing-api --host api.example.com --file ./key.txt --members sam@example.com
+openwork secrets activity billing-api
 openwork secrets mine
+openwork secrets request billing-api GET https://api.example.com/v1/invoices
 openwork secrets run prod-db -- psql -h db.example.com -c "select 1"
-openwork secrets my-rule prod-db --rule always
+openwork secrets my-rule billing-api --rule always
 openwork opencode-config status secops
 openwork artifacts list
 openwork artifacts deploy ./tracker.tsx --name "Request tracker"

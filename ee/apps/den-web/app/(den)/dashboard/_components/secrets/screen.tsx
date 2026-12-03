@@ -46,12 +46,18 @@ import {
   useSetSecretRule,
 } from "./data";
 
-type AddableKind = "cli_env" | "web_login";
+type AddableKind = "api_key" | "web_login";
+type KeyDelivery = "request" | "program";
 type ApprovalChoice = "member" | "ask" | "allow";
 
 const KIND_OPTIONS = [
-  { value: "cli_env" as const, label: "A command" },
+  { value: "api_key" as const, label: "An API key" },
   { value: "web_login" as const, label: "A website login" },
+];
+
+const DELIVERY_OPTIONS = [
+  { value: "request" as const, label: "In requests to a service" },
+  { value: "program" as const, label: "By a program on their computer" },
 ];
 
 const APPROVAL_OPTIONS = [
@@ -63,23 +69,29 @@ const APPROVAL_OPTIONS = [
 const APPROVAL_HELP: Record<ApprovalChoice, string> = {
   member: "Each person is asked the first time and can choose Always for themselves.",
   ask: "Each person is asked every time. Nobody can choose Always.",
-  allow: "Nobody is asked. The secret is used as soon as an allowed person runs the command or opens the site.",
+  allow: "Nobody is asked. The secret is used as soon as an allowed person sends a request, runs the program or opens the site.",
 };
 
 const KIND_LABELS: Record<OrgSecretSummary["secretType"], string> = {
-  cli_env: "A command",
-  web_login: "A website login",
-  mcp_header: "A connector header",
-  http_header: "An API header",
-  ssh_key: "An SSH key",
+  http_header: "API key, added to requests",
+  cli_env: "API key, given to a program",
+  web_login: "Website login",
+  mcp_header: "Connector header",
+  ssh_key: "SSH key",
 };
+
+const RETIRED_KIND = "SSH key and connector header secrets are no longer supported. Remove this one and store an API key or a website login instead.";
+
+function isRetired(secret: OrgSecretSummary): boolean {
+  return secret.secretType === "mcp_header" || secret.secretType === "ssh_key";
+}
 
 const OUTCOME_LABELS: Record<SecretActivityEntry["outcome"], string> = {
   released: "Used",
   approval_required: "Needed approval",
   blocked: "Blocked by a rule",
   not_allowed: "Not allowed",
-  wrong_target: "Wrong command or site",
+  wrong_target: "Wrong destination",
   wrong_boundary: "Cloud only",
   failed: "Failed",
 };
@@ -101,15 +113,14 @@ function formatWhen(value: string): string {
 }
 
 function formatTarget(secret: OrgSecretSummary): string {
-  if (secret.secretType === "mcp_header") return `The connector ${secret.targetConnectionName ?? secret.targetConnectionId ?? ""}`;
-  if (secret.secretType === "http_header") return `Requests to ${secret.targetHost ?? ""} (${secret.headerName ?? "Authorization"} header)`;
-  if (secret.secretType === "ssh_key") return `SSH to ${secret.targetHost ?? ""}`;
+  if (secret.secretType === "http_header") return `Requests to ${secret.targetHost ?? ""}`;
   if (secret.secretType === "web_login") return `Signing in to ${secret.targetHost ?? ""} as ${secret.loginUsername ?? ""}`;
-  return `The command ${secret.targetCommand ?? ""} ($${secret.envName ?? ""})`;
+  if (secret.secretType === "cli_env") return `The command ${secret.targetCommand ?? ""} ($${secret.envName ?? ""})`;
+  return "No longer supported";
 }
 
 function formatBoundary(secret: OrgSecretSummary): string {
-  if (secret.secretType === "ssh_key") return "Signs in OpenWork Cloud";
+  if (secret.secretType === "http_header") return "Never leaves OpenWork Cloud";
   return secret.executionBoundary === "cloud_only" ? "OpenWork Cloud only" : "On people's computers";
 }
 
@@ -161,7 +172,9 @@ function AddSecretComposer({
   const createSecret = useCreateOrgSecret(org.organization.id);
 
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<AddableKind>("cli_env");
+  const [kind, setKind] = useState<AddableKind>("api_key");
+  const [delivery, setDelivery] = useState<KeyDelivery>("request");
+  const [headerName, setHeaderName] = useState("");
   const [targetCommand, setTargetCommand] = useState("");
   const [envName, setEnvName] = useState("");
   const [targetHost, setTargetHost] = useState("");
@@ -171,18 +184,21 @@ function AddSecretComposer({
   const [approval, setApproval] = useState<ApprovalChoice>("member");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const form = kind === "web_login" ? "login" : delivery;
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setErrorMessage(null);
     try {
       const created = await createSecret.mutateAsync({
         name,
-        secretType: kind,
-        executionBoundary: "desktop_allowed",
-        targetCommand: kind === "cli_env" ? targetCommand : undefined,
-        envName: kind === "cli_env" && envName.trim() ? envName : undefined,
-        targetHost: kind === "web_login" ? targetHost : undefined,
-        loginUsername: kind === "web_login" ? loginUsername : undefined,
+        secretType: form === "request" ? "http_header" : form === "program" ? "cli_env" : "web_login",
+        executionBoundary: form === "request" ? "cloud_only" : "desktop_allowed",
+        targetCommand: form === "program" ? targetCommand : undefined,
+        envName: form === "program" && envName.trim() ? envName : undefined,
+        targetHost: form === "program" ? undefined : targetHost,
+        headerName: form === "request" && headerName.trim() ? headerName : undefined,
+        loginUsername: form === "login" ? loginUsername : undefined,
         secretValue,
         allowBlindUse: accessChange(EMPTY_ACCESS, access) ?? undefined,
         defaultRule: approval === "member" ? undefined : approval,
@@ -210,8 +226,8 @@ function AddSecretComposer({
           optionTestId={(value) => `secret-kind-${value}`}
         />
         <p className={fieldHelp}>
-          {kind === "cli_env"
-            ? "A password or token one program reads from an environment variable, such as a database password for psql."
+          {kind === "api_key"
+            ? "A key or token for one service, such as a billing or deployment API."
             : "A username and password for one website, such as a shared LinkedIn account."}
         </p>
       </div>
@@ -222,7 +238,7 @@ function AddSecretComposer({
           id="secret-name"
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder={kind === "cli_env" ? "prod-db" : "linkedin"}
+          placeholder={kind === "api_key" ? "billing-api" : "linkedin"}
           autoComplete="off"
           required
           className="font-mono text-[13px]"
@@ -230,12 +246,46 @@ function AddSecretComposer({
         <p className={fieldHelp}>Lowercase letters, digits and hyphens. People and agents refer to the secret by this name.</p>
       </div>
 
-      {kind === "cli_env" ? (
+      {kind === "api_key" ? (
+        <div className="flex flex-col gap-1.5">
+          <span className={fieldLabel}>How is it used?</span>
+          <DenSegmented
+            aria-label="How the API key is used"
+            className="w-fit"
+            options={DELIVERY_OPTIONS}
+            value={delivery}
+            onChange={setDelivery}
+            optionTestId={(value) => `secret-delivery-${value}`}
+          />
+          <p className={fieldHelp}>
+            {delivery === "request"
+              ? "OpenWork adds the key to requests for one service. The key never reaches a person, an agent or a computer."
+              : "OpenWork gives the key to one program on the person's computer. That person could extract it."}
+          </p>
+        </div>
+      ) : null}
+
+      {form === "request" ? (
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="secret-api-host" className={fieldLabel}>Service</label>
+            <DenInput id="secret-api-host" value={targetHost} onChange={(event) => setTargetHost(event.target.value)} placeholder="api.example.com" required className="font-mono text-[13px]" />
+            <p className={fieldHelp}>The exact host. The key is never sent anywhere else.</p>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="secret-api-header" className={fieldLabel}>Header</label>
+            <DenInput id="secret-api-header" value={headerName} onChange={(event) => setHeaderName(event.target.value)} placeholder="Authorization" autoComplete="off" className="font-mono text-[13px]" />
+            <p className={fieldHelp}>Empty sends Authorization: Bearer and the key. Another name, such as X-API-Key, sends the key alone.</p>
+          </div>
+        </div>
+      ) : null}
+
+      {form === "program" ? (
         <div className="grid gap-4 md:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="secret-cli-cmd" className={fieldLabel}>Program</label>
             <DenInput id="secret-cli-cmd" value={targetCommand} onChange={(event) => setTargetCommand(event.target.value)} placeholder="psql" required className="font-mono text-[13px]" />
-            <p className={fieldHelp}>Only this program is ever given the secret.</p>
+            <p className={fieldHelp}>Only this program is ever given the key.</p>
           </div>
           <div className="flex flex-col gap-1.5">
             <label htmlFor="secret-cli-env" className={fieldLabel}>Environment variable</label>
@@ -243,7 +293,9 @@ function AddSecretComposer({
             <p className={fieldHelp}>The name the program reads it from.</p>
           </div>
         </div>
-      ) : (
+      ) : null}
+
+      {form === "login" ? (
         <div className="grid gap-4 md:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="secret-login-host" className={fieldLabel}>Website</label>
@@ -256,15 +308,15 @@ function AddSecretComposer({
             <p className={fieldHelp}>Shown to admins and to the people allowed to use it.</p>
           </div>
         </div>
-      )}
+      ) : null}
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="secret-value" className={fieldLabel}>{kind === "cli_env" ? "Secret value" : "Password"}</label>
+        <label htmlFor="secret-value" className={fieldLabel}>{kind === "api_key" ? "Key" : "Password"}</label>
         <DenSecretInput
           id="secret-value"
           value={secretValue}
           onChange={setSecretValue}
-          placeholder={kind === "cli_env" ? "Paste the value" : "Paste the password"}
+          placeholder={kind === "api_key" ? "Paste the key" : "Paste the password"}
           autoComplete="new-password"
           required
         />
@@ -290,17 +342,24 @@ function AddSecretComposer({
         <p className={fieldHelp}>{APPROVAL_HELP[approval]}</p>
       </div>
 
-      {kind === "cli_env" ? (
+      {form === "request" ? (
         <DenNotice
           tone="info"
-          message="This secret is used on the computers of the people you allow. They run the program with `openwork secrets run`, which gets the value from OpenWork only for this program and replaces it in what the program prints."
+          message="This key never leaves OpenWork. A person sends a request with `openwork secrets request`; OpenWork adds the key and removes it from the answer."
         />
-      ) : (
+      ) : null}
+      {form === "program" ? (
+        <DenNotice
+          tone="warning"
+          message="This key is sent to the computer of each person you allow when they run the program with `openwork secrets run`. It is hidden in what the program prints, but that person could extract it."
+        />
+      ) : null}
+      {form === "login" ? (
         <DenNotice
           tone="warning"
           message="You can store and share this login now. Filling it into the website from the OpenWork desktop browser is not released yet, so nobody can sign in with it today."
         />
-      )}
+      ) : null}
 
       <div className="flex items-center justify-end gap-2">
         <DenButton variant="secondary" size="sm" onClick={onCancel}>Cancel</DenButton>
@@ -352,7 +411,7 @@ function SecretsListContent({
     <div data-org-secrets-screen="">
       <DashboardPageTemplate
         title="Secrets"
-        description="Passwords and tokens your people and their agents can use without seeing them. Each one works only for the command or website you choose."
+        description="API keys and logins your people and their agents can use without seeing them. Each one works only for the service or website you choose."
         action={
           canManage && !adding ? (
             <DenButton size="sm" icon={Plus} onClick={() => setAdding(true)} data-testid="add-org-secret-button">Add secret</DenButton>
@@ -371,7 +430,7 @@ function SecretsListContent({
             <div className="flex flex-col items-center gap-1 py-10 text-center">
               <IconTile icon={KeyRound} />
               <p className="mt-1 text-[13px] font-medium text-[var(--dls-text-primary)]">No secrets stored yet</p>
-              <p className={muted}>Store a secret for a command, or a website login, and choose who can use it. Nobody can read it back.</p>
+              <p className={muted}>Store an API key or a website login and choose who can use it. Nobody can read it back.</p>
             </div>
           ) : null}
 
@@ -571,6 +630,7 @@ function SecretDetailContent({
       />
 
       {actionError ? <p className="text-[13px] text-red-600" role="alert">{actionError}</p> : null}
+      {isRetired(secret) ? <DenNotice tone="warning" message={RETIRED_KIND} /> : null}
 
       <DetailRows
         rows={[
@@ -578,8 +638,6 @@ function SecretDetailContent({
           { label: "Used for", value: formatTarget(secret) },
           { label: "Where it is used", value: formatBoundary(secret) },
           { label: "Last used", value: secret.lastUsedAt ? formatWhen(secret.lastUsedAt) : "Never" },
-          ...(secret.sshFingerprint ? [{ label: "SSH fingerprint", value: secret.sshFingerprint }] : []),
-          ...(secret.sshPublicKey ? [{ label: "SSH public key", value: <span className="font-mono text-[12px]">{secret.sshPublicKey}</span>, wrap: true }] : []),
         ]}
       />
 
@@ -592,9 +650,7 @@ function SecretDetailContent({
             saved
             replacing={replacing}
             onReplacingChange={setReplacing}
-            multiline={secret.secretType === "ssh_key"}
-            rows={secret.secretType === "ssh_key" ? 5 : undefined}
-            disabled={!canManage}
+            disabled={!canManage || isRetired(secret)}
             placeholder="Enter the new value"
             replaceTestId="secret-replace-value"
           />

@@ -27,6 +27,7 @@ import {
   metadataColumns,
   readFullSecretByIdOrName,
   readSecretMetadataByIdOrName,
+  RETIRED_SECRET_TYPE_MESSAGE,
   type SecretServiceError,
   setOrgSecretRule,
   strongestSecretRule,
@@ -43,7 +44,6 @@ export type OrgSecretUseRequest =
 
 export type OrgSecretUseFailure =
   | SecretServiceError
-  | { status: 403; error: "wrong_target"; message: string }
   | { status: 409; error: "rule_set_by_organization"; message: string }
 
 export type UsableOrgSecret = {
@@ -54,6 +54,7 @@ export type UsableOrgSecret = {
   executionBoundary: OrgSecretBoundary
   targetHost: string | null
   targetCommand: string | null
+  headerName: string | null
   envName: string | null
   loginUsername: string | null
 }
@@ -95,6 +96,7 @@ function usableSecret(row: {
   executionBoundary: OrgSecretBoundary
   targetHost: string | null
   targetCommand: string | null
+  headerName: string | null
   envName: string | null
   loginUsername: string | null
 }): UsableOrgSecret {
@@ -106,6 +108,7 @@ function usableSecret(row: {
     executionBoundary: row.executionBoundary,
     targetHost: row.targetHost,
     targetCommand: row.targetCommand,
+    headerName: row.headerName,
     envName: row.envName,
     loginUsername: row.loginUsername,
   }
@@ -120,6 +123,7 @@ function usableSecretFromFull(row: FullSecretRow): UsableOrgSecret {
     executionBoundary: row.execution_boundary,
     targetHost: row.target_host,
     targetCommand: row.target_command,
+    headerName: row.header_name,
     envName: row.env_name,
     loginUsername: row.login_username,
   })
@@ -187,7 +191,10 @@ export async function useOrgSecret(input: {
       failure: {
         status: 409,
         error: "wrong_secret_type",
-        message: "Only command-line secrets and website logins can be used this way.",
+        message:
+          secret.secret_type === "http_header"
+            ? `"${secret.name}" is an API key. It never leaves OpenWork Cloud: send a request with it instead.`
+            : RETIRED_SECRET_TYPE_MESSAGE,
       },
     }
   }
@@ -338,6 +345,7 @@ export async function listMyOrgSecrets(organizationId: OrganizationId, memberId:
 
   const teams = new Set<string>(teamIds)
   return rows
+    .filter((row) => row.secretType !== "mcp_header" && row.secretType !== "ssh_key")
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((row) => {
       const own = rules.filter((rule) => rule.secretId === row.id)

@@ -35,7 +35,6 @@ import {
   revokeOrgSecretBlindUse,
   rotateOrgSecretValue,
   setOrgSecretRule,
-  signSshChallengeWithOrgSecret,
 } from "../../secrets/service.js"
 import type { OrgRouteVariables } from "./shared.js"
 
@@ -49,16 +48,12 @@ const secretSummarySchema = z
     description: z.string().nullable(),
     secretType: z.enum(ORG_SECRET_TYPES),
     executionBoundary: z.enum(ORG_SECRET_BOUNDARIES),
-    targetConnectionId: z.string().nullable(),
-    targetConnectionName: z.string().nullable(),
     targetHost: z.string().nullable(),
     targetCommand: z.string().nullable(),
     headerName: z.string().nullable(),
     headerPrefix: z.string().nullable(),
     envName: z.string().nullable(),
     loginUsername: z.string().nullable(),
-    sshPublicKey: z.string().nullable(),
-    sshFingerprint: z.string().nullable(),
     keyProvider: z.string(),
     secretVersion: z.number().int(),
     lastUsedAt: z.string().datetime().nullable(),
@@ -142,7 +137,6 @@ const createSecretBodySchema = z
     description: z.string().trim().max(280).nullable().optional(),
     secretType: z.enum(ORG_SECRET_TYPES),
     executionBoundary: z.enum(ORG_SECRET_BOUNDARIES).optional(),
-    targetConnectionId: denTypeIdSchema("externalMcpConnection").optional(),
     targetHost: z.string().trim().max(255).optional(),
     targetCommand: z.string().trim().max(128).optional(),
     headerName: z.string().trim().max(128).optional(),
@@ -175,25 +169,6 @@ const deleteRuleParamsSchema = z.object({
   subjectId: z.string().trim().min(1).max(64),
 })
 
-const signSshBodySchema = z
-  .strictObject({
-    host: z.string().trim().min(1).max(255),
-    challengeBase64: z.string().trim().min(1).max(8192),
-    agentId: denTypeIdSchema("personalAgent").optional(),
-    surface: z.enum(["cloud", "desktop"]).optional(),
-    approval: z.enum(["once", "always"]).optional(),
-  })
-  .meta({ ref: "SignSshWithOrganizationSecretRequest" })
-
-const signSshResponseSchema = z
-  .object({
-    signatureBase64: z.string(),
-    algorithm: z.string(),
-    publicKey: z.string(),
-    fingerprint: z.string(),
-  })
-  .meta({ ref: "SignSshWithOrganizationSecretResponse" })
-
 const brokerHttpBodySchema = z
   .strictObject({
     url: z.string().trim().min(1).max(2048),
@@ -201,7 +176,7 @@ const brokerHttpBodySchema = z
     headers: z.record(z.string(), z.string()).optional(),
     body: z.string().max(32768).optional(),
     agentId: denTypeIdSchema("personalAgent").optional(),
-    surface: z.enum(["cloud", "desktop"]).optional(),
+    client: z.enum(["cli", "desktop"]).optional(),
     approval: z.enum(["once", "always"]).optional(),
   })
   .meta({ ref: "BrokerHttpWithOrganizationSecretRequest" })
@@ -211,6 +186,7 @@ const brokerHttpResponseSchema = z
     status: z.number().int(),
     headers: z.record(z.string(), z.string()),
     body: z.string(),
+    truncated: z.boolean(),
   })
   .meta({ ref: "BrokerHttpWithOrganizationSecretResponse" })
 
@@ -239,7 +215,7 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
       operationId: "listOrganizationSecrets",
       summary: "List write-only organization secrets",
       description:
-        "Lists metadata for the organization's write-only secrets: locked type, target, execution boundary, SSH public key/fingerprint when applicable, and blind-use counts. Never returns secret values.",
+        "Lists the organization's secrets: what each is for, where it is used, who can use it and when it was last used. Never returns secret values.",
       responses: {
         200: jsonResponse("Organization secrets.", secretListResponseSchema),
         ...commonErrors,
@@ -288,7 +264,6 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
         description: body.description,
         secretType: body.secretType,
         executionBoundary: body.executionBoundary,
-        targetConnectionId: body.targetConnectionId,
         targetHost: body.targetHost,
         targetCommand: body.targetCommand,
         headerName: body.headerName,
@@ -556,64 +531,18 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
   )
 
   app.post(
-    `${base}/:secretId/sign-ssh`,
-    describeRoute({
-      tags: ["Secrets"],
-      operationId: "signSshChallengeWithOrganizationSecret",
-      summary: "Sign a one-time SSH challenge in Cloud without exposing the private key",
-      description:
-        "Verifies Acting Person ∩ Agent blind-use access, host lock, execution boundary, and Allow/Ask/Block rules, signs the single handshake challenge in Cloud memory, and returns only the signature.",
-      responses: {
-        200: jsonResponse("One-time SSH signature.", signSshResponseSchema),
-        ...commonErrors,
-        409: jsonResponse("Secret is not an ssh_key or decrypt broker is unavailable.", errorSchema),
-      },
-    }),
-    orgMemberRoute(),
-    requireFeature("orgSecrets", SECRETS_OFF),
-    paramValidator(secretParamsSchema),
-    jsonValidator(signSshBodySchema),
-    async (c) => {
-      c.header("Cache-Control", "no-store")
-      const context = c.get("organizationContext")
-      if (!context) return c.json({ error: "organization_not_found" }, 404)
-      const body = c.req.valid("json")
-      const isCloudCaller = c.get("session")?.id === "mcp_internal"
-      const outcome = await signSshChallengeWithOrgSecret({
-        organizationId: context.organization.id,
-        secretIdOrName: c.req.valid("param").secretId,
-        actingMemberId: context.currentMember.id,
-        agentId: body.agentId,
-        surface: body.surface ?? (isCloudCaller ? "cloud" : "desktop"),
-        host: body.host,
-        challengeBase64: body.challengeBase64,
-        approval: isCloudCaller ? undefined : body.approval,
-      })
-      if (!outcome.ok) {
-        return c.json({ error: outcome.failure.error, message: outcome.failure.message }, outcome.failure.status)
-      }
-      addAuditRequestResource(c, { type: "org_secret", id: outcome.secretId })
-      return c.json({
-        signatureBase64: outcome.signatureBase64,
-        algorithm: outcome.algorithm,
-        publicKey: outcome.publicKey,
-        fingerprint: outcome.fingerprint,
-      })
-    },
-  )
-
-  app.post(
     `${base}/:secretId/http-request`,
     describeRoute({
       tags: ["Secrets"],
       operationId: "brokerHttpRequestWithOrganizationSecret",
-      summary: "Send an HTTPS request to the secret's locked host with the secret injected",
+      summary: "Send an HTTPS request with an API key added in OpenWork Cloud",
       description:
-        "Verifies Acting Person ∩ Agent blind-use access, exact hostname lock, execution boundary, SSRF guard, and Allow/Ask/Block rules, injects the secret server-side without following redirects, and scrubs the secret from any response text.",
+        "For an API key: checks that the caller, and the agent if one is named, may use it, that the address is on the key's exact host, and the Allow, Ask or Block rule. OpenWork Cloud then sends the request with the key added, without following redirects, and returns the response with the key replaced wherever it appears. The key never reaches the caller. An approval is only accepted from a person's own sign-in, so an agent or an API key can use a key only when its rule is Allow. Every refusal and every use is recorded for the organization.",
       responses: {
-        200: jsonResponse("Scrubbed upstream response.", brokerHttpResponseSchema),
+        200: jsonResponse("The response, with the key replaced.", brokerHttpResponseSchema),
         ...commonErrors,
-        409: jsonResponse("Secret is not an http_header secret or decrypt broker is unavailable.", errorSchema),
+        409: jsonResponse("The secret is not an API key, or it cannot be decrypted here.", errorSchema),
+        502: jsonResponse("The service could not be reached, or answered with a redirect.", errorSchema),
       },
     }),
     orgMemberRoute(),
@@ -626,23 +555,24 @@ export function registerOrgSecretRoutes<T extends { Variables: OrgRouteVariables
       if (!context) return c.json({ error: "organization_not_found" }, 404)
       const body = c.req.valid("json")
       const isCloudCaller = c.get("session")?.id === "mcp_internal"
+      const isPerson = !isCloudCaller && !c.get("apiKey")
       const outcome = await brokerHttpRequestWithOrgSecret({
         organizationId: context.organization.id,
         secretIdOrName: c.req.valid("param").secretId,
         actingMemberId: context.currentMember.id,
         agentId: body.agentId,
-        surface: body.surface ?? (isCloudCaller ? "cloud" : "desktop"),
+        client: isCloudCaller ? "cloud" : (body.client ?? "cli"),
         url: body.url,
         method: body.method,
         headers: body.headers,
         body: body.body,
-        approval: isCloudCaller ? undefined : body.approval,
+        approval: isPerson ? body.approval : undefined,
       })
       if (!outcome.ok) {
         return c.json({ error: outcome.failure.error, message: outcome.failure.message }, outcome.failure.status)
       }
       addAuditRequestResource(c, { type: "org_secret", id: outcome.secretId })
-      return c.json({ status: outcome.status, headers: outcome.headers, body: outcome.body })
+      return c.json({ status: outcome.status, headers: outcome.headers, body: outcome.body, truncated: outcome.truncated })
     },
   )
 }
