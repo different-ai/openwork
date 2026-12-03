@@ -41,6 +41,42 @@ function fixture(models: unknown[], integrations: unknown[], integrationStatus =
   return { client, calls }
 }
 
+function pagedFixture(pages: Array<{ data: unknown[]; pagination: { total: number; offset?: number } } | number>) {
+  const offsets: number[] = []
+  const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl }, async (input) => {
+    const url = new URL(String(input))
+    assert.equal(url.pathname, "/api/svc/v1/provider-integrations")
+    assert.equal(url.searchParams.get("type"), "model")
+    const page = pages[offsets.length]
+    offsets.push(Number(url.searchParams.get("offset")))
+    assert.ok(page, "unexpected integration page request")
+    return typeof page === "number" ? new Response(null, { status: page }) : Response.json(page)
+  })
+  return { client, offsets }
+}
+
+test("reads capped integration pages and detects duplicate aliases across pages", async () => {
+  const route = (name: string) => integration(name, [{ target: "openai/model-a" }])
+  const { client, offsets } = pagedFixture([
+    { data: [route("first"), route("duplicate")], pagination: { total: 4, offset: 0 } },
+    { data: [route("duplicate"), route("last")], pagination: { total: 4, offset: 2 } },
+  ])
+  const aliases = await client.listVirtualModelTargets("admin-test-key")
+  assert.deepEqual(offsets, [0, 2])
+  assert.deepEqual(aliases.get("routes/first"), ["openai/model-a"])
+  assert.deepEqual(aliases.get("routes/last"), ["openai/model-a"])
+  assert.deepEqual(aliases.get("routes/duplicate"), [])
+})
+
+test("discards partial discovery when a later integration page fails or makes no progress", async () => {
+  const page = { data: [integration("first", [{ target: "openai/model-a" }])], pagination: { total: 2, offset: 0 } }
+  for (const second of [503, { data: [], pagination: { total: 2, offset: 1 } }, page]) {
+    const { client, offsets } = pagedFixture([page, second])
+    assert.deepEqual(await client.listVirtualModelTargets("admin-test-key"), new Map())
+    assert.deepEqual(offsets, [0, 1])
+  }
+})
+
 const loadCatalog = async () => catalog
 
 test("enriches opaque TrueFoundry aliases without changing their IDs or exposing unlisted targets", async () => {
