@@ -6,6 +6,7 @@ export { default as administratorRecovery } from "@openwork/features/flags/admin
 export { default as agentSlackDm } from "@openwork/features/flags/agent-slack-dm"
 export { default as artifactStorage } from "@openwork/features/flags/artifact-storage"
 export { default as artifactsCli } from "@openwork/features/flags/artifacts-cli"
+export { default as assistantProseClipboard } from "@openwork/features/flags/assistant-prose-clipboard"
 export { default as automationHourRuntime } from "@openwork/features/flags/automation-hour-runtime"
 export { default as automationSimpleReview } from "@openwork/features/flags/automation-simple-review"
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"

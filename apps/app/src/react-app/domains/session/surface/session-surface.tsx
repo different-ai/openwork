@@ -188,6 +188,7 @@ import {
 } from "./composer-state-store";
 import { MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
+import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
@@ -2209,6 +2210,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const backgroundTasksShown = backgroundShells.length > 0 && !archived;
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
     && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
+  const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
+  const portableReplyCopy = useMemo(
+    () => createPortableReplyCopyAdapter({
+      enabled: portableReplyCopyEnabled,
+      onPortableCopy: () => markFeatureUsed("assistantProseClipboard"),
+    }),
+    [portableReplyCopyEnabled],
+  );
 
   useEffect(() => {
     if (!hasFullHistory || admissionOutcome !== "unresolved") {
@@ -3934,6 +3943,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       client={props.client}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}
                       readOnly={archived || !archiveStateKnown || archiveHeld}
+                      portableReplyCopy={portableReplyCopy}
                       waitingFollowUpIds={waitingFollowUpIds}
                       workspaceId={props.workspaceId}
                       sessionId={props.sessionId}
