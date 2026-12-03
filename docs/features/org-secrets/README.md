@@ -14,7 +14,7 @@ the admin.
 | What you store | How it is used | Can the person extract it? | Status |
 | --- | --- | --- | --- |
 | **An API key, in requests to a service** | OpenWork Cloud adds the key to requests for one host and removes it from the answer. | No. The key never reaches a person, an agent or a computer. | Works: `openwork secrets request` |
-| **An API key, by a program on their computer** | OpenWork gives the key to one program, in an environment variable. | Yes, with effort. It is on their computer while the program runs. | Works: `openwork secrets run` |
+| **A program's key, on their computer** | OpenWork gives the key to one program, in an environment variable. | Yes, with effort. It is on their computer while the program runs. | Works: `openwork secrets run` |
 | **A website login** | A username and password for one website. | Depends on how it is filled; see [Not built](#not-built). | Stored and shared only. Nothing fills it yet. |
 
 ![Adding an API key that stays in OpenWork Cloud](./secrets-add-api-key.png)
@@ -28,8 +28,9 @@ the admin.
    interpreters and tools like `curl` cannot be the program.
 2. **Who can use it?** Everyone, or the teams, people and agents the admin
    chooses. A team follows its live membership. Nobody means nobody, admins
-   included. When a person uses a secret through an agent, both must be
-   allowed.
+   included. A secret given to an agent is used by that agent on its own,
+   for anyone who can use the agent. Sharing a secret with everyone does not
+   give it to agents.
 3. **Is the person asked first?** With no rule, each person is asked and can
    choose Always for themselves. An admin can set Allow, Ask or Block for
    everyone, a team, a person or an agent. A block wins, then Ask, then Allow.
@@ -38,20 +39,41 @@ the admin.
 4. **What happened?** Every use and every refusal is recorded: who, with which
    agent, from which app, for which request, program or site, and how it ended.
 
+## Give an agent a secret, in three commands
+
+```sh
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Sales coach" billing-api
+openwork secrets activity billing-api
+```
+
+`set` asks for the value at a hidden prompt, or takes it from a pipe or
+`--file`. It is never passed on the command line and never shown again.
+`agents secrets add` lets that agent use it on its own; the agent names the
+secret and never gets the value. Anyone who can use the agent can have it use
+the secret, without having the secret themselves. `activity` shows what it
+did.
+
 ## For an admin
 
 ```sh
-openwork secrets add billing-api --host api.example.com --header X-API-Key --file ./key.txt --members sam@example.com
-openwork secrets add crm-login --site crm.example.com --username marketing@example.com --file ./pw.txt --teams Marketing
-openwork secrets add prod-db --command psql --env-var PGPASSWORD --file ./pw.txt --members sam@example.com
+openwork secrets set billing-api --api api.example.com --header X-API-Key
+openwork secrets set crm-login --login crm.example.com --username marketing@example.com
+openwork secrets set prod-db --program psql --env PGPASSWORD --members sam@example.com
+pbpaste | openwork secrets set billing-api
 openwork secrets list
 openwork secrets show billing-api
 openwork secrets allow billing-api --teams Data
 openwork secrets revoke billing-api --members sam@example.com --force
 openwork secrets rules billing-api --rule ask --everyone
+openwork agents secrets list "Sales coach"
+openwork agents secrets remove "Sales coach" billing-api
 openwork secrets activity billing-api
 openwork secrets activity --members sam@example.com
 ```
+
+`set` with only a name replaces the value of a secret that exists. What a
+secret is for never changes; remove it and store it again instead.
 
 `list` shows what each secret is for, where it is used, who can use it and when
 it was last used. `show` adds the approval rules and the last five uses.
@@ -84,6 +106,36 @@ openwork secrets activity --mine
 A real run of all of this, against a real API, with only the outside service
 faked, is in [cli-transcript.txt](./cli-transcript.txt).
 
+## For an agent
+
+An agent uses an API key that stays in OpenWork Cloud through two
+capabilities in OpenWork Connect:
+
+- `listMyOrganizationSecrets`: the secrets it may use, by name, with what
+  each is for. No values.
+- `sendRequestWithOrganizationSecret`: one https request to the key's host.
+  OpenWork Cloud adds the key and returns the answer with the key replaced.
+
+Which secrets it may use depends on what the agent is:
+
+| | An agent you made (scheduled runs and its chats) | Your own assistant (the desktop agent, Workbot) |
+| --- | --- | --- |
+| Uses | the secrets an admin gave that agent | the secrets shared with you |
+| Without anyone approving | yes, that is what `agents secrets add` means | only when you chose always, or an admin set Allow |
+| Who it is | decided by the run OpenWork started, never by what the agent says | you |
+
+- An agent you made does not need the OpenWork connector turned on to use its
+  secrets, and its secrets do not turn that connector on.
+- Naming an agent in a request does not borrow that agent's standing: the
+  rule for an agent counts only inside that agent's own run.
+- An agent cannot approve anything. Under Ask the call answers
+  `approval_required` and nothing is sent.
+- Storing, replacing, sharing, changing a rule and releasing a value to a
+  computer are not reachable by agents at all.
+
+Not yet for agents: website logins (nothing fills them) and keys given to a
+program.
+
 ## What protects the value
 
 - **It is never shown.** No route returns a saved value to a browser, and the
@@ -96,8 +148,10 @@ faked, is in [cli-transcript.txt](./cli-transcript.txt).
 - **A program's key is released only to a person's own sign-in.** `POST
   /v1/org/my-secrets/:secretId/use` refuses API keys and agent sessions and
   checks the program, the access and the rule on every call.
-- **Agents cannot find these routes.** They are not exposed through capability
-  search (`x-mcp: false`, and the Secrets tag is not on the allowed list).
+- **Agents reach only two things:** the list of secrets shared with them, and
+  sending a request with an API key. Every other secrets route is hidden from
+  capability search (`x-mcp: false`, and the Secrets tag is not on the
+  allowed list).
 - **It is safe at rest.** Each version has its own key and is encrypted with
   AES-256-GCM, bound to the organization, the secret, its kind, its host or
   program (and username) and where it may be used, so a row edited in the

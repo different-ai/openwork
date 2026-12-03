@@ -25,7 +25,7 @@ export const DETAILS = {
 export type Started = { program: string; args: string[]; env: Record<string, string | undefined> }
 export type Finished = { code?: number; stdout?: string[]; stderr?: string[] }
 
-export function harness(options: { interactive?: boolean; env?: Record<string, string>; routes?: Route; confirm?: boolean; exec?: (started: Started) => Finished } = {}) {
+export function harness(options: { interactive?: boolean; env?: Record<string, string>; routes?: Route; confirm?: boolean; exec?: (started: Started) => Finished; piped?: string; hidden?: string } = {}) {
   const started: Started[] = []
   const calls: Call[] = []
   const out: string[] = []
@@ -39,6 +39,11 @@ export function harness(options: { interactive?: boolean; env?: Record<string, s
     out: (text) => out.push(text),
     err: (text) => err.push(text),
     confirm: async () => options.confirm ?? false,
+    piped: async () => options.piped ?? null,
+    hidden: async (question) => {
+      err.push(question)
+      return options.hidden ?? ""
+    },
     sleep: async () => {},
     exec: async (program, args, execOptions) => {
       const call = { program, args, env: execOptions.env }

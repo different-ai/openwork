@@ -40,6 +40,7 @@ const PERSONAL_AGENT_MUTATION_POLICY = new Map<string, MutationPolicy>([
   ["org/personal-agent-policy", { refusal: ORGANIZATION_AGENT_REFUSAL }],
   ["org/personal-agents", { refusal: ORGANIZATION_AGENT_REFUSAL }],
   ["org/prompts", "allow"],
+  ["org/secrets", "allow"],
   ["org/web-origins", "allow"],
   ["org/workbot-settings", "allow"],
   ["orgs", "allow"],
@@ -57,6 +58,12 @@ export function personalAgentMutationPolicy(path: string): MutationPolicy | unde
   const domain = resource && (family === "org" || family === "me" || family === "capabilities") ? `${family}/${resource}` : family
   return PERSONAL_AGENT_MUTATION_POLICY.get(domain)
 }
+const SECRET_USE_PATHS = new Set(["/v1/org/my-secrets", "/v1/org/secrets/{secretId}/http-request"])
+
+export function decidedBySecretGrant(operation: Pick<OpenWorkOperation, "path">): boolean {
+  return SECRET_USE_PATHS.has(operation.path)
+}
+
 const AGENTS_PATH = "/v1/personal-agents"
 const AGENT_PATH = "/v1/personal-agents/{id}"
 const AGENT_SHARES_PATH = "/v1/personal-agents/{id}/shares"

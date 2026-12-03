@@ -22,6 +22,12 @@ export function filterPersonalAgents<T extends { path: string }>(catalog: readon
   return catalog.filter(({ path }) => !underPath(path, TOOL_PERMISSION_PATHS) && (enabled || !underPath(path, PERSONAL_AGENT_PATHS)))
 }
 
+const ORG_SECRET_PATHS = ["/v1/org/secrets", "/v1/org/my-secrets"]
+
+export function filterOrgSecrets<T extends { path: string }>(catalog: readonly T[], enabled?: boolean): readonly T[] {
+  return enabled ? catalog : catalog.filter(({ path }) => !underPath(path, ORG_SECRET_PATHS))
+}
+
 export function limitedAgentRunMayCall(operation: { method: string }): boolean {
   return operation.method.toUpperCase() === "GET"
 }
