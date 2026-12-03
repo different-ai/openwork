@@ -93,10 +93,9 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
 export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
   const matches = targets.map((target) => {
-    const { account, model } = splitTrueFoundryModelId(target)
-    const provider = providers.find((entry) => entry.id === account?.toLowerCase())
-    return (provider ? [provider] : providers).flatMap((candidate) =>
-      candidate.models.filter((entry) => entry.id === target || entry.id === model).map((entry) => entry.config),
+    const { model } = splitTrueFoundryModelId(target)
+    return providers.flatMap((provider) =>
+      provider.models.filter((entry) => entry.id === model).map((entry) => entry.config),
     )
   })
   const configs = matches.flat()

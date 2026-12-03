@@ -108,21 +108,33 @@ test("an unresolved target cannot turn a text-only route into a tool-capable rou
   }
 })
 
-test("virtual routes with an opaque account use only facts shared by every exact catalog match", async () => {
+test("virtual routes compare exact integration names across providers, even for provider-like account names", async () => {
+  const shared = { id: "shared", name: "Shared", config: { limit, reasoning: true, tool_call: true } }
+  const restricted = { ...shared, config: { limit: { context: 32_000 }, reasoning: true, tool_call: false } }
   const providers = [
-    { ...catalog[0]!, id: "openai", models: [{ id: "shared", name: "Shared", config: { limit, reasoning: true, tool_call: true } }] },
-    { ...catalog[0]!, id: "azure", models: [{ id: "shared", name: "Shared", config: { limit: { context: 32_000 }, reasoning: true, tool_call: false } }] },
+    { ...catalog[0]!, id: "openai", models: [shared, { ...shared, id: "unique" }, { ...shared, id: "vendor/nested" }] },
+    { ...catalog[0]!, id: "azure", models: [restricted] },
   ]
   for (const source of [providers, [...providers].reverse()]) {
-    const { client } = fixture([virtualRow("routes/chat"), virtualRow("routes/qualified")], [
-      integration("chat", [{ target: "prod-account/shared" }]),
-      integration("qualified", [{ target: "openai/shared" }]),
-    ])
-    const [opaque, qualified] = await planTrueFoundryCatalog(client, "admin-test-key", async () => source)
-    assert.equal(opaque?.config.limit, undefined)
-    assert.equal(opaque?.config.reasoning, true)
-    assert.equal(opaque?.config.tool_call, false)
-    assert.deepEqual(qualified?.config.limit, limit)
-    assert.equal(qualified?.config.tool_call, true)
+    for (const account of ["prod-account", "openai", "azure"]) {
+      const { client } = fixture([virtualRow("routes/chat")], [
+        integration("chat", [{ target: `${account}/shared` }]),
+      ])
+      const [alias] = await planTrueFoundryCatalog(client, "admin-test-key", async () => source)
+      assert.equal(alias?.config.limit, undefined, account)
+      assert.equal(alias?.config.reasoning, true, account)
+      assert.equal(alias?.config.tool_call, false, account)
+    }
+  }
+  const { client } = fixture(["account-prefix", "nested", "unique"].map((name) => virtualRow(`routes/${name}`)), [
+    integration("account-prefix", [{ target: "vendor/nested" }]),
+    integration("nested", [{ target: "prod/vendor/nested" }]),
+    integration("unique", [{ target: "openai/unique" }]),
+  ])
+  const [unmatched, nested, unique] = await planTrueFoundryCatalog(client, "admin-test-key", async () => providers)
+  assert.equal(unmatched?.config.limit, undefined)
+  for (const alias of [nested, unique]) {
+    assert.deepEqual(alias?.config.limit, limit)
+    assert.equal(alias?.config.tool_call, true)
   }
 })
