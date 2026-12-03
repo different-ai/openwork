@@ -84,6 +84,25 @@ openwork secrets activity --mine
 A real run of all of this, against a real API, with only the outside service
 faked, is in [cli-transcript.txt](./cli-transcript.txt).
 
+## For an agent
+
+An agent with OpenWork Connect (the desktop agent, a cloud agent, Workbot) can
+use an API key that stays in OpenWork Cloud. It finds two capabilities:
+
+- `listMyOrganizationSecrets`: the secrets shared with whoever it acts for,
+  by name, with what each is for. No values.
+- `sendRequestWithOrganizationSecret`: one https request to the key's host.
+  OpenWork Cloud adds the key and returns the answer with the key replaced.
+
+An agent cannot approve its own use. When the rule is Ask, the call answers
+`approval_required` and nothing is sent; it works once the person chose
+always for that secret, or an admin set it to Allow. Storing, replacing,
+sharing, changing a rule and releasing a value to a computer are not reachable
+by agents at all.
+
+Not yet for agents: website logins (nothing fills them) and keys given to a
+program.
+
 ## What protects the value
 
 - **It is never shown.** No route returns a saved value to a browser, and the
@@ -96,8 +115,10 @@ faked, is in [cli-transcript.txt](./cli-transcript.txt).
 - **A program's key is released only to a person's own sign-in.** `POST
   /v1/org/my-secrets/:secretId/use` refuses API keys and agent sessions and
   checks the program, the access and the rule on every call.
-- **Agents cannot find these routes.** They are not exposed through capability
-  search (`x-mcp: false`, and the Secrets tag is not on the allowed list).
+- **Agents reach only two things:** the list of secrets shared with them, and
+  sending a request with an API key. Every other secrets route is hidden from
+  capability search (`x-mcp: false`, and the Secrets tag is not on the
+  allowed list).
 - **It is safe at rest.** Each version has its own key and is encrypted with
   AES-256-GCM, bound to the organization, the secret, its kind, its host or
   program (and username) and where it may be used, so a row edited in the

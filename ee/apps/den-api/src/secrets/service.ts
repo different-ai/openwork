@@ -1550,7 +1550,11 @@ export async function brokerHttpRequestWithOrgSecret(input: {
     await record("approval_required")
     return {
       ok: false,
-      failure: { status: 403, error: "approval_required", message: "Using this API key needs the person's approval, once or always." },
+      failure: {
+        status: 403,
+        error: "approval_required",
+        message: `Using "${secret.name}" needs the person's approval. An agent cannot give it: the person chooses always for this secret (openwork secrets my-rule ${secret.name} --rule always), or an admin sets it to Allow.`,
+      },
     }
   }
 

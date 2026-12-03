@@ -33,7 +33,7 @@ import type { OrgRouteVariables } from "./shared.js"
 const SECRETS_OFF = "Organization secrets are not turned on for this organization."
 const mine = "/v1/org/my-secrets"
 
-const describeSecretUseRoute = (options: DescribeRouteOptions & { "x-mcp": false }) => describeRoute(options)
+const describeSecretUseRoute = (options: DescribeRouteOptions & { "x-mcp": boolean }) => describeRoute(options)
 
 const usableSecretSchema = z
   .object({
@@ -156,10 +156,10 @@ export function registerMyOrgSecretRoutes<T extends { Variables: OrgRouteVariabl
     describeSecretUseRoute({
       tags: ["Secrets"],
       operationId: "listMyOrganizationSecrets",
-      summary: "List the secrets the caller may use",
+      summary: "List the API keys and logins shared with you",
       description:
-        "Lists the organization secrets the calling member is allowed blind use of, with the effective Allow, Ask or Block rule, the member's own rule and whether the organization lets them choose Always. Never returns secret values or who else has access.",
-      "x-mcp": false,
+        "Lists the organization secrets (API keys, website logins, command-line secrets) the caller is allowed to use, by name, with what each is for (its service host, website or program) and whether it is used always, after asking, or never. Use this to find a secret's name before sending a request with it. Never returns a secret value or who else has access.",
+      "x-mcp": true,
       responses: { 200: jsonResponse("Secrets the caller may use.", mySecretsResponseSchema), ...commonErrors },
     }),
     orgMemberRoute(),
