@@ -14,6 +14,18 @@ test("fixed hook modes do not sample", () => {
   assert.equal(shouldRegisterSentryEsmLoaderHooks({ DEN_SENTRY_ESM_HOOK_MODE: "always_off" }, unexpectedDraw), false)
 })
 
+test("a Render service keeps its hooks when no baseline is configured or it is the baseline", () => {
+  const unexpectedDraw = () => assert.fail("the baseline must not depend on a draw")
+  const service = { RENDER: "true", RENDER_SERVICE_ID: "srv-primary", DEN_SENTRY_ESM_HOOK_SAMPLE_RATE: "0" }
+  assert.equal(shouldRegisterSentryEsmLoaderHooks(service, unexpectedDraw), true)
+  const fleet = { ...service, DEN_SENTRY_ESM_HOOK_BASELINE_SERVICE_ID: "srv-primary" }
+  assert.equal(shouldRegisterSentryEsmLoaderHooks(fleet, unexpectedDraw), true)
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({ ...fleet, RENDER_SERVICE_ID: undefined }, unexpectedDraw), true)
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({ ...fleet, RENDER_SERVICE_ID: "srv-scaled" }, () => 0), false)
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({ ...fleet, RENDER_SERVICE_ID: "srv-scaled", DEN_SENTRY_ESM_HOOK_SAMPLE_RATE: "1" }, () => 0.99), true)
+  assert.equal(shouldRegisterSentryEsmLoaderHooks({ ...fleet, DEN_SENTRY_ESM_HOOK_MODE: "always_off" }, unexpectedDraw), false)
+})
+
 test("sampled compares the startup draw with the replica rate", () => {
   const sampled = { DEN_SENTRY_ESM_HOOK_MODE: "sampled", SENTRY_TRACES_SAMPLE_RATE: "1" }
   assert.equal(shouldRegisterSentryEsmLoaderHooks(sampled, () => 0.124), true)

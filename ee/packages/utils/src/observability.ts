@@ -391,6 +391,11 @@ export function shouldRegisterSentryEsmLoaderHooks(env: ObservabilityEnv, random
     case "sampled": {
       const key = "DEN_SENTRY_ESM_HOOK_SAMPLE_RATE"
       const rate = parseUnitInterval(envValue(env, key) ?? "0.125", key)
+      const serviceId = envValue(env, "RENDER_SERVICE_ID")
+      if (serviceId || env.RENDER === "true") {
+        const baselineId = envValue(env, "DEN_SENTRY_ESM_HOOK_BASELINE_SERVICE_ID")
+        if (!baselineId || !serviceId || serviceId === baselineId) return true
+      }
       return random() < rate
     }
     default:
