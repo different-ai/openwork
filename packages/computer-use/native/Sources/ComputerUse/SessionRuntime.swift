@@ -10,7 +10,14 @@ final class SessionRuntime {
     private let clipboard = AgentClipboard()
     private let policy: RuntimePolicy
     private let clock: () -> TimeInterval
-    private var session: Session?
+    private var session: Session? {
+        didSet {
+            // Every change of window, a dialog opening or closing or a window replaced, moves presence with it.
+            guard let session, let oldValue, oldValue.id == session.id,
+                  oldValue.presenceWindow.id != session.presenceWindow.id || oldValue.presenceAnchor != session.presenceAnchor else { return }
+            controls.retarget(window: session.presenceWindow, anchor: session.presenceAnchor)
+        }
+    }
     private var lease: ControlLease?
     private var busy = false
     private var desktopAvailable = true
@@ -44,12 +51,6 @@ final class SessionRuntime {
         var realInput = false
         /// How the last act's input went, read by the next observation (`RealInputUse`).
         var lastInput: RealInputUse.Sent?
-        /// Whether the person follows along in OpenWork; nil when the host does not say.
-        var follow: FollowAlong?
-        /// The person watches this chat: the session works in front, beside OpenWork.
-        var followed = false
-        /// How control input reaches the window now.
-        var working: InputDelivery { followed ? .foreground : delivery }
         /// The windows under the dialogs being worked in, the session's own first.
         var parents: [(app: AppIdentity, target: WindowTarget, kind: DialogTarget.Kind?)] = []
         /// Windows the last action opened: the only new windows a session follows.
@@ -58,12 +59,25 @@ final class SessionRuntime {
         /// of the closed session window is new against (`WindowReplacement`).
         var windowsBeforeInput: (windows: Set<CGWindowID>, at: TimeInterval)?
         var dialogKind: DialogTarget.Kind?
+        /// The window presence frames: the session's own, under any dialogs.
+        var presenceWindow: WindowTarget { parents.first?.target ?? target }
+        /// The window presence rides right above: the one worked in, or for an open menu, which
+        /// floats over everything on its own, the window under it.
+        var presenceAnchor: CGWindowID { (dialogKind == .menu ? parents.last?.target : nil)?.id ?? target.id }
         /// A dialog closed since the last observation and the session is back in its window.
         var returnedFromDialog = false
         /// The file panel the person let the agent look through.
         var filePanelAllowed: CGWindowID?
-        /// Control input that brings the window to the front first. Dialogs always take it.
-        var takesFront: Bool { mode == .control && (working == .foreground || !parents.isEmpty) }
+        /// The next look and act take the front once, to repeat a step that needed it; the
+        /// session works in the background again after that act.
+        var frontForRetry = false
+        /// The app would not take keys in the background: key and typing steps take the front.
+        var keysNeedFront = false
+        /// A file panel (drawn by another process) or an open menu takes input only in front; the
+        /// app's own sheets, dialogs and windows work where they are, like the session's window.
+        var dialogTakesFront: Bool { dialogKind == .filePanel || dialogKind == .menu }
+        /// Control input that brings the window to the front first.
+        var takesFront: Bool { mode == .control && (delivery == .foreground || frontForRetry || !parents.isEmpty && dialogTakesFront) }
         /// The window that comes forward, and whose app must be in front: a dialog's parent.
         var frontApp: AppIdentity { parents.first?.app ?? app }
         var frontTarget: WindowTarget { parents.first?.target ?? target }
@@ -104,7 +118,6 @@ final class SessionRuntime {
         controls.onStop = { [weak self] in self?.close(stoppedByPerson: true) }
         controls.onTick = { [weak self] in self?.expire() }
         controls.onWatch = { [weak self] visible in self?.watchWindow(visible: visible) }
-        controls.onFollow = { [weak self] watching, beside, stage in self?.session?.follow?.host(watching: watching, beside: beside, stage: stage) }
     }
     private var now: TimeInterval { clock() }
 
@@ -118,7 +131,8 @@ final class SessionRuntime {
             return text(["ok": true, "state": "closed"])
         }
         guard !busy else { throw UseError("busy", "A computer operation is still running. Calls must be sequential.", next: "wait") }
-        watch.invalidate(); watchCapture?.cancel(); MCPOutput.shared.discardUnsentFrame()
+        // The live view keeps going through the call: its frames read nothing from the window.
+        MCPOutput.shared.discardUnsentFrame()
         handBackTimer?.invalidate(); handBackTimer = nil
         momentTyping = false; waitedForPerson = 0; personWaitLeft = SharedDesktop.busyLimit; handBack.beginMoment()
         busy = true; defer { busy = false; scheduleHandBack() }
@@ -127,10 +141,9 @@ final class SessionRuntime {
             try a.only([])
             return text(discover())
         case "computer_open_session":
-            // Set only by the trusted host: whether the person watches this chat, whether the
-            // window may go beside OpenWork (not while the chat has several apps open), the
-            // chat's clipboard key, and the file approval for opening the app onto a file.
-            try a.only(policy == .embedded ? ["app_id", "pid", "window_id", "mode", "purpose", "following", "beside", "stage_slot", "stage_count", "clipboard", "file", "file_approval"] : ["app_id", "pid", "window_id", "mode", "purpose"])
+            // Set only by the trusted host: the chat's clipboard key, and the file approval for
+            // opening the app onto a file.
+            try a.only(policy == .embedded ? ["app_id", "pid", "window_id", "mode", "purpose", "clipboard", "file", "file_approval"] : ["app_id", "pid", "window_id", "mode", "purpose"])
             guard session == nil else { throw UseError("session_exists", "Close this connection's session before opening another.", next: "close_session") }
             defer { if session == nil { controls.close() } }
             let appID = try a.string("app_id")
@@ -144,12 +157,8 @@ final class SessionRuntime {
             let frameworks = installed.map { (try? FileManager.default.contentsOfDirectory(atPath: $0.appendingPathComponent("Contents/Frameworks").path)) ?? [] } ?? []
             let delivery = InputDelivery.decide(enabled: backgroundDelivery, available: BackgroundFocus.available, mode: mode, bundleID: appID,
                 info: installed.flatMap { Bundle(url: $0)?.infoDictionary } ?? [:], frameworks: frameworks)
-            var follow = values["following"] == nil ? nil : FollowAlong(watching: try a.bool("following", default: false), beside: try a.bool("beside", default: true),
-                stage: values["stage_count"] == nil ? nil : try StageSlot.parse(a))
-            // A person watching the chat sees the app come forward; otherwise it opens behind their work.
-            let followed = mode == .control && follow?.follows(frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier, host: Responsibility.hostPID,
-                target: pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: appID).first?.processIdentifier) == true
-            let background = delivery == .background && !followed
+            // The app opens behind the person's work, even while they watch the chat.
+            let background = delivery == .background
             // Set only by the trusted host: its key for this chat's own clipboard.
             if policy == .embedded, values["clipboard"] != nil { try clipboard.use(chat: try a.string("clipboard", max: 64)) }
             // Opening the app onto a file hands the file to it: the host confirms this exact file first.
@@ -239,7 +248,7 @@ final class SessionRuntime {
             _ = try access.validate(target, app: identity)
             let reservation = try ControlLease(pid: identity.pid, window: target.id)
             let id = UUID().uuidString.lowercased()
-            session = Session(id: id, app: identity, target: target, mode: mode, delivery: delivery, follow: follow, followed: followed, started: now, lastUsed: now, purpose: purpose)
+            session = Session(id: id, app: identity, target: target, mode: mode, delivery: delivery, started: now, lastUsed: now, purpose: purpose)
             session?.realInput = mode == .control && InputDelivery.needsRealInput(bundleID: appID,
                 info: installed.flatMap { Bundle(url: $0)?.infoDictionary } ?? [:], frameworks: frameworks)
             lease = reservation
@@ -258,11 +267,10 @@ final class SessionRuntime {
                 } catch let error as UseError where error.code == WindowFront.refused.code {
                     // The session opens with its window where it is: each step takes the front again.
                 }
-                if followed { arrangeBeside(id) }
             }
             guard let opened = session, opened.id == id else { throw UseError("session_unavailable", "Access ended while starting. Stop work and wait for a new user request.", next: "human_takeover") }
             var result: [String: Any] = ["ok": true, "session_id": id, "app_id": identity.bundleID, "app_name": identity.name, "pid": Int(identity.pid),
-                "window_id": Int(target.id), "window_title": target.title, "mode": mode.rawValue, "delivery": delivery.rawValue, "followed": followed,
+                "window_id": Int(target.id), "window_title": target.title, "mode": mode.rawValue, "delivery": delivery.rawValue,
                 "state": opened.paused ? "paused" : "active", "expires_in_seconds": 900,
                 "next": next(opened)]
             // Which way its window came over from another Space, so a report can tell which works.
@@ -358,7 +366,7 @@ final class SessionRuntime {
             return
         }
         if watchTimer == nil {
-            let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: LiveView.interval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.captureWatchFrame() }
             }
             watchTimer = timer; RunLoop.main.add(timer, forMode: .common)
@@ -372,9 +380,9 @@ final class SessionRuntime {
             MCPOutput.shared.discardUnsentFrame()
             return
         }
-        guard watchCapture == nil, !busy, resumingSessionID == nil,
+        guard watchCapture == nil, resumingSessionID == nil,
               let current = session, !current.paused, now - current.started < 900,
-              now - current.lastUsed < 120, now - lastWatchCaptureAt >= 0.2,
+              now - current.lastUsed < 120, now - lastWatchCaptureAt >= LiveView.interval,
               MCPOutput.shared.canSendFrame else { return }
         let generation = watch.generation
         lastWatchCaptureAt = now
@@ -384,29 +392,25 @@ final class SessionRuntime {
             @MainActor func check() throws {
                 try Task.checkCancellation()
                 guard let latest = self.session, latest.id == current.id, latest.generation == current.generation,
-                      latest.target.id == current.target.id, latest.app.pid == current.app.pid,
-                      CFEqual(latest.target.element, current.target.element), !latest.paused,
+                      latest.target.id == current.target.id, latest.app.pid == current.app.pid, !latest.paused,
                       self.watch.generation == generation, self.watch.isVisible(now: self.now),
-                      !self.busy, self.resumingSessionID == nil, self.now - latest.started < 900,
+                      self.resumingSessionID == nil, self.now - latest.started < 900,
                       self.now - latest.lastUsed < 120, MCPOutput.shared.canSendFrame else {
                     throw UseError("watch_inactive", "The embedded view is no longer watching.")
                 }
             }
             do {
                 try check()
-                let bounds = try self.access.validate(current.target, app: current.app)
-                let state = try await self.access.read(current.target, check: check)
-                try state.requireCapture()
-                try check()
-                let captured = try await self.access.capture(target: current.target, app: current.app,
-                    bounds: bounds, state: state, check: {
-                        try check()
-                        guard try self.access.validate(current.target, app: current.app) == bounds else {
-                            throw UseError("stale_observation", "The watched window changed.")
-                        }
-                    })
-                try check()
-                guard try self.access.validate(current.target, app: current.app) == bounds else { return }
+                let fresh = self.access.lastScan?.fits(current.target.id, now: self.now, maxAge: LiveView.maskAge) == true
+                // Between the agent's steps nothing else reads the window: the live view reads it
+                // itself, at most once per `maskAge`. During a step the step's own reads keep it fresh.
+                if !fresh {
+                    guard !self.busy else { return }
+                    _ = try self.access.validate(current.target, app: current.app)
+                    _ = try await self.access.read(current.target, check: check)
+                    try check()
+                }
+                let captured = try await self.access.liveFrame(target: current.target, app: current.app, maxAge: LiveView.maskAge, check: check)
                 try check()
                 // Never install a lease, records, preview, or lastUsed from a UI frame.
                 self.controls.frame(captured.0, width: captured.1, height: captured.2, capturedAt: captured.3)
@@ -549,8 +553,6 @@ final class SessionRuntime {
             }
             try await followDialog(id)
         }
-        // A look is where the window goes beside OpenWork: the next action then sees it there.
-        if refreshFollow(id) { arrangeBeside(id) }
         let current = try current(id)
         if current.dialogKind == .filePanel, current.filePanelAllowed != current.target.id {
             guard filePanelAccess == current.target.id else { return filePanelAccessRequired(current) }
@@ -570,7 +572,7 @@ final class SessionRuntime {
         defer { keys?.release() }
         // In the background, another focused window of the app is the same signal as
         // another window in front: usually a dialog the last action opened.
-        var otherWindowFocused = current.mode == .control && current.working == .background && current.parents.isEmpty
+        var otherWindowFocused = current.mode == .control && current.delivery == .background && current.parents.isEmpty
             && access.focusesAnotherWindow(than: current.target, app: current.app)
         var returns = 0
         // Something else in front is the person or another app, not a takeover:
@@ -648,7 +650,7 @@ final class SessionRuntime {
         let interactive = state.records.filter { bounds.contains($0.frame) && $0.interactive }
         let namedControls = interactive.filter { !$0.label.isEmpty }.count
         let image = ImagePolicy.include(requested: requested,
-            automatic: ImagePolicy.automatic(delivery: current.working, mode: current.mode, policy: policy),
+            automatic: ImagePolicy.automatic(delivery: current.delivery, mode: current.mode, policy: policy),
             namedControls: namedControls, interactiveControls: interactive.count)
         if image {
             // A window that just opened is often still settling: one more look
@@ -886,6 +888,9 @@ final class SessionRuntime {
             guard cached.receiptInputs[requestID] == fingerprint else { throw UseError("request_id_reused", "A request_id cannot name a different action.") }
             return text(receipt)
         }
+        // A front taken to repeat one step lasts for this act only.
+        let retried = cached.frontForRetry
+        defer { if retried { session?.frontForRetry = false } }
         // open_in_panel sent right after the command that opens the panel: wait for the panel and look at it here.
         var observationID = observationID
         if actions.count == 1, case .openInPanel = actions[0] {
@@ -900,7 +905,6 @@ final class SessionRuntime {
             throw UseError("observation_required", "A dialog opened or closed since the last observation. Observe again; nothing was sent.", next: "observe")
         }
         if let prompt = access.personPrompt() { return personNeeded(prompt) }
-        refreshFollow(id)
         let current = try current(id)
         // A hidden or minimized window comes back without activating its app; one on another Space is reported.
         if current.parents.isEmpty { try await access.bringHere(current.target, app: current.app) }
@@ -931,13 +935,15 @@ final class SessionRuntime {
         // until the person is idle (`takeGap`, `aroundPerson`), takes the front for the step,
         // and gives back their app, window, field and caret (`scheduleHandBack`, `PersonPlace`).
         let route = input.route(for: current.app)
-        let inBackground = current.mode == .control && current.working == .background && current.parents.isEmpty
+        let inBackground = current.mode == .control && current.delivery == .background && (current.parents.isEmpty || !current.dialogTakesFront)
         // Real input the agent asks for works only with the window in front, like a person's.
         let asksReal = requestedReal && current.mode == .control && current.parents.isEmpty
         // A sandboxed app's Save or Open panel is drawn by a macOS process of its own, which takes
         // keys (Go To's Command-Shift-G, Return) only as a person's: real input with the window in front.
         let panelKeys = current.mode == .control && current.dialogKind == .filePanel && actions.contains(where: \.usesFilePanel)
-        let front = asksReal || panelKeys || current.takesFront || inBackground && actions.contains { InputDelivery.stepNeedsFront($0, route: route) }
+        // In the background a Command shortcut runs as the app's menu command for it, focused field or not.
+        let shortcutMenus = inBackground && actions.contains(where: \.isCommandKey) ? access.menuCatalog(current.app).entries : []
+        let front = asksReal || panelKeys || current.takesFront || inBackground && actions.contains { InputDelivery.stepNeedsFront($0, route: route, keysNeedFront: current.keysNeedFront, inMenus: { InputDelivery.menuForShortcut($0, in: shortcutMenus) != nil }) }
         // Whether `target` itself must be the front window: never for a dialog.
         let frontCheck = front && current.parents.isEmpty
         let background = inBackground && !front
@@ -968,10 +974,10 @@ final class SessionRuntime {
         }
         // The person had other work in front, and the window was just brought back for this
         // step. Coordinate steps still check the live window against the observation, where
-        // each one lands, before any input; this app's later steps take the front too, so a
-        // background look cannot leave it behind the person's work again.
+        // each one lands, before any input; the next look and act take the front too, so a
+        // background look cannot leave it behind the person's work again. Then it goes back.
         if inBackground, front, disturbed, actions.contains(where: \.usesCoordinates) {
-            session?.delivery = .foreground
+            session?.frontForRetry = true
         }
         let bounds: CGRect
         do { bounds = try access.validate(current.target, app: current.app, requireFrontmost: frontCheck) }
@@ -1175,7 +1181,8 @@ final class SessionRuntime {
                 // shortcut the menus do not list, such as one Blender draws in its own menus, goes
                 // to the app as a key; blocked chords never get this far.
                 let menuOnly = NativeKey.isMenuShortcut(action)
-                let shortcutMenu = focus == nil || menuOnly ? InputDelivery.menuForShortcut(action, in: access.menuCatalog(current.app).entries) : nil
+                let shortcutMenu = background && action.isCommandKey ? InputDelivery.menuForShortcut(action, in: shortcutMenus)
+                    : focus == nil || menuOnly ? InputDelivery.menuForShortcut(action, in: access.menuCatalog(current.app).entries) : nil
                 let action = shortcutMenu.map { Action.menu($0) } ?? action
                 // An expect step sends nothing: it reads the live state and stops the batch when a check
                 // does not hold. What the next step needs is still read back before that step runs.
@@ -1275,8 +1282,8 @@ final class SessionRuntime {
                             post: { BackgroundFocus.post(pid: current.app.pid, window: current.target.id, makeKey: true) }, now: { self.now },
                             check: check, sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) })
                     } catch let error as UseError where error.code == BackgroundFocus.keysUnavailable.code {
-                        // This app needs the front for keys: its later steps take it.
-                        session?.delivery = .foreground
+                        // This app needs the front for keys: its later key steps take it, nothing else.
+                        session?.keysNeedFront = true
                         throw error
                     }
                     primed = true
@@ -1334,8 +1341,6 @@ final class SessionRuntime {
                     var placement = session?.placement ?? WindowArrangement.Placement(window: current.target.element, original: bounds)
                     placement.arranged = WindowArrangement.frame(of: current.target.element)
                     session?.placement = placement
-                    // The agent's own layout stands: the window is not put beside OpenWork again.
-                    session?.follow?.agentPlaced()
                 }
                 if let copiedBefore {
                     // Copied once the app changed the clipboard; nothing of it is returned.
@@ -1566,7 +1571,6 @@ final class SessionRuntime {
         if let fileAlert { receipt["file_alert"] = fileAlert }
         if !checks.isEmpty { receipt["checks"] = checks }
         var desktop = desktopBefore.changes(to: DesktopState.now())
-        if current.follow != nil { desktop["followed"] = current.followed }
         receipt["desktop"] = desktop
         let waited = Int((waitedForPerson * 1_000).rounded())
         if waited > 0 { receipt["waited_for_person_ms"] = waited }
@@ -1786,12 +1790,8 @@ final class SessionRuntime {
         if handBack.takesAnew, let frontmost, frontmost != current.frontApp.pid, frontmost != own {
             personPlace = PersonPlace.read(frontmost)
         }
-        // Taken from OpenWork, the front stays with the agent only while the person follows
-        // this chat there; from another chat it goes back after the step, like from any app.
-        // Following while typing in the composer, the window stays beside OpenWork and the
-        // keys go back to the composer after each step (`typing`, `HandBack.immediate`).
+        // Someone typing in a field, OpenWork's composer included, gets the keys back right after the step.
         handBack.record(frontmost: frontmost, target: current.frontApp.pid, own: own,
-            host: current.follow == nil || current.followed ? Responsibility.hostPID : 0,
             at: ProcessInfo.processInfo.systemUptime, typing: momentTyping,
             inField: personPlace?.pid == frontmost && personPlace?.inField == true)
         let started = ProcessInfo.processInfo.systemUptime
@@ -1822,12 +1822,10 @@ final class SessionRuntime {
     }
     /// Gives the front back once the agent's moment is over: no call within
     /// `handBackDelay`, so an action and the read after it count as one moment.
-    /// Only once the person has shown they want it back (`HandBack.eachMoment`);
-    /// until then the front stays with the agent's window and is handed back when
-    /// the session closes. Taken from someone writing in a field, it goes back at once.
+    /// Taken from someone writing in a field, it goes back at once.
     private func scheduleHandBack() {
         handBackTimer?.invalidate(); handBackTimer = nil
-        guard handBack.pid != nil, handBack.eachMoment else { return }
+        guard handBack.pid != nil else { return }
         let timer = Timer(timeInterval: handBack.immediate ? 0 : SharedDesktop.handBackDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.giveBack() }
         }
@@ -2006,7 +2004,7 @@ final class SessionRuntime {
             }) : nil
             defer { keys?.release() }
             // A background session stays behind the person's work; each step readies its window.
-            if current.working != .background { try await focusTarget(current) }
+            if current.delivery != .background { try await focusTarget(current) }
             guard session?.id == current.id, session?.generation == current.generation else { return }
             _ = try access.validate(current.target, app: current.app, requireFrontmost: current.takesFront)
             expire(); guard session != nil else { return }
@@ -2033,36 +2031,6 @@ final class SessionRuntime {
         // Renew technical accounting silently. Preserve paused state, generation,
         // target validation, observation freshness and at-most-once receipts.
         if now - current.started >= 900 { session?.started = now }
-    }
-    /// Whether the person follows this session now (`FollowAlong`); presence moves with it.
-    @discardableResult
-    private func refreshFollow(_ id: String) -> Bool {
-        guard let current = session, current.id == id, current.mode == .control, var follow = current.follow else { return false }
-        // A dialog is the agent's own doing: the session keeps following, or not, as it was.
-        guard current.parents.isEmpty else { return current.followed }
-        let followed = follow.follows(frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier, host: Responsibility.hostPID,
-            target: current.app.pid, shown: FollowAlong.onScreen(current.target.id))
-        session?.follow = follow; session?.followed = followed
-        return followed
-    }
-    /// Puts the window beside OpenWork once per return to the chat, or in its tile when several
-    /// agents work in view, unless it was placed since; closing the session puts it back, as
-    /// after `arrange`. Only this session's own window moves.
-    private func arrangeBeside(_ id: String) {
-        guard let current = session, current.id == id, current.followed, current.parents.isEmpty, var follow = current.follow else { return }
-        let frame = WindowArrangement.frame(of: current.target.element)
-        let due = follow.arrangeNow(current: frame, arranged: current.placement?.arranged)
-        session?.follow = follow
-        let screens = WindowArrangement.visibleScreens(), host = WindowArrangement.hostWindow()
-        let place = { (frame: CGRect) throws -> CGRect in
-            guard let stage = follow.stage else { return try WindowArrangement.frame(.besideOpenWork, window: frame, screens: screens, host: host) }
-            return try WindowArrangement.stage(count: stage.count, window: frame, screens: screens, host: host)[stage.slot]
-        }
-        guard due, let frame, let beside = try? place(frame),
-              (try? WindowArrangement.apply(beside, to: current.target.element, check: { try self.checkActive(current) })) != nil else { return }
-        var placement = current.placement ?? WindowArrangement.Placement(window: current.target.element, original: frame)
-        placement.arranged = WindowArrangement.frame(of: current.target.element)
-        session?.placement = placement
     }
     func close(stoppedByPerson: Bool = false) {
         // Windows the session arranged go back, unless the person has placed them since.

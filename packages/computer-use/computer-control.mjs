@@ -369,8 +369,6 @@ const WEB_BROWSER_PARTS = new Set(["chrome", "chromium", "edge", "msedge", "edge
 const isWebBrowser = (app) => String(app).toLowerCase().split(/[^a-z0-9]+/).some((part) => WEB_BROWSER_PARTS.has(part));
 /** Cursor colors for a chat's subagents, in the order they start; none is OpenWork's own blue. */
 const AGENT_COLORS = ["#30a46c", "#f76b15", "#8e4ec6", "#d6409f", "#12a594", "#e5484d"];
-/** The most agents' windows a stage tiles, as the Mac helper's WindowArrangement.stageLimit. */
-const STAGE_LIMIT = 6;
 
 /**
  * Adapters are trusted main-process dependencies, never renderer or model
@@ -398,7 +396,7 @@ const STAGE_LIMIT = 6;
  *   saveFolder?: (sessionId: string) => Promise<string | null>,
  *   requestMs?: number,
  *   runScript?: (request: { app: string, code: string, timeoutMs: number }, signal: AbortSignal) => Promise<ScriptResult>,
- *   onTiming?: (sessionId: string, step: { name: string, computerMs: number, modelMs?: number, followed?: boolean }) => void,
+ *   onTiming?: (sessionId: string, step: { name: string, computerMs: number, modelMs?: number }) => void,
  *   cleanupMs?: number, operationMs?: number, pollMs?: number, idleMs?: number, now?: () => number, platform?: string,
  * }} options
  */
@@ -443,8 +441,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   const savedFiles = new Map();
   /** Per computer: whose control call has the keyboard and pointer, and who waits. */
   const slots = new Map();
-  /** Chats on screen in a visible OpenWork window, as the desktop reports them (debounced there). */
-  const watched = new Set();
   let remoteGeneration = 0;
   let remoteUpdateRevision = 0;
   // Remote computers are GA; keep `setRemoteEnabled` for tests/runtime toggling.
@@ -494,37 +490,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
   const shownLease = (grant) => { const own = shownLeases(grant); return own.find((current) => current.presentation?.phase === "paused") ?? own.find((current) => current.busy)
     ?? own.reduce((shown, current) => !shown || (current.usedAt ?? 0) > (shown.usedAt ?? 0) ? current : shown, null); };
   const leased = (current) => leases.get(current.key) === current;
-  /**
-   * The person watches this chat, so This Mac's helper works in front, beside OpenWork, and
-   * otherwise in the background. `beside` is false while the chat has several apps open:
-   * the agent arranges those itself.
-   */
-  const followArgs = (grant, current) => current.adapter.parallel === true
-    ? { following: isWatched(grant), beside: [...grant.apps.values()].every((app) => app === current.app) && !othersOpen(grant), ...stageOf(grant, current) } : {};
-  /**
-   * While the person watches a chat with two or more agents working in apps, the chat owns one
-   * stage: each agent's window gets a tile, in the order the apps opened, and every helper
-   * moves only its own window there (see WindowArrangement.stage). A count of zero clears it.
-   */
-  function stageOf(grant, current) {
-    const members = crewLeases(grant).filter((other) => other.adapter.parallel === true && !other.closing && (other.app || other === current))
-      .sort((a, b) => (a.openedAt ?? 0) - (b.openedAt ?? 0));
-    const slot = members.indexOf(current);
-    const staged = watched.has(chatKey(grant)) && new Set(members.map((other) => other.grant)).size >= 2 && slot >= 0 && members.length <= STAGE_LIMIT;
-    return staged ? { stage_slot: slot, stage_count: members.length } : { stage_count: 0 };
-  }
-  /** A subagent's work is in view while the person watches its chat, or its own thread. */
-  const isWatched = (grant) => watched.has(grant.sessionId) || watched.has(chatKey(grant));
-  /** Another of the chat's agents has an app open, so neither goes beside OpenWork on its own. */
-  const othersOpen = (grant) => crewLeases(grant).some((other) => other.grant !== grant && !other.closing);
-  /** Tells each helper of the chat's agents whether the person watches. Their own close handling covers a lost helper. */
-  function tellFollowing(grant) {
-    for (const current of crewLeases(grant)) {
-      const id = current.presentation?.id;
-      if (!id || !current.transport?.notifyUi || current.closing || current.adapter.parallel !== true) continue;
-      void current.transport.notifyUi({ id, action: "watch", ...followArgs(current.grant, current) }).catch(() => {});
-    }
-  }
   /** Orders the chat's apps by their last call. */
   let uses = 0;
   const listApps = (grant) => [...grant.apps.values()].map((app) => ({ session_id: app.id, app_id: app.lastOpen.app_id,
@@ -585,14 +550,14 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
    * Per chat: how long the computer took for each step, and how long the model took
    * since the previous step returned. Both stay on this computer.
    */
-  function recordStep(grant, name, startedAt, followed) {
+  function recordStep(grant, name, startedAt) {
     const finished = now();
     const computerMs = Math.max(0, finished - startedAt);
     const modelMs = grant.lastStepAt === undefined ? undefined : Math.max(0, startedAt - grant.lastStepAt);
     grant.lastStepAt = finished;
     const timing = grant.timing ??= { steps: 0, computerMs: 0, modelMs: 0 };
     timing.steps++; timing.computerMs += computerMs; timing.modelMs += modelMs ?? 0;
-    timing.last = { name, computerMs, ...(modelMs === undefined ? {} : { modelMs }), ...(typeof followed === "boolean" ? { followed } : {}) };
+    timing.last = { name, computerMs, ...(modelMs === undefined ? {} : { modelMs }) };
     try { onTiming(grant.sessionId, timing.last); } catch { /* Reporting never affects the step. */ }
   }
   /**
@@ -1000,10 +965,10 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
     if (value.kind === "frame") {
       if (value.sequence <= current.frameSequence || !uiNumber(value.capturedAt)
         || !uiNumber(value.width, 8192) || !value.width || !uiNumber(value.height, 8192) || !value.height || value.width * value.height > 16_777_216
-        || value.mimeType !== "image/png" || !uiText(value.data, 4 * 1024 * 1024) || !value.data.startsWith("iVBORw0KGgo")
+        || value.mimeType !== "image/jpeg" || !uiText(value.data, 4 * 1024 * 1024) || !value.data.startsWith("/9j/")
         || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value.data)) return;
       current.frameSequence = value.sequence;
-      presentation.frame = { sequence: value.sequence, capturedAt: value.capturedAt, width: value.width, height: value.height, mimeType: "image/png", data: value.data };
+      presentation.frame = { sequence: value.sequence, capturedAt: value.capturedAt, width: value.width, height: value.height, mimeType: "image/jpeg", data: value.data };
     } else {
       if (value.sequence <= current.inputSequence || !uiNumber(value.at)
         || !["move", "click", "double_click", "triple_click", "drag", "scroll", "key", "type", "press", "set_value", "enter_value", "focus", "right_click", "press_and_hold", "show_menu"].includes(value.action)
@@ -1066,8 +1031,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         current.cleanupPending = false;
         if (current.grant.handoff) current.grant.handoff.canContinue = true;
         if (leased(current)) leases.delete(current.key);
-        // One agent fewer on the chat's stage: the others re-tile.
-        tellFollowing(current.grant);
         return true;
       })().catch(() => false).finally(() => { current.cleanup = null; });
     }
@@ -1264,7 +1227,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         forget(grant, call.app);
         return { content: [{ type: "text", text: JSON.stringify({ ok: true, state: "closed" }) }] };
       }
-      const current = own ?? { key: randomUUID(), grant, app: opening ? null : call.app, adapter: target, background: several, controller: new AbortController(), nativeId: null, session: null, busy: false, handoffGeneration: 0, openedAt: ++uses };
+      const current = own ?? { key: randomUUID(), grant, app: opening ? null : call.app, adapter: target, background: several, controller: new AbortController(), nativeId: null, session: null, busy: false, handoffGeneration: 0 };
       if (!own) leases.set(current.key, current);
       if (!opening) current.app ??= call.app;
       clearTimeout(current.idleTimer);
@@ -1290,9 +1253,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         // selecting its window until its input is sent, so keys never land in another chat's window.
         const mode = name === "computer_open" ? args.mode : current.app?.lastOpen?.mode;
         const renewing = !current.nativeId && current.app?.lastTarget === current.adapter.id && !["computer_discover", "computer_close"].includes(name);
-        // A chat the person watches works in front, so it takes turns at the keyboard too.
-        const delivery = current.adapter.parallel === true && isWatched(grant) ? "foreground"
-          : current.delivery ?? (current.background ? "background" : "foreground");
+        const delivery = current.delivery ?? (current.background ? "background" : "foreground");
         if (mode === "control" && delivery === "foreground" && (["computer_open", "computer_observe", "computer_act"].includes(name) || renewing)) {
           // Waiting for its turn shows on the chat's crew view.
           current.waitingTurn = true;
@@ -1325,7 +1286,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
           // Input from its old observation is never replayed into the new session.
           const args = current.app.lastOpen;
           current.opening = { args, signal: active, assertActive: progress };
-          const opened = await current.transport.callTool("computer_open_session", { ...withClipboard(current, args), ...followArgs(grant, current) }, { signal: active });
+          const opened = await current.transport.callTool("computer_open_session", withClipboard(current, args), { signal: active });
           progress();
           current.opening = null;
           const state = stateOf(opened);
@@ -1356,7 +1317,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         }
         current.expectedClose = name === "computer_close";
         const nativeArgs = { ...(name === "computer_open" ? withClipboard(current, args) : args), ...(current.nativeId && name !== "computer_discover" ? { session_id: current.nativeId } : {}),
-          ...(name === "computer_act" ? { request_id: randomUUID() } : {}), ...(name === "computer_open" ? followArgs(grant, current) : {}) };
+          ...(name === "computer_act" ? { request_id: randomUUID() } : {}) };
         if (["computer_open", "computer_observe", "computer_act", "computer_close"].includes(name)) invalidateObservation(current);
         const generation = current.handoffGeneration;
         const observationGeneration = current.observationGeneration;
@@ -1378,8 +1339,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
           // Elsewhere the new app replaces the chat's one; here it replaces only a released session in its window.
           for (const other of [...grant.apps.values()]) if (!several || other.lastOpen.window_id === app.lastOpen.window_id && !leaseOf(grant, other)) forget(grant, other);
           grant.apps.set(app.id, app); grant.latest = app.id; current.app = app;
-          // A second app open, the chat's or another agent's: the first no longer goes beside OpenWork on its own.
-          if (grant.apps.size > 1 || othersOpen(grant)) tellFollowing(grant);
         }
         if (!state || typeof state.ok !== "boolean") throw new Error("The native computer response was unreadable; its outcome is uncertain.");
         if (name === "computer_open" && state.ok && !current.nativeId) throw new Error("The native helper returned no session identity.");
@@ -1639,22 +1598,6 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         return null;
       }
       return current.presentation?.id === id ? structuredClone(current.presentation) : null;
-    },
-    /**
-     * Whether the person watches this chat: it is on screen in a visible OpenWork window.
-     * The desktop debounces the signal, so quick thread switches do not flip it.
-     */
-    follow(input) {
-      if (!input || typeof input.watching !== "boolean" || typeof input.sessionId !== "string" || !input.sessionId
-        || Object.keys(input).some((key) => !["sessionId", "watching"].includes(key))) throw new Error("A chat and whether it is watched are required.");
-      if (input.watching === watched.has(input.sessionId)) return;
-      if (input.watching) {
-        // A few chats are on screen at once; an unbounded set would only grow from a broken renderer.
-        if (watched.size >= 16) watched.delete(watched.values().next().value);
-        watched.add(input.sessionId);
-      } else watched.delete(input.sessionId);
-      const grant = grants.get(input.sessionId);
-      if (grant) tellFollowing(grant);
     },
     async interact(input) {
       if (!input || !["takeover", "resume"].includes(input.action) || !uiText(input.id, 128) || !input.id
@@ -2224,7 +2167,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
             if (files.size < 200) savedFiles.set(id, files.add(saved.saved_file.path));
           }
         }
-        recordStep(grant, name, started, stateOf(result)?.desktop?.followed);
+        recordStep(grant, name, started);
         if (result.isError && stateOf(result)?.code === "permissions_required" && targetFor(grant).placement === "local") return await recoverPermissions(grant, name, args, signal);
         let delivered = deliverResult(call, result);
         // With several apps open, the model gets every session_id it can pass.
