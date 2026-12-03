@@ -2,11 +2,14 @@ export const AD_CONSENT_FEATURE = "landingAdConsent";
 export const AD_CONSENT_COOKIE = "openwork_ad_consent";
 export const AD_CONSENT_MAX_AGE_SECONDS = 60 * 60 * 24 * 182;
 export const LINKEDIN_PARTNER_ID = "10519420";
+export const POSTHOG_STORED_PERSISTENCE = "localStorage+cookie";
+export const POSTHOG_MEMORY_PERSISTENCE = "memory";
 
 export type AdConsentChoice = "accepted" | "rejected";
 
 export type AdConsentDecision = {
   loadTag: boolean;
+  storeAnalytics: boolean;
   showBanner: boolean;
 };
 
@@ -45,9 +48,38 @@ export function adConsentCookie(choice: AdConsentChoice, secure: boolean): strin
 }
 
 export function adConsentDecision({ choice, needsConsent }: { choice: AdConsentChoice | null; needsConsent: boolean }): AdConsentDecision {
-  if (choice === "accepted") return { loadTag: true, showBanner: false };
-  if (choice === "rejected") return { loadTag: false, showBanner: false };
-  return needsConsent ? { loadTag: false, showBanner: true } : { loadTag: true, showBanner: false };
+  if (choice === "accepted") return { loadTag: true, storeAnalytics: true, showBanner: false };
+  if (choice === "rejected") return { loadTag: false, storeAnalytics: false, showBanner: false };
+  return needsConsent
+    ? { loadTag: false, storeAnalytics: false, showBanner: true }
+    : { loadTag: true, storeAnalytics: true, showBanner: false };
+}
+
+export function posthogPersistenceExpression(): string {
+  const accepted = `(?:^|;\\s*)${AD_CONSENT_COOKIE}=accepted(?:;|$)`;
+  return `/${accepted}/.test(document.cookie) ? ${JSON.stringify(POSTHOG_STORED_PERSISTENCE)} : ${JSON.stringify(POSTHOG_MEMORY_PERSISTENCE)}`;
+}
+
+export function isPosthogStorageKey(name: string): boolean {
+  return name.startsWith("ph_") || name.startsWith("__ph");
+}
+
+export function cookieNames(cookieHeader: string): string[] {
+  return cookieHeader
+    .split(";")
+    .map(part => part.split("=")[0].trim())
+    .filter(Boolean);
+}
+
+export function expiredCookies(name: string, hostname: string): string[] {
+  const labels = hostname.split(".");
+  const domains = labels.length > 1 && !/^[\d.]+$/.test(hostname)
+    ? labels.slice(0, -1).map((_, index) => labels.slice(index).join("."))
+    : [];
+  return [
+    `${name}=; Path=/; Max-Age=0`,
+    ...domains.map(domain => `${name}=; Path=/; Domain=.${domain}; Max-Age=0`),
+  ];
 }
 
 export function linkedInInsightSnippet(partnerId: string): string {

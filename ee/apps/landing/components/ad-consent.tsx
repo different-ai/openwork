@@ -5,8 +5,13 @@ import Script from "next/script";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import {
   LINKEDIN_PARTNER_ID,
+  POSTHOG_MEMORY_PERSISTENCE,
+  POSTHOG_STORED_PERSISTENCE,
   adConsentCookie,
   adConsentDecision,
+  cookieNames,
+  expiredCookies,
+  isPosthogStorageKey,
   linkedInInsightSnippet,
   readAdConsentChoice,
   type AdConsentChoice,
@@ -25,6 +30,17 @@ async function fetchRegion(): Promise<Region> {
     return needsConsent === false ? "default" : "consent";
   } catch {
     return "consent";
+  }
+}
+
+function applyAnalyticsStorage(allowed: boolean) {
+  window.posthog?.set_config?.({ persistence: allowed ? POSTHOG_STORED_PERSISTENCE : POSTHOG_MEMORY_PERSISTENCE });
+  if (allowed) return;
+  for (const name of cookieNames(document.cookie).filter(isPosthogStorageKey)) {
+    for (const expired of expiredCookies(name, window.location.hostname)) document.cookie = expired;
+  }
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    for (const key of Object.keys(store).filter(isPosthogStorageKey)) store.removeItem(key);
   }
 }
 
@@ -51,9 +67,14 @@ function AdConsent({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const decision = choice || region !== "pending"
+  const known = choice !== null || region !== "pending";
+  const decision = known
     ? adConsentDecision({ choice, needsConsent: region !== "default" })
-    : { loadTag: false, showBanner: false };
+    : { loadTag: false, storeAnalytics: false, showBanner: false };
+
+  useEffect(() => {
+    if (known) applyAnalyticsStorage(decision.storeAnalytics);
+  }, [known, decision.storeAnalytics]);
 
   const choose = (next: AdConsentChoice) => {
     document.cookie = adConsentCookie(next, window.location.protocol === "https:");
@@ -86,7 +107,7 @@ function ConsentBanner({ onChoose }: { onChoose: (choice: AdConsentChoice) => vo
       className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 rounded-xl bg-[var(--lp-page)] p-4 shadow-[0_0_0_1px_rgba(1,22,39,0.08),0_12px_32px_-12px_rgba(1,22,39,0.24)] sm:inset-x-auto sm:left-5 sm:bottom-5 sm:w-[380px]"
     >
       <p className="text-[13px] leading-5 text-[var(--lp-body)]">
-        We&apos;d like LinkedIn to set advertising cookies so we can measure our ads.{" "}
+        We&apos;d like to use cookies to understand how people use our site (PostHog) and to measure our ads (LinkedIn).{" "}
         <Link href="/privacy" className="text-[var(--lp-ink)] underline underline-offset-4">
           Privacy policy
         </Link>

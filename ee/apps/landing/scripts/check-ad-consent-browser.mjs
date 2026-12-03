@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// Drives the cookie consent banner and the LinkedIn Insight Tag in an already running headless Chrome,
-// against a landing dev server whose DEN_API_URL answers GET /v1/features with landingAdConsent on (or off with --flag-off).
+// Drives the cookie consent banner, the LinkedIn Insight Tag and PostHog storage in an already running headless Chrome,
+// against a landing dev server started with VERCEL_ENV=production (so PostHog loads) and a DEN_API_URL that answers
+// GET /v1/features with landingAdConsent on (or off with --flag-off).
+// PostHog writes to /ow are answered here and never reach PostHog; only its script and remote config are fetched.
 // node scripts/check-ad-consent-browser.mjs --base-url http://127.0.0.1:3077 --cdp http://127.0.0.1:9388 --screenshots /absolute/output/path [--flag-off]
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 const args = process.argv.slice(2);
 const option = key => args[args.indexOf(key) + 1];
@@ -17,6 +20,7 @@ await mkdir(output, { recursive: true });
 
 const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const DESKTOP = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const target = await (await fetch(`${cdp}/json/new?about:blank`, { method: "PUT" })).json();
 const ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -25,11 +29,58 @@ let id = 0;
 const pending = new Map();
 let onLoad = () => {};
 const requests = [];
+const events = [];
+let consentDelayMs = 0;
+
+function decodeEvents(bytes) {
+  let text = bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes).toString() : bytes.toString();
+  if (text.startsWith("data=")) text = Buffer.from(decodeURIComponent(text.slice(5)), "base64").toString();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.batch) ? parsed.batch : [parsed];
+  return list
+    .filter(event => event && typeof event.event === "string")
+    .map(event => ({
+      event: event.event,
+      distinctId: event.properties?.distinct_id ?? event.distinct_id,
+      processPerson: event.properties?.$process_person_profile,
+    }));
+}
+
+async function handlePaused({ requestId, request }) {
+  const url = new URL(request.url);
+  if (url.pathname === "/api/ad-consent") {
+    if (consentDelayMs) await sleep(consentDelayMs);
+    await send("Fetch.continueRequest", { requestId });
+    return;
+  }
+  if (request.method === "GET" && (url.pathname.startsWith("/ow/static/") || url.pathname.startsWith("/ow/array/"))) {
+    await send("Fetch.continueRequest", { requestId });
+    return;
+  }
+  const entries = request.postDataEntries ?? [];
+  const bytes = Buffer.concat(entries.map(entry => Buffer.from(entry.bytes ?? "", "base64")));
+  if (bytes.length) events.push(...decodeEvents(bytes).map(event => ({ ...event, path: url.pathname })));
+  await send("Fetch.fulfillRequest", {
+    requestId,
+    responseCode: 200,
+    responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+    body: Buffer.from("{}").toString("base64"),
+  });
+}
+
 ws.onmessage = ({ data }) => {
   const message = JSON.parse(data);
   if (!message.id) {
     if (message.method === "Page.loadEventFired") onLoad();
     if (message.method === "Network.requestWillBeSent") requests.push(message.params.request.url);
+    if (message.method === "Fetch.requestPaused") handlePaused(message.params).catch(error => {
+      if (!String(error.message).includes("Invalid InterceptionId")) throw error;
+    });
     return;
   }
   const request = pending.get(message.id);
@@ -44,6 +95,8 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
 });
 await send("Page.enable");
 await send("Network.enable");
+await send("Fetch.enable", { patterns: [{ urlPattern: `${base}/ow/*` }, { urlPattern: `${base}/api/ad-consent*` }] });
+
 async function evaluate(expression) {
   const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   assert.ok(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
@@ -58,13 +111,21 @@ async function device(kind) {
 async function country(code) {
   await send("Network.setExtraHTTPHeaders", { headers: code ? { "x-vercel-ip-country": code } : {} });
 }
-async function navigate(path) {
+async function navigate(path, settleMs = 2500) {
   requests.length = 0;
+  events.length = 0;
   const loaded = new Promise(resolve => { onLoad = resolve; });
   await send("Page.navigate", { url: `${base}${path}` });
   await loaded;
   await evaluate("document.fonts.ready.then(() => true)");
-  await new Promise(resolve => setTimeout(resolve, 2500));
+  await sleep(settleMs);
+}
+async function reset() {
+  const loaded = new Promise(resolve => { onLoad = resolve; });
+  await send("Page.navigate", { url: "about:blank" });
+  await loaded;
+  await send("Storage.clearDataForOrigin", { origin: base, storageTypes: "all" });
+  await send("Network.clearBrowserCookies");
 }
 async function shot(name) {
   await evaluate("document.querySelectorAll('nextjs-portal').forEach(e => e.remove()) || true");
@@ -75,58 +136,98 @@ async function shot(name) {
 async function click(text) {
   const clicked = await evaluate(`(() => { const b = [...document.querySelectorAll("button")].find(e => e.textContent.trim() === ${JSON.stringify(text)}); if (!b) return false; b.click(); return true; })()`);
   assert.ok(clicked, `button ${text}`);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await sleep(1500);
+}
+async function waitFor(check, label, timeoutMs = 15000) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    if (await check()) return;
+    await sleep(250);
+  }
+  assert.fail(`Timed out waiting for ${label}`);
 }
 const banner = () => evaluate(`!!document.querySelector('section[aria-label="Cookie consent"]')`);
 const tag = () => evaluate(`!!document.querySelector('script[src*="snap.licdn.com"]')`);
 const footerLink = () => evaluate(`[...document.querySelectorAll("footer button")].some(e => e.textContent.trim() === "Cookie settings")`);
 const cookie = () => evaluate("document.cookie");
 const insightRequested = () => requests.some(url => url.includes("snap.licdn.com"));
-const scrollToBottom = async () => { await evaluate("window.scrollTo(0, document.body.scrollHeight)"); await new Promise(r => setTimeout(r, 800)); };
+const scrollToBottom = async () => { await evaluate("window.scrollTo(0, document.body.scrollHeight)"); await sleep(800); };
+const posthogCookies = () => evaluate(`document.cookie.split(";").map(c => c.trim()).filter(c => c.startsWith("ph_") || c.startsWith("__ph"))`);
+const posthogStorageKeys = () => evaluate(`[localStorage, sessionStorage].flatMap(s => Object.keys(s)).filter(k => k.startsWith("ph_") || k.startsWith("__ph") || k.includes("posthog"))`);
+const cookieDistinctId = () => evaluate(`(() => { const c = document.cookie.split(";").map(c => c.trim()).find(c => /^ph_.+_posthog=/.test(c)); return c ? JSON.parse(decodeURIComponent(c.slice(c.indexOf("=") + 1))).distinct_id : null; })()`);
+const posthogConfigured = () => evaluate("document.documentElement.outerHTML.includes('persistence:')");
+const pageviews = () => events.filter(event => event.event === "$pageview");
+const waitForPageview = label => waitFor(async () => pageviews().length > 0, `${label}: pageview sent to /ow`);
+
+async function assertNothingStored(label) {
+  assert.deepEqual(await posthogCookies(), [], `${label}: no PostHog cookies`);
+  assert.deepEqual(await posthogStorageKeys(), [], `${label}: no PostHog storage keys`);
+}
+
+function oneVisitor(label, cookieId) {
+  const ids = new Set(events.map(event => event.distinctId));
+  assert.equal(ids.size, 1, `${label}: one distinct_id across events, got ${[...ids].join(", ")}`);
+  if (cookieId) assert.ok(ids.has(cookieId), `${label}: cookie distinct_id matches events`);
+  for (const event of pageviews()) assert.equal(event.processPerson, false, `${label}: anonymous pageview creates no person`);
+  return [...ids][0];
+}
 
 if (mode === "off") {
   await device("desktop");
   await country(null);
-  await send("Network.clearBrowserCookies");
+  await reset();
   await navigate("/");
   assert.equal(await banner(), false, "flag off: no banner");
   assert.equal(await tag(), false, "flag off: no tag");
   assert.equal(insightRequested(), false, "flag off: no insight request");
   assert.equal(await footerLink(), false, "flag off: no footer link");
   assert.equal(requests.some(url => url.includes("/api/ad-consent")), false, "flag off: no consent request");
+  assert.equal(await posthogConfigured(), false, "flag off: PostHog script sets no persistence");
+  await waitForPageview("flag off");
+  await waitFor(async () => (await posthogCookies()).length > 0, "flag off: PostHog cookie as today");
+  oneVisitor("flag off", await cookieDistinctId());
   await scrollToBottom();
   await shot("flag-off-footer-1440");
   console.log("flag off: ok");
   process.exit(0);
 }
 
-await send("Network.clearBrowserCookies");
 await device("phone");
 await country(null);
+await reset();
 await navigate("/");
 assert.equal(await banner(), true, "phone, no country: banner");
 assert.equal(await tag(), false, "phone, no country: no tag");
+await assertNothingStored("phone, no country");
 await shot("banner-390");
 
-await send("Network.clearBrowserCookies");
 await device("desktop");
 await country("DE");
+await reset();
 await navigate("/");
+assert.equal(await posthogConfigured(), true, "flag on: PostHog script picks its persistence");
 assert.equal(await banner(), true, "DE: banner");
 assert.equal(await tag(), false, "DE: no tag before accept");
 assert.equal(insightRequested(), false, "DE: no insight request before accept");
+await waitForPageview("DE before a choice");
+await assertNothingStored("DE before a choice");
+const germanVisitor = oneVisitor("DE before a choice");
 await shot("banner-1440");
 
 await click("Accept");
 assert.equal(await banner(), false, "after accept: banner gone");
 assert.equal(await tag(), true, "after accept: tag inserted");
 assert.match(await cookie(), /openwork_ad_consent=accepted/);
+await waitFor(async () => (await posthogCookies()).length > 0, "after accept: PostHog cookie");
+assert.equal(await cookieDistinctId(), germanVisitor, "after accept: same distinct_id as before the choice");
 await shot("after-accept-1440");
 
 await navigate("/");
 assert.equal(await banner(), false, "accepted reload: no banner");
 assert.equal(await tag(), true, "accepted reload: tag");
 assert.equal(insightRequested(), true, "accepted reload: insight requested");
+await waitForPageview("accepted reload");
+assert.equal(oneVisitor("accepted reload", await cookieDistinctId()), germanVisitor, "accepted reload: same visitor");
 
 await scrollToBottom();
 assert.equal(await footerLink(), true, "footer link");
@@ -136,23 +237,33 @@ assert.equal(await banner(), true, "reopened banner");
 await shot("footer-reopened-1440");
 await click("Reject");
 assert.match(await cookie(), /openwork_ad_consent=rejected/);
+await assertNothingStored("after reject");
 await navigate("/");
 assert.equal(await banner(), false, "rejected reload: no banner");
 assert.equal(await tag(), false, "rejected reload: no tag");
 assert.equal(insightRequested(), false, "rejected reload: no insight request");
+await waitForPageview("rejected reload");
+await assertNothingStored("rejected reload");
 
-await send("Network.clearBrowserCookies");
+await reset();
 await country("US");
-await navigate("/pricing");
+consentDelayMs = 3000;
+await navigate("/pricing", 1000);
+await assertNothingStored("US before the country is known");
+await waitFor(async () => (await posthogCookies()).length > 0, "US: PostHog cookie after the country is known");
+consentDelayMs = 0;
+await waitForPageview("US");
 assert.equal(await banner(), false, "US: no banner");
 assert.equal(await tag(), true, "US: tag by default");
+oneVisitor("US", await cookieDistinctId());
 await shot("us-default-1440");
 
 await device("phone");
 await country("GB");
-await send("Network.clearBrowserCookies");
+await reset();
 await navigate("/pricing");
 assert.equal(await banner(), true, "GB phone: banner");
+await assertNothingStored("GB phone");
 await scrollToBottom();
 await shot("footer-390");
 console.log("flag on: ok");

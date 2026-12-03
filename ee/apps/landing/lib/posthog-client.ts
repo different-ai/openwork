@@ -2,6 +2,7 @@ import { readLandingAttribution } from "./attribution";
 
 type PosthogClient = {
   capture?: (event: string, properties?: Record<string, unknown>) => void;
+  set_config?: (config: { persistence: string }) => void;
 };
 
 declare global {
