@@ -16,7 +16,7 @@ after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { createExternalMcpConnection } = await import("../../src/capability-sources/external-mcp-connections.js")
 const { upsertConnectedAccount } = await import("../../src/capability-sources/oauth-credentials.js")
-const { bindSlackOAuthMember, findSlackThread, resolveSlackActor } = await import("../../src/slack-assistant/repository.js")
+const { bindSlackOAuthMember, enqueueSlackEvent, findSlackThread, latestSlackContext, resolveSlackActor, revokeSlackInstallation } = await import("../../src/slack-assistant/repository.js")
 const { scopeKey } = await import("../../src/slack-assistant/protocol.js")
 
 const teamId = "TTEST"
@@ -26,10 +26,10 @@ const authTest = (team = teamId) => () => async (method: string) => {
   return { ok: true, user_id: slackUserId, team_id: team }
 }
 
-async function setup() {
-  const org = await den.createOrg(await den.signUp("Fixture Owner"), "Slack relink fixture")
-  const priorMember = await den.newMember(org.owner, org.orgId, "Prior Member")
-  const nextMember = await den.newMember(org.owner, org.orgId, "Next Member")
+async function setup(workspace = teamId) {
+  const org = await den.createOrg(await den.signUp(`Fixture Owner ${workspace}`), "Slack relink fixture")
+  const priorMember = await den.newMember(org.owner, org.orgId, `Prior Member ${workspace}`)
+  const nextMember = await den.newMember(org.owner, org.orgId, `Next Member ${workspace}`)
   const organizationId = normalizeDenTypeId("organization", org.orgId)
   const priorId = normalizeDenTypeId("member", priorMember.memberId)
   const nextId = normalizeDenTypeId("member", nextMember.memberId)
@@ -39,12 +39,12 @@ async function setup() {
     access: { orgWide: true, memberIds: [], teamIds: [] },
   })
   await db.insert(Installation).values({
-    connectionId: connection.id, organizationId, enabled: true, teamId, signingSecret: "test-signing-secret", botToken: "test-bot-token",
+    connectionId: connection.id, organizationId, enabled: true, teamId: workspace, signingSecret: "test-signing-secret", botToken: "test-bot-token",
   })
   for (const orgMembershipId of [priorId, nextId]) {
     await upsertConnectedAccount({ organizationId, orgMembershipId, providerId: connection.id, accessToken: `test-token-${orgMembershipId}` })
   }
-  assert.equal(await bindSlackOAuthMember(connection, priorId, authTest()), true)
+  assert.equal(await bindSlackOAuthMember(connection, priorId, authTest(workspace)), true)
   return { connection, priorId, nextId }
 }
 
@@ -64,7 +64,10 @@ test("verified Slack relink preserves an active binding and retires old work aft
     ...work, id: oldEventIds[index], status, payload: JSON.stringify({ type: "message", text: "Old work" }),
     ...(status === "running" ? { checkpoint: JSON.stringify({ sessionId: "old-session" }), leaseOwner: "test-lease", leaseUntil: new Date(Date.now() + 120_000) } : {}),
   })))
-  await db.insert(Thread).values({ id: oldThreadId, connectionId, memberId: priorId, channelId, threadTs, sessionId: "old-session" })
+  await db.insert(Thread).values({
+    id: oldThreadId, connectionId, memberId: priorId, channelId, threadTs, sessionId: "old-session",
+    activeEventId: scopeKey(connectionId, "running"),
+  })
   const queuedWork = () => db.select().from(Event).where(and(eq(Event.connectionId, connectionId), eq(Event.slackUserId, slackUserId)))
   const before = await queuedWork()
 
@@ -99,4 +102,49 @@ test("verified Slack relink preserves an active binding and retires old work aft
   const [oldThread] = await db.select().from(Thread).where(eq(Thread.id, oldThreadId))
   assert.equal(oldThread?.memberId, priorId)
   assert.equal(oldThread?.sessionId, "old-session")
+  assert.equal(oldThread?.activeEventId, null)
+})
+
+test("revoking a Slack installation expires work and context even for unlinked users", async () => {
+  const workspace = "TREVOKE"
+  const { connection, priorId } = await setup(workspace)
+  const connectionId = connection.id
+  const [installation] = await db.select().from(Installation).where(eq(Installation.connectionId, connectionId))
+  assert.ok(installation)
+  const channelId = "CTEST"
+  const threadTs = "1900000000.000001"
+  const threadId = scopeKey(connectionId, workspace, channelId, threadTs, priorId)
+  const runningId = scopeKey(connectionId, "running")
+  const work = { connectionId, teamId: workspace, channelId, threadTs, payload: JSON.stringify({ type: "message" }) }
+  await db.insert(Event).values([
+    { ...work, id: runningId, slackUserId, status: "running", checkpoint: "{}", leaseOwner: "test-lease", leaseUntil: new Date(Date.now() + 120_000) },
+    { ...work, id: scopeKey(connectionId, "awaiting_link"), slackUserId: "UUNLINKED", status: "awaiting_link" },
+    { ...work, id: scopeKey(connectionId, "context"), slackUserId: "UUNLINKED", status: "context", payload: JSON.stringify({ type: "app_context_changed" }) },
+  ])
+  await db.insert(Thread).values({ id: threadId, connectionId, memberId: priorId, channelId, threadTs, activeEventId: runningId })
+  const queuedWork = () => db.select().from(Event).where(eq(Event.connectionId, connectionId))
+  const context = (await queuedWork()).find((event) => event.status === "context")
+  assert.ok(context)
+  assert.equal(await latestSlackContext(context), context.payload)
+
+  await revokeSlackInstallation(connectionId)
+
+  const [revoked] = await db.select().from(Installation).where(eq(Installation.connectionId, connectionId))
+  assert.equal(revoked?.enabled, false)
+  assert.equal(revoked?.botToken, null)
+  assert.deepEqual(await db.select().from(Identity).where(eq(Identity.connectionId, connectionId)), [])
+  assert.equal(await latestSlackContext(context), null)
+  const [thread] = await db.select().from(Thread).where(eq(Thread.id, threadId))
+  assert.equal(thread?.activeEventId, null)
+  assert.equal(await enqueueSlackEvent(installation, "new-event", { type: "app_context_changed", user: "UUNLINKED" }), null)
+  const retired = await queuedWork()
+  assert.equal(retired.length, 3)
+  for (const row of retired) {
+    assert.equal(row.status, "expired")
+    assert.equal(row.cancelled, true)
+    assert.equal(row.leaseOwner, null)
+    assert.equal(row.leaseUntil, null)
+    assert.equal(row.checkpoint, null)
+    assert.deepEqual(JSON.parse(row.payload), { type: "expired" })
+  }
 })
