@@ -10,6 +10,10 @@ export type Io = {
   out(text: string): void
   err(text: string): void
   confirm(question: string): Promise<boolean>
+  /** What was piped in, or null when the input is a terminal. */
+  piped(): Promise<string | null>
+  /** Ask for a value at the terminal without showing what is typed. */
+  hidden(question: string): Promise<string>
   fetch: typeof fetch
   sleep(ms: number): Promise<void>
   exec(program: string, args: string[], options: ExecOptions): Promise<number>
@@ -48,6 +52,44 @@ export function processIo(): Io {
         prompt.close()
       }
     },
+    piped: async () => {
+      if (process.stdin.isTTY) return null
+      process.stdin.setEncoding("utf8")
+      let text = ""
+      for await (const chunk of process.stdin) text += chunk
+      return text
+    },
+    hidden: (question) =>
+      new Promise((resolve, reject) => {
+        const input = process.stdin
+        process.stderr.write(question)
+        input.setRawMode(true)
+        input.resume()
+        input.setEncoding("utf8")
+        let value = ""
+        const finish = () => {
+          input.off("data", onData)
+          input.setRawMode(false)
+          input.pause()
+          process.stderr.write("\n")
+        }
+        const onData = (chunk: string) => {
+          for (const char of chunk) {
+            if (char === "\r" || char === "\n" || char === "\u0004") {
+              finish()
+              resolve(value)
+              return
+            }
+            if (char === "\u0003") {
+              finish()
+              reject(new CliError("aborted", "Aborted."))
+              return
+            }
+            value = char === "\u007f" || char === "\b" ? value.slice(0, -1) : value + char
+          }
+        }
+        input.on("data", onData)
+      }),
     fetch: globalThis.fetch,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     exec: (program, args, options) =>

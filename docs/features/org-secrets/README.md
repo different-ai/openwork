@@ -14,7 +14,7 @@ the admin.
 | What you store | How it is used | Can the person extract it? | Status |
 | --- | --- | --- | --- |
 | **An API key, in requests to a service** | OpenWork Cloud adds the key to requests for one host and removes it from the answer. | No. The key never reaches a person, an agent or a computer. | Works: `openwork secrets request` |
-| **An API key, by a program on their computer** | OpenWork gives the key to one program, in an environment variable. | Yes, with effort. It is on their computer while the program runs. | Works: `openwork secrets run` |
+| **A program's key, on their computer** | OpenWork gives the key to one program, in an environment variable. | Yes, with effort. It is on their computer while the program runs. | Works: `openwork secrets run` |
 | **A website login** | A username and password for one website. | Depends on how it is filled; see [Not built](#not-built). | Stored and shared only. Nothing fills it yet. |
 
 ![Adding an API key that stays in OpenWork Cloud](./secrets-add-api-key.png)
@@ -38,20 +38,39 @@ the admin.
 4. **What happened?** Every use and every refusal is recorded: who, with which
    agent, from which app, for which request, program or site, and how it ended.
 
+## Give an agent a secret, in three commands
+
+```sh
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Sales coach" billing-api
+openwork secrets activity billing-api
+```
+
+`set` asks for the value at a hidden prompt, or takes it from a pipe or
+`--file`. It is never passed on the command line and never shown again.
+`agents secrets add` lets that agent use it on its own; the agent names the
+secret and never gets the value. `activity` shows what it did.
+
 ## For an admin
 
 ```sh
-openwork secrets add billing-api --host api.example.com --header X-API-Key --file ./key.txt --members sam@example.com
-openwork secrets add crm-login --site crm.example.com --username marketing@example.com --file ./pw.txt --teams Marketing
-openwork secrets add prod-db --command psql --env-var PGPASSWORD --file ./pw.txt --members sam@example.com
+openwork secrets set billing-api --api api.example.com --header X-API-Key
+openwork secrets set crm-login --login crm.example.com --username marketing@example.com
+openwork secrets set prod-db --program psql --env PGPASSWORD --members sam@example.com
+pbpaste | openwork secrets set billing-api
 openwork secrets list
 openwork secrets show billing-api
 openwork secrets allow billing-api --teams Data
 openwork secrets revoke billing-api --members sam@example.com --force
 openwork secrets rules billing-api --rule ask --everyone
+openwork agents secrets list "Sales coach"
+openwork agents secrets remove "Sales coach" billing-api
 openwork secrets activity billing-api
 openwork secrets activity --members sam@example.com
 ```
+
+`set` with only a name replaces the value of a secret that exists. What a
+secret is for never changes; remove it and store it again instead.
 
 `list` shows what each secret is for, where it is used, who can use it and when
 it was last used. `show` adds the approval rules and the last five uses.
