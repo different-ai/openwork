@@ -2266,6 +2266,7 @@ export default {
   "settings.update_download_button": "Scarica",
   "settings.update_download_failed": "Impossibile scaricare l'aggiornamento",
   "settings.update_downloading": "Download dell'aggiornamento…",
+  "settings.update_downloading_short": "Download in corso…",
   "settings.update_restart_button": "Riavvia per aggiornare",
   "settings.update_on_quit_hint": "Si installa automaticamente all'uscita.",
   "settings.update_keep_working": "Continua a lavorare",

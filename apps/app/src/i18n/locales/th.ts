@@ -641,6 +641,7 @@ export default {
   "settings.update_checking": "กำลังตรวจสอบ...",
   "settings.update_download_button": "ดาวน์โหลด",
   "settings.update_downloading": "กำลังดาวน์โหลด...",
+  "settings.update_downloading_short": "กำลังดาวน์โหลด…",
   "settings.update_install_button": "ติดตั้งและรีสตาร์ท",
   "settings.update_last_checked": "ตรวจสอบล่าสุด {time}",
   "settings.update_published": "เผยแพร่ {date}",

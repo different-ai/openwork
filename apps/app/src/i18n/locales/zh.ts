@@ -641,6 +641,7 @@ export default {
   "settings.update_checking": "检查中...",
   "settings.update_download_button": "下载",
   "settings.update_downloading": "下载中...",
+  "settings.update_downloading_short": "下载中…",
   "settings.update_install_button": "安装并重启",
   "settings.update_last_checked": "上次检查{time}",
   "settings.update_published": "发布时间{date}",

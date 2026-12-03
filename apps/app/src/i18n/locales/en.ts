@@ -2348,6 +2348,7 @@ export default {
   "settings.update_download_button": "Download",
   "settings.update_download_failed": "Couldn't download the update",
   "settings.update_downloading": "Downloading update…",
+  "settings.update_downloading_short": "Downloading…",
   "settings.update_restart_button": "Restart to update",
   "settings.update_on_quit_hint": "Installs automatically when you quit.",
   "settings.update_keep_working": "Keep working",

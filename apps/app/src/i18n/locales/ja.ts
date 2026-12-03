@@ -641,6 +641,7 @@ export default {
   "settings.update_checking": "確認中…",
   "settings.update_download_button": "ダウンロード",
   "settings.update_downloading": "ダウンロード中…",
+  "settings.update_downloading_short": "ダウンロード中…",
   "settings.update_install_button": "インストールして再起動",
   "settings.update_last_checked": "最終確認 {time}",
   "settings.update_published": "公開日 {date}",

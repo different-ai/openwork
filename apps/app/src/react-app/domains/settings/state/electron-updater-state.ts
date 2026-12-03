@@ -191,6 +191,8 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     setError,
   } = options;
   const [updateStatus, setUpdateStatus] = useState<SettingsUpdateStatus>(null);
+  const [restartPending, setRestartPending] = useState(false);
+  const restartInFlight = useRef(false);
   const [envState, dispatchEnvState] = useReducer(electronUpdaterEnvReducer, {
     appVersion: null,
     updateEnv: isElectronRuntime()
@@ -1004,8 +1006,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     void checkForUpdates();
   }, [checkForUpdates, updateCheckRequestedAt, updateEnv?.managed, updateEnv?.pending, updateEnv?.supported, allowedVersionsKnown]);
 
-  const installUpdateAndRestart = useCallback(async () => {
-    if (updatesManagedRef.current) return;
+  const installStagedUpdate = useCallback(async () => {
     if (!(await refreshStagedUpdate("install", "install_preflight"))) return;
     const attempt = updateAnalytics.attempt("manual");
     const downloadedVersion = updateStatusRef.current?.version;
@@ -1081,6 +1082,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           failedAction: "install",
         });
       }
+      return result?.ok;
     } catch (error) {
       if (!isCurrentReleaseChannel()) return;
       const message = describeError(error);
@@ -1093,6 +1095,21 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       setError(message);
     }
   }, [appVersion, applyManagedUpdates, onReleaseChannelChange, refreshDesktopConfig, refreshStagedUpdate, resolvePolicyReleaseChannel, runCheckForUpdates, setError]);
+
+  const installUpdateAndRestart = useCallback(async () => {
+    if (restartInFlight.current || updatesManagedRef.current || updateStatusRef.current?.state !== "ready") return;
+    restartInFlight.current = true;
+    setRestartPending(true);
+    let quitting = false;
+    try {
+      quitting = (await installStagedUpdate()) === true;
+    } finally {
+      if (!quitting) {
+        restartInFlight.current = false;
+        setRestartPending(false);
+      }
+    }
+  }, [installStagedUpdate]);
 
   const setReleaseChannel = useCallback(
     async (next: ReleaseChannel) => {
@@ -1135,6 +1152,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     appVersion,
     updateEnv,
     updateStatus,
+    restartPending,
     checkForUpdates,
     downloadUpdate,
     installUpdateAndRestart,
