@@ -1723,6 +1723,13 @@
       "when": 1796247997244,
       "tag": "0246_member_notification",
       "breakpoints": true
+    },
+    {
+      "idx": 247,
+      "version": "5",
+      "when": 1796254480673,
+      "tag": "0247_org_secret_logins_and_use",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,7 @@
-import { boolean, index, int, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { boolean, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { denTypeIdColumn, timestamps } from "../columns"
 
-export const ORG_SECRET_TYPES = ["mcp_header", "http_header", "ssh_key", "cli_env"] as const
+export const ORG_SECRET_TYPES = ["mcp_header", "http_header", "ssh_key", "cli_env", "web_login"] as const
 export type OrgSecretType = (typeof ORG_SECRET_TYPES)[number]
 
 export const ORG_SECRET_BOUNDARIES = ["cloud_only", "desktop_allowed"] as const
@@ -9,6 +9,20 @@ export type OrgSecretBoundary = (typeof ORG_SECRET_BOUNDARIES)[number]
 
 export const ORG_SECRET_RULE_DECISIONS = ["allow", "ask", "block"] as const
 export type OrgSecretRuleDecision = (typeof ORG_SECRET_RULE_DECISIONS)[number]
+
+export const ORG_SECRET_USE_SURFACES = ["cli", "desktop", "cloud"] as const
+export type OrgSecretUseSurface = (typeof ORG_SECRET_USE_SURFACES)[number]
+
+export const ORG_SECRET_USE_OUTCOMES = [
+  "released",
+  "approval_required",
+  "blocked",
+  "not_allowed",
+  "wrong_target",
+  "wrong_boundary",
+  "failed",
+] as const
+export type OrgSecretUseOutcome = (typeof ORG_SECRET_USE_OUTCOMES)[number]
 
 export const ORG_SECRET_RULE_SUBJECT_KINDS = ["organization", "team", "member", "agent"] as const
 export type OrgSecretRuleSubjectKind = (typeof ORG_SECRET_RULE_SUBJECT_KINDS)[number]
@@ -28,6 +42,7 @@ export const OrgSecretTable = mysqlTable(
     header_name: varchar("header_name", { length: 128 }),
     header_prefix: varchar("header_prefix", { length: 64 }),
     env_name: varchar("env_name", { length: 64 }),
+    login_username: varchar("login_username", { length: 255 }),
     ssh_public_key: varchar("ssh_public_key", { length: 1024 }),
     ssh_fingerprint: varchar("ssh_fingerprint", { length: 128 }),
     key_provider: varchar("key_provider", { length: 32 }).notNull(),
@@ -82,5 +97,27 @@ export const OrgSecretRuleTable = mysqlTable(
   (table) => [
     uniqueIndex("org_secret_rule_unique").on(table.organization_id, table.secret_id, table.subject_kind, table.subject_id),
     index("org_secret_rule_subject").on(table.organization_id, table.subject_kind, table.subject_id),
+  ],
+)
+
+export const OrgSecretUseTable = mysqlTable(
+  "org_secret_use",
+  {
+    id: denTypeIdColumn("orgSecretUse", "id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    secret_id: denTypeIdColumn("orgSecret", "secret_id").notNull(),
+    secret_name: varchar("secret_name", { length: 64 }).notNull(),
+    secret_type: varchar("secret_type", { length: 32 }).notNull(),
+    member_id: denTypeIdColumn("member", "member_id").notNull(),
+    agent_id: denTypeIdColumn("personalAgent", "agent_id"),
+    surface: mysqlEnum("surface", ORG_SECRET_USE_SURFACES).notNull(),
+    target: varchar("target", { length: 255 }).notNull(),
+    outcome: mysqlEnum("outcome", ORG_SECRET_USE_OUTCOMES).notNull(),
+    approval: varchar("approval", { length: 16 }),
+    created_at: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("org_secret_use_secret").on(table.organization_id, table.secret_id, table.created_at),
+    index("org_secret_use_member").on(table.organization_id, table.member_id, table.created_at),
   ],
 )

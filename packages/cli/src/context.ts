@@ -69,6 +69,9 @@ export type Flags = {
   lock: boolean
   unlock: boolean
   pending: boolean
+  mine: boolean
+  site?: string
+  username?: string
   host?: string
   connector?: string
   command?: string

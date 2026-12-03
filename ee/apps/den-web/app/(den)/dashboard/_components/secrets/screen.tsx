@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
+import type { ToolPermissionAccess, ToolPermissionSubject } from "@openwork/types/den/tool-permissions";
 import { notFound, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Bot, Globe, KeyRound, Plus, ShieldCheck, Users } from "lucide-react";
+import { Bot, KeyRound, Plus } from "lucide-react";
 import { DenBadge } from "../../../_components/ui/badge";
 import { DenButton } from "../../../_components/ui/button";
 import { DashboardPageTemplate } from "../../../_components/ui/dashboard-page-template";
@@ -12,7 +12,6 @@ import { DenNotice } from "../../../_components/ui/notice";
 import { DenSecretInput } from "../../../_components/ui/secret-input";
 import { DenSegmented } from "../../../_components/ui/segmented";
 import { DenSkeleton } from "../../../_components/ui/skeleton";
-import { DenSwitch } from "../../../_components/ui/switch";
 import {
   getOrgAccessFlags,
   getSecretDetailRoute,
@@ -21,17 +20,25 @@ import {
   type DenOrgContext,
 } from "../../../_lib/den-org";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
+import { AccessRow, AddPicker, Avatar, IconTile, RemoveButton } from "../access-rows";
+import { type AccessDraft, EMPTY_ACCESS } from "../access-summary";
+import { ItemHeader, ItemPage, SectionTitle } from "../item-header";
+import { DetailRows, ItemMenu, ItemPanel, ItemRow, ItemRowsSkeleton, removeEntry } from "../item-list";
+import { AccessChoiceGroup } from "../tool-permissions/access-choice";
+import { AudiencePicker, everyone } from "../tool-permissions/audience-picker";
+import { accessLabels, toolRowAccess } from "../tool-permissions/model";
+import { WhoCanUseIt } from "../who-can-use-it";
 import {
+  type BlindUsePatch,
+  type OrgSecretDetail,
   type OrgSecretSummary,
-  type SecretBoundary,
-  type SecretRuleDecision,
-  type SecretType,
+  type SecretActivityEntry,
   useAllowSecretBlindUse,
   useCreateOrgSecret,
   useDeleteOrgSecret,
   useDeleteSecretRule,
-  useManageableConnectorsForSecrets,
   useOrgAgentsForSecrets,
+  useOrgSecretActivity,
   useOrgSecretDetail,
   useOrgSecrets,
   useRevokeSecretBlindUse,
@@ -39,80 +46,130 @@ import {
   useSetSecretRule,
 } from "./data";
 
-const SECRET_TYPE_OPTIONS = [
-  { value: "mcp_header" as const, label: "MCP header" },
-  { value: "http_header" as const, label: "HTTP host header" },
-  { value: "ssh_key" as const, label: "SSH key" },
-  { value: "cli_env" as const, label: "CLI env" },
+type AddableKind = "cli_env" | "web_login";
+type ApprovalChoice = "member" | "ask" | "allow";
+
+const KIND_OPTIONS = [
+  { value: "cli_env" as const, label: "A command" },
+  { value: "web_login" as const, label: "A website login" },
 ];
 
-const BOUNDARY_OPTIONS = [
-  { value: "cloud_only" as const, label: "Cloud & sandboxes only" },
-  { value: "desktop_allowed" as const, label: "Desktop allowed" },
+const APPROVAL_OPTIONS = [
+  { value: "member" as const, label: "Each person decides" },
+  { value: "ask" as const, label: "Ask every time" },
+  { value: "allow" as const, label: "Never ask" },
 ];
+
+const APPROVAL_HELP: Record<ApprovalChoice, string> = {
+  member: "Each person is asked the first time and can choose Always for themselves.",
+  ask: "Each person is asked every time. Nobody can choose Always.",
+  allow: "Nobody is asked. The secret is used as soon as an allowed person runs the command or opens the site.",
+};
+
+const KIND_LABELS: Record<OrgSecretSummary["secretType"], string> = {
+  cli_env: "A command",
+  web_login: "A website login",
+  mcp_header: "A connector header",
+  http_header: "An API header",
+  ssh_key: "An SSH key",
+};
+
+const OUTCOME_LABELS: Record<SecretActivityEntry["outcome"], string> = {
+  released: "Used",
+  approval_required: "Needed approval",
+  blocked: "Blocked by a rule",
+  not_allowed: "Not allowed",
+  wrong_target: "Wrong command or site",
+  wrong_boundary: "Cloud only",
+  failed: "Failed",
+};
+
+const SURFACE_LABELS: Record<SecretActivityEntry["surface"], string> = {
+  cli: "OpenWork CLI",
+  desktop: "OpenWork desktop",
+  cloud: "OpenWork Cloud",
+};
+
+const SECRET_RULE = "secret";
+const ASKS_WITH_NO_RULE = { label: "Ask (no rule)", notice: "Asks. Each person can choose Always for themselves (no rule)." };
+const muted = "text-[13px] text-[var(--dls-text-secondary)]";
+const fieldLabel = "block text-[13px] font-medium text-[var(--dls-text-primary)]";
+const fieldHelp = "text-[12px] text-[var(--dls-text-secondary)]";
+
+function formatWhen(value: string): string {
+  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
 
 function formatTarget(secret: OrgSecretSummary): string {
-  if (secret.secretType === "mcp_header") {
-    return `MCP connector · ${secret.targetConnectionName ?? secret.targetConnectionId ?? ""}`;
-  }
-  if (secret.secretType === "http_header") {
-    return `HTTPS host · ${secret.targetHost ?? ""} (${secret.headerName ?? "Authorization"})`;
-  }
-  if (secret.secretType === "ssh_key") {
-    return `SSH host · ${secret.targetHost ?? ""}`;
-  }
-  return `CLI binary · ${secret.targetCommand ?? ""} ($${secret.envName ?? ""})`;
+  if (secret.secretType === "mcp_header") return `The connector ${secret.targetConnectionName ?? secret.targetConnectionId ?? ""}`;
+  if (secret.secretType === "http_header") return `Requests to ${secret.targetHost ?? ""} (${secret.headerName ?? "Authorization"} header)`;
+  if (secret.secretType === "ssh_key") return `SSH to ${secret.targetHost ?? ""}`;
+  if (secret.secretType === "web_login") return `Signing in to ${secret.targetHost ?? ""} as ${secret.loginUsername ?? ""}`;
+  return `The command ${secret.targetCommand ?? ""} ($${secret.envName ?? ""})`;
 }
 
 function formatBoundary(secret: OrgSecretSummary): string {
-  if (secret.secretType === "ssh_key") {
-    return secret.executionBoundary === "cloud_only"
-      ? "Cloud sandboxes only"
-      : "Desktop allowed (signs in Cloud)";
-  }
-  return secret.executionBoundary === "cloud_only" ? "Cloud & sandboxes only" : "Desktop allowed";
+  if (secret.secretType === "ssh_key") return "Signs in OpenWork Cloud";
+  return secret.executionBoundary === "cloud_only" ? "OpenWork Cloud only" : "On people's computers";
 }
 
-function formatBlindUse(secret: OrgSecretSummary): string {
+function formatAccess(secret: OrgSecretSummary): string {
   if (secret.blindUseSummary.everyone) return "Everyone";
-  const parts: string[] = [];
-  if (secret.blindUseSummary.teams > 0) {
-    parts.push(`${secret.blindUseSummary.teams} ${secret.blindUseSummary.teams === 1 ? "team" : "teams"}`);
-  }
-  if (secret.blindUseSummary.members > 0) {
-    parts.push(`${secret.blindUseSummary.members} ${secret.blindUseSummary.members === 1 ? "person" : "people"}`);
-  }
-  if (secret.blindUseSummary.agents > 0) {
-    parts.push(`${secret.blindUseSummary.agents} ${secret.blindUseSummary.agents === 1 ? "agent" : "agents"}`);
-  }
-  return parts.length > 0 ? parts.join(" · ") : "Nobody yet";
+  const { teams, members, agents } = secret.blindUseSummary;
+  const parts = [
+    ...(teams > 0 ? [`${teams} ${teams === 1 ? "team" : "teams"}`] : []),
+    ...(members > 0 ? [`${members} ${members === 1 ? "person" : "people"}`] : []),
+    ...(agents > 0 ? [`${agents} ${agents === 1 ? "agent" : "agents"}`] : []),
+  ];
+  return parts.length > 0 ? parts.join(", ") : "Nobody yet";
+}
+
+function accessDraft(detail: OrgSecretDetail): AccessDraft {
+  return {
+    orgWide: detail.blindUse.everyone,
+    memberIds: detail.blindUse.principals.filter((principal) => principal.kind === "member").map((principal) => principal.memberId),
+    teamIds: detail.blindUse.teams.map((team) => team.teamId),
+  };
+}
+
+function accessChange(from: AccessDraft, to: AccessDraft): BlindUsePatch | null {
+  const teamIds = to.teamIds.filter((id) => !from.teamIds.includes(id));
+  const memberIds = to.memberIds.filter((id) => !from.memberIds.includes(id));
+  const everyone = to.orgWide && !from.orgWide;
+  if (!everyone && teamIds.length === 0 && memberIds.length === 0) return null;
+  return { ...(everyone ? { everyone: true } : {}), ...(teamIds.length ? { teamIds } : {}), ...(memberIds.length ? { memberIds } : {}) };
+}
+
+function nobodyYet(draft: AccessDraft): string {
+  return draft.memberIds.length === 0 && draft.teamIds.length === 0
+    ? "Off. Nobody has it yet."
+    : "Off. Only the people and teams below have it.";
 }
 
 function AddSecretComposer({
-  orgId,
+  org,
   orgSlug,
+  canShareWithEveryone,
   onCancel,
 }: {
-  orgId: string;
+  org: DenOrgContext;
   orgSlug: string | null;
+  canShareWithEveryone: boolean;
   onCancel: () => void;
 }) {
   const router = useRouter();
-  const createSecret = useCreateOrgSecret(orgId);
-  const connectorsQuery = useManageableConnectorsForSecrets(orgId);
+  const createSecret = useCreateOrgSecret(org.organization.id);
 
   const [name, setName] = useState("");
-  const [secretType, setSecretType] = useState<SecretType>("http_header");
-  const [boundary, setBoundary] = useState<SecretBoundary>("cloud_only");
-  const [targetConnectionId, setTargetConnectionId] = useState("");
-  const [targetHost, setTargetHost] = useState("");
+  const [kind, setKind] = useState<AddableKind>("cli_env");
   const [targetCommand, setTargetCommand] = useState("");
-  const [headerName, setHeaderName] = useState("Authorization");
   const [envName, setEnvName] = useState("");
+  const [targetHost, setTargetHost] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
   const [secretValue, setSecretValue] = useState("");
+  const [access, setAccess] = useState<AccessDraft>(EMPTY_ACCESS);
+  const [approval, setApproval] = useState<ApprovalChoice>("member");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const effectiveBoundary: SecretBoundary = secretType === "mcp_header" ? "cloud_only" : boundary;
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -120,15 +177,15 @@ function AddSecretComposer({
     try {
       const created = await createSecret.mutateAsync({
         name,
-        secretType,
-        executionBoundary: effectiveBoundary,
-        targetConnectionId: secretType === "mcp_header" ? targetConnectionId : undefined,
-        targetHost: secretType === "http_header" || secretType === "ssh_key" ? targetHost : undefined,
-        targetCommand: secretType === "cli_env" ? targetCommand : undefined,
-        headerName: secretType === "mcp_header" || secretType === "http_header" ? headerName : undefined,
-        envName: secretType === "cli_env" && envName.trim() ? envName : undefined,
+        secretType: kind,
+        executionBoundary: "desktop_allowed",
+        targetCommand: kind === "cli_env" ? targetCommand : undefined,
+        envName: kind === "cli_env" && envName.trim() ? envName : undefined,
+        targetHost: kind === "web_login" ? targetHost : undefined,
+        loginUsername: kind === "web_login" ? loginUsername : undefined,
         secretValue,
-        defaultRule: "ask",
+        allowBlindUse: accessChange(EMPTY_ACCESS, access) ?? undefined,
+        defaultRule: approval === "member" ? undefined : approval,
       });
       router.push(getSecretDetailRoute(orgSlug, created.secret.id));
     } catch (error) {
@@ -136,208 +193,118 @@ function AddSecretComposer({
     }
   }
 
-  const connectors = connectorsQuery.data?.connections ?? [];
-
   return (
-    <form
-      onSubmit={(e) => void handleSubmit(e)}
-      data-testid="add-org-secret-form"
-      className="space-y-5 rounded-2xl border border-[var(--den-shell-line)] bg-white p-6"
-    >
-      <div className="space-y-1">
-        <h2 className="text-[16px] font-medium text-gray-950">Store a write-only secret</h2>
-        <p className="text-[13px] text-[var(--dls-text-secondary)]">
-          Type, target, and execution boundary are cryptographically locked to this secret so it cannot be redirected to another server.
-        </p>
-      </div>
+    <form onSubmit={(event) => void handleSubmit(event)} data-testid="add-org-secret-form" className="flex flex-col gap-6">
+      <h2 className="text-base font-semibold text-[var(--dls-text-primary)]">Add a secret</h2>
 
       {errorMessage ? <DenNotice tone="error" message={errorMessage} /> : null}
 
-      <div className="space-y-1.5">
-        <label htmlFor="secret-name" className="block text-[13px] font-medium text-gray-900">
-          Secret name
-        </label>
+      <div className="flex flex-col gap-1.5">
+        <span className={fieldLabel}>What is it for?</span>
+        <DenSegmented
+          aria-label="What the secret is for"
+          className="w-fit"
+          options={KIND_OPTIONS}
+          value={kind}
+          onChange={setKind}
+          optionTestId={(value) => `secret-kind-${value}`}
+        />
+        <p className={fieldHelp}>
+          {kind === "cli_env"
+            ? "A password or token one program reads from an environment variable, such as a database password for psql."
+            : "A username and password for one website, such as a shared LinkedIn account."}
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="secret-name" className={fieldLabel}>Name</label>
         <DenInput
           id="secret-name"
           value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="bastion-ssh"
+          onChange={(event) => setName(event.target.value)}
+          placeholder={kind === "cli_env" ? "prod-db" : "linkedin"}
           autoComplete="off"
           required
           className="font-mono text-[13px]"
         />
+        <p className={fieldHelp}>Lowercase letters, digits and hyphens. People and agents refer to the secret by this name.</p>
       </div>
 
-      <div className="space-y-1.5">
-        <span className="block text-[13px] font-medium text-gray-900">1. Secret type</span>
-        <DenSegmented
-          aria-label="Secret type"
-          options={SECRET_TYPE_OPTIONS}
-          value={secretType}
-          onChange={setSecretType}
-        />
-      </div>
-
-      {secretType === "mcp_header" ? (
+      {kind === "cli_env" ? (
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <label htmlFor="secret-connector" className="block text-[13px] font-medium text-gray-900">
-              2. Locked MCP connector
-            </label>
-            <select
-              id="secret-connector"
-              value={targetConnectionId}
-              onChange={(e) => setTargetConnectionId(e.target.value)}
-              required
-              className="h-[42px] w-full rounded-lg border border-gray-200 bg-white px-3 text-[13px] text-gray-900"
-            >
-              <option value="">Choose a connector…</option>
-              {connectors.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="secret-cli-cmd" className={fieldLabel}>Program</label>
+            <DenInput id="secret-cli-cmd" value={targetCommand} onChange={(event) => setTargetCommand(event.target.value)} placeholder="psql" required className="font-mono text-[13px]" />
+            <p className={fieldHelp}>Only this program is ever given the secret.</p>
           </div>
-          <div className="space-y-1.5">
-            <label htmlFor="secret-header-name" className="block text-[13px] font-medium text-gray-900">
-              Header name
-            </label>
-            <DenInput
-              id="secret-header-name"
-              value={headerName}
-              onChange={(e) => setHeaderName(e.target.value)}
-              placeholder="Authorization"
-              className="font-mono text-[13px]"
-            />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="secret-cli-env" className={fieldLabel}>Environment variable</label>
+            <DenInput id="secret-cli-env" value={envName} onChange={(event) => setEnvName(event.target.value)} placeholder="PGPASSWORD" required className="font-mono text-[13px]" />
+            <p className={fieldHelp}>The name the program reads it from.</p>
           </div>
         </div>
-      ) : null}
-
-      {secretType === "http_header" ? (
+      ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <label htmlFor="secret-http-host" className="block text-[13px] font-medium text-gray-900">
-              2. Locked HTTPS hostname
-            </label>
-            <DenInput
-              id="secret-http-host"
-              value={targetHost}
-              onChange={(e) => setTargetHost(e.target.value)}
-              placeholder="api.example.com"
-              required
-              className="font-mono text-[13px]"
-            />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="secret-login-host" className={fieldLabel}>Website</label>
+            <DenInput id="secret-login-host" value={targetHost} onChange={(event) => setTargetHost(event.target.value)} placeholder="www.linkedin.com" required className="font-mono text-[13px]" />
+            <p className={fieldHelp}>The exact host of the sign-in page. The login is never filled anywhere else.</p>
           </div>
-          <div className="space-y-1.5">
-            <label htmlFor="secret-http-header" className="block text-[13px] font-medium text-gray-900">
-              Header name
-            </label>
-            <DenInput
-              id="secret-http-header"
-              value={headerName}
-              onChange={(e) => setHeaderName(e.target.value)}
-              placeholder="Authorization"
-              className="font-mono text-[13px]"
-            />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="secret-login-username" className={fieldLabel}>Username or email</label>
+            <DenInput id="secret-login-username" value={loginUsername} onChange={(event) => setLoginUsername(event.target.value)} placeholder="marketing@example.com" autoComplete="off" required className="text-[13px]" />
+            <p className={fieldHelp}>Shown to admins and to the people allowed to use it.</p>
           </div>
         </div>
-      ) : null}
+      )}
 
-      {secretType === "ssh_key" ? (
-        <div className="space-y-1.5">
-          <label htmlFor="secret-ssh-host" className="block text-[13px] font-medium text-gray-900">
-            2. Locked SSH hostname
-          </label>
-          <DenInput
-            id="secret-ssh-host"
-            value={targetHost}
-            onChange={(e) => setTargetHost(e.target.value)}
-            placeholder="bastion.example.com"
-            required
-            className="font-mono text-[13px]"
-          />
-        </div>
-      ) : null}
-
-      {secretType === "cli_env" ? (
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <label htmlFor="secret-cli-cmd" className="block text-[13px] font-medium text-gray-900">
-              2. Locked CLI binary
-            </label>
-            <DenInput
-              id="secret-cli-cmd"
-              value={targetCommand}
-              onChange={(e) => setTargetCommand(e.target.value)}
-              placeholder="psql"
-              required
-              className="font-mono text-[13px]"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label htmlFor="secret-cli-env" className="block text-[13px] font-medium text-gray-900">
-              Environment variable
-            </label>
-            <DenInput
-              id="secret-cli-env"
-              value={envName}
-              onChange={(e) => setEnvName(e.target.value)}
-              placeholder="PGPASSWORD"
-              className="font-mono text-[13px]"
-            />
-          </div>
-        </div>
-      ) : null}
-
-      <div className="space-y-1.5">
-        <span className="block text-[13px] font-medium text-gray-900">3. Execution boundary</span>
-        {secretType === "mcp_header" ? (
-          <p className="text-[13px] text-[var(--dls-text-secondary)]">
-            MCP header secrets always stay in OpenWork Cloud and never reach user laptops.
-          </p>
-        ) : (
-          <>
-            <DenSegmented
-              aria-label="Execution boundary"
-              options={BOUNDARY_OPTIONS}
-              value={boundary}
-              onChange={setBoundary}
-            />
-            <p className="text-[12px] text-[var(--dls-text-secondary)]">
-              {secretType === "ssh_key"
-                ? "SSH private keys always sign challenges inside OpenWork Cloud, so private key bytes never touch laptops even when Desktop is allowed."
-                : boundary === "cloud_only"
-                  ? "Secret bytes never leave OpenWork Cloud or Cloud sandboxes."
-                  : "Signed-in OpenWork Desktop sessions may invoke brokered requests."}
-            </p>
-          </>
-        )}
-      </div>
-
-      <div className="space-y-1.5">
-        <label htmlFor="secret-value" className="block text-[13px] font-medium text-gray-900">
-          Secret value (write-only)
-        </label>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="secret-value" className={fieldLabel}>{kind === "cli_env" ? "Secret value" : "Password"}</label>
         <DenSecretInput
           id="secret-value"
           value={secretValue}
           onChange={setSecretValue}
-          multiline={secretType === "ssh_key"}
-          rows={secretType === "ssh_key" ? 5 : undefined}
-          placeholder={secretType === "ssh_key" ? "-----BEGIN OPENSSH PRIVATE KEY-----" : "Paste secret value"}
+          placeholder={kind === "cli_env" ? "Paste the value" : "Paste the password"}
           autoComplete="new-password"
           required
         />
       </div>
 
-      <div className="flex items-center justify-end gap-2 pt-2">
-        <DenButton variant="secondary" size="sm" onClick={onCancel}>
-          Cancel
-        </DenButton>
-        <DenButton type="submit" size="sm" loading={createSecret.isPending}>
-          Store secret
-        </DenButton>
+      <section className="flex flex-col gap-2.5">
+        <SectionTitle title="Who can use it" />
+        <WhoCanUseIt
+          value={access}
+          onChange={setAccess}
+          members={org.members}
+          teams={org.teams}
+          owner={null}
+          canShareWithEveryone={canShareWithEveryone}
+          everyoneOffDescription={nobodyYet(access)}
+          disabled={createSecret.isPending}
+        />
+      </section>
+
+      <div className="flex flex-col gap-1.5">
+        <span className={fieldLabel}>Before it is used</span>
+        <DenSegmented aria-label="Approval before the secret is used" className="w-fit" options={APPROVAL_OPTIONS} value={approval} onChange={setApproval} />
+        <p className={fieldHelp}>{APPROVAL_HELP[approval]}</p>
+      </div>
+
+      {kind === "cli_env" ? (
+        <DenNotice
+          tone="info"
+          message="This secret is used on the computers of the people you allow. They run the program with `openwork secrets run`, which gets the value from OpenWork only for this program and replaces it in what the program prints."
+        />
+      ) : (
+        <DenNotice
+          tone="warning"
+          message="You can store and share this login now. Filling it into the website from the OpenWork desktop browser is not released yet, so nobody can sign in with it today."
+        />
+      )}
+
+      <div className="flex items-center justify-end gap-2">
+        <DenButton variant="secondary" size="sm" onClick={onCancel}>Cancel</DenButton>
+        <DenButton type="submit" size="sm" loading={createSecret.isPending}>Store secret</DenButton>
       </div>
     </form>
   );
@@ -348,28 +315,33 @@ export function AdminSecretsScreen() {
   const [adding, setAdding] = useState(false);
 
   if (!orgContext) return <DenSkeleton className="m-8 h-48" />;
-  const access = getOrgAccessFlags(
-    orgContext.currentMember.role,
-    orgContext.currentMember.isOwner,
-    orgContext.currentMember.permissions,
-  );
-  if (!orgFeatureEnabled(orgContext, "orgSecrets") || !access.canViewAllConnections) {
-    notFound();
-  }
+  const access = getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions);
+  if (!orgFeatureEnabled(orgContext, "orgSecrets") || !access.canViewAllConnections) notFound();
 
-  return <SecretsListContent org={orgContext} orgSlug={activeOrg?.slug ?? null} canManage={access.canManageConnections} adding={adding} setAdding={setAdding} />;
+  return (
+    <SecretsListContent
+      org={orgContext}
+      orgSlug={activeOrg?.slug ?? null}
+      canManage={access.canManageConnections}
+      canShareWithEveryone={access.canShareWithEveryone}
+      adding={adding}
+      setAdding={setAdding}
+    />
+  );
 }
 
 function SecretsListContent({
   org,
   orgSlug,
   canManage,
+  canShareWithEveryone,
   adding,
   setAdding,
 }: {
   org: DenOrgContext;
   orgSlug: string | null;
   canManage: boolean;
+  canShareWithEveryone: boolean;
   adding: boolean;
   setAdding: (next: boolean) => void;
 }) {
@@ -380,63 +352,43 @@ function SecretsListContent({
     <div data-org-secrets-screen="">
       <DashboardPageTemplate
         title="Secrets"
-        description="Write-only secrets locked to a type, target, and execution boundary. People and agents can run with them, never view or download them."
+        description="Passwords and tokens your people and their agents can use without seeing them. Each one works only for the command or website you choose."
         action={
           canManage && !adding ? (
-            <DenButton size="sm" icon={Plus} onClick={() => setAdding(true)} data-testid="add-org-secret-button">
-              Add secret
-            </DenButton>
+            <DenButton size="sm" icon={Plus} onClick={() => setAdding(true)} data-testid="add-org-secret-button">Add secret</DenButton>
           ) : null
         }
       >
-        <div className="space-y-6">
+        <div className="flex flex-col gap-6">
           {adding ? (
-            <AddSecretComposer orgId={org.organization.id} orgSlug={orgSlug} onCancel={() => setAdding(false)} />
+            <AddSecretComposer org={org} orgSlug={orgSlug} canShareWithEveryone={canShareWithEveryone} onCancel={() => setAdding(false)} />
           ) : null}
 
-          {secretsQuery.isError ? (
-            <DenNotice tone="error" message="Could not load organization secrets." />
-          ) : null}
-
-          {secretsQuery.isPending ? <DenSkeleton className="h-36 w-full" /> : null}
+          {secretsQuery.isError ? <DenNotice tone="error" message="Could not load organization secrets." /> : null}
+          {secretsQuery.isPending ? <ItemRowsSkeleton label="Loading secrets" /> : null}
 
           {!secretsQuery.isPending && items.length === 0 && !adding ? (
-            <div className="rounded-2xl border border-[var(--den-shell-line)] bg-white px-6 py-10 text-center">
-              <KeyRound className="mx-auto h-6 w-6 text-gray-400" />
-              <p className="mt-2 text-[14px] font-medium text-gray-900">No secrets stored yet</p>
-              <p className="mt-1 text-[13px] text-[var(--dls-text-secondary)]">
-                Store an MCP header, HTTP token, SSH private key, or CLI secret so teams and agents can use it blindly.
-              </p>
+            <div className="flex flex-col items-center gap-1 py-10 text-center">
+              <IconTile icon={KeyRound} />
+              <p className="mt-1 text-[13px] font-medium text-[var(--dls-text-primary)]">No secrets stored yet</p>
+              <p className={muted}>Store a secret for a command, or a website login, and choose who can use it. Nobody can read it back.</p>
             </div>
           ) : null}
 
-          {items.length > 0 ? (
-            <div className="divide-y divide-[var(--den-list-line)] rounded-2xl border border-[var(--den-shell-line)] bg-white">
+          {items.length > 0 && !adding ? (
+            <ItemPanel>
               {items.map((secret) => (
-                <Link
+                <ItemRow
                   key={secret.id}
                   href={getSecretDetailRoute(orgSlug, secret.id)}
-                  data-testid={`org-secret-row-${secret.name}`}
-                  className="flex items-center gap-4 px-5 py-3.5 transition hover:bg-[var(--dls-hover)]"
-                >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                    <KeyRound className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-mono text-[14px] font-medium text-gray-900">{secret.name}</span>
-                      <DenBadge size="sm" tone="neutral">
-                        {formatBoundary(secret)}
-                      </DenBadge>
-                    </div>
-                    <p className="truncate text-[12.5px] text-[var(--dls-text-secondary)]">{formatTarget(secret)}</p>
-                  </div>
-                  <div className="hidden w-44 text-right text-[12.5px] text-[var(--dls-text-secondary)] md:block">
-                    {formatBlindUse(secret)}
-                  </div>
-                </Link>
+                  testId={`org-secret-row-${secret.name}`}
+                  logo={<IconTile icon={KeyRound} />}
+                  title={secret.name}
+                  description={`${formatTarget(secret)}. ${secret.lastUsedAt ? `Last used ${formatWhen(secret.lastUsedAt)}` : "Never used"}`}
+                  status={formatAccess(secret)}
+                />
               ))}
-            </div>
+            </ItemPanel>
           ) : null}
         </div>
       </DashboardPageTemplate>
@@ -447,151 +399,193 @@ function SecretsListContent({
 export function AdminSecretDetailScreen({ secretId }: { secretId: string }) {
   const { orgContext, activeOrg } = useOrgDashboard();
   if (!orgContext) return <DenSkeleton className="m-8 h-48" />;
-  const access = getOrgAccessFlags(
-    orgContext.currentMember.role,
-    orgContext.currentMember.isOwner,
-    orgContext.currentMember.permissions,
-  );
-  if (!orgFeatureEnabled(orgContext, "orgSecrets") || !access.canViewAllConnections) {
-    notFound();
-  }
+  const access = getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions);
+  if (!orgFeatureEnabled(orgContext, "orgSecrets") || !access.canViewAllConnections) notFound();
   return (
     <SecretDetailContent
       org={orgContext}
       orgSlug={activeOrg?.slug ?? null}
       secretId={secretId}
       canManage={access.canManageConnections}
+      canShareWithEveryone={access.canShareWithEveryone}
     />
   );
 }
 
-const RULE_OPTIONS = [
-  { value: "default" as const, label: "Default (Ask)" },
-  { value: "allow" as const, label: "Allow" },
-  { value: "ask" as const, label: "Ask" },
-  { value: "block" as const, label: "Block" },
-];
+function SecretRules({ org, detail, canManage, onError }: {
+  org: DenOrgContext;
+  detail: OrgSecretDetail;
+  canManage: boolean;
+  onError: (message: string | null) => void;
+}) {
+  const orgId = org.organization.id;
+  const setRule = useSetSecretRule(orgId, detail.secret.id);
+  const clearRule = useDeleteSecretRule(orgId, detail.secret.id);
+  const [subject, setSubject] = useState<ToolPermissionSubject>(everyone);
+  const busy = setRule.isPending || clearRule.isPending;
+  const everyoneSelected = subject.kind === "organization";
+
+  function rulesOf(kind: "organization" | "team" | "member", id?: string) {
+    const found = detail.rules.find((rule) => rule.subjectKind === kind && (kind === "organization" || rule.subjectId === id));
+    return new Map<string, ToolPermissionAccess>(found ? [[SECRET_RULE, found.rule]] : []);
+  }
+
+  const orgRules = rulesOf("organization");
+  const ownRules = subject.kind === "organization" ? orgRules : rulesOf(subject.kind, subject.id);
+  const memberTeams = subject.kind === "member"
+    ? org.teams.filter((team) => team.memberIds.includes(subject.id)).map((team) => ({ name: team.name, rules: rulesOf("team", team.id) }))
+    : [];
+  const access = toolRowAccess({ toolName: SECRET_RULE, ownRules, orgRules, memberTeams, everyoneSelected, noRule: ASKS_WITH_NO_RULE });
+  const subjectId = subject.kind === "organization" ? "everyone" : subject.id;
+
+  function subjectName(kind: string, id: string): string {
+    if (kind === "organization") return `Everyone in ${org.organization.name}`;
+    if (kind === "team") return org.teams.find((team) => team.id === id)?.name ?? "A removed team";
+    if (kind === "member") {
+      const member = org.members.find((entry) => entry.id === id);
+      return member ? member.user.name || member.user.email : "A removed person";
+    }
+    const agent = detail.blindUse.principals.find((principal) => principal.agentId === id);
+    return agent?.name ? `Agent ${agent.name}` : "An agent";
+  }
+
+  async function save(rule: ToolPermissionAccess | null) {
+    onError(null);
+    try {
+      if (rule === null) await clearRule.mutateAsync({ subjectKind: subject.kind, subjectId });
+      else await setRule.mutateAsync({ subjectKind: subject.kind, subjectId, rule });
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "Could not save this rule. Try again.");
+    }
+  }
+
+  return (
+    <section className="flex flex-col gap-2.5" data-testid="secret-rules">
+      <SectionTitle title="Before it is used" />
+      <p className={muted}>A block always wins. Then Ask, then Allow. With no rule, each person is asked and can choose Always for themselves.</p>
+      <AudiencePicker org={org} subject={subject} disabled={busy} onChange={setSubject} />
+      <div className="@container border-y border-[var(--den-list-line)]">
+        <div className="grid min-h-11 grid-cols-1 items-center gap-x-4 gap-y-1 py-1 @[40rem]:grid-cols-[minmax(0,1fr)_23rem]">
+          <div className="min-w-0 text-[13px]">
+            <div className="truncate font-medium leading-5">Using {detail.secret.name}</div>
+            {access.notice ? <div className={`truncate leading-5 ${muted}`}>{access.notice}</div> : null}
+          </div>
+          <AccessChoiceGroup
+            label={`Approval for ${detail.secret.name}`}
+            pressed={access.pressed}
+            defaultLabel={access.defaultLabel}
+            disabled={() => !canManage || busy || access.lockedByEveryone}
+            onChoose={(rule) => void save(rule)}
+          />
+        </div>
+      </div>
+      {detail.rules.length > 0 ? (
+        <div data-testid="secret-rules-set">
+          <DetailRows rows={detail.rules.map((rule) => ({ label: subjectName(rule.subjectKind, rule.subjectId), value: accessLabels[rule.rule] }))} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
 
 function SecretDetailContent({
   org,
   orgSlug,
   secretId,
   canManage,
+  canShareWithEveryone,
 }: {
   org: DenOrgContext;
   orgSlug: string | null;
   secretId: string;
   canManage: boolean;
+  canShareWithEveryone: boolean;
 }) {
   const router = useRouter();
   const orgId = org.organization.id;
   const detailQuery = useOrgSecretDetail(orgId, secretId);
   const agentsQuery = useOrgAgentsForSecrets(orgId, orgFeatureEnabled(org, "personalAgents") && canManage);
+  const activityQuery = useOrgSecretActivity(orgId, secretId);
   const rotateSecret = useRotateOrgSecret(orgId, secretId);
   const deleteSecret = useDeleteOrgSecret(orgId);
-  const allowBlindUse = useAllowSecretBlindUse(orgId, secretId);
-  const revokeBlindUse = useRevokeSecretBlindUse(orgId, secretId);
-  const setRule = useSetSecretRule(orgId, secretId);
-  const clearRule = useDeleteSecretRule(orgId, secretId);
+  const allowUse = useAllowSecretBlindUse(orgId, secretId);
+  const revokeUse = useRevokeSecretBlindUse(orgId, secretId);
 
   const [replacementValue, setReplacementValue] = useState("");
   const [replacing, setReplacing] = useState(false);
-  const [selectedTeamId, setSelectedTeamId] = useState("");
-  const [selectedMemberId, setSelectedMemberId] = useState("");
-  const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [ruleAudience, setRuleAudience] = useState("organization:everyone");
   const [actionError, setActionError] = useState<string | null>(null);
 
-  if (detailQuery.isPending) return <DenSkeleton className="m-8 h-64" />;
+  if (detailQuery.isPending) return <ItemPage><ItemRowsSkeleton label="Loading the secret" /></ItemPage>;
   if (detailQuery.isError || !detailQuery.data) {
-    return (
-      <div className="mx-auto max-w-[760px] p-8">
-        <DenNotice tone="error" message="Secret not found in this organization." />
-      </div>
-    );
+    return <ItemPage><DenNotice tone="error" message="Secret not found in this organization." /></ItemPage>;
   }
 
-  const { secret, blindUse, rules } = detailQuery.data;
-  const orgBlockRule = rules.find((r) => r.subjectKind === "organization" && r.rule === "block");
-  const [audKind, audId] = ruleAudience.split(":");
-  const subjectKind =
-    audKind === "team" || audKind === "member" || audKind === "agent" ? audKind : ("organization" as const);
-  const subjectId = audId || "everyone";
-  const currentSubjectRule =
-    rules.find((r) => r.subjectKind === subjectKind && r.subjectId === subjectId)?.rule ?? "default";
+  const detail = detailQuery.data;
+  const { secret, blindUse } = detail;
+  const draft = accessDraft(detail);
+  const savingAccess = allowUse.isPending || revokeUse.isPending;
+  const agents = blindUse.principals.filter((principal) => principal.kind === "agent");
+  const agentOptions = (agentsQuery.data?.items ?? [])
+    .filter((agent) => !agents.some((principal) => principal.agentId === agent.id))
+    .map((agent) => ({ id: agent.id, name: agent.name, detail: "Agent" }));
 
-  async function handleReplace(e: React.FormEvent) {
-    e.preventDefault();
+  async function attempt(fallback: string, action: () => Promise<unknown>) {
     setActionError(null);
     try {
+      await action();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : fallback);
+    }
+  }
+
+  async function changeAccess(next: AccessDraft) {
+    await attempt("Could not change who can use it. Try again.", async () => {
+      const added = accessChange(draft, next);
+      const removed = accessChange(next, draft);
+      if (added) await allowUse.mutateAsync(added);
+      if (removed) await revokeUse.mutateAsync(removed);
+    });
+  }
+
+  async function handleReplace(event: React.FormEvent) {
+    event.preventDefault();
+    await attempt("Could not replace the value. Try again.", async () => {
       await rotateSecret.mutateAsync(replacementValue);
       setReplacementValue("");
       setReplacing(false);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not replace secret value.");
-    }
+    });
   }
 
-  async function handleRuleChange(choice: "default" | SecretRuleDecision) {
-    setActionError(null);
-    try {
-      if (choice === "default") {
-        await clearRule.mutateAsync({ subjectKind, subjectId });
-      } else {
-        await setRule.mutateAsync({ subjectKind, subjectId, rule: choice });
-      }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not update rule.");
-    }
+  async function remove() {
+    await deleteSecret.mutateAsync(secret.id);
+    router.push(getSecretsRoute(orgSlug));
   }
-
-  async function handleDelete() {
-    setActionError(null);
-    try {
-      await deleteSecret.mutateAsync(secret.id);
-      router.push(getSecretsRoute(orgSlug));
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not remove secret.");
-    }
-  }
-
-  const heldTeamIds = new Set(blindUse.teams.map((t) => t.teamId));
-  const heldMemberIds = new Set(blindUse.principals.map((p) => p.memberId));
-  const availableTeams = org.teams.filter((t) => !heldTeamIds.has(t.id));
-  const availableMembers = org.members.filter((m) => !heldMemberIds.has(m.id));
-  const heldAgentIds = new Set(blindUse.principals.flatMap((p) => (p.agentId ? [p.agentId] : [])));
-  const availableAgents = (agentsQuery.data?.items ?? []).filter((a) => !heldAgentIds.has(a.id));
 
   return (
-    <div className="mx-auto w-full max-w-[760px] space-y-8 px-6 py-8">
-      <div className="space-y-3">
-        <Link href={getSecretsRoute(orgSlug)} className="text-[13px] text-[var(--dls-text-secondary)] hover:text-gray-900">
-          ← Secrets
-        </Link>
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-            <KeyRound className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="font-mono text-[24px] font-medium tracking-[-0.4px] text-gray-950">{secret.name}</h1>
-            <p className="text-[13px] text-[var(--dls-text-secondary)]">
-              {formatTarget(secret)} · {formatBoundary(secret)} · Version {secret.secretVersion}
-            </p>
-          </div>
-        </div>
-      </div>
+    <ItemPage testId="org-secret-detail">
+      <ItemHeader
+        back={{ href: getSecretsRoute(orgSlug), label: "Secrets" }}
+        logo={<IconTile icon={KeyRound} />}
+        title={secret.name}
+        actions={canManage ? <ItemMenu size="md" label={`More for ${secret.name}`} entries={[removeEntry(secret.name, remove)]} /> : undefined}
+      />
 
-      {actionError ? <DenNotice tone="error" message={actionError} /> : null}
+      {actionError ? <p className="text-[13px] text-red-600" role="alert">{actionError}</p> : null}
 
-      <section className="space-y-4 rounded-2xl border border-[var(--den-shell-line)] bg-white p-5">
-        <div className="space-y-1">
-          <h2 className="text-[14px] font-medium text-gray-900">Secret value (write-only)</h2>
-          <p className="text-[12.5px] text-[var(--dls-text-secondary)]">
-            Stored encrypted with hardware/envelope AAD binding its type, target, and boundary. Saved values can never be read back.
-          </p>
-        </div>
+      <DetailRows
+        rows={[
+          { label: "Kind", value: KIND_LABELS[secret.secretType] },
+          { label: "Used for", value: formatTarget(secret) },
+          { label: "Where it is used", value: formatBoundary(secret) },
+          { label: "Last used", value: secret.lastUsedAt ? formatWhen(secret.lastUsedAt) : "Never" },
+          ...(secret.sshFingerprint ? [{ label: "SSH fingerprint", value: secret.sshFingerprint }] : []),
+          ...(secret.sshPublicKey ? [{ label: "SSH public key", value: <span className="font-mono text-[12px]">{secret.sshPublicKey}</span>, wrap: true }] : []),
+        ]}
+      />
 
-        <form onSubmit={(e) => void handleReplace(e)} className="space-y-3">
+      <section className="flex flex-col gap-2.5">
+        <SectionTitle title="Value" meta={`Version ${secret.secretVersion}, hidden`} />
+        <form onSubmit={(event) => void handleReplace(event)} className="flex flex-col gap-3">
           <DenSecretInput
             value={replacementValue}
             onChange={setReplacementValue}
@@ -601,272 +595,93 @@ function SecretDetailContent({
             multiline={secret.secretType === "ssh_key"}
             rows={secret.secretType === "ssh_key" ? 5 : undefined}
             disabled={!canManage}
-            placeholder="Enter replacement value"
+            placeholder="Enter the new value"
             replaceTestId="secret-replace-value"
           />
           {replacing && replacementValue.trim().length >= 4 ? (
             <div className="flex justify-end">
-              <DenButton type="submit" size="sm" loading={rotateSecret.isPending}>
-                Save replacement
-              </DenButton>
+              <DenButton type="submit" size="sm" loading={rotateSecret.isPending}>Save new value</DenButton>
             </div>
           ) : null}
         </form>
+      </section>
 
-        {secret.sshPublicKey ? (
-          <div className="space-y-1.5 border-t border-[var(--den-list-line)] pt-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-medium text-gray-700">Derived SSH public key (safe to add to authorized_keys)</span>
-              {secret.sshFingerprint ? (
-                <span className="font-mono text-[11.5px] text-[var(--dls-text-secondary)]">{secret.sshFingerprint}</span>
-              ) : null}
-            </div>
-            <pre className="overflow-x-auto rounded-lg bg-gray-50 p-3 font-mono text-[12px] text-gray-800">
-              {secret.sshPublicKey}
-            </pre>
+      <section className="flex flex-col gap-2.5" data-testid="secret-who-can-use-it">
+        <SectionTitle title="Who can use it" meta="None of them can read it" />
+        <WhoCanUseIt
+          value={draft}
+          onChange={(next) => void changeAccess(next)}
+          members={org.members}
+          teams={org.teams}
+          owner={null}
+          canShareWithEveryone={canShareWithEveryone}
+          everyoneOffDescription={nobodyYet(draft)}
+          disabled={!canManage || savingAccess}
+        />
+        {agents.length > 0 || agentOptions.length > 0 ? (
+          <div className="flex flex-col divide-y divide-[var(--den-list-line)] border-b border-[var(--den-list-line)]" data-testid="secret-agents">
+            {agents.map((agent) => (
+              <AccessRow
+                key={agent.memberId}
+                lead={<IconTile icon={Bot} />}
+                title={agent.name ?? "Agent"}
+                description="Agent. The person it works for must be allowed too."
+                trailing={agent.agentId ? (
+                  <RemoveButton
+                    label={`Remove ${agent.name ?? "agent"}`}
+                    disabled={!canManage || savingAccess}
+                    onClick={() => void attempt("Could not remove the agent. Try again.", () => revokeUse.mutateAsync({ agentIds: [agent.agentId ?? ""] }))}
+                  />
+                ) : null}
+                testId="access-agent"
+              />
+            ))}
+            {canManage && agentOptions.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 py-3">
+                <AddPicker
+                  kind="agent"
+                  options={agentOptions}
+                  disabled={savingAccess}
+                  onAdd={(agentIds) => void attempt("Could not add the agent. Try again.", () => allowUse.mutateAsync({ agentIds }))}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </section>
 
-      <section className="space-y-3" data-testid="secret-allow-blind-use">
-        <div>
-          <h2 className="text-[16px] font-medium text-gray-950">Allow blind use</h2>
-          <p className="text-[13px] text-[var(--dls-text-secondary)]">
-            People, teams, and agents listed here can never view, copy, or download this secret. OpenWork only uses it against the locked target above.
-          </p>
-        </div>
+      <SecretRules org={org} detail={detail} canManage={canManage} onError={setActionError} />
 
-        <div className="divide-y divide-[var(--den-list-line)] border-y border-[var(--den-list-line)]">
-          <div className="flex items-center gap-3.5 py-3.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--dls-hover)] text-gray-600">
-              <Globe className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-[13.5px] font-medium text-gray-900">Everyone in the organization</p>
-              <p className="text-[12.5px] text-[var(--dls-text-secondary)]">
-                {blindUse.everyone
-                  ? "On. Everyone in the organization may run with this secret."
-                  : "Off. Only the teams, people, and agents below may run with it."}
-              </p>
-            </div>
-            <DenSwitch
-              aria-label="Allow blind use for everyone in the organization"
-              checked={blindUse.everyone}
-              disabled={!canManage}
-              onChange={(next) =>
-                void (next
-                  ? allowBlindUse.mutateAsync({ everyone: true })
-                  : revokeBlindUse.mutateAsync({ everyone: true }))
-              }
-            />
-          </div>
-
-          {!blindUse.everyone ? (
-            <>
-              {blindUse.teams.map((team) => (
-                <div key={team.teamId} className="flex items-center gap-3.5 py-3">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--dls-hover)] text-gray-600">
-                    <Users className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[13.5px] font-medium text-gray-900">{team.name}</p>
-                    <p className="text-[12px] text-[var(--dls-text-secondary)]">
-                      {team.members} {team.members === 1 ? "person" : "people"}, and anyone who joins later
-                    </p>
-                  </div>
-                  {canManage ? (
-                    <DenButton
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => void revokeBlindUse.mutateAsync({ teamIds: [team.teamId] })}
-                    >
-                      Remove
-                    </DenButton>
-                  ) : null}
-                </div>
-              ))}
-
-              {blindUse.principals.map((principal) => (
-                <div key={principal.memberId} className="flex items-center gap-3.5 py-3">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--dls-hover)] text-gray-600">
-                    {principal.kind === "agent" ? <Bot className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[13.5px] font-medium text-gray-900">
-                      {principal.name ?? principal.email ?? principal.memberId}
-                    </p>
-                    <p className="text-[12px] text-[var(--dls-text-secondary)]">
-                      {principal.kind === "agent" ? "Agent · checks Acting Person ∩ Agent" : principal.email}
-                    </p>
-                  </div>
-                  {canManage ? (
-                    <DenButton
-                      variant="ghost"
-                      size="xs"
-                      onClick={() =>
-                        void revokeBlindUse.mutateAsync(
-                          principal.kind === "agent" && principal.agentId
-                            ? { agentIds: [principal.agentId] }
-                            : { memberIds: [principal.memberId] },
-                        )
-                      }
-                    >
-                      Remove
-                    </DenButton>
-                  ) : null}
-                </div>
-              ))}
-
-              {canManage ? (
-                <div className="flex flex-wrap items-center gap-2 py-3.5">
-                  {availableTeams.length > 0 ? (
-                    <select
-                      aria-label="Allow blind use for team"
-                      value={selectedTeamId}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        setSelectedTeamId("");
-                        if (id) void allowBlindUse.mutateAsync({ teamIds: [id] });
-                      }}
-                      className="h-8 rounded-lg border border-gray-200 bg-white px-3 text-[12.5px] text-gray-700"
-                    >
-                      <option value="">+ Allow team…</option>
-                      {availableTeams.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
-
-                  {availableMembers.length > 0 ? (
-                    <select
-                      aria-label="Allow blind use for person"
-                      value={selectedMemberId}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        setSelectedMemberId("");
-                        if (id) void allowBlindUse.mutateAsync({ memberIds: [id] });
-                      }}
-                      className="h-8 rounded-lg border border-gray-200 bg-white px-3 text-[12.5px] text-gray-700"
-                    >
-                      <option value="">+ Allow person…</option>
-                      {availableMembers.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.user.name || m.user.email}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
-
-                  {availableAgents.length > 0 ? (
-                    <select
-                      aria-label="Allow blind use for agent"
-                      value={selectedAgentId}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        setSelectedAgentId("");
-                        if (id) void allowBlindUse.mutateAsync({ agentIds: [id] });
-                      }}
-                      className="h-8 rounded-lg border border-gray-200 bg-white px-3 text-[12.5px] text-gray-700"
-                    >
-                      <option value="">+ Allow agent…</option>
-                      {availableAgents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </div>
+      <section className="flex flex-col gap-2.5" data-testid="secret-activity">
+        <SectionTitle title="Activity" />
+        {activityQuery.isPending ? <ItemRowsSkeleton label="Loading activity" rows={2} /> : null}
+        {activityQuery.isError ? <p className="text-[13px] text-red-600" role="alert">Could not load this secret&apos;s activity.</p> : null}
+        {activityQuery.data && activityQuery.data.activity.length === 0 ? (
+          <p className={`border-y border-[var(--den-list-line)] py-3 ${muted}`}>Not used yet.</p>
+        ) : null}
+        {activityQuery.data && activityQuery.data.activity.length > 0 ? (
+          <ItemPanel>
+            {activityQuery.data.activity.map((entry) => {
+              const who = entry.member.name ?? entry.member.email ?? "A removed person";
+              return (
+                <AccessRow
+                  key={entry.id}
+                  lead={<Avatar name={who} />}
+                  title={entry.agent ? `${who} with agent ${entry.agent.name ?? "removed"}` : who}
+                  description={`${entry.target}, from ${SURFACE_LABELS[entry.surface]}, ${formatWhen(entry.at)}`}
+                  trailing={(
+                    <DenBadge size="sm" tone={entry.outcome === "released" ? "success" : "neutral"}>
+                      {OUTCOME_LABELS[entry.outcome]}
+                      {entry.outcome === "released" && entry.approval ? `, approved ${entry.approval}` : ""}
+                    </DenBadge>
+                  )}
+                  testId="secret-activity-row"
+                />
+              );
+            })}
+          </ItemPanel>
+        ) : null}
       </section>
-
-      <section className="space-y-4">
-        <div>
-          <h2 className="text-[16px] font-medium text-gray-950">Approval rules</h2>
-          <p className="text-[13px] text-[var(--dls-text-secondary)]">
-            A block always wins. Then Ask (Once / Always / No), then Allow.
-          </p>
-        </div>
-
-        <div className="space-y-4 rounded-2xl border border-[var(--den-shell-line)] bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <label htmlFor="secret-rule-audience" className="text-[13px] text-[var(--dls-text-secondary)]">
-                For
-              </label>
-              <select
-                id="secret-rule-audience"
-                value={ruleAudience}
-                onChange={(e) => setRuleAudience(e.target.value)}
-                className="h-8 rounded-lg border border-gray-200 bg-white px-3 text-[13px] font-medium text-gray-900"
-              >
-                <option value="organization:everyone">Everyone in {org.organization.name}</option>
-                {org.teams.length > 0 ? (
-                  <optgroup label="Teams">
-                    {org.teams.map((t) => (
-                      <option key={t.id} value={`team:${t.id}`}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-                {org.members.length > 0 ? (
-                  <optgroup label="People">
-                    {org.members.map((m) => (
-                      <option key={m.id} value={`member:${m.id}`}>
-                        {m.user.name || m.user.email}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-              </select>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <span className="text-[13px] font-medium text-gray-900">Block this whole secret</span>
-              <DenSwitch
-                size="sm"
-                aria-label="Block this whole secret"
-                checked={Boolean(orgBlockRule)}
-                disabled={!canManage}
-                onChange={(blocked) =>
-                  void (blocked
-                    ? setRule.mutateAsync({ subjectKind: "organization", subjectId: "everyone", rule: "block" })
-                    : clearRule.mutateAsync({ subjectKind: "organization", subjectId: "everyone" }))
-                }
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--den-list-line)] pt-4">
-            <div>
-              <p className="text-[13.5px] font-medium text-gray-900">When used on locked target</p>
-              <p className="text-[12px] text-[var(--dls-text-secondary)]">
-                Applies across Desktop, Workbot in Slack, Automations, and agents.
-              </p>
-            </div>
-            <DenSegmented
-              aria-label="Secret approval rule"
-              options={RULE_OPTIONS}
-              value={currentSubjectRule}
-              onChange={(choice) => void handleRuleChange(choice)}
-            />
-          </div>
-        </div>
-      </section>
-
-      {canManage ? (
-        <div className="flex justify-end border-t border-[var(--den-list-line)] pt-4">
-          <DenButton variant="destructive" size="sm" loading={deleteSecret.isPending} onClick={() => void handleDelete()}>
-            Remove secret
-          </DenButton>
-        </div>
-      ) : null}
-    </div>
+    </ItemPage>
   );
 }
