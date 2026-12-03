@@ -842,7 +842,7 @@ export const guides: Guide[] = [
       }
     ],
     cards: [
-      { icon: "migrate", title: "Compare features and cost for your team size", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } },
+      { icon: "migrate", title: "Compare features and cost for your team size", link: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" } },
       { icon: "cloud", title: "On Bedrock, Vertex, or Foundry?", link: { label: "Compare with Claude on 3P", href: "/alternatives/claude-cowork-3p" } },
       { icon: "key", title: "Pay less for the same task", link: { label: "Reduce LLM costs", href: "/guides/reduce-llm-costs" } },
       { icon: "route", title: "Cap what a team can spend", link: { label: "Keep AI costs under control", href: "/guides/control-ai-costs" } }
@@ -881,7 +881,7 @@ export const guides: Guide[] = [
       heading: "The same kind of work, on any model.",
       sub: "Free and open source, with your own keys.",
       primary: { label: "Download OpenWork free", href: "/download" },
-      secondary: { label: "Compare with Claude Cowork", href: "/alternatives/claude-cowork" }
+      secondary: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" }
     }
   },
   {
@@ -1198,7 +1198,7 @@ export const guides: Guide[] = [
       { icon: "monitor", title: "Create, find, and share artifacts", link: { label: "Artifacts docs", href: "/docs/dashboards/overview" } },
       { icon: "route", title: "Build an MCP App by hand", link: { label: "Build an MCP App", href: "/docs/dashboards/build-an-mcp-app" } },
       { icon: "cloud", title: "Schedule work that runs without you", link: { label: "Persistent AI agents", href: "/guides/persistent-ai-agents" } },
-      { icon: "users", title: "Compare OpenWork with Claude Cowork", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } }
+      { icon: "users", title: "Compare OpenWork with Claude Cowork", link: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" } }
     ],
     faq: [
       {
@@ -1536,7 +1536,7 @@ export const guides: Guide[] = [
       }
     ],
     cards: [
-      { icon: "migrate", title: "Compare OpenWork with Claude Cowork", link: { label: "Claude Cowork alternative", href: "/alternatives/claude-cowork" } },
+      { icon: "migrate", title: "Compare OpenWork with Claude Cowork", link: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" } },
       { icon: "key", title: "Use Claude with your own key", link: { label: "Add an Anthropic API key", href: "/docs/start-here/connect-your-stack/add-anthropic-api-key" } },
       { icon: "cpu", title: "Run an open-weight model", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
       { icon: "monitor", title: "Get the app", link: { label: "Download", href: "/download" } }
@@ -1572,7 +1572,7 @@ export const guides: Guide[] = [
       heading: "Keep Claude. Open up the app around it.",
       sub: "Free, open source, and no account needed to start.",
       primary: { label: "Download OpenWork free", href: "/download" },
-      secondary: { label: "Compare with Claude Cowork", href: "/alternatives/claude-cowork" }
+      secondary: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" }
     }
   }
 ];
