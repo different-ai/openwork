@@ -3,6 +3,7 @@ import { observeConnectorCall } from "../capability-usage.js"
 import { markConnectorFailure } from "../observability/connector-outcome.js"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { listNativeProviderUsableEntries, nativeProviderConnectionPolicyError, type NativeProviderConnectionEntry } from "../capability-sources/native-provider-connections.js"
+import { nativeCapabilityPathPrefix } from "../capability-sources/provider-registry.js"
 import { AGENT_SOURCE_BLOCKED_MESSAGE, agentMayUseNative, agentReadAllowlist } from "./agent-read-sources.js"
 import type { McpPrincipal } from "./auth.js"
 import type { AgentToolContentPart } from "./tool-content.js"
@@ -67,7 +68,7 @@ function operationScore(connection: NativeProviderConnectionEntry, operation: Mc
 }
 
 export function nativeOperations(catalog: readonly McpToolOperation[], nativeProviderKey: string): McpToolOperation[] {
-  const pathPrefix = `/v1/capabilities/${nativeProviderKey}/`
+  const pathPrefix = nativeCapabilityPathPrefix(nativeProviderKey)
   return catalog.filter((operation) => operation.path.startsWith(pathPrefix))
 }
 

@@ -67,6 +67,7 @@ function scimRoute(input: {
   responses: Record<number, ReturnType<typeof scimJsonResponse> | ReturnType<typeof emptyResponse>>
 }) {
   return describeRoute({
+    "x-mcp": false,
     tags: ["SCIM"],
     security: [{ scimBearerToken: [] }],
     summary: input.summary,

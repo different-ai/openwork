@@ -1,5 +1,5 @@
 import { ConnectionCard } from "@/components/chat/connection-card";
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity";
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity";
 import type { ChatToolReconnectCallbacks } from "@/components/tools/use-chat-tool-reconnect";
 import { createDenClient, readDenSettings } from "@/app/lib/den";
 import { openDesktopUrl } from "@/app/lib/desktop";

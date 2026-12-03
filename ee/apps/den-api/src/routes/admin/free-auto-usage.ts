@@ -241,6 +241,7 @@ export function registerAdminFreeAutoUsageRoutes<T extends { Variables: AuthCont
     reason: z.enum(["provider_notice", "confirmed_misuse", "review_complete"]),
   }).strict()
   app.put("/v1/admin/free-auto/safety-pause", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Set a temporary Free Auto safety pause",
     description: "Platform administrators can pause a reviewed identifier across organizations, or release it by setting hours to zero.",
     responses: {
@@ -259,6 +260,7 @@ export function registerAdminFreeAutoUsageRoutes<T extends { Variables: AuthCont
   app.get(
     "/v1/admin/free-auto/usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get free Auto usage across all organizations",
       description: "Returns free Auto usage for the last `days` UTC days: platform totals, members and guests, a daily series, this week's allowance pressure, and usage per organization. Guests are reported only in aggregate.",

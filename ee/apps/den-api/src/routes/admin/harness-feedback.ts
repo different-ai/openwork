@@ -67,6 +67,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   const organizationSettings = `${settings}/organizations/:organizationId`
 
   app.get(settings, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Get harness feedback settings",
     description: "Returns the organizations whose agents may send harness feedback and whether the evaluation service that classifies reports is configured.",
@@ -94,6 +95,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   ]
   for (const { method, enabled, summary, description, done } of organizationSwitches) {
     app.on(method, organizationSettings, describeRoute({
+      "x-mcp": false,
       tags,
       summary,
       description,
@@ -112,6 +114,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   }
 
   app.get(path, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "List harness feedback",
     description: "Returns totals, the theme counts, the most recently seen issues and the reports not yet in an issue, across the organizations that have harness feedback on. Reports that need review come first. Symptom and workaround text is left out; read an issue or an ungrouped report for it.",
@@ -135,6 +138,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   })
 
   app.get(`${path}/reports/:organizationId/:reportId`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Get an ungrouped harness feedback report",
     description: "Returns one report that is not in a group, with the symptom and workaround the agent wrote. The organization must have harness feedback on.",
@@ -152,6 +156,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   })
 
   app.get(`${path}/:organizationId/:groupId`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Get the reports in a harness feedback group",
     description: "Returns the most recent reports in one feedback group, newest first, with the symptom and workaround each agent wrote. The organization must have harness feedback on.",
@@ -169,6 +174,7 @@ export function registerAdminHarnessFeedbackRoutes<T extends { Variables: AuthCo
   })
 
   app.post(`${path}/reclassify`, describeRoute({
+    "x-mcp": false,
     tags,
     summary: "Classify harness feedback reports again",
     description: "Sends reports that need review back through classification for organizations that have harness feedback on.",

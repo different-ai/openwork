@@ -208,7 +208,7 @@ const liteLlmConnectResultSchema = z.object({ connected: z.literal(true), modelG
 function route(summary: string, description: string, schema?: z.ZodType, status: 200 | 201 | 204 = 200, secret = false, metadata: Pick<DescribeRouteOptions, "security" | "responses"> & { "x-mcp"?: boolean; "x-mcp-search-aliases"?: string[] } = {}) {
   const options: DescribeRouteOptions & { "x-mcp"?: boolean; "x-mcp-search-aliases"?: string[] } = {
     ...metadata,
-    tags: ["Inference Providers"], summary, description,
+    "x-mcp": metadata["x-mcp"] ?? false, tags: ["Inference Providers"], summary, description,
     responses: { [status]: schema ? jsonResponse(summary, schema) : emptyResponse(summary), 400: jsonResponse("Invalid request or provider configuration.", z.union([invalidRequestSchema, gatewayErrorSchema])), 401: jsonResponse("Sign-in required.", unauthorizedSchema), 403: jsonResponse("Access denied or Gateway management disabled.", z.union([forbiddenSchema, gatewayManagementUnavailableSchema])), 404: jsonResponse("Resource not found.", notFoundSchema), 409: jsonResponse("Selection or resource conflict.", gatewayErrorSchema), ...metadata.responses },
     ...(secret ? { "x-mcp": false as const } : {}),
   }
@@ -1035,6 +1035,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
   })
 
   app.get("/v1/inference-providers/oauth/callback", describeRoute({
+    "x-mcp": false,
     tags: ["Authentication"], summary: "Google or Microsoft OAuth callback for a member inference credential",
     description: "Browser callback with no bearer-token or API-key authentication. The handler requires a signed Den session cookie backed by an unexpired live session for the same user who started Connect; OAuth state alone is not browser authentication. Validates single-use, unexpired state, rechecks current membership and active provider/group/set access before and after the PKCE exchange, verifies the ID token, and stores only that member's credential. Returns HTML on success or failure when no validated client redirect applies; otherwise redirects to the validated destination, with an error parameter on failure. Invalid query parameters return a JSON validation error.",
     security: [],

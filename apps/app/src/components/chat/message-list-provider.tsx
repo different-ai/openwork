@@ -9,7 +9,7 @@ import type {
 import * as React from "react"
 import type { GatewayModelAuthorization } from "@/app/types"
 import type { DynamicToolUIPart } from "ai"
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
 import type { McpAppOrigin } from "./mcp-app-origin"
 import type { RemoteThreadStart } from "@/lib/remote-session-thread"

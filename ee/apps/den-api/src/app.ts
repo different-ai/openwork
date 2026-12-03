@@ -230,6 +230,7 @@ app.get(
 app.get(
   "/health",
   describeRoute({
+    "x-mcp": false,
     tags: ["System"],
     security: [],
     summary: "Check den-api health",
@@ -254,6 +255,7 @@ app.get(
 app.get(
   "/ready",
   describeRoute({
+    "x-mcp": false,
     tags: ["System"],
     security: [],
     summary: "Check den-api readiness",

@@ -551,6 +551,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.get(
     "/v1/sso",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "Get organization SSO connection",
       description: "Returns the organization's SSO connection and setup URLs. With several connections this is the oldest; GET /v1/sso/connections lists them all.",
@@ -579,6 +580,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.get(
     "/v1/sso/connections",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "List organization SSO connections",
       description: "Returns every SSO connection of the organization, oldest first, each with its setup URLs, domains, verification, test and enabled state.",
@@ -602,6 +604,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.get(
     "/v1/sso/connections/:connectionId",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "Get an SSO connection",
       description: "Returns one SSO connection of the organization with its setup URLs, domains, verification, test and enabled state.",
@@ -626,6 +629,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.post(
     "/v1/sso/oidc/check",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "Check an OIDC issuer or discovery URL",
       description: "Reads the identity provider's OIDC discovery document from an issuer or a discovery URL and reports the issuer and endpoints found, or why none were. Nothing is saved. Requires permission to manage SSO settings.",
@@ -656,6 +660,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `/v1/sso/${kind}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: `Register organization ${label} SSO`,
         description: `Registers or replaces the organization's ${label} SSO provider (with several connections, the oldest one). The connection is disabled until its domain is verified and it is tested and enabled.`,
@@ -680,6 +685,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `/v1/sso/connections/${kind}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: `Add an organization ${label} SSO connection`,
         description: `Adds a ${label} SSO connection next to the organization's existing ones, for another identity provider or other email domains. It starts disabled: verify its domains (or reuse domains another connection already verified), test it and enable it.`,
@@ -705,6 +711,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `/v1/sso/connections/:connectionId/${kind}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: `Replace an SSO connection's configuration with ${label}`,
         description: "Replaces one connection's identity provider configuration and domains. It is disabled until its domains are verified and the new configuration is tested and enabled again.",
@@ -733,6 +740,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.patch(
     "/v1/sso/connections/:connectionId",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "Rename an SSO connection",
       description: "Changes the name sign-in buttons and the SSO page show for a connection. Its provider configuration, verification, test and enabled state stay as they are.",
@@ -766,6 +774,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.delete(
       base,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Delete organization SSO connection" : "Delete an SSO connection",
         description: `Deletes ${which}, its provider and the SSO identities it created. The organization's other connections are unchanged.`,
@@ -794,6 +803,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `${base}/test`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Create an organization SSO authentication test" : "Create an SSO connection authentication test",
         description: `Creates a short-lived test of ${which}, bound to its current saved configuration and the initiating administrator.`,
@@ -822,6 +832,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `${base}/enable`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Enable the tested organization SSO configuration" : "Enable a tested SSO connection",
         description: `Switches ${which} to enabled once its domains are verified and its current configuration revision has a successful test. Any other state, including a configuration edited after its last test, answers 409 with an explanatory message. Requires a Team or Enterprise plan; the change is recorded in the organization audit log.`,
@@ -850,6 +861,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `${base}/disable`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Disable organization SSO" : "Disable an SSO connection",
         description: `Switches ${which} to disabled while keeping its provider configuration, so it can be tested and enabled again later. The organization's other connections keep signing people in. Answers 404 when there is no such connection; the change is recorded in the organization audit log.`,
@@ -875,6 +887,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.get(
       `${base}/metadata`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Get organization SAML SP metadata" : "Get an SSO connection's SAML SP metadata",
         description: `Returns the generated Service Provider metadata for ${which}, when it uses SAML.`,
@@ -914,6 +927,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `${base}/request-domain-verification`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Request an SSO domain verification token" : "Request an SSO connection's domain verification token",
         description: `Returns the current DNS TXT verification value for ${which} and when it expires, issuing a new one when the last has expired. One value verifies every domain the connection lists: publish it at each domain's record name.`,
@@ -950,6 +964,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
     app.post(
       `${base}/verify-domain`,
       describeRoute({
+        "x-mcp": false,
         tags: ["SSO"],
         summary: scope === "primary" ? "Verify the organization SSO domain" : "Verify an SSO connection's domains",
         description: `Checks the DNS TXT record of every domain ${which} lists and marks them verified when all carry its current verification value. Otherwise answers 409 with what was found for each domain, or with a new value when the last one expired.`,
@@ -1001,6 +1016,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.post(
     "/v1/sso/test/:intentId/start",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "Start an organization SSO authentication test",
       description: "Uses a short-lived single-use test intent to start real provider authentication with the connection it tests.",
@@ -1053,6 +1069,7 @@ export function registerOrgSsoRoutes<T extends { Variables: OrgRouteVariables }>
   app.post(
     "/v1/sso/test/:intentId/cancel",
     describeRoute({
+      "x-mcp": false,
       tags: ["SSO"],
       summary: "Cancel an organization SSO authentication test",
       description: "Marks the caller's in-flight SSO test intent as cancelled so it can no longer be started or completed. Only the administrator who created the intent can cancel it; unknown or foreign intents are ignored and still answer 204.",

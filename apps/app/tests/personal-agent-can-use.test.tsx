@@ -126,7 +126,7 @@ test.each([false, true])("only the panel says what the agent can use, and Manage
   await click("[data-agent-run-now]");
   await act(async () => { await Bun.sleep(20); });
   expect(runCalls).toEqual([{ organizationId: "org", agentId: "agent", routineId: "routine" }]);
-  expect(element("[data-agent-panel] [role='status']").textContent).toContain("several runs waiting");
+  expect(element("[data-agent-panel] [data-agent-run-queue]").textContent).toContain("several runs waiting");
   await click(panelSummary);
   expect(element("[data-agent-settings] h3").textContent).toBe("What it can use");
   expect(useAgentChatStore.getState().panel?.scope).toBe("connectors");

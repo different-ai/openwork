@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type * as React from "react";
 import { ChevronDown, Lock, Pencil, Plus, RotateCcw, Trash2, X, Zap } from "lucide-react";
@@ -31,8 +31,13 @@ import {
   chordProblem,
   builtInChords,
   formatChord,
+  isModifierHoldBinding,
+  isModifierHoldSupportedOnOs,
+  matchesModifierHoldKey,
+  modifierHoldFromEvent,
   nextFreeChord,
   resolveShortcutOs,
+  type ModifierHoldBinding,
   type ShortcutOs,
 } from "@/react-app/domains/shortcuts/shortcut-keys";
 import { SHORTCUT_RECORDER_ATTRIBUTE } from "@/react-app/domains/shortcuts/use-model-shortcut-keys";
@@ -42,6 +47,7 @@ import {
   actionChordProblemMessage,
   actionKeys,
   createSkillShortcutId,
+  isActionEnabled,
   useActionShortcutsStore,
   type AppActionDefinition,
   type AppActionId,
@@ -66,6 +72,7 @@ export type KeyboardShortcutsViewProps = {
   pickerOptions?: readonly ModelOption[];
   baseUrl: string;
   directory: string;
+  pushToTalkEnabled?: boolean;
   onOpenProviders: () => void;
 };
 
@@ -347,24 +354,62 @@ function KeyRecorder(props: {
   os: ShortcutOs;
   label: string;
   autoRecord?: boolean;
+  allowModifierHold?: boolean;
+  recordingHint?: string;
   onRecord: (chord: string) => string | null;
   onCancel?: () => void;
 }) {
   const [recording, setRecording] = useState(props.autoRecord ?? false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingModifier, setPendingModifier] = useState<ModifierHoldBinding | null>(null);
+  const pendingModifierRef = useRef<ModifierHoldBinding | null>(null);
+  const sawUnsupportedModifierRef = useRef(false);
 
   const stop = () => {
+    pendingModifierRef.current = null;
+    sawUnsupportedModifierRef.current = false;
+    setPendingModifier(null);
     setRecording(false);
     setError(null);
   };
 
-  const handleKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (!recording) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.key === "Escape") {
       stop();
       props.onCancel?.();
+      return;
+    }
+    if (props.allowModifierHold) {
+      if (pendingModifierRef.current && event.repeat && matchesModifierHoldKey(event.nativeEvent, pendingModifierRef.current)) {
+        return;
+      }
+      const modHold = modifierHoldFromEvent(event.nativeEvent, props.os);
+      if (modHold) {
+        pendingModifierRef.current = modHold;
+        sawUnsupportedModifierRef.current = false;
+        setPendingModifier(modHold);
+        setError(null);
+        return;
+      }
+      if (pendingModifierRef.current) {
+        pendingModifierRef.current = null;
+        setPendingModifier(null);
+      }
+      const chord = chordFromEvent(event.nativeEvent, props.os);
+      if (!chord) {
+        sawUnsupportedModifierRef.current = true;
+        return;
+      }
+      sawUnsupportedModifierRef.current = false;
+      const problem = props.onRecord(chord);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+      stop();
       return;
     }
     const chord = chordFromEvent(event.nativeEvent, props.os);
@@ -377,9 +422,35 @@ function KeyRecorder(props: {
     stop();
   };
 
+  const handleKeyUp = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!recording || !props.allowModifierHold) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const pending = pendingModifierRef.current;
+    if (pending && matchesModifierHoldKey(event.nativeEvent, pending)) {
+      pendingModifierRef.current = null;
+      setPendingModifier(null);
+      const problem = props.onRecord(pending);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+      stop();
+      return;
+    }
+    if (sawUnsupportedModifierRef.current && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      sawUnsupportedModifierRef.current = false;
+      setError(actionChordProblemMessage({ kind: "unsupported_modifier" }, props.os));
+    }
+  };
+
+  const statusText = recording
+    ? error ?? (pendingModifier ? `Release ${formatChord(pendingModifier, props.os)} to use, or press another key…` : props.recordingHint ?? "")
+    : "";
+
   return (
     <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
-      <span role="status" className="min-w-0 truncate text-xs text-dls-secondary">{recording ? error ?? "" : ""}</span>
+      <span role="status" className="min-w-0 truncate text-xs text-dls-secondary">{statusText}</span>
       <button
         type="button"
         autoFocus={props.autoRecord}
@@ -393,8 +464,15 @@ function KeyRecorder(props: {
               ? "border-dls-border bg-dls-hover text-dls-text hover:bg-dls-surface"
               : "border-dashed border-dls-border text-dls-secondary hover:bg-dls-hover",
         )}
-        onClick={() => { setRecording(true); setError(null); }}
-        onKeyDown={handleKey}
+        onClick={() => {
+          pendingModifierRef.current = null;
+          sawUnsupportedModifierRef.current = false;
+          setPendingModifier(null);
+          setRecording(true);
+          setError(null);
+        }}
+        onKeyDown={handleKeyDown}
+        onKeyUp={handleKeyUp}
         onBlur={() => {
           if (recording) props.onCancel?.();
           stop();
@@ -456,6 +534,8 @@ function ActionShortcutsSection(props: {
   client: Client | null;
   directory: string;
   takenElsewhere: readonly TakenChord[];
+  actions: readonly AppActionDefinition[];
+  pushToTalkEnabled: boolean;
 }) {
   const { os } = props;
   const overrides = useActionShortcutsStore((state) => state.overrides);
@@ -468,7 +548,10 @@ function ActionShortcutsSection(props: {
   const state = useMemo(() => ({ overrides, skills }), [overrides, skills]);
 
   const problemFor = (chord: string, ignore: { actionId?: AppActionId; skillId?: string }) => {
-    const problem = actionChordProblem({ chord, state, takenElsewhere: props.takenElsewhere, ignore });
+    const problem = actionChordProblem(
+      { chord, state, takenElsewhere: props.takenElsewhere, ignore },
+      { pushToTalkEnabled: props.pushToTalkEnabled, os },
+    );
     return problem ? actionChordProblemMessage(problem, os) : null;
   };
 
@@ -493,14 +576,27 @@ function ActionShortcutsSection(props: {
         <div className="flex flex-col">
           <h2 className="pb-1.5 text-sm font-semibold text-dls-text">Actions</h2>
           <ul aria-label="Action shortcuts" className="flex flex-col border-t border-dls-border">
-            {APP_ACTIONS.map((definition) => {
+            {props.actions.map((definition) => {
               const keys = actionKeys(state, definition.id);
               const overridden = definition.id in overrides;
+              const unsupportedOsBinding = Boolean(
+                keys && isModifierHoldBinding(keys) && !isModifierHoldSupportedOnOs(keys, os),
+              );
               return (
                 <li key={definition.id} data-testid="action-shortcut-row" data-action={definition.id} className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate text-sm text-dls-text">{definition.label}</span>
-                    {overridden && definition.defaultKeys ? (
+                    {unsupportedOsBinding ? (
+                      <span className="text-xs text-dls-secondary">
+                        Available on macOS — choose a key for this device
+                      </span>
+                    ) : definition.mode === "hold" ? (
+                      <span className="text-xs text-dls-secondary">
+                        {os === "macos"
+                          ? "Hold Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
+                          : "Hold Right Ctrl or a key combo"}
+                      </span>
+                    ) : overridden && definition.defaultKeys ? (
                       <span className="text-xs text-dls-secondary">Default {formatChord(definition.defaultKeys, os)}</span>
                     ) : null}
                   </span>
@@ -513,6 +609,12 @@ function ActionShortcutsSection(props: {
                     keys={keys}
                     os={os}
                     label={definition.label}
+                    allowModifierHold={definition.mode === "hold"}
+                    recordingHint={definition.mode === "hold"
+                      ? (os === "macos"
+                        ? "Press Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
+                        : "Press Right Ctrl or a key combo")
+                      : undefined}
                     onRecord={(chord) => {
                       const problem = problemFor(chord, { actionId: definition.id });
                       if (!problem) setActionKeys(definition.id, chord);
@@ -618,12 +720,17 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
   const removeShortcut = useModelShortcutsStore((state) => state.remove);
   const favorites = useModelCollectionsStore((state) => state.favorites);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
+  const pushToTalkEnabled = Boolean(props.pushToTalkEnabled);
+  const visibleActions = useMemo(
+    () => APP_ACTIONS.filter((definition) => isActionEnabled(definition, { pushToTalkEnabled })),
+    [pushToTalkEnabled],
+  );
   const actionOverrides = useActionShortcutsStore((state) => state.overrides);
   const skillShortcuts = useActionShortcutsStore((state) => state.skills);
   const actionChords = useMemo(() => {
     const state = { overrides: actionOverrides, skills: skillShortcuts };
     return [
-      ...APP_ACTIONS.flatMap((definition) => {
+      ...visibleActions.flatMap((definition) => {
         const keys = actionKeys(state, definition.id);
         return [
           ...(keys && keys !== definition.defaultKeys ? [{ chord: keys, label: definition.label }] : []),
@@ -632,7 +739,7 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
       }),
       ...skillShortcuts.map((skill) => ({ chord: skill.keys, label: `/${skill.name}` })),
     ];
-  }, [actionOverrides, skillShortcuts]);
+  }, [actionOverrides, skillShortcuts, visibleActions]);
   const actionDefaults = useMemo(() => new Set(APP_ACTIONS.flatMap((definition) => (definition.defaultKeys ? [definition.defaultKeys] : []))), []);
   const takenByOthers = useMemo(() => [
     ...builtInChords(os).filter((entry) => !actionDefaults.has(entry.chord)),
@@ -782,7 +889,14 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
         </div>
       </LayoutSection>
 
-      <ActionShortcutsSection os={os} client={props.client} directory={props.directory} takenElsewhere={takenByOthers} />
+      <ActionShortcutsSection
+        os={os}
+        client={props.client}
+        directory={props.directory}
+        takenElsewhere={takenByOthers}
+        actions={visibleActions}
+        pushToTalkEnabled={pushToTalkEnabled}
+      />
 
       <LayoutSection>
         <div className="flex flex-col">
