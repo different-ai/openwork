@@ -77,5 +77,5 @@ ${claudeCowork3pFaq.map((entry) => `### ${entry.question}\n${entry.answer}`).joi
 
 - [Talk to us about Enterprise](https://openworklabs.com/enterprise#book)
 - [Download OpenWork](https://openworklabs.com/download)
-- [Claude Cowork alternative overview](https://openworklabs.com/alternatives/claude-cowork)
+- [Compare Claude Cowork alternatives](https://openworklabs.com/alternatives/claude-cowork)
 `;

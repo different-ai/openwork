@@ -43,7 +43,7 @@ export function SiteFooter() {
             Guides
           </Link>
           <Link href="/alternatives/claude-cowork" className="whitespace-nowrap transition-colors hover:text-gray-800">
-            Claude Cowork alternative
+            Claude Cowork alternatives
           </Link>
           <Link href="/shadow-ai" className="whitespace-nowrap transition-colors hover:text-gray-800">
             Shadow AI governance

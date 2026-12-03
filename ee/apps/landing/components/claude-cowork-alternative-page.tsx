@@ -1,7 +1,13 @@
+import Link from "next/link";
+
 import { CLAUDE_COWORK_3P_PATH } from "../lib/claude-cowork-3p";
 import {
+  HOME_LINK_LABEL,
   MIGRATION_GUIDE_PATH,
+  allAlternatives,
   alternativeCards,
+  alternativeGroups,
+  comparisonHeading,
   claudeCoworkAlternativeAnswer,
   claudeCoworkAlternativeFaq,
   claudeCoworkAlternativeHeading,
@@ -52,6 +58,57 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props)
           ) : download}
         </CompareHero>
 
+        <CompareSection id="alternatives-heading" heading={comparisonHeading}>
+          <p className="-mt-4 mb-8 max-w-[680px] text-[16px] leading-[26px] text-[var(--lp-body)]">
+            Grouped by what you pay and whether the code is open. We make{" "}
+            <Link href="/" className="underline underline-offset-4">{HOME_LINK_LABEL}</Link>; the other seven are described from
+            each product&apos;s own pages, linked in the last column.
+          </p>
+          <div className="overflow-x-auto rounded-[20px] border border-[var(--lp-border)] bg-white">
+            <table className="w-full min-w-[760px] border-collapse text-left text-[15px] leading-[22px]">
+              <caption className="sr-only">Claude Cowork alternatives grouped by cost and license</caption>
+              <thead>
+                <tr className="border-b border-[var(--lp-border)] text-[13px] font-medium text-[var(--lp-muted)]">
+                  <th scope="col" className="w-[17%] px-5 py-4">Alternative</th>
+                  <th scope="col" className="w-[13%] px-5 py-4">License</th>
+                  <th scope="col" className="w-[25%] px-5 py-4">Cost</th>
+                  <th scope="col" className="w-[28%] px-5 py-4">Pick it if</th>
+                  <th scope="col" className="w-[17%] px-5 py-4">Source</th>
+                </tr>
+              </thead>
+              {alternativeGroups.map((group) => (
+                <tbody key={group.kind} className="divide-y divide-[var(--lp-border)] border-b border-[var(--lp-border)] last:border-b-0">
+                  <tr className="bg-[var(--lp-tonal)]">
+                    <th scope="colgroup" colSpan={5} className="px-5 py-3 text-[13px] font-medium text-[var(--lp-ink)]">
+                      {group.heading}
+                    </th>
+                  </tr>
+                  {allAlternatives
+                    .filter((item) => item.kind === group.kind)
+                    .map((item) => (
+                      <tr key={item.name}>
+                        <th scope="row" className="px-5 py-4 align-top font-medium text-[var(--lp-ink)]">{item.name}</th>
+                        <td className="px-5 py-4 align-top text-[var(--lp-body)]">{item.license ?? "—"}</td>
+                        <td className="px-5 py-4 align-top text-[var(--lp-body)]">{item.cost}</td>
+                        <td className="px-5 py-4 align-top text-[var(--lp-body)]">{item.fit}</td>
+                        <td className="px-5 py-4 align-top">
+                          <a
+                            href={item.source.href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[13px] text-[var(--lp-muted)] underline underline-offset-4"
+                          >
+                            {item.source.label}
+                          </a>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              ))}
+            </table>
+          </div>
+        </CompareSection>
+
         <CoworkVideo />
 
         <CoworkComparison />
@@ -101,7 +158,6 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props)
                 </div>
                 <div>
                   <p className="text-[15px] leading-[24px] text-[var(--lp-body)]">{item.summary}</p>
-                  <p className="mt-2 text-[15px] leading-[24px] text-[var(--lp-ink)]">Pick it if: {item.fit}</p>
                   <div className="mt-3">
                     <LpArrowLink href={item.source.href} external>
                       {item.source.label}

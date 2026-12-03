@@ -2,7 +2,11 @@ import { ClaudeCoworkAlternativePage } from "../../../components/claude-cowork-a
 import { StructuredData } from "../../../components/structured-data";
 import {
   CLAUDE_COWORK_ALTERNATIVE_URL,
-  claudeCoworkAlternativeFaq
+  allAlternatives,
+  claudeCoworkAlternativeDescription,
+  claudeCoworkAlternativeFaq,
+  claudeCoworkAlternativeTitle,
+  openworkAlternative
 } from "../../../lib/claude-cowork-alternative";
 import { coworkVideoSchema } from "../../../lib/cowork-video";
 import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
@@ -10,9 +14,8 @@ import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
 export const metadata = withSocialMetadata({
-  title: "Claude Cowork alternatives: OpenWork and 7 others compared",
-  description:
-    "OpenWork is the free, open-source Claude Cowork alternative for macOS, Windows, and Linux. Compare features and price, and see seven other alternatives.",
+  title: claudeCoworkAlternativeTitle,
+  description: claudeCoworkAlternativeDescription,
   alternates: {
     canonical: "/alternatives/claude-cowork"
   },
@@ -60,6 +63,18 @@ const faqSchema = {
   }))
 };
 
+const alternativesListSchema = {
+  "@context": "https://schema.org",
+  "@type": "ItemList",
+  name: claudeCoworkAlternativeTitle,
+  itemListElement: allAlternatives.map((item, index) => ({
+    "@type": "ListItem",
+    position: index + 1,
+    name: item.name,
+    url: item === openworkAlternative ? "https://openworklabs.com" : item.source.href
+  }))
+};
+
 const breadcrumbSchema = {
   "@context": "https://schema.org",
   "@type": "BreadcrumbList",
@@ -68,7 +83,7 @@ const breadcrumbSchema = {
     {
       "@type": "ListItem",
       position: 2,
-      name: "Claude Cowork alternative",
+      name: "Claude Cowork alternatives",
       item: CLAUDE_COWORK_ALTERNATIVE_URL
     }
   ]
@@ -81,6 +96,7 @@ export default async function ClaudeCoworkAlternative() {
     <>
       <StructuredData data={softwareApplicationSchema} />
       <StructuredData data={faqSchema} />
+      <StructuredData data={alternativesListSchema} />
       <StructuredData data={breadcrumbSchema} />
       <StructuredData data={coworkVideoSchema} />
       <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />

@@ -36,7 +36,7 @@ const breadcrumbSchema = {
   "@type": "BreadcrumbList",
   itemListElement: [
     { "@type": "ListItem", position: 1, name: "OpenWork", item: "https://openworklabs.com" },
-    { "@type": "ListItem", position: 2, name: "Claude Cowork alternative", item: CLAUDE_COWORK_ALTERNATIVE_URL },
+    { "@type": "ListItem", position: 2, name: "Claude Cowork alternatives", item: CLAUDE_COWORK_ALTERNATIVE_URL },
     { "@type": "ListItem", position: 3, name: "Claude Cowork on 3P", item: CLAUDE_COWORK_3P_URL }
   ]
 };
