@@ -430,11 +430,10 @@ export async function deleteScimProvisionedAccessForProvider(input: {
   const user = userRows[0] ?? null
   const identity = identityRows[0] ?? null
 
-  if (!account && !member && !identity && !tombstoneRows[0]) {
+  if (!account && !member && !identity) {
+    if (tombstoneRows[0]) return { ok: true as const, userDeleted: false }
     return { ok: false as const, status: 404, body: { detail: "User not found" } }
   }
-
-  const tombstoneEmail = (identity?.email ?? user?.email ?? "").trim().toLowerCase() || null
 
   if (member) {
     const removed = await removeOrganizationMember({
@@ -451,8 +450,8 @@ export async function deleteScimProvisionedAccessForProvider(input: {
     organizationId: input.provider.organizationId,
     providerId: input.provider.providerId,
     userId: input.userId,
-    externalId: identity?.externalId ?? account?.accountId ?? null,
-    email: tombstoneEmail,
+    externalId: maybeString(identity?.externalId) ?? maybeString(account?.accountId),
+    email: maybeString(identity?.email) ?? maybeString(user?.email),
   })
 
   const otherActiveMembershipRows = await db.$primary

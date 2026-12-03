@@ -19,7 +19,9 @@ export async function recordScimUserTombstone(input: {
   externalId: string | null
   email: string | null
 }) {
-  const { organizationId, providerId, userId, externalId, email } = input
+  const { organizationId, providerId, userId } = input
+  const externalId = input.externalId?.trim() || null
+  const email = input.email?.trim().toLowerCase() || null
   await db
     .insert(ScimUserTombstoneTable)
     .values({
@@ -33,8 +35,8 @@ export async function recordScimUserTombstone(input: {
     })
     .onDuplicateKeyUpdate({
       set: {
-        externalId: sql`coalesce(${ScimUserTombstoneTable.externalId}, ${externalId})`,
-        email: sql`coalesce(${ScimUserTombstoneTable.email}, ${email})`,
+        externalId: sql`case when ${ScimUserTombstoneTable.externalId} regexp '[^[:space:]]' then ${ScimUserTombstoneTable.externalId} else ${externalId} end`,
+        email: sql`case when ${ScimUserTombstoneTable.email} regexp '[^[:space:]]' then ${ScimUserTombstoneTable.email} else ${email} end`,
       },
     })
 }
