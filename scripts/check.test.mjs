@@ -18,6 +18,7 @@ test("every check names a script that exists and says how to fix a failure", () 
 test("the checks CI requires are the commands pnpm check runs", () => {
   const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
   for (const command of [
+    "node --test packages/types/test/desktop-update-policy.test.ts",
     "node scripts/check-outbound-access.mjs",
     "node scripts/check-node-source-imports.mjs",
     "pnpm features:check",

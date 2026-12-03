@@ -319,6 +319,8 @@ jobs:
           pnpm --filter openwork-server build
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test the desktop update policy contract
+        run: node --test packages/types/test/desktop-update-policy.test.ts
       # These need the workspace's own packages, so they run here and not with the static checks.
       - name: Check private value rules, the card and the audit record
         run: >-
