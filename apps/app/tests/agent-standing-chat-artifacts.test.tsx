@@ -230,6 +230,8 @@ describe("personal agent standing-chat artifacts", () => {
     });
     const pane = () => container?.querySelector('[data-agent-desktop-panel="browser"]');
     expect(pane()).not.toBeNull();
+    expect(pane()?.querySelector("[data-remote-desktop-loading]")).not.toBeNull();
+    expect(pane()?.querySelector("[data-remote-desktop-loading-chrome]")).toBeNull();
     expect(pane()?.textContent).not.toContain("couldn't finish");
 
     await act(async () => root?.unmount());

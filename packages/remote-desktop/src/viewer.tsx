@@ -903,7 +903,7 @@ export function RemoteDesktopScreen({
         {!denied && !connected && snapshot ? (
           <img src={snapshot} alt="Last browser frame" className="pointer-events-none absolute inset-0 h-full w-full object-contain object-top" />
         ) : null}
-        {!connected && !snapshot ? <BrowserLoading toolbar={view === "browser" && !livePage} /> : null}
+        {!connected && !snapshot ? <BrowserLoading toolbar={!renderChrome && view === "browser" && !livePage} /> : null}
         <div
           ref={screen}
           className={`relative h-full w-full ${paused || error || denied ? "invisible" : ""}`}
@@ -1449,9 +1449,9 @@ function RebuildComputer({
 
 function BrowserLoading({ toolbar }: { toolbar: boolean }) {
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 flex flex-col bg-[var(--rd-surface)]">
+    <div aria-hidden data-remote-desktop-loading="" className="pointer-events-none absolute inset-0 flex flex-col bg-[var(--rd-surface)]">
       {toolbar ? (
-        <div className="shrink-0 bg-[var(--rd-bubble)] px-3 pt-2">
+        <div data-remote-desktop-loading-chrome="" className="shrink-0 bg-[var(--rd-bubble)] px-3 pt-2">
           <div className="h-7 w-40 rounded-t-lg bg-[var(--rd-surface)]" />
           <div className="-mx-3 flex h-10 items-center gap-3 border-b border-[var(--rd-hairline)] bg-[var(--rd-surface)] px-3">
             <div className="size-4 rounded-full bg-[var(--rd-chip)]" />
