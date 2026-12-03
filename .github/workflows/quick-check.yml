@@ -130,6 +130,7 @@ jobs:
           apps/desktop/electron/context-menu.test.mjs
           apps/desktop/electron/client-certificates.test.mjs
           apps/desktop/electron/desktop-analytics.test.mjs
+          apps/desktop/electron/computer-diagnostics.test.mjs
       - name: Check browser secret isolation, approval and redaction
         run: >-
           node --test
@@ -333,6 +334,7 @@ jobs:
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
           apps/desktop/electron/session-runner-computer-requests.test.mjs
+          apps/desktop/electron/computer-local-diagnostics.test.mjs
 
   windows-registry-contract:
     name: Native Windows update registry contract
