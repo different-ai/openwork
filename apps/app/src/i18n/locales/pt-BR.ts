@@ -640,6 +640,7 @@ export default {
   "settings.update_checking": "Verificando...",
   "settings.update_download_button": "Baixar",
   "settings.update_downloading": "Baixando...",
+  "settings.update_downloading_short": "Baixando…",
   "settings.update_install_button": "Instalar e Reiniciar",
   "settings.update_last_checked": "Última verificação {time}",
   "settings.update_published": "Publicado em {date}",

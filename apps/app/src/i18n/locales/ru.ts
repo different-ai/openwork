@@ -748,6 +748,7 @@ export default {
   "settings.update_checking": "Проверка...",
   "settings.update_download_button": "Скачать",
   "settings.update_downloading": "Скачивание...",
+  "settings.update_downloading_short": "Скачивание…",
   "settings.update_install_button": "Установить и перезапустить",
   "settings.update_last_checked": "Последняя проверка {time}",
   "settings.update_published": "Опубликовано {date}",
