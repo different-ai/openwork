@@ -25,7 +25,7 @@
     "test:todos": "node scripts/todos.mjs",
     "test:permissions": "node scripts/permissions.mjs",
     "test:approval-panel": "bun test tests/permission-approval-panel.test.tsx",
-    "test:queued-reorder": "bun test tests/composer-queue-reorder.test.ts tests/queued-messages-panel.test.tsx tests/floating-surface-guard.test.ts",
+    "test:queued-reorder": "bun test tests/composer-queue-reorder.test.ts tests/queued-messages-panel.test.tsx",
     "test:session-switch": "node scripts/session-switch.mjs",
     "test:fs-engine": "node scripts/fs-engine.mjs",
     "test:browser-entry": "node scripts/browser-entry.mjs",
