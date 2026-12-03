@@ -169,53 +169,47 @@ notifications with method `openwork/ui`:
 - Helper → host: `{kind: "state", id, phase, appName, appID, pid, windowTitle,
   task, mode, status, canContinue, cause?}` where `phase` is `working`, `paused` or `closed`;
   `{kind: "frame", id, sequence, capturedAt, width, height, mimeType, data}`
-  watch frames (PNG, at most 5 per second, only while the host is watching and
-  the agent is working); `{kind: "input", id, sequence, action, phase, at, x?, y?}`
+  live view frames (JPEG, at most 8 per second, only while the host is watching
+  and the agent is working); `{kind: "input", id, sequence, action, phase, at, x?, y?}`
   for each dispatched input.
 - Host → helper: `{id, action}` with `action` one of `takeover`, `resume`, `stop`, or `watch` (plus
-  `visible` for watch frames, and `following` and `beside`, below). Messages for another `id` are ignored. `resume` only works while
+  `visible` for live view frames). Messages for another `id` are ignored. `resume` only works while
   the session is paused and Continue is allowed.
 
-## Following the person's attention
+## Working in the background
 
-On This Mac a session follows the person's attention, so neither interrupts the
-other. The desktop reports each chat that is on screen in a visible OpenWork
-window (`computerFollow`, held for a second so quick thread switches do not
-flip it); the broker passes it to that chat's helpers as `following` on
-`computer_open_session` and on later `watch` messages. While the person
-follows, control steps work in front: the app comes forward, and on the first
-look and each time they come back to the chat the window is put
-`beside_openwork` once, then put back when the session closes, as after
-`arrange`. A window the person moved or resized, or the agent arranged itself,
-stays where it is for the rest of the session, and with several of the chat's
-apps open (`beside: false`) the agent arranges them. Otherwise the session
-uses background delivery and never raises its window; a step that needs the
-front waits for a gap in the person's input and hands the front back, also when
-it took it from OpenWork. Another app brought in front, or the agent's window
-minimized, counts as not following until the person is back in OpenWork. Each
-receipt's `desktop.followed` says which mode the step ran in. Other computers
-get neither argument.
+On This Mac a control session works in the background whether or not the person
+watches its chat: its app opens behind their work, its window is never raised,
+moved or resized for them, and they follow along in the chat's live view. A step
+that needs the front takes it for that step only, after a gap in the person's
+input, and hands it back when the step ends, OpenWork included:
 
-A subagent's helpers follow when the person watches its chat, or the
-subagent's own thread. Then every agent of the chat works in view and they take
-turns at the keyboard and pointer, one whole call at a time, as one chat's
-apps do. With apps of more than one agent open, none goes `beside_openwork` on
-its own. When the person moves to another thread, every agent's helper hears it
-and goes back to background delivery, where they act at the same time.
+- Command shortcuts the app's menus do not list. One the menus list, such as
+  Command-A, -Z, -F or -S, runs as that menu command, with or without a focused field.
+- Clicks with modifier keys, hover, drags and coordinate right-clicks
+  (`show_menu` on an observed ref opens a control's menu in the background).
+- Keys to an app that would not take them in the background (`keysNeedFront`),
+  and to Chromium, Electron and Catalyst apps where macOS cannot sign them.
+- A file panel, drawn by another process, and an open menu. The app's own
+  sheets, dialogs and windows work in the background like the session's window.
+- After the person brought other work in front during a coordinate step, the
+  next look and act take the front once (`frontForRetry`), then the session is
+  back in the background.
 
-With two or more agents of a watched chat working in apps, the chat owns one
-stage. The broker gives each agent's window a tile, in the order the apps
-opened, as `stage_slot` and `stage_count` on `computer_open_session` and `watch`
-(`stage_count: 0` clears it), and sends the new stage to every helper when an
-agent opens or closes an app. Each helper moves only its own window, at its next
-look, to its tile on the screen OpenWork is on (`WindowArrangement.stage`):
-OpenWork keeps its column (the room beside it when that is half the screen or
-more, otherwise a third on its side) and the windows tile the rest, two side by
-side, three as one large beside two stacked, four or more as a grid of two rows.
-As with `beside_openwork`, a window the person moved or resized, or the agent
-arranged itself, leaves the stage for the rest of its session, and closing the
-session puts the window back. Out of view nothing is staged; one agent alone
-keeps `beside_openwork`.
+Blender, game engines and Qt, wxWidgets or Tk apps take only real input and
+work in front for the whole session.
+
+## Live view
+
+While the host watches (`watch` with `visible: true`, renewed at least every
+1.5 s), the helper sends the window about 8 times a second, also while a tool
+call runs. A frame reads nothing from the window: it is masked with the
+protected fields of the session's last complete accessibility read, at most 1 s
+old (`LiveView.maskAge`), taken while the window stood where it is now; a read
+that finishes during the capture adds its masks too. Between the agent's steps
+the live view makes that read itself, at most once per second. Without a recent
+complete read, or after the window moved, no frame is sent. The agent's own
+screenshots keep their two fresh reads around each capture.
 
 ## Presence
 
@@ -247,10 +241,14 @@ recordings show the cursor, frame and pill for demos. OpenWork sets it from
 Settings → Advanced → Show computer use in screen recordings (or when it was
 launched with the same variable); the agent's screenshots capture only the selected window either
 way. The frame and cursor ignore the mouse, and the pill never activates the
-helper. In a background session the frame and
-cursor sit just above the selected window instead of above every window, so a
-window the person brings in front covers them too; the pill stays on top so
-Take over and Stop are always reachable.
+helper. The frame, cursor and pill sit just above the window the agent works in
+(a dialog it works in, or the window under an open menu) instead of above every
+window, so a window the person brings in front covers them too, and they follow
+the session into dialogs and windows the app puts in place of its own. While
+that window is off screen they leave the screen too, and only the pill stays, in
+the screen's corner, with Take over and Stop. OpenWork's menu bar item and chat
+panel always offer them as well. `scripts/presence-lab/run.sh` drives presence
+over a real window without OpenWork and checks where macOS stacks it.
 
 The Mac is shared with the person. A control session takes the front only for
 the moment it acts and waits for a gap in their typing first: 0.2 s without a

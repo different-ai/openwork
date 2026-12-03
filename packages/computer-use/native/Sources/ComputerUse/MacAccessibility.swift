@@ -415,6 +415,11 @@ enum ChromiumAccessibility {
 
 @MainActor
 final class MacAccessibility {
+    /// The protected fields the last read of a window found: what the live view masks with.
+    private(set) var lastScan: PrivacyScan?
+    /// The capture handle of the live view's window, kept between frames.
+    private var liveWindow: SCWindow?
+
     func windows(_ app: AppIdentity) async throws -> [WindowTarget] {
         try requirePermissions()
         try app.validate()
@@ -553,7 +558,50 @@ final class MacAccessibility {
                 return try self.checkedElement(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute, budget)
             },
             checkBudget: { try budget.check() })
-        return try await AXTreeScan.run(target.element, reader: reader, check: check)
+        let bounds = PrivacyScan.bounds(of: target.id)
+        let state = try await AXTreeScan.run(target.element, reader: reader, check: check)
+        if let bounds, bounds == PrivacyScan.bounds(of: target.id) {
+            lastScan = PrivacyScan(window: target.id, bounds: bounds, masks: state.protectedFrames,
+                complete: (try? state.requireCapture()) != nil, at: ProcessInfo.processInfo.systemUptime)
+        }
+        return state
+    }
+
+    /// One frame of the live view: the window as it is now, masked with the protected fields
+    /// of its last read when that read is at most `maxAge` old and the window has not moved
+    /// since. Reads nothing else from the window, so it never slows the agent's own steps.
+    func liveFrame(target: WindowTarget, app: AppIdentity, maxAge: TimeInterval, maxLongSide: CGFloat = 1280,
+                   check: () throws -> Void = {}) async throws -> (Data, Int, Int, Int64) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let scan = lastScan, scan.fits(target.id, now: now, maxAge: maxAge) else { throw PrivacyScan.stale }
+        guard let bounds = PrivacyScan.bounds(of: target.id), bounds == scan.bounds else { throw PrivacyScan.stale }
+        try check()
+        if liveWindow?.windowID != target.id {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            try check()
+            liveWindow = content.windows.first { $0.windowID == target.id && $0.owningApplication?.processID == app.pid }
+        }
+        guard let window = liveWindow else { throw UseError("window_unavailable", "The window is not on screen.", next: "observe") }
+        let config = SCStreamConfiguration()
+        let ratio = min(1, maxLongSide / max(bounds.width, bounds.height))
+        config.width = max(1, Int(bounds.width * ratio)); config.height = max(1, Int(bounds.height * ratio))
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        let image: CGImage
+        do { image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config) }
+        catch { liveWindow = nil; throw error }
+        let capturedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        try check()
+        // A read that finished meanwhile may have found another field: mask both. A window that
+        // moved meanwhile has masks in the wrong place: no frame.
+        guard PrivacyScan.bounds(of: target.id) == bounds, let latest = lastScan, latest.window == target.id, latest.complete,
+              latest.bounds == bounds else { throw PrivacyScan.stale }
+        let masks = CaptureMasks.during(before: scan.masks, after: latest.masks)
+        guard let redacted = WindowImage.redacted(image, captured: bounds, protectedFrames: masks),
+              let data = NSBitmapImageRep(cgImage: redacted).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else {
+            throw UseError("capture_failed", "Could not encode this window.", next: "observe")
+        }
+        return (data, redacted.width, redacted.height, capturedAt)
     }
 
     func validateRecord(_ record: ElementRecord, target: WindowTarget) throws {
