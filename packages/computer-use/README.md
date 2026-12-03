@@ -248,7 +248,8 @@ the session into dialogs and windows the app puts in place of its own. While
 that window is off screen they leave the screen too, and only the pill stays, in
 the screen's corner, with Take over and Stop. OpenWork's menu bar item and chat
 panel always offer them as well. `scripts/presence-lab/run.sh` drives presence
-over a real window without OpenWork and checks where macOS stacks it.
+without OpenWork and checks where macOS stacks it, over invisible windows of its
+own, so it never activates an app or covers the person's work.
 
 The Mac is shared with the person. A control session takes the front only for
 the moment it acts and waits for a gap in their typing first: 0.2 s without a
