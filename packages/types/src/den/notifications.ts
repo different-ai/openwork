@@ -60,7 +60,10 @@ export const sendNotificationResponseSchema = z.object({
 }).meta({ ref: "SendNotificationResponse" })
 export type SendNotificationResponse = z.infer<typeof sendNotificationResponseSchema>
 
-export const notificationListSchema = z.object({ notifications: z.array(notificationSchema) }).meta({ ref: "NotificationList" })
+export const notificationListSchema = z.object({
+  notifications: z.array(notificationSchema),
+  nextCursor: z.string().nullable().optional().describe("Pass as cursor to fetch the next page; null on the last page."),
+}).meta({ ref: "NotificationList" })
 export type NotificationList = z.infer<typeof notificationListSchema>
 
 export const claimNotificationResponseSchema = z.object({

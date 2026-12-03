@@ -25,6 +25,7 @@ import {
   notFoundSchema,
   unauthorizedSchema,
 } from "../../openapi.js"
+import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
 import { ensureFreshPrivilegedSession } from "../../privileged-session.js"
 import { listMyOrgSecrets, listOrgSecretActivity, setMyOrgSecretRule, useOrgSecret } from "../../secrets/use.js"
 import type { OrgRouteVariables } from "./shared.js"
@@ -113,17 +114,19 @@ const activityEntrySchema = z
   .meta({ ref: "OrganizationSecretActivityEntry" })
 
 const activityResponseSchema = z
-  .object({ activity: z.array(activityEntrySchema) })
+  .object({ activity: z.array(activityEntrySchema), nextCursor: nextCursorSchema })
   .meta({ ref: "OrganizationSecretActivityResponse" })
 
 const activityQuerySchema = z.object({
   secret: z.string().trim().min(1).max(128).optional(),
   memberId: denTypeIdSchema("member").optional(),
+  cursor: keysetCursorQuerySchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 })
 
 const myActivityQuerySchema = z.object({
   secret: z.string().trim().min(1).max(128).optional(),
+  cursor: keysetCursorQuerySchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 })
 
@@ -191,9 +194,10 @@ export function registerMyOrgSecretRoutes<T extends { Variables: OrgRouteVariabl
         secretIdOrName: query.secret,
         memberId: context.currentMember.id,
         limit: query.limit,
+        cursor: query.cursor,
       })
       if (!outcome.ok) return c.json({ error: outcome.failure.error, message: outcome.failure.message }, outcome.failure.status)
-      return c.json({ activity: outcome.activity })
+      return c.json({ activity: outcome.activity, nextCursor: outcome.nextCursor })
     },
   )
 
@@ -309,9 +313,10 @@ export function registerMyOrgSecretRoutes<T extends { Variables: OrgRouteVariabl
         secretIdOrName: query.secret,
         memberId: query.memberId,
         limit: query.limit,
+        cursor: query.cursor,
       })
       if (!outcome.ok) return c.json({ error: outcome.failure.error, message: outcome.failure.message }, outcome.failure.status)
-      return c.json({ activity: outcome.activity })
+      return c.json({ activity: outcome.activity, nextCursor: outcome.nextCursor })
     },
   )
 }
