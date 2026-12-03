@@ -68,6 +68,7 @@ export function registerAdminOpportunityAccountRoutes<T extends { Variables: Aut
     404: jsonResponse("Organization not found.", notFoundSchema),
   }
   app.post("/v1/admin/opportunities/accounts/:organizationId/actions", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Record a sales follow-up step",
     description: "Platform-admin-only. Appends what happened (reviewed, contacted, reply, meeting, note, closed, dismissed or reopened) and sets the next action, owner and UTC follow-up date in one idempotent request. Never sends a message, changes the organization or writes to its audit log.",
     responses: { 200: jsonResponse("Step recorded, or the original retry returned.", z.object({ ok: z.literal(true), actionId: z.string() })), ...errors },

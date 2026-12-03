@@ -10,7 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ServiceMark } from "@/components/ui/service-mark"
 import { connectionFromChatToolPart } from "@/components/tools/error-attribution"
 import { useChatToolReconnect, type ChatToolReconnectCallbacks } from "@/components/tools/use-chat-tool-reconnect"
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import { useOptionalMessageList } from "./message-list-provider"
 
 type ConnectionActionType = NonNullable<ConnectionActionPayload["action"]>["type"]

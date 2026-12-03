@@ -79,6 +79,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.get(
     "/v1/org/workbot-settings/teams",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get Workbot settings per team",
       description:
@@ -102,6 +103,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.put(
     "/v1/org/workbot-settings/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set a team's Workbot settings",
       description:
@@ -142,6 +144,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.get(
     "/v1/org/workbot-settings/teams/:teamId/agent",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the settings for a team's members' agents",
       description:
@@ -174,6 +177,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.get(
     "/v1/org/workbot-settings/teams/:teamId/agent/sources/:connectionId/tools",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the tools a team's members' agents may use on a connection",
       description:
@@ -210,6 +214,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.put(
     "/v1/org/workbot-settings/teams/:teamId/agent",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Change the settings for a team's members' agents",
       description:
@@ -257,6 +262,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.put(
     "/v1/org/workbot-settings/everyone",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set Workbot settings for everyone",
       description:

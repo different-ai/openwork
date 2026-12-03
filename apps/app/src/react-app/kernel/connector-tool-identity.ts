@@ -11,11 +11,12 @@ import {
 import { getMcpServerName, MCP_QUICK_CONNECT } from "@/app/constants";
 import type { DenExternalMcpConnection } from "@/app/lib/den";
 import type { McpServerEntry } from "@/app/types";
-import { CONNECT_DIRECT_MCP_SERVER_NAME_PREFIX } from "./cloud-mcp-user-state";
 import {
   resolveExtensionIconSrc,
   resolveExtensionIconUrl,
 } from "@/react-app/design-system/extension-icon-src";
+
+export const CONNECT_DIRECT_MCP_SERVER_NAME_PREFIX = "openwork-direct-";
 
 export type ConnectorToolIdentity = {
   id: string;

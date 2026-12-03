@@ -4,8 +4,9 @@ This page records the conventions the Den API (`ee/apps/den-api`) follows and
 how each one is enforced. The local build contract is
 `packages/docs/openapi.json`, generated from `describeRoute()` metadata and Zod
 schemas by `pnpm api:snapshot`; `pnpm api:lint` runs the Spectral ruleset in
-`.spectral.yaml`, and the **API Contract** workflow runs both on every pull
-request that touches the API.
+`.spectral.yaml`. The **Quick check** (`den-quick`) runs `api:snapshot` and
+`api:lint` on every pull request touching Den API or Spectral inputs, and the
+**API Contract** workflow regenerates the full contract and SDK on `dev` pushes.
 
 The document is also consumed at runtime: `src/mcp/catalog.ts` derives the MCP
 `search_capabilities` catalog from it, so summaries, descriptions, tags and
@@ -96,6 +97,19 @@ Enforced by `ow-operation-security` (error). The runtime guards themselves are
 covered by `test/route-guard-policy.test.ts` and
 `test/route-access-policy.test.ts`; the OpenAPI declaration must describe them,
 never replace them.
+
+### MCP exposure
+
+Set `"x-mcp": true` to expose an operation to MCP or `"x-mcp": false` to keep it
+out. An optional `"x-mcp-reason"` string can explain the decision.
+TypeScript leaves `x-mcp` optional, but Spectral (`ow-operation-x-mcp`) and
+`test/api/mcp-policy.api.test.ts` enforce explicit declarations on the published
+and full live contracts respectively, so routes that refuse MCP inline or in
+wildcard middleware must still declare `"x-mcp": false`.
+
+Keep session-only routes and routes that require private secret input out of
+MCP. For an MCP mutation in a new OpenWork domain, classify the domain in
+`src/personal-agents/openwork-operation-policy.ts`.
 
 ### Responses
 

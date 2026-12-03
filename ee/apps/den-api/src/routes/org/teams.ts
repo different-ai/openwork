@@ -504,7 +504,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
 
   app.get(
     "/v1/teams/by-key/:externalKey",
-    describeRoute({ tags: ["Teams"], summary: "Read teams by stable key", description: "Reads the team identified by the stable externalKey assigned through declarative provisioning.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Teams"], summary: "Read teams by stable key", description: "Reads the team identified by the stable externalKey assigned through declarative provisioning.", responses: {
       200: jsonResponse("Resource configuration.", teamResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -523,7 +523,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
 
   app.get(
     "/v1/teams/:teamId",
-    describeRoute({ tags: ["Teams"], summary: "Read teams by id", description: "Reads a single team by id.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Teams"], summary: "Read teams by id", description: "Reads a single team by id.", responses: {
       200: jsonResponse("Resource configuration.", teamResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -543,6 +543,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.put(
     "/v1/teams/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Apply teams by stable key",
       description: "Creates or replaces an organization-scoped resource. Names do not identify resources; existing unkeyed resources are never adopted automatically. Assignments are replaced. Omitted write-only secrets are preserved. Concurrent writes are last-write-wins; conditional headers are not supported on this route.",
@@ -580,6 +581,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/teams/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Delete teams by stable key",
       description: "Deletes the team identified by its stable externalKey. Idempotent: deleting a key that does not exist is reported as already removed.",
@@ -603,6 +605,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/teams",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Create team",
       description: "Creates a team inside an organization and can optionally attach existing organization members to it.",
@@ -622,6 +625,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Update team",
       description: "Updates a team's name and-or membership list within an organization.",
@@ -642,6 +646,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Delete team",
       description: "Deletes a team and removes its related team-membership records.",

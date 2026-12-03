@@ -3,6 +3,7 @@ import { OrganizationTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { readOrganizationAutomationSettings } from "@openwork/types/den/automation-settings"
 import { desktopAppRestrictionsSchema, normalizeDesktopAppRestrictions } from "@openwork/types/den/desktop-app-restrictions"
+import { desktopUpdateModeSchema } from "@openwork/types/den/desktop-policies"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { z } from "zod"
 import { normalizeOrganizationMetadata } from "../../organization-limits.js"
@@ -21,6 +22,7 @@ const NATURAL_KEY = "organization"
 const generalSpecSchema = z.object({
   allowedEmailDomains: z.array(z.string().min(1).max(255)).max(100).nullable(),
   allowedDesktopVersions: z.array(z.string().min(1).max(32)).max(200).nullable(),
+  desktopUpdateMode: desktopUpdateModeSchema.optional(),
   automations: z.object({ desktop: z.boolean(), cloud: z.boolean() }).strict(),
   desktopAppRestrictions: desktopAppRestrictionsSchema.strict(),
 }).strict()
@@ -56,6 +58,7 @@ async function readSpec(ctx: ConfigAreaContext): Promise<GeneralSpec> {
   return {
     allowedEmailDomains: sortedOrNull(normalizeAllowedEmailDomains(storedDomains).domains),
     allowedDesktopVersions: sortedOrNull(metadata.allowedDesktopVersions),
+    desktopUpdateMode: metadata.desktopUpdateMode === "managed" ? "managed" : "in_app",
     automations: readOrganizationAutomationSettings(row.metadata),
     desktopAppRestrictions: normalizeDesktopAppRestrictions(row.desktopAppRestrictions),
   }
@@ -97,8 +100,15 @@ export const settingsGeneralArea = defineConfigArea({
 
       const domainsChange = inScope("allowedEmailDomains") && !sameList(current.allowedEmailDomains, next.allowedEmailDomains)
       const versionsChange = inScope("allowedDesktopVersions") && !sameList(current.allowedDesktopVersions, next.allowedDesktopVersions)
-      if (domainsChange || versionsChange) {
+      const mode = next.desktopUpdateMode
+      const modeChange = mode !== undefined && inScope("desktopUpdateMode") && mode !== current.desktopUpdateMode
+      if (domainsChange || versionsChange || modeChange) {
         const { c, payload } = await configRouteContext(ctx)
+        if (modeChange) {
+          await log.run({ action: "set", target: "desktopUpdateMode", detail: mode }, async () => {
+            await expectRouteOk(await updateOrganizationAction(c, payload, { desktopUpdateMode: mode }), "Update desktop update mode")
+          })
+        }
         if (domainsChange) {
           await log.run({ action: "set", target: "allowedEmailDomains", detail: next.allowedEmailDomains?.join(", ") ?? "anyone" }, async () => {
             await expectRouteOk(await updateOrganizationAction(c, payload, { allowedEmailDomains: next.allowedEmailDomains }), "Update allowed email domains")

@@ -26,7 +26,7 @@ const errors = {
 }
 
 function describe(options: DescribeRouteOptions & { "x-mcp"?: true }) {
-  return describeRoute({ tags: ["Notifications"], ...options })
+  return describeRoute({ "x-mcp": false, tags: ["Notifications"], ...options })
 }
 
 function scopeOf(context: NonNullable<OrgRouteVariables["organizationContext"]>) {

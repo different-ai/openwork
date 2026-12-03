@@ -18,6 +18,13 @@ export function bodyCarriesSecret(body: unknown, fields: readonly string[]): boo
 
 export type RefuseMachineSecretsOptions = {
   allowApiKeys?: boolean | ((apiKey: DenApiKeySession) => boolean)
+  requiredByValidation?: boolean
+}
+
+const machineSecretGuards = new WeakMap<object, { fields: readonly string[]; required: boolean }>()
+
+export function machineSecretGuard(handler: object) {
+  return machineSecretGuards.get(handler)
 }
 
 function apiKeyAllowed(apiKey: DenApiKeySession, allow: RefuseMachineSecretsOptions["allowApiKeys"]): boolean {
@@ -25,7 +32,7 @@ function apiKeyAllowed(apiKey: DenApiKeySession, allow: RefuseMachineSecretsOpti
 }
 
 export function refuseMachineSecrets(fields: readonly string[], options: RefuseMachineSecretsOptions = {}): MiddlewareHandler<{ Variables: Partial<AuthContextVariables & OrganizationContextVariables> }> {
-  return async (c, next) => {
+  const guard: MiddlewareHandler<{ Variables: Partial<AuthContextVariables & OrganizationContextVariables> }> = async (c, next) => {
     const agent = c.get("session")?.id === "mcp_internal"
     const key = c.get("apiKey")
     const apiKey = Boolean(key) && !(key && apiKeyAllowed(key, options.allowApiKeys))
@@ -34,4 +41,6 @@ export function refuseMachineSecrets(fields: readonly string[], options: RefuseM
     if (!bodyCarriesSecret(body, fields)) return next()
     return c.json(SECURE_ENTRY_REQUIRED, 400)
   }
+  machineSecretGuards.set(guard, { fields, required: options.requiredByValidation === true })
+  return guard
 }
