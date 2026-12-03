@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, test } from "node:test"
+import { after, mock, test } from "node:test"
 import { automationDetailSchema } from "@openwork/types/automations"
 import {
   personalAgentAdminItemSchema,
@@ -27,7 +27,10 @@ const den = await bootDen({ env: {
   DEN_HEADLESS_RUNNER_URL: runner.url,
   DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters",
 } })
-after(async () => { await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
+const { automationRepository: fixtureRepository } = await import("../../src/automations/repository.js")
+// Exercise durable admission and explicit worker claims without racing the inline cloud dispatcher.
+const inlineDispatch = mock.method(fixtureRepository, "cloudRunTarget", async () => null)
+after(async () => { inlineDispatch.mock.restore(); await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
 const { env } = await import("../../src/env.js")
 assert.equal(env.features.deployment, "cloud", "Personal agent admin tests require cloud deployment")
 
