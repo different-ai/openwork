@@ -1,7 +1,8 @@
 import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
-import type { GatewayModelAuthorization } from "@/app/types";
+import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
+import type { DispatchAction } from "@/components/chat/message-list-provider";
 import type { UIMessage } from "ai";
-import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, type AutoAccessWall } from "@/app/lib/inference-access";
+import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, canRetryAutoAccessWall, type AutoAccessWall } from "@/app/lib/inference-access";
 import { parseGatewayUsageError, gatewayUsageErrorEvidenceSchema, type GatewayUsageErrorEvidence } from "../../cloud/gateway-usage-state";
 import { openWorkModelsLimitSchema, parseOpenWorkModelsLimitError, type OpenWorkModelsLimit } from "../../cloud/usage-limit-state";
 
@@ -405,10 +406,58 @@ export function looksLikeRawErrorText(text: string): boolean {
     || /[{}[\]<>]|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\bE[A-Z]{4,}\b|\b(?:HTTP|status(?: code)?):?\s*[45]\d\d\b|\bat \S+:\d+/.test(text);
 }
 
-function errorRecoveryPrompt(kind: OpencodeSessionErrorKind) {
-  return kind === "aborted" || kind === "provider-timeout" || kind === "provider-incomplete" || kind === "provider-unavailable" || kind === "network-unavailable" || kind === "provider-unreachable" || kind === "provider-connection-dropped" || kind === "model-unavailable" || kind === "rate-limited" || kind === "output-invalid"
-    ? interruptedTaskRecoveryPrompt
-    : null;
+export function isSessionInterruption(kind?: OpencodeSessionErrorKind) {
+  return kind === "aborted" || kind === "provider-timeout" || kind === "provider-incomplete";
+}
+
+export function sessionErrorRemediationFirst(kind: OpencodeSessionErrorKind): boolean {
+  return kind !== "rate-limited" && kind !== "provider-unavailable" && kind !== "provider-unreachable";
+}
+
+function allowsRecoveryPrompt(kind: OpencodeSessionErrorKind, wall?: AutoAccessWall): boolean {
+  return kind !== "session-group-assignment" && (!wall || canRetryAutoAccessWall(wall));
+}
+
+export function latestSessionErrorMessage(messages: readonly UIMessage[]): UIMessage | undefined {
+  const latest = messages.findLast((message) => message.role === "user" || message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX));
+  return latest?.role === "assistant" ? latest : undefined;
+}
+
+export function legacyGatewaySelectionError(text: string) {
+  return text.includes("gateway_selection_required") ? presentOpencodeSessionError(text) : null;
+}
+
+type SessionErrorAction = { label: string; testId?: string } & (
+  { target: "model" } | { target: "connection"; request: DispatchAction }
+);
+
+export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessionErrorPresentation): SessionErrorAction | null {
+  switch (kind) {
+    case "gateway-selection-required":
+      return { label: "Choose group and credential set", testId: "session-error-gateway-selection", target: "model" };
+    case "gateway-auth-required":
+    case "provider-credentials":
+    case "free-model-limit":
+      return {
+        label: "Connect", testId: "session-error-gateway-connect", target: "connection",
+        request: gatewayAuthorization ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
+          : { target: "settings", action: "open", section: "providers" },
+      };
+    case "provider-access-denied":
+    case "provider-unavailable":
+    case "provider-unreachable":
+    case "model-unavailable":
+    case "rate-limited":
+    case "gateway-usage-limit":
+    case "gateway-provider-authentication-failed":
+    case "gateway-provider-permission-denied":
+    case "sandbox-trial-ended":
+    case "conversation-too-long":
+    case "attachment-unsupported":
+      return { label: "Change model", target: "model" };
+    default:
+      return null;
+  }
 }
 
 function withAttachmentRecoveryHint(text: string) {
@@ -563,7 +612,7 @@ export function presentOpencodeSessionError(
   const wall = autoAccessWallFromError(error);
   if (wall) {
     const copy = autoWallCopy(wall, true);
-    return { kind: "generic", title: copy.title, description: copy.detail, technicalDetails: "", recoveryPrompt: null, autoAccessWall: wall };
+    return { kind: "generic", title: copy.title, description: copy.detail, technicalDetails: "", recoveryPrompt: allowsRecoveryPrompt("generic", wall) ? interruptedTaskRecoveryPrompt : null, autoAccessWall: wall };
   }
   const fields = sessionErrorFields(error, fallback);
   const gatewayAuth = detectGatewayAuthRequired(error, fields);
@@ -588,7 +637,7 @@ export function presentOpencodeSessionError(
       ?? (kind === "config-invalid" ? describeOpencodeConfigError(error) ?? fields.message : null)
       ?? (unexpected ? UNEXPECTED_STOP_DESCRIPTION : errorDescription(kind, gatewayAuth)),
     technicalDetails: kind === "gateway-selection-required" ? "Error code: gateway_selection_required\nStatus: 409" : gatewayAuth ? "Error code: openwork_auth_required\nStatus: 401" : technicalErrorDetails(error, fallback, fields),
-    recoveryPrompt: unexpected ? interruptedTaskRecoveryPrompt : errorRecoveryPrompt(kind),
+    recoveryPrompt: allowsRecoveryPrompt(kind) ? interruptedTaskRecoveryPrompt : null,
     ...(gatewayAuth ? { connectUrl: null } : {}),
     ...(authorization ? { gatewayAuthorization: authorization } : {}),
     ...(gatewayUsage ? { gatewayUsage, providerId: fields.provider } : {}),
@@ -630,5 +679,7 @@ export function sessionErrorPresentationFromUIMessage(message: UIMessage): Openc
   if (candidate.gatewayAuthorization !== undefined) {
     candidate.gatewayAuthorization = readGatewayAuthorization(candidate.gatewayAuthorization?.cloudProviderId, candidate.gatewayAuthorization?.credentialSetId);
   }
+  candidate.recoveryPrompt = allowsRecoveryPrompt(candidate.kind, candidate.autoAccessWall)
+    ? candidate.recoveryPrompt ?? interruptedTaskRecoveryPrompt : null;
   return candidate as OpencodeSessionErrorPresentation;
 }

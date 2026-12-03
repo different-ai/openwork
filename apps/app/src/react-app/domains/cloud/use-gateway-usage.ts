@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createDenClient, denOriginComparisonKey } from "@/app/lib/den";
 import { readGatewayUsageScope as readScope, subscribeGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { useDenAuth } from "./den-auth-provider";
-import { allGatewayUsageBuckets, corroboratesGatewayUsageError, gatewayUsageResetDelay, gatewayUsageQueryPrefix, type GatewayUsageErrorEvidence } from "./gateway-usage-state";
+import { allGatewayUsageBuckets, gatewayUsageResetDelay, gatewayUsageQueryPrefix } from "./gateway-usage-state";
 import { refreshGatewayUsageAfterCompletion } from "./gateway-usage-refresh";
 import type { GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
 function subscribeScope(listener: () => void) {
@@ -19,29 +19,6 @@ function subscribeScope(listener: () => void) {
     }
     listener();
   });
-}
-
-const handledGatewayErrorKeys = new Set<string>();
-
-export function useGatewayUsageErrorHandled(input: {
-  scopeKey: string;
-  sessionOwner: string;
-  errorKey: string | null;
-  gatewaySelected: boolean;
-  evidence: GatewayUsageErrorEvidence | null;
-  rateLimited?: boolean;
-  status?: GatewayUsageStatus;
-}) {
-  const bare = !input.evidence && input.rateLimited === true;
-  const key = input.evidence || bare ? JSON.stringify([input.scopeKey, input.sessionOwner, input.errorKey, input.evidence ?? "rate-limited"]) : null;
-  const corroborated = input.gatewaySelected && (bare ? input.status?.state === "blocked" : corroboratesGatewayUsageError(input.evidence, input.status));
-  const [, setHandled] = useState(0);
-  useEffect(() => {
-    if (!corroborated || !key || handledGatewayErrorKeys.has(key)) return;
-    handledGatewayErrorKeys.add(key);
-    setHandled((count) => count + 1);
-  }, [corroborated, key]);
-  return input.gatewaySelected && key !== null && (corroborated || handledGatewayErrorKeys.has(key));
 }
 
 export function useGatewayUsage(requested: boolean, panelOpen = false, refreshKey?: string, settled = false, providerScope?: number | null) {
