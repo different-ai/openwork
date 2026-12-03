@@ -203,8 +203,20 @@ type AssistantRenderGroup =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string; isStreaming: boolean; durationMs?: number | null }
   | { kind: "file"; part: FileUIPart }
-  | { kind: "tool"; part: ToolUIPart | DynamicToolUIPart }
+  | { kind: "tool"; part: ToolUIPart | DynamicToolUIPart; repeat?: number }
   | { kind: "tool-aggregate"; parts: (ToolUIPart | DynamicToolUIPart)[]; thoughts: AggregateThought[] }
+
+function inputName(input: unknown): string | null {
+  return typeof input === "object" && input !== null && "name" in input && typeof input.name === "string" ? input.name : null
+}
+
+export function sameFailure(left: ToolUIPart | DynamicToolUIPart, right: ToolUIPart | DynamicToolUIPart): boolean {
+  return left.type === "dynamic-tool" && right.type === "dynamic-tool"
+    && left.state === "output-error" && right.state === "output-error"
+    && left.toolName === right.toolName
+    && inputName(left.input) === inputName(right.input)
+    && left.errorText.trim() === right.errorText.trim()
+}
 
 export function getAggregateOnlyParts(
   message: UIMessage,
@@ -341,6 +353,12 @@ export function getAssistantRenderGroups(
         } else {
           groups.push({ kind: "tool-aggregate", parts: [part], thoughts: [] })
         }
+        continue
+      }
+      const previous = groups.at(-1)
+      if (previous?.kind === "tool" && sameFailure(previous.part, part)) {
+        previous.part = part
+        previous.repeat = (previous.repeat ?? 1) + 1
         continue
       }
       groups.push({ kind: "tool", part })

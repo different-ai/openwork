@@ -248,6 +248,7 @@ function sessionErrorKind(
     return "provider-timeout";
   }
   if (/upstream_(?:incomplete|interrupted|malformed_stream|malformed_response|timeout)|connection reset by server/i.test(searchable)) return "provider-incomplete";
+  if (/stream idle timeout|no chunks received|(?:response|stream) stalled|response stopped arriving|connection (?:lost|closed) mid-response/i.test(searchable)) return "provider-incomplete";
   if (/^Decode error \(\d{3} [A-Z]+ /i.test(message ?? "")) return "provider-incomplete";
   if (responseBody?.includes("FreeUsageLimitError") || message?.includes("FreeUsageLimitError")) {
     return "free-model-limit";
@@ -393,6 +394,15 @@ function detectGatewayProviderAuthFailure(fields: ReturnType<typeof sessionError
     } catch {}
   }
   return null;
+}
+
+export const UNEXPECTED_STOP_TITLE = "The task stopped before it finished";
+const UNEXPECTED_STOP_DESCRIPTION = "Try again. Check any completed steps before continuing.";
+
+export function looksLikeRawErrorText(text: string): boolean {
+  return text.length > 200
+    || /^(?:API Error|Error|[A-Z][A-Za-z]*(?:Error|Exception))\b/.test(text)
+    || /[{}[\]<>]|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\bE[A-Z]{4,}\b|\b(?:HTTP|status(?: code)?):?\s*[45]\d\d\b|\bat \S+:\d+/.test(text);
 }
 
 function errorRecoveryPrompt(kind: OpencodeSessionErrorKind) {
@@ -566,18 +576,19 @@ export function presentOpencodeSessionError(
   const fallbackTitle = normalizeSessionError(fields.message ?? defaultErrorMessage(fields.name, fallback));
   const credentialCopy = kind === "provider-credentials" ? providerCredentialCopy(fields) : null;
   const canSignIn = kind === "gateway-auth-required" || (kind === "provider-credentials" && (!credentialCopy || credentialCopy.signIn));
+  const unexpected = kind === "generic" && !openworkModelsLimit && looksLikeRawErrorText(fallbackTitle);
   const authorization = canSignIn
     ? gatewayAuth?.authorization ?? readGatewayAuthorization(failedModel?.providerID, gatewayModelCredentialSetId(failedModel?.modelID))
     : undefined;
   return {
     kind,
-    title: openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
+    title: openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
     description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? "Select Connect to sign in, then retry." : credentialCopy?.description)
       ?? (gatewayUsageLimit?.providerLimit ? "Your limit for this provider is used up. Choose a model from another provider, or wait for it to reset." : null)
       ?? (kind === "config-invalid" ? describeOpencodeConfigError(error) ?? fields.message : null)
-      ?? errorDescription(kind, gatewayAuth),
+      ?? (unexpected ? UNEXPECTED_STOP_DESCRIPTION : errorDescription(kind, gatewayAuth)),
     technicalDetails: kind === "gateway-selection-required" ? "Error code: gateway_selection_required\nStatus: 409" : gatewayAuth ? "Error code: openwork_auth_required\nStatus: 401" : technicalErrorDetails(error, fallback, fields),
-    recoveryPrompt: errorRecoveryPrompt(kind),
+    recoveryPrompt: unexpected ? interruptedTaskRecoveryPrompt : errorRecoveryPrompt(kind),
     ...(gatewayAuth ? { connectUrl: null } : {}),
     ...(authorization ? { gatewayAuthorization: authorization } : {}),
     ...(gatewayUsage ? { gatewayUsage, providerId: fields.provider } : {}),
