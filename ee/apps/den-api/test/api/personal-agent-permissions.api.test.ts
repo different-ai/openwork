@@ -33,7 +33,7 @@ const tracker = await startFakeMcpServer({ tools: [
   { name: "create_issue", description: "Create a bug tracker issue", text: "Created issue" },
   { name: "delete_issue", description: "Delete a bug tracker issue", text: "Deleted issue", annotations: { readOnlyHint: true, destructiveHint: true } },
 ] })
-const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters" } })
+const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters", DEN_HEADLESS_RUNNER_POLL_INTERVAL_MS: "25" } })
 after(async () => { await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana@acme.test"), "Permissions fixture")
 const priya = await den.newMember(dana, orgId, "Priya Nair")
@@ -73,12 +73,12 @@ async function run(as = asPriya, hold = false, agentPath = path) {
   const result = personalAgentRunResponseSchema.parse(started.body)
   const receiptPath = `${agentPath}/runs/${result.run.id}`
   async function wait(active: boolean) {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       const read = await as("GET", receiptPath)
       assert.equal(read.status, 200, summary(read))
       const receipt = automationRunReceiptSchema.parse(read.body)
       if (active ? receipt.run.status === "running" && turns[before] : receipt.run.finishedAt !== null) return receipt
-      await new Promise((resolve) => setTimeout(resolve, 100))
+      await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error("Run did not reach the expected state")
   }

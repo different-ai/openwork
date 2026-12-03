@@ -41,7 +41,7 @@ const tracker = await startFakeMcpServer({ tools: [
   { name: "list_issues", description: "List tracker issues", text: "Listed issues", annotations: { readOnlyHint: true } },
   { name: "create_issue", description: "Create a tracker issue", text: "Created issue" },
 ] })
-const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters" } })
+const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters", DEN_HEADLESS_RUNNER_POLL_INTERVAL_MS: "25" } })
 after(async () => { hold = false; await den.close(); await runner.close(); await tracker.close(); restoreCatalog() })
 const { db } = await import("../../src/db.js")
 const { ToolApprovalTable, ToolPermissionRuleTable } = await import("@openwork-ee/den-db/schema")
@@ -110,9 +110,9 @@ async function run() {
   const accepted = await status(asSam("POST", `${automationPath}/run`, {}), 202)
   const id = text(field(accepted, "id") ?? field(accepted, "run", "id"), "run id")
   async function waitFor(predicate: () => Promise<boolean>) {
-    for (let attempt = 0; attempt < 120; attempt++) {
+    for (let attempt = 0; attempt < 480; attempt++) {
       if (await predicate()) return
-      await new Promise((resolve) => setTimeout(resolve, 100))
+      await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error("Automation did not reach the expected state")
   }
