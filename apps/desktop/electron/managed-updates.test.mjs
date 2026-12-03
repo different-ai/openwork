@@ -83,7 +83,7 @@ describe("readMacosManagedUpdatePolicy", () => {
       warn: message => warnings.push(message),
     });
     assert.equal(attempted.length, 2);
-    assert.deepEqual(policy, { managed: true, mode: "managed", source: attempted[1], policyReadError: "unreadable" });
+    assert.deepEqual(policy, { managed: true, mode: "managed", source: attempted[1], policyReadError: "timeout" });
     assert.match(warnings[0], /blocking updates.*macOS/);
   });
   it("returns unmanaged off macOS without inspecting plists", async () => {
@@ -352,8 +352,9 @@ describe("readWindowsManagedUpdatePolicy", () => {
     assert.equal(policy.managed, true);
   });
 
-  for (const [result, reason, attempts = 1] of [
-    [Object.assign(new Error("two consecutive timeouts"), { killed: true, signal: "SIGTERM" }), /timed out/, 2],
+  for (const [result, reason, policyReadError = "unreadable", attempts = 1] of [
+    [Object.assign(new Error("two consecutive timeouts"), { killed: true, signal: "SIGTERM" }), /timed out/, "timeout", 2],
+    [Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true }), /read or validate/],
     [Object.assign(new Error("unexpected exit"), { code: 2 }), /read or validate/],
     ["unrecognized output", /read or validate/],
     [listing(machine, "    OpenWorkUpdateMode    damaged row"), /read or validate/],
@@ -361,6 +362,7 @@ describe("readWindowsManagedUpdatePolicy", () => {
     it(`blocks on ${result instanceof Error ? result.message : "garbled exit-0 output"}`, async () => {
       const { policy, warnings } = await probe(new Map([[machine, result]]), Array(attempts).fill(machine));
       assert.equal(policy.managed, true);
+      assert.equal(policy.policyReadError, policyReadError);
       assert.match(warnings[0], reason);
     });
   }

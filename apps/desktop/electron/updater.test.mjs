@@ -98,10 +98,10 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null, policyReadError?: "timeout" | "unreadable" }>, env?: Record<string, string | undefined> }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null, policyReadError?: "timeout" | "unreadable" }>, env?: Record<string, string | undefined>, evalPolicyTimeoutEnabled?: boolean }} options
  */
 async function registerFakeUpdaterIpc(
-  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), env },
+  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), env, evalPolicyTimeoutEnabled },
   {
     arch = process.arch,
     runningUnderARM64Translation = false,
@@ -155,6 +155,7 @@ async function registerFakeUpdaterIpc(
     getMainWindow: () => null,
     loadAutoUpdater: async () => { loadCount += 1; return { autoUpdater: harness.updater }; },
     env: resolvedEnv,
+    evalPolicyTimeoutEnabled,
     readManagedUpdatePolicy,
     platform,
     arch,
@@ -1060,25 +1061,20 @@ describe("enableSquirrelDirectContentsWrite", () => {
 });
 
 describe("macOS native staging", () => {
-  it("cleans a ShipIt request written by in-flight staging while blocked quit is waiting", async () => {
-    let unreadable = false;
-    const readFailure = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "unreadable" });
+  it("finishes quit preparation before native staging and cleans a later ShipIt write", { timeout: 1000 }, async () => {
     const { tempDir, controls, handlers, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
-      version: "0.17.1", platform: "darwin", manualNativeStaging: true,
-      readManagedUpdatePolicy: async () => unreadable ? readFailure : { managed: false, mode: "self", source: null },
+      version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 2_000,
     });
     try {
       const started = once(nativeUpdater, "checking-for-update");
       const download = handlers.get("openwork:updater:download")();
       await started;
-      unreadable = true;
-      const quitting = controls.prepareForQuit();
+      await controls.prepareForQuit();
       const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
       await mkdir(cache, { recursive: true });
       const request = path.join(cache, "ShipItState.plist");
       await writeFile(request, "late native request");
       finishNativeStage();
-      await quitting;
       assert.equal((await download).ok, false);
       assert.equal(existsSync(request), false);
     } finally {
@@ -2148,10 +2144,10 @@ describe("Windows update policy read recovery", () => {
   const timeout = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "timeout" });
   const allowed = /** @type {const} */ ({ managed: false, mode: "self", source: null });
 
-  async function fixture(t, env = undefined) {
+  async function fixture(t, env = undefined, platform = "win32", evalPolicyTimeoutEnabled = undefined) {
     /** @type {{ read: () => Promise<typeof allowed | typeof timeout | { managed: true, mode: "managed", source: string }> }} */
     const state = { read: async () => allowed };
-    const native = await registerFakeUpdaterIpc({ version: "0.18.0", platform: "win32", env, readManagedUpdatePolicy: () => state.read() });
+    const native = await registerFakeUpdaterIpc({ version: "0.18.0", platform, env, evalPolicyTimeoutEnabled, readManagedUpdatePolicy: () => state.read() });
     t.after(() => rm(native.tempDir, { recursive: true, force: true }));
     const run = name => native.handlers.get(`openwork:updater:${name}`)();
     return { ...native, state, run };
@@ -2181,14 +2177,29 @@ describe("Windows update policy read recovery", () => {
     assert.equal(reads, 2);
   });
 
+  it("a release package ignores the timeout variable without the eval build flag", async t => {
+    const { run } = await fixture(t, { OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT: "channel" });
+    assert.equal((await run("getChannel")).policyReadError, undefined);
+  });
+
   it("the packaged timeout fixture can block once but cannot relax managed policy", async t => {
-    const { state, controls, run, calls } = await fixture(t, { OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT: "startup,channel,quit" });
+    const { state, controls, run, calls } = await fixture(t, { OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT: "startup,channel,quit" }, "win32", true);
     assert.equal(await controls.ensureAutoUpdater(), null);
     const managed = /** @type {const} */ ({ managed: true, mode: "managed", source: "fixture" });
     state.read = async () => managed;
     assert.partialDeepStrictEqual(await run("getChannel"), { managed: true, policySource: "device" });
     assert.equal((await run("download")).ok, false);
     assert.deepEqual(calls, []);
+  });
+
+  it("the eval-package quit fixture blocks a real allowed read and leaves a timeout receipt", async t => {
+    const { run, controls, updater, tempDir } = await fixture(t, { OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT: "quit" }, "win32", true);
+    assert.equal((await run("check")).available, true);
+    assert.equal((await run("download")).ok, true);
+    await controls.prepareForQuit();
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    const deferred = JSON.parse(await readFile(path.join(tempDir, "userData", "electron-updater-deferred.v1.json"), "utf8"));
+    assert.deepEqual(deferred.details, { policyReadError: "timeout" });
   });
 
   it("does not restore a retained stage whose package disappeared during a timeout", async t => {
@@ -2207,6 +2218,30 @@ describe("Windows update policy read recovery", () => {
     assert.equal(updater.autoInstallOnAppQuit, false);
   });
 
+  for (const trigger of ["manual", "quit"]) {
+    it(`does not arm ${trigger} when the package disappears during final policy verification`, async t => {
+      const { state, run, updater, controls, calls, tempDir } = await fixture(t);
+      const file = path.join(tempDir, "update.exe");
+      await writeFile(file, "installer fixture");
+      updater.downloadUpdate = async () => [file];
+      await run("check");
+      assert.equal((await run("download")).ok, true);
+      const started = Promise.withResolvers();
+      const slow = Promise.withResolvers();
+      let reads = 0;
+      state.read = () => ++reads === (trigger === "manual" ? 3 : 1)
+        ? (started.resolve(), slow.promise) : Promise.resolve(allowed);
+      const installing = trigger === "manual" ? run("installAndRestart") : controls.prepareForQuit();
+      await started.promise;
+      await rm(file);
+      slow.resolve(allowed);
+      const result = await installing;
+      if (trigger === "manual") assert.equal(result?.reason, "update-not-downloaded");
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(calls, []);
+    });
+  }
+
   it("records a quit deferral before a slow read can outlive the stop deadline", async t => {
     const { state, run, updater, controls, tempDir } = await fixture(t);
     await run("check");
@@ -2219,7 +2254,7 @@ describe("Windows update policy read recovery", () => {
     await started.promise;
     stopping = false;
     const deferred = JSON.parse(await readFile(path.join(tempDir, "userData", "electron-updater-deferred.v1.json"), "utf8"));
-    assert.deepEqual(deferred.details, { policyReadError: "timeout" });
+    assert.deepEqual(deferred.details, { policyReadError: "interrupted" });
     slow.resolve(allowed);
     await quit;
     assert.equal(updater.autoInstallOnAppQuit, false);
@@ -2248,6 +2283,24 @@ describe("Windows update policy read recovery", () => {
     assert.equal((await run("installAndRestart")).ok, true);
     assert.deepEqual(calls, ["download", "quitAndInstall"]);
   });
+
+  for (const platform of ["win32", "linux"]) {
+    it(`${platform}: a confirmed managed reply after timeout discards the stage`, async t => {
+      const { state, run, updater, controls, calls } = await fixture(t, undefined, platform);
+      assert.equal((await run("check")).available, true);
+      assert.equal((await run("download")).ok, true);
+      state.read = async () => timeout;
+      assert.partialDeepStrictEqual(await run("getChannel"), { policyReadError: "timeout", stagedVersion: "0.18.0" });
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      state.read = async () => ({ managed: true, mode: "managed", source: "fixture" });
+      assert.partialDeepStrictEqual(await run("getChannel"), { managed: true, stagedVersion: null });
+      state.read = async () => allowed;
+      assert.partialDeepStrictEqual(await run("getChannel"), { managed: false, stagedVersion: null });
+      await controls.prepareForQuit();
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.deepEqual(calls, ["download", "closeServer"]);
+    });
+  }
 
   it("holds a completed download on timeout, then permits the same stage at quit after a fresh read", async t => {
     const { state, run, updater, controls, calls } = await fixture(t);

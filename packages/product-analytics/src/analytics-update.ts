@@ -9,7 +9,7 @@ const UPDATE_STAGES = ["check", "download", "verify", "stage", "install", "apply
 const UPDATE_REASONS = [
   "offline", "dns", "tls", "http_4xx", "http_5xx", "timeout", "signature", "checksum", "permission",
   "read_only_location", "disk_full", "missing_asset", "manifest_mismatch", "invalid_manifest",
-  "native_updater_unavailable", "updater_unavailable", "cancelled", "policy_blocked", "policy_read_timed_out", "policy_read_failed", "unsupported_os",
+  "native_updater_unavailable", "updater_unavailable", "cancelled", "policy_blocked", "policy_read_timed_out", "policy_read_failed", "policy_read_interrupted", "unsupported_os",
   "invalid_target", "no_update_available", "not_staged", "staged_channel_conflict", "apply_version_mismatch",
   "bridge_unavailable", "version_unavailable", "release_inventory_invalid", "unknown",
 ] as const;
@@ -52,6 +52,8 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
   let suppressed = 0;
   let lastCheckResult: string | null = null;
   let launchVerified = false;
+  let policyFailureReported = false;
+  let policyRecoveryReported = false;
   const attempt = (trigger: UpdateTrigger): UpdateAttempt => ({ id: crypto.randomUUID(), trigger });
   const attemptProps = (current: string | null, context: UpdateAttempt, target: unknown): Properties => ({
     current_version: analyticsVersion(current), target_version: analyticsVersion(target),
@@ -135,11 +137,29 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
       const detail = record(record(response).telemetry);
       send("update_staged", attemptProps(current, context, "targetVersion" in detail ? detail.targetVersion : fallback));
     },
+    observePolicyRead(channelState: unknown) {
+      const state = record(channelState);
+      const incident = record(state.policyReadIncident);
+      const reason = enumValue(["timeout", "unreadable"], incident.reason);
+      const phase = enumValue(["startup", "poll", "operation"], incident.phase);
+      if (!reason || !phase) return;
+      if (!policyFailureReported) {
+        policyFailureReported = true;
+        send("update_policy_read", { reason, phase, recovered: 0 });
+      }
+      if (incident.recovered === true && !policyRecoveryReported) {
+        policyRecoveryReported = true;
+        send("update_policy_read", { reason, phase, recovered: 1 });
+      }
+    },
     launched(current: string | null, channelState: unknown) {
       const version = analyticsVersion(current);
       if (!version || launchVerified) return;
       launchVerified = true;
-      const verified = verifyPending(version, record(channelState).pendingInstall);
+      const state = record(channelState);
+      const deferral = enumValue(["timeout", "unreadable", "interrupted"], state.deferredInstall);
+      if (deferral) failure(version, "install", attempt("quit"), { policyReadError: deferral }, { stage: "apply", reason: "policy_read_interrupted" });
+      const verified = verifyPending(version, state.pendingInstall);
       try {
         const store = storage();
         const raw = store?.getItem(LEGACY_PENDING_UPDATE_KEY);

@@ -66,7 +66,7 @@ type UseElectronUpdaterStateOptions = {
 
 export type ElectronUpdaterEnvState = {
   appVersion: string | null;
-  updateEnv: { deferredInstall?: UpdatePolicyReadError; policyReadError?: UpdatePolicyReadError; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
+  updateEnv: { deferredInstall?: UpdatePolicyReadError | "interrupted"; policyReadError?: UpdatePolicyReadError; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
 };
 
 export const ELECTRON_UPDATER_UNSUPPORTED_REASON = "Electron updater bridge is unavailable.";
@@ -101,7 +101,7 @@ export function resolveCheckedUpdateState(input: {
 
 type ElectronUpdaterEnvAction =
   | { type: "app-version"; appVersion: string | null }
-  | { type: "channel-state"; appVersion: string | null; managed: boolean; deferredInstall?: UpdatePolicyReadError; policyReadError?: UpdatePolicyReadError; pending?: boolean; policySource?: "device" | "den" | null; reason: string | null }
+  | { type: "channel-state"; appVersion: string | null; managed: boolean; deferredInstall?: UpdatePolicyReadError | "interrupted"; policyReadError?: UpdatePolicyReadError; pending?: boolean; policySource?: "device" | "den" | null; reason: string | null }
   | { type: "policy-blocked"; pending: boolean; policyReadError?: UpdatePolicyReadError; policySource?: "device" | "den" | null }
   | { type: "unsupported"; reason: string };
 
@@ -306,6 +306,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         .getChannel?.()
         .then(async (state) => {
           if (cancelled) return;
+          updateAnalytics.observePolicyRead(state);
           if (state.policyReadError) {
             dispatchEnvState({ type: "app-version", appVersion: state.currentVersion ?? null });
             applyManagedUpdates(state);

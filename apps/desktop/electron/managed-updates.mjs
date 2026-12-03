@@ -130,7 +130,8 @@ export async function readMacosManagedUpdatePolicy({
     } catch (error) {
       if (error?.code === 1 && !error.killed && !error.signal
           && /No value at that key path or invalid key path: OpenWorkUpdateMode(?:\r?\n|$)/.test(commandDiagnostic(error))) continue;
-      return policyReadBlocked(plistPath, "could not read the macOS update preference", warn);
+      const timedOut = error?.killed === true && error.signal === "SIGTERM";
+      return policyReadBlocked(plistPath, timedOut ? "macOS update preference read timed out" : "could not read the macOS update preference", warn, timedOut);
     }
     if (rawValue.toLowerCase() === MANAGED_UPDATE_MODE_MANAGED) {
       return { managed: true, mode: "managed", source: plistPath };
@@ -229,7 +230,7 @@ export async function readWindowsManagedUpdatePolicy({
         : policy.kind === "REG_SZ" && policy.mode === "in_app" ? "in_app" : "self";
       return { managed: mode === "managed", mode, source: registryPath };
     } catch (error) {
-      const timedOut = error?.killed === true || error?.message === "Windows registry read timed out";
+      const timedOut = (error?.killed === true && error.signal === "SIGTERM") || error?.message === "Windows registry read timed out";
       const reason = timedOut ? "Windows registry read timed out" : "could not read or validate the Windows update registry listing";
       return policyReadBlocked(registryPath, reason, warn, timedOut);
     }

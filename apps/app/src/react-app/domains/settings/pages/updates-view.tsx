@@ -62,7 +62,7 @@ export type UpdatesViewProps = {
   busy: boolean;
   webDeployment: boolean;
   appVersion: string | null;
-  updateEnv: { deferredInstall?: "timeout" | "unreadable"; policyReadError?: "timeout" | "unreadable"; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
+  updateEnv: { deferredInstall?: "timeout" | "unreadable" | "interrupted"; policyReadError?: "timeout" | "unreadable"; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
   updateAutoCheck: boolean;
   toggleUpdateAutoCheck: () => void;
   updateAutoDownload: boolean;
@@ -174,7 +174,7 @@ export function UpdatesView(props: UpdatesViewProps) {
   return (
     <LayoutStack>
       {!props.webDeployment && props.updateEnv?.deferredInstall && updateState !== "ready" ? (
-        <Alert><AlertDescription>{t(props.updateEnv.deferredInstall === "timeout" ? "settings.updates_policy_install_deferred" : "settings.updates_policy_unreadable")}</AlertDescription></Alert>
+        <Alert><AlertDescription>{t(props.updateEnv.deferredInstall === "unreadable" ? "settings.updates_policy_unreadable" : "settings.updates_policy_install_deferred")}</AlertDescription></Alert>
       ) : null}
       <LayoutSectionItem>
         <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">

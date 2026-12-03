@@ -101,6 +101,7 @@ type BrandingRestartState = {
   fingerprint: string;
   stagedUpdate: { currentVersion: string | null; targetVersion: string | null } | null;
   warning: string | null;
+  updateWarning?: string;
 };
 
 type OnboardingUpdaterBridge = NonNullable<Window["__OPENWORK_ELECTRON__"]>["updater"];
@@ -118,7 +119,7 @@ function onboardingUpdaterBridge(): OnboardingUpdaterBridge | undefined {
   return window.__OPENWORK_ELECTRON__?.updater;
 }
 
-async function stageOnboardingUpdate(
+export async function stageOnboardingUpdate(
   desktopConfig: DenDesktopConfig,
 ): Promise<BrandingRestartState["stagedUpdate"]> {
   const updater = onboardingUpdaterBridge();
@@ -745,15 +746,16 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
       ]);
 
       let stagedUpdate: BrandingRestartState["stagedUpdate"] = null;
-      let warning = desktopConfig.brandIconUrl && !iconResult.ok
+      const warning = desktopConfig.brandIconUrl && !iconResult.ok
         ? "The workspace app icon could not be prepared."
         : null;
+      let updateWarning: string | undefined;
       try {
         stagedUpdate = await stageOnboardingUpdate(desktopConfig);
       } catch (error) {
-        warning ??= error instanceof Error ? error.message : "The application update could not be prepared.";
+        updateWarning = error instanceof Error ? error.message : "The application update could not be prepared.";
       }
-      setBrandingRestart({ fingerprint, stagedUpdate, warning });
+      setBrandingRestart({ fingerprint, stagedUpdate, warning, updateWarning });
     } catch (error) {
       setBrandingRestart({
         fingerprint: workspaceBrandingFingerprint(orgId, {}),
@@ -788,7 +790,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
           ? {}
           : { target: targetVersion, reason: "bridge_unavailable", responsible: "openwork" });
         if (result?.policyReadError) {
-          setBrandingRestart({ ...brandingRestart, warning: t(result.policyReadError === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable") });
+          setBrandingRestart({ ...brandingRestart, updateWarning: t(result.policyReadError === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable") });
           return;
         }
       } catch (error) {
@@ -853,11 +855,13 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                 Application update downloaded
               </div>
             ) : null}
-            {brandingRestart.warning ? (
+            {brandingRestart.warning || brandingRestart.updateWarning ? (
               <Alert>
                 <CircleAlert />
                 <AlertDescription>
-                  {brandingRestart.warning} You can still continue to the workspace.
+                  {brandingRestart.updateWarning ? <p>{brandingRestart.updateWarning}</p> : null}
+                  {brandingRestart.warning ? <p>{brandingRestart.warning}</p> : null}
+                  <p>You can still continue to the workspace.</p>
                 </AlertDescription>
               </Alert>
             ) : null}
