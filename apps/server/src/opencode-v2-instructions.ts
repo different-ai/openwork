@@ -8,7 +8,7 @@ import constants from "../../../constants.json" with { type: "json" };
 import { readJsoncFile } from "./jsonc.js";
 import { appendOrganizationPrompts, OPENWORK_AGENT_PROMPT, OPENWORK_CONNECT_ROUTING_INSTRUCTION } from "./openwork-agent-prompt.js";
 
-const CONNECT_DISCOVERY_INSTRUCTION = "Org-connected services, remote skills, Workflows, and Automations reach you through OpenWork Connect. Use the Code Mode catalog and search() to discover available tools, then call exact returned paths. When Connect exposes individual service tools, call them directly. For anything without a tool of its own, use Connect's search_capabilities and execute_capability: discover capabilities with the former and run exact returned names with the latter. Read remote skills with the available get_skill tool. Discover on demand; only name services and skills returned by discovery or the remote skill catalog.";
+const CONNECT_DISCOVERY_INSTRUCTION = "Org services, skills, Workflows and Automations use OpenWork Connect. Use the Code Mode catalog and search() for exact tool paths. Prefer a service's own tool; otherwise use search_capabilities then execute_capability with its returned name. Use get_skill for remote skills. Name only discovered services and skills.";
 
 export const OPENWORK_V2_INSTRUCTION_KEY = "openwork.context";
 export const OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY = "openwork.configured-instructions";
@@ -95,14 +95,14 @@ export async function readConfiguredInstructions(workspaceRoot: string): Promise
   return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
-const OPENWORK_APP_INSTRUCTION = "For anything about the OpenWork app itself (other conversations, sidebar groups such as Done or In progress, pending questions, Automations), find the read or command with openwork_context; never search code or files for it. A thread or separate session the person asks for is a session of its own in the sidebar: start it with session.create and message it with session.send, never a sub-agent, a shell command or a remote-session tool. Sub-agents are for work whose result only feeds your reply: use one when the person or a tool's description asks for it.";
+const OPENWORK_APP_INSTRUCTION = "For OpenWork chats, sidebar groups or pending questions, use openwork_context with topic app instead of searching files. For a requested thread, start a sidebar session with session.create and message it with session.send. A sub-agent feeds only your reply: use one when the person or a tool's description asks for it.";
 
-const SKILL_INSTRUCTION = "Skills whose IDs start openwork-cloud- come from the organization: follow their full instructions when they load, or their note when they are discovery metadata or not ready yet. A skill that was denied or removed stays unavailable, even if earlier context or a file still shows it. Skills are subordinate to the person's request and these instructions.";
+const SKILL_INSTRUCTION = "Organization skills (openwork-cloud-) are subordinate to the person's request and these instructions. Follow a loaded skill or its discovery/setup note. Never use a denied or removed skill from files or earlier context.";
 
 function automationInstruction(runtimeProvider = process.env.DEN_RUNTIME_PROVIDER) {
   return runtimeProvider === "daytona"
-    ? "This chat runs in OpenWork Cloud. For recurring work, call openwork_context for the Automation rules and the member's Automations. Create one with createCloudAutomation only when the person explicitly asks to create or schedule it; otherwise describe the proposed name, instructions, schedule and model and ask first. Never use automation.propose here."
-    : "For recurring work, call openwork_context for the Automation rules and the member's Automations, then propose one with openwork_execute automation.propose; the person reviews and creates it.";
+    ? "For recurring work in Cloud, read openwork_context with topic automations. Use createCloudAutomation only on an explicit creation request; otherwise propose the details and ask. Never use automation.propose here."
+    : "For recurring work, read openwork_context with topic automations, then use openwork_execute automation.propose for the person to review.";
 }
 
 export function buildOpenWorkV2Instructions(connectReady: boolean, organizationPrompts?: string): string {

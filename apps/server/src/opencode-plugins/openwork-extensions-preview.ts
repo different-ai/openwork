@@ -1,4 +1,4 @@
-import { connectionQuestionsSupported, OPENWORK_CONNECTION_CARD_FALLBACK, OPENWORK_CONNECTION_QUESTION_FLOW } from "../openwork-agent-prompt.js";
+import { connectionQuestionInstructions } from "../openwork-agent-prompt.js";
 import { openworkReadTransport, type OpenworkEngine, type OpenworkEngineReader } from "./openwork-read-transport.js";
 import { assertSessionContinuation } from "./opencode-stop-fence-client.js";
 import { createV2ReadAdapter, readV2NativeMessage, readV2NativeMessages, readV2SessionActivity } from "../opencode-v2-read-adapter.js";
@@ -46,6 +46,7 @@ import {
   resolveOpenWorkExtensionDiscoveryInstruction,
   type OpenCodeContext,
   type OpenWorkEngineMcpStatusClient,
+  type OpenWorkEngineMcpStatusSource,
 } from "./openwork-extensions-preview-steering.js";
 import {
   buildOpenworkProviderContributions,
@@ -386,19 +387,23 @@ async function readEngineMcpDescriptors(
   }
 }
 
-async function readOpenworkAgentContext(
-  engineMcpStatusClient: OpenWorkEngineMcpStatusClient | undefined,
-  engineMcpStatusDirectory: string | undefined,
-): Promise<Record<string, unknown>> {
+export function readOpenworkUiContext() {
+  return uiControlRequest("context");
+}
+
+export async function readOpenworkAgentContext({
+  client, directory, includeProviderAffordances = true,
+}: OpenWorkEngineMcpStatusSource & { includeProviderAffordances?: boolean } = {}): Promise<Record<string, unknown>> {
   const [uiResponse, skills, mcps] = await Promise.all([
-    uiControlRequest("context"),
+    readOpenworkUiContext(),
     readConnectSkillDescriptors(),
-    readEngineMcpDescriptors(engineMcpStatusClient, engineMcpStatusDirectory),
+    readEngineMcpDescriptors(client, directory),
   ]);
   const { personalAgentsEnabled: agentsEnabled, ...uiFields } = isRecord(uiResponse) ? uiResponse : {};
   const uiResult = isRecord(uiResponse) ? uiFields : uiResponse;
   const contributions = buildOpenworkProviderContributions(skills, mcps, agentsEnabled === true);
   const providerAffordances = contributions.flatMap((contribution) => contribution.affordances);
+  const providers = includeProviderAffordances ? contributions : contributions.map(({ affordances, ...provider }) => provider);
   const uiContext = isRecord(uiResult) && isRecord(uiResult.context) ? uiResult.context : null;
   if (!uiContext) {
     return {
@@ -406,7 +411,7 @@ async function readOpenworkAgentContext(
       context: null,
       ui: uiResult,
       availableAffordances: providerAffordances,
-      contributions,
+      contributions: providers,
     };
   }
   const uiAffordances = Array.isArray(uiContext.availableAffordances)
@@ -417,7 +422,7 @@ async function readOpenworkAgentContext(
     context: {
       ...uiContext,
       availableAffordances: [...uiAffordances, ...providerAffordances],
-      contributions,
+      contributions: providers,
     },
   };
 }
@@ -1725,7 +1730,7 @@ export const OpenWorkExtensionsPreview = async (factoryInput?: unknown, _options
       args: {},
       async execute() {
         const [context, routing, skills, automations] = await Promise.all([
-          readOpenworkAgentContext(engineMcpStatusClient, engineMcpStatusDirectory),
+          readOpenworkAgentContext({ client: engineMcpStatusClient, directory: engineMcpStatusDirectory }),
           resolveOpenWorkExtensionDiscoveryInstruction({ context: factoryContext }, fetch, {
             client: engineMcpStatusClient,
             directory: engineMcpStatusDirectory,
@@ -1736,7 +1741,7 @@ export const OpenWorkExtensionsPreview = async (factoryInput?: unknown, _options
         return JSON.stringify(
           { ...context, instructions: {
             routing, skills, automations,
-            connectionQuestions: connectionQuestionsSupported(context) ? OPENWORK_CONNECTION_QUESTION_FLOW : OPENWORK_CONNECTION_CARD_FALLBACK,
+            connectionQuestions: connectionQuestionInstructions(context),
           } },
           null,
           2,

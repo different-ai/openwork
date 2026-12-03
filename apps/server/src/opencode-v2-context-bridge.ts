@@ -1,14 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { serve } from "./serve-node.js";
-import { OpenWorkExtensionsPreview } from "./opencode-plugins/openwork-extensions-preview.js";
+import { OpenWorkExtensionsPreview, readOpenworkAgentContext, readOpenworkUiContext } from "./opencode-plugins/openwork-extensions-preview.js";
 import { openworkReadTransport, type OpenworkReadTransport } from "./opencode-plugins/openwork-read-transport.js";
 import { createV2ReadAdapter, readV2SessionActivity } from "./opencode-v2-read-adapter.js";
 import { isRecord } from "./workspace-kv-store.js";
 import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, sessionLinkMetadata } from "@openwork/types/session-link";
 import { createV2BrowserBridge } from "./opencode-v2-browser-bridge.js";
 import { automationRuntimeKnowledge } from "./automation-runtime-knowledge.js";
-import { connectionQuestionsSupported, OPENWORK_CONNECTION_CARD_FALLBACK, OPENWORK_CONNECTION_QUESTION_FLOW } from "./openwork-agent-prompt.js";
+import { OPENWORK_CONTEXT_TOPICS, connectionQuestionInstructions } from "./openwork-agent-prompt.js";
 import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OPENWORK_CLOUD_UPLOADS_EXTENSION_ID, OUTLOOK_DRAFT_PERMISSION } from "./extensions/cloud-upload-constants.js";
 import { createDriveFileTools, DRIVE_FILE_ACTIONS, type DriveFileAction } from "./opencode-plugins/drive-file-tools.js";
 import { SESSION_GROUP_COMMAND_IDS } from "./opencode-plugins/openwork-session-groups.js";
@@ -22,6 +22,7 @@ import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { createMcpEventWatches, listMcpEventServers, listMcpServerEvents, McpEventError, MCP_EVENT_WATCH_TTL_MS } from "./mcp-server-events.js";
 
+const contextInput = z.object({ topic: z.enum(OPENWORK_CONTEXT_TOPICS).optional() });
 const requestSchema = z.object({
   name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
   input: z.unknown(),
@@ -469,13 +470,25 @@ export async function createV2ContextBridge(
           } : undefined;
           return plugin.tool.openwork_execute.execute(call.input, { ...(sessionId ? { sessionID: sessionId } : {}), ...(ask ? { ask } : {}) });
         }
-        const context: unknown = JSON.parse(await plugin.tool.openwork_context.execute());
-        const filtered = bridgeAffordances(context);
-        return JSON.stringify(isRecord(filtered) ? { ...filtered, instructions: {
-          context: "Use openwork_query for discovered read-only affordances and openwork_execute for session.archive (including unarchive), session.pin (pin/unpin), session.rename, session.set_model, session.group commands, session.create, session.send, session.question.answer or the proposal commands automation.propose and agent.propose. In a new agent chat, propose before checking any tools or connections, except to read an existing Automation the person wants the agent to take over, and list only connections explicitly asked for or clearly needed. Follow the discovered arguments and safety requirements; working sessions cannot be archived or rebound. An automation proposal only shows a review card; it does not create, activate, or run anything. When Code Mode exposes these tools, discover their exact paths with search and compose them there, preserving exceptions and verifying the resulting groups. For other conversations, use session.search then session.read. Session reads include current activity and background-agent counts. When session.tree is listed, the sessions you start appear under this one and report back when they finish a turn: query session.tree for them instead of polling, and manage each by sessionId.",
-          automations: automationRuntimeKnowledge(),
-          connectionQuestions: connectionQuestionsSupported(filtered) ? OPENWORK_CONNECTION_QUESTION_FLOW : OPENWORK_CONNECTION_CARD_FALLBACK,
-        } } : filtered);
+        const { topic } = contextInput.parse(call.input ?? {});
+        if (topic === "connections") {
+          const ui = await readOpenworkUiContext();
+          return JSON.stringify({ ok: true, instructions: { connectionQuestions: connectionQuestionInstructions(ui) } });
+        }
+        const snapshot = await readOpenworkAgentContext({ includeProviderAffordances: topic === undefined });
+        const filtered = bridgeAffordances(snapshot);
+        if (!isRecord(filtered)) return JSON.stringify(filtered);
+        if (topic === "automations") {
+          const state = isRecord(filtered.context) ? filtered.context : filtered;
+          const actions = Array.isArray(state.availableAffordances) ? state.availableAffordances : [];
+          return JSON.stringify({ ok: filtered.ok, context: {
+            revision: state.revision,
+            availableAffordances: actions.filter(action => isRecord(action) && action.id === "automation.propose"),
+          }, instructions: { automations: automationRuntimeKnowledge() } });
+        }
+        const context = "Use openwork_query for discovered read-only affordances and openwork_execute for session.archive (including unarchive), session.pin (pin/unpin), session.rename, session.set_model, session.group commands, session.create, session.send, session.question.answer or the proposal commands automation.propose and agent.propose. In a new agent chat, propose before checking any tools or connections, except to read an existing Automation the person wants the agent to take over, and list only connections explicitly asked for or clearly needed. Follow the discovered arguments and safety requirements; working sessions cannot be archived or rebound. An automation proposal only shows a review card; it does not create, activate, or run anything. When Code Mode exposes these tools, discover their exact paths with search and compose them there, preserving exceptions and verifying the resulting groups. For other conversations, use session.search then session.read. Session reads include current activity and background-agent counts. When session.tree is listed, the sessions you start appear under this one and report back when they finish a turn: query session.tree for them instead of polling, and manage each by sessionId.";
+        const instructions = topic === "app" ? { context } : { context, automations: automationRuntimeKnowledge(), connectionQuestions: connectionQuestionInstructions(snapshot) };
+        return JSON.stringify({ ...filtered, instructions });
       });
       return new Response(result, { headers: { "Content-Type": "application/json" } });
     } catch (error) {

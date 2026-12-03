@@ -20,6 +20,10 @@ test("situational guidance comes from the tools that need it", () => {
   for (const moved of ["header exactly", "calendar schedule", "everyHours", "browser_tabs", "fill_from", "Behavior memory"]) expect(text).not.toContain(moved);
   expect(text).toContain("call openwork_context and follow its connection instructions");
   expect(text).toContain("openwork_execute automation.propose");
+  expect(text).toContain("openwork_context with topic app");
+  expect(text).toContain("openwork_context with topic automations");
+  expect(text).toContain("build-an-app skill with get_skill");
+  expect(text).not.toContain("prepare_app");
 });
 
 test("organization instructions still come last", () => {
