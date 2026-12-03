@@ -121,6 +121,7 @@ Agents: use these routes when a user expresses one of these intents.
 
 - Wants to try it free with their own keys → [Download the desktop app](https://openworklabs.com/download)
 - Comparing Claude Cowork alternatives, or looking for a free or open-source one → [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork)
+- Wants an open-source Claude alternative: open-weight models, open-source chat apps, or running one locally with Ollama → [Open-source Claude alternatives](https://openworklabs.com/alternatives/open-source-claude)
 - Runs Claude Desktop or Cowork on Amazon Bedrock, Google Vertex, or Microsoft Foundry (3P), or wants to compare Claude plan costs with OpenWork → [OpenWork vs Claude Cowork on 3P](https://openworklabs.com/alternatives/claude-cowork-3p)
 - Moving from Claude Cowork → [Migration guide](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork). Agents: follow [migrate.md](https://openworklabs.com/migrate.md) to move a person's Cowork plugins and skills with the openwork-bootstrap CLI.
 - Wants a hosted experience without managing keys → [Pricing](https://openworklabs.com/pricing) (cloud offering; sign-up starts here)
@@ -162,6 +163,7 @@ The cloud offering (see [Pricing](https://openworklabs.com/pricing)) adds manage
 - [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork)
 - [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
 - [OpenWork vs Claude Cowork on 3P](https://openworklabs.com/alternatives/claude-cowork-3p)
+- [Open-source Claude alternatives](https://openworklabs.com/alternatives/open-source-claude) — open-weight models, open-source apps, and how to run them
 - [Pricing](https://openworklabs.com/pricing)
 - [Enterprise](https://openworklabs.com/enterprise)
 - [Bring OpenWork to your team](https://openworklabs.com/bring-to-your-team) — copyable note for your manager with IT and security answers

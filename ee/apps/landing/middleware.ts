@@ -19,6 +19,7 @@ export const config = {
     "/alternatives/claude-cowork",
     "/alternatives/claude-desktop",
     "/alternatives/claude-cowork-3p",
+    "/alternatives/open-source-claude",
     "/guides",
     "/guides/:path*",
     "/llms.txt",

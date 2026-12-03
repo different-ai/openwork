@@ -25,7 +25,7 @@ function CodeBlock({ code }: { code: string }) {
   );
 }
 
-function SectionBody({ section }: { section: GuideSection }) {
+export function SectionBody({ section }: { section: GuideSection }) {
   return (
     <div className="flex flex-col gap-6 text-[16px] leading-[27px] text-[var(--lp-body)]">
       {section.paragraphs?.map((paragraph) => (
