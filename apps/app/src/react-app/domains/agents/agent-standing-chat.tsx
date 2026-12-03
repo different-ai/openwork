@@ -250,6 +250,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   return <AgentArtifactSurface
     runtime={runtime}
     agentId={agentId}
+    sessionId={sessionId}
     agentName={displayName}
     turns={thread.data?.turns ?? []}
     enabled={artifactsEnabled}

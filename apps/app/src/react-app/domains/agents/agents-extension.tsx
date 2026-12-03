@@ -13,10 +13,11 @@ import { t } from "@/i18n";
 
 import { AgentStandingChat } from "./agent-standing-chat";
 import { standingChatFeature, standingChatMode, type StandingChatFeature } from "./agent-chat-mode";
-import { agentChatsInScope, isStandingChat, useAgentChatStore } from "./agent-chat-store";
+import { agentChatFor, agentChatKey, agentChatsInScope, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import { AgentGreeting } from "./agent-greeting";
 import { AgentHeaderTitle } from "./agent-header";
 import { AgentPanel } from "./agent-panel";
+import { AgentSidePane } from "./agent-side-pane";
 import { AgentProposalCard } from "./agent-proposal-card";
 import { AgentSidebarSection } from "./agent-sidebar-section";
 import { AgentTranscriptFooter } from "./agent-transcript-footer";
@@ -58,9 +59,31 @@ export function useStandingChatFeature(scope: AgentScope | null, client: DenClie
   return standingChatFeature(scope && client && snapshot.isSuccess ? snapshot.data : undefined);
 }
 
+type AgentChatState = ReturnType<typeof useAgentChatStore.getState>;
+
+export function agentSessionsWithSideView(chats: AgentChatState["chats"], sides: AgentChatState["sides"], scope: AgentScope, feature: StandingChatFeature): string[] {
+  return agentChatsInScope(chats, scope)
+    .filter((chat) => chat.agentId !== null
+      && Boolean(sides[agentChatKey(scope, chat.agentId)]?.opened)
+      && standingChatMode(chats, scope, chat.sessionId, feature) === "scoped")
+    .map((chat) => chat.sessionId);
+}
+
 export function usePersonalAgentSessionExtensions(runtime: AgentsRuntime | null, feature: StandingChatFeature, textComposer: ComponentType<TextComposerProps>): SessionExtensions {
   const chats = useAgentChatStore((state) => state.chats);
   const agents = useAgentListQuery(runtime, true).data;
+  const sides = useAgentChatStore((state) => state.sides);
+  const sidePane = useMemo(() => {
+    if (!runtime) return undefined;
+    return {
+      sessionIds: new Set(agentSessionsWithSideView(chats, sides, runtime, feature)),
+      Pane: AgentSidePane,
+      close: (sessionId: string) => {
+        const agentId = agentChatFor(useAgentChatStore.getState().chats, runtime, sessionId)?.agentId;
+        if (agentId) useAgentChatStore.getState().setSide(agentChatKey(runtime, agentId), { opened: null });
+      },
+    };
+  }, [chats, feature, runtime, sides]);
   return useMemo(() => {
     const renderStandingChat = (sessionId: string) => {
       const mode = standingChatMode(chats, runtime, sessionId, feature);
@@ -92,6 +115,7 @@ export function usePersonalAgentSessionExtensions(runtime: AgentsRuntime | null,
         agentId: chat.agentId,
         name: activeAgents.find((item) => item.agent.id === chat.agentId)?.agent.name ?? chat.agentName ?? t("agents.new"),
       }])),
+      sidePane,
       proposalCards: true,
       ownedSessionIds: new Set(owned.map((chat) => chat.sessionId)),
       hiddenSidebarSessionIds: new Set(owned
@@ -104,5 +128,5 @@ export function usePersonalAgentSessionExtensions(runtime: AgentsRuntime | null,
           : chat.asked ? t("agents.placeholder_answer") : t("agents.placeholder_new"),
       ])),
     };
-  }, [agents, chats, feature, runtime, textComposer]);
+  }, [agents, chats, feature, runtime, sidePane, textComposer]);
 }
