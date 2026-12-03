@@ -4,7 +4,7 @@ import { DenAuthError, isAllowedApiBaseUrl, isRecord, normalizeBaseUrl, type Den
 import { joinDesktopSessionPoll } from "./desktop-session-poll.ts"
 import { subscribeSharedInventory } from "./inventory-events.ts"
 import { inventoryRetry } from "./inventory-retry.ts"
-import type { Json, PluginDefinition } from "./opencode.ts"
+import type { PluginDefinition } from "./opencode.ts"
 import { parseInventory, readOptions, snapshotFrom, type Inventory } from "./plugin.ts"
 import { fetchSharedGatewayInventory, inventoryRequestTicket } from "./inventory-fetch.ts"
 import type { ProviderRecord } from "./providers.ts"
@@ -128,6 +128,28 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
       let running: Promise<void> | null = null
       let queued = false
       let inventory: Inventory | null = null
+      let cacheWrites = Promise.resolve()
+      const persistInventory = (next: Inventory, generation: number): Promise<void> => {
+        const write = cacheWrites.then(async () => {
+          if (lifetime.signal.aborted || generation !== epoch) return
+          let written = next
+          await ctx.storage.set(CACHE_KEY, JSON.parse(JSON.stringify(written))).catch(() => {})
+          while (lifetime.signal.aborted || generation !== epoch) {
+            const cached = parseInventory(await ctx.storage.get(CACHE_KEY).catch(() => undefined))
+            if (digest(cached) !== digest(written)) return
+            const replacement = !lifetime.signal.aborted && session && inventory?.connectionKey === key ? inventory : null
+            if (!replacement) {
+              await ctx.storage.remove(CACHE_KEY).catch(() => {})
+              return
+            }
+            written = replacement
+            generation = epoch
+            await ctx.storage.set(CACHE_KEY, JSON.parse(JSON.stringify(written))).catch(() => {})
+          }
+        })
+        cacheWrites = write.catch(() => {})
+        return cacheWrites
+      }
       const retry = inventoryRetry(() => { void refresh() }, deps.retryMs)
 
       let registered = false
@@ -191,8 +213,7 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
             if (!current()) return
             const next: Inventory = { version: 1, connectionKey: accountKey, apiBaseUrl: source.apiBaseUrl, fetchedAt: now(), gateway, mcp: null }
             inventory = next
-            const json: Json = JSON.parse(JSON.stringify(next))
-            await ctx.storage.set(CACHE_KEY, json).catch(() => {})
+            await persistInventory(next, generation)
             if (!current()) return
             await publish(records(next))
             if (current()) retry.reset()
@@ -252,6 +273,7 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         key = null
         session = null
         inventory = null
+        providers = []
         if (!next) {
           key = nextKey
           await publish([]).catch(() => {})
@@ -317,8 +339,13 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         refreshController.abort()
         stream?.abort()
       }
+      let startupTimer: ReturnType<typeof setTimeout> | undefined
       try {
-        await pollSession()
+        await Promise.race([
+          pollSession(),
+          new Promise<void>(resolve => { startupTimer = setTimeout(resolve, deps.sessionTimeoutMs ?? 1500) }),
+        ])
+        clearTimeout(startupTimer)
         if (lifetime.signal.aborted) return cleanup
         const initialProviders = providers
         await ctx.provider.transform(editor => {
@@ -333,6 +360,8 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
       } catch (error) {
         cleanup()
         throw error
+      } finally {
+        clearTimeout(startupTimer)
       }
     },
   }

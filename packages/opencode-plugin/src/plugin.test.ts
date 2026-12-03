@@ -14,9 +14,9 @@ import type {
   ProviderInfo,
   RemoteMcpConfig,
 } from "./opencode.ts"
-import { createPlugin, readOptions } from "./plugin.ts"
+import { createPlugin, parseInventory, readOptions } from "./plugin.ts"
 import { createDesktopProviderPlugin as createDesktopProviderPluginSource, checkDesktopSession, isDesktopSessionEndpoint } from "./desktop.ts"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { parseGatewayProvider } from "./providers.ts"
 import type { DesktopSession } from "./desktop.ts"
 import type { DenSession, Fetch } from "./den.ts"
@@ -890,6 +890,7 @@ function desktopCache(source: DesktopSession, name?: string): Json {
 }
 
 function desktopHydration() {
+  const capability = `hydration-${randomUUID()}`
   const endpoint = `${desktopSession.inferenceOrigin}/session`
   const host = createHost({ desktopSession: endpoint })
   const den = liveDen()
@@ -898,22 +899,26 @@ function desktopHydration() {
     failure: "unknown" | "stall" | null
     status: number | null
     gate: Promise<void> | null
-  } = { session: desktopSession, failure: null, status: null, gate: null }
+    streamStatus: number | null
+    streamGate: Promise<void> | null
+  } = { session: desktopSession, failure: null, status: null, gate: null, streamStatus: null, streamGate: null }
   let checks = 0
   let inventoryRequests = 0
   let sessionSignal: AbortSignal | null | undefined
   const registered: string[][] = []
+  const transforms: Parameters<PluginContext["provider"]["transform"]>[0][] = []
   const reloads: string[][] = []
   const names = () => [...host.providers().values()].map(provider => provider.info.name)
   const transform = host.ctx.provider.transform
   Reflect.set(host.ctx.provider, "transform", async (callback: Parameters<typeof transform>[0]) => {
+    transforms.push(callback)
     const registration = await transform(callback)
     registered.push(names())
     return registration
   })
   Reflect.set(host.ctx.provider, "reload", async () => { reloads.push(names()) })
   const plugin = createDesktopProviderPluginSource({
-    capability: () => "hydration-capability", sessionIntervalMs: 5, sessionTimeoutMs: 15, retryMs: 60_000,
+    capability: () => capability, sessionIntervalMs: 5, sessionTimeoutMs: 15, retryMs: 60_000,
     fetch: async (url, init) => {
       if (url === endpoint) {
         checks++
@@ -921,6 +926,10 @@ function desktopHydration() {
         if (state.failure === "stall") return new Promise<Response>(() => {})
         if (state.failure === "unknown") return new Response(null, { status: 503 })
         return Response.json(state.session)
+      }
+      if (url.endsWith("/inventory/events")) {
+        await state.streamGate
+        if (state.streamStatus) return new Response(null, { status: state.streamStatus })
       }
       if (url.includes("inference-providers?")) {
         inventoryRequests++
@@ -936,7 +945,7 @@ function desktopHydration() {
       })
     },
   })
-  return { host, den, state, plugin, registered, reloads,
+  return { host, den, state, plugin, registered, transforms, reloads, capability,
     get checks() { return checks }, get inventoryRequests() { return inventoryRequests },
     get sessionSignal() { return sessionSignal },
   }
@@ -982,6 +991,159 @@ for (const changed of [false, true]) {
     await waitUntil(() => fixture.den.inventories > 0)
     await settle()
     assert.deepEqual(fixture.reloads, changed ? [[]] : [], "live refresh only reloads a changed inventory")
+  })
+}
+
+test("desktop hydration fixtures keep simultaneous session polls independent", async t => {
+  const one = desktopHydration()
+  const two = desktopHydration()
+  assert.notEqual(one.capability, two.capability)
+  one.state.session = null
+  two.state.failure = "unknown"
+  const cleanups = await Promise.all([one.plugin.setup(one.host.ctx), two.plugin.setup(two.host.ctx)])
+  t.after(async () => { for (const cleanup of cleanups) await cleanup?.() })
+  await waitUntil(() => one.checks >= 3 && two.checks >= 3)
+  assert.equal(one.inventoryRequests, 0)
+  assert.equal(two.inventoryRequests, 0)
+  one.state.session = desktopSession
+  await waitUntil(() => one.host.providers().size === 1)
+  assert.equal(two.host.providers().size, 0)
+  assert.equal(two.inventoryRequests, 0, "the second fixture never receives the first fixture's session")
+  two.state.session = null
+  two.state.failure = null
+  await waitUntil(() => two.checks >= 6)
+  assert.equal(one.host.providers().size, 1, "the second fixture's sign-out cannot clear the first fixture")
+})
+
+for (const field of ["identity", "orgId"] as const) {
+  test(`desktop transform cannot replay old providers during a pending ${field} cache read`, async t => {
+    const fixture = desktopHydration()
+    const cleanup = await fixture.plugin.setup(fixture.host.ctx)
+    t.after(async () => { await cleanup?.() })
+    await waitUntil(() => fixture.host.storage.has(DESKTOP_CACHE))
+    const target = { ...desktopSession, [field]: field === "identity" ? "b".repeat(64) : "org_other" }
+    const gate = deferred<Json | undefined>()
+    t.after(() => gate.resolve(undefined))
+    let reads = 0
+    Reflect.set(fixture.host.ctx.storage, "get", async () => { reads++; return gate.promise })
+    const inventoryGate = deferred<void>()
+    fixture.state.gate = inventoryGate.promise
+    t.after(() => inventoryGate.resolve())
+    fixture.reloads.length = 0
+    fixture.state.session = target
+    await waitUntil(() => reads > 0)
+    const added: string[] = []
+    for (const transform of fixture.transforms) transform({
+      get: () => undefined, add: provider => { added.push(provider.info.id) }, remove: () => {},
+    })
+    assert.deepEqual(added, [], "a concurrent transform sees no old-account providers")
+    assert.deepEqual(fixture.reloads, [], "clearing the transform state does not cause an empty reload")
+    gate.resolve(desktopCache(target, "Target catalog"))
+    await waitUntil(() => fixture.reloads.length === 1)
+    assert.deepEqual(fixture.reloads, [["Target catalog"]], "the matching cache still swaps in one reload")
+  })
+}
+
+for (const operation of ["get", "remove"] as const) {
+  test(`desktop startup hydration is bounded while storage.${operation} is pending`, { timeout: 2000 }, async t => {
+    const fixture = desktopHydration()
+    fixture.host.storage.set(DESKTOP_CACHE, desktopCache(desktopSession))
+    const gate = deferred<void>()
+    t.after(() => gate.resolve())
+    let calls = 0
+    const original = fixture.host.ctx.storage[operation]
+    Reflect.set(fixture.host.ctx.storage, operation, async (key: string) => {
+      calls++
+      await gate.promise
+      return original(key)
+    })
+    if (operation === "remove") fixture.state.session = null
+    const started = Date.now()
+    const cleanup = await fixture.plugin.setup(fixture.host.ctx)
+    t.after(async () => { await cleanup?.() })
+    assert.ok(Date.now() - started < 500)
+    assert.equal(calls, 1)
+    assert.deepEqual(fixture.registered, [[]])
+    assert.deepEqual(fixture.reloads, [])
+    assert.equal(fixture.inventoryRequests, 0)
+    gate.resolve()
+    if (operation === "get") {
+      await waitUntil(() => fixture.host.providers().size === 1)
+      assert.deepEqual(fixture.reloads, [[gatewaySummary().name]])
+    } else {
+      await waitUntil(() => !fixture.host.storage.has(DESKTOP_CACHE))
+      assert.equal(fixture.host.providers().size, 0)
+      assert.deepEqual(fixture.reloads, [])
+    }
+  })
+}
+
+for (const reason of ["signed_out", 401, 403] as const) {
+  test(`desktop ${reason} fences a cache write that commits after invalidation`, async t => {
+    const fixture = desktopHydration()
+    fixture.host.storage.set(DESKTOP_CACHE, desktopCache(desktopSession))
+    const writeGate = deferred<void>()
+    const streamGate = deferred<void>()
+    fixture.state.streamGate = streamGate.promise
+    t.after(() => { writeGate.resolve(); streamGate.resolve() })
+    const write = fixture.host.ctx.storage.set
+    let writing = false
+    let committed = false
+    Reflect.set(fixture.host.ctx.storage, "set", async (key: string, value: Json) => {
+      writing = true
+      await writeGate.promise
+      await write(key, value)
+      committed = true
+    })
+    const cleanup = await fixture.plugin.setup(fixture.host.ctx)
+    t.after(async () => { await cleanup?.() })
+    await waitUntil(() => writing)
+    if (reason === "signed_out") fixture.state.session = null
+    else { fixture.state.streamStatus = reason; streamGate.resolve() }
+    await waitUntil(() => !fixture.host.providers().size && !fixture.host.storage.has(DESKTOP_CACHE))
+    writeGate.resolve()
+    await waitUntil(() => committed)
+    await settle()
+    assert.equal(fixture.host.storage.has(DESKTOP_CACHE), false, "the late write cannot restore the invalidated catalog")
+    assert.equal(fixture.host.providers().size, 0)
+  })
+}
+
+for (const lateCommit of [false, true]) {
+  test(`desktop stale cache write preserves a newer account cache; lateCommit=${lateCommit}`, async t => {
+    const fixture = desktopHydration()
+    fixture.host.storage.set(DESKTOP_CACHE, desktopCache(desktopSession))
+    const writeGate = deferred<void>()
+    const inventoryGate = deferred<void>()
+    t.after(() => { writeGate.resolve(); inventoryGate.resolve() })
+    const write = fixture.host.ctx.storage.set
+    let writing = false
+    let completed = false
+    Reflect.set(fixture.host.ctx.storage, "set", async (key: string, value: Json) => {
+      if (!writing) {
+        writing = true
+        if (!lateCommit) await write(key, value)
+        await writeGate.promise
+        if (lateCommit) await write(key, value)
+        completed = true
+      } else await write(key, value)
+    })
+    const cleanup = await fixture.plugin.setup(fixture.host.ctx)
+    t.after(async () => { await cleanup?.() })
+    await waitUntil(() => writing)
+    const target = { ...desktopSession, identity: "b".repeat(64), orgId: "org_other" }
+    const targetCache = desktopCache(target, "New account catalog")
+    fixture.host.storage.set(DESKTOP_CACHE, targetCache)
+    fixture.state.gate = inventoryGate.promise
+    fixture.state.session = target
+    await waitUntil(() => fixture.host.providers().get(PROVIDER_ID)?.info.name === "New account catalog")
+    writeGate.resolve()
+    await waitUntil(() => completed)
+    await settle()
+    assert.deepEqual(fixture.host.storage.get(DESKTOP_CACHE), targetCache, "old-account completion cannot delete or overwrite the newer cache")
+    inventoryGate.resolve()
+    await waitUntil(() => fixture.host.providers().get(PROVIDER_ID)?.info.name === gatewaySummary().name)
+    assert.equal(parseInventory(fixture.host.storage.get(DESKTOP_CACHE))?.connectionKey, parseInventory(targetCache)?.connectionKey)
   })
 }
 
