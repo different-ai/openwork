@@ -47,6 +47,11 @@ const NOT_OFFERED_CODES = ["free_sandbox_ended", "free_not_enrolled", "free_not_
 export function autoNotOffered(status: { code?: string | null } | null | undefined): boolean {
   return typeof status?.code === "string" && NOT_OFFERED_CODES.includes(status.code);
 }
+export function canRetryAutoAccessWall(wall: AutoAccessWall): boolean {
+  return (wall.state === "limit" || wall.state === "unavailable" || wall.state === "sync")
+    && !autoNotOffered(wall) && !freeAutoSwitchedOff(wall) && !autoQuietlyUnavailable(wall);
+}
+
 const QUIET_CODES = ["desktop_build_unverified", "desktop_update_required"];
 export function autoQuietlyUnavailable(status: { code?: string | null } | null | undefined): boolean {
   return typeof status?.code === "string" && QUIET_CODES.includes(status.code);

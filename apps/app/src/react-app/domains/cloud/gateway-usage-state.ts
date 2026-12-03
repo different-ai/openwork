@@ -91,14 +91,13 @@ export function corroboratesGatewayUsageError(evidence: GatewayUsageErrorEvidenc
   ));
 }
 
-export function gatewayUsageNoticeCoversError(input: {
-  notice: ReturnType<typeof gatewayUsageNoticeState>;
-  status?: GatewayUsageStatus;
-  evidence?: GatewayUsageErrorEvidence | null;
-  rateLimited?: boolean;
-}): boolean {
-  if (input.notice !== "blocked" || !input.status?.buckets.some((bucket) => bucket.hardLimit && bucket.usedMicroUsd >= bucket.allowanceMicroUsd)) return false;
-  return input.evidence ? corroboratesGatewayUsageError(input.evidence, input.status) : input.rateLimited === true;
+export function gatewayUsageNoticeCoverage(notice: ReturnType<typeof gatewayUsageNoticeState>, status?: GatewayUsageStatus) {
+  const blocked = notice === "blocked" && status?.buckets.some((bucket) => bucket.hardLimit && bucket.usedMicroUsd >= bucket.allowanceMicroUsd);
+  return (error?: { kind: string; gatewayUsage?: GatewayUsageErrorEvidence } | null): boolean => {
+    if (!blocked || !error) return false;
+    return error.gatewayUsage ? corroboratesGatewayUsageError(error.gatewayUsage, status)
+      : error.kind === "rate-limited" || error.kind === "gateway-usage-limit";
+  };
 }
 
 export function allGatewayUsageBuckets(status: Pick<GatewayUsageStatus, "buckets" | "providers">): GatewayUsageBucket[] {

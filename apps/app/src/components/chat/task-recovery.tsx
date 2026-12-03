@@ -8,6 +8,7 @@ export function TaskRecovery(props: {
   title: string;
   state?: "failed" | "paused" | "retrying";
   description?: ReactNode;
+  beforeRetry?: ReactNode;
   actions?: ReactNode;
   technicalDetails?: string | null;
   testId?: string;
@@ -43,6 +44,7 @@ export function TaskRecovery(props: {
         </p>
         {props.description ? <span className="min-w-0 text-xs leading-6 text-muted-foreground">{props.description}</span> : null}
         <div className="flex min-w-0 flex-wrap items-center gap-1 text-foreground">
+          {props.beforeRetry}
           {props.onRetry ? (
             <Button variant="ghost" size="xs" aria-label={props.retryLabel ?? "Retry task"} title={props.retryLabel ?? "Retry task"}
               data-testid={props.retryTestId} disabled={props.retryDisabled} onClick={props.onRetry}>

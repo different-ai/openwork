@@ -72,7 +72,8 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
 }
 
 export function UsageLimitRetry({ onRetry }: { onRetry: () => void }) {
-  return <Button size="sm" variant="ghost" aria-label="Retry task" data-testid="session-error-resume" onClick={onRetry}>Retry</Button>;
+  const label = "Retry task";
+  return <Button size="sm" variant="ghost" aria-label={label} title={label} data-testid="session-error-resume" onClick={onRetry}>Retry</Button>;
 }
 
 export function UsageLimitLocked({ label, reason }: { label: string; reason: string }) {

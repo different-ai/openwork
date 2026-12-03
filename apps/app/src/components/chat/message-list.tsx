@@ -33,7 +33,7 @@ import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
 import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
-import { isSessionInterruption, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
+import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { messageAutoAccessWall } from "@/app/lib/inference-access"
@@ -181,6 +181,7 @@ const PinnedQuestionsContext = React.createContext<ReadonlySet<string>>(NO_PINNE
 const NO_PINNED_PROPOSALS: ReadonlySet<string> = new Set()
 const PinnedAutomationProposalsContext = React.createContext<ReadonlySet<string>>(NO_PINNED_PROPOSALS)
 const ParentRunActiveContext = React.createContext(true)
+const RetryableSessionErrorId = React.createContext<string | undefined>(undefined)
 const ComputerHistoryContext = React.createContext<ComputerHistory | null>(null)
 
 function MessageTimestamp({ message, className }: { message: UIMessage; className?: string }) {
@@ -1108,7 +1109,7 @@ const MessageComponent = React.memo(
       return <ErrorMessage
         error={getMessagesText([message]) || "Session failed"}
         presentation={sessionErrorPresentationFromUIMessage(message)}
-        canRetry={isLastMessage && !isStreaming}
+        messageId={message.id}
       />
     }
 
@@ -1210,13 +1211,15 @@ const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: 
 
 ReconnectingMessage.displayName = "ReconnectingMessage"
 
-function ErrorMessage({ error, presentation, canRetry = false }: {
+function ErrorMessage({ error, presentation, messageId }: {
   error: string
   presentation?: OpencodeSessionErrorPresentation | null
-  canRetry?: boolean
+  messageId?: string
 }) {
   const { onResumeInterrupted, dispatchAction, sessionId, workspaceId, readOnly } = useMessageList()
-  const display = presentation ?? presentOpencodeSessionError(error)
+  const retryableId = React.useContext(RetryableSessionErrorId)
+  const canRetry = Boolean(messageId && messageId === retryableId)
+  const display = legacyGatewaySelectionError(error) ?? presentation ?? presentOpencodeSessionError(error)
   const prompt = display.recoveryPrompt
   const onRetry = canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
   if (display.autoAccessWall) {
@@ -1227,6 +1230,10 @@ function ErrorMessage({ error, presentation, canRetry = false }: {
   }
   const interrupted = isSessionInterruption(display.kind)
   const action = readOnly ? null : sessionErrorAction(display)
+  const remediationFirst = sessionErrorRemediationFirst(display.kind)
+  const remedy = action ? <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
+    ? () => openAlternativeModelPicker(sessionId)
+    : () => dispatchAction(action.request)}>{action.label}</Button> : null
   return (
     <TaskRecovery title={display.title} state={interrupted ? "paused" : "failed"}
       testId={interrupted ? "session-error-interrupted" : undefined}
@@ -1236,9 +1243,8 @@ function ErrorMessage({ error, presentation, canRetry = false }: {
       technicalDetails={display.technicalDetails}
       onRetry={onRetry}
       retryTestId="session-error-resume"
-      actions={action ? <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
-        ? () => openAlternativeModelPicker(sessionId)
-        : () => dispatchAction(action.request)}>{action.label}</Button> : null} />
+      beforeRetry={remediationFirst ? remedy : null}
+      actions={remediationFirst ? null : remedy} />
   )
 }
 
@@ -1898,6 +1904,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
 
   return (
     <CreatedSkillsContext.Provider value={createdSkills}>
+    <RetryableSessionErrorId.Provider value={status === "ready" ? latestSessionErrorMessage(visibleMessages)?.id : undefined}>
     <ParentRunActiveContext.Provider value={appRunActive}>
     <AppPanelLiveContext.Provider value={appPanelLive}>
     <BuiltAppPreviewSync key={sessionId} messages={messages} active={runActive}>
@@ -1970,6 +1977,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
     </BuiltAppPreviewSync>
     </AppPanelLiveContext.Provider>
     </ParentRunActiveContext.Provider>
+    </RetryableSessionErrorId.Provider>
     </CreatedSkillsContext.Provider>
   )
 }

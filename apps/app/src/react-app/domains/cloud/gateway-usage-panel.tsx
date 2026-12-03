@@ -133,11 +133,12 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
     return (
       <ComposerNoticeCard testId="gateway-usage-notice" icon={<LockKeyhole />}
         title={`Ask for ${amount} more ${gatewayPeriodLabels[askable.timeframe].toLowerCase()}${forProvider}`}
-        detail="An admin reviews it" actions={retry}>
+        detail="An admin reviews it">
         <div className="ps-7">
           <GatewayIncreaseForm pending={usage.reset.isPending} error={usage.reset.isError}
             onCancel={() => { usage.reset.reset(); setAsking(false); }}
             onSubmit={(reason) => usage.reset.mutate({ bucketId: askable.id, reason }, { onSuccess: () => setAsking(false) })} />
+          {retry ? <div className="mt-1 flex justify-end">{retry}</div> : null}
         </div>
       </ComposerNoticeCard>
     );

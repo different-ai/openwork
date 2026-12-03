@@ -111,7 +111,7 @@ import {
   messageHasVisibleAssistantOutput,
   resolveAdmissionOutcome,
 } from "./session-admission-outcome";
-import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error";
+import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, latestSessionErrorMessage, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error";
 import { createSessionErrorUIMessage } from "@/react-app/domains/session/sync/usechat-adapter";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { createFailureScenarioEvalMessages, createLiveFailureEvalMessages, FAILURE_SCENARIOS, isFailureScenario, LIVE_FAILURE_STEPS } from "./failure-scenario-eval-messages";
@@ -123,8 +123,9 @@ import { modelRefKey } from "../models/model-collections-store";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useGatewayUsage } from "../../cloud/use-gateway-usage";
 import { SessionErrorCard, type SessionErrorCardError } from "./session-error-card";
+import { routeSessionRetry } from "./session-retry-routing";
 import { GatewayUsageApprovalNotice, GatewayUsageNotice } from "../../cloud/gateway-usage-panel";
-import { gatewayUsageCanSwitchProvider, gatewayUsageForProvider, gatewayUsageNoticeCoversError, gatewayUsageNoticeState, gatewayUsageRefreshKey, isGatewayUsageModel } from "../../cloud/gateway-usage-state";
+import { gatewayUsageCanSwitchProvider, gatewayUsageForProvider, gatewayUsageNoticeCoverage, gatewayUsageNoticeState, gatewayUsageRefreshKey, isGatewayUsageModel } from "../../cloud/gateway-usage-state";
 import { resolveAttachmentFileMetadata } from "@/react-app/domains/session/sync/attachment-file-part";
 import { deriveSessionRenderModel } from "@/react-app/domains/session/sync/transition-controller";
 import { clearQueuedSendContext, setQueuedSendContext } from "@/react-app/domains/session/sync/queued-send-context";
@@ -167,6 +168,10 @@ import { submitAfterDismissingSessionQuestions } from "@/react-app/domains/sessi
 import {
   claimComposerSessionDraftScope,
   composerDraftNeedsHydration,
+  composerSessionHasContent,
+  consumeFailedComposer,
+  failedComposerLocation,
+  restoreFailedComposer,
   getComposerAttachments,
   getComposerDraft,
   getComposerMentions,
@@ -282,7 +287,8 @@ as $5 and $10 stay plain text.`,
 
 const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
 
-type SessionError = SessionErrorCardError & { retryDraft?: ComposerSessionState };
+type DirectSessionRetry = { kind: "draft"; draft: ComposerSessionState } | { kind: "resume"; prompt: string };
+type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
 
 function createMarkdownPrimitiveEvalMessages(sessionId: string, text?: string) {
   const userMessageId = `${sessionId}:eval-markdown-user`;
@@ -1084,16 +1090,6 @@ function withoutRevertTarget(draft: ComposerDraft | null): ComposerDraft | null 
   return { ...draft, revertMessageId: undefined };
 }
 
-function composerSessionHasContent(state: ComposerSessionState | undefined) {
-  return Boolean(state && (
-    state.draft
-    || state.attachments.length
-    || Object.keys(state.mentions).length
-    || state.pasteParts.length
-    || state.revertMessageId
-  ));
-}
-
 function hiddenMessageCount(snapshot: OpenworkSessionHistory, revertMessageId: string): number {
   const index = snapshot.messages.findIndex((message) => message.info.id === revertMessageId);
   return index < 0 ? snapshot.messages.length : snapshot.messages.length - index;
@@ -1713,11 +1709,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const gatewaySelected = !isAutoModel(sessionModel.selectedModel) && isGatewayUsageModel(sessionModel.selectedModel.providerID, props.gatewayProviderIds);
   const latestUsageMessage = renderedMessages.at(-1);
   const usageError = useMemo(() => {
-    if (!latestUsageMessage || latestUsageMessage.role !== "assistant") return null;
-    const presentation = sessionErrorPresentationFromUIMessage(latestUsageMessage);
-    return presentation ? { message: latestUsageMessage, presentation } : null;
-  }, [latestUsageMessage]);
-  const latestUsageEvidence = usageError?.presentation.gatewayUsage ?? null;
+    const message = latestSessionErrorMessage(renderedMessages);
+    return message ? { message, presentation: sessionErrorPresentationFromUIMessage(message) } : null;
+  }, [renderedMessages]);
+  const directRetry = error?.retry;
+  const retryDraftLocation = useComposerStateStore((state) => directRetry?.kind === "draft"
+    ? failedComposerLocation(state, props.sessionId, sessionOwner, directRetry.draft) : null);
+  const latestUsageEvidence = usageError?.presentation?.gatewayUsage ?? null;
   const gatewayUsage = useGatewayUsage(gatewaySelected, false, gatewayUsageRefreshKey({
     sessionOwner,
     providerId: sessionModel.selectedModel.providerID,
@@ -1733,15 +1731,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   );
   const gatewayCanSwitchProvider = gatewayUsageCanSwitchProvider(gatewayUsage.data, gatewayCloudProviderId, props.gatewayCloudProviderIds?.values());
   const gatewayNotice = gatewayUsageNoticeState({ gatewaySelected: gatewayUsage.active, status: gatewayScope?.status });
-  const hiddenGatewayPrompt = gatewayUsageNoticeCoversError({
-    notice: gatewayNotice, status: gatewayScope?.status, evidence: latestUsageEvidence,
-    rateLimited: usageError?.presentation.kind === "rate-limited" || usageError?.presentation.kind === "gateway-usage-limit",
-  }) ? usageError?.presentation.recoveryPrompt : null;
-  const hideGatewayError = Boolean(hiddenGatewayPrompt);
-  const hideDirectGatewayError = Boolean(error?.retryDraft && gatewayUsageNoticeCoversError({
-    notice: gatewayNotice, status: gatewayScope?.status, evidence: error.presentation?.gatewayUsage,
-    rateLimited: error.presentation?.kind === "rate-limited" || error.presentation?.kind === "gateway-usage-limit",
-  }));
+  const { owner: retryOwner, hideTranscriptError: hideGatewayError, hideDirectError: hideDirectGatewayError } = routeSessionRetry({
+    gatewayCovers: gatewayUsageNoticeCoverage(gatewayNotice, gatewayScope?.status), transcript: usageError,
+    direct: directRetry ? { presentation: error?.presentation, available: directRetry.kind === "resume" || retryDraftLocation !== null } : undefined,
+  });
   const visibleMessages = useMemo(() => {
     if (!hideGatewayError) return renderedMessages;
     let lastUser = -1;
@@ -1881,17 +1874,21 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       sideEffect: "mutation",
       disabled: !props.sessionId,
       args: [
-        { name: "kind", type: "string", description: "Optional disk-full or database-error fixture." },
+        { name: "kind", type: "string", description: "Optional disk-full, database-error, or gateway-usage-limit fixture." },
         { name: "surface", type: "string", description: "Optional banner instead of the transcript." },
       ],
       execute: (args) => {
         const kind = args && typeof args === "object" && "kind" in args ? args.kind : null;
         const error = kind === "disk-full" || kind === "database-error"
           ? { name: "SqlError", data: { message: `effect/sql/SqlError: Failed to execute statement\n    at runLoop (/$bunfs/root/chunk.js:25:2045)${kind === "disk-full" ? "\nCaused by: ENOSPC: no space left on device, write" : ""}` } }
-          : SESSION_ERROR_EVAL_PAYLOAD;
+          : kind === "gateway-usage-limit"
+            ? { name: "APIError", data: { message: "You have reached your AI Gateway usage limit.", statusCode: 429 } }
+            : SESSION_ERROR_EVAL_PAYLOAD;
         if (args && typeof args === "object" && "surface" in args && args.surface === "banner") {
           setEvalMarkdownMessages([]);
-          setError({ message: error.data.message });
+          setError(kind === "gateway-usage-limit"
+            ? { message: error.data.message, presentation: presentOpencodeSessionError(error), retry: { kind: "resume", prompt: interruptedTaskRecoveryPrompt } }
+            : { message: error.data.message });
         } else {
           setError(null);
           setEvalMarkdownMessages(createSessionErrorEvalMessages(props.sessionId, error));
@@ -2352,7 +2349,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextDraft: ComposerDraft,
     itemId: string,
     onPrepared?: (text?: string) => void,
-    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; retryDraft?: ComposerSessionState } = {},
+    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
     const messageId = nextDraft.messageId ?? createPromptMessageID();
@@ -2480,7 +2477,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
       const parsed = parseSessionError(nextError, sessionModel.selectedModel);
-      parsed.retryDraft = options.retryDraft;
+      parsed.retry = options.captureRetry?.(parsed);
       turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
         draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,
         textLength: (nextDraft.resolvedText ?? nextDraft.text).trim().length });
@@ -2519,12 +2516,19 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return true;
   }, [clearComposer, opencodeClient, props.sessionId, sideQuestionsEnabled]);
 
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false) => {
-    if (!sourceComposer && askSideQuestionFromComposer()) return;
+  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState) => {
+    if (!sourceComposer && !retry && askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
     const generation = getQueuedSendGeneration(props.sessionId);
-    const composerCheckpoint = useComposerStateStore.getState().sessions[props.sessionId];
+    const composerState = useComposerStateStore.getState();
+    const composerCheckpoint = composerState.sessions[props.sessionId];
+    if (retry) {
+      if (activeSessionOwnerRef.current !== sessionOwner || getComposerSessionDraftScope(props.sessionId) !== persistedDraftKey) return;
+      const location = failedComposerLocation(composerState, props.sessionId, sessionOwner, retry);
+      if (!location) return;
+      sourceComposer = location === "failedDrafts" ? retry : undefined;
+    }
     const submittedComposer = sourceComposer ?? composerCheckpoint;
     const originalDraft = submittedComposer?.draft ?? draft;
     const sourceAttachments = submittedComposer?.attachments ?? attachments;
@@ -2542,6 +2546,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
     if (!claimQueuedSend(props.sessionId, nextDraft.messageId, true)) return;
+    if (retry && !consumeFailedComposer(props.sessionId, sessionOwner, retry)) {
+      dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId: nextDraft.messageId });
+      return;
+    }
     for (const attachment of sentAttachments) {
       if (attachment.kind === "image" && !attachment.previewUrl) attachment.previewUrl = URL.createObjectURL(attachment.file);
     }
@@ -2579,24 +2587,20 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         [sessionOwner]: (state.pendingMessages[sessionOwner] ?? []).filter((item) => item.draft !== nextDraft),
       },
     }));
-    const restore = () => {
+    let restored = false;
+    const restore = (): DirectSessionRetry | undefined => {
+      if (restored) return;
+      restored = true;
       removePending();
       if (getQueuedSendGeneration(props.sessionId) !== generation) return;
-      const state = useComposerStateStore.getState();
-      if (!composerSessionHasContent(clearedComposer) && state.sessions[props.sessionId] === clearedComposer
-        && getComposerSessionDraftScope(props.sessionId) === persistedDraftKey) {
-        useComposerStateStore.setState({ sessions: { ...state.sessions, [props.sessionId]: savedComposer } });
-        props.onDraftChange(nextDraft);
-      } else {
-        useComposerStateStore.setState({ failedDrafts: {
-          ...state.failedDrafts,
-          [sessionOwner]: [...(state.failedDrafts[sessionOwner] ?? []), savedComposer],
-        } });
-      }
+      const location = restoreFailedComposer({ sessionId: props.sessionId, owner: sessionOwner, draft: savedComposer,
+        cleared: clearedComposer, scope: persistedDraftKey });
+      if (location === "composer") props.onDraftChange(nextDraft);
+      return { kind: "draft", draft: savedComposer };
     };
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
-      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, retryDraft: savedComposer });
+      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, captureRetry: restore });
       if ((result.outcome === "sent" || result.outcome === "accepted")
         && !isDesktopRuntime() && window.matchMedia("(max-width: 1023px)").matches
         && focusedComposer instanceof HTMLElement
@@ -3447,7 +3451,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           parts: [{ type: "text", text: recoveryPrompt }],
           attachments: [],
           text: recoveryPrompt,
-        }, messageID);
+        }, messageID, undefined, {
+          captureRetry: (failure) => failure.presentation?.recoveryPrompt === null ? undefined : { kind: "resume", prompt: recoveryPrompt },
+        });
       } catch {
       } finally {
         setResuming(false);
@@ -3460,10 +3466,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const recoveryWritable = !archived && archiveStateKnown && !archiveHeld;
   const canRetryFailedTurn = recoveryWritable && status === "ready" && !chatStreaming && !resuming
     && queuedDrainState.phase.kind !== "admission_unknown";
-  const retryDraft = error?.retryDraft;
-  const retryDirectSend = canRetryFailedTurn && retryDraft ? () => { void handleSend(retryDraft); } : undefined;
-  const retryGatewayError = hideDirectGatewayError ? retryDirectSend
-    : canRetryFailedTurn && !retryDraft && hiddenGatewayPrompt ? () => { void handleResumeInterrupted(hiddenGatewayPrompt); } : undefined;
+  const retryDirect = canRetryFailedTurn && (retryOwner === "direct" || retryOwner === "gateway-direct") && directRetry
+    ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry.draft); }
+      : () => { void handleResumeInterrupted(directRetry.prompt); }
+    : undefined;
+  const gatewayPrompt = usageError?.presentation?.recoveryPrompt;
+  const retryGatewayError = retryOwner === "gateway-direct" ? retryDirect
+    : canRetryFailedTurn && retryOwner === "gateway-transcript" && gatewayPrompt ? () => { void handleResumeInterrupted(gatewayPrompt); } : undefined;
 
   const runCommandGuardRef = useRef(createSingleFlight());
   const handleRunCommand = useCallback((command: string) => {
@@ -3821,12 +3830,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     developerMode={props.developerMode}
     error={error}
     onDismiss={handleDismissError}
-    onRetry={retryDirectSend}
+    onRetry={retryDirect}
+    retryLabel={directRetry?.kind === "resume" ? "Retry task" : "Retry sending"}
     onChangeModel={handleModelChange}
     onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
     dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}
   /> : null;
-  const showDirectErrorAboveTranscript = Boolean(directErrorCard && snapshot?.messages.length);
+  const showDirectErrorAboveTranscript = Boolean(directErrorCard && (snapshot?.messages.length || renderedMessages.length));
 
   return (
     <DevProfiler id="SessionSurface">
@@ -3945,7 +3955,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
                       onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
-                      onResumeInterrupted={canRetryFailedTurn && !retryDraft ? handleResumeInterrupted : undefined}
+                      onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
                       onOpenLibraryDetail={props.onOpenLibraryDetail}
                       onMcpReconnect={handleMcpReconnect}
@@ -4049,12 +4059,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             <button type="button" disabled={Boolean(draft || attachments.length)} className="font-medium disabled:opacity-50" onClick={() => {
               const state = useComposerStateStore.getState();
               if (getComposerDraft(state, props.sessionId) || getComposerAttachments(state, props.sessionId).length) return;
-              const failedDrafts = { ...state.failedDrafts };
-              failedDrafts[sessionOwner] = (failedDrafts[sessionOwner] ?? []).slice(1);
-              useComposerStateStore.setState({
-                sessions: { ...state.sessions, [props.sessionId]: failedDraft },
-                failedDrafts,
-              });
+              if (consumeFailedComposer(props.sessionId, sessionOwner, failedDraft) !== "failedDrafts") return;
+              useComposerStateStore.setState({ sessions: { ...state.sessions, [props.sessionId]: failedDraft } });
             }}>Restore unsent message</button>
           </div>
         ) : null}
