@@ -17,6 +17,9 @@ attached to the one they came from instead of becoming unrelated rows.
 
 - **Sidebar.** Every session keeps a row of its own, side chats and
   sessions the agent started included. The sidebar does not nest them.
+- **Side by side.** Each **Open side chat** opens a new side chat to the
+  right of the chat, next to any already open. Each pane has its own
+  composer, and closing one leaves the others open.
 - **A way back.** An open side chat or started session shows **Back to _parent title_** in
   the header, the same control sub-agent chats have.
 - **Reports.** When a session the agent started finishes a turn, the session

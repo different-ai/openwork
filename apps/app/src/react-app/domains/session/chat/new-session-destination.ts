@@ -1,6 +1,6 @@
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
 import { NEW_TASK_DRAFT_SESSION_ID, sessionDraftScopeKey } from "../sync/draft-store";
-import { useWorkbenchStore, workbenchSessionKey, type WorkbenchSessionTab } from "./workbench-store";
+import { useWorkbenchStore, workbenchSideChatsOf, type WorkbenchSessionTab } from "./workbench-store";
 import type { ComposerSessionState } from "../surface/composer-state-store";
 import { encodeComposerMentionValue } from "../surface/composer/mention-encoding";
 
@@ -32,8 +32,7 @@ export function draftWorkspaceChangeBlocked(source: string, destination: string,
 export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void) {
   const workbench = useWorkbenchStore.getState();
   if (destination.parent) {
-    const attached = workbench.sideChats[workbenchSessionKey(destination.parent)];
-    const unsentDraft = attached?.draftDestination ? attached : undefined;
+    const unsentDraft = workbenchSideChatsOf(workbench, destination.parent).find((chat) => chat.draftDestination);
     const tab = unsentDraft ?? {
       workspaceId: destination.parent.workspaceId,
       workspaceTitle: destination.parent.workspaceTitle,

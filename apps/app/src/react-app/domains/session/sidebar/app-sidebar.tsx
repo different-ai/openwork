@@ -1148,7 +1148,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
   selectedSessionId: string | null;
 }): SessionFeed | null {
   const sideChats = useWorkbenchStore((state) => state.sideChats);
-  const attachedSideChatKeys = React.useMemo(() => new Set(Object.values(sideChats).map(workbenchSessionKey)), [sideChats]);
+  const attachedSideChatKeys = React.useMemo(() => new Set(Object.values(sideChats).flat().map(workbenchSessionKey)), [sideChats]);
   const pinnedIdList = useSessionManagementStore((state) => state.pinnedIds);
   const unreadIdList = useSessionManagementStore((state) => state.unreadIds);
   const workedAtById = useSessionManagementStore((state) => state.workedAtById);
@@ -2335,7 +2335,7 @@ export function SessionMenuItem({
   feedRow,
 }: SessionMenuItemProps) {
   const ctx = useSidebarContext();
-  const attachedAsSideChat = useWorkbenchStore((state) => Object.values(state.sideChats).some((chat) =>
+  const attachedAsSideChat = useWorkbenchStore((state) => Object.values(state.sideChats).flat().some((chat) =>
     isSameWorkbenchSession(chat, { workspaceId, sessionId: session.id })));
   const [isTitleHovered, setIsTitleHovered] = React.useState(false);
   const [isTitleFocused, setIsTitleFocused] = React.useState(false);

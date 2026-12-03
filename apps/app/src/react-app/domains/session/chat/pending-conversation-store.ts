@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { snapshotComposerSessionState, type ComposerSessionState } from "../surface/composer-state-store";
 import type { NewSessionDestination } from "./new-session-destination";
 import { createDraftFirstSend } from "./draft-first-send";
-import { useWorkbenchStore, workbenchSessionKey } from "./workbench-store";
+import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
 
@@ -65,13 +65,12 @@ export function publishPendingSideChat(entry: PendingConversation, session: Sess
   const parent = entry.destination.parent;
   if (!parent) return;
   const workbench = useWorkbenchStore.getState();
-  const side = workbench.sideChats[workbenchSessionKey(parent)];
-  if (side?.pendingConversationId !== entry.id) return;
+  const side = workbenchSideChatsOf(workbench, parent).find((chat) => chat.pendingConversationId === entry.id);
+  if (!side) return;
   const tab = { workspaceId: entry.destination.workspaceId, workspaceTitle, sessionId: session.id, title: session.title };
   workbench.openTab(tab);
-  workbench.setSideChat(parent, tab);
-  workbench.focusPane(workbench.focusedPane);
-  workbench.closeTab(side);
+  useWorkbenchStore.getState().replaceSideChat(side, tab);
+  useWorkbenchStore.getState().closeTab(side);
 }
 
 function update(id: string, patch: Partial<PendingConversation>) {
