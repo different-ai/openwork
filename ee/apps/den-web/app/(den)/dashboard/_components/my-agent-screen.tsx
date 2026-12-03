@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { getLibraryAddConnectorRoute, getLibraryConnectorRoute, getLibraryMyAgentRoute, getLibraryRoute } from "../../_lib/den-org";
+import { getLibraryAddConnectorRoute, getLibraryConnectorRoute, getLibraryMyAgentRoute, getLibraryRoute, getOrgAccessFlags, orgFeatureEnabled } from "../../_lib/den-org";
+import { workbotEntryHref } from "../_lib/workbot-entry";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ItemHeader, ItemPage } from "./item-header";
 import { useLibrary, type LibraryConnectionItem, type LibraryItem } from "./library-data";
@@ -9,6 +10,7 @@ import { MyAgentPanel, MyAgentPanelSkeleton, MyAgentRow, MyAgentRowError, MyAgen
 import { useMyAgent, useMyAgentChecks, useMyAgentToolCounts, useSaveMyAgent } from "./my-agent-data";
 import { fromMyAgent, myAgentGoogleHref } from "./my-agent-connector-navigation";
 import { myAgentAvailable } from "./my-agent-availability"
+import { useWorkbotEntry } from "./workbot-entry-dialog";
 import { useWorkbotReadiness } from "./workbot-readiness-data";
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -49,11 +51,22 @@ export function MyAgentScreen() {
   const [earlierOpen, setEarlierOpen] = useState(false);
   const earlier = useMyAgentChecks(orgId, available && !off && earlierOpen);
   const libraryHref = getLibraryRoute(orgSlug);
+  const settingsPage = orgFeatureEnabled(orgContext, "workbotSettingsPage");
+  const member = orgContext?.currentMember;
+  const workbot = useWorkbotEntry({
+    orgId: orgId || null,
+    orgSlug,
+    orgContext: orgContext ?? null,
+    access: getOrgAccessFlags(member?.role ?? "member", member?.isOwner ?? false, member?.permissions),
+    enabled: settingsPage && available,
+  });
+  const workbotHref = workbotEntryHref(orgId || null);
+  const openWorkbot = settingsPage ? { href: workbotHref, onOpen: () => workbot.interceptNavigation(workbotHref) } : undefined;
 
   if (!available) return <ItemPage><ItemHeader title="My bot isn't on for you" description="Your organization hasn't turned it on yet." /></ItemPage>;
   if (off) return <ItemPage><ItemHeader title="My bot is off for your team" description="An admin can turn it on in Members › Teams." /></ItemPage>;
   if (agent.isError) return <ItemPage><ItemHeader title="It did not load" description={`${errorMessage(agent.error, "Couldn't load your agent.")} Reload the page to try again.`} /></ItemPage>;
-  if (!agent.data) return <MyAgentPanelSkeleton library={libraryHref} />;
+  if (!agent.data) return <MyAgentPanelSkeleton library={libraryHref} title={settingsPage ? "Workbot" : undefined} />;
 
   const connections = (library.data ?? []).filter(isConnection);
   const used = (agent.data.sources ?? []).filter((source) => source.kind !== "other").flatMap((source) => source.connections);
@@ -72,7 +85,9 @@ export function MyAgentScreen() {
   };
 
   return (
+    <>
     <MyAgentPanel
+      openWorkbot={openWorkbot}
       view={{ ...agent.data, sources: agent.data.sources?.map((source) => source.readTools === null && toolCounts.data?.[source.id] != null
         ? { ...source, readTools: toolCounts.data[source.id] } : source) }}
       setAll={(batches) => save.mutate(batches)}
@@ -91,5 +106,7 @@ export function MyAgentScreen() {
       }}
       onChange={(change) => save.mutate(change)}
     />
+    {workbot.dialog}
+    </>
   );
 }

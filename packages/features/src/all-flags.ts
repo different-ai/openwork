@@ -37,4 +37,5 @@ export { default as toolPermissions } from "@openwork/features/flags/tool-permis
 export { default as workbotConfiguredEntry } from "@openwork/features/flags/workbot-configured-entry"
 export { default as workbotDifferently } from "@openwork/features/flags/workbot-differently"
 export { default as workbotLitellmMemberModel } from "@openwork/features/flags/workbot-litellm-member-model"
+export { default as workbotSettingsPage } from "@openwork/features/flags/workbot-settings-page"
 export { default as workspaceCreateLimit } from "@openwork/features/flags/workspace-create-limit"
