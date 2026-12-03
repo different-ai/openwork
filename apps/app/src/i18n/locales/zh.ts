@@ -650,6 +650,8 @@ export default {
   "settings.update_uptodate": "已是最新",
   "settings.updates_desktop_only": "更新仅在桌面应用中可用。",
   "settings.updates_managed_by_it": "更新由你的 IT 团队管理",
+  "settings.updates_policy_install_deferred": "OpenWork 无法验证设备策略，因此未安装更新。",
+  "settings.updates_policy_read_error": "无法验证此设备的更新策略。OpenWork 将重试。",
   "settings.updates_policy_pending": "连接到你的组织后即可获取更新",
   "settings.updates_via_device_policy": "通过设备策略",
   "settings.updates_via_org_admin": "通过你的 OpenWork 管理员",

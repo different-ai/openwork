@@ -27,6 +27,7 @@ import {
   type DenOrgMarketplace,
   type DenOrgSummary,
 } from "@/app/lib/den";
+import { t } from "@/i18n";
 import { applyBrandAppName, applyBrandIcon, relaunchDesktopApp } from "@/app/lib/desktop";
 import {
   isAlphaChannelAllowedByDesktopConfig,
@@ -127,9 +128,18 @@ async function stageOnboardingUpdate(
   let currentVersion: string | null = null;
   let targetVersion: string | undefined;
   let downloadAttempt: ReturnType<typeof updateAnalytics.attempt> | undefined;
+  let policyReadFailed = false;
+  const rejectUnreadable = () => {
+    policyReadFailed = true;
+    throw new Error(t("settings.updates_policy_read_error"));
+  };
   try {
     const channelState = await updater.getChannel();
     currentVersion = channelState.currentVersion;
+    if (channelState.policyReadError) {
+      updateAnalytics.checkFailed(currentVersion, check, channelState);
+      rejectUnreadable();
+    }
     if (channelState.managed || channelState.pending) {
       updateAnalytics.checked(currentVersion, check, "blocked");
       return null;
@@ -157,6 +167,10 @@ async function stageOnboardingUpdate(
     }
 
     const update = await updater.check(channelState.channel, targetVersion);
+    if (update.policyReadError) {
+      updateAnalytics.checkFailed(currentVersion, check, update, { target: targetVersion });
+      rejectUnreadable();
+    }
     if (update.managed || update.pending || update.reason === "managed" || update.reason === "policy-pending") {
       updateAnalytics.checked(currentVersion, check, "blocked");
       return null;
@@ -186,13 +200,16 @@ async function stageOnboardingUpdate(
     const download = await updater.download();
     if (!download.ok) {
       updateAnalytics.failed(currentVersion, "download", downloadAttempt, download);
+      if (download.policyReadError) rejectUnreadable();
       return null;
     }
     updateAnalytics.staged(currentVersion, downloadAttempt, download, update.latestVersion);
     return { currentVersion, targetVersion: update.latestVersion ?? null };
   } catch (error) {
-    if (downloadAttempt) updateAnalytics.failed(currentVersion, "download", downloadAttempt);
-    else updateAnalytics.checkFailed(currentVersion, check, undefined, { target: targetVersion });
+    if (!policyReadFailed) {
+      if (downloadAttempt) updateAnalytics.failed(currentVersion, "download", downloadAttempt);
+      else updateAnalytics.checkFailed(currentVersion, check, undefined, { target: targetVersion });
+    }
     throw error;
   }
 }
@@ -766,6 +783,10 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         updateAnalytics.failed(currentVersion, "install", attempt, result, updater?.installAndRestart
           ? {}
           : { target: targetVersion, reason: "bridge_unavailable", responsible: "openwork" });
+        if (result?.policyReadError) {
+          setBrandingRestart({ ...brandingRestart, warning: t("settings.updates_policy_read_error") });
+          return;
+        }
       } catch (error) {
         updateAnalytics.failed(currentVersion, "install", attempt);
         throw error;

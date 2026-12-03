@@ -98,7 +98,7 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }>, env?: Record<string, string | undefined> }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null, policyReadError?: "timeout" | "unreadable" }>, env?: Record<string, string | undefined> }} options
  */
 async function registerFakeUpdaterIpc(
   { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), env },
@@ -2118,6 +2118,99 @@ for (const platform of ["win32", "linux"]) {
   });
 }
 
+describe("Windows update policy read recovery", () => {
+  const timeout = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "timeout" });
+  const allowed = /** @type {const} */ ({ managed: false, mode: "self", source: null });
+
+  async function fixture(t) {
+    /** @type {{ read: () => Promise<typeof allowed | typeof timeout> }} */
+    const state = { read: async () => allowed };
+    const native = await registerFakeUpdaterIpc({ version: "0.18.0", platform: "win32", readManagedUpdatePolicy: () => state.read() });
+    t.after(() => rm(native.tempDir, { recursive: true, force: true }));
+    const run = name => native.handlers.get(`openwork:updater:${name}`)();
+    return { ...native, state, run };
+  }
+
+  it("returns the policy error even if the read fails inside initialization", async t => {
+    const { state, run, calls } = await fixture(t);
+    let reads = 0;
+    state.read = async () => ++reads === 3 ? timeout : allowed;
+    const result = await run("check");
+    assert.partialDeepStrictEqual(result, { available: false, managed: false, policyReadError: "timeout", reason: "policy-read-error" });
+    assert.deepEqual(calls, []);
+    assert.equal((await run("check")).available, true);
+  });
+
+  it("a poll timeout retains a staged package but only a fresh check permits install", async t => {
+    const { state, run, updater, calls } = await fixture(t);
+    assert.equal((await run("check")).available, true);
+    assert.equal((await run("download")).ok, true);
+    state.read = async () => timeout;
+    assert.partialDeepStrictEqual(await run("getChannel"), { managed: false, policyReadError: "timeout", stagedVersion: "0.18.0" });
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    assert.equal((await run("installAndRestart")).policyReadError, "timeout");
+    state.read = async () => allowed;
+    assert.partialDeepStrictEqual(await run("getChannel"), { managed: false, stagedVersion: "0.18.0" });
+    assert.equal((await run("installAndRestart")).ok, true);
+    assert.deepEqual(calls, ["download", "quitAndInstall"]);
+  });
+
+  it("holds a completed download on timeout, then permits the same stage at quit after a fresh read", async t => {
+    const { state, run, updater, controls, calls } = await fixture(t);
+    await run("check");
+    const download = updater.downloadUpdate;
+    updater.downloadUpdate = async () => { await download(); state.read = async () => timeout; };
+    assert.partialDeepStrictEqual(await run("download"), { ok: false, policyReadError: "timeout" });
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    assert.equal((await run("getChannel")).stagedVersion, "0.18.0");
+    state.read = async () => allowed;
+    await controls.prepareForQuit();
+    assert.equal(updater.autoInstallOnAppQuit, true);
+    assert.deepEqual(calls, ["download"]);
+  });
+
+  it("quit supersedes a slow post-download read and a queued poll cannot rearm after a quit timeout", async t => {
+    const { state, run, updater, controls, calls, tempDir } = await fixture(t);
+    await run("check");
+    const download = updater.downloadUpdate;
+    const started = Promise.withResolvers();
+    const older = Promise.withResolvers();
+    updater.downloadUpdate = async () => {
+      await download();
+      state.read = () => { started.resolve(); return older.promise; };
+    };
+    const downloading = run("download");
+    await started.promise;
+    const polling = run("getChannel");
+    state.read = async () => timeout;
+    await controls.prepareForQuit();
+    older.resolve(allowed);
+    assert.equal((await downloading).ok, false);
+    await polling;
+    const deferred = JSON.parse(await readFile(path.join(tempDir, "userData", "electron-updater-deferred.v1.json"), "utf8"));
+    assert.partialDeepStrictEqual(deferred, { currentVersion: "0.17.0", targetVersion: "0.18.0", trigger: "quit" });
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    assert.deepEqual(calls, ["download"]);
+  });
+
+  it("an install waiting on an older read cannot authorize after quit begins", async t => {
+    const { state, run, updater, controls, calls } = await fixture(t);
+    await run("check");
+    await run("download");
+    const started = Promise.withResolvers();
+    const older = Promise.withResolvers();
+    state.read = () => { started.resolve(); return older.promise; };
+    const installing = run("installAndRestart");
+    await started.promise;
+    state.read = async () => timeout;
+    await controls.prepareForQuit();
+    older.resolve(allowed);
+    assert.equal((await installing).ok, false);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    assert.deepEqual(calls, ["download"]);
+  });
+});
+
 describe("macOS managed update policy", () => {
   it("never loads electron-updater, writes ShipIt defaults, or touches Squirrel when managed, even before activation and offline", async () => {
     const {
@@ -2471,10 +2564,6 @@ describe("cross-platform managed update policy (Windows and Linux)", () => {
         assert.equal(updater.autoInstallOnAppQuit, false);
         assert.equal(calls.includes("quitAndInstall"), false);
 
-        updater.autoInstallOnAppQuit = true;
-        await controls.prepareForQuit();
-        assert.equal(updater.autoInstallOnAppQuit, false);
-
         // Policy flipping on mid-download also disarms install-on-quit.
         managed = false;
         assert.equal((await check(null, "stable")).available, true);
@@ -2484,6 +2573,10 @@ describe("cross-platform managed update policy (Windows and Linux)", () => {
           managed = true;
         };
         assert.deepEqual(await download(), { ok: false, managed: true, pending: false, policySource: "device", reason: "managed" });
+        assert.equal(updater.autoInstallOnAppQuit, false);
+
+        updater.autoInstallOnAppQuit = true;
+        await controls.prepareForQuit();
         assert.equal(updater.autoInstallOnAppQuit, false);
       } finally {
         await rm(tempDir, { recursive: true, force: true });

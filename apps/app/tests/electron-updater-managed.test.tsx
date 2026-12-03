@@ -24,6 +24,8 @@ describe("IT-managed desktop updates UI and state", () => {
   let host: HTMLDivElement;
   let updater: Updater;
   let managed: boolean;
+  let policyTimedOut: boolean;
+  let stagedVersion: string | null;
   let policySource: "device" | "den";
   let offline: boolean;
   let allowedVersionsKnown: boolean;
@@ -80,6 +82,8 @@ describe("IT-managed desktop updates UI and state", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     process.env.DEV = "true";
     managed = false;
+    policyTimedOut = false;
+    stagedVersion = null;
     policySource = "device";
     offline = false;
     allowedVersionsKnown = true;
@@ -105,6 +109,8 @@ describe("IT-managed desktop updates UI and state", () => {
         currentVersion: installedVersion,
         feedUrl: "https://github.com/different-ai/openwork/releases/latest/download",
         managed,
+        stagedVersion,
+        ...(policyTimedOut ? { policyReadError: "timeout" as const } : {}),
         policySource: managed ? policySource : null,
       }),
       setChannel: async (channel) => {
@@ -272,6 +278,25 @@ describe("IT-managed desktop updates UI and state", () => {
     await act(async () => { root.render(createElement(Harness)); });
     expect(updater.updateEnv?.policySource).toBe("den");
     expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("via your OpenWork admin");
+  });
+
+  test("a policy timeout hides the install action without claiming IT management, then restores readiness", async () => {
+    await act(async () => { root.render(createElement(Harness)); });
+    await act(async () => { button("Check now")?.click(); });
+    expect(updater.updateStatus).toMatchObject({ state: "ready" });
+    policyTimedOut = true;
+    stagedVersion = nextVersion;
+    desktopConfig = { desktopUpdatePolicy: { mode: "in_app", organizationId: "org", memberId: "member" } };
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(host.querySelector('[data-testid="updates-policy-read-error"]')?.textContent).toContain("Couldn’t verify this device’s update policy");
+    expect(host.querySelector('[data-testid="updates-managed"]')).toBeNull();
+    expect(button("Install & restart")).toBeNull();
+    policyTimedOut = false;
+    desktopConfig = {};
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
+    expect(button("Install & restart")).not.toBeNull();
+    expect(downloads).toBe(1);
   });
 
   test("keeps unmanaged self-update flow intact when policy is off", async () => {

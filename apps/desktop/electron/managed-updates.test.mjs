@@ -83,7 +83,7 @@ describe("readMacosManagedUpdatePolicy", () => {
       warn: message => warnings.push(message),
     });
     assert.equal(attempted.length, 2);
-    assert.deepEqual(policy, { managed: true, mode: "managed", source: attempted[1] });
+    assert.deepEqual(policy, { managed: true, mode: "managed", source: attempted[1], policyReadError: "unreadable" });
     assert.match(warnings[0], /blocking updates.*macOS/);
   });
   it("returns unmanaged off macOS without inspecting plists", async () => {
@@ -525,7 +525,7 @@ describe("readLinuxManagedUpdatePolicy", () => {
       assert.deepEqual(
         policy,
         ["malformed JSON", "non-object JSON"].includes(testCase.name)
-          ? { managed: true, mode: "managed", source: LINUX_MANAGED_UPDATE_POLICY_PATH }
+          ? { managed: true, mode: "managed", source: LINUX_MANAGED_UPDATE_POLICY_PATH, policyReadError: "unreadable" }
           : { managed: false, mode: "self", source: null },
         testCase.name,
       );

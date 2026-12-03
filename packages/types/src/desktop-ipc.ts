@@ -237,7 +237,10 @@ export type OpencodeConfigFile = {
   content: string | null;
 };
 
+export type UpdatePolicyReadError = "timeout" | "unreadable";
+
 export type UpdaterEnvironment = {
+  policyReadError?: UpdatePolicyReadError;
   supported: boolean;
   managed: boolean;
   pending: boolean;

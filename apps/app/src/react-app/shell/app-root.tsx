@@ -461,7 +461,7 @@ function useOutboundEgressAllowed() {
 
 function DesktopSigninPage() {
   const { updateEnv } = useDesktopUpdater();
-  const updateNotice = updateEnv?.pending ? t("settings.updates_policy_pending")
+  const updateNotice = updateEnv?.policyReadError ? t("settings.updates_policy_read_error") : updateEnv?.pending ? t("settings.updates_policy_pending")
     : updateEnv?.managed && updateEnv.policySource === "den" ? t("settings.updates_managed_by_it") : null;
   return <ForcedSigninPage developerMode={false} updateNotice={updateNotice} />;
 }

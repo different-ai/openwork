@@ -650,6 +650,8 @@ export default {
   "settings.update_uptodate": "Đã cập nhật mới nhất",
   "settings.updates_desktop_only": "Cập nhật chỉ khả dụng trong ứng dụng desktop.",
   "settings.updates_managed_by_it": "Bộ phận CNTT của bạn quản lý các bản cập nhật",
+  "settings.updates_policy_install_deferred": "Bản cập nhật chưa được cài đặt vì OpenWork không thể xác minh chính sách thiết bị.",
+  "settings.updates_policy_read_error": "Không thể xác minh chính sách cập nhật của thiết bị này. OpenWork sẽ thử lại.",
   "settings.updates_policy_pending": "Các bản cập nhật sẽ khả dụng sau khi kết nối với tổ chức của bạn",
   "settings.updates_via_device_policy": "qua chính sách thiết bị",
   "settings.updates_via_org_admin": "qua quản trị viên OpenWork của bạn",

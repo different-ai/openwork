@@ -607,6 +607,10 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     setElectronAlphaUpdaterStatus(null);
     try {
       const state = await bridge.setChannel(channel);
+      if (state.policyReadError) {
+        setElectronAlphaUpdaterStatus(t("settings.updates_policy_read_error"));
+        return;
+      }
       if (state.managed) {
         setElectronAlphaUpdaterStatus(t("settings.updates_managed_by_it"));
         return;
@@ -638,6 +642,10 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     try {
       const result = await bridge.check();
       if (result.channel) setElectronAlphaUpdaterChannel(result.channel);
+      if (result.policyReadError) {
+        setElectronAlphaUpdaterStatus(t("settings.updates_policy_read_error"));
+        return;
+      }
       if (result.managed || result.reason === "managed") {
         setElectronAlphaUpdaterStatus(t("settings.updates_managed_by_it"));
         return;

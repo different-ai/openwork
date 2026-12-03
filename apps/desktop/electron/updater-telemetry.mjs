@@ -69,8 +69,8 @@ export function classifyUpdateError(stage, error, targetVersion, attemptId = nul
 
 // Written synchronously immediately before install, including the quit handler.
 // An updater failure to record telemetry must never stop the install.
-export function createPendingUpdateMarker(getDirectory, enabled) {
-  const file = () => path.join(getDirectory(), markerFilename);
+export function createPendingUpdateMarker(getDirectory, enabled, filename = markerFilename) {
+  const file = () => path.join(getDirectory(), filename);
   return {
     write(currentVersion, targetVersion, trigger) {
       const attemptId = randomUUID();

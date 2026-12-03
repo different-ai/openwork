@@ -9,7 +9,7 @@ const UPDATE_STAGES = ["check", "download", "verify", "stage", "install", "apply
 const UPDATE_REASONS = [
   "offline", "dns", "tls", "http_4xx", "http_5xx", "timeout", "signature", "checksum", "permission",
   "read_only_location", "disk_full", "missing_asset", "manifest_mismatch", "invalid_manifest",
-  "native_updater_unavailable", "updater_unavailable", "cancelled", "policy_blocked", "unsupported_os",
+  "native_updater_unavailable", "updater_unavailable", "cancelled", "policy_blocked", "policy_read_timed_out", "policy_read_failed", "unsupported_os",
   "invalid_target", "no_update_available", "not_staged", "staged_channel_conflict", "apply_version_mismatch",
   "bridge_unavailable", "version_unavailable", "release_inventory_invalid", "unknown",
 ] as const;
@@ -65,7 +65,9 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
     const detail = record(record(response).telemetry);
     const target = "targetVersion" in detail ? detail.targetVersion : fallback.target;
     const stage = enumValue(UPDATE_STAGES, detail.stage) ?? fallback.stage ?? action;
-    const reason = enumValue(UPDATE_REASONS, detail.failure_reason) ?? fallback.reason ?? "unknown";
+    const policyReadError = record(response).policyReadError;
+    const reason = policyReadError === "timeout" ? "policy_read_timed_out" : policyReadError === "unreadable" ? "policy_read_failed"
+      : enumValue(UPDATE_REASONS, detail.failure_reason) ?? fallback.reason ?? "unknown";
     const responsible = enumValue(RESPONSIBLE, detail.responsible) ?? fallback.responsible ?? "unknown";
     const key = JSON.stringify([analyticsVersion(target), stage, reason]);
     if (failed.has(key)) {

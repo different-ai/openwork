@@ -648,6 +648,8 @@ export default {
   "settings.update_uptodate": "À jour",
   "settings.updates_desktop_only": "Les mises à jour ne sont disponibles que dans l'application desktop.",
   "settings.updates_managed_by_it": "Votre équipe informatique gère les mises à jour",
+  "settings.updates_policy_install_deferred": "La mise à jour n’a pas été installée, car OpenWork n’a pas pu vérifier la politique de l’appareil.",
+  "settings.updates_policy_read_error": "Impossible de vérifier la politique de mise à jour de cet appareil. OpenWork réessaiera.",
   "settings.updates_policy_pending": "Les mises à jour seront disponibles une fois votre organisation connectée",
   "settings.updates_via_device_policy": "via la politique de l’appareil",
   "settings.updates_via_org_admin": "via votre administrateur OpenWork",

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveUpdatePolicy, UPDATE_POLICY_PENDING_MESSAGE } from "./update-policy.mjs";
+import { resolveUpdatePolicy, UPDATE_POLICY_PENDING_MESSAGE, UPDATE_POLICY_READ_ERROR_MESSAGE } from "./update-policy.mjs";
 import {
   MACOS_MANAGED_UPDATE_DOMAIN,
   MANAGED_UPDATES_MESSAGE,
@@ -408,8 +408,13 @@ export function registerUpdaterIpc({
   let updaterOperationQueue = Promise.resolve();
   // Set once Windows starts ending the session; never cleared for this process.
   let sessionEnding = false;
+  let quitting = false;
+  let previousPolicyReadError = null;
+  const stopping = { managed: false, pending: false, reason: "unavailable" };
   const pendingApply = createPendingUpdateMarker(() => app.getPath("userData"), app.isPackaged && distribution !== "enterprise");
+  const deferredApply = createPendingUpdateMarker(() => app.getPath("userData"), app.isPackaged && platform !== "darwin", "electron-updater-deferred.v1.json");
   let previousInstall;
+  let previousDeferred;
   let explicitInstallRequested = false;
   let explicitInstallError = null;
   let invokingExplicitInstall = false;
@@ -508,17 +513,35 @@ export function registerUpdaterIpc({
     }
   }
 
-  async function updatePolicy(refresh = false) {
+  async function updatePolicy(refresh = false, atQuit = false) {
+    if (quitting && !atQuit) return stopping;
+    let policy;
     try {
-      return await readUpdatePolicy(refresh);
-    } catch (error) {
-      console.warn("[updater] failed to read update policy", error);
-      return resolveUpdatePolicy(null, null, distribution);
+      policy = await readUpdatePolicy(refresh);
+    } catch {
+      policy = { managed: false, pending: false, policySource: null, policyReadError: "unreadable" };
     }
+    if (quitting && !atQuit) return stopping;
+    const phase = atQuit ? "quit" : "running";
+    if (policy.policyReadError && previousPolicyReadError !== policy.policyReadError) {
+      console.warn("[updater] device policy verification failed", { reason: policy.policyReadError, platform, phase });
+    } else if (!policy.policyReadError && previousPolicyReadError) {
+      console.info("[updater] device policy verification recovered", { reason: previousPolicyReadError, platform, phase, allowed: !policy.managed && !policy.pending });
+    }
+    previousPolicyReadError = policy.policyReadError ?? null;
+    return policy;
   }
 
-  async function blockedUpdate(refresh = false) {
-    const policy = await updatePolicy(refresh);
+  async function blockedUpdate(refresh = false, atQuit = false, resolvedPolicy = null) {
+    const policy = resolvedPolicy ?? await updatePolicy(refresh, atQuit);
+    if (policy === stopping) return stopping;
+    if (quitting && !atQuit) return stopping;
+    if (policy.policyReadError) {
+      preventPendingUpdaterInstall(autoUpdaterInstance);
+      // A native macOS request can install independently, unlike a cached Windows/Linux package.
+      if (platform === "darwin") await disarmManagedUpdater();
+      return { ...policy, reason: "policy-read-error" };
+    }
     if (!policy.managed && !policy.pending) return null;
     await disarmManagedUpdater();
     return { ...policy, reason: policy.managed ? MANAGED_UPDATES_REASON : "policy-pending" };
@@ -549,21 +572,23 @@ export function registerUpdaterIpc({
     await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
   }
 
-  async function ensureAutoUpdater() {
-    if (!app.isPackaged) return null;
-    if (await blockedUpdate()) return null;
+  async function loadAllowedUpdater() {
+    if (!app.isPackaged) return { updater: null };
+    const blocked = await blockedUpdate();
+    if (blocked) return { updater: null, blocked };
     if (!autoUpdaterLoadPromise) {
       autoUpdaterLoadPromise = (async () => {
         try {
           const mod = await loadAutoUpdater();
-          if (await blockedUpdate()) {
+          const blocked = await blockedUpdate();
+          if (blocked) {
             autoUpdaterLoadPromise = null;
-            return null;
+            return { updater: null, blocked };
           }
           autoUpdaterInstance = mod.autoUpdater ?? mod.default?.autoUpdater ?? null;
           if (autoUpdaterInstance) {
             autoUpdaterInstance.autoDownload = false;
-            autoUpdaterInstance.autoInstallOnAppQuit = !sessionEnding;
+            autoUpdaterInstance.autoInstallOnAppQuit = !quitting && !sessionEnding;
             // Differential (blockmap) downloads reconstruct the update zip from the
             // installed app + a diff. On macOS that reconstructed bundle is what
             // feeds Squirrel's fragile move-based install, and is a common trigger
@@ -580,9 +605,6 @@ export function registerUpdaterIpc({
               // A later transient check failure does not delete the downloaded
               // update; quitAndInstall reports a descriptive failure if it is gone.
               console.warn("[updater] error", err);
-            });
-            autoUpdaterInstance.on("update-downloaded", () => {
-              if (platform !== "darwin") updateDownloaded = true;
             });
             // Forward download progress to the renderer so the UI can show
             // incremental bytes instead of staying stuck at 0.
@@ -601,20 +623,26 @@ export function registerUpdaterIpc({
           console.warn("[updater] electron-updater not available", error);
           autoUpdaterInstance = null;
         }
-        return autoUpdaterInstance;
+        return { updater: autoUpdaterInstance };
       })();
     }
     return autoUpdaterLoadPromise;
   }
 
-  async function downloadAndStageUpdate(updater, version) {
+  async function downloadAndStageUpdate(updater, version, onDownloaded = () => {}) {
     const policy = await blockedUpdate();
     if (policy) return policy;
     if (platform !== "darwin") {
       preventPendingUpdaterInstall(updater);
+      updateDownloaded = false;
+      stagedUpdate = null;
+      stagedUpdateInfo = null;
       await updater.downloadUpdate();
+      if (quitting) return stopping;
+      onDownloaded();
       const afterDownload = await blockedUpdate();
       if (afterDownload) return afterDownload;
+      if (quitting) return stopping;
       armPendingUpdaterInstall(updater, sessionEnding);
       return null;
     }
@@ -643,6 +671,7 @@ export function registerUpdaterIpc({
     }
     const afterStage = await blockedUpdate();
     if (afterStage) return afterStage;
+    if (quitting) return stopping;
     macStagedVersion = version;
     updater.autoInstallOnAppQuit = true;
     return null;
@@ -823,7 +852,7 @@ export function registerUpdaterIpc({
   });
 
   function recoveryBlocked(policy) {
-    return { ok: false, ...policy, reason: policy.managed ? MANAGED_UPDATES_MESSAGE : UPDATE_POLICY_PENDING_MESSAGE };
+    return { ok: false, ...policy, reason: policy.policyReadError ? UPDATE_POLICY_READ_ERROR_MESSAGE : policy.managed ? MANAGED_UPDATES_MESSAGE : UPDATE_POLICY_PENDING_MESSAGE };
   }
 
   async function useRecoveryRelease(rawId) {
@@ -867,7 +896,8 @@ export function registerUpdaterIpc({
       return { ok: false, reason: "This installer could not be verified. Refresh the list and try again." };
     }
     const currentVersion = resolveAppVersion(app);
-    const updater = await ensureAutoUpdater();
+    const { updater, blocked } = await loadAllowedUpdater();
+    if (blocked) return recoveryBlocked(blocked);
     if (updater && app.isPackaged) {
       try {
         await applyElectronUpdaterFeed(app, updater, release.version, manifestChannel, true);
@@ -890,6 +920,7 @@ export function registerUpdaterIpc({
         }
         const stagingBlock = await downloadAndStageUpdate(updater, release.version);
         if (stagingBlock) return recoveryBlocked(stagingBlock);
+        if (quitting || sessionEnding) return recoveryBlocked(stopping);
         const install = installStagedPackage(updater, release.version, "recovery");
         if (!install.ok) throw new Error(install.reason);
         return { ok: true, action: "install" };
@@ -936,10 +967,14 @@ export function registerUpdaterIpc({
 
   ipcMain.handle("openwork:updater:getChannel", async () => queueUpdaterOperation(async () => {
     const policy = await updatePolicy();
-    if (policy.managed || policy.pending) await disarmManagedUpdater();
+    const blocked = await blockedUpdate(false, false, policy);
     const channel = await readElectronUpdaterChannel(app, manifestChannel);
     previousInstall ??= { pendingInstall: pendingApply.take() };
-    return { ...updaterChannelState(app, channel, null, manifestChannel), ...previousInstall, ...policy };
+    if (!quitting) previousDeferred ??= { deferredInstall: deferredApply.take()?.currentVersion === resolveAppVersion(app) };
+    return { ...updaterChannelState(app, channel, null, manifestChannel), ...previousInstall, ...previousDeferred,
+      ...policy, ...blocked,
+      stagedVersion: updateDownloaded && stagedUpdate?.channel === channel ? stagedUpdate.version : null,
+    };
   }));
 
   ipcMain.handle("openwork:updater:setChannel", async (_event, rawChannel) => queueUpdaterOperation(async () => {
@@ -957,7 +992,8 @@ export function registerUpdaterIpc({
     macStagedVersion = null;
     stagedUpdate = null;
     stagedUpdateInfo = null;
-    const updater = await ensureAutoUpdater();
+    const { updater, blocked } = await loadAllowedUpdater();
+    if (blocked) return { ...updaterChannelState(app, channel, null, manifestChannel), ...blocked };
     if (updater) {
       // A channel change invalidates any previously downloaded update. This
       // also prevents an Alpha build from installing automatically on quit
@@ -999,7 +1035,7 @@ export function registerUpdaterIpc({
         ...updaterChannelState(app, channel, null, manifestChannel),
       };
     }
-    const updater = await ensureAutoUpdater();
+    const { updater, blocked } = await loadAllowedUpdater();
     const stagedResponse = () => options?.preserveStaged === true
       ? { stagedVersion: updateDownloaded ? (platform === "darwin" ? macStagedVersion : stagedUpdate?.version ?? null) : null }
       : {};
@@ -1010,6 +1046,7 @@ export function registerUpdaterIpc({
       const channelState = updater
         ? await applyElectronUpdaterFeed(app, updater, targetVersion, manifestChannel, false, channel)
         : updaterChannelState(app, channel, targetVersion, manifestChannel);
+      if (blocked) return { available: false, totalBytes: null, ...stagedResponse(), ...channelState, ...blocked };
       if (!updater) return {
         available: false, reason: "unavailable", totalBytes: null, ...stagedResponse(), ...channelState,
         ...(app.isPackaged ? { telemetry: updateFailure("check", "updater_unavailable", targetVersion) } : {}),
@@ -1092,7 +1129,8 @@ export function registerUpdaterIpc({
     let stage = "check";
     const activation = activateForUpdate(stage, candidate);
     if (activation) return { ok: false, ...activation };
-    const updater = await ensureAutoUpdater();
+    const { updater, blocked } = await loadAllowedUpdater();
+    if (blocked) return { ok: false, ...blocked };
     if (!updater) return { ok: false, reason: "unavailable", telemetry: updateFailure(stage, "updater_unavailable", candidate) };
     try {
       const channelState = await applyElectronUpdaterFeed(
@@ -1155,11 +1193,15 @@ export function registerUpdaterIpc({
       // download applies cleanly on quit.
       await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
       stage = "download";
-      const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion);
+      const rememberDownload = () => {
+        stagedUpdate = { version: checkedUpdateVersion, channel: channelState.channel };
+        stagedUpdateInfo = checkedUpdateInfo;
+        updateDownloaded = true;
+      };
+      const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion, rememberDownload);
       if (stagingBlock) return { ok: false, ...stagingBlock };
-      stagedUpdate = { version: checkedUpdateVersion, channel: channelState.channel };
-      stagedUpdateInfo = checkedUpdateInfo;
-      updateDownloaded = true;
+      if (quitting) return { ok: false, ...stopping };
+      if (platform === "darwin") rememberDownload();
       // The main-process log is the only place an installed app records this;
       // support and the packaged-update journey read it.
       console.info(`[updater] update ${checkedUpdateVersion} is staged and installs on quit`);
@@ -1181,7 +1223,8 @@ export function registerUpdaterIpc({
     const activation = activateForUpdate("install", candidate);
     if (activation) return { ok: false, ...activation };
     if (!updateDownloaded) return { ok: false, reason: "update-not-downloaded", telemetry: updateFailure("install", "not_staged", candidate) };
-    const updater = await ensureAutoUpdater();
+    const { updater, blocked } = await loadAllowedUpdater();
+    if (blocked) return { ok: false, ...blocked };
     if (!updater) return { ok: false, reason: "unavailable", telemetry: updateFailure("install", "updater_unavailable", candidate) };
     const stagedOsSupport = evaluateUpdateOsSupport(stagedUpdateInfo, runtimeOs);
     if (!stagedOsSupport.supported) {
@@ -1195,6 +1238,7 @@ export function registerUpdaterIpc({
     }
     const latestPolicy = await blockedUpdate();
     if (latestPolicy) return { ok: false, ...latestPolicy };
+    if (quitting || sessionEnding) return { ok: false, ...stopping };
     return installStagedPackage(updater, candidate, "manual");
   }));
 
@@ -1210,16 +1254,22 @@ export function registerUpdaterIpc({
   }
 
   async function prepareForQuit(canArm = () => true) {
+    quitting = true;
     const updater = autoUpdaterInstance;
     const wasArmed = updater?.autoInstallOnAppQuit === true;
     const staged = stagedUpdate;
     preventPendingUpdaterInstall(updater);
-    const blocked = await blockedUpdate(updateDownloaded || (staged !== null && wasArmed));
-    if (!blocked && staged !== null && staged === stagedUpdate && wasArmed && !sessionEnding && canArm()) {
+    const hadDownload = updateDownloaded || (staged !== null && wasArmed);
+    const blocked = await blockedUpdate(hadDownload, true);
+    if (blocked?.policyReadError && hadDownload) {
+      console.warn("[updater] staged install deferred", { reason: blocked.policyReadError, platform, phase: "quit" });
+      deferredApply.write(resolveAppVersion(app), staged?.version, "quit");
+    }
+    if (!blocked && updater && staged !== null && staged === stagedUpdate && (wasArmed || (platform !== "darwin" && updateDownloaded)) && !sessionEnding && canArm()) {
       if (platform === "darwin") updater.autoInstallOnAppQuit = true;
       else armPendingUpdaterInstall(updater, sessionEnding);
     }
   }
 
-  return { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit };
+  return { ensureAutoUpdater: () => queueUpdaterOperation(async () => (await loadAllowedUpdater()).updater), holdInstallForSessionEnd, prepareForQuit };
 }
