@@ -29,7 +29,7 @@ function toolUIPart(part: ToolPart, live: boolean): DynamicToolUIPart {
   }
   const status = part.status?.toLowerCase() ?? null
   if (status === "error" || (status === null && part.error)) {
-    return { ...base, state: "output-error", input, errorText: part.error ?? part.output ?? "This step failed." }
+    return { ...base, state: "output-error", input, errorText: part.error ?? part.output ?? "" }
   }
   if (status === "completed" || (status === null && part.output !== null)) {
     return { ...base, state: "output-available", input, output: part.output ?? "" }

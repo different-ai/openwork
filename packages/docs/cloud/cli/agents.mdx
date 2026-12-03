@@ -1,8 +1,8 @@
 ---
 title: "Agents"
 sidebarTitle: "Agents"
-description: "Add or remove one connector on an agent, and put an agent in a Slack channel, from the terminal."
-keywords: ["CLI", "openwork agents", "agents connectors", "agents slack", "Slack channels"]
+description: "Add or remove one connector on an agent, give it a secret to use, and put it in a Slack channel, from the terminal."
+keywords: ["CLI", "openwork agents", "agents connectors", "agents secrets", "agents slack", "Slack channels"]
 ---
 
 <Warning>
@@ -21,6 +21,7 @@ Every agent command needs agents turned on for the organization. The commands be
 | Command | What it does | Ask for |
 | --- | --- | --- |
 | [`agents connectors`](#connectors) | Adds or removes one connector on an agent | Connector changes for agents |
+| [`agents secrets`](#secrets) | Gives an agent a stored API key to use without seeing it | Secrets |
 | [`agents slack`](#slack) | Sends the bot's mentions in a channel to an agent | Agents in Slack channels |
 
 A command whose feature is off stops with `feature_disabled` and changes nothing.
@@ -62,6 +63,45 @@ Shows each connector and whether the agent can use it.
 | The agent's owner | The change applies from the agent's next run. |
 | A manager of an agent shared with you | The change waits for the owner's approval. |
 | Anyone else | The command is refused. |
+
+---
+
+## secrets
+
+Give an agent a [secret](/cloud/cli/secrets) to use on its own. The agent names the secret; OpenWork puts the value where it is used, and the agent never gets it.
+
+```sh
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Accounting Bot" billing-api
+openwork agents secrets list "Accounting Bot"
+openwork agents secrets remove "Accounting Bot" billing-api
+```
+
+Only an admin can give or take away a secret.
+
+### add
+
+Lets the agent use the secret on its own, in its scheduled runs and in its chats. The agent does not need the OpenWork connector turned on for this.
+
+Anyone who can use the agent can have it use the secret, without having the secret themselves. Give a secret only to an agent whose people you would trust with it. A person an admin set to never for that secret is refused through the agent too.
+
+### remove
+
+Takes the secret away from the agent and deletes its rule. The secret itself stays.
+
+### list
+
+Shows each secret the agent has, what it is for, and whether the agent can use it on its own.
+
+### What an agent can do with a secret
+
+| Kind | For an agent today |
+| --- | --- |
+| API key | Sends a request to the key's one service. The key is added in OpenWork and replaced in the answer. |
+| Website login | Nothing fills a login into a page yet. |
+| Program's key | Not available to agents yet. |
+
+Every use and every refusal is in `openwork secrets activity`.
 
 ---
 

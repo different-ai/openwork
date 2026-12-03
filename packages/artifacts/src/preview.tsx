@@ -3,7 +3,7 @@
 import type { XlsxWorkbook } from "@openwork/workbook";
 import { Menu } from "@base-ui/react/menu";
 import { Check, Download, Ellipsis, ExternalLink, Link, Maximize2, Minimize2, Share, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   downloadArtifactFile,
   fetchArtifactFileUrl,
@@ -40,29 +40,69 @@ const iconButton =
 const itemClass =
   "flex h-9 w-full cursor-default items-center gap-2.5 rounded-lg px-2.5 text-[13px] leading-[18px] text-[var(--oa-text)] outline-none select-none data-[highlighted]:bg-[var(--oa-chip)]";
 
-/** Full artifact preview panel: minimal header (icon, title, More menu, Close) plus the file or OpenWork App reader. */
+export type ArtifactViewAction = { id: "open-tab" | "download" | "copy-link" | "share"; label: string; run: () => Promise<void> };
+
+/** Everything a host needs to draw its own header around ArtifactView's file or OpenWork App reader. */
+export type ArtifactViewChrome = { title: string; kind: ArtifactKind; justUpdated: boolean; actions: readonly ArtifactViewAction[] };
+
+function useArtifactActions(file: ArtifactItem, title: string): ArtifactViewAction[] {
+  const host = useArtifactHost();
+  const kind = artifactKind(file);
+  const shareUrl = host.copyLinkFor ? host.copyLinkFor(file) : null;
+  const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const actions: ArtifactViewAction[] = [];
+  if (kind === "html" || (TAB_KINDS.has(kind) && Boolean(tabType(file.name)))) {
+    actions.push({ id: "open-tab", label: "Open in new tab", run: () => openInNewTab(host, file, title) });
+  }
+  if (kind !== "app") actions.push({ id: "download", label: "Download", run: () => downloadArtifactFile(host, file) });
+  if (shareUrl) actions.push({ id: "copy-link", label: "Copy link", run: async () => { await navigator.clipboard?.writeText(shareUrl); } });
+  if (canShare && kind !== "app") {
+    actions.push({
+      id: "share",
+      label: "Share",
+      run: async () => {
+        try {
+          const blob = await host.fetchFileBlob(file.id);
+          const shared = new File([blob], file.name, { type: file.mediaType });
+          if (navigator.canShare?.({ files: [shared] })) await navigator.share({ files: [shared], title });
+          else if (shareUrl) await navigator.share({ title, url: shareUrl });
+        } catch {
+        }
+      },
+    });
+  }
+  return actions;
+}
+
+/**
+ * Full artifact preview panel: minimal header (icon, title, More menu, Close) plus the file or OpenWork App reader.
+ * With `renderChrome` the host draws the header instead, from the title and actions it is given.
+ */
 export function ArtifactView({
   file,
   onClose,
   expanded = false,
   onExpand,
+  renderChrome,
 }: {
   file: ArtifactItem;
   onClose: () => void;
   expanded?: boolean;
   onExpand?: () => void;
+  renderChrome?: (chrome: ArtifactViewChrome) => ReactNode;
 }) {
   const host = useArtifactHost();
   const justUpdated = useJustUpdated(file.updatedAt);
   const kind = artifactKind(file);
   const title = useArtifactTitle(file);
+  const actions = useArtifactActions(file, title);
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--oa-bg)]"
       data-artifact-view={file.id}
       {...(host.workbotCompat ? { "data-workbot-artifact": file.id } : {})}
     >
-      <header
+      {renderChrome ? renderChrome({ title, kind, justUpdated, actions }) : <header
         className="flex h-14 shrink-0 items-center gap-2.5 pl-4 pr-2.5"
         data-artifact-header=""
         {...(host.workbotCompat ? { "data-workbot-artifact-header": "" } : {})}
@@ -72,11 +112,11 @@ export function ArtifactView({
         <span className="min-w-0 flex-1" aria-live="polite">
           {justUpdated ? <span className="oa-subtitle-enter inline-block whitespace-nowrap text-[12px] leading-4 text-[var(--oa-muted)]">Updated just now</span> : null}
         </span>
-        <ArtifactMenu file={file} title={title} expanded={expanded} onExpand={onExpand} />
+        <ArtifactMenu actions={actions} expanded={expanded} onExpand={onExpand} />
         <button type="button" onClick={onClose} aria-label="Close" title="Close" className={iconButton}>
           <X size={16} strokeWidth={1.75} aria-hidden />
         </button>
-      </header>
+      </header>}
       <div className={`min-h-0 flex-1 bg-[var(--oa-tray)] ${kind === "html" || kind === "app" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         <FilePreview key={file.id} file={file} />
       </div>
@@ -118,34 +158,14 @@ async function openInNewTab(host: ArtifactHostAdapter, file: ArtifactItem, title
   }
 }
 
-function ArtifactMenu({ file, title, expanded, onExpand }: { file: ArtifactItem; title: string; expanded: boolean; onExpand?: () => void }) {
+const ACTION_ICONS = { "open-tab": ExternalLink, download: Download, "copy-link": Link, share: Share } as const;
+
+function ArtifactMenu({ actions, expanded, onExpand }: { actions: readonly ArtifactViewAction[]; expanded: boolean; onExpand?: () => void }) {
   const host = useArtifactHost();
-  const kind = artifactKind(file);
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false);
-  const shareUrl = host.copyLinkFor ? host.copyLinkFor(file) : null;
-  const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
-  const canOpenTab = kind === "html" || (TAB_KINDS.has(kind) && Boolean(tabType(file.name)));
-  const canDownload = kind !== "app";
-  const hasSecondaryActions = canOpenTab || canDownload || Boolean(shareUrl) || (canShare && kind !== "app");
-  if (!onExpand && !hasSecondaryActions) return null;
+  if (!onExpand && actions.length === 0) return null;
 
-  const copy = () => {
-    if (!shareUrl) return;
-    void navigator.clipboard?.writeText(shareUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => { setOpen(false); setCopied(false); }, 900);
-    });
-  };
-  const share = async () => {
-    try {
-      const blob = await host.fetchFileBlob(file.id);
-      const shared = new File([blob], file.name, { type: file.mediaType });
-      if (navigator.canShare?.({ files: [shared] })) await navigator.share({ files: [shared], title });
-      else if (shareUrl) await navigator.share({ title, url: shareUrl });
-    } catch {
-    }
-  };
   return (
     <Menu.Root open={open} onOpenChange={(next) => { setOpen(next); if (!next) setCopied(false); }}>
       <Menu.Trigger aria-label="More" title="More" className={iconButton}>
@@ -162,33 +182,30 @@ function ArtifactMenu({ file, title, expanded, onExpand }: { file: ArtifactItem;
                   {expanded ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />}
                   {expanded ? "Show the chat" : "Expand"}
                 </Menu.Item>
-                {hasSecondaryActions ? <Menu.Separator className="mx-1 my-1 h-px bg-[var(--oa-hairline)]" /> : null}
+                {actions.length ? <Menu.Separator className="mx-1 my-1 h-px bg-[var(--oa-hairline)]" /> : null}
               </>
             ) : null}
-            {canOpenTab ? (
-              <Menu.Item className={itemClass} onClick={() => void openInNewTab(host, file, title)}>
-                <ExternalLink size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                Open in new tab
-              </Menu.Item>
-            ) : null}
-            {canDownload ? (
-              <Menu.Item className={itemClass} onClick={() => void downloadArtifactFile(host, file)}>
-                <Download size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                Download
-              </Menu.Item>
-            ) : null}
-            {shareUrl ? (
-              <Menu.Item className={itemClass} closeOnClick={false} onClick={copy}>
-                {copied ? <Check size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" /> : <Link size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />}
-                {copied ? "Link copied" : "Copy link"}
-              </Menu.Item>
-            ) : null}
-            {canShare && kind !== "app" ? (
-              <Menu.Item className={itemClass} onClick={() => void share()}>
-                <Share size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                Share
-              </Menu.Item>
-            ) : null}
+            {actions.map((action) => {
+              const Icon = action.id === "copy-link" && copied ? Check : ACTION_ICONS[action.id];
+              const copy = action.id === "copy-link";
+              return (
+                <Menu.Item
+                  key={action.id}
+                  className={itemClass}
+                  closeOnClick={!copy}
+                  onClick={() => {
+                    void action.run().then(() => {
+                      if (!copy) return;
+                      setCopied(true);
+                      setTimeout(() => { setOpen(false); setCopied(false); }, 900);
+                    });
+                  }}
+                >
+                  <Icon size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
+                  {copy && copied ? "Link copied" : action.label}
+                </Menu.Item>
+              );
+            })}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

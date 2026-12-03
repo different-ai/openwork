@@ -442,6 +442,7 @@ export function RemoteDesktopScreen({
   renderToolbarAccessory,
   renderOverlay,
   renderChrome,
+  screenProps,
 }: {
   task?: RemoteDesktopTask;
   surface?: RemoteDesktopView;
@@ -462,6 +463,7 @@ export function RemoteDesktopScreen({
   renderToolbarAccessory?: (slot: RemoteDesktopScreenRenderSlot) => ReactNode;
   renderOverlay?: (slot: RemoteDesktopScreenRenderSlot) => ReactNode;
   renderChrome?: (chrome: RemoteDesktopScreenChrome) => ReactNode;
+  screenProps?: Readonly<Record<`data-${string}`, string>>;
 }) {
   const adapter = useRemoteDesktopHost();
   const [internalView, setInternalView] = useState<RemoteDesktopView>(surface);
@@ -514,7 +516,7 @@ export function RemoteDesktopScreen({
   const taskFrameKey = adapterFrameKey(adapter, view, frameTask);
   const [denied, setDenied] = useState(() => viewFramesDenied(viewKey));
   const deniedRef = useRef(denied);
-  const [snapshot, setSnapshot] = useState(() => (previewEnabled ? lastFrame(taskFrameKey) : null));
+  const [snapshot, setSnapshot] = useState(() => (previewEnabled ? lastFrame(taskFrameKey) ?? lastFrame(viewKey) : null));
   const captureKey = useRef(viewKey);
   captureKey.current = adapterFrameKey(adapter, view, task?.status === "working" ? frameTask : undefined);
 
@@ -897,7 +899,7 @@ export function RemoteDesktopScreen({
       {!renderChrome && !denied && view === "browser" && livePage ? (
         <BrowserFrame page={livePage} stream={stream} accessory={renderToolbarAccessory?.(slot)} />
       ) : null}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--rd-surface)]">
+      <div {...screenProps} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--rd-surface)]">
         {!denied && !connected && snapshot ? (
           <img src={snapshot} alt="Last browser frame" className="pointer-events-none absolute inset-0 h-full w-full object-contain object-top" />
         ) : null}

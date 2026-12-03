@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { basename } from "node:path"
-import { api } from "../api.ts"
+import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import {
   confirmDestructive,
@@ -12,7 +12,7 @@ import {
   withRecentSignIn,
   type Context,
 } from "../context.ts"
-import { parseConnectors, parseOrgDetails, type Connector } from "../den.ts"
+import { parseOrgDetails } from "../den.ts"
 import { membersByIdOrEmail, teamByIdOrName } from "../directory.ts"
 import { CliError } from "../io.ts"
 import { count, field, items, optionalText, requiredText, text } from "../json.ts"
@@ -24,15 +24,15 @@ const SECRETS = "/v1/org/secrets"
 const MINE = "/v1/org/my-secrets"
 const ACTIVITY = "/v1/org/secret-activity"
 
-type SecretType = "mcp_header" | "http_header" | "ssh_key" | "cli_env" | "web_login"
+const REQUEST_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 type Rule = "allow" | "ask" | "block"
 
 const KIND: Record<string, string> = {
-  cli_env: "command-line secret",
+  http_header: "API key",
+  cli_env: "program key",
   web_login: "website login",
-  mcp_header: "connector header",
-  http_header: "API header",
-  ssh_key: "SSH key",
+  mcp_header: "connector header (no longer supported)",
+  ssh_key: "SSH key (no longer supported)",
 }
 
 const RULE_WORDS: Record<string, string> = { allow: "always", ask: "ask each time", block: "never" }
@@ -42,7 +42,7 @@ const OUTCOME_WORDS: Record<string, string> = {
   approval_required: "needed approval",
   blocked: "blocked by a rule",
   not_allowed: "not allowed",
-  wrong_target: "wrong command or site",
+  wrong_target: "wrong destination",
   wrong_boundary: "cloud only",
   failed: "failed",
 }
@@ -52,15 +52,11 @@ type SecretSummary = {
   name: string
   secretType: string
   executionBoundary: string
-  targetConnectionId: string | null
-  targetConnectionName: string | null
   targetHost: string | null
   targetCommand: string | null
   headerName: string | null
   envName: string | null
   loginUsername: string | null
-  sshPublicKey: string | null
-  sshFingerprint: string | null
   secretVersion: number
   lastUsedAt: string | null
   everyone: boolean
@@ -69,22 +65,18 @@ type SecretSummary = {
   agents: number
 }
 
-function parseSummary(value: unknown): SecretSummary {
+export function parseSummary(value: unknown): SecretSummary {
   const blind = field(value, "blindUseSummary")
   return {
     id: text(value, "id"),
     name: text(value, "name"),
     secretType: text(value, "secretType"),
     executionBoundary: text(value, "executionBoundary"),
-    targetConnectionId: optionalText(value, "targetConnectionId"),
-    targetConnectionName: optionalText(value, "targetConnectionName"),
     targetHost: optionalText(value, "targetHost"),
     targetCommand: optionalText(value, "targetCommand"),
     headerName: optionalText(value, "headerName"),
     envName: optionalText(value, "envName"),
     loginUsername: optionalText(value, "loginUsername"),
-    sshPublicKey: optionalText(value, "sshPublicKey"),
-    sshFingerprint: optionalText(value, "sshFingerprint"),
     secretVersion: count(value, "secretVersion"),
     lastUsedAt: optionalText(value, "lastUsedAt"),
     everyone: field(blind, "everyone") === true,
@@ -94,27 +86,22 @@ function parseSummary(value: unknown): SecretSummary {
   }
 }
 
-type Target = Pick<SecretSummary, "secretType" | "targetHost" | "targetCommand" | "envName" | "loginUsername"> & {
-  targetConnectionId?: string | null
-  targetConnectionName?: string | null
-}
+type Target = Pick<SecretSummary, "secretType" | "targetHost" | "targetCommand" | "headerName" | "envName" | "loginUsername">
 
-function targetLabel(secret: Target): string {
-  if (secret.secretType === "mcp_header") {
-    return `mcp:${secret.targetConnectionName ?? secret.targetConnectionId ?? ""}`
-  }
-  if (secret.secretType === "http_header") return `https://${secret.targetHost ?? ""}`
-  if (secret.secretType === "ssh_key") return `ssh://${secret.targetHost ?? ""}`
+export function targetLabel(secret: Target): string {
+  if (secret.secretType === "http_header") return `requests to ${secret.targetHost ?? ""}`
   if (secret.secretType === "web_login") return `https://${secret.targetHost ?? ""} as ${secret.loginUsername ?? ""}`
-  return `${secret.targetCommand ?? ""} as $${secret.envName ?? ""}`
+  if (secret.secretType === "cli_env") return `${secret.targetCommand ?? ""} as $${secret.envName ?? ""}`
+  return "nothing; remove it"
 }
 
-function kindLabel(secretType: string): string {
+export function kindLabel(secretType: string): string {
   return KIND[secretType] ?? secretType
 }
 
-function whereLabel(boundary: string): string {
-  return boundary === "desktop_allowed" ? "people's computers" : "OpenWork Cloud only"
+function whereLabel(secret: Pick<SecretSummary, "secretType" | "executionBoundary">): string {
+  if (secret.secretType === "http_header") return "stays in OpenWork Cloud"
+  return secret.executionBoundary === "desktop_allowed" ? "people's computers" : "OpenWork Cloud only"
 }
 
 function when(value: string | null): string {
@@ -130,38 +117,62 @@ function blindUseLabel(secret: SecretSummary): string {
   return parts.length ? parts.join(", ") : "nobody"
 }
 
-function readSecretFile(filePath: string): string {
-  let content: string
-  try {
-    content = readFileSync(filePath, "utf8")
-  } catch (error) {
-    throw new CliError("file_read_failed", `Could not read secret file "${filePath}": ${error instanceof Error ? error.message : String(error)}`)
-  }
-  const normalized = content.replace(/\r?\n$/, "")
-  if (normalized.trim().length < 4) {
-    throw new CliError("invalid_secret", `Secret file "${filePath}" must contain at least 4 characters.`)
-  }
+function usableValue(raw: string, from: string): string {
+  const normalized = raw.replace(/\r?\n$/, "")
+  if (normalized.trim().length < 4) throw new CliError("invalid_secret", `${from} must hold at least 4 characters.`)
   return normalized
 }
 
-function secretTypeFromFlags(context: Context): SecretType {
-  const clean = context.flags.type?.trim().toLowerCase().replace(/-/g, "_")
-  if (clean === undefined) {
-    if (context.flags.command && context.flags.site) throw new CliError("usage", "Pass --command for a command-line secret or --site for a website login, not both.")
-    if (context.flags.command) return "cli_env"
-    if (context.flags.site) return "web_login"
-    throw new CliError("usage", "Say what the secret is for: --command <binary> for a command-line secret, or --site <host> --username <name> for a website login.")
+async function readValue(context: Context, prompt: string): Promise<string> {
+  if (context.flags.file) {
+    try {
+      return usableValue(readFileSync(context.flags.file, "utf8"), `"${context.flags.file}"`)
+    } catch (error) {
+      if (error instanceof CliError) throw error
+      throw new CliError("file_read_failed", `Could not read "${context.flags.file}": ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
-  if (clean === "login" || clean === "web_login") return "web_login"
-  if (clean === "mcp_header" || clean === "http_header" || clean === "ssh_key" || clean === "cli_env") return clean
-  throw new CliError("usage", "Pass --type cli-env, login, mcp-header, http-header, or ssh-key.")
+  const piped = await context.io.piped()
+  if (piped !== null && piped.trim().length > 0) return usableValue(piped, "What was piped in")
+  if (!context.io.interactive) throw new CliError("usage", "Pipe the value in, or pass --file <path>. A value is never passed on the command line.")
+  return usableValue(await context.io.hidden(`${prompt} (hidden): `), "The value")
 }
 
-function normalizeBoundary(raw: string | undefined): "cloud_only" | "desktop_allowed" | undefined {
-  if (raw === undefined) return undefined
-  const clean = raw.trim().toLowerCase().replace(/-/g, "_")
-  if (clean === "cloud_only" || clean === "desktop_allowed") return clean
-  throw new CliError("usage", "Pass --boundary cloud-only or desktop-allowed.")
+type Purpose =
+  | { secretType: "http_header"; targetHost: string; headerName?: string; headerPrefix?: string }
+  | { secretType: "web_login"; targetHost: string; loginUsername: string; executionBoundary: "desktop_allowed" }
+  | { secretType: "cli_env"; targetCommand: string; envName: string; executionBoundary: "desktop_allowed" }
+
+const PURPOSE_USAGE = "Say what it is for: --api <host> for an API key, --login <host> --username <name> for a website login, or --program <binary> --env <NAME> for a program's key."
+
+function purposeFromFlags(context: Context): Purpose | null {
+  const { api: apiHost, login, program } = context.flags
+  const given = [apiHost ? "--api" : null, login ? "--login" : null, program ? "--program" : null].filter(Boolean)
+  if (given.length > 1) throw new CliError("usage", `Pass only one of ${given.join(", ")}: each is a different kind of secret.`)
+  if (apiHost) {
+    return {
+      secretType: "http_header",
+      targetHost: apiHost,
+      ...(context.flags.header ? { headerName: context.flags.header } : {}),
+      ...(context.flags.prefix !== undefined ? { headerPrefix: context.flags.prefix } : {}),
+    }
+  }
+  if (login) {
+    if (!context.flags.username) throw new CliError("usage", "A website login needs --username <name>. You type or pipe the password.")
+    return { secretType: "web_login", targetHost: login, loginUsername: context.flags.username, executionBoundary: "desktop_allowed" }
+  }
+  if (program) {
+    if (!context.flags.env) throw new CliError("usage", "A program's key needs --env <NAME>, the environment variable the program reads it from.")
+    return { secretType: "cli_env", targetCommand: program, envName: context.flags.env, executionBoundary: "desktop_allowed" }
+  }
+  return null
+}
+
+function valuePrompt(name: string, purpose: Purpose | null): string {
+  if (purpose?.secretType === "web_login") return `Password for ${purpose.loginUsername} on ${purpose.targetHost}`
+  if (purpose?.secretType === "http_header") return `API key for ${purpose.targetHost}`
+  if (purpose?.secretType === "cli_env") return `Value of $${purpose.envName} for ${purpose.targetCommand}`
+  return `New value for ${name}`
 }
 
 function normalizeRule(raw: string | undefined): Rule {
@@ -170,19 +181,6 @@ function normalizeRule(raw: string | undefined): Rule {
   if (clean === "ask") return "ask"
   if (clean === "block" || clean === "never") return "block"
   throw new CliError("usage", "Pass --rule always, ask, or never.")
-}
-
-function findConnector(connectors: Connector[], wanted: string): Connector {
-  const byId = connectors.find((entry) => entry.id === wanted)
-  if (byId) return byId
-  const matches = connectors.filter((entry) => entry.name.toLowerCase() === wanted.toLowerCase())
-  if (matches.length === 1 && matches[0]) return matches[0]
-  throw new CliError(
-    matches.length ? "ambiguous_connector" : "unknown_connector",
-    matches.length
-      ? `${matches.length} connectors are named "${wanted}". Use the id from \`openwork connectors list\`.`
-      : `No connector with the id or name "${wanted}". Run \`openwork connectors list\`.`,
-  )
 }
 
 async function resolveBlindUseTargets(context: Context, session: Session) {
@@ -224,12 +222,12 @@ export async function list(context: Context): Promise<void> {
             entry.name,
             kindLabel(entry.secretType),
             targetLabel(entry),
-            whereLabel(entry.executionBoundary),
+            whereLabel(entry),
             blindUseLabel(entry),
             when(entry.lastUsedAt),
           ]),
         )
-      : "No organization secrets. Store one with `openwork secrets add <name> --command <binary> --file <path>`.",
+      : "No secrets yet. Store one: openwork secrets set <name> --api <host>",
   )
 }
 
@@ -264,10 +262,8 @@ export async function show(context: Context): Promise<void> {
     `${secret.name} (${secret.id})`,
     `Kind:           ${kindLabel(secret.secretType)}`,
     `Used for:       ${targetLabel(secret)}`,
-    `Where:          ${whereLabel(secret.executionBoundary)}`,
+    `Where:          ${whereLabel(secret)}`,
     `Value:          hidden, version ${secret.secretVersion}`,
-    ...(secret.sshFingerprint ? [`SSH fingerprint: ${secret.sshFingerprint}`] : []),
-    ...(secret.sshPublicKey ? [`SSH public key: ${secret.sshPublicKey}`] : []),
     `Who can use it: ${secret.everyone ? "everyone" : [...teams, ...principals].join(", ") || "nobody yet (openwork secrets allow)"}`,
     `Approval:       ${rules.length ? rules.join(", ") : "each person decides, asked until they choose always"}`,
     `Last used:      ${when(secret.lastUsedAt)}`,
@@ -276,101 +272,77 @@ export async function show(context: Context): Promise<void> {
   emit(context.io, context.json, { ...(isRecordLike(answer) ? answer : {}), activity: recent }, lines.join("\n"))
 }
 
-export async function add(context: Context): Promise<void> {
+/** Store a new secret, or replace the value of one that exists. What a secret is for never changes. */
+export async function set(context: Context): Promise<void> {
   const name = oneArg(context, "a secret name")
-  const secretType = secretTypeFromFlags(context)
-  const usedOnComputers = secretType === "cli_env" || secretType === "web_login"
-  const executionBoundary = normalizeBoundary(context.flags.boundary) ?? (usedOnComputers ? "desktop_allowed" : undefined)
-  if (!context.flags.file) {
-    throw new CliError("usage", "Put the secret in a file and pass --file <path>. Secret values are never passed on the command line.")
-  }
-  const secretValue = readSecretFile(context.flags.file)
+  const purpose = purposeFromFlags(context)
   let session = await openSession(context)
+  const existing = await api(context.io, session, "GET", `${SECRETS}/${encodeURIComponent(name)}`).then(
+    (answer) => parseSummary(field(answer, "secret")),
+    (error: unknown) => {
+      if (error instanceof ApiError && error.status === 404 && error.code === "secret_not_found") return null
+      throw error
+    },
+  )
 
-  let targetConnectionId: string | undefined
-  if (secretType === "mcp_header") {
-    if (!context.flags.connector) throw new CliError("usage", "mcp-header secrets require --connector <id-or-name>.")
-    const connectors = parseConnectors(await api(context.io, session, "GET", "/v1/mcp-connections?scope=manageable"))
-    targetConnectionId = findConnector(connectors, context.flags.connector).id
-  } else if (secretType === "http_header" || secretType === "ssh_key") {
-    if (!context.flags.host) throw new CliError("usage", `${secretType} secrets require --host <hostname>.`)
-  } else if (secretType === "web_login") {
-    if (!context.flags.site || !context.flags.username) {
-      throw new CliError("usage", "A website login needs --site <host> and --username <name>. The password goes in --file.")
+  if (existing) {
+    if (purpose) {
+      throw new CliError(
+        "secret_exists",
+        `${existing.name} already exists: ${kindLabel(existing.secretType)} for ${targetLabel(existing)}. Leave out --api, --login and --program to replace its value, or remove it first to change what it is for.`,
+      )
     }
-  } else if (!context.flags.command) {
-    throw new CliError("usage", "A command-line secret needs --command <binary>.")
+    const path = `${SECRETS}/${encodeURIComponent(existing.id)}/value`
+    if (context.flags.dryRun) {
+      emit(context.io, context.json, { dryRun: true, request: { method: "PUT", path } }, `Would replace the value of ${existing.name}.`)
+      return
+    }
+    const secretValue = await readValue(context, valuePrompt(existing.name, null))
+    const updated = await withRecentSignIn(context, session, (current) => api(context.io, current, "PUT", path, { secretValue }))
+    const summary = parseSummary(field(updated, "secret"))
+    emit(context.io, context.json, updated, `Replaced the value of ${summary.name}. It is still for ${targetLabel(summary)}.`)
+    return
   }
 
-  const hasAudience =
-    context.flags.everyone ||
-    Boolean(context.flags.teams) ||
-    Boolean(context.flags.members) ||
-    context.flags.agent !== undefined
+  if (!purpose) throw new CliError("usage", `No secret named ${name} yet. ${PURPOSE_USAGE}`)
+  const hasAudience = context.flags.everyone || Boolean(context.flags.teams) || Boolean(context.flags.members) || context.flags.agent !== undefined
   const allowBlindUse = hasAudience ? await resolveBlindUseTargets(context, session) : undefined
   const defaultRule = context.flags.rule !== undefined ? normalizeRule(context.flags.rule) : undefined
-
-  const metadataBody = {
-    name,
-    secretType,
-    ...(executionBoundary ? { executionBoundary } : {}),
-    ...(targetConnectionId ? { targetConnectionId } : {}),
-    ...(context.flags.host ? { targetHost: context.flags.host } : {}),
-    ...(secretType === "web_login" ? { targetHost: context.flags.site, loginUsername: context.flags.username } : {}),
-    ...(context.flags.command ? { targetCommand: context.flags.command } : {}),
-    ...(context.flags.header ? { headerName: context.flags.header } : {}),
-    ...(context.flags.prefix !== undefined ? { headerPrefix: context.flags.prefix } : {}),
-    ...(context.flags.envVar ? { envName: context.flags.envVar } : {}),
-    ...(allowBlindUse ? { allowBlindUse } : {}),
-    ...(defaultRule ? { defaultRule } : {}),
-  }
+  const metadataBody = { name, ...purpose, ...(allowBlindUse ? { allowBlindUse } : {}), ...(defaultRule ? { defaultRule } : {}) }
 
   if (context.flags.dryRun) {
     emit(
       context.io,
       context.json,
       { dryRun: true, request: { method: "POST", path: SECRETS, body: { ...metadataBody, secretValue: "[redacted]" } } },
-      `Would store ${name} (${kindLabel(secretType)}). Its value is never shown again.`,
+      `Would store ${name} (${kindLabel(purpose.secretType)}). Its value is never shown again.`,
     )
     return
   }
 
+  const secretValue = await readValue(context, valuePrompt(name, purpose))
   const created = await withRecentSignIn(context, session, (current) => {
     session = current
     return api(context.io, current, "POST", SECRETS, { ...metadataBody, secretValue })
   })
   const summary = parseSummary(field(created, "secret"))
+  const nobody = blindUseLabel(summary) === "nobody"
   emit(
     context.io,
     context.json,
     created,
     [
-      `Stored ${summary.name}, a ${kindLabel(summary.secretType)} for ${targetLabel(summary)}.`,
-      `Usable on: ${whereLabel(summary.executionBoundary)}.${summary.executionBoundary === "cloud_only" && usedOnComputers ? " OpenWork Cloud cannot run this kind yet, so nobody can use it until it is stored again with --boundary desktop-allowed." : ""}`,
-      `Who can use it: ${blindUseLabel(summary)}.${blindUseLabel(summary) === "nobody" ? ` Allow someone with \`openwork secrets allow ${summary.name} --members <email>\`.` : ""}`,
-      ...(summary.sshPublicKey ? [`Public key: ${summary.sshPublicKey}`] : []),
-      "The saved value is never shown again, to anyone.",
+      `Stored ${summary.name}: ${kindLabel(summary.secretType)} for ${targetLabel(summary)}. The value is never shown again.`,
+      nobody
+        ? summary.secretType === "http_header"
+          ? `Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> ${summary.name}`
+          : `Nobody can use it yet. Share it: openwork secrets allow ${summary.name} --members <emails>`
+        : `Who can use it: ${blindUseLabel(summary)}.`,
+      ...(summary.secretType === "http_header" ? [`Try it: openwork secrets request ${summary.name} GET https://${summary.targetHost ?? ""}/<path>`] : []),
+      ...(summary.secretType === "cli_env" ? [`Try it: openwork secrets run ${summary.name} -- ${summary.targetCommand ?? ""} <arguments>`] : []),
+      ...(summary.secretType === "web_login" ? ["Nothing fills a website login into a page yet."] : []),
     ].join("\n"),
   )
-}
-
-export async function rotate(context: Context): Promise<void> {
-  const wanted = oneArg(context, "a secret id or name")
-  if (!context.flags.file) {
-    throw new CliError("usage", "Put the replacement secret in a file and pass --file <path>.")
-  }
-  const secretValue = readSecretFile(context.flags.file)
-  const session = await openSession(context)
-  const path = `${SECRETS}/${encodeURIComponent(wanted)}/value`
-  if (context.flags.dryRun) {
-    emit(context.io, context.json, { dryRun: true, request: { method: "PUT", path } }, `Would replace the value of secret ${wanted}.`)
-    return
-  }
-  const updated = await withRecentSignIn(context, session, (current) =>
-    api(context.io, current, "PUT", path, { secretValue }),
-  )
-  const summary = parseSummary(field(updated, "secret"))
-  emit(context.io, context.json, updated, `Replaced the value of ${summary.name} (now version ${summary.secretVersion}).`)
 }
 
 export async function remove(context: Context): Promise<void> {
@@ -455,30 +427,6 @@ export async function rules(context: Context): Promise<void> {
   emit(context.io, context.json, updated, `Set ${subjectKind} rule on ${wanted} to ${rule}.`)
 }
 
-export async function signSsh(context: Context): Promise<void> {
-  const wanted = oneArg(context, "a secret id or name")
-  if (!context.flags.host || !context.flags.challenge) {
-    throw new CliError("usage", "Pass --host <hostname> and --challenge <base64>.")
-  }
-  const session = await openSession(context)
-  const agentId = context.flags.agent ? (await mineOrAnyAgent(context, session, context.flags.agent)).id : undefined
-  const approval = context.flags.approval === "once" || context.flags.approval === "always" ? context.flags.approval : undefined
-  if (context.flags.approval !== undefined && !approval) {
-    throw new CliError("usage", "Pass --approval once or --approval always.")
-  }
-  const path = `${SECRETS}/${encodeURIComponent(wanted)}/sign-ssh`
-  const body = {
-    host: context.flags.host,
-    challengeBase64: context.flags.challenge,
-    surface: "desktop" as const,
-    ...(agentId ? { agentId } : {}),
-    ...(approval ? { approval } : {}),
-  }
-  if (dryRun(context, "POST", path, body)) return
-  const signed = await api(context.io, session, "POST", path, body)
-  emit(context.io, context.json, signed, `Signed SSH challenge in Cloud (${text(signed, "fingerprint")}): ${text(signed, "signatureBase64")}`)
-}
-
 function isRecordLike(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -546,6 +494,7 @@ function parseMine(value: unknown): MySecret {
     executionBoundary: text(secret, "executionBoundary"),
     targetHost: optionalText(secret, "targetHost"),
     targetCommand: optionalText(secret, "targetCommand"),
+    headerName: optionalText(secret, "headerName"),
     envName: optionalText(secret, "envName"),
     loginUsername: optionalText(secret, "loginUsername"),
     effectiveRule: text(access, "effectiveRule"),
@@ -568,6 +517,7 @@ export async function mine(context: Context): Promise<void> {
   const answer = await api(context.io, session, "GET", MINE)
   const found = items(answer, "secrets").map(parseMine)
   const runnable = found.find((entry) => entry.secretType === "cli_env" && entry.executionBoundary === "desktop_allowed")
+  const apiKey = found.find((entry) => entry.secretType === "http_header")
   emit(
     context.io,
     context.json,
@@ -580,12 +530,14 @@ export async function mine(context: Context): Promise<void> {
               entry.name,
               kindLabel(entry.secretType),
               targetLabel(entry),
-              whereLabel(entry.executionBoundary),
+              whereLabel(entry),
               myRuleLabel(entry),
               when(entry.lastUsedAt),
             ]),
           ),
-          ...(runnable ? ["", `Run a command with one: openwork secrets run ${runnable.name} -- ${runnable.targetCommand ?? "<command>"} <arguments>`] : []),
+          "",
+          ...(apiKey ? [`Send a request with an API key: openwork secrets request ${apiKey.name} GET https://${apiKey.targetHost ?? "<host>"}/<path>`] : []),
+          ...(runnable ? [`Run a command with one: openwork secrets run ${runnable.name} -- ${runnable.targetCommand ?? "<command>"} <arguments>`] : []),
           "Change when you are asked: openwork secrets my-rule <name> --rule always|ask|never",
         ].join("\n")
       : "No secrets are shared with you. An admin shares one with `openwork secrets allow <name> --members <your email>`.",
@@ -675,4 +627,145 @@ export async function run(context: Context): Promise<number | void> {
   } catch (error) {
     throw new CliError("command_failed", `Could not start ${program}: ${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+function requestHeaders(context: Context, data: string | undefined): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const raw = context.flags.header
+  if (raw !== undefined) {
+    const at = raw.indexOf(":")
+    const name = at > 0 ? raw.slice(0, at).trim() : ""
+    if (!name) throw new CliError("usage", 'Write --header as "Name: value".')
+    headers[name] = raw.slice(at + 1).trim()
+  }
+  const hasContentType = Object.keys(headers).some((name) => name.toLowerCase() === "content-type")
+  if (data !== undefined && !hasContentType) {
+    try {
+      JSON.parse(data)
+      headers["Content-Type"] = "application/json"
+    } catch {
+      headers["Content-Type"] = "text/plain"
+    }
+  }
+  return headers
+}
+
+/** Send one https request with an API key that stays in OpenWork Cloud. The response is shown with the key replaced. */
+export async function request(context: Context): Promise<number | void> {
+  const usage = 'Usage: openwork secrets request <name> <GET|POST|PUT|PATCH|DELETE> <https-url> [--data <text> | --file <path>] [--header "Name: value"]'
+  const [wanted, rawMethod, url, ...extra] = context.args
+  if (!wanted || !rawMethod || !url || extra.length) throw new CliError("usage", usage)
+  const method = rawMethod.toUpperCase()
+  if (!REQUEST_METHODS.includes(method)) throw new CliError("usage", usage)
+  let host: string
+  try {
+    host = new URL(url).host
+  } catch {
+    throw new CliError("usage", usage)
+  }
+  if (context.flags.data !== undefined && context.flags.file) throw new CliError("usage", "Pass --data or --file, not both.")
+  let data = context.flags.data
+  if (context.flags.file) {
+    try {
+      data = readFileSync(context.flags.file, "utf8")
+    } catch (error) {
+      throw new CliError("file_read_failed", `Could not read "${context.flags.file}": ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  if (data !== undefined && method === "GET") throw new CliError("usage", "A GET request carries no --data.")
+  const headers = requestHeaders(context, data)
+  const session = await openSession(context)
+  const path = `${SECRETS}/${encodeURIComponent(wanted)}/http-request`
+  const body = { url, method, client: "cli" as const, ...(Object.keys(headers).length ? { headers } : {}), ...(data !== undefined ? { body: data } : {}) }
+  if (dryRun(context, "POST", path, body)) return
+
+  let approval: "once" | undefined
+  if (context.io.interactive && session.auth.kind !== "apiKey") {
+    const shared = items(await api(context.io, session, "GET", MINE), "secrets").map(parseMine).find((entry) => entry.name === wanted || entry.id === wanted)
+    if (shared?.effectiveRule === "ask") {
+      if (!(await context.io.confirm(`Send this ${method} request to ${host} with ${shared.name}, this once?`))) throw new CliError("aborted", "Not sent.")
+      approval = "once"
+    }
+  }
+
+  const answer = await api(context.io, session, "POST", path, { ...body, ...(approval ? { approval } : {}) }).catch((error: unknown) => {
+    if (!(error instanceof CliError) || error.code !== "approval_required") throw error
+    throw new CliError(
+      "approval_required",
+      `Using ${wanted} needs your approval and no one is at the terminal. Run this yourself, or choose always with \`openwork secrets my-rule ${wanted} --rule always\`.`,
+    )
+  })
+  const status = count(answer, "status")
+  if (!context.json) context.io.err(`HTTP ${status}${field(answer, "truncated") === true ? " (response cut at 64 KB)" : ""}`)
+  emit(context.io, context.json, answer, text(answer, "body"))
+  return status >= 400 ? 1 : 0
+}
+
+/** `openwork agents secrets add|remove|list`: what an agent may use on its own. The agent names a secret; it never gets the value. */
+export async function forAgent(context: Context): Promise<void> {
+  const [verb, wantedAgent, wantedSecret, ...rest] = context.args
+  if (verb !== "add" && verb !== "remove" && verb !== "list") throw new CliError("usage", "Expected `add`, `remove` or `list`.")
+  if (!wantedAgent) throw new CliError("usage", "Expected an agent id or name.")
+  const session = await openSession(context)
+  const agent = await mineOrAnyAgent(context, session, wantedAgent)
+
+  if (verb === "list") {
+    if (wantedSecret !== undefined) throw new CliError("usage", `Unexpected argument "${wantedSecret}".`)
+    const all = items(await api(context.io, session, "GET", SECRETS), "secrets").map(parseSummary)
+    const held: { secret: SecretSummary; rule: string }[] = []
+    for (const secret of all.filter((entry) => entry.everyone || entry.agents > 0)) {
+      const detail = await api(context.io, session, "GET", `${SECRETS}/${encodeURIComponent(secret.id)}`)
+      const given = items(field(detail, "blindUse"), "principals").some((row) => optionalText(row, "agentId") === agent.id)
+      if (!given && !secret.everyone) continue
+      const rules = items(detail, "rules").filter((row) => text(row, "subjectKind") === "organization" || (text(row, "subjectKind") === "agent" && text(row, "subjectId") === agent.id)).map((row) => text(row, "rule"))
+      const rule = rules.includes("block") ? "block" : rules.includes("ask") ? "ask" : rules.includes("allow") || given ? "allow" : "ask"
+      held.push({ secret, rule })
+    }
+    emit(
+      context.io,
+      context.json,
+      { agent: { id: agent.id, name: agent.name }, secrets: held.map((entry) => ({ ...entry.secret, rule: entry.rule })) },
+      held.length
+        ? table(["NAME", "KIND", "USED FOR", "ON ITS OWN", "LAST USED"], held.map((entry) => [
+            entry.secret.name,
+            kindLabel(entry.secret.secretType),
+            targetLabel(entry.secret),
+            entry.rule === "allow" ? "yes" : entry.rule === "block" ? "blocked" : "no",
+            when(entry.secret.lastUsedAt),
+          ]))
+        : `${agent.name} has no secrets. Give it one: openwork agents secrets add "${agent.name}" <secret-name>`,
+    )
+    return
+  }
+
+  if (!wantedSecret || rest.length) throw new CliError("usage", "Expected an agent id or name and a secret name.")
+  const secretPath = `${SECRETS}/${encodeURIComponent(wantedSecret)}`
+  if (verb === "add") {
+    const grant = { agentIds: [agent.id] }
+    if (context.flags.dryRun) {
+      emit(context.io, context.json, { dryRun: true, request: { method: "POST", path: `${secretPath}/blind-use`, body: grant } }, `Would let ${agent.name} use ${wantedSecret}.`)
+      return
+    }
+    const updated = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", `${secretPath}/blind-use`, grant))
+    const summary = parseSummary(field(updated, "secret"))
+    emit(
+      context.io,
+      context.json,
+      updated,
+      [
+        `${agent.name} can use ${summary.name} for ${targetLabel(summary)}, on its own. It never sees the value.`,
+        `Anyone who can use ${agent.name} can have it use ${summary.name}.`,
+        `See what it did: openwork secrets activity ${summary.name}`,
+      ].join("\n"),
+    )
+    return
+  }
+
+  const revokeBody = { agentIds: [agent.id] }
+  if (context.flags.dryRun) {
+    emit(context.io, context.json, { dryRun: true, request: { method: "POST", path: `${secretPath}/blind-use/revoke`, body: revokeBody } }, `Would stop ${agent.name} from using ${wantedSecret}.`)
+    return
+  }
+  const updated = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", `${secretPath}/blind-use/revoke`, revokeBody))
+  emit(context.io, context.json, updated, `${agent.name} can no longer use ${parseSummary(field(updated, "secret")).name}.`)
 }

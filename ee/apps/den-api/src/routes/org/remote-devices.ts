@@ -81,6 +81,7 @@ export function registerOrgRemoteDeviceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/remote-devices",
     describeRoute({
+      "x-mcp": false,
       tags: ["Devices"],
       summary: "Register a virtual computer",
       description: "Adds a Freestyle or Daytona VM, a Mac sandbox or another virtual computer to the caller's list by the id its provider shows, or with `shared` to everyone's list in the organization (needs the Manage desktop policies permission). Registering names the computer in OpenWork; it stores no credentials and grants no access at the provider. Desktops and Workbot's computers register themselves. Requires active organization membership; device ownership and management permissions still apply.",
@@ -168,6 +169,7 @@ export function registerOrgRemoteDeviceRoutes<T extends { Variables: OrgRouteVar
   app.patch(
     "/v1/remote-devices/:deviceId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Devices"],
       summary: "Rename one of my computers",
       description: "Renames a virtual computer that was registered by hand. With Computers on, owners can also rename their own desktop, but cannot reuse another of their own computers' names. Workbot's computers name themselves. Requires active organization membership; device ownership and management permissions still apply.",
@@ -198,6 +200,7 @@ export function registerOrgRemoteDeviceRoutes<T extends { Variables: OrgRouteVar
   app.delete(
     "/v1/remote-devices/:deviceId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Devices"],
       summary: "Remove a computer from my list",
       description: "Takes the computer off the list. Nothing is stopped or deleted at its provider, and a desktop or Workbot computer that reports again comes back: `canRemove` is false for a signed-in desktop until it is disconnected or has been quiet for 30 days. Requires active organization membership; device ownership and management permissions still apply.",
@@ -221,6 +224,7 @@ export function registerOrgRemoteDeviceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/remote-devices/:deviceId/disconnect",
     describeRoute({
+      "x-mcp": false,
       tags: ["Devices"],
       summary: "Disconnect one of my computers",
       description: "Disconnects the caller's own signed-in desktop from the organization. Den stops accepting that install as their computer at once: it gets no runner credential, takes no remote tasks, shares no sessions and its reports are refused with 403 computer_disconnected; work that was going through it is failed. Where Den knows the sign-in the desktop uses and it is not the one making this request, that sign-in is ended too (`signedOut`), so OpenWork there is signed out. The computer stays in the list as disconnected; signing in on it again connects it again. Repeating the call changes nothing. Someone else's computer answers 404; a computer that never signs in (a virtual computer, Workbot's) answers 409 not_disconnectable. Needs a signed-in session and the Devices feature.",

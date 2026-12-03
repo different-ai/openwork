@@ -266,6 +266,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.get(
     `${PREFIX}/teams-chats/:chatId/members`,
     describeRoute({
+      "x-mcp": true,
       operationId: "listMicrosoft365TeamsChatMembers",
       tags: ["Capability Sources"],
       summary: "List members of a Microsoft Teams chat",
@@ -301,6 +302,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.get(
     `${PREFIX}/teams/:teamId/channels/:channelId/messages`,
     describeRoute({
+      "x-mcp": true,
       operationId: "listMicrosoft365ChannelMessages",
       tags: ["Capability Sources"],
       summary: "List messages in a Microsoft Teams channel",
@@ -337,6 +339,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.get(
     `${PREFIX}/teams/:teamId/channels/:channelId/messages/:messageId/replies`,
     describeRoute({
+      "x-mcp": true,
       operationId: "listMicrosoft365ChannelMessageReplies",
       tags: ["Capability Sources"],
       summary: "List replies to a Microsoft Teams channel message",
@@ -373,6 +376,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.post(
     `${PREFIX}/teams/:teamId/channels/:channelId/messages`,
     describeRoute({
+      "x-mcp": true,
       operationId: "postMicrosoft365ChannelMessage",
       tags: ["Capability Sources"],
       summary: "Post a message to a Microsoft Teams channel",
@@ -410,6 +414,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.post(
     `${PREFIX}/teams/:teamId/channels/:channelId/messages/:messageId/replies`,
     describeRoute({
+      "x-mcp": true,
       operationId: "replyMicrosoft365ChannelMessage",
       tags: ["Capability Sources"],
       summary: "Reply to a Microsoft Teams channel message",
@@ -447,6 +452,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.get(
     `${PREFIX}/sites/:siteId/pages`,
     describeRoute({
+      "x-mcp": true,
       operationId: "listMicrosoft365SitePages",
       tags: ["Capability Sources"],
       summary: "List modern SharePoint pages on a site",
@@ -483,6 +489,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.get(
     `${PREFIX}/sites/:siteId/pages/:pageId`,
     describeRoute({
+      "x-mcp": true,
       operationId: "readMicrosoft365SitePage",
       tags: ["Capability Sources"],
       summary: "Read a modern SharePoint page",
@@ -516,6 +523,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.get(
     `${PREFIX}/site-page-by-link`,
     describeRoute({
+      "x-mcp": true,
       operationId: "resolveMicrosoft365SitePageLink",
       tags: ["Capability Sources"],
       summary: "Resolve and read a SharePoint modern page from its URL",
@@ -549,6 +557,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.post(
     `${PREFIX}/calendar-availability`,
     describeRoute({
+      "x-mcp": true,
       operationId: "getMicrosoft365CalendarAvailability",
       tags: ["Capability Sources"],
       summary: "Check Outlook calendar free/busy availability for people or rooms",
@@ -582,6 +591,7 @@ export function registerMicrosoftCollaborationRoutes<T extends { Variables: OrgR
   app.patch(
     `${PREFIX}/mail-drafts/:messageId`,
     describeRoute({
+      "x-mcp": true,
       operationId: "updateMicrosoft365MailDraft",
       tags: ["Capability Sources"],
       summary: "Update an unsent Outlook email draft",

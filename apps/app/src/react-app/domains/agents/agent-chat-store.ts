@@ -25,7 +25,7 @@ type StoredAgentChat = Omit<AgentChat, "denBaseUrl" | "principal"> & Partial<Pic
 
 export type AgentChatProgress = Partial<Pick<AgentChat, "agentId" | "agentName" | "proposalId" | "routineId" | "routineName" | "firstRunId" | "chatLinkPending">>;
 
-export type AgentPanelView = "overview" | "settings" | "memory";
+export type AgentPanelView = "overview" | "settings" | "memory" | "activity";
 
 export type AgentSettingsScope = "all" | "connectors" | "skills";
 
@@ -35,12 +35,11 @@ export type AgentSideView =
 
 export type AgentSideState = {
   opened: AgentSideView | null;
-  expanded: boolean;
   control: boolean;
   held: boolean;
 };
 
-export const EMPTY_AGENT_SIDE: AgentSideState = { opened: null, expanded: false, control: false, held: false };
+export const EMPTY_AGENT_SIDE: AgentSideState = { opened: null, control: false, held: false };
 
 type AgentChatStore = {
   chats: Record<string, StoredAgentChat>;
@@ -82,8 +81,7 @@ export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
     const current = state.sides[chatKey] ?? EMPTY_AGENT_SIDE;
     const patch = typeof change === "function" ? change(current) : change;
     const next = { ...current, ...patch };
-    const same = next.opened === current.opened && next.expanded === current.expanded
-      && next.control === current.control && next.held === current.held;
+    const same = next.opened === current.opened && next.control === current.control && next.held === current.held;
     return same ? state : { sides: { ...state.sides, [chatKey]: next } };
   }),
   open: (chat) => set((state) => {

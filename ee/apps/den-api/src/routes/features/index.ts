@@ -18,6 +18,7 @@ export function registerFeatureRoutes<T extends Env>(app: Hono<T>) {
   app.get(
     "/v1/features",
     describeRoute({
+      "x-mcp": false,
       tags: ["System"],
       security: [],
       summary: "Get features for people without an organization",

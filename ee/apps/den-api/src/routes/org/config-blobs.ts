@@ -213,6 +213,7 @@ const commonErrors = {
 
 function describe(summary: string, description: string, ok: { status: 200 | 201 | 202; schema: z.ZodType; description: string }, extra: Record<number, ReturnType<typeof jsonResponse>> = {}) {
   return describeRoute({
+    "x-mcp": false,
     tags: TAGS,
     summary,
     description,
@@ -325,6 +326,7 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     `${BASE}/schema/:formatVersion`,
     describeRoute({
+      "x-mcp": false,
       tags: TAGS,
       security: [],
       summary: "Get the config blob JSON Schema",

@@ -7,10 +7,14 @@ import type { Root } from "react-dom/client";
 
 import type * as Artifacts from "../src/react-app/domains/agents/agent-artifacts";
 import type * as ChatStore from "../src/react-app/domains/agents/agent-chat-store";
+import type * as SidePane from "../src/react-app/domains/agents/agent-side-pane";
 import type { AgentsRuntime } from "../src/react-app/domains/agents/agents-runtime";
 
 let surface: typeof Artifacts;
 let store: typeof ChatStore;
+let sidePane: typeof SidePane;
+
+const SESSION = "ses_sales";
 
 const VIEWER_URL = `https://computer.example.test/vnc/${"a".repeat(43)}`;
 const PAGE = {
@@ -88,6 +92,7 @@ beforeAll(async () => {
   });
   surface = await import("../src/react-app/domains/agents/agent-artifacts");
   store = await import("../src/react-app/domains/agents/agent-chat-store");
+  sidePane = await import("../src/react-app/domains/agents/agent-side-pane");
 });
 
 afterAll(async () => {
@@ -124,6 +129,15 @@ async function settle(ms = 40) {
   });
 }
 
+function WindowRightPane() {
+  const sides = store.useAgentChatStore((state) => state.sides);
+  const open = Object.values(sides).some((side) => side.opened);
+  const close = () => {
+    for (const key of Object.keys(sides)) store.useAgentChatStore.getState().setSide(key, { opened: null });
+  };
+  return open ? <sidePane.AgentSidePane sessionId={SESSION} titlebar onClose={close} /> : null;
+}
+
 async function renderSurface(runtime: AgentsRuntime) {
   const { AgentArtifactSurface, AgentDesktopBar } = surface;
   const { createRoot } = await import("react-dom/client");
@@ -133,9 +147,10 @@ async function renderSurface(runtime: AgentsRuntime) {
   await act(async () => {
     root?.render(
       <QueryClientProvider client={queryClient}>
-        <AgentArtifactSurface runtime={runtime} agentId="pga_sales" agentName="Sales Coach" turns={turns} enabled desktopEnabled>
+        <AgentArtifactSurface runtime={runtime} agentId="pga_sales" sessionId={SESSION} agentName="Sales Coach" turns={turns} enabled desktopEnabled>
           <AgentDesktopBar agentName="Sales Coach" />
         </AgentArtifactSurface>
+        <WindowRightPane />
       </QueryClientProvider>,
     );
   });
@@ -150,7 +165,7 @@ async function openBrowser() {
 }
 
 describe("personal agent browser panel hand-off", () => {
-  test("draws the built-in browser chrome: tab strip, toolbar and address bar, without take-control buttons", async () => {
+  test("opens in the window's right pane like the built-in browser: tabs in the title bar, toolbar and page in the joined card, no take-control buttons", async () => {
     const viewerCalls: Array<{ view: string; control: boolean; takeover?: boolean }> = [];
     await renderSurface(makeRuntime(viewerCalls));
     await openBrowser();
@@ -158,18 +173,26 @@ describe("personal agent browser panel hand-off", () => {
     const panel = container?.querySelector('[data-agent-desktop-panel="browser"]');
     expect(panel).not.toBeNull();
     expect(viewerCalls).toEqual([{ view: "browser", control: false }]);
-    expect(panel?.querySelector("[data-agent-desktop-chrome]")).not.toBeNull();
-    expect([...panel?.querySelectorAll("[data-agent-desktop-tab]") ?? []].map((tab) => tab.textContent)).toEqual(["Pricing", "Example Org"]);
-    expect(panel?.querySelector<HTMLInputElement>('input[aria-label="Address"]')?.value).toBe("example.com/pricing");
-    expect(panel?.querySelector('button[aria-label="Back"]')).not.toBeNull();
-    expect(panel?.querySelector('[data-agent-desktop-view="computer"]')).not.toBeNull();
-    const labels = [...panel?.querySelectorAll("button") ?? []].map((button) => button.textContent?.trim());
+    const pane = container?.querySelector(`[data-agent-side-pane="${SESSION}"]`);
+    const titlebar = pane?.querySelector("[data-panel-titlebar]");
+    const card = pane?.querySelector("[data-panel-card]");
+    expect(card?.contains(panel ?? null)).toBe(true);
+    expect(container?.querySelector("[data-agent-artifact-layout]")?.contains(panel ?? null)).toBe(false);
+    expect([...titlebar?.querySelectorAll("[data-agent-desktop-tab]") ?? []].map((tab) => tab.textContent)).toEqual(["Pricing", "Example Org"]);
+    expect(titlebar?.querySelector('[data-agent-desktop-view="computer"]')?.textContent).toBe("Computer");
+    expect(titlebar?.querySelector('button[aria-label="New tab"]')).not.toBeNull();
+    expect(titlebar?.querySelector('button[aria-label="Close side panel"]')).not.toBeNull();
+    const toolbar = panel?.querySelector("[data-browser-toolbar]");
+    expect(toolbar?.querySelector<HTMLInputElement>('input[aria-label="Address"]')?.value).toBe("example.com/pricing");
+    expect(toolbar?.querySelector('button[aria-label="Back"]')).not.toBeNull();
+    expect(panel?.querySelector('[data-browser-page] [aria-label="Browser live view"]')).not.toBeNull();
+    const labels = [...pane?.querySelectorAll("button") ?? []].map((button) => button.textContent?.trim());
     expect(labels).not.toContain("Take control");
     expect(labels).not.toContain("Hand back");
     expect(panel?.querySelector("footer")).toBeNull();
   });
 
-  test("reopens the same side view and size after the chat is left and opened again", async () => {
+  test("reopens the same side view after the chat is left and opened again, and closes from the pane", async () => {
     const viewerCalls: Array<{ view: string; control: boolean; takeover?: boolean }> = [];
     const runtime = makeRuntime(viewerCalls);
     await renderSurface(runtime);
@@ -177,9 +200,7 @@ describe("personal agent browser panel hand-off", () => {
     await act(async () => {
       container?.querySelector<HTMLButtonElement>('[data-agent-desktop-view="computer"]')?.click();
     });
-    await act(async () => {
-      container?.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')?.click();
-    });
+    await settle();
 
     await act(async () => root?.unmount());
     root = null;
@@ -188,7 +209,14 @@ describe("personal agent browser panel hand-off", () => {
     await renderSurface(runtime);
     await settle();
     expect(container?.querySelector('[data-agent-desktop-panel="computer"]')).not.toBeNull();
-    expect(container?.querySelector('button[aria-label="Collapse"]')).not.toBeNull();
+    expect(container?.querySelector('[data-panel-titlebar] [data-agent-desktop-view="computer"]')?.getAttribute("aria-current")).toBe("page");
+
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>('button[aria-label="Close side panel"]')?.click();
+    });
+    await settle();
+    expect(container?.querySelector("[data-agent-side-pane]")).toBeNull();
+    expect(container?.querySelector("[data-agent-desktop-panel]")).toBeNull();
   });
 
   test("typing an address takes control once, stopping the agent, and the next message hands it back", async () => {

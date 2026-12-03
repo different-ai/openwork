@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { PersonalAgentDetail, PersonalAgentPerson, PersonalAgentRole } from "@openwork/types/den/personal-agents";
+import { personalAgentDetailSchema, type PersonalAgentDetail, type PersonalAgentPerson, type PersonalAgentRole } from "@openwork/types/den/personal-agents";
+import { z } from "zod";
 import { toast } from "sonner";
 import type { AutomationRun } from "@openwork/types/automations";
 
@@ -9,6 +10,7 @@ import { t } from "@/i18n";
 
 import { standingChatSessionId } from "./agent-chat-mode";
 import { agentChatFor, useAgentChatStore } from "./agent-chat-store";
+import { saveAgentData, useSavedAgentData } from "./agent-saved-data";
 import { firstName } from "./agent-words";
 import type { AgentScope, AgentsRuntime } from "./agents-runtime";
 
@@ -17,6 +19,8 @@ const ACTIVE_POLL_MS = 5_000;
 const IDLE_POLL_MS = 60_000;
 const OPEN_CHAT_POLL_MS = 10_000;
 const REPLYING_POLL_MS = 1_500;
+const SAVE_LIST_EVERY_MS = 30_000;
+const savedAgentListSchema = z.array(personalAgentDetailSchema);
 
 export function isActiveRun(run: Pick<AutomationRun, "status"> | null | undefined): boolean {
   return Boolean(run && ACTIVE_RUN_STATUSES.includes(run.status));
@@ -46,9 +50,16 @@ export function useAgentListQuery(runtime: AgentsRuntime | null, poll = false) {
   const chat = useAgentChatStore((state) => agentChatFor(state.chats, runtime, runtime?.selectedSessionId ?? null));
   const requests = useAgentRequestsQuery(runtime, chat?.agentId ?? null, false, false).data;
   const pending = requests?.some((request) => request.status === "pending");
+  const queryKey = agentListKey(runtime);
+  useSavedAgentData(queryKey, savedAgentListSchema, runtime !== null);
   return useQuery({
-    queryKey: agentListKey(runtime),
-    queryFn: async () => runtime ? (await runtime.client.listPersonalAgents(runtime.organizationId)).items : [],
+    queryKey,
+    queryFn: async () => {
+      if (!runtime) return [];
+      const { items } = await runtime.client.listPersonalAgents(runtime.organizationId);
+      saveAgentData(queryKey, items, { minIntervalMs: SAVE_LIST_EVERY_MS });
+      return items;
+    },
     enabled: runtime !== null && poll,
     staleTime: IDLE_POLL_MS,
     refetchInterval: (query) => {

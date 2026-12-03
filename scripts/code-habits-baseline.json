@@ -90,7 +90,7 @@
     "apps/app/src/react-app/domains/session/chat/workbench-store.ts": 1,
     "apps/app/src/react-app/domains/session/chat/workbench-ui-state.ts": 1,
     "apps/app/src/react-app/domains/session/computer/cloud-computer-control.tsx": 1,
-    "apps/app/src/react-app/domains/session/computer/computer-control.tsx": 6,
+    "apps/app/src/react-app/domains/session/computer/computer-control.tsx": 5,
     "apps/app/src/react-app/domains/session/computer/computer-panel.tsx": 7,
     "apps/app/src/react-app/domains/session/computer/computer-store.ts": 3,
     "apps/app/src/react-app/domains/session/links/selection-side-chat.tsx": 1,

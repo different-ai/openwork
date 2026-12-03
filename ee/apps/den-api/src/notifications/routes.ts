@@ -4,6 +4,7 @@ import { z } from "zod"
 import { claimNotificationResponseSchema, notificationListSchema, sendNotificationResponseSchema, sendNotificationSchema } from "@openwork/types/den/notifications"
 import { addAuditRequestResource } from "../audit/request-capture.js"
 import { requireFeature } from "../features.js"
+import { keysetCursorQuerySchema } from "../list-pagination.js"
 import { jsonValidator, orgMemberRoute, paramValidator, queryValidator } from "../middleware/index.js"
 import { jsonResponse, notFoundSchema, unauthorizedSchema } from "../openapi.js"
 import type { OrgRouteVariables } from "../routes/org/shared.js"
@@ -15,14 +16,17 @@ const OFF = "Notifications are not turned on for this organization."
 const errorSchema = z.object({ error: z.string(), message: z.string() })
 const rateLimitedSchema = errorSchema.extend({ retryAfterSeconds: z.number() })
 const idParamsSchema = z.object({ id: z.string().min(1).max(160) })
-const listQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) })
+const listQuerySchema = z.object({
+  cursor: keysetCursorQuerySchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+})
 const errors = {
   401: jsonResponse("Sign in required.", unauthorizedSchema),
   404: jsonResponse("Notifications are off for this organization.", notFoundSchema),
 }
 
 function describe(options: DescribeRouteOptions & { "x-mcp"?: true }) {
-  return describeRoute({ tags: ["Notifications"], ...options })
+  return describeRoute({ "x-mcp": false, tags: ["Notifications"], ...options })
 }
 
 function scopeOf(context: NonNullable<OrgRouteVariables["organizationContext"]>) {
@@ -61,13 +65,14 @@ export function registerNotificationRoutes<T extends { Variables: OrgRouteVariab
   app.get(base, describe({
     operationId: "listMyNotifications",
     summary: "List your notifications",
-    description: "The caller's own notifications in this organization, newest first, with where each was delivered.",
+    description: "The caller's own notifications in this organization, newest first, with where each was delivered. Pass nextCursor as cursor for older ones.",
     responses: { 200: jsonResponse("Notifications returned.", notificationListSchema), ...errors },
   }), orgMemberRoute(), requireFeature("notify", OFF), queryValidator(listQuerySchema), async (c) => {
     c.header("Cache-Control", "no-store")
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
-    return c.json({ notifications: await listMemberNotifications(scopeOf(context), c.req.valid("query").limit) })
+    const query = c.req.valid("query")
+    return c.json(await listMemberNotifications(scopeOf(context), query.limit, query.cursor))
   })
 
   app.post(`${base}/:id/desktop-claim`, describe({

@@ -261,7 +261,7 @@ export async function claimAgentSlackMention(input: {
   slackUserId: string
   eventId?: string
   messageText?: string
-}): Promise<AgentSlackMention> {
+}, requireCurrentEvent: (tx: PersonalAgentTransaction) => Promise<void>): Promise<AgentSlackMention> {
   const [binding] = await db.$primary
     .select({ agentId: Binding.agent_id, displayName: Binding.display_name })
     .from(Binding)
@@ -316,6 +316,7 @@ export async function claimAgentSlackMention(input: {
   const clientMessageId = `slack_${input.eventId ?? createDenTypeId("personalAgentChatTurn")}`.slice(0, 120)
   const storedMessage = (input.messageText ?? "Slack channel mention").slice(0, 8_000)
   const turnId = await db.transaction(async (tx) => {
+    await requireCurrentEvent(tx)
     const scope = and(
       eq(Conversations.organization_id, input.organizationId),
       eq(Conversations.agent_id, binding.agentId),

@@ -151,6 +151,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/slack-send-as-bot/outcomes",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Slack bot message outcomes",
       description: "Slack bot message totals, failures by reason, limits, coverage and daily outcomes for the last 7 or 30 UTC days. Independent of feature rollouts. Counts only; never message text. Platform administrators only.",
@@ -190,6 +191,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/feature-usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Whether each feature is used and working, across organizations",
       description: "For every feature on this deployment and the last 7 or 30 UTC days (range, default 7d): how many organizations have it on, how many active members used it and when last, and, for features that work in the background (registry `outcomes: true`), what it did: runs, succeeded, failed, skipped, messages delivered, members held by a limit and a per-day series, read from the store that owns them (automation_run, Your agent's checks, slack_send_as_bot limits). Each feature has one health state. Counts only: no meeting titles, names or message text. Platform administrators only.",
@@ -219,6 +221,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/feature-usage/:key",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "One feature's use and outcomes by organization",
       description: "The same counts as GET /v1/admin/feature-usage for one feature, plus failed and skipped runs by reason code and one row per organization that used it, has outcomes in the range or overrides it: its name, whether the feature is on for it now, members using it, last use and its outcome totals. At most 200 organizations, busiest first. Counts only. Platform administrators only.",
@@ -264,6 +267,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/organizations/:organizationId/feature-usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Who has and uses each feature in an organization",
       description: "For every feature on this deployment: how many active members have it on now, how many used it in the last 7 and 30 days, the latest change that could affect the organization (who turned it on or off and when), and each member who used it with first and last use and days used. A use is a request through a feature-gated route, a client report (POST /v1/org/feature-usage), or background work done for the member (an interval or calendar Automation occurrence, a Your agent check, a slack_send_as_bot message). Platform administrators only.",

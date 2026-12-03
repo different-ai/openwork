@@ -97,10 +97,10 @@ export function createFreeMemberHandler(dependencies: FreeMemberDependencies = d
       const prepared = prepareFreeRequest(parsed.value, config, freeSafetyIdentifier(principal), path === MEMBER_FREE_RESPONSES_PATH ? "responses" : "chat")
       const usageLog = dependencies.usageLog
       const upstream = new URL(prepared.protocol === "responses" ? FREE_OPENAI_RESPONSES_URL : FREE_OPENAI_CHAT_URL)
-      return dispatchFreeCompletion({ config, store, fetch: dependencies.fetch, principal, desktopHash, prepared, signal, controller,
+      return dispatchFreeCompletion({ config, store, fetch: dependencies.fetch, principal, desktopHash, prepared, signal, controller, request: c.req.raw,
         startUsageLog: usageLog ? (requestId, stream) => {
           const recorder = createRequestLogRecorder({ insertRequestLog: usageLog.insert, updateRequestLog: usageLog.update,
-            reporter: safeInferenceReporter(usageLog.reporter ?? sentryInferenceReporter) })
+            reporter: safeInferenceReporter(usageLog.reporter ?? sentryInferenceReporter), request: c.req.raw })
           recorder.start({ identity: { kind: "models", organizationId: key.organization_id, orgMembershipId: key.org_membership_id, inferenceKeyId: key.id },
             openworkRequestId: requestId, route: "openwork_free", protocol: prepared.protocol === "responses" ? "openai_responses" : "openai_chat", upstreamProviderId: "openai",
             upstreamHost: upstream.hostname, upstreamPath: upstream.pathname, method: "POST",

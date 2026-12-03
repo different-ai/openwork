@@ -168,8 +168,10 @@ export async function trustedAppHostCloudEndpoint(cloudMcp: Record<string, unkno
     return false;
   }
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return false;
-  if (BUILTIN_APP_HOST_CLOUD_ORIGINS.has(endpoint.origin)) return true;
+  if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") return false;
   if (process.env.OPENWORK_DEV_MODE === "1" && isLoopbackHostname(endpoint.hostname)) return true;
+  if (endpoint.protocol !== "https:") return false;
+  if (BUILTIN_APP_HOST_CLOUD_ORIGINS.has(endpoint.origin)) return true;
   return await isActivatedEnterpriseDenOrigin(endpoint.origin);
 }
 
@@ -324,7 +326,7 @@ export async function readOpenWorkConnectMcpServerIndexWithDiagnostics(
       },
     },
     uri: CONNECT_MCP_SERVER_INDEX_URI,
-    fetcher,
+    fetcher: (url, init) => fetcher(url, { ...init, redirect: "error" }),
     clientName: "openwork-server-connect-mcp-catalog",
   })).catch(() => null);
   if (text === null) return { index: null, diagnostic: "discovery_unavailable" };

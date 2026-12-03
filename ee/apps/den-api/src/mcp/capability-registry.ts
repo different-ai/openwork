@@ -13,8 +13,8 @@ import type { AuditServiceActionName } from "../audit/service-actions.js"
 import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
-import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterPersonalAgents } from "./catalog-availability.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
+import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents } from "./catalog-availability.js"
+import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
@@ -184,7 +184,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding" | "agentSlackDm">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -219,9 +219,12 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
   return {
     app: input.app,
     env: input.env,
-    catalog: filterPersonalAgents(
-      filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
-      input.organizationFeatures.personalAgents,
+    catalog: filterOrgSecrets(
+      filterPersonalAgents(
+        filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
+        input.organizationFeatures.personalAgents,
+      ),
+      input.organizationFeatures.orgSecrets,
     ),
     principal: input.principal,
     organizationId: input.organizationId,
@@ -544,28 +547,30 @@ export function openWorkOperations(ctx: CapabilityRegistryContext): readonly Mcp
   return ctx.catalog.filter((operation) => !isCredentialBoundNativeOperation(operation) && catalogOperationAvailableToCapabilities(availability, operation))
 }
 
+async function openWorkOperationFilter(ctx: CapabilityRegistryContext): Promise<(operation: McpToolOperation) => boolean> {
+  const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+  return (operation) => (ctx.agentExecution && decidedBySecretGrant(operation)) || Boolean(visible?.(operation.name))
+}
+
 const catalogSource: CapabilitySource = {
   kind: "catalog",
   parseName: (name) => name.includes(":") || isSlackSendAsBotCapabilityName(name) ? null : { kind: "catalog", name },
   search: async (ctx, query, limit) => {
     if (!ctx.sourceFilter.api) return []
-    const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
-    if (!visible) return []
+    const visible = await openWorkOperationFilter(ctx)
     return searchCapabilities(
-      openWorkOperations(ctx).filter((operation) => visible(operation.name) && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
+      openWorkOperations(ctx).filter((operation) => visible(operation) && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
       query,
       limit,
     ).map((match) => ({ ...match, scriptPath: codemodeScriptPath("den", match.name) }))
   },
   enumerate: async (ctx) => {
-    const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
-    return visible ? leavesFromBuilt(buildDenCatalogToolTree({
-      ...ctx,
-      catalog: ctx.catalog.filter((operation) =>
-        catalogOperationAvailableToCapabilities(ctx, operation)
-        && visible(operation.name)
-        && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
-    })) : []
+    const visible = await openWorkOperationFilter(ctx)
+    const catalog = ctx.catalog.filter((operation) =>
+      catalogOperationAvailableToCapabilities(ctx, operation)
+      && visible(operation)
+      && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation)))
+    return catalog.length ? leavesFromBuilt(buildDenCatalogToolTree({ ...ctx, catalog })) : []
   },
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "catalog")) return unknownCapabilityResult(input.name)

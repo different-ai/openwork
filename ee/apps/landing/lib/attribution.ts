@@ -37,6 +37,19 @@ export function sanitizeVisitorId(value: unknown): string | undefined {
   return typeof value === "string" && VISITOR_ID_PATTERN.test(value) ? value : undefined;
 }
 
+type VisitorIdSource = {
+  config?: { persistence?: unknown };
+  get_distinct_id?: () => unknown;
+  has_opted_out_capturing?: () => unknown;
+};
+
+export function linkableVisitorId(client: VisitorIdSource | undefined): string | undefined {
+  if (!client || client.config?.persistence === "memory" || client.has_opted_out_capturing?.() === true) {
+    return undefined;
+  }
+  return sanitizeVisitorId(client.get_distinct_id?.());
+}
+
 export function sanitizeLandingPath(value: unknown): string | undefined {
   const cleaned = sanitizeToken(value, 200);
   if (!cleaned || !cleaned.startsWith("/")) return undefined;

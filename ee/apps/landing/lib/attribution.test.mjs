@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   appendAttributionToCloudUrl,
+  linkableVisitorId,
   mergeAttribution,
   parseAttributionFromLocation,
   sanitizeAttribution,
@@ -132,4 +133,16 @@ test("appendAttributionToCloudUrl never adds a visitor id to a non-cloud URL", (
 test("parseAcquisitionFromSearch drops invalid paths and hosts", () => {
   const acquired = parseAcquisitionFromSearch("?ow_lp=https://evil.test&ow_ref=not%20a%20host&utm_source=google");
   assert.deepEqual(acquired, { utm_source: "google" });
+});
+
+test("linkableVisitorId passes the id only while PostHog may store it", () => {
+  const id = "0197a3f2-6c1e-7b4d-9a52-3f8e1c2d4b6a";
+  const client = (persistence, optedOut = false) => ({ config: { persistence }, get_distinct_id: () => id, has_opted_out_capturing: () => optedOut });
+
+  assert.equal(linkableVisitorId(client("localStorage+cookie")), id);
+  assert.equal(linkableVisitorId(client(undefined)), id);
+  assert.equal(linkableVisitorId(client("memory")), undefined, "memory-only before consent in Europe");
+  assert.equal(linkableVisitorId(client("localStorage+cookie", true)), undefined, "opted out");
+  assert.equal(linkableVisitorId(undefined), undefined, "PostHog not loaded");
+  assert.equal(linkableVisitorId({ config: {}, get_distinct_id: () => "dana@acme.test" }), undefined, "not a plain id");
 });

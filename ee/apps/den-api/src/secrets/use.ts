@@ -15,17 +15,20 @@ import {
 } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
+import { keysetAfter, keysetPage, type KeysetCursor } from "../list-pagination.js"
 import { orgSecretTableMissing } from "./cleanup.js"
 import { recordOrgSecretUse } from "./use-log.js"
 import {
   authorizeAndOpenOrgSecret,
   deleteOrgSecretRule,
   evaluateOrgSecretAccess,
+  resolveActiveAgentMemberId,
   type FullSecretRow,
   memberTeamIds,
   metadataColumns,
   readFullSecretByIdOrName,
   readSecretMetadataByIdOrName,
+  RETIRED_SECRET_TYPE_MESSAGE,
   type SecretServiceError,
   setOrgSecretRule,
   strongestSecretRule,
@@ -42,7 +45,6 @@ export type OrgSecretUseRequest =
 
 export type OrgSecretUseFailure =
   | SecretServiceError
-  | { status: 403; error: "wrong_target"; message: string }
   | { status: 409; error: "rule_set_by_organization"; message: string }
 
 export type UsableOrgSecret = {
@@ -53,6 +55,7 @@ export type UsableOrgSecret = {
   executionBoundary: OrgSecretBoundary
   targetHost: string | null
   targetCommand: string | null
+  headerName: string | null
   envName: string | null
   loginUsername: string | null
 }
@@ -94,6 +97,7 @@ function usableSecret(row: {
   executionBoundary: OrgSecretBoundary
   targetHost: string | null
   targetCommand: string | null
+  headerName: string | null
   envName: string | null
   loginUsername: string | null
 }): UsableOrgSecret {
@@ -105,6 +109,7 @@ function usableSecret(row: {
     executionBoundary: row.executionBoundary,
     targetHost: row.targetHost,
     targetCommand: row.targetCommand,
+    headerName: row.headerName,
     envName: row.envName,
     loginUsername: row.loginUsername,
   }
@@ -119,6 +124,7 @@ function usableSecretFromFull(row: FullSecretRow): UsableOrgSecret {
     executionBoundary: row.execution_boundary,
     targetHost: row.target_host,
     targetCommand: row.target_command,
+    headerName: row.header_name,
     envName: row.env_name,
     loginUsername: row.login_username,
   })
@@ -186,7 +192,10 @@ export async function useOrgSecret(input: {
       failure: {
         status: 409,
         error: "wrong_secret_type",
-        message: "Only command-line secrets and website logins can be used this way.",
+        message:
+          secret.secret_type === "http_header"
+            ? `"${secret.name}" is an API key. It never leaves OpenWork Cloud: send a request with it instead.`
+            : RETIRED_SECRET_TYPE_MESSAGE,
       },
     }
   }
@@ -313,7 +322,8 @@ async function grantedSecretIds(organizationId: OrganizationId, memberId: Member
   return [...ids]
 }
 
-export async function listMyOrgSecrets(organizationId: OrganizationId, memberId: MemberId): Promise<MyOrgSecret[]> {
+export async function listMyOrgSecrets(organizationId: OrganizationId, memberId: MemberId, runAgentId?: AgentId | null): Promise<MyOrgSecret[]> {
+  if (runAgentId) return listAgentOrgSecrets(organizationId, memberId, runAgentId)
   const teamIds = await memberTeamIds(organizationId, memberId)
   const secretIds = await grantedSecretIds(organizationId, memberId, teamIds)
   if (secretIds.length === 0) return []
@@ -337,6 +347,7 @@ export async function listMyOrgSecrets(organizationId: OrganizationId, memberId:
 
   const teams = new Set<string>(teamIds)
   return rows
+    .filter((row) => row.secretType !== "mcp_header" && row.secretType !== "ssh_key")
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((row) => {
       const own = rules.filter((rule) => rule.secretId === row.id)
@@ -356,6 +367,34 @@ export async function listMyOrgSecrets(organizationId: OrganizationId, memberId:
         lastUsedAt: lastUsed.get(row.id)?.toISOString() ?? null,
       }
     })
+}
+
+async function listAgentOrgSecrets(organizationId: OrganizationId, actingMemberId: MemberId, agentId: AgentId): Promise<MyOrgSecret[]> {
+  const agentMemberId = await resolveActiveAgentMemberId(organizationId, agentId)
+  if (!agentMemberId) return []
+  const secretIds = await grantedSecretIds(organizationId, agentMemberId, [])
+  if (secretIds.length === 0) return []
+  const rows = await db.$primary
+    .select(metadataColumns)
+    .from(OrgSecretTable)
+    .where(and(eq(OrgSecretTable.organization_id, organizationId), inArray(OrgSecretTable.id, secretIds)))
+
+  const listed: MyOrgSecret[] = []
+  for (const row of rows.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (row.secretType === "mcp_header" || row.secretType === "ssh_key") continue
+    const evaluated = await evaluateOrgSecretAccess({ organizationId, secretId: row.id, actingMemberId, agentId, agentVerified: true })
+    listed.push({
+      secret: usableSecret(row),
+      access: {
+        effectiveRule: evaluated.ok ? evaluated.access.effectiveRule : "block",
+        myRule: null,
+        organizationRule: null,
+        canChooseAlways: false,
+      },
+      lastUsedAt: null,
+    })
+  }
+  return listed
 }
 
 async function myLastUsed(organizationId: OrganizationId, memberId: MemberId, secretIds: SecretId[]): Promise<Map<SecretId, Date>> {
@@ -437,7 +476,8 @@ export async function listOrgSecretActivity(input: {
   secretIdOrName?: string
   memberId?: MemberId
   limit?: number
-}): Promise<{ ok: true; activity: OrgSecretActivityEntry[] } | { ok: false; failure: OrgSecretUseFailure }> {
+  cursor?: KeysetCursor
+}): Promise<{ ok: true; activity: OrgSecretActivityEntry[]; nextCursor: string | null } | { ok: false; failure: OrgSecretUseFailure }> {
   let secretId: SecretId | null = null
   if (input.secretIdOrName) {
     const meta = await readSecretMetadataByIdOrName(input.organizationId, input.secretIdOrName)
@@ -491,17 +531,20 @@ export async function listOrgSecretActivity(input: {
           eq(OrgSecretUseTable.organization_id, input.organizationId),
           ...(secretId ? [eq(OrgSecretUseTable.secret_id, secretId)] : []),
           ...(input.memberId ? [eq(OrgSecretUseTable.member_id, input.memberId)] : []),
+          ...(input.cursor ? [keysetAfter({ at: OrgSecretUseTable.created_at, id: OrgSecretUseTable.id }, input.cursor)] : []),
         ),
       )
       .orderBy(desc(OrgSecretUseTable.created_at), desc(OrgSecretUseTable.id))
-      .limit(limit)
+      .limit(limit + 1)
   } catch (error) {
     if (!orgSecretTableMissing(error)) throw error
   }
 
+  const page = keysetPage(rows, limit, (row) => ({ at: row.createdAt, id: row.id }))
   return {
     ok: true,
-    activity: rows.map((row) => ({
+    nextCursor: page.nextCursor,
+    activity: page.items.map((row) => ({
       id: row.id,
       at: row.createdAt.toISOString(),
       secretId: row.secretId,

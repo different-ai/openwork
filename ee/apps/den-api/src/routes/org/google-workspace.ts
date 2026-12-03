@@ -845,6 +845,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/direct-uploads/google-workspace/drive-files",
     describeRoute({
+      "x-mcp": false,
       tags: ["Direct uploads"],
       security: [{ mcpAccessToken: [] }],
       summary: "Upload one multipart workspace file directly to Google Drive",
@@ -930,6 +931,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/direct-uploads/google-workspace/gmail-drafts",
     describeRoute({
+      "x-mcp": false,
       tags: ["Direct uploads"],
       security: [{ mcpAccessToken: [] }],
       summary: "Create a Gmail draft with direct multipart workspace attachments",
@@ -979,6 +981,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/gmail-messages",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List or search Gmail messages as the calling member",
       description: "Reads and searches inbox mail in the calling member's Gmail mailbox, using the Google account they connected through the org Google Workspace connection. Returns needs_connection when the member has not connected their Google account yet or the connection lacks Gmail read permission.",
@@ -1047,6 +1050,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/gmail-message/:messageId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Read a Gmail message with its plain-text body as the calling member",
       description: "Reads one Gmail message, including decoded plain-text body content and attachment metadata, using the calling member's connected Google Workspace account. To download an attachment's bytes, pass its attachmentId to the gmail-attachment capability.",
@@ -1092,6 +1096,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/gmail-thread/:threadId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Read a Gmail thread by ID as the calling member",
       description: "Lists messages in a Gmail conversation in chronological order, with headers, snippets and per-message label IDs but no bodies. Use the threadId from a Gmail message.",
@@ -1145,6 +1150,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/gmail-attachment/:messageId/:attachmentId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Download a Gmail attachment's bytes as the calling member",
       description: "Downloads one Gmail attachment (file) as base64-encoded bytes, using the messageId and the attachmentId from the gmail-message capability's attachments metadata. Decode dataBase64 locally to reconstruct the file, e.g. a PDF or spreadsheet, then extract its contents.",
@@ -1194,6 +1200,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/calendar-events",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List Google Calendar events in a time range as the calling member",
       description: "Lists primary-calendar events for the calling member in a requested ISO time range. Recurring meetings are expanded into occurrences; recurringEventId identifies the series master. Use an occurrence id to edit one meeting, or the master ID to edit the whole recurrence series.",
@@ -1244,6 +1251,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/capabilities/google-workspace/calendar-events",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Create a Google Calendar event (one-time or recurring series) as the calling member",
       description: "Create a recurring meeting, repeat weekly, or create a one-time event on the member's primary calendar. For recurrence writes, pass structured recurrence or advanced rrule (not both), a finite count/until, and an explicit IANA timeZone. eventId identifies the new series master. Set createMeetLink to request a Google Meet link.",
@@ -1318,6 +1326,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.patch(
     "/v1/capabilities/google-workspace/calendar-event/:eventId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Add a Google Meet link to a Calendar event",
       description: "Updates one primary-calendar event by id to request Google Meet conferencing, using the calling member's connected Google Workspace account. Use this for an existing event that needs a Meet link without creating a duplicate.",
@@ -1382,6 +1391,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/drive-files",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Search Google Drive files as the calling member",
       description: "Lists or searches Drive files, including an optional modifiedAfter date and direct-parent folder filter. Follow nextPageToken until absent, and honor incompleteSearch before claiming complete coverage.",
@@ -1447,6 +1457,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/capabilities/google-workspace/drive-file/:fileId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Read a Google Drive file's text or binary content as the calling member",
       description: "Reads a Drive file. Docs and Slides export as plain text; Sheets exports the first tab as CSV; PDFs up to 50 MB return their extracted text when that is enabled for the organization. For every spreadsheet tab or edits use the spreadsheet metadata and values capabilities. Downloaded content is bounded; binary files use standard base64 within the model-safety limit. To analyze or edit a whole file (Office, PDF, large CSV), pull it into the workspace with the drive_pull_file tool instead, or with createGoogleDriveDownloadLink from a shell.",
@@ -1648,6 +1659,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/capabilities/google-workspace/drive-file-share/:fileId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Share a Google Drive file with a person or the organization",
       description: "Creates a Drive permission for one file using the calling member's Google Workspace account. To share with one person pass type=user plus emailAddress; to share with the entire organization pass type=domain plus the org's Google Workspace domain (e.g. openworklabs.com). Sharing files not created through OpenWork needs the Full Drive access feature enabled by an admin.",
@@ -1718,6 +1730,7 @@ export function registerGoogleWorkspaceRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/capabilities/google-workspace/gmail-drafts",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Create a Gmail draft or threaded reply with optional workspace attachments",
       description: "Creates a plain-text Gmail draft in the calling member own mailbox. Optional attachments are workspace paths, up to 10 files totaling at most 4 MiB, fulfilled outside model context by a supporting OpenWork host on direct execute_capability calls. Code Mode and other MCP hosts cannot fulfill attachments and create no draft. Set threadId for replies and forwards. Always share the returned draftUrl.",

@@ -18,6 +18,8 @@ companies (managed deployment, skill development, MCP consulting).
 | Team | $10 / user / month | Unlimited users, SSO/SAML, API access, marketplace/plugin management, distributed keys |
 | Enterprise | Custom | Everything in Team, plus: SCIM, Desktop policies & version controls, enforced SSO (`requireSso`), analytics, audit log, managed deployment (self-hosted or hosted by us), custom skill development, MCP consulting, rollout support, custom commercial terms |
 
+The organization-wide **IT-managed updates** switch is available on every plan. It controls who delivers updates on OpenWork Desktop versions that support IT-managed updates. Older desktop versions keep updating themselves. Version pinning remains an Enterprise feature.
+
 SSO/SAML is a Team feature: the `sso` entitlement is granted to the `team` and
 `enterprise` tiers. Enforced SSO (`orgControls`) stays Enterprise.
 

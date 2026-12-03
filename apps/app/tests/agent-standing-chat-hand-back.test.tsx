@@ -72,7 +72,7 @@ test("the next message after taking control hands the browser back once", async 
   useAgentChatStore.setState({
     chats: { [agentChatKey(runtime, "ses_agent")]: { denBaseUrl: baseUrl, organizationId: "org_1", principal: "mem_1", sessionId: "ses_agent", workspaceId: "ws_1", agentId: "agent_1", agentName: "Ops helper", proposalId: null, routineId: null, routineName: null, firstRunId: null, asked: true, createdAt: 1 } },
     panel: null,
-    sides: { [sideKey]: { opened: null, expanded: false, control: true, held: true } },
+    sides: { [sideKey]: { opened: null, control: true, held: true } },
   });
 
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });

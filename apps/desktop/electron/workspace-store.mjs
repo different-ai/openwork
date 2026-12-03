@@ -273,6 +273,9 @@ export function createWorkspaceStore({
           denBaseUrl: typeof enterpriseActivationInput.denBaseUrl === "string"
             ? enterpriseActivationInput.denBaseUrl.trim()
             : "",
+          ...(typeof enterpriseActivationInput.denApiBaseUrl === "string" && enterpriseActivationInput.denApiBaseUrl.trim()
+            ? { denApiBaseUrl: enterpriseActivationInput.denApiBaseUrl.trim() }
+            : {}),
         }
       : null;
     const normalizedEnterpriseActivation = enterpriseActivation?.activatedAt && enterpriseActivation.denBaseUrl
@@ -485,8 +488,10 @@ export function createWorkspaceStore({
     return result;
   }
 
-  async function setDesktopBootstrapConfig(config) {
-    const normalized = normalizeDesktopBootstrapConfig(config);
+  // Only the verified Connect handoff supplies the second argument; settings
+  // writes can neither create nor replace the activation record.
+  async function setDesktopBootstrapConfig(config, activation = readDesktopBootstrapConfigSync().enterpriseActivation) {
+    const normalized = normalizeDesktopBootstrapConfig({ ...config, enterpriseActivation: activation });
     const outputPath = desktopBootstrapPath();
     const stamped = { ...normalized, writtenAt: new Date().toISOString() };
     await writeJsonFileAtomic(outputPath, stamped);

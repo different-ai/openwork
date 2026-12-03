@@ -6,12 +6,13 @@ import {
   COMPUTER_CONNECTION_NAME,
   COMPUTER_CONNECTION_TOOLS,
   HARNESS_FEEDBACK_AGENT_TOOLS,
+  SUPPORT_TRIAGE_AGENT_TOOLS,
   SLACK_DM_AGENT_TOOLS,
   personalAgentCloudCodingOffered,
   personalAgentSlackDmOffered,
   personalAgentConnectorState,
 } from "./connector-access.js"
-import { harnessFeedbackReadAvailableForMember } from "../mcp/harness-feedback-capabilities.js"
+import { harnessFeedbackReadAvailableForMember, supportTriageReadAvailableForMember } from "../mcp/harness-feedback-capabilities.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { PersonalAgentToolCatalog, PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
@@ -98,7 +99,7 @@ function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
 export async function personalAgentToolCatalog(caller: PersonalAgentCaller, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const memberId = normalizeDenTypeId("member", caller.memberId)
-  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered, slackDmOffered] = await Promise.all([
+  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered, supportTriageOffered, slackDmOffered] = await Promise.all([
     listTeamsForMember({ organizationId, memberId }),
     personalAgentOrganizationRules(organizationId, { fresh: true }),
     organizationFeatureEnabled(organizationId, "toolPermissions"),
@@ -107,6 +108,7 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
     organizationFeatureEnabled(organizationId, "conversationMentions"),
     personalAgentCloudCodingOffered(organizationId),
     harnessFeedbackReadAvailableForMember({ organizationId, memberId }),
+    supportTriageReadAvailableForMember({ organizationId, memberId }),
     personalAgentSlackDmOffered(organizationId),
   ])
   const computerOffered = true
@@ -153,6 +155,7 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
     ...operationTools(openWork),
     ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
     ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(supportTriageOffered ? SUPPORT_TRIAGE_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
     ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: true })) : []),
   ]
   const catalog: PersonalAgentToolCatalog["connections"] = [

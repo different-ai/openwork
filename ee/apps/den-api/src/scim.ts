@@ -17,7 +17,7 @@ import { removeOrganizationMember } from "./orgs.js"
 import { resolveStoredScimProvider } from "./scim-token-storage.js"
 import { reconcileScimGroupsForUser } from "./scim-groups.js"
 import { deleteGlobalAuthUser } from "./user-deletion.js"
-import { shouldDeleteGlobalUser } from "./scim-deprovisioning.js"
+import { recordScimUserTombstone, shouldDeleteGlobalUser } from "./scim-deprovisioning.js"
 
 type OrganizationId = typeof MemberTable.$inferSelect.organizationId
 type UserId = typeof AuthUserTable.$inferSelect.id
@@ -430,11 +430,10 @@ export async function deleteScimProvisionedAccessForProvider(input: {
   const user = userRows[0] ?? null
   const identity = identityRows[0] ?? null
 
-  if (!account && !member && !identity && !tombstoneRows[0]) {
+  if (!account && !member && !identity) {
+    if (tombstoneRows[0]) return { ok: true as const, userDeleted: false }
     return { ok: false as const, status: 404, body: { detail: "User not found" } }
   }
-
-  const tombstoneEmail = (identity?.email ?? user?.email ?? "").trim().toLowerCase() || null
 
   if (member) {
     const removed = await removeOrganizationMember({
@@ -447,25 +446,13 @@ export async function deleteScimProvisionedAccessForProvider(input: {
     }
   }
 
-  await db
-    .insert(ScimUserTombstoneTable)
-    .values({
-      id: createDenTypeId("scimUserTombstone"),
-      organizationId: input.provider.organizationId,
-      providerId: input.provider.providerId,
-      deprovisionedUserId: input.userId,
-      externalId: identity?.externalId ?? account?.accountId ?? null,
-      email: tombstoneEmail,
-      deprovisionedAt: new Date(),
-    })
-    .onDuplicateKeyUpdate({
-      set: {
-        providerId: input.provider.providerId,
-        externalId: identity?.externalId ?? account?.accountId ?? null,
-        email: tombstoneEmail,
-        deprovisionedAt: new Date(),
-      },
-    })
+  await recordScimUserTombstone({
+    organizationId: input.provider.organizationId,
+    providerId: input.provider.providerId,
+    userId: input.userId,
+    externalId: maybeString(identity?.externalId) ?? maybeString(account?.accountId),
+    email: maybeString(identity?.email) ?? maybeString(user?.email),
+  })
 
   const otherActiveMembershipRows = await db.$primary
     .select({ value: count() })

@@ -97,6 +97,31 @@ test("electron-builder unpack matcher includes native assets from the staged sou
   }
 });
 
+test("every desktop flavor stamps build info before electron-builder collects app files", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "packaged-build-info-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const builderRequire = createRequire(require.resolve("electron-builder"));
+  const { getFileMatchers } = builderRequire("app-builder-lib/out/fileMatcher");
+  const { computeFileSets, getDestinationPath } = builderRequire("app-builder-lib/out/util/appFileCopier");
+  const yaml = require("yaml");
+  for (const suffix of ["", ".cloud", ".enterprise"]) {
+    const flavor = yaml.parse(readFileSync(resolve(here, `../electron-builder${suffix}.yml`), "utf8"));
+    const config = yaml.parse(readFileSync(resolve(here, "..", flavor.extends), "utf8"));
+    const appDir = join(root, suffix || "public");
+    const out = join(root, "out");
+    write(appDir, "electron/generated/openwork-build-info.json", '{"buildEpoch":"stale"}');
+    require(resolve(here, "..", config.beforePack))({ packager: { info: { appDir } } });
+    const matchers = getFileMatchers(config, "files", out, { macroExpander: value => value, customBuildOptions: flavor, globalOutDir: out, defaultSrc: appDir });
+    const sets = await computeFileSets(matchers, null, { info: {} }, false);
+    const stamp = join(appDir, "electron/generated/openwork-build-info.json");
+    const packed = sets.find(set => set.files.includes(stamp));
+    assert.ok(packed, `electron-builder must include the build stamp for ${suffix || "public"}`);
+    assert.equal(getDestinationPath(stamp, packed), join(out, "electron/generated/openwork-build-info.json"));
+    const { buildEpoch } = JSON.parse(readFileSync(stamp, "utf8"));
+    assert.equal(new Date(buildEpoch).toISOString(), buildEpoch);
+  }
+});
+
 test("ASAR extraction skips package directories ending in .js without dropping their module files", async (t) => {
   const { archive, entries } = await fixture(t);
   assert.ok(entries.has("/node_modules/ipaddr.js"));

@@ -3,7 +3,6 @@ import { isIP } from "node:net"
 import { and, asc, count, eq, inArray, isNull, max } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
-  ExternalMcpConnectionTable,
   MemberTable,
   type OrgSecretBoundary,
   OrgSecretGrantTable,
@@ -12,6 +11,8 @@ import {
   OrgSecretRuleTable,
   OrgSecretTable,
   type OrgSecretType,
+  type OrgSecretUseOutcome,
+  type OrgSecretUseSurface,
   OrgSecretUseTable,
   PersonalAgentTable,
   TeamMemberTable,
@@ -21,7 +22,6 @@ import { createDenTypeId, type DenTypeId, normalizeDenTypeId } from "@openwork-e
 import { createGuardedFetch, createRealmSafeFetch } from "../capability-sources/url-guard.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
-import { organizationFeatureEnabled } from "../features.js"
 import { ensurePersonalAgentMember } from "../personal-agents/agent-member.js"
 import { orgSecretTableMissing } from "./cleanup.js"
 import { recordOrgSecretUse } from "./use-log.js"
@@ -31,10 +31,8 @@ import {
   type SecretKeyProvider,
   type SecretKeyRing,
   openOrgSecretValue,
-  parseSshPrivateKey,
   scrubSecretValueFromText,
   sealOrgSecretValue,
-  signSshChallenge,
 } from "./crypto.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -42,7 +40,8 @@ type SecretId = DenTypeId<"orgSecret">
 type MemberId = DenTypeId<"member">
 type TeamId = DenTypeId<"team">
 type AgentId = DenTypeId<"personalAgent">
-type ConnectionId = DenTypeId<"externalMcpConnection">
+
+export const RETIRED_SECRET_TYPE_MESSAGE = "SSH key and connector header secrets are no longer supported. Store an API key, a secret for a command, or a website login instead."
 
 export const SECRET_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-_]{0,62}[a-z0-9])?$/
 const HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{1,128}$/
@@ -140,14 +139,11 @@ function activeKeyRing(): SecretKeyRing | undefined {
 
 export function targetKeyForSecret(row: {
   secretType: OrgSecretType
-  targetConnectionId: string | null
   targetHost: string | null
   targetCommand: string | null
   loginUsername?: string | null
 }): string {
-  if (row.secretType === "mcp_header") return `mcp:${row.targetConnectionId ?? ""}`
   if (row.secretType === "http_header") return `http:${row.targetHost ?? ""}`
-  if (row.secretType === "ssh_key") return `ssh:${row.targetHost ?? ""}`
   if (row.secretType === "web_login") return `web:${row.targetHost ?? ""}:${row.loginUsername ?? ""}`
   return `cli:${row.targetCommand ?? ""}`
 }
@@ -221,15 +217,12 @@ export const metadataColumns = {
   description: OrgSecretTable.description,
   secretType: OrgSecretTable.secret_type,
   executionBoundary: OrgSecretTable.execution_boundary,
-  targetConnectionId: OrgSecretTable.target_connection_id,
   targetHost: OrgSecretTable.target_host,
   targetCommand: OrgSecretTable.target_command,
   headerName: OrgSecretTable.header_name,
   headerPrefix: OrgSecretTable.header_prefix,
   envName: OrgSecretTable.env_name,
   loginUsername: OrgSecretTable.login_username,
-  sshPublicKey: OrgSecretTable.ssh_public_key,
-  sshFingerprint: OrgSecretTable.ssh_fingerprint,
   keyProvider: OrgSecretTable.key_provider,
   secretVersion: OrgSecretTable.secret_version,
   createdByMemberId: OrgSecretTable.created_by_member_id,
@@ -245,15 +238,12 @@ export type SecretMetadataRow = {
   description: string | null
   secretType: OrgSecretType
   executionBoundary: OrgSecretBoundary
-  targetConnectionId: ConnectionId | null
   targetHost: string | null
   targetCommand: string | null
   headerName: string | null
   headerPrefix: string | null
   envName: string | null
   loginUsername: string | null
-  sshPublicKey: string | null
-  sshFingerprint: string | null
   keyProvider: string
   secretVersion: number
   createdByMemberId: MemberId
@@ -268,16 +258,12 @@ export type OrgSecretSummary = {
   description: string | null
   secretType: OrgSecretType
   executionBoundary: OrgSecretBoundary
-  targetConnectionId: ConnectionId | null
-  targetConnectionName: string | null
   targetHost: string | null
   targetCommand: string | null
   headerName: string | null
   headerPrefix: string | null
   envName: string | null
   loginUsername: string | null
-  sshPublicKey: string | null
-  sshFingerprint: string | null
   keyProvider: string
   secretVersion: number
   lastUsedAt: string | null
@@ -335,15 +321,6 @@ function duplicateEntry(error: unknown): boolean {
   return ("cause" in error && duplicateEntry(error.cause)) || false
 }
 
-export async function connectionNamesMap(organizationId: OrganizationId, ids: ConnectionId[]): Promise<Map<ConnectionId, string>> {
-  if (ids.length === 0) return new Map()
-  const rows = await db.$primary
-    .select({ id: ExternalMcpConnectionTable.id, name: ExternalMcpConnectionTable.name })
-    .from(ExternalMcpConnectionTable)
-    .where(and(eq(ExternalMcpConnectionTable.organizationId, organizationId), inArray(ExternalMcpConnectionTable.id, ids)))
-  return new Map(rows.map((row) => [row.id, row.name]))
-}
-
 export async function blindUseCountsMap(organizationId: OrganizationId, secretIds: SecretId[]) {
   const result = new Map<SecretId, { everyone: boolean; teams: number; members: number; agents: number }>()
   for (const id of secretIds) result.set(id, { everyone: false, teams: 0, members: 0, agents: 0 })
@@ -396,7 +373,6 @@ async function lastUsedMap(organizationId: OrganizationId, secretIds: SecretId[]
 
 export function toSummary(
   row: SecretMetadataRow,
-  connectionNames: Map<ConnectionId, string>,
   counts: { everyone: boolean; teams: number; members: number; agents: number },
   lastUsedAt: Date | null = null,
 ): OrgSecretSummary {
@@ -406,16 +382,12 @@ export function toSummary(
     description: row.description,
     secretType: row.secretType,
     executionBoundary: row.executionBoundary,
-    targetConnectionId: row.targetConnectionId,
-    targetConnectionName: row.targetConnectionId ? (connectionNames.get(row.targetConnectionId) ?? null) : null,
     targetHost: row.targetHost,
     targetCommand: row.targetCommand,
     headerName: row.headerName,
     headerPrefix: row.headerPrefix,
     envName: row.envName,
     loginUsername: row.loginUsername,
-    sshPublicKey: row.sshPublicKey,
-    sshFingerprint: row.sshFingerprint,
     keyProvider: row.keyProvider,
     secretVersion: row.secretVersion,
     lastUsedAt: lastUsedAt ? lastUsedAt.toISOString() : null,
@@ -432,17 +404,14 @@ export async function listOrgSecrets(organizationId: OrganizationId): Promise<Or
     .where(eq(OrgSecretTable.organization_id, organizationId))
     .orderBy(asc(OrgSecretTable.name), asc(OrgSecretTable.id))
 
-  const connIds = rows.flatMap((row) => (row.targetConnectionId ? [row.targetConnectionId] : []))
   const ids = rows.map((row) => row.id)
-  const [connNames, counts, lastUsed] = await Promise.all([
-    connectionNamesMap(organizationId, connIds),
+  const [counts, lastUsed] = await Promise.all([
     blindUseCountsMap(organizationId, ids),
     lastUsedMap(organizationId, ids),
   ])
   return rows.map((row) =>
     toSummary(
       row,
-      connNames,
       counts.get(row.id) ?? { everyone: false, teams: 0, members: 0, agents: 0 },
       lastUsed.get(row.id) ?? null,
     ),
@@ -616,8 +585,7 @@ export async function getOrgSecretDetail(
 ): Promise<OrgSecretDetail | null> {
   const row = await readSecretMetadataByIdOrName(organizationId, idOrName)
   if (!row) return null
-  const [connNames, counts, blindUse, rules, lastUsed] = await Promise.all([
-    connectionNamesMap(organizationId, row.targetConnectionId ? [row.targetConnectionId] : []),
+  const [counts, blindUse, rules, lastUsed] = await Promise.all([
     blindUseCountsMap(organizationId, [row.id]),
     readBlindUseDetails(organizationId, row.id),
     readSecretRules(organizationId, row.id),
@@ -626,7 +594,6 @@ export async function getOrgSecretDetail(
   return {
     secret: toSummary(
       row,
-      connNames,
       counts.get(row.id) ?? { everyone: false, teams: 0, members: 0, agents: 0 },
       lastUsed.get(row.id) ?? null,
     ),
@@ -642,7 +609,6 @@ export type CreateOrgSecretInput = {
   description?: string | null
   secretType: OrgSecretType
   executionBoundary?: OrgSecretBoundary
-  targetConnectionId?: ConnectionId
   targetHost?: string
   targetCommand?: string
   headerName?: string
@@ -661,9 +627,10 @@ export type CreateOrgSecretInput = {
 
 export type SecretServiceError =
   | { status: 400; error: "invalid_request"; message: string }
-  | { status: 403; error: "forbidden" | "approval_required" | "cloud_only_boundary"; message: string }
+  | { status: 403; error: "forbidden" | "approval_required" | "cloud_only_boundary" | "wrong_target"; message: string }
   | { status: 404; error: "secret_not_found" | "connection_not_found" | "team_not_found" | "member_not_found" | "agent_not_found"; message: string }
-  | { status: 409; error: "duplicate_secret" | "wrong_secret_type" | "cli_env_requires_sealed_runner" | "broker_decrypt_unavailable" | "secret_integrity_failed"; message: string }
+  | { status: 409; error: "duplicate_secret" | "wrong_secret_type" | "broker_decrypt_unavailable" | "secret_integrity_failed"; message: string }
+  | { status: 502; error: "upstream_failed"; message: string }
 
 export async function createOrgSecret(
   input: CreateOrgSecretInput,
@@ -687,51 +654,28 @@ export async function createOrgSecret(
     }
   }
 
+  if (input.secretType === "mcp_header" || input.secretType === "ssh_key") {
+    return {
+      ok: false,
+      failure: { status: 400, error: "invalid_request", message: RETIRED_SECRET_TYPE_MESSAGE },
+    }
+  }
+
   let executionBoundary: OrgSecretBoundary = input.executionBoundary ?? "cloud_only"
-  let targetConnectionId: ConnectionId | null = null
   let targetHost: string | null = null
   let targetCommand: string | null = null
   let headerName: string | null = null
   let headerPrefix: string | null = null
   let envName: string | null = null
   let loginUsername: string | null = null
-  let sshPublicKey: string | null = null
-  let sshFingerprint: string | null = null
-
-  if (input.secretType === "mcp_header") {
+  if (input.secretType === "http_header") {
     if (input.executionBoundary === "desktop_allowed") {
       return {
         ok: false,
-        failure: {
-          status: 400,
-          error: "invalid_request",
-          message: "MCP header secrets always stay in OpenWork Cloud (cloud_only).",
-        },
+        failure: { status: 400, error: "invalid_request", message: "An API key always stays in OpenWork Cloud and is added to requests there." },
       }
     }
     executionBoundary = "cloud_only"
-    if (!input.targetConnectionId) {
-      return { ok: false, failure: { status: 400, error: "invalid_request", message: "targetConnectionId is required for mcp_header secrets." } }
-    }
-    const [conn] = await db.$primary
-      .select({ id: ExternalMcpConnectionTable.id })
-      .from(ExternalMcpConnectionTable)
-      .where(
-        and(
-          eq(ExternalMcpConnectionTable.organizationId, input.organizationId),
-          eq(ExternalMcpConnectionTable.id, input.targetConnectionId),
-        ),
-      )
-      .limit(1)
-    if (!conn) {
-      return { ok: false, failure: { status: 404, error: "connection_not_found", message: "Connector not found in this organization." } }
-    }
-    targetConnectionId = conn.id
-    const checkedHeader = validateSecretHeaderName(input.headerName)
-    if (!checkedHeader.ok) return { ok: false, failure: { status: 400, error: "invalid_request", message: checkedHeader.message } }
-    headerName = checkedHeader.headerName
-    headerPrefix = input.headerPrefix ?? (headerName.toLowerCase() === "authorization" ? "Bearer " : "")
-  } else if (input.secretType === "http_header") {
     if (!input.targetHost) {
       return { ok: false, failure: { status: 400, error: "invalid_request", message: "targetHost is required for http_header secrets." } }
     }
@@ -746,27 +690,6 @@ export async function createOrgSecret(
       const checkedEnv = validateSecretEnvName(input.envName)
       if (!checkedEnv.ok) return { ok: false, failure: { status: 400, error: "invalid_request", message: checkedEnv.message } }
       envName = checkedEnv.envName
-    }
-  } else if (input.secretType === "ssh_key") {
-    if (!input.targetHost) {
-      return { ok: false, failure: { status: 400, error: "invalid_request", message: "targetHost is required for ssh_key secrets." } }
-    }
-    const checkedHost = validateSecretTargetHost(input.targetHost)
-    if (!checkedHost.ok) return { ok: false, failure: { status: 400, error: "invalid_request", message: checkedHost.message } }
-    targetHost = checkedHost.host
-    try {
-      const parsedKey = parseSshPrivateKey(secretValue)
-      sshPublicKey = parsedKey.publicKey
-      sshFingerprint = parsedKey.fingerprint
-    } catch (error) {
-      return {
-        ok: false,
-        failure: {
-          status: 400,
-          error: "invalid_request",
-          message: error instanceof Error ? error.message : "Invalid SSH private key.",
-        },
-      }
     }
   } else if (input.secretType === "web_login") {
     if (!input.targetHost) {
@@ -795,7 +718,7 @@ export async function createOrgSecret(
 
   const secretId = createDenTypeId("orgSecret")
   const version = 1
-  const targetKey = targetKeyForSecret({ secretType: input.secretType, targetConnectionId, targetHost, targetCommand, loginUsername })
+  const targetKey = targetKeyForSecret({ secretType: input.secretType, targetHost, targetCommand, loginUsername })
   const sealed = sealOrgSecretValue(
     secretValue,
     {
@@ -817,15 +740,13 @@ export async function createOrgSecret(
       description: input.description?.trim() || null,
       secret_type: input.secretType,
       execution_boundary: executionBoundary,
-      target_connection_id: targetConnectionId,
+      target_connection_id: null,
       target_host: targetHost,
       target_command: targetCommand,
       header_name: headerName,
       header_prefix: headerPrefix,
       env_name: envName,
       login_username: loginUsername,
-      ssh_public_key: sshPublicKey,
-      ssh_fingerprint: sshFingerprint,
       key_provider: sealed.keyProvider,
       wrapped_dek: sealed.wrappedDek,
       iv: sealed.iv,
@@ -893,19 +814,8 @@ export async function rotateOrgSecretValue(input: {
     }
   }
 
-  let sshPublicKey = existing.sshPublicKey
-  let sshFingerprint = existing.sshFingerprint
-  if (existing.secretType === "ssh_key") {
-    try {
-      const parsed = parseSshPrivateKey(secretValue)
-      sshPublicKey = parsed.publicKey
-      sshFingerprint = parsed.fingerprint
-    } catch (error) {
-      return {
-        ok: false,
-        failure: { status: 400, error: "invalid_request", message: error instanceof Error ? error.message : "Invalid SSH private key." },
-      }
-    }
+  if (existing.secretType === "mcp_header" || existing.secretType === "ssh_key") {
+    return { ok: false, failure: { status: 409, error: "wrong_secret_type", message: RETIRED_SECRET_TYPE_MESSAGE } }
   }
 
   const nextVersion = existing.secretVersion + 1
@@ -926,8 +836,6 @@ export async function rotateOrgSecretValue(input: {
   await db
     .update(OrgSecretTable)
     .set({
-      ssh_public_key: sshPublicKey,
-      ssh_fingerprint: sshFingerprint,
       key_provider: sealed.keyProvider,
       wrapped_dek: sealed.wrappedDek,
       iv: sealed.iv,
@@ -982,7 +890,7 @@ async function resolveActiveHumanMember(organizationId: OrganizationId, memberId
   return Boolean(found)
 }
 
-async function resolveActiveAgentMemberId(organizationId: OrganizationId, agentId: AgentId): Promise<MemberId | null> {
+export async function resolveActiveAgentMemberId(organizationId: OrganizationId, agentId: AgentId): Promise<MemberId | null> {
   const [agent] = await db.$primary
     .select({ id: PersonalAgentTable.id, state: PersonalAgentTable.state })
     .from(PersonalAgentTable)
@@ -1308,6 +1216,7 @@ export async function evaluateOrgSecretAccess(input: {
   secretId: SecretId
   actingMemberId: MemberId
   agentId?: AgentId | null
+  agentVerified?: boolean
 }): Promise<
   | { ok: true; access: OrgSecretAccess }
   | { ok: false; denial: "not_allowed" | "blocked"; failure: SecretServiceError }
@@ -1378,26 +1287,36 @@ export async function evaluateOrgSecretAccess(input: {
     orgWide ||
     memberSet.has(input.actingMemberId) ||
     callerTeams.some((teamId) => teamSet.has(teamId))
+  const runsAsAgent = Boolean(input.agentVerified && effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId)
 
-  if (!actingAllowed) {
-    return {
-      ok: false,
-      denial: "not_allowed",
-      failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
-    }
-  }
-
-  if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
-    const agentAllowed = orgWide || memberSet.has(agentMemberId)
-    if (!agentAllowed) {
+  if (runsAsAgent) {
+    if (!orgWide && !(agentMemberId && memberSet.has(agentMemberId))) {
       return {
         ok: false,
         denial: "not_allowed",
-        failure: {
-          status: 403,
-          error: "forbidden",
-          message: "This secret is not shared with that agent. Both the person and the agent must be allowed.",
-        },
+        failure: { status: 403, error: "forbidden", message: "This secret was not given to this agent. An admin can give it: openwork agents secrets add <agent> <secret>." },
+      }
+    }
+  } else {
+    if (!actingAllowed) {
+      return {
+        ok: false,
+        denial: "not_allowed",
+        failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
+      }
+    }
+    if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
+      const agentAllowed = orgWide || memberSet.has(agentMemberId)
+      if (!agentAllowed) {
+        return {
+          ok: false,
+          denial: "not_allowed",
+          failure: {
+            status: 403,
+            error: "forbidden",
+            message: "This secret is not shared with that agent. Both the person and the agent must be allowed.",
+          },
+        }
       }
     }
   }
@@ -1413,19 +1332,23 @@ export async function evaluateOrgSecretAccess(input: {
       and(eq(OrgSecretRuleTable.organization_id, input.organizationId), eq(OrgSecretRuleTable.secret_id, input.secretId)),
     )
 
+  const agentIsKnown = runsAsAgent || actingMember.sponsorMemberId !== null
   const matchingRules = ruleRows.filter((row) => {
     if (row.subjectKind === "organization") return true
-    if (row.subjectKind === "team") return callerTeams.some((id) => id === row.subjectId)
-    if (row.subjectKind === "member") return row.subjectId === input.actingMemberId
-    if (row.subjectKind === "agent") return effectiveAgentId !== null && row.subjectId === effectiveAgentId
-    return false
+    if (row.subjectKind === "agent") {
+      return effectiveAgentId !== null && row.subjectId === effectiveAgentId && (agentIsKnown || row.rule === "block")
+    }
+    const personal =
+      row.subjectKind === "team" ? callerTeams.some((id) => id === row.subjectId) : row.subjectKind === "member" && row.subjectId === input.actingMemberId
+    return personal && (!runsAsAgent || row.rule === "block")
   })
 
   const orgOrTeamAsks = matchingRules.some(
     (row) => (row.subjectKind === "organization" || row.subjectKind === "team") && row.rule === "ask",
   )
 
-  const effectiveRule = strongestSecretRule(matchingRules.map((row) => row.rule))
+  const givenToThisAgent = runsAsAgent && agentMemberId !== null && memberSet.has(agentMemberId)
+  const effectiveRule = givenToThisAgent && matchingRules.length === 0 ? "allow" : strongestSecretRule(matchingRules.map((row) => row.rule))
   if (effectiveRule === "block") {
     return {
       ok: false,
@@ -1439,7 +1362,7 @@ export async function evaluateOrgSecretAccess(input: {
       effectiveRule,
       orgOrTeamAsks,
       effectiveAgentId,
-      actingIsAgent: actingMember.sponsorMemberId !== null,
+      actingIsAgent: actingMember.sponsorMemberId !== null || runsAsAgent,
     },
   }
 }
@@ -1449,10 +1372,11 @@ export async function authorizeAndOpenOrgSecret(input: {
   secret: FullSecretRow
   actingMemberId: MemberId
   agentId?: AgentId | null
+  agentVerified?: boolean
   surface: "cloud" | "desktop"
   approval?: "once" | "always"
 }): Promise<{ ok: true; plaintext: string; effectiveRule: OrgSecretRuleDecision } | { ok: false; failure: SecretServiceError }> {
-  if (input.secret.execution_boundary === "cloud_only" && input.surface === "desktop" && input.secret.secret_type !== "ssh_key") {
+  if (input.secret.execution_boundary === "cloud_only" && input.surface === "desktop") {
     return {
       ok: false,
       failure: {
@@ -1468,9 +1392,10 @@ export async function authorizeAndOpenOrgSecret(input: {
     secretId: input.secret.id,
     actingMemberId: input.actingMemberId,
     agentId: input.agentId,
+    agentVerified: input.agentVerified,
   })
   if (!evaluated.ok) return { ok: false, failure: evaluated.failure }
-  const { effectiveRule, orgOrTeamAsks, effectiveAgentId, actingIsAgent } = evaluated.access
+  const { effectiveRule, orgOrTeamAsks, actingIsAgent } = evaluated.access
 
   if (effectiveRule === "ask") {
     if (!input.approval) {
@@ -1488,8 +1413,8 @@ export async function authorizeAndOpenOrgSecret(input: {
         organizationId: input.organizationId,
         secretIdOrName: input.secret.id,
         actorMemberId: input.actingMemberId,
-        subjectKind: effectiveAgentId ? "agent" : "member",
-        subjectId: effectiveAgentId ?? input.actingMemberId,
+        subjectKind: "member",
+        subjectId: input.actingMemberId,
         rule: "allow",
       })
     }
@@ -1497,7 +1422,6 @@ export async function authorizeAndOpenOrgSecret(input: {
 
   const targetKey = targetKeyForSecret({
     secretType: input.secret.secret_type,
-    targetConnectionId: input.secret.target_connection_id,
     targetHost: input.secret.target_host,
     targetCommand: input.secret.target_command,
     loginUsername: input.secret.login_username,
@@ -1554,155 +1478,13 @@ export async function readFullSecretByIdOrName(organizationId: OrganizationId, i
   return full ?? null
 }
 
-export async function resolveMcpConnectionOrgSecretHeaders(input: {
-  organizationId: OrganizationId
-  connectionId: ConnectionId
-  memberId?: MemberId
-  agentId?: AgentId | null
-}): Promise<Array<{ name: string; value: string }>> {
-  if (!input.memberId) return []
-  const enabled = await organizationFeatureEnabled(input.organizationId, "orgSecrets")
-  if (!enabled) return []
-
-  let secrets: FullSecretRow[] = []
-  try {
-    secrets = await db.$primary
-      .select()
-      .from(OrgSecretTable)
-      .where(
-        and(
-          eq(OrgSecretTable.organization_id, input.organizationId),
-          eq(OrgSecretTable.secret_type, "mcp_header"),
-          eq(OrgSecretTable.target_connection_id, input.connectionId),
-        ),
-      )
-      .orderBy(asc(OrgSecretTable.created_at), asc(OrgSecretTable.id))
-  } catch (error) {
-    if (orgSecretTableMissing(error)) return []
-    throw error
-  }
-
-  const headers: Array<{ name: string; value: string }> = []
-  for (const secret of secrets) {
-    const opened = await authorizeAndOpenOrgSecret({
-      organizationId: input.organizationId,
-      secret,
-      actingMemberId: input.memberId,
-      agentId: input.agentId,
-      surface: "cloud",
-    })
-    if (!opened.ok) continue
-    const name = secret.header_name ?? "Authorization"
-    const prefix = secret.header_prefix ?? ""
-    headers.push({ name, value: `${prefix}${opened.plaintext}` })
-  }
-  return headers
-}
-
-export async function signSshChallengeWithOrgSecret(input: {
-  organizationId: OrganizationId
-  secretIdOrName: string
-  actingMemberId: MemberId
-  agentId?: AgentId | null
-  surface: "cloud" | "desktop"
-  host: string
-  challengeBase64: string
-  approval?: "once" | "always"
-}): Promise<
-  | {
-      ok: true
-      secretId: SecretId
-      signatureBase64: string
-      algorithm: string
-      publicKey: string
-      fingerprint: string
-    }
-  | { ok: false; failure: SecretServiceError }
-> {
-  const secret = await readFullSecretByIdOrName(input.organizationId, input.secretIdOrName)
-  if (!secret) {
-    return { ok: false, failure: { status: 404, error: "secret_not_found", message: "Secret not found in this organization." } }
-  }
-  if (secret.secret_type === "cli_env") {
-    return {
-      ok: false,
-      failure: { status: 409, error: "cli_env_requires_sealed_runner", message: "cli_env secrets cannot sign SSH challenges." },
-    }
-  }
-  if (secret.secret_type !== "ssh_key") {
-    return {
-      ok: false,
-      failure: { status: 409, error: "wrong_secret_type", message: "Only ssh_key secrets can sign SSH challenges." },
-    }
-  }
-  if (input.surface === "desktop" && secret.execution_boundary === "cloud_only") {
-    return {
-      ok: false,
-      failure: {
-        status: 403,
-        error: "cloud_only_boundary",
-        message: "This SSH secret is restricted to Cloud sandboxes only.",
-      },
-    }
-  }
-  if (input.host.trim().toLowerCase() !== secret.target_host) {
-    return {
-      ok: false,
-      failure: {
-        status: 403,
-        error: "forbidden",
-        message: `This SSH secret is locked to host "${secret.target_host ?? ""}" and refuses to sign for "${input.host}".`,
-      },
-    }
-  }
-
-  const challenge = Buffer.from(input.challengeBase64, "base64")
-  if (challenge.length === 0 || challenge.length > 4096) {
-    return {
-      ok: false,
-      failure: { status: 400, error: "invalid_request", message: "SSH challenge must be between 1 and 4096 bytes." },
-    }
-  }
-
-  const opened = await authorizeAndOpenOrgSecret({
-    organizationId: input.organizationId,
-    secret,
-    actingMemberId: input.actingMemberId,
-    agentId: input.agentId,
-    surface: input.surface,
-    approval: input.approval,
-  })
-  if (!opened.ok) return opened
-
-  await recordOrgSecretUse({
-    organizationId: input.organizationId,
-    secretId: secret.id,
-    secretName: secret.name,
-    secretType: secret.secret_type,
-    memberId: input.actingMemberId,
-    agentId: input.agentId,
-    surface: input.surface,
-    target: `ssh://${secret.target_host ?? ""}`,
-    outcome: "released",
-    approval: input.approval ?? null,
-  })
-  const signed = signSshChallenge(opened.plaintext, challenge)
-  return {
-    ok: true,
-    secretId: secret.id,
-    signatureBase64: signed.signatureBase64,
-    algorithm: signed.algorithm,
-    publicKey: signed.publicKey,
-    fingerprint: signed.fingerprint,
-  }
-}
-
 export async function brokerHttpRequestWithOrgSecret(input: {
   organizationId: OrganizationId
   secretIdOrName: string
   actingMemberId: MemberId
   agentId?: AgentId | null
-  surface: "cloud" | "desktop"
+  agentVerified?: boolean
+  client: OrgSecretUseSurface
   url: string
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   headers?: Record<string, string>
@@ -1715,6 +1497,7 @@ export async function brokerHttpRequestWithOrgSecret(input: {
       status: number
       headers: Record<string, string>
       body: string
+      truncated: boolean
     }
   | { ok: false; failure: SecretServiceError }
 > {
@@ -1722,20 +1505,10 @@ export async function brokerHttpRequestWithOrgSecret(input: {
   if (!secret) {
     return { ok: false, failure: { status: 404, error: "secret_not_found", message: "Secret not found in this organization." } }
   }
-  if (secret.secret_type === "cli_env") {
-    return {
-      ok: false,
-      failure: {
-        status: 409,
-        error: "cli_env_requires_sealed_runner",
-        message: "cli_env secrets require a sealed host subprocess and cannot be sent over HTTP.",
-      },
-    }
-  }
   if (secret.secret_type !== "http_header") {
     return {
       ok: false,
-      failure: { status: 409, error: "wrong_secret_type", message: "Only http_header secrets can broker HTTP requests." },
+      failure: { status: 409, error: "wrong_secret_type", message: `"${secret.name}" is not an API key, so it cannot be added to a request.` },
     }
   }
 
@@ -1743,28 +1516,66 @@ export async function brokerHttpRequestWithOrgSecret(input: {
   try {
     parsedUrl = new URL(input.url)
   } catch {
-    return { ok: false, failure: { status: 400, error: "invalid_request", message: "Invalid HTTPS request URL." } }
+    return { ok: false, failure: { status: 400, error: "invalid_request", message: "The address is not a valid https:// address." } }
   }
   if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password) {
     return {
       ok: false,
-      failure: { status: 400, error: "invalid_request", message: "Brokered requests require an https:// URL without embedded credentials." },
+      failure: { status: 400, error: "invalid_request", message: "Requests need an https:// address without a username or password in it." },
     }
   }
+  if (input.url.includes("{{SECRET}}")) {
+    return { ok: false, failure: { status: 400, error: "invalid_request", message: "An API key cannot be placed in the address." } }
+  }
+
+  const record = (outcome: OrgSecretUseOutcome) =>
+    recordOrgSecretUse({
+      organizationId: input.organizationId,
+      secretId: secret.id,
+      secretName: secret.name,
+      secretType: secret.secret_type,
+      memberId: input.actingMemberId,
+      agentId: input.agentId,
+      surface: input.client,
+      target: `${input.method} ${parsedUrl.origin}`,
+      outcome,
+      approval: outcome === "released" ? (input.approval ?? null) : null,
+    })
+
   if (parsedUrl.hostname.toLowerCase() !== secret.target_host) {
+    await record("wrong_target")
     return {
       ok: false,
       failure: {
         status: 403,
-        error: "forbidden",
-        message: `This secret is locked to "${secret.target_host ?? ""}" and refuses requests to "${parsedUrl.hostname}".`,
+        error: "wrong_target",
+        message: `This API key is only for "${secret.target_host ?? ""}" and is not sent to "${parsedUrl.hostname}".`,
       },
     }
   }
-  if (input.url.includes("{{SECRET}}")) {
+
+  const evaluated = await evaluateOrgSecretAccess({
+    organizationId: input.organizationId,
+    secretId: secret.id,
+    actingMemberId: input.actingMemberId,
+    agentId: input.agentId,
+    agentVerified: input.agentVerified,
+  })
+  if (!evaluated.ok) {
+    await record(evaluated.denial)
+    return { ok: false, failure: evaluated.failure }
+  }
+  if (evaluated.access.effectiveRule === "ask" && !input.approval) {
+    await record("approval_required")
     return {
       ok: false,
-      failure: { status: 400, error: "invalid_request", message: "Secrets cannot be placed in the URL." },
+      failure: {
+        status: 403,
+        error: "approval_required",
+        message: evaluated.access.actingIsAgent
+          ? `"${secret.name}" was not given to this agent to use on its own, or your organization asks a person first. An admin can give it: openwork agents secrets add <agent> ${secret.name}.`
+          : `Using "${secret.name}" needs the person's approval. An agent cannot give it: the person chooses always for this secret (openwork secrets my-rule ${secret.name} --rule always), or an admin sets it to Allow.`,
+      },
     }
   }
 
@@ -1773,23 +1584,15 @@ export async function brokerHttpRequestWithOrgSecret(input: {
     secret,
     actingMemberId: input.actingMemberId,
     agentId: input.agentId,
-    surface: input.surface,
+    agentVerified: input.agentVerified,
+    surface: "cloud",
     approval: input.approval,
   })
-  if (!opened.ok) return opened
+  if (!opened.ok) {
+    await record("failed")
+    return opened
+  }
 
-  await recordOrgSecretUse({
-    organizationId: input.organizationId,
-    secretId: secret.id,
-    secretName: secret.name,
-    secretType: secret.secret_type,
-    memberId: input.actingMemberId,
-    agentId: input.agentId,
-    surface: input.surface,
-    target: parsedUrl.origin,
-    outcome: "released",
-    approval: input.approval ?? null,
-  })
   const outboundHeaders = new Headers()
   for (const [k, v] of Object.entries(input.headers ?? {})) {
     const checked = validateSecretHeaderName(k)
@@ -1806,12 +1609,21 @@ export async function brokerHttpRequestWithOrgSecret(input: {
   const renderedBody = input.body !== undefined ? input.body.split("{{SECRET}}").join(opened.plaintext) : undefined
   const fetchFn = customHttpFetchForTest ?? (env.allowPrivateMcpUrls ? createRealmSafeFetch() : createGuardedFetch())
 
-  const response = await fetchFn(parsedUrl.toString(), {
-    method: input.method,
-    headers: outboundHeaders,
-    body: input.method === "GET" ? undefined : renderedBody,
-    redirect: "error",
-  })
+  await record("released")
+  let response: Response
+  try {
+    response = await fetchFn(parsedUrl.toString(), {
+      method: input.method,
+      headers: outboundHeaders,
+      body: input.method === "GET" ? undefined : renderedBody,
+      redirect: "error",
+    })
+  } catch {
+    return {
+      ok: false,
+      failure: { status: 502, error: "upstream_failed", message: `Could not reach ${parsedUrl.hostname}, or it answered with a redirect, which is not followed.` },
+    }
+  }
 
   const rawBuffer = Buffer.from(await response.arrayBuffer())
   const clipped = rawBuffer.subarray(0, MAX_HTTP_RESPONSE_BYTES).toString("utf8")
@@ -1830,5 +1642,6 @@ export async function brokerHttpRequestWithOrgSecret(input: {
     status: response.status,
     headers: safeHeaders,
     body: scrubbedBody,
+    truncated: rawBuffer.length > MAX_HTTP_RESPONSE_BYTES,
   }
 }

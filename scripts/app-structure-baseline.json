@@ -70,13 +70,13 @@
     {
       "file": "apps/app/src/components/chat/capability-call-line.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
       "file": "apps/app/src/components/chat/code-mode-tool.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -106,7 +106,7 @@
     {
       "file": "apps/app/src/components/chat/connection-card.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -166,12 +166,6 @@
     {
       "file": "apps/app/src/components/chat/message-list-provider.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list-provider.tsx",
-      "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/models/model-catalog",
       "count": 1
     },
@@ -209,6 +203,12 @@
       "file": "apps/app/src/components/chat/message-list-provider.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/sync/reply-model",
+      "count": 1
+    },
+    {
+      "file": "apps/app/src/components/chat/message-list-provider.tsx",
+      "rule": "legacy-react-app",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -251,12 +251,6 @@
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/cloud/usage-limit-state",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list.tsx",
-      "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -341,6 +335,12 @@
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/sync/transcript-reconcile",
+      "count": 1
+    },
+    {
+      "file": "apps/app/src/components/chat/message-list.tsx",
+      "rule": "legacy-react-app",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -814,12 +814,6 @@
     {
       "file": "apps/app/src/react-app/domains/automations/use-automation-editor-setup.ts",
       "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/automations/use-automation-editor-setup.ts",
-      "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/connections/use-org-mcp-connections",
       "count": 1
     },
@@ -1097,12 +1091,6 @@
       "file": "apps/app/src/react-app/domains/dashboard/dashboard-availability.ts",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/cloud/desktop-config-provider",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/dashboard/dashboard-connection-card.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -1673,12 +1661,6 @@
       "file": "apps/app/src/react-app/domains/session/surface/session-surface.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/connections/cloud-mcp-user-state",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/session/surface/session-surface.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {

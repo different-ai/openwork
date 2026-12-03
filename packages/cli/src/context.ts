@@ -70,18 +70,15 @@ export type Flags = {
   unlock: boolean
   pending: boolean
   mine: boolean
-  site?: string
+  api?: string
+  login?: string
+  program?: string
+  env?: string
   username?: string
-  host?: string
-  connector?: string
-  command?: string
-  boundary?: string
+  data?: string
   header?: string
   prefix?: string
-  envVar?: string
   rule?: string
-  challenge?: string
-  approval?: string
   link?: string
   via?: string
   key?: string

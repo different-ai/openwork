@@ -149,9 +149,11 @@ export function createSpeechDictation({ platform, helperPath, infoPlist, exists,
     },
     abort(event, requestId) {
       if (!owns(event, requestId)) return false;
-      const { child } = active;
-      child.stdin.end();
-      setTimeout(() => child.kill(), 2000).unref?.();
+      const session = active;
+      session.ended = true;
+      active = null;
+      session.child.stdin.end();
+      setTimeout(() => session.child.kill(), 2000).unref?.();
       return true;
     },
   };

@@ -17,6 +17,7 @@ No cookie is added, and email and name are still never sent to PostHog. The quer
 - It runs on any sign-in after a click-through, not only on sign-up.
 - On a shared browser the website id stays with the first account it was merged into. PostHog refuses the second merge and logs an ingestion warning.
 - A person who opted out of analytics is not linked.
+- The website id is only added to the link while PostHog may store data (`linkableVisitorId` in `ee/apps/landing/lib/attribution.ts`). With `landingAdConsent` on, a visitor in the EU, EEA, UK or Switzerland who has not accepted analytics cookies runs PostHog memory-only, so their visits are never linked.
 
 ## Privacy policy
 

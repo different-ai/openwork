@@ -29,7 +29,10 @@ import { registerMigrationIpc } from "./migration.mjs";
 import { createSystemProxyRelay, systemProxyRelayEnv } from "./system-proxy-relay.mjs";
 import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, resolveRemoteDebugPort } from "./remote-debug-port.mjs";
 import { registerSessionPins } from "./session-pins.mjs";
-import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
+import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, resolveOpenworkServerConfigPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
+import { MANAGED_UPDATES_MESSAGE, readManagedUpdatePolicy } from "./managed-updates.mjs";
+import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_MESSAGE } from "./update-policy.mjs";
+import { createUpdateGraceStore, UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
@@ -283,7 +286,7 @@ const computerControl = createComputerControl({
     return real === folder && (await lstat(folder)).isDirectory() ? real : null;
   },
   // Where computer steps spend their time: on this computer, or waiting for the model.
-  onTiming: (_sessionId, step) => console.info(`[computer] ${step.name} computer ${Math.round(step.computerMs)} ms${step.modelMs === undefined ? "" : ` · model ${Math.round(step.modelMs)} ms`}${step.followed === undefined ? "" : step.followed ? " · in view" : " · background"}`),
+  onTiming: (_sessionId, step) => console.info(`[computer] ${step.name} computer ${Math.round(step.computerMs)} ms${step.modelMs === undefined ? "" : ` · model ${Math.round(step.modelMs)} ms`}`),
   runProgram: async (request, host, signal) => (await import("@openwork/computer-use/runtime")).runComputerProgram(request, host, signal),
   browserTask: (request, options) => browserPanel?.browserTask(request, options) ?? Promise.resolve({ ok: false, code: "browser_unavailable" }),
   readRemoteFeatureEnabled: async () => true,
@@ -300,6 +303,7 @@ const computerControl = createComputerControl({
     }),
     permissionEntry: async () => (await readComputerPermissionEntry()).name,
     recordableOverlay: () => computerRecordableOverlay,
+    diagnosticsDirectory: () => path.join(app.getPath("userData"), "logs"),
     onSetupReturn: async () => {
       const window = await createMainWindow();
       if (window.isMinimized()) window.restore();
@@ -1579,15 +1583,10 @@ async function persistConnectLinkClaims(claims) {
 async function persistConnectLinkClaimsInner(claims) {
   const previous = workspaceStore.readDesktopBootstrapConfigSync();
   const config = await persistConnectLinkBranding(claims, {
-    persistBootstrap: (config) => workspaceStore.setDesktopBootstrapConfig(config),
+    persistBootstrap: (config, activation) => workspaceStore.setDesktopBootstrapConfig(config, activation),
     applyBrandIconUrl: (iconUrl) => applyBrandIconUrl(iconUrl).catch((error) =>
       brandIconFailure("connect-apply-failed", error)),
-    enterpriseActivation: DESKTOP_DISTRIBUTION.flavor === "enterprise"
-      ? {
-          activatedAt: new Date().toISOString(),
-          denBaseUrl: claims.den.baseUrl,
-        }
-      : null,
+    activatedAt: DESKTOP_DISTRIBUTION.flavor === "enterprise" ? new Date().toISOString() : null,
   });
   if (
     desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
@@ -1692,7 +1691,8 @@ const runtimeManager = createRuntimeManager({
   desktopRoot: path.resolve(__dirname, ".."),
   listLocalWorkspacePaths: () => workspaceStore.listLocalWorkspacePaths(),
   engineSystemProxyEnv,
-  trustedDenOrigin: async () => sandboxFeatureDenOrigin((await workspaceStore.getDesktopBootstrapConfig()).apiBaseUrl),
+  onDesktopUpdateModeAnswered: () => updateGrace.consume(),
+  trustedDenOrigin: async () => updatePolicyDenOrigin(await workspaceStore.getDesktopBootstrapConfig()),
   // This callback stays in Electron's main process. Engine tools and shell
   // commands cannot approve a Drive write by replaying a token or HTTP reply.
   driveFileApproval: async ({ provider, action, path: filePath, name, fileId, webViewLink, mode }) => {
@@ -1859,6 +1859,8 @@ const keepAwake = createKeepAwake({ powerSaveBlocker });
 /** Windows already watched so their keep-awake request ends when they close. */
 const keepAwakeSenders = new Set();
 
+let prepareUpdaterForQuit = async (_canArm = () => true) => {};
+
 const quitSequencer = createQuitSequencer({
   stop: async () => {
     // No secret outlives the app, nor the wait for the rest to shut down.
@@ -1867,7 +1869,9 @@ const quitSequencer = createQuitSequencer({
     showShutdownScreen();
     desktopAutomationRunner.stop();
     await Promise.all([
-      disposeRuntimeBeforeQuit(),
+      prepareUpdaterForQuit(() => quitSequencer.phase() === "stopping").catch((error) => {
+        console.warn("[updater] prepareForQuit failed", error);
+      }).then(() => disposeRuntimeBeforeQuit()),
       uiControlServer.stop(),
       computerControl.reset(true),
     ]);
@@ -2282,7 +2286,7 @@ const desktopCommandHandlers = {
       return {
         version: app.getVersion(),
         gitSha: process.env.OPENWORK_GIT_SHA ?? null,
-        buildEpoch: process.env.OPENWORK_BUILD_EPOCH ?? null,
+        buildEpoch: app.isPackaged ? packagedBuildEpoch : process.env.OPENWORK_BUILD_EPOCH ?? null,
         openworkDevMode: process.env.OPENWORK_DEV_MODE === "1",
       };
   },
@@ -2371,10 +2375,6 @@ const desktopCommandHandlers = {
   "computerPresentation": async (event, sessionId, visible) => {
       assertComputerSender(event);
       return computerControl.presentation({ sessionId: String(sessionId ?? ""), visible: visible === true });
-  },
-  "computerFollow": async (event, sessionId, watching) => {
-      assertComputerSender(event);
-      computerControl.follow({ sessionId: String(sessionId ?? ""), watching: watching === true });
   },
   "computerInteract": async (event, input) => {
       assertComputerSender(event);
@@ -2716,9 +2716,11 @@ const desktopCommandHandlers = {
   },
   "updaterEnvironment": async (event, ...args) => {
       const executablePath = app.isPackaged ? app.getPath("exe") : process.execPath;
+      const policy = await readDesktopUpdatePolicy();
       return {
-        supported: true,
-        reason: null,
+        ...policy,
+        supported: !policy.managed && !policy.pending,
+        reason: policy.managed ? MANAGED_UPDATES_MESSAGE : policy.pending ? UPDATE_POLICY_PENDING_MESSAGE : null,
         executablePath,
         appBundlePath:
           process.platform === "darwin"
@@ -3473,10 +3475,42 @@ if (isDevMode && !app.isPackaged) {
   });
 }
 registerMigrationIpc({ app, ipcMain });
-const { ensureAutoUpdater, holdInstallForSessionEnd } = registerUpdaterIpc({
+function updatePolicyDenOrigin(bootstrap) {
+  if (bootstrap.apiBaseUrl) return sandboxFeatureDenOrigin(bootstrap.apiBaseUrl);
+  const webOrigin = sandboxFeatureDenOrigin(bootstrap.baseUrl);
+  return webOrigin === "https://app.openworklabs.com" ? "https://api.openworklabs.com" : webOrigin;
+}
+function readPackagedBuildEpoch() {
+  if (!app.isPackaged) return null;
+  try {
+    const stamp = JSON.parse(readFileSync(path.join(app.getAppPath(), "electron", "generated", "openwork-build-info.json"), "utf8"));
+    return typeof stamp?.buildEpoch === "string" ? stamp.buildEpoch : null;
+  } catch {
+    return null;
+  }
+}
+const packagedBuildEpoch = readPackagedBuildEpoch();
+const updateGrace = createUpdateGraceStore(path.join(app.getPath("userData"), UPDATE_GRACE_FILENAME), packagedBuildEpoch);
+const readDesktopUpdatePolicy = createUpdatePolicyReader({
+  distribution: DESKTOP_DISTRIBUTION.flavor,
+  allowsGrace: () => {
+    const bootstrap = workspaceStore.readDesktopBootstrapConfigSync();
+    return updateGrace.allows(bootstrap.enterpriseActivation, sandboxFeatureDenOrigin(bootstrap.baseUrl), updatePolicyDenOrigin(bootstrap));
+  },
+  readDevice: () => readManagedUpdatePolicy({ domain: DESKTOP_DISTRIBUTION.appIdentifier }),
+  readDen: async (refresh = false) => readDesktopUpdateMode({
+    server: await runtimeManager.openworkServerInfo(),
+    runtimeDb: process.env.OPENWORK_RUNTIME_DB?.trim() || path.join(path.dirname(resolveOpenworkServerConfigPath()), "runtime.sqlite"),
+    origin: updatePolicyDenOrigin(workspaceStore.readDesktopBootstrapConfigSync()),
+    refresh,
+  }),
+});
+const { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit } = registerUpdaterIpc({
+  readUpdatePolicy: readDesktopUpdatePolicy,
   app,
   ipcMain,
   getMainWindow: () => mainWindow,
+  appIdentifier: DESKTOP_DISTRIBUTION.appIdentifier,
   // All distributions intentionally share one application identifier, so they also
   // share Squirrel's ShipIt domain. Keep the shared default rather than
   // implying an isolation the bundle identifier cannot provide.
@@ -3491,6 +3525,7 @@ const { ensureAutoUpdater, holdInstallForSessionEnd } = registerUpdaterIpc({
   arch: process.arch,
   assertActivation: assertDesktopActivation,
 });
+prepareUpdaterForQuit = prepareForQuit;
 
 if (!ownsProfile) {
   if (isDevMode && !app.isPackaged) {
@@ -3568,6 +3603,9 @@ or use: pnpm dev:worktree`);
       console.warn("[nuke] pending cleanup failed", error);
     });
     const bootstrapConfig = await workspaceStore.getDesktopBootstrapConfig();
+    if (app.isPackaged && DESKTOP_DISTRIBUTION.flavor === "enterprise") {
+      await updateGrace.initialize(bootstrapConfig.enterpriseActivation, sandboxFeatureDenOrigin(bootstrapConfig.baseUrl), updatePolicyDenOrigin(bootstrapConfig));
+    }
     currentDisplayAppName = applyBrandAppName(
       BLANK_SLATE_LAUNCH.enabled || DESKTOP_DISTRIBUTION.flavor === "enterprise"
         ? null

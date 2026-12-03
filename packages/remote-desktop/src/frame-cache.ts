@@ -1,6 +1,5 @@
 const PREFIX = "openwork.remote-desktop.frame.v1:";
-const MAX_AGE = 5 * 60_000;
-const TASK_MAX_AGE = 24 * 60 * 60_000;
+const MAX_AGE = 24 * 60 * 60_000;
 const MAX_FRAMES = 4;
 
 type Frame = { image: string; at: number };
@@ -11,14 +10,6 @@ export function frameKey(organization: string, principal: string, chat: string |
   return JSON.stringify(task === undefined ? [organization, principal, chat, view] : [organization, principal, chat, view, task]);
 }
 
-function maxAge(key: string) {
-  try {
-    const scope: unknown = JSON.parse(key);
-    return Array.isArray(scope) && scope.length === 5 && typeof scope[4] === "string" ? TASK_MAX_AGE : MAX_AGE;
-  } catch {
-    return MAX_AGE;
-  }
-}
 
 const validImage = (image: string) => image.startsWith("data:image/jpeg;base64,") && image.length <= 512_000;
 
@@ -128,7 +119,7 @@ export function createFrameCache(storage: () => FrameStorage | undefined = () =>
     if (viewFramesDenied(key)) return null;
     const frame = frames.get(key) ?? readStored(key);
     if (!frame) return null;
-    if (now < frame.at || now - frame.at >= maxAge(key)) {
+    if (now < frame.at || now - frame.at >= MAX_AGE) {
       forgetFrame(key);
       return null;
     }
@@ -154,7 +145,7 @@ export function createFrameCache(storage: () => FrameStorage | undefined = () =>
         if (!name?.startsWith(PREFIX)) continue;
         const scope = name.slice(PREFIX.length);
         const saved = readStored(scope);
-        if (!saved || now < saved.at || now - saved.at >= maxAge(scope)) forgetFrame(scope);
+        if (!saved || now < saved.at || now - saved.at >= MAX_AGE) forgetFrame(scope);
         else if (scope !== key) kept.push({ key: scope, at: saved.at });
       }
       kept.sort((a, b) => b.at - a.at);

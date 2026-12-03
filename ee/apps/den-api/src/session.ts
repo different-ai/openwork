@@ -61,6 +61,7 @@ type InternalMcpPrincipal = {
   organizationId: string
   expiresAt: number
   credentialId?: string
+  agentId?: string
 }
 
 type InternalCapabilityConnector = InternalMcpPrincipal & {
@@ -96,12 +97,13 @@ function verifySignature(payload: string, signature: string) {
   return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer)
 }
 
-export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null }) {
+export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null; agentId?: string | null }) {
   const principal: InternalMcpPrincipal = {
     userId: normalizeDenTypeId("user", input.userId),
     organizationId: normalizeDenTypeId("organization", input.organizationId),
     expiresAt: Date.now() + INTERNAL_MCP_PRINCIPAL_TTL_MS,
     ...(input.credentialId ? { credentialId: input.credentialId } : {}),
+    ...(input.agentId ? { agentId: normalizeDenTypeId("personalAgent", input.agentId) } : {}),
   }
   const payload = Buffer.from(JSON.stringify(principal), "utf8").toString("base64url")
   return `${payload}.${signPrincipalPayload(payload)}`
@@ -153,6 +155,11 @@ export function cameThroughConnect(headers: Headers): boolean {
 export function readInternalMcpPrincipalCredentialId(headers: Headers): string | null {
   const credentialId = verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER))?.credentialId
   return typeof credentialId === "string" && credentialId ? credentialId : null
+}
+
+export function readInternalMcpRunAgentId(headers: Headers): string | null {
+  const agentId = verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER))?.agentId
+  return typeof agentId === "string" && agentId ? agentId : null
 }
 
 export function readInternalCapabilityConnectorId(headers: Headers): string | null {

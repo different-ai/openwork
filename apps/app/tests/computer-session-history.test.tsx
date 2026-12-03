@@ -361,7 +361,7 @@ test("with subagents on the computer the card lists them as a crew, and a row op
   const history = collectComputerSessionHistory(computerHistoryMessages(images))!
   const members = [
     { sessionId: "maps-agent", name: "Maps", color: "#30a46c", app: "Maps", state: "working" as const, intent: "searching for the café",
-      frame: { mimeType: "image/png" as const, data: "iVBORw0KGgoAAAAA", width: 4, height: 3 } },
+      frame: { mimeType: "image/jpeg" as const, data: "/9j/4AAQSkZJRgAB", width: 4, height: 3 } },
     { sessionId: "slides-agent", name: "Slides", color: "#f76b15", app: "PowerPoint", state: "waiting" as const, intent: "typing the title" },
     { sessionId: "photo-agent", name: "Photoshop", color: "#8e4ec6", app: null, state: "paused" as const, intent: null },
     { sessionId: "done-agent", name: "Notes", color: "#d6409f", app: "Notes", state: "done" as const, intent: "saving" },
@@ -381,7 +381,7 @@ test("with subagents on the computer the card lists them as a crew, and a row op
   expect(rows[0]!.textContent).toContain("Maps · Maps")
   expect(rows[0]!.textContent).toContain("searching for the café")
   expect(rows[3]!.textContent).not.toContain("saving")
-  expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgoAAAAA")
+  expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/4AAQSkZJRgAB")
   expect(rows[1]!.querySelector("img")).toBeNull()
   await act(async () => (rows[1] as HTMLElement).click())
   expect(opened).toEqual(["slides-agent"])

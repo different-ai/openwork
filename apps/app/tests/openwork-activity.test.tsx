@@ -105,10 +105,11 @@ describe("the turn's rail", () => {
     expect(container.textContent).not.toMatch(/openwork_|session\.group|grp_|Used context|Searched your connections/)
   })
 
-  test("a turn with a refused command stays open with the failure inline", async () => {
+  test("an answered turn with a refused command folds and shows it inline when opened", async () => {
     const refused = native("openwork_execute", { id: "session.group.remove", args: { groupId: "Done" } }, { ok: false, error: "Unknown group Done" })
     const container = await render([search, refused])
-    expect(container.querySelector('[data-testid="completed-work-rail"]')).toBeNull()
+    const rail = container.querySelector<HTMLElement>('[data-testid="completed-work-rail"]')
+    await act(async () => rail?.click())
     const failed = [...container.querySelectorAll("[data-capability-call]")].find((row) => row.textContent?.includes("Couldn't remove"))
     expect(failed?.textContent).toContain("Unknown group Done")
     expect(failed?.querySelector('[data-text-step-tone="failed"]')).not.toBeNull()

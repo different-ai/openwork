@@ -6,6 +6,7 @@ const DAY_MS = 24 * HOUR_MS
 export const LIFECYCLE_EMAIL_KINDS = {
   claimReminder: "claim_reminder",
   teamNudge: "team_nudge",
+  sandboxTrialEnded: "sandbox_trial_ended",
   unsubscribe: "unsubscribe",
 } as const
 
@@ -14,6 +15,18 @@ export const CLAIM_REMINDER_MIN_REMAINING_MS = 3 * HOUR_MS
 
 export const TEAM_NUDGE_MIN_AGE_MS = 2 * DAY_MS
 export const TEAM_NUDGE_MAX_AGE_MS = 14 * DAY_MS
+
+export const SANDBOX_TRIAL_ENDED_MAX_AGE_MS = DAY_MS
+
+export function isSandboxTrialEndedEmailDue(input: { expiresAt: Date; closedAt: Date | null; now: Date }): boolean {
+  if (!input.closedAt || input.closedAt.getTime() < input.expiresAt.getTime()) return false
+  const age = input.now.getTime() - input.closedAt.getTime()
+  return age >= 0 && age <= SANDBOX_TRIAL_ENDED_MAX_AGE_MS
+}
+
+export function sandboxTrialEndedSubjectKey(input: { sandboxId: string; closedAt: Date; userId: string }): string {
+  return `${input.sandboxId}:${input.closedAt.getTime()}:${input.userId}`
+}
 
 export function isClaimReminderDue(input: { createdAt: Date; expiresAt: Date; now: Date }): boolean {
   const age = input.now.getTime() - input.createdAt.getTime()
