@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer"
 import { isIP } from "node:net"
-import { and, asc, count, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNull, max } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
   ExternalMcpConnectionTable,
@@ -12,6 +12,7 @@ import {
   OrgSecretRuleTable,
   OrgSecretTable,
   type OrgSecretType,
+  OrgSecretUseTable,
   PersonalAgentTable,
   TeamMemberTable,
   TeamTable,
@@ -23,6 +24,7 @@ import { env } from "../env.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { ensurePersonalAgentMember } from "../personal-agents/agent-member.js"
 import { orgSecretTableMissing } from "./cleanup.js"
+import { recordOrgSecretUse } from "./use-log.js"
 import {
   SecretBrokerDecryptUnavailableError,
   SecretIntegrityError,
@@ -141,10 +143,12 @@ export function targetKeyForSecret(row: {
   targetConnectionId: string | null
   targetHost: string | null
   targetCommand: string | null
+  loginUsername?: string | null
 }): string {
   if (row.secretType === "mcp_header") return `mcp:${row.targetConnectionId ?? ""}`
   if (row.secretType === "http_header") return `http:${row.targetHost ?? ""}`
   if (row.secretType === "ssh_key") return `ssh:${row.targetHost ?? ""}`
+  if (row.secretType === "web_login") return `web:${row.targetHost ?? ""}:${row.loginUsername ?? ""}`
   return `cli:${row.targetCommand ?? ""}`
 }
 
@@ -191,6 +195,14 @@ export function validateSecretHeaderName(input: string | undefined): { ok: true;
   return { ok: true, headerName }
 }
 
+export function validateSecretLoginUsername(input: string | undefined): { ok: true; username: string } | { ok: false; message: string } {
+  const username = (input ?? "").trim()
+  if (!username || username.length > 255 || /[\u0000-\u001f\u007f]/.test(username)) {
+    return { ok: false, message: "A website login needs a username or email of 1-255 characters on one line." }
+  }
+  return { ok: true, username }
+}
+
 export function validateSecretEnvName(input: string): { ok: true; envName: string } | { ok: false; message: string } {
   const envName = input.trim()
   if (!ENV_NAME_PATTERN.test(envName)) {
@@ -202,7 +214,7 @@ export function validateSecretEnvName(input: string): { ok: true; envName: strin
   return { ok: true, envName }
 }
 
-const metadataColumns = {
+export const metadataColumns = {
   id: OrgSecretTable.id,
   organizationId: OrgSecretTable.organization_id,
   name: OrgSecretTable.name,
@@ -215,6 +227,7 @@ const metadataColumns = {
   headerName: OrgSecretTable.header_name,
   headerPrefix: OrgSecretTable.header_prefix,
   envName: OrgSecretTable.env_name,
+  loginUsername: OrgSecretTable.login_username,
   sshPublicKey: OrgSecretTable.ssh_public_key,
   sshFingerprint: OrgSecretTable.ssh_fingerprint,
   keyProvider: OrgSecretTable.key_provider,
@@ -225,7 +238,7 @@ const metadataColumns = {
   updatedAt: OrgSecretTable.updated_at,
 }
 
-type SecretMetadataRow = {
+export type SecretMetadataRow = {
   id: SecretId
   organizationId: OrganizationId
   name: string
@@ -238,6 +251,7 @@ type SecretMetadataRow = {
   headerName: string | null
   headerPrefix: string | null
   envName: string | null
+  loginUsername: string | null
   sshPublicKey: string | null
   sshFingerprint: string | null
   keyProvider: string
@@ -261,10 +275,12 @@ export type OrgSecretSummary = {
   headerName: string | null
   headerPrefix: string | null
   envName: string | null
+  loginUsername: string | null
   sshPublicKey: string | null
   sshFingerprint: string | null
   keyProvider: string
   secretVersion: number
+  lastUsedAt: string | null
   blindUseSummary: {
     everyone: boolean
     teams: number
@@ -319,7 +335,7 @@ function duplicateEntry(error: unknown): boolean {
   return ("cause" in error && duplicateEntry(error.cause)) || false
 }
 
-async function connectionNamesMap(organizationId: OrganizationId, ids: ConnectionId[]): Promise<Map<ConnectionId, string>> {
+export async function connectionNamesMap(organizationId: OrganizationId, ids: ConnectionId[]): Promise<Map<ConnectionId, string>> {
   if (ids.length === 0) return new Map()
   const rows = await db.$primary
     .select({ id: ExternalMcpConnectionTable.id, name: ExternalMcpConnectionTable.name })
@@ -328,7 +344,7 @@ async function connectionNamesMap(organizationId: OrganizationId, ids: Connectio
   return new Map(rows.map((row) => [row.id, row.name]))
 }
 
-async function blindUseCountsMap(organizationId: OrganizationId, secretIds: SecretId[]) {
+export async function blindUseCountsMap(organizationId: OrganizationId, secretIds: SecretId[]) {
   const result = new Map<SecretId, { everyone: boolean; teams: number; members: number; agents: number }>()
   for (const id of secretIds) result.set(id, { everyone: false, teams: 0, members: 0, agents: 0 })
   if (secretIds.length === 0) return result
@@ -357,10 +373,32 @@ async function blindUseCountsMap(organizationId: OrganizationId, secretIds: Secr
   return result
 }
 
-function toSummary(
+async function lastUsedMap(organizationId: OrganizationId, secretIds: SecretId[]): Promise<Map<SecretId, Date>> {
+  if (secretIds.length === 0) return new Map()
+  try {
+    const rows = await db.$primary
+      .select({ secretId: OrgSecretUseTable.secret_id, lastUsedAt: max(OrgSecretUseTable.created_at) })
+      .from(OrgSecretUseTable)
+      .where(
+        and(
+          eq(OrgSecretUseTable.organization_id, organizationId),
+          inArray(OrgSecretUseTable.secret_id, secretIds),
+          eq(OrgSecretUseTable.outcome, "released"),
+        ),
+      )
+      .groupBy(OrgSecretUseTable.secret_id)
+    return new Map(rows.flatMap((row) => (row.lastUsedAt ? [[row.secretId, row.lastUsedAt] as const] : [])))
+  } catch (error) {
+    if (orgSecretTableMissing(error)) return new Map()
+    throw error
+  }
+}
+
+export function toSummary(
   row: SecretMetadataRow,
   connectionNames: Map<ConnectionId, string>,
   counts: { everyone: boolean; teams: number; members: number; agents: number },
+  lastUsedAt: Date | null = null,
 ): OrgSecretSummary {
   return {
     id: row.id,
@@ -375,10 +413,12 @@ function toSummary(
     headerName: row.headerName,
     headerPrefix: row.headerPrefix,
     envName: row.envName,
+    loginUsername: row.loginUsername,
     sshPublicKey: row.sshPublicKey,
     sshFingerprint: row.sshFingerprint,
     keyProvider: row.keyProvider,
     secretVersion: row.secretVersion,
+    lastUsedAt: lastUsedAt ? lastUsedAt.toISOString() : null,
     blindUseSummary: counts,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -393,16 +433,23 @@ export async function listOrgSecrets(organizationId: OrganizationId): Promise<Or
     .orderBy(asc(OrgSecretTable.name), asc(OrgSecretTable.id))
 
   const connIds = rows.flatMap((row) => (row.targetConnectionId ? [row.targetConnectionId] : []))
-  const [connNames, counts] = await Promise.all([
+  const ids = rows.map((row) => row.id)
+  const [connNames, counts, lastUsed] = await Promise.all([
     connectionNamesMap(organizationId, connIds),
-    blindUseCountsMap(organizationId, rows.map((row) => row.id)),
+    blindUseCountsMap(organizationId, ids),
+    lastUsedMap(organizationId, ids),
   ])
   return rows.map((row) =>
-    toSummary(row, connNames, counts.get(row.id) ?? { everyone: false, teams: 0, members: 0, agents: 0 }),
+    toSummary(
+      row,
+      connNames,
+      counts.get(row.id) ?? { everyone: false, teams: 0, members: 0, agents: 0 },
+      lastUsed.get(row.id) ?? null,
+    ),
   )
 }
 
-async function readSecretMetadataByIdOrName(
+export async function readSecretMetadataByIdOrName(
   organizationId: OrganizationId,
   idOrName: string,
 ): Promise<SecretMetadataRow | null> {
@@ -569,14 +616,20 @@ export async function getOrgSecretDetail(
 ): Promise<OrgSecretDetail | null> {
   const row = await readSecretMetadataByIdOrName(organizationId, idOrName)
   if (!row) return null
-  const [connNames, counts, blindUse, rules] = await Promise.all([
+  const [connNames, counts, blindUse, rules, lastUsed] = await Promise.all([
     connectionNamesMap(organizationId, row.targetConnectionId ? [row.targetConnectionId] : []),
     blindUseCountsMap(organizationId, [row.id]),
     readBlindUseDetails(organizationId, row.id),
     readSecretRules(organizationId, row.id),
+    lastUsedMap(organizationId, [row.id]),
   ])
   return {
-    secret: toSummary(row, connNames, counts.get(row.id) ?? { everyone: false, teams: 0, members: 0, agents: 0 }),
+    secret: toSummary(
+      row,
+      connNames,
+      counts.get(row.id) ?? { everyone: false, teams: 0, members: 0, agents: 0 },
+      lastUsed.get(row.id) ?? null,
+    ),
     blindUse,
     rules,
   }
@@ -595,6 +648,7 @@ export type CreateOrgSecretInput = {
   headerName?: string
   headerPrefix?: string
   envName?: string
+  loginUsername?: string
   secretValue: string
   allowBlindUse?: {
     everyone?: boolean
@@ -640,6 +694,7 @@ export async function createOrgSecret(
   let headerName: string | null = null
   let headerPrefix: string | null = null
   let envName: string | null = null
+  let loginUsername: string | null = null
   let sshPublicKey: string | null = null
   let sshFingerprint: string | null = null
 
@@ -713,6 +768,19 @@ export async function createOrgSecret(
         },
       }
     }
+  } else if (input.secretType === "web_login") {
+    if (!input.targetHost) {
+      return { ok: false, failure: { status: 400, error: "invalid_request", message: "targetHost is required for web_login secrets." } }
+    }
+    const checkedHost = validateSecretTargetHost(input.targetHost)
+    if (!checkedHost.ok) return { ok: false, failure: { status: 400, error: "invalid_request", message: checkedHost.message } }
+    targetHost = checkedHost.host
+    const checkedUsername = validateSecretLoginUsername(input.loginUsername)
+    if (!checkedUsername.ok) return { ok: false, failure: { status: 400, error: "invalid_request", message: checkedUsername.message } }
+    loginUsername = checkedUsername.username
+    if (/[\r\n]/.test(secretValue)) {
+      return { ok: false, failure: { status: 400, error: "invalid_request", message: "A website password must be on one line." } }
+    }
   } else {
     if (!input.targetCommand) {
       return { ok: false, failure: { status: 400, error: "invalid_request", message: "targetCommand is required for cli_env secrets." } }
@@ -727,7 +795,7 @@ export async function createOrgSecret(
 
   const secretId = createDenTypeId("orgSecret")
   const version = 1
-  const targetKey = targetKeyForSecret({ secretType: input.secretType, targetConnectionId, targetHost, targetCommand })
+  const targetKey = targetKeyForSecret({ secretType: input.secretType, targetConnectionId, targetHost, targetCommand, loginUsername })
   const sealed = sealOrgSecretValue(
     secretValue,
     {
@@ -755,6 +823,7 @@ export async function createOrgSecret(
       header_name: headerName,
       header_prefix: headerPrefix,
       env_name: envName,
+      login_username: loginUsername,
       ssh_public_key: sshPublicKey,
       ssh_fingerprint: sshFingerprint,
       key_provider: sealed.keyProvider,
@@ -1206,9 +1275,9 @@ export async function deleteOrgSecretRule(input: {
   return { ok: true, detail }
 }
 
-type FullSecretRow = typeof OrgSecretTable.$inferSelect
+export type FullSecretRow = typeof OrgSecretTable.$inferSelect
 
-async function memberTeamIds(organizationId: OrganizationId, memberId: MemberId): Promise<TeamId[]> {
+export async function memberTeamIds(organizationId: OrganizationId, memberId: MemberId): Promise<TeamId[]> {
   const rows = await db.$primary
     .select({ teamId: TeamMemberTable.teamId })
     .from(TeamMemberTable)
@@ -1218,6 +1287,161 @@ async function memberTeamIds(organizationId: OrganizationId, memberId: MemberId)
     )
     .where(eq(TeamMemberTable.orgMembershipId, memberId))
   return rows.map((row) => row.teamId)
+}
+
+export type OrgSecretAccess = {
+  effectiveRule: "allow" | "ask"
+  orgOrTeamAsks: boolean
+  effectiveAgentId: AgentId | null
+  actingIsAgent: boolean
+}
+
+export function strongestSecretRule(rules: OrgSecretRuleDecision[]): OrgSecretRuleDecision {
+  if (rules.includes("block")) return "block"
+  if (rules.includes("ask")) return "ask"
+  if (rules.includes("allow")) return "allow"
+  return "ask"
+}
+
+export async function evaluateOrgSecretAccess(input: {
+  organizationId: OrganizationId
+  secretId: SecretId
+  actingMemberId: MemberId
+  agentId?: AgentId | null
+}): Promise<
+  | { ok: true; access: OrgSecretAccess }
+  | { ok: false; denial: "not_allowed" | "blocked"; failure: SecretServiceError }
+> {
+  const [actingMember] = await db.$primary
+    .select({
+      id: MemberTable.id,
+      sponsorMemberId: MemberTable.sponsorMemberId,
+      removedAt: MemberTable.removedAt,
+      isSetupAgent: MemberTable.isSetupAgent,
+    })
+    .from(MemberTable)
+    .where(and(eq(MemberTable.organizationId, input.organizationId), eq(MemberTable.id, input.actingMemberId)))
+    .limit(1)
+  if (!actingMember || actingMember.removedAt !== null || actingMember.isSetupAgent) {
+    return { ok: false, denial: "not_allowed", failure: { status: 403, error: "forbidden", message: "Member is not active in this organization." } }
+  }
+
+  let effectiveAgentId: AgentId | null = input.agentId ?? null
+  let agentMemberId: MemberId | null = null
+  if (actingMember.sponsorMemberId !== null && !effectiveAgentId) {
+    const [agentByMember] = await db.$primary
+      .select({ id: PersonalAgentTable.id, state: PersonalAgentTable.state })
+      .from(PersonalAgentTable)
+      .where(
+        and(
+          eq(PersonalAgentTable.organization_id, input.organizationId),
+          eq(PersonalAgentTable.member_id, actingMember.id),
+        ),
+      )
+      .limit(1)
+    if (!agentByMember || agentByMember.state !== "active") {
+      return { ok: false, denial: "not_allowed", failure: { status: 403, error: "forbidden", message: "Agent is not active." } }
+    }
+    effectiveAgentId = agentByMember.id
+    agentMemberId = actingMember.id
+  } else if (effectiveAgentId) {
+    const [agent] = await db.$primary
+      .select({ id: PersonalAgentTable.id, memberId: PersonalAgentTable.member_id, state: PersonalAgentTable.state })
+      .from(PersonalAgentTable)
+      .where(
+        and(eq(PersonalAgentTable.organization_id, input.organizationId), eq(PersonalAgentTable.id, effectiveAgentId)),
+      )
+      .limit(1)
+    if (!agent || agent.state !== "active" || !agent.memberId) {
+      return { ok: false, denial: "not_allowed", failure: { status: 403, error: "forbidden", message: "This secret is not shared with that agent." } }
+    }
+    agentMemberId = agent.memberId
+  }
+
+  const callerTeams = await memberTeamIds(input.organizationId, input.actingMemberId)
+  const grants = await db.$primary
+    .select({
+      orgWide: OrgSecretGrantTable.org_wide,
+      teamId: OrgSecretGrantTable.team_id,
+      memberId: OrgSecretGrantTable.member_id,
+    })
+    .from(OrgSecretGrantTable)
+    .where(
+      and(eq(OrgSecretGrantTable.organization_id, input.organizationId), eq(OrgSecretGrantTable.secret_id, input.secretId)),
+    )
+
+  const orgWide = grants.some((grant) => grant.orgWide)
+  const teamSet = new Set(grants.flatMap((grant) => (grant.teamId ? [grant.teamId] : [])))
+  const memberSet = new Set(grants.flatMap((grant) => (grant.memberId ? [grant.memberId] : [])))
+
+  const actingAllowed =
+    orgWide ||
+    memberSet.has(input.actingMemberId) ||
+    callerTeams.some((teamId) => teamSet.has(teamId))
+
+  if (!actingAllowed) {
+    return {
+      ok: false,
+      denial: "not_allowed",
+      failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
+    }
+  }
+
+  if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
+    const agentAllowed = orgWide || memberSet.has(agentMemberId)
+    if (!agentAllowed) {
+      return {
+        ok: false,
+        denial: "not_allowed",
+        failure: {
+          status: 403,
+          error: "forbidden",
+          message: "This secret is not shared with that agent. Both the person and the agent must be allowed.",
+        },
+      }
+    }
+  }
+
+  const ruleRows = await db.$primary
+    .select({
+      subjectKind: OrgSecretRuleTable.subject_kind,
+      subjectId: OrgSecretRuleTable.subject_id,
+      rule: OrgSecretRuleTable.rule,
+    })
+    .from(OrgSecretRuleTable)
+    .where(
+      and(eq(OrgSecretRuleTable.organization_id, input.organizationId), eq(OrgSecretRuleTable.secret_id, input.secretId)),
+    )
+
+  const matchingRules = ruleRows.filter((row) => {
+    if (row.subjectKind === "organization") return true
+    if (row.subjectKind === "team") return callerTeams.some((id) => id === row.subjectId)
+    if (row.subjectKind === "member") return row.subjectId === input.actingMemberId
+    if (row.subjectKind === "agent") return effectiveAgentId !== null && row.subjectId === effectiveAgentId
+    return false
+  })
+
+  const orgOrTeamAsks = matchingRules.some(
+    (row) => (row.subjectKind === "organization" || row.subjectKind === "team") && row.rule === "ask",
+  )
+
+  const effectiveRule = strongestSecretRule(matchingRules.map((row) => row.rule))
+  if (effectiveRule === "block") {
+    return {
+      ok: false,
+      denial: "blocked",
+      failure: { status: 403, error: "forbidden", message: "This secret is blocked by an organization, team, member, or agent rule." },
+    }
+  }
+  return {
+    ok: true,
+    access: {
+      effectiveRule,
+      orgOrTeamAsks,
+      effectiveAgentId,
+      actingIsAgent: actingMember.sponsorMemberId !== null,
+    },
+  }
 }
 
 export async function authorizeAndOpenOrgSecret(input: {
@@ -1239,132 +1463,14 @@ export async function authorizeAndOpenOrgSecret(input: {
     }
   }
 
-  const [actingMember] = await db.$primary
-    .select({
-      id: MemberTable.id,
-      sponsorMemberId: MemberTable.sponsorMemberId,
-      removedAt: MemberTable.removedAt,
-      isSetupAgent: MemberTable.isSetupAgent,
-    })
-    .from(MemberTable)
-    .where(and(eq(MemberTable.organizationId, input.organizationId), eq(MemberTable.id, input.actingMemberId)))
-    .limit(1)
-  if (!actingMember || actingMember.removedAt !== null || actingMember.isSetupAgent) {
-    return { ok: false, failure: { status: 403, error: "forbidden", message: "Member is not active in this organization." } }
-  }
-
-  let effectiveAgentId: AgentId | null = input.agentId ?? null
-  let agentMemberId: MemberId | null = null
-  if (actingMember.sponsorMemberId !== null && !effectiveAgentId) {
-    const [agentByMember] = await db.$primary
-      .select({ id: PersonalAgentTable.id, state: PersonalAgentTable.state })
-      .from(PersonalAgentTable)
-      .where(
-        and(
-          eq(PersonalAgentTable.organization_id, input.organizationId),
-          eq(PersonalAgentTable.member_id, actingMember.id),
-        ),
-      )
-      .limit(1)
-    if (!agentByMember || agentByMember.state !== "active") {
-      return { ok: false, failure: { status: 403, error: "forbidden", message: "Agent is not active." } }
-    }
-    effectiveAgentId = agentByMember.id
-    agentMemberId = actingMember.id
-  } else if (effectiveAgentId) {
-    const [agent] = await db.$primary
-      .select({ id: PersonalAgentTable.id, memberId: PersonalAgentTable.member_id, state: PersonalAgentTable.state })
-      .from(PersonalAgentTable)
-      .where(
-        and(eq(PersonalAgentTable.organization_id, input.organizationId), eq(PersonalAgentTable.id, effectiveAgentId)),
-      )
-      .limit(1)
-    if (!agent || agent.state !== "active" || !agent.memberId) {
-      return { ok: false, failure: { status: 403, error: "forbidden", message: "Agent is not allowed blind use of this secret." } }
-    }
-    agentMemberId = agent.memberId
-  }
-
-  const callerTeams = await memberTeamIds(input.organizationId, input.actingMemberId)
-  const grants = await db.$primary
-    .select({
-      orgWide: OrgSecretGrantTable.org_wide,
-      teamId: OrgSecretGrantTable.team_id,
-      memberId: OrgSecretGrantTable.member_id,
-    })
-    .from(OrgSecretGrantTable)
-    .where(
-      and(eq(OrgSecretGrantTable.organization_id, input.organizationId), eq(OrgSecretGrantTable.secret_id, input.secret.id)),
-    )
-
-  const orgWide = grants.some((grant) => grant.orgWide)
-  const teamSet = new Set(grants.flatMap((grant) => (grant.teamId ? [grant.teamId] : [])))
-  const memberSet = new Set(grants.flatMap((grant) => (grant.memberId ? [grant.memberId] : [])))
-
-  const actingAllowed =
-    orgWide ||
-    memberSet.has(input.actingMemberId) ||
-    callerTeams.some((teamId) => teamSet.has(teamId))
-
-  if (!actingAllowed) {
-    return {
-      ok: false,
-      failure: { status: 403, error: "forbidden", message: "You are not allowed blind use of this secret." },
-    }
-  }
-
-  if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
-    const agentAllowed = orgWide || memberSet.has(agentMemberId)
-    if (!agentAllowed) {
-      return {
-        ok: false,
-        failure: {
-          status: 403,
-          error: "forbidden",
-          message: "This agent is not allowed blind use of this secret (both the person and the agent must be allowed).",
-        },
-      }
-    }
-  }
-
-  const ruleRows = await db.$primary
-    .select({
-      subjectKind: OrgSecretRuleTable.subject_kind,
-      subjectId: OrgSecretRuleTable.subject_id,
-      rule: OrgSecretRuleTable.rule,
-    })
-    .from(OrgSecretRuleTable)
-    .where(
-      and(eq(OrgSecretRuleTable.organization_id, input.organizationId), eq(OrgSecretRuleTable.secret_id, input.secret.id)),
-    )
-
-  const matchingRules = ruleRows.filter((row) => {
-    if (row.subjectKind === "organization") return true
-    if (row.subjectKind === "team") return callerTeams.some((id) => id === row.subjectId)
-    if (row.subjectKind === "member") return row.subjectId === input.actingMemberId
-    if (row.subjectKind === "agent") return effectiveAgentId !== null && row.subjectId === effectiveAgentId
-    return false
+  const evaluated = await evaluateOrgSecretAccess({
+    organizationId: input.organizationId,
+    secretId: input.secret.id,
+    actingMemberId: input.actingMemberId,
+    agentId: input.agentId,
   })
-
-  const orgOrTeamAsks = matchingRules.some(
-    (row) => (row.subjectKind === "organization" || row.subjectKind === "team") && row.rule === "ask",
-  )
-
-  let effectiveRule: OrgSecretRuleDecision = "ask"
-  if (matchingRules.some((row) => row.rule === "block")) {
-    effectiveRule = "block"
-  } else if (matchingRules.some((row) => row.rule === "ask")) {
-    effectiveRule = "ask"
-  } else if (matchingRules.some((row) => row.rule === "allow")) {
-    effectiveRule = "allow"
-  }
-
-  if (effectiveRule === "block") {
-    return {
-      ok: false,
-      failure: { status: 403, error: "forbidden", message: "This secret is blocked by an organization, team, member, or agent rule." },
-    }
-  }
+  if (!evaluated.ok) return { ok: false, failure: evaluated.failure }
+  const { effectiveRule, orgOrTeamAsks, effectiveAgentId, actingIsAgent } = evaluated.access
 
   if (effectiveRule === "ask") {
     if (!input.approval) {
@@ -1377,7 +1483,7 @@ export async function authorizeAndOpenOrgSecret(input: {
         },
       }
     }
-    if (input.approval === "always" && !orgOrTeamAsks && actingMember.sponsorMemberId === null) {
+    if (input.approval === "always" && !orgOrTeamAsks && !actingIsAgent) {
       await setOrgSecretRule({
         organizationId: input.organizationId,
         secretIdOrName: input.secret.id,
@@ -1394,6 +1500,7 @@ export async function authorizeAndOpenOrgSecret(input: {
     targetConnectionId: input.secret.target_connection_id,
     targetHost: input.secret.target_host,
     targetCommand: input.secret.target_command,
+    loginUsername: input.secret.login_username,
   })
 
   const keyProvider: SecretKeyProvider =
@@ -1436,7 +1543,7 @@ export async function authorizeAndOpenOrgSecret(input: {
   }
 }
 
-async function readFullSecretByIdOrName(organizationId: OrganizationId, idOrName: string): Promise<FullSecretRow | null> {
+export async function readFullSecretByIdOrName(organizationId: OrganizationId, idOrName: string): Promise<FullSecretRow | null> {
   const meta = await readSecretMetadataByIdOrName(organizationId, idOrName)
   if (!meta) return null
   const [full] = await db.$primary
@@ -1567,6 +1674,18 @@ export async function signSshChallengeWithOrgSecret(input: {
   })
   if (!opened.ok) return opened
 
+  await recordOrgSecretUse({
+    organizationId: input.organizationId,
+    secretId: secret.id,
+    secretName: secret.name,
+    secretType: secret.secret_type,
+    memberId: input.actingMemberId,
+    agentId: input.agentId,
+    surface: input.surface,
+    target: `ssh://${secret.target_host ?? ""}`,
+    outcome: "released",
+    approval: input.approval ?? null,
+  })
   const signed = signSshChallenge(opened.plaintext, challenge)
   return {
     ok: true,
@@ -1659,6 +1778,18 @@ export async function brokerHttpRequestWithOrgSecret(input: {
   })
   if (!opened.ok) return opened
 
+  await recordOrgSecretUse({
+    organizationId: input.organizationId,
+    secretId: secret.id,
+    secretName: secret.name,
+    secretType: secret.secret_type,
+    memberId: input.actingMemberId,
+    agentId: input.agentId,
+    surface: input.surface,
+    target: parsedUrl.origin,
+    outcome: "released",
+    approval: input.approval ?? null,
+  })
   const outboundHeaders = new Headers()
   for (const [k, v] of Object.entries(input.headers ?? {})) {
     const checked = validateSecretHeaderName(k)
