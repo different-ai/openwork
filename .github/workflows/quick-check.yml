@@ -334,6 +334,7 @@ jobs:
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
           apps/desktop/electron/session-runner-computer-requests.test.mjs
+          apps/desktop/electron/computer-local-diagnostics.test.mjs
 
   windows-registry-contract:
     name: Native Windows update registry contract

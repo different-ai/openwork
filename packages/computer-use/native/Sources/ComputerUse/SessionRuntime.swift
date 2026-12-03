@@ -253,7 +253,7 @@ final class SessionRuntime {
             session?.realInput = mode == .control && InputDelivery.needsRealInput(bundleID: appID,
                 info: installed.flatMap { Bundle(url: $0)?.infoDictionary } ?? [:], frameworks: frameworks)
             lease = reservation
-            Diagnostics.emit(.sessionOpen, [.mode: .mode(mode), .delivery: .delivery(delivery), .followed: .flag(followed)])
+            Diagnostics.emit(.sessionOpen, [.mode: .mode(mode), .delivery: .delivery(delivery)])
             controls.show(app: identity, target: target, mode: mode, purpose: purpose, background: background)
             if mode == .control, !background, let current = session {
                 // Initial focus is technical startup, never a human pause/Continue flow.

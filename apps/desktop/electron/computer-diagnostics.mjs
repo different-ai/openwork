@@ -22,7 +22,7 @@ export function computerDiagnosticVocabulary(tools) {
     // Lines on the helper's stderr that were not one of its events. Only counted.
     "helper.unread": { conn, lines: count },
     "helper.start": { conn },
-    "session.open": { conn, mode: oneOf("observe", "assist", "control"), delivery: oneOf("background", "foreground"), followed: flag },
+    "session.open": { conn, mode: oneOf("observe", "assist", "control"), delivery: oneOf("background", "foreground") },
     "session.close": { conn, by_person: flag },
     "watch.start": { conn },
     "watch.stop": { conn },

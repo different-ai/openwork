@@ -16,7 +16,7 @@ enum Diagnostics {
     }
 
     enum Field: String, CaseIterable {
-        case mode, delivery, followed
+        case mode, delivery
         case byPerson = "by_person"
         case windowMs = "window_ms"
         case frames

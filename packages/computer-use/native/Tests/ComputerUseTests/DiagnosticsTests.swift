@@ -8,8 +8,8 @@ final class DiagnosticsTests: XCTestCase {
     }
 
     func testALineIsOneEventWithNumbersBooleansAndFixedLabels() {
-        XCTAssertEqual(text(.sessionOpen, [.mode: .mode(.control), .delivery: .delivery(.background), .followed: .flag(true)]),
-            "{\"e\":\"session.open\",\"f\":{\"delivery\":\"background\",\"followed\":true,\"mode\":\"control\"}}\n")
+        XCTAssertEqual(text(.sessionOpen, [.mode: .mode(.control), .delivery: .delivery(.background)]),
+            "{\"e\":\"session.open\",\"f\":{\"delivery\":\"background\",\"mode\":\"control\"}}\n")
         XCTAssertEqual(text(.watchStart), "{\"e\":\"watch.start\",\"f\":{}}\n")
         XCTAssertEqual(text(.watchDrop, [.count: .count(-4)]), "{\"e\":\"watch.drop\",\"f\":{\"count\":0}}\n", "a count is never negative")
     }
