@@ -65,7 +65,7 @@ import { SkillTool } from "@/components/tools/skill"
 import { TodoWriteTool } from "@/components/tools/todowrite"
 import { WebfetchTool } from "@/components/tools/webfetch"
 import { WebsearchTool } from "@/components/tools/websearch"
-import { useMessageList, useSessionErrorMessage } from "@/components/chat/message-list-provider"
+import { useMessageList, useSessionErrorMessage, type MessageCopyRequest } from "@/components/chat/message-list-provider"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { useSessionReferencesMaybe, type SessionReferences } from "@/components/chat/session-reference-context"
 import { SessionReferenceLink } from "@/components/chat/session-reference-link"
@@ -183,6 +183,7 @@ const NO_PINNED_PROPOSALS: ReadonlySet<string> = new Set()
 const PinnedAutomationProposalsContext = React.createContext<ReadonlySet<string>>(NO_PINNED_PROPOSALS)
 const ParentRunActiveContext = React.createContext(true)
 const ComputerHistoryContext = React.createContext<ComputerHistory | null>(null)
+const RenderedReplyProseContext = React.createContext<Map<HTMLElement, string> | null>(null)
 
 function MessageTimestamp({ message, className }: { message: UIMessage; className?: string }) {
   const created = getMessageCreated(message)
@@ -645,6 +646,39 @@ function CopyMessageButton({ messages }: CopyMessageButtonProps) {
   )
 }
 
+function renderedAssistantProseSource(
+  messages: readonly UIMessage[],
+  computerHistory: ComputerHistory | null,
+  showThinking: boolean,
+): string {
+  return messages.flatMap((message) => {
+    if (message.role !== "assistant" || isSessionErrorMessage(message)) {
+      return message.parts.flatMap((part) => part.type === "text" && part.text.trim() ? [part.text] : [])
+    }
+    return getAssistantRenderGroups(withoutComputerHistory(message.parts, computerHistory), showThinking)
+      .flatMap((group) => group.kind === "text" && group.text.trim() ? [group.text] : [])
+  }).join("")
+}
+
+function createReplyCopyRequest(
+  items: readonly UIMessageWithIndex[],
+  markdown: string,
+  enabled: boolean,
+  prose: Map<HTMLElement, string> | null,
+  computerHistory: ComputerHistory | null,
+  showThinking: boolean,
+): MessageCopyRequest {
+  const messages = items.map((item) => item.message)
+  return {
+    markdown,
+    source: renderedAssistantProseSource(messages, computerHistory, showThinking),
+    enabled,
+    getProse: messages.every((message) => message.role === "assistant") && prose
+      ? () => [...prose].map(([element, source]) => ({ element, source }))
+      : undefined,
+  }
+}
+
 type AssistantMessageProps = {
   message: UIMessage
   isLastMessage: boolean
@@ -655,8 +689,14 @@ type AssistantMessageProps = {
 
 const AssistantMessage = React.memo(
   ({ message, isStreaming, hideReasoning }: AssistantMessageProps) => {
-    const { showThinking, highlightQuery, onRunCommand, assistantBubbles } = useMessageList()
+    const { showThinking, highlightQuery, onRunCommand, assistantBubbles, portableReplyCopy } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
+    const renderedProse = React.useContext(RenderedReplyProseContext)
+    const registerRenderedMarkdown = React.useCallback((element: HTMLElement, source: string) => {
+      if (!renderedProse) return
+      renderedProse.set(element, source)
+      return () => { renderedProse.delete(element) }
+    }, [renderedProse])
     const assistantRenderGroups = React.useMemo(
       () => {
         const groups = getAssistantRenderGroups(withoutComputerHistory(message.parts, computerHistory), showThinking)
@@ -671,11 +711,18 @@ const AssistantMessage = React.memo(
         data-message-id={message.id}
         data-message-role={message.role}
       >
-        <div className="group flex w-full flex-col gap-0 space-y-2">
+        <div
+          className="group flex w-full flex-col gap-0 space-y-2"
+          onCopy={portableReplyCopy?.enabled ? (event) => {
+            if (portableReplyCopy.copySelection(event.nativeEvent, event.currentTarget, true)) {
+              portableReplyCopy.onPortableCopy?.()
+            }
+          } : undefined}
+        >
           {assistantRenderGroups.map((group, index) => {
             if (group.kind === "text") {
               return (
-                <div key={`text-${index}`} className="flex min-w-0 items-start gap-2">
+                <div key={`text-${index}`} data-assistant-reply-prose="" className="flex min-w-0 items-start gap-2">
                   <MessageContent
                     className={assistantBubbles
                       ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
@@ -684,6 +731,7 @@ const AssistantMessage = React.memo(
                     sessionReferences
                     githubReferences
                     onRunCommand={onRunCommand}
+                    onRenderedMarkdown={portableReplyCopy?.enabled && renderedProse ? registerRenderedMarkdown : undefined}
                     isStreaming={isStreaming}
                     highlightQuery={highlightQuery}
                   >
@@ -1474,7 +1522,8 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal } = useMessageList()
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy } = useMessageList()
+  const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
   const newestAppCalls = React.useMemo(() => new Set(newestAppCallIds.split("\n")), [newestAppCallIds])
   const lastItem = items[items.length - 1]
@@ -1513,10 +1562,13 @@ function MessageGroup({
   const renderableItems = getRenderableMessages(items)
   const lastTextMessage = items.findLast(item => getLastTextPart(item.message))
   const replyText = getMessagesText(renderableItems.map((item) => item.message))
+  const copyRequest = createReplyCopyRequest(items, replyText, Boolean(portableReplyCopy?.enabled), renderedProse, computerHistory, showThinking)
   const replyMenuActions: MenuAction[] = []
   if (lastTextMessage && !isStreaming) {
     if (replyText) replyMenuActions.push(
-      { type: "item", id: "copy", label: "Copy", icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(replyText) },
+      ...(portableReplyCopy
+        ? portableReplyCopy.menuActions(copyRequest)
+        : [{ type: "item" as const, id: "copy", label: "Copy", icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(replyText) }]),
     )
     if (lastRealItem && onForkAtMessage) replyMenuActions.push(
       { type: "item", id: "branch", label: forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat", icon: <Split className="size-4 rotate-90" />, disabled: Boolean(forkingMessageId), onSelect: () => onForkAtMessage(lastRealItem.message.id) },
@@ -1672,11 +1724,22 @@ function MessageGroup({
       <PinnedAutomationProposalsContext.Provider value={pinnedProposalIds}>
       <ConnectionCardPartsContext.Provider value={connectionCardParts}>
       <ComputerHistoryContext.Provider value={computerHistory}>
+      <RenderedReplyProseContext.Provider value={renderedProse}>
       <ActionContextMenu
         actions={replyMenuActions}
         contentClassName="w-56"
         className="!select-text"
-        render={<div className="flex flex-col gap-2 group/message-group !select-text" style={{ userSelect: "text" }} />}
+        render={(
+          <div
+            className="flex flex-col gap-2 group/message-group !select-text"
+            style={{ userSelect: "text" }}
+            onCopy={portableReplyCopy?.enabled ? (event) => {
+              if (portableReplyCopy.copySelection(event.nativeEvent, event.currentTarget, true, [...renderedProse.keys()])) {
+                portableReplyCopy.onPortableCopy?.()
+              }
+            } : undefined}
+          />
+        )}
       >
       {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
@@ -1737,7 +1800,7 @@ function MessageGroup({
         <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-2 md:px-8">
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
-            <CopyMessageButton messages={renderableItems.map((item) => item.message)} />
+            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
@@ -1771,6 +1834,7 @@ function MessageGroup({
         </div>
       )}
       </ActionContextMenu>
+      </RenderedReplyProseContext.Provider>
       </ComputerHistoryContext.Provider>
       </ConnectionCardPartsContext.Provider>
       </PinnedAutomationProposalsContext.Provider>
