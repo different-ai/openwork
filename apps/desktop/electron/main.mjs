@@ -283,7 +283,7 @@ const computerControl = createComputerControl({
     return real === folder && (await lstat(folder)).isDirectory() ? real : null;
   },
   // Where computer steps spend their time: on this computer, or waiting for the model.
-  onTiming: (_sessionId, step) => console.info(`[computer] ${step.name} computer ${Math.round(step.computerMs)} ms${step.modelMs === undefined ? "" : ` · model ${Math.round(step.modelMs)} ms`}${step.followed === undefined ? "" : step.followed ? " · in view" : " · background"}`),
+  onTiming: (_sessionId, step) => console.info(`[computer] ${step.name} computer ${Math.round(step.computerMs)} ms${step.modelMs === undefined ? "" : ` · model ${Math.round(step.modelMs)} ms`}`),
   runProgram: async (request, host, signal) => (await import("@openwork/computer-use/runtime")).runComputerProgram(request, host, signal),
   browserTask: (request, options) => browserPanel?.browserTask(request, options) ?? Promise.resolve({ ok: false, code: "browser_unavailable" }),
   readRemoteFeatureEnabled: async () => true,
@@ -2366,10 +2366,6 @@ const desktopCommandHandlers = {
   "computerPresentation": async (event, sessionId, visible) => {
       assertComputerSender(event);
       return computerControl.presentation({ sessionId: String(sessionId ?? ""), visible: visible === true });
-  },
-  "computerFollow": async (event, sessionId, watching) => {
-      assertComputerSender(event);
-      computerControl.follow({ sessionId: String(sessionId ?? ""), watching: watching === true });
   },
   "computerInteract": async (event, input) => {
       assertComputerSender(event);

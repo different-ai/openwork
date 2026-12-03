@@ -602,6 +602,10 @@ enum Action {
     var requiresControl: Bool {
         switch self { case .press, .setValue, .wait, .menu, .saveImage, .focus, .expect: return false; default: return true }
     }
+    /// A key with Command held, which an app may list as a menu command.
+    var isCommandKey: Bool {
+        if case .key(_, let flags) = self { return flags.contains(.maskCommand) }; return false
+    }
     var usesCoordinates: Bool {
         switch self { case .move, .click, .scroll, .drag, .rightClick, .hold: return true; default: return false }
     }
@@ -1102,24 +1106,17 @@ enum SharedDesktop {
     }
     static let contested = UseError("focus_contested", "Another window keeps coming to the front, so nothing more was sent. Observe again in a few seconds.", next: "observe")
 
-    /// The app the agent took the front from, and when it gets it back. Taken from OpenWork
-    /// itself (`host`), the front stays with the agent's window between steps: the person
-    /// handed over the task and is watching, so the screen does not flick back and forth.
-    /// Taken from another app, or once something else came to the front while the agent
-    /// worked (the person went back to the chat or to their work), each moment gives the
-    /// front back as soon as it ends, for the rest of the session. Taken from someone
-    /// writing in a field, OpenWork's composer included, it goes back the moment the
-    /// step ends (`immediate`), and every later moment hands back too.
+    /// The app the agent took the front from, and when it gets it back. The agent works in the
+    /// background, so a step that needs the front gives it back as soon as its moment ends,
+    /// OpenWork included. Taken from someone writing in a field, OpenWork's composer included,
+    /// it goes back the moment the step ends (`immediate`).
     struct HandBack {
         private(set) var pid: pid_t?
         private(set) var takenAt: TimeInterval?
-        /// Whether each moment ends by giving the front back.
-        private(set) var eachMoment = false
         /// This moment ends by giving the front back at once, not after `handBackDelay`.
         private(set) var immediate = false
         /// The person's focus was in a text field when the front was taken.
         private(set) var fromField = false
-        private var held = false
         private var newMoment = false
         /// Each call is a new moment. A front held between moments that something else
         /// took since (the person went back to the chat) is a new take, from where they are now.
@@ -1129,12 +1126,10 @@ enum SharedDesktop {
         /// The first app in front wins: one moment can raise the target more than once.
         /// `typing`: the person was writing in a field (`personTyping`) during this moment's
         /// wait. `inField`: their focus was in a text field, typing or not.
-        mutating func record(frontmost: pid_t?, target: pid_t, own: pid_t, host: pid_t, at now: TimeInterval,
+        mutating func record(frontmost: pid_t?, target: pid_t, own: pid_t, at now: TimeInterval,
             typing: Bool = false, inField: Bool = false) {
             guard let frontmost, frontmost != target, frontmost != own else { return }
-            if held || frontmost != host || typing { eachMoment = true }
             if typing { immediate = true }
-            held = true
             guard takesAnew else { return }
             newMoment = false
             pid = frontmost; takenAt = now; fromField = inField || typing
@@ -1154,11 +1149,10 @@ enum SharedDesktop {
         /// for their field hand it back at once.
         mutating func interrupted(clicked: Bool) {
             guard !clicked, fromField, pid != nil else { forget(); return }
-            immediate = true; eachMoment = true
+            immediate = true
         }
         mutating func forget() { pid = nil; takenAt = nil; immediate = false; fromField = false }
-        /// A new session starts by keeping the front again.
-        mutating func reset() { forget(); eachMoment = false; held = false }
+        mutating func reset() { forget(); newMoment = false }
     }
 
     /// A window in front of the selected one is the person or another app at work,
@@ -1572,6 +1566,14 @@ struct BatchProgress {
         result["outcome_verified"] = false
         return result
     }
+}
+
+/// The in-chat live view of the session's window.
+enum LiveView {
+    /// Time between frames.
+    static let interval: TimeInterval = 0.125
+    /// The oldest read whose protected fields a frame is masked with.
+    static let maskAge: TimeInterval = 1
 }
 
 // A display-only heartbeat, never an actionable observation or an idle renewal.

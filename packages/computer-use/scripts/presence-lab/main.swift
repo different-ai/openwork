@@ -41,14 +41,24 @@ func presence() -> (overlay: Int?, pill: Int?, order: [Listed]) {
 
 func describe(_ order: [Listed], around index: Int?) -> String {
     guard let index else { return "not on screen" }
-    return order[max(0, index - 2)...min(order.count - 1, index + 2)].map { "\($0.name)#\($0.id)" }.joined(separator: " > ")
+    return order[max(0, index - 2)...min(order.count - 1, index + 2)].map { "\($0.name)#\($0.id)@\($0.layer)" }.joined(separator: " > ")
 }
 
-/// Presence sits right above `anchor`: the overlay, then the pill on top.
-func expectAbove(_ anchor: CGWindowID, _ label: String) {
-    let (overlay, pill, order) = presence()
-    guard let target = order.firstIndex(where: { $0.id == anchor }) else { check(label, false, "window \(anchor) is not on screen"); return }
-    check(label, overlay == target - 1 && pill == target - 2, describe(order, around: target))
+/// Presence sits right above `anchor` and the app's windows over it: the overlay, then the pill on top. Allows two ticks for a
+/// window that just appeared or moved.
+func expectAbove(_ anchor: CGWindowID, _ label: String) async {
+    var detail = ""
+    for _ in 0..<3 {
+        let (overlay, pill, order) = presence()
+        guard let target = order.firstIndex(where: { $0.id == anchor }) else { detail = "window \(anchor) is not on screen"; break }
+        detail = describe(order, around: target)
+        // The app's own windows macOS keeps over its window (child windows) count as the window.
+        var top = target
+        while top > 0, order[top - 1].pid == order[target].pid, order[top - 1].layer == order[target].layer { top -= 1 }
+        if overlay == top - 1 && pill == top - 2 { check(label, true, detail); return }
+        await settle(PresenceStack.interval)
+    }
+    check(label, false, detail)
 }
 
 MainActor.assumeIsolated {
@@ -65,7 +75,7 @@ MainActor.assumeIsolated {
     Task { @MainActor in
         cursor.begin(windowFrame: target.bounds, windowID: target.id, appName: target.name, purpose: "Checking presence")
         await settle(0.5)
-        expectAbove(target.id, "presence starts right above the window")
+        await expectAbove(target.id, "presence starts right above the window")
 
         // Someone else's app in front: it covers presence as it covers the window.
         if let other = listed().first(where: { $0.pid != app.processIdentifier && $0.pid != me && $0.layer == 0 && $0.bounds.width > 100 }),
@@ -75,7 +85,7 @@ MainActor.assumeIsolated {
             let (overlay, _, order) = presence()
             let front = order.firstIndex { $0.id == other.id }
             check("\(other.name) brought forward covers presence", front != nil && overlay != nil && front! < overlay!, describe(order, around: overlay))
-            expectAbove(target.id, "presence stays right above the window under \(other.name)")
+            await expectAbove(target.id, "presence stays right above the window under \(other.name)")
         } else {
             print("SKIP  no other app window on screen to bring forward")
         }
@@ -83,7 +93,7 @@ MainActor.assumeIsolated {
         // The agent's app comes forward: presence follows within one tick, not seconds later.
         app.activate(options: [])
         await settle(PresenceStack.interval * 2.5)
-        expectAbove(target.id, "presence follows the window when its app comes forward")
+        await expectAbove(target.id, "presence follows the window when its app comes forward")
 
         // Clicks land where the cursor goes.
         for step in 0..<3 {
@@ -97,12 +107,14 @@ MainActor.assumeIsolated {
         await settle(0.3)
         let gone = presence()
         check("a closed window takes presence off screen", gone.overlay == nil, describe(gone.order, around: gone.overlay))
-        check("the pill stays in front while the window is gone", gone.pill == 0, describe(gone.order, around: gone.pill))
+        // Above every app window; system windows (menu bar, notifications) may still be above it.
+        let frontApp = gone.order.firstIndex { $0.layer <= Int(CGWindowLevelForKey(.statusWindow)) && $0.pid != me }
+        check("the pill stays in front while the window is gone", gone.pill != nil && frontApp.map { gone.pill! < $0 } ?? true, describe(gone.order, around: gone.pill))
 
         // Back to the window.
         cursor.retarget(windowFrame: target.bounds, windowID: target.id, anchor: target.id)
         await settle(0.3)
-        expectAbove(target.id, "presence comes back right above the window")
+        await expectAbove(target.id, "presence comes back right above the window")
 
         cursor.end(finished: true)
         let ended = Date()

@@ -113,12 +113,12 @@ final class SessionControls: NSObject {
     }
     func frame(_ data: Data, width: Int, height: Int, capturedAt: Int64) {
         guard Self.embedded, Self.active === self, hostState["phase"] as? String == "working",
-              MCPOutput.shared.canSendFrame, ProcessInfo.processInfo.systemUptime - lastFrameAt >= 0.2 else { return }
+              MCPOutput.shared.canSendFrame, ProcessInfo.processInfo.systemUptime - lastFrameAt >= LiveView.interval * 0.8 else { return }
         lastFrameAt = ProcessInfo.processInfo.systemUptime
         frameSequence += 1
         MCPOutput.shared.send(["jsonrpc": "2.0", "method": "openwork/ui", "params": [
             "kind": "frame", "id": hostID, "sequence": frameSequence, "capturedAt": capturedAt,
-            "width": width, "height": height, "mimeType": "image/png", "data": data.base64EncodedString()
+            "width": width, "height": height, "mimeType": "image/jpeg", "data": data.base64EncodedString()
         ]], frame: true)
     }
     func inputFeedback(_ feedback: InputFeedback) {
@@ -142,15 +142,8 @@ final class SessionControls: NSObject {
         case "takeover":
             onPause?("You have control. Click Continue when you are ready.")
         case "watch":
-            // `visible`: the live view shows frames. `following`: this chat is on screen in
-            // OpenWork; `beside`: its window may go beside OpenWork. Each is optional.
-            let values = Arguments(values: value)
-            if value["visible"] != nil, let visible = try? values.bool("visible", default: false) { onWatch?(visible) }
-            // `stage_count` and `stage_slot`: the window's tile while several agents work in view.
-            if value["following"] != nil, let following = try? values.bool("following", default: false) {
-                let stage: StageSlot?? = value["stage_count"] == nil ? nil : .some((try? StageSlot.parse(values)) ?? nil)
-                onFollow?(following, value["beside"] == nil ? nil : try? values.bool("beside", default: true), stage)
-            }
+            // `visible`: the live view shows frames.
+            if value["visible"] != nil, let visible = try? Arguments(values: value).bool("visible", default: false) { onWatch?(visible) }
         case "stop": onStop?()
         // Embedded sessions show no native panel; "hide"/"show" are accepted and ignored.
         default: break
@@ -205,7 +198,6 @@ final class SessionControls: NSObject {
     var onStop: (() -> Void)?
     var onTick: (() -> Void)?
     var onWatch: ((Bool) -> Void)?
-    var onFollow: ((Bool, Bool?, StageSlot??) -> Void)?
     var isPaused = false
 
     func show(app: AppIdentity, target: WindowTarget, mode: AccessMode, purpose: String, background: Bool = false) {

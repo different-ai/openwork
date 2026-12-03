@@ -110,6 +110,7 @@ enum PresenceStack {
 
     struct Entry: Equatable {
         let id: CGWindowID
+        let pid: pid_t
         let layer: Int
         let bounds: CGRect
     }
@@ -128,19 +129,23 @@ enum PresenceStack {
     static func onScreen() -> [Entry] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { info in
-            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                   let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
-            return Entry(id: id, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds)
+            return Entry(id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds)
         }
     }
 
     /// nil while `window` is not on screen. `anchor` falls back to `window` when it is gone.
+    /// The app's own windows right over the anchor, such as child windows macOS keeps with it,
+    /// count as the anchor: presence settles above them.
     static func plan(windows: [Entry], window: CGWindowID, anchor: CGWindowID, overlay: CGWindowID, pill: CGWindowID?) -> Plan? {
         guard let framed = windows.firstIndex(where: { $0.id == window }) else { return nil }
         let under = windows.firstIndex(where: { $0.id == anchor }) ?? framed
+        var top = under
+        while top > 0, windows[top - 1].pid == windows[under].pid, windows[top - 1].layer == windows[under].layer { top -= 1 }
         let mine = windows.firstIndex { $0.id == overlay }
         let badge = pill.flatMap { id in windows.firstIndex { $0.id == id } }
-        let settled = mine == under - 1 && (pill == nil || badge == under - 2)
+        let settled = mine == top - 1 && (pill == nil || badge == top - 2)
         return Plan(frame: windows[framed].bounds, anchor: windows[under].id, level: windows[under].layer, restack: !settled)
     }
 }
