@@ -447,6 +447,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/orgs/invitations/preview",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       security: [],
       summary: "Preview organization invitation",
@@ -476,6 +477,8 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/orgs/invitations/accept",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Invitations"],
       security: [{ bearerAuth: [] }],
       summary: "Accept organization invitation",
@@ -578,6 +581,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Update organization",
       description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs.",
@@ -696,6 +700,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   )
 
   app.get("/v1/org/sandbox-status", describeRoute({
+    "x-mcp": true,
     tags: ["Organizations"], summary: "Get the current organization's sandbox trial status",
     description: "Returns the sandbox lifecycle state for the signed-in member. A null state means the organization has no sandbox notice.",
     responses: {
@@ -715,6 +720,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get active organization",
       description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships.",

@@ -76,6 +76,7 @@ export function registerOrgMcpAppStorageRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/mcp-apps/:appId/storage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Artifacts"],
       summary: "Read an artifact's saved data summary",
       description: "Returns artifact storage usage and limits for an active or archived artifact. Counts include personal and shared rows; no row contents are returned.",
@@ -109,6 +110,7 @@ export function registerOrgMcpAppStorageRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/mcp-apps/:appId/storage/export",
     describeRoute({
+      "x-mcp": false,
       tags: ["Artifacts"],
       summary: "Export an artifact's saved data",
       description: "Downloads the organization's saved data, including personal rows belonging to all members. SQLite includes the entire database. CSV downloads one declared collection or a former collection that still has rows.",

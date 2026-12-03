@@ -192,6 +192,7 @@ export function registerMeAgentRoutes<T extends { Variables: AuthContextVariable
   app.get(
     "/v1/me/agent",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get my agent",
       description:
@@ -216,6 +217,7 @@ export function registerMeAgentRoutes<T extends { Variables: AuthContextVariable
   app.get(
     "/v1/me/agent/checks",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "List my agent's checks",
       description:
@@ -296,6 +298,7 @@ export function registerMeAgentRoutes<T extends { Variables: AuthContextVariable
   app.put(
     "/v1/me/agent",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Change my agent",
       description:

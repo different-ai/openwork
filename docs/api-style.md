@@ -98,6 +98,19 @@ covered by `test/route-guard-policy.test.ts` and
 `test/route-access-policy.test.ts`; the OpenAPI declaration must describe them,
 never replace them.
 
+### MCP exposure
+
+Set `"x-mcp": true` to expose an operation to MCP or `"x-mcp": false` to keep it
+out. An optional `"x-mcp-reason"` string can explain the decision.
+TypeScript leaves `x-mcp` optional, but Spectral (`ow-operation-x-mcp`) and
+`test/api/mcp-policy.api.test.ts` enforce explicit declarations on the published
+and full live contracts respectively, so routes that refuse MCP inline or in
+wildcard middleware must still declare `"x-mcp": false`.
+
+Keep session-only routes and routes that require private secret input out of
+MCP. For an MCP mutation in a new OpenWork domain, classify the domain in
+`src/personal-agents/openwork-operation-policy.ts`.
+
 ### Responses
 
 - Document every status the handler and its guards can produce. Protected

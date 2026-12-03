@@ -158,6 +158,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/mcp-connections/:connectionId/slack-assistant",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Read Slack assistant setup",
       description:
@@ -198,6 +199,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.put(
     "/v1/mcp-connections/:connectionId/slack-assistant",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Configure Slack assistant installation",
       description:
@@ -261,6 +263,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/mcp-connections/:connectionId/slack-assistant/install",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Start Slack bot installation",
       description:
@@ -307,6 +310,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/integrations/slack/oauth/callback",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Complete Slack bot installation",
       description:
@@ -406,6 +410,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/integrations/slack/:connectionId/events",
     describeRoute({
+      "x-mcp": false,
       tags: ["Webhooks"],
       summary: "Receive signed Slack assistant events",
       description:
@@ -487,6 +492,7 @@ export function registerSlackAssistantRoutes<T extends { Variables: OrgRouteVari
     app.post(
       `/v1/integrations/slack/:connectionId/${action}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["Webhooks"],
         summary: `Receive Slack ${action}`,
         description:
