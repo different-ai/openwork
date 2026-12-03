@@ -177,6 +177,21 @@ export function AgentDesktopChrome({
           <Plus />
         </IconButton>
       ) : null}
+      {chrome.stopping || (running && chrome.stop) ? (
+        <IconButton
+          label={chrome.stopping ? t("agents.desktop_stopping") : t("agents.desktop_stop")}
+          onClick={() => chrome.stop?.()}
+          disabled={chrome.stopping}
+          data-agent-desktop-stop=""
+        >
+          {chrome.stopping ? <Loader2 className="animate-spin" /> : <Square />}
+        </IconButton>
+      ) : null}
+      {titlebar ? null : (
+        <IconButton label={t("agents.desktop_close")} onClick={onClose}>
+          <X />
+        </IconButton>
+      )}
     </>
   );
   return (
@@ -184,55 +199,45 @@ export function AgentDesktopChrome({
       {tabsHost ? createPortal(tabs, tabsHost) : (
         <div data-agent-desktop-tabs="" className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2">{tabs}</div>
       )}
-      <SidePaneToolbar data-agent-desktop-toolbar="">
-        {browser ? (
-          <>
-            <IconButton label={t("agents.desktop_back")} onClick={() => browser.history("back")} disabled={!browser.canGoBack}>
-              <ArrowLeft />
-            </IconButton>
-            <IconButton label={t("agents.desktop_forward")} onClick={() => browser.history("forward")} disabled={!browser.canGoForward}>
-              <ArrowRight />
-            </IconButton>
-            <IconButton label={t("agents.desktop_reload")} onClick={() => browser.history("reload")} disabled={!chrome.connected}>
-              {browser.loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
-            </IconButton>
-            <AddressBar browser={browser} />
-          </>
-        ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-2 px-1 text-sm text-muted-foreground">
-            {chrome.view === "browser" ? <Globe className="size-4 shrink-0" aria-hidden /> : <Monitor className="size-4 shrink-0" aria-hidden />}
-            <span className="truncate">
-              {chrome.view === "browser" ? t("agents.desktop_browser_of", { name: agentName }) : t("agents.desktop_computer_of", { name: agentName })}
-            </span>
-          </span>
-        )}
-        {external ? (
-          <Hint label={t("agents.desktop_open_page")}>
-            <a
-              href={external}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={t("agents.desktop_open_page")}
-              className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "shrink-0")}
-            >
-              <ExternalLink />
-            </a>
-          </Hint>
-        ) : null}
-        {chrome.stopping || (running && chrome.stop) ? (
-          <IconButton
-            label={chrome.stopping ? t("agents.desktop_stopping") : t("agents.desktop_stop")}
-            onClick={() => chrome.stop?.()}
-            disabled={chrome.stopping}
-            data-agent-desktop-stop=""
-          >
-            {chrome.stopping ? <Loader2 className="animate-spin" /> : <Square />}
+      {chrome.view === "browser" ? (
+        <SidePaneToolbar data-agent-desktop-toolbar="">
+          <IconButton label={t("agents.desktop_back")} onClick={() => browser?.history("back")} disabled={!browser?.canGoBack}>
+            <ArrowLeft />
           </IconButton>
-        ) : null}
-        <IconButton label={t("agents.desktop_close")} onClick={onClose}>
-          <X />
-        </IconButton>
-      </SidePaneToolbar>
+          <IconButton label={t("agents.desktop_forward")} onClick={() => browser?.history("forward")} disabled={!browser?.canGoForward}>
+            <ArrowRight />
+          </IconButton>
+          <IconButton label={t("agents.desktop_reload")} onClick={() => browser?.history("reload")} disabled={!browser || !chrome.connected}>
+            {browser?.loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
+          </IconButton>
+          {browser ? <AddressBar browser={browser} /> : (
+            <InputGroup className="mx-1 h-7 flex-1 rounded-md">
+              <InputGroupInput type="text" className="h-7" aria-label={t("agents.desktop_address")} placeholder={t("agents.desktop_address_placeholder")} value="" disabled readOnly />
+              <InputGroupAddon align="inline-start" className="ps-2">
+                <Globe />
+              </InputGroupAddon>
+            </InputGroup>
+          )}
+          {external ? (
+            <Hint label={t("agents.desktop_open_page")}>
+              <a
+                href={external}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={t("agents.desktop_open_page")}
+                className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "shrink-0")}
+              >
+                <ExternalLink />
+              </a>
+            </Hint>
+          ) : null}
+          {titlebar ? (
+            <IconButton label={t("agents.desktop_close")} onClick={onClose}>
+              <X />
+            </IconButton>
+          ) : null}
+        </SidePaneToolbar>
+      ) : null}
       {status ? (
         <p role="status" data-agent-desktop-status={chrome.state} className="shrink-0 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
           {status}

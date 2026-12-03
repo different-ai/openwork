@@ -258,7 +258,8 @@ describe("personal agent standing-chat artifacts", () => {
     expect(actionCalls).toEqual(["resume"]);
     expect(viewerCalls.some((call) => call.view === "computer")).toBe(true);
 
-    const closeButton = panel?.querySelector<HTMLButtonElement>('button[aria-label="Close panel"]');
+    expect(container.querySelector('[data-agent-desktop-panel="computer"] [data-browser-toolbar]')).toBeNull();
+    const closeButton = container.querySelector<HTMLButtonElement>('button[aria-label="Close side panel"]');
     expect(closeButton).not.toBeNull();
     await act(async () => {
       closeButton?.click();
@@ -365,7 +366,8 @@ describe("personal agent standing-chat artifacts", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     const panel = container.querySelector('[data-agent-desktop-panel="browser"]');
-    const stop = panel?.querySelector<HTMLButtonElement>("[data-agent-desktop-stop]");
+    expect(panel).not.toBeNull();
+    const stop = container.querySelector<HTMLButtonElement>("[data-panel-titlebar] [data-agent-desktop-stop]");
     expect(stop?.getAttribute("aria-label")).toBe("Stop task");
     expect(stop?.disabled).toBe(false);
     await act(async () => {
