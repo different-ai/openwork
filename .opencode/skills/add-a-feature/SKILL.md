@@ -47,7 +47,7 @@ organization's row) or with the admin MCP tools `den_list_features`,
 Every change made in `/admin` or by those tools (on, off, reset, kill switch,
 restore) is appended to the `feature_change` table with who made it and when.
 `/admin` shows the latest one on each row, e.g. "Last change: On for this
-organization by Omar McAdam · 26 Oct 2026, 14:03". Deploy-time operator locks
+organization by Dana Reyes · 26 Oct 2026, 14:03". Deploy-time operator locks
 (`DEN_FEATURE_*`) are not changes and are not recorded.
 
 Member overrides are scoped to a membership, never a user globally. Pass `{ userId }` for caller-specific checks; organization-owned background policy without a person intentionally uses only organization state. The member editor supports true/false and null to restore inheritance.
