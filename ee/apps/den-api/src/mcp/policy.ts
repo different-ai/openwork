@@ -81,3 +81,20 @@ export function isMcpOperationAllowed(input: {
 export function requiredScopeForMethod(method: string) {
   return method.toUpperCase() === "GET" ? "mcp:read" : "mcp:write"
 }
+
+const OPENAPI_HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "trace"])
+
+export function findDeadMcpSearchAliases(paths: Record<string, Record<string, OpenApiOperation>>): string[] {
+  const dead: string[] = []
+  for (const [path, item] of Object.entries(paths)) {
+    for (const [method, operation] of Object.entries(item)) {
+      if (!OPENAPI_HTTP_METHODS.has(method.toLowerCase())) continue
+      if (typeof operation !== "object" || operation === null) continue
+      if (operation["x-mcp-search-aliases"] === undefined) continue
+      if (!isMcpOperationAllowed({ method, path, operation })) {
+        dead.push(`${method.toUpperCase()} ${path}`)
+      }
+    }
+  }
+  return dead.sort()
+}

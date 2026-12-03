@@ -3,7 +3,7 @@ import { after, test } from "node:test"
 import { bootDen } from "./harness.js"
 import { buildMcpCatalog, loadOpenApiDocument } from "../../src/mcp/catalog.js"
 import { filterPersonalAgents } from "../../src/mcp/catalog-availability.js"
-import { isMcpOperationAllowed, type OpenApiOperation } from "../../src/mcp/policy.ts"
+import { findDeadMcpSearchAliases, isMcpOperationAllowed, type OpenApiOperation } from "../../src/mcp/policy.ts"
 import { openWorkConnectionTools, widensAgentAccess } from "../../src/personal-agents/openwork-operation-policy.js"
 
 type OpenApiDocument = { paths: Record<string, Record<string, OpenApiOperation>> }
@@ -169,4 +169,44 @@ test("personal agent run history is feature-gated and autonomous agents cannot m
   assert.ok(models)
   assert.equal(agentTools.has(models.name), true)
   assert.equal(widensAgentAccess(models, {}, "pga_fixture"), null)
+})
+
+test("no OpenAPI route declares dead x-mcp-search-aliases while excluded from MCP", async () => {
+  const raw = await den.request(null, "GET", "/openapi.json")
+  assert.equal(raw.status, 200)
+  const full: OpenApiDocument = JSON.parse(raw.text)
+  assert.deepEqual(findDeadMcpSearchAliases(full.paths), [])
+  assert.deepEqual(findDeadMcpSearchAliases(document.paths), [])
+
+  assert.deepEqual(
+    findDeadMcpSearchAliases({
+      "/v1/inference-providers/{id}/sync": {
+        post: {
+          operationId: "syncProvider",
+          tags: ["Inference Providers"],
+          "x-mcp-search-aliases": ["sync provider models"],
+        },
+      },
+      "/v1/inference-providers/{id}/reset": {
+        post: {
+          operationId: "resetProvider",
+          tags: ["Inference Providers"],
+          "x-mcp": false,
+          "x-mcp-search-aliases": ["reset provider"],
+        },
+      },
+      "/v1/inference-providers/{id}/models": {
+        get: {
+          operationId: "listProviderModels",
+          tags: ["Inference Providers"],
+          "x-mcp": true,
+          "x-mcp-search-aliases": ["list provider models"],
+        },
+      },
+    }),
+    [
+      "POST /v1/inference-providers/{id}/reset",
+      "POST /v1/inference-providers/{id}/sync",
+    ],
+  )
 })
