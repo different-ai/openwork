@@ -360,11 +360,25 @@ async function deleteOrganizationMemberConnectedAccounts(input: {
 async function cleanupMemberGatewayUsageOnDelete(input: {
   organizationId: string;
   memberId: string;
+  userId?: string | null;
 }) {
   const organizationId = normalizeDenTypeId("organization", input.organizationId);
   const memberId = normalizeDenTypeId("member", input.memberId);
+  const userId = input.userId ? normalizeDenTypeId("user", input.userId) : null;
   const now = new Date();
   await db.transaction(async (tx) => {
+    const [user] = userId
+      ? await tx
+          .select({ name: schema.AuthUserTable.name, email: schema.AuthUserTable.email })
+          .from(schema.AuthUserTable)
+          .where(eq(schema.AuthUserTable.id, userId))
+          .limit(1)
+      : [];
+    const removedMemberLabels = user
+      ? new Map<typeof schema.MemberTable.$inferSelect.id, ReadonlyArray<string | null | undefined>>([
+          [memberId, [user.name, user.email]],
+        ])
+      : undefined;
     await withGatewayUsageEntitlementMutation(
       tx,
       organizationId,
@@ -374,6 +388,7 @@ async function cleanupMemberGatewayUsageOnDelete(input: {
           memberIds: [memberId],
           actorId: memberId,
           now,
+          removedMemberLabels,
         });
         await expireUsageRequestsForMembers(tx, [memberId]);
         await tx
@@ -418,7 +433,7 @@ async function runAuditHook(name: string, run: () => Promise<void>): Promise<voi
   }
 }
 
-function removedMemberIdentity(value: unknown): { id: string; organizationId: string } | null {
+function removedMemberIdentity(value: unknown): { id: string; organizationId: string; userId: string | null } | null {
   if (!value || typeof value !== "object") {
     return null;
   }
@@ -427,10 +442,11 @@ function removedMemberIdentity(value: unknown): { id: string; organizationId: st
   const candidate = nestedMember && typeof nestedMember === "object" ? nestedMember : value;
   const id = Object.getOwnPropertyDescriptor(candidate, "id")?.value;
   const organizationId = Object.getOwnPropertyDescriptor(candidate, "organizationId")?.value;
+  const userId = Object.getOwnPropertyDescriptor(candidate, "userId")?.value;
   if (typeof id !== "string" || typeof organizationId !== "string") {
     return null;
   }
-  return { id, organizationId };
+  return { id, organizationId, userId: typeof userId === "string" ? userId : null };
 }
 
 const RAW_BETTER_AUTH_MUTATION_DENIALS: readonly (readonly [string, string])[] = [
@@ -994,6 +1010,7 @@ export const auth = betterAuth({
           await cleanupMemberGatewayUsageOnDelete({
             organizationId: member.organizationId,
             memberId: member.id,
+            userId: member.userId,
           });
         },
         after: async (member: AuthMemberHookRow) => {
@@ -1394,6 +1411,11 @@ export const auth = betterAuth({
           await deleteOrganizationMemberConnectedAccounts({
             organizationId: member.organizationId,
             orgMembershipId: member.id,
+          });
+          await cleanupMemberGatewayUsageOnDelete({
+            organizationId: member.organizationId,
+            memberId: member.id,
+            userId: member.userId,
           });
         }
         return;

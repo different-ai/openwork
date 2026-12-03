@@ -400,6 +400,17 @@ test("global user deletion, self-leave, and platform admin user deletion all cle
 
     await removeFn()
 
+    const leftoverRows = await db
+      .select({ id: GatewayUsageAssignmentTable.id })
+      .from(GatewayUsageAssignmentTable)
+      .where(
+        and(
+          eq(GatewayUsageAssignmentTable.organizationId, normalizeDenTypeId("organization", org.orgId)),
+          eq(GatewayUsageAssignmentTable.memberId, normalizeDenTypeId("member", departing.memberId)),
+        ),
+      )
+    assert.deepEqual(leftoverRows, [], `${label}: assignment rows deleted from DB`)
+
     const afterShared = await getPolicy(api, shared.id)
     assert.equal(afterShared.archivedAt, null, `${label}: shared limit stays active`)
     assert.deepEqual(assignedMemberIds(afterShared), [keeper.memberId], `${label}: only keeper remains`)
