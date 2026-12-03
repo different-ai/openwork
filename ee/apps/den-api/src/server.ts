@@ -10,7 +10,6 @@ import { startSlackAssistantWorker } from "./slack-assistant/worker.js"
 import { startCloudCodingSlackNoticeWorker } from "./cloud-coding/slack/notices.js"
 import { startSlackDesktopHandoffWorker } from "./slack-assistant/desktop-handoff.js"
 import { startWorkbotProactiveWorker } from "./workbot-proactive/worker.js"
-import { startHarnessFeedbackNotifier } from "./harness-feedback/notifier.js"
 import { startHarnessFeedbackWorker } from "./harness-feedback/worker.js"
 import { startSupportTriageWorker } from "./support-triage/worker.js"
 import { env } from "./env.js"
@@ -50,7 +49,6 @@ const stopNativeEventWorker = startNativeEventWorker()
 const stopWorkbotProactiveWorker = startWorkbotProactiveWorker()
 const stopHarnessFeedbackWorker = startHarnessFeedbackWorker()
 const stopSupportTriageWorker = startSupportTriageWorker()
-const stopHarnessFeedbackNotifier = startHarnessFeedbackNotifier()
 const stopScimMaintenanceLoop = startScimMaintenanceLoop()
 const stopMcpAppStorageDeleteRetries = startMcpAppStorageDeleteRetries()
 const stopBillingInvitationExpiryLoop = startBillingInvitationExpiryLoop()
@@ -119,7 +117,6 @@ async function stopBackgroundLoops() {
     stopCloudCodingSlackNoticeWorker(),
     stopWorkbotProactiveWorker(),
     stopHarnessFeedbackWorker(),
-    stopHarnessFeedbackNotifier(),
     stopSupportTriageWorker(),
     stopMcpEventWorker(),
     stopListenerWorker(),

@@ -241,22 +241,16 @@ export async function readAdminReviewInbox(input: z.infer<typeof reviewInboxInpu
       }
       return attention.slice(0, input.limit)
     }),
-    safeTable({ pending: 0, needsReview: 0, failedNotifyGroups: 0 }, async () => {
+    safeTable({ pending: 0, needsReview: 0 }, async () => {
       const orgFilter = targetOrgId ? [targetOrgId] : harnessOrgIds
-      if (orgFilter.length === 0) return { pending: 0, needsReview: 0, failedNotifyGroups: 0 }
-      const [[reportsRow], [groupsRow]] = await Promise.all([
-        db.select({
-          pending: count(sql`case when ${HarnessFeedbackReportTable.state} = 'pending' then 1 end`),
-          needsReview: count(sql`case when ${HarnessFeedbackReportTable.state} = 'needs_review' then 1 end`),
-        }).from(HarnessFeedbackReportTable).where(inArray(HarnessFeedbackReportTable.organizationId, orgFilter)),
-        db.select({
-          failedNotifyGroups: count(sql`case when ${HarnessFeedbackGroupTable.notifyState} = 'failed' then 1 end`),
-        }).from(HarnessFeedbackGroupTable).where(inArray(HarnessFeedbackGroupTable.organizationId, orgFilter)),
-      ])
+      if (orgFilter.length === 0) return { pending: 0, needsReview: 0 }
+      const [reportsRow] = await db.select({
+        pending: count(sql`case when ${HarnessFeedbackReportTable.state} = 'pending' then 1 end`),
+        needsReview: count(sql`case when ${HarnessFeedbackReportTable.state} = 'needs_review' then 1 end`),
+      }).from(HarnessFeedbackReportTable).where(inArray(HarnessFeedbackReportTable.organizationId, orgFilter))
       return {
         pending: reportsRow?.pending ?? 0,
         needsReview: reportsRow?.needsReview ?? 0,
-        failedNotifyGroups: groupsRow?.failedNotifyGroups ?? 0,
       }
     }),
     safeTable({ pending: 0, needsReview: 0, failedDelivery: 0 }, async () => {
@@ -282,7 +276,6 @@ export async function readAdminReviewInbox(input: z.infer<typeof reviewInboxInpu
       attentionAgents: pausedOrCappedAgents.length,
       harnessNeedsReview: harnessBacklog.needsReview,
       harnessPendingClassification: harnessBacklog.pending,
-      harnessFailedNotifications: harnessBacklog.failedNotifyGroups,
       supportTriageNeedsReview: supportBacklog.needsReview,
     },
     pendingPushApprovals: pendingApprovals,
@@ -384,8 +377,6 @@ export async function readAdminHarnessIssues(input: z.infer<typeof harnessIssues
         selectedGroup = {
           groupId: selectedGroupId,
           organizationId: ownerOrg,
-          linearIssueIdentifier: detail.linearIssueIdentifier,
-          linearIssueUrl: detail.linearIssueUrl,
           reports: detail.reports,
         }
       }

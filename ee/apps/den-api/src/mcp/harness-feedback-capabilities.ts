@@ -18,7 +18,6 @@ import { LIMITED_AGENT_RUN_MESSAGE } from "./workbot-turn-limits.js"
 const issuesArgs = z.strictObject({
   theme: z.enum(HARNESS_FEEDBACK_THEMES).optional().describe("Optional theme filter, such as sessions, connections, secrets, automations or computer_use."),
   category: z.string().trim().min(1).max(64).optional().describe("Optional category filter, such as tool_error, tool_confusing, instructions_wrong or missing_capability."),
-  unlinkedOnly: z.boolean().optional().describe("When true, only return issue groups that do not have a Linear issue yet."),
   limit: z.number().int().min(1).max(100).default(50).optional().describe("Maximum issues to return (1-100, default 50)."),
 })
 
@@ -33,8 +32,8 @@ const definitions = {
   issues: {
     args: issuesArgs,
     tool: HARNESS_FEEDBACK_AGENT_TOOLS[0],
-    summary: "List classified OpenWork harness feedback issue groups for this organization, with decrypted titles, counts, themes, categories and Linear links.",
-    aliases: "harness feedback issues bugs bumps stumbles groups linear",
+    summary: "List classified OpenWork harness feedback issue groups for this organization, with decrypted titles, counts, themes and categories.",
+    aliases: "harness feedback issues bugs bumps stumbles groups",
   },
   issue: {
     args: issueArgs,
@@ -103,11 +102,11 @@ async function runAction(organizationId: DenTypeId<"organization">, action: Harn
     if (!parsed.success) {
       return output({ error: "invalid_capability_arguments", message: parsed.error.issues[0]?.message ?? "Invalid harness-feedback:issues arguments." }, true)
     }
-    const { theme, category, unlinkedOnly, limit = 50 } = parsed.data
+    const { theme, category, limit = 50 } = parsed.data
     const listed = await listHarnessFeedback([organizationId], undefined, theme)
     const now = Date.now()
     const filtered = listed.groups
-      .filter((group) => (!category || group.category === category) && (!unlinkedOnly || (!group.linearIssueUrl && !group.linearIssueIdentifier)))
+      .filter((group) => !category || group.category === category)
       .slice(0, limit)
       .map((group) => ({
         ...group,
@@ -135,8 +134,6 @@ async function runAction(organizationId: DenTypeId<"organization">, action: Harn
   }
   return output({
     group,
-    linearIssueIdentifier: detail.linearIssueIdentifier,
-    linearIssueUrl: detail.linearIssueUrl,
     reports: detail.reports,
   })
 }

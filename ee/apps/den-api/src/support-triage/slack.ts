@@ -1,4 +1,4 @@
-import { escapeSlack, postToSlack, slackPayload } from "../harness-feedback/slack.js"
+import { escapeSlack, postToSlack, slackPayload } from "../slack-webhook.js"
 
 type SlackOptions = { webhookUrl: string; fetch?: typeof fetch }
 type SlackCategory = "bug" | "enterprise"

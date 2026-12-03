@@ -3,7 +3,7 @@ import { SUPPORT_TRIAGE_CATEGORIES } from "@openwork-ee/den-db/schema"
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { normalizeHarnessFeedbackWebhook } from "../../harness-feedback/slack.js"
+import { normalizeSlackWebhookUrl } from "../../slack-webhook.js"
 import { publicLinearRoutingSettings } from "../../linear-issue-routing.js"
 import { linearRoutingSettingsSchema, registerLinearIssueRoutingRoutes } from "./linear-issue-routing.js"
 import { adminRoute } from "../../middleware/index.js"
@@ -17,7 +17,7 @@ import { sendSupportTriageSlackTest } from "../../support-triage/slack.js"
 
 const root = "/v1/admin/support-triage"
 const key = z.string().max(2048).trim().regex(/^[\x21-\x7e]+$/u)
-const webhook = z.string().max(2048).transform(normalizeHarnessFeedbackWebhook).pipe(z.string())
+const webhook = z.string().max(2048).transform(normalizeSlackWebhookUrl).pipe(z.string())
 const settingsBody = z.strictObject({ enabled: z.boolean().optional(), plainApiKey: key.nullable().optional(), slackWebhookUrl: webhook.nullable().optional(),
   leadsSlackWebhookUrl: webhook.nullable().optional() })
   .refine((value) => Object.keys(value).length > 0)
