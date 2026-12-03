@@ -91,7 +91,7 @@ We process personal data only where a valid legal ground applies under each appl
 
 - **Performance of a Contract:** We process your data to provide, maintain, and support the Service you have requested under our Terms of Use, including account creation, subscription management, and customer support.
 - **Legitimate Interests:** We use personal data to secure the platform, detect fraud, monitor Cloud Service reliability through operational telemetry, and improve our Website based on anonymous analytics, where these interests are not outweighed by your privacy rights.
-- **Consent:** We rely on your consent for newsletter subscriptions, non-essential analytics cookies (PostHog), and customer audience targeting on advertising platforms. You may withdraw consent at any time without affecting the lawfulness of prior processing.
+- **Consent:** We rely on your consent for newsletter subscriptions, non-essential analytics cookies (PostHog), advertising cookies (LinkedIn Insight Tag), and customer audience targeting on advertising platforms. You may withdraw consent at any time without affecting the lawfulness of prior processing.
 - **Legal Obligations:** We retain and disclose information as necessary to comply with applicable laws, regulations, court orders, or other legal duties.
 
 ## When does OpenWork use information from third parties?
@@ -216,6 +216,7 @@ We use "Cookies" to identify the areas of our Website that you have visited. A C
 - **Strictly Necessary Cookies:** These cookies support core functions such as sign-in, session management, and security. They are essential for the Website to function and do not require consent.
 - **Analytics and Performance Cookies:** We use PostHog to collect anonymous usage data (pages visited, interactions, navigation patterns) to measure feature adoption, diagnose errors, and improve the Website. These cookies are non-essential.
 - **Functional Cookies:** These cookies remember your preferences (such as language or theme settings) to provide a more personalized experience.
+- **Advertising Cookies:** We use the LinkedIn Insight Tag to measure the results of our LinkedIn ads. It lets LinkedIn set cookies in your browser. Visitors from the European Union, the European Economic Area, the United Kingdom and Switzerland are asked first, and the tag loads only if they accept. You can change your choice at any time with "Cookie settings" in the Website footer. These cookies are non-essential.
 
 The Desktop App and Cloud Service do not use cookies for tracking or analytics purposes. We never place Personally Identifiable Information in Cookies.
 

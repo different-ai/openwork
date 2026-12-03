@@ -8,6 +8,9 @@ import { POSTHOG_PROJECT_KEY } from "../lib/posthog-client";
 import { getGithubData } from "../lib/github";
 import { DownloadProvider } from "../components/download-link";
 import { LandingAnalytics } from "../components/landing-analytics";
+import { AdConsentProvider } from "../components/ad-consent";
+import { AD_CONSENT_FEATURE } from "../lib/ad-consent";
+import { landingFeatureEnabled } from "../lib/den-features";
 import { baseOpenGraph, baseTwitter } from "../lib/seo";
 
 const posthogEnabled = process.env.VERCEL_ENV === "production";
@@ -61,7 +64,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const github = await getGithubData();
+  const [github, adConsent] = await Promise.all([getGithubData(), landingFeatureEnabled(AD_CONSENT_FEATURE)]);
   return (
     <html lang="en" className={`${inter.variable} ${jetbrains.variable}`}>
       <head>
@@ -86,7 +89,9 @@ export default async function RootLayout({
       <body className="overflow-x-hidden antialiased">
         <WebMcpProvider />
         <LandingAnalytics />
-        <DownloadProvider installers={github.installers}><>{children}</></DownloadProvider>
+        <AdConsentProvider enabled={adConsent}>
+          <DownloadProvider installers={github.installers}><>{children}</></DownloadProvider>
+        </AdConsentProvider>
       </body>
     </html>
   );

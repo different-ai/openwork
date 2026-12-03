@@ -18,6 +18,7 @@ export { default as durableDesktopAnalytics } from "@openwork/features/flags/dur
 export { default as endedSandboxNotice } from "@openwork/features/flags/ended-sandbox-notice"
 export { default as eventListeners } from "@openwork/features/flags/event-listeners"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
+export { default as landingAdConsent } from "@openwork/features/flags/landing-ad-consent"
 export { default as landingDownloadLinkEmail } from "@openwork/features/flags/landing-download-link-email"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
