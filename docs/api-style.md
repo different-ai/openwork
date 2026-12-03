@@ -4,8 +4,9 @@ This page records the conventions the Den API (`ee/apps/den-api`) follows and
 how each one is enforced. The local build contract is
 `packages/docs/openapi.json`, generated from `describeRoute()` metadata and Zod
 schemas by `pnpm api:snapshot`; `pnpm api:lint` runs the Spectral ruleset in
-`.spectral.yaml`, and the **API Contract** workflow runs both on every pull
-request that touches the API.
+`.spectral.yaml`. The **Quick check** (`den-quick`) runs `api:snapshot` and
+`api:lint` on every pull request touching Den API or Spectral inputs, and the
+**API Contract** workflow regenerates the full contract and SDK on `dev` pushes.
 
 The document is also consumed at runtime: `src/mcp/catalog.ts` derives the MCP
 `search_capabilities` catalog from it, so summaries, descriptions, tags and
