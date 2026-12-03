@@ -420,8 +420,18 @@ export const desktopManagedOpencodeConfigSchema = z.object({
 
 export type DesktopManagedOpencodeConfig = z.infer<typeof desktopManagedOpencodeConfigSchema>;
 
+export const desktopUpdateModeSchema = z.enum(["in_app", "managed"]);
+export type DesktopUpdateMode = z.infer<typeof desktopUpdateModeSchema>;
+
+export const desktopUpdatePolicySchema = z.object({
+  mode: desktopUpdateModeSchema,
+  organizationId: z.string().min(1).max(255),
+  memberId: z.string().min(1).max(255),
+});
+
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
+    desktopUpdatePolicy: desktopUpdatePolicySchema.optional(),
     execution: effectiveDesktopExecutionPolicySchema.optional(),
     allowedDesktopVersions: z
       .array(z.string().trim().min(1).max(32))
@@ -821,6 +831,7 @@ function normalizeBrandAccentColor(value: unknown): BrandAccentColor | undefined
 export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   const policy = normalizeDesktopPolicyValue(value);
   const raw = isRecord(value) ? value : null;
+  const desktopUpdatePolicy = desktopUpdatePolicySchema.safeParse(raw?.desktopUpdatePolicy);
   const allowedDesktopVersions = normalizeAllowedDesktopVersions(
     raw?.allowedDesktopVersions,
   );
@@ -849,6 +860,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   return {
     ...policy,
     ...(execution !== undefined ? { execution } : {}),
+    ...(desktopUpdatePolicy.success ? { desktopUpdatePolicy: desktopUpdatePolicy.data } : {}),
     ...(allowedDesktopVersions !== undefined ? { allowedDesktopVersions } : {}),
     ...(brandAppName !== undefined ? { brandAppName } : {}),
     ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),
