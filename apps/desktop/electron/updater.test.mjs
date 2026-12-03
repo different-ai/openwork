@@ -1061,6 +1061,86 @@ describe("enableSquirrelDirectContentsWrite", () => {
 });
 
 describe("macOS native staging", () => {
+  it("cancels a replacement handoff on quit even with an older stage recorded", { timeout: 1000 }, async t => {
+    let unreadable = false;
+    const readError = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "unreadable" });
+    const { tempDir, controls, handlers, updater, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
+      version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 2_000,
+      readManagedUpdatePolicy: async () => unreadable ? readError : { managed: false, mode: "self", source: null },
+    });
+    t.after(() => rm(tempDir, { recursive: true, force: true }));
+    const stageNext = async () => {
+      const started = once(nativeUpdater, "checking-for-update");
+      const result = handlers.get("openwork:updater:download")();
+      await started;
+      return { result };
+    };
+    const first = await stageNext();
+    finishNativeStage();
+    assert.equal((await first.result).ok, true);
+    updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
+    const check = await handlers.get("openwork:updater:check")(null, "stable", "0.17.2", { preserveStaged: true });
+    assert.equal(check.stagedVersion, "0.17.1");
+    const replacement = await stageNext();
+    const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
+    await mkdir(cache, { recursive: true });
+    const request = path.join(cache, "ShipItState.plist");
+    await writeFile(request, "pending replacement");
+    unreadable = true;
+    await controls.prepareForQuit();
+    assert.equal(existsSync(request), false);
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    await mkdir(cache, { recursive: true });
+    await writeFile(request, "late replacement");
+    finishNativeStage();
+    assert.equal((await replacement.result).ok, false);
+    assert.equal(existsSync(request), false);
+  });
+
+  for (const scenario of ["recovery times out", "replacement is unsupported"]) {
+    it(`removes a prior ShipIt request on managed quit after ${scenario}`, { timeout: 1500 }, async t => {
+      let managed = false;
+      const { tempDir, controls, handlers, updater, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
+        version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 100,
+        systemVersion: "12.7.6", osRelease: "21.6.0",
+        readManagedUpdatePolicy: async () => managed
+          ? { managed: true, mode: "managed", source: "fixture" } : { managed: false, mode: "self", source: null },
+        electronNet: { fetch: async () => ({ ok: true, status: 200, text: async () => [
+          "version: 0.17.2", "files:", "  - url: openwork-mac-x64-0.17.2.dmg", "    sha512: aaa",
+        ].join("\n") }) },
+      }, { arch: "x64" });
+      t.after(() => rm(tempDir, { recursive: true, force: true }));
+      const firstStarted = once(nativeUpdater, "checking-for-update");
+      const download = handlers.get("openwork:updater:download");
+      const first = download();
+      await firstStarted;
+      finishNativeStage();
+      assert.equal((await first).ok, true);
+      const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
+      await mkdir(cache, { recursive: true });
+      const request = path.join(cache, "ShipItState.plist");
+      await writeFile(request, "prior request");
+      if (scenario === "recovery times out") {
+        updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
+        const listed = await handlers.get("openwork:recovery:list")(null, { versions: ["0.17.2"] });
+        assert.deepEqual(listed.releases.map(entry => entry.version), ["0.17.2"]);
+        const result = await handlers.get("openwork:recovery:use")(null, "0.17.2");
+        assert.equal(result.ok, false);
+        assert.match(result.reason, /Timed out preparing/);
+      } else {
+        updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2", minimumSystemVersion: "22.0.0" } });
+        const check = await handlers.get("openwork:updater:check")(null, "stable", "0.17.2", { preserveStaged: true });
+        assert.equal(check.stagedVersion, "0.17.1");
+        assert.equal((await download()).unsupportedOs, true);
+      }
+      assert.equal(existsSync(request), true);
+      managed = true;
+      await controls.prepareForQuit();
+      assert.equal(existsSync(request), false);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+    });
+  }
+
   it("finishes quit preparation before native staging and cleans a later ShipIt write", { timeout: 1000 }, async () => {
     const { tempDir, controls, handlers, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
       version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 2_000,

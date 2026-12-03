@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { lstatSync, readFileSync } from "node:fs";
 import os from "node:os";
@@ -420,7 +421,7 @@ export function registerUpdaterIpc({
   let quitting = false;
   let previousPolicyReadError = null;
   let startupPolicyReadError = null;
-  /** @type {{ reason: "timeout" | "unreadable", phase: "startup" | "poll" | "operation", recovered: boolean } | undefined} */
+  /** @type {{ id: string, reason: "timeout" | "unreadable", phase: "startup" | "poll" | "operation", recovered: boolean } | undefined} */
   let policyReadIncident;
   let channelRead = null;
   const evalTimeouts = new Set(evalPolicyTimeoutEnabled ? env.OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT?.split(",") : []);
@@ -550,6 +551,7 @@ export function registerUpdaterIpc({
     if (!atQuit) {
       if (policy.policyReadError) {
         policyReadIncident ??= {
+          id: randomUUID(),
           reason: policy.policyReadError,
           phase: operation === "startup" ? "startup" : operation === "channel" ? "poll" : "operation",
           recovered: false,
@@ -711,6 +713,8 @@ export function registerUpdaterIpc({
 
     updateDownloaded = false;
     macStagedVersion = null;
+    stagedUpdate = null;
+    stagedUpdateInfo = null;
     preventPendingUpdaterInstall(updater);
     // MacUpdater exposes this property at runtime. Never treat ZIP completion
     // (or its sticky squirrelDownloadedUpdate flag) as native install readiness.
@@ -1043,7 +1047,11 @@ export function registerUpdaterIpc({
       const deferral = deferredApply.take();
       const reason = deferral?.details?.policyReadError;
       previousDeferred = deferral?.currentVersion === resolveAppVersion(app)
-        ? { deferredInstall: reason === "unreadable" || reason === "timeout" ? reason : "interrupted" } : {};
+        ? {
+            deferredInstall: reason === "unreadable" || reason === "timeout" ? reason : "interrupted",
+            deferredInstallAttemptId: deferral.attemptId,
+          }
+        : {};
     }
     return { ...updaterChannelState(app, channel, null, manifestChannel), ...previousInstall, ...previousDeferred,
       ...policy, ...blocked, policyReadIncident,
@@ -1344,8 +1352,9 @@ export function registerUpdaterIpc({
     if (hadDownload && platform !== "darwin" && !sessionEnding) {
       deferredApply.write(resolveAppVersion(app), staged?.version, "quit", { policyReadError: "interrupted" });
     }
-    if (platform === "darwin" && nativeMacStageStarted && !staged) {
-      // Cancel an incomplete handoff without delaying runtime teardown for Squirrel.
+    if (platform === "darwin" && nativeMacStageStarted && (!wasArmed || !hadDownload || staged?.version !== macStagedVersion)) {
+      // A previous candidate can still be recorded while Squirrel replaces it.
+      // Cancel an incomplete handoff without waiting for Squirrel to settle.
       await disarmManagedUpdater();
       return;
     }

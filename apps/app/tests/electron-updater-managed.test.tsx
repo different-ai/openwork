@@ -334,24 +334,44 @@ describe("IT-managed desktop updates UI and state", () => {
     expect(downloads).toBe(0);
   });
 
-  test("counts a policy failure and recovery once and attributes an interrupted deferral to apply", () => {
+  test("does not replay a policy failure, recovery, or apply deferral after renderer reload", () => {
     const events: Array<{ event: string; reason: unknown; phase: unknown; recovered: unknown; stage: unknown }> = [];
-    const analytics = createUpdateAnalytics(() => undefined, (event, props) => events.push({
+    const buildAnalytics = () => createUpdateAnalytics(() => window.localStorage, (event, props) => events.push({
       event, reason: props.failure_reason ?? props.reason, phase: props.phase, recovered: props.recovered, stage: props.stage,
-    }));
-    const policyReadIncident = { reason: "timeout", phase: "startup", recovered: false };
-    analytics.observePolicyRead({ policyReadIncident });
-    analytics.observePolicyRead({ policyReadIncident });
+    }), () => true);
+    const policyReadIncident = { id: crypto.randomUUID(), reason: "timeout", phase: "startup", recovered: false };
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    buildAnalytics().observePolicyRead({ policyReadIncident });
     policyReadIncident.recovered = true;
-    analytics.observePolicyRead({ policyReadIncident });
-    analytics.observePolicyRead({ policyReadIncident });
-    analytics.launched(installedVersion, { deferredInstall: "interrupted" });
-    analytics.launched(installedVersion, { deferredInstall: "interrupted" });
-    expect(events).toMatchObject([
-      { event: "update_policy_read", reason: "timeout", phase: "startup", recovered: 0 },
-      { event: "update_policy_read", reason: "timeout", phase: "startup", recovered: 1 },
-      { event: "update_failed", reason: "policy_read_interrupted", stage: "apply" },
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    const deferral = { deferredInstall: "interrupted", deferredInstallAttemptId: crypto.randomUUID() };
+    buildAnalytics().launched(installedVersion, deferral);
+    buildAnalytics().launched(installedVersion, deferral);
+    expect(events).toEqual([
+      { event: "update_policy_read", reason: "timeout", phase: "startup", recovered: 0, stage: undefined },
+      { event: "update_policy_read", reason: "timeout", phase: "startup", recovered: 1, stage: undefined },
+      { event: "update_failed", reason: "policy_read_interrupted", phase: undefined, recovered: undefined, stage: "apply" },
     ]);
+  });
+
+  test("does not send a recovery after the incident was suppressed or analytics were turned off", () => {
+    const events: unknown[] = [];
+    let enabled = false;
+    const buildAnalytics = () => createUpdateAnalytics(() => window.localStorage, (_event, props) => events.push(props.recovered), () => enabled);
+    const incident = { id: crypto.randomUUID(), reason: "timeout", phase: "poll", recovered: false };
+    buildAnalytics().observePolicyRead({ policyReadIncident: incident });
+    enabled = true;
+    buildAnalytics().observePolicyRead({ policyReadIncident: { ...incident, recovered: true } });
+    expect(events).toEqual([]);
+
+    const nextIncident = { ...incident, id: crypto.randomUUID() };
+    buildAnalytics().observePolicyRead({ policyReadIncident: nextIncident });
+    enabled = false;
+    buildAnalytics().cancelPolicyReadRecovery();
+    enabled = true;
+    buildAnalytics().observePolicyRead({ policyReadIncident: { ...nextIncident, recovered: true } });
+    expect(events).toEqual([0]);
   });
 
   test("explains a quit-time timeout on the next launch without showing Ready", async () => {

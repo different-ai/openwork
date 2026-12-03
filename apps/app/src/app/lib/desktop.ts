@@ -181,6 +181,8 @@ declare global {
       updater?: {
         getChannel?: () => Promise<{
           deferredInstall?: UpdaterEnvironment["policyReadError"] | "interrupted";
+          deferredInstallAttemptId?: string;
+          policyReadIncident?: { id: string; reason: "timeout" | "unreadable"; phase: "startup" | "poll" | "operation"; recovered: boolean };
           stagedVersion?: string | null;
           channel: "stable" | "alpha";
           feedUrl: string;

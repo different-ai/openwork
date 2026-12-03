@@ -3,6 +3,8 @@ type Properties = Record<string, string | number | null>;
 type Capture = (event: string, properties: Properties) => void;
 const REPORTED_INSTALL_KEY = "openwork.analytics.reportedInstall";
 const LEGACY_PENDING_UPDATE_KEY = "openwork.analytics.pendingUpdate";
+const POLICY_READ_KEY = "openwork.analytics.policyRead";
+const POLICY_DEFERRAL_KEY = "openwork.analytics.policyDeferral";
 
 const UPDATE_TRIGGERS = ["launch", "interval", "focus", "online", "visibility", "manual", "channel_change", "install_preflight", "onboarding", "quit", "recovery"] as const;
 const UPDATE_STAGES = ["check", "download", "verify", "stage", "install", "apply"] as const;
@@ -46,14 +48,28 @@ function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
-export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, capture: Capture) {
+export function createUpdateAnalytics(
+  storage: () => UpdateStorage | undefined,
+  capture: Capture,
+  policyReportingEnabled: () => boolean = () => false,
+) {
   const offered = new Set<string>();
   const failed = new Set<string>();
   let suppressed = 0;
   let lastCheckResult: string | null = null;
   let launchVerified = false;
-  let policyFailureReported = false;
-  let policyRecoveryReported = false;
+  const policyReportingState = new Map<string, string>();
+  const getPolicyState = (key: string) => {
+    try {
+      return storage()?.getItem(key) ?? policyReportingState.get(key);
+    } catch {
+      return policyReportingState.get(key);
+    }
+  };
+  const setPolicyState = (key: string, value: string) => {
+    policyReportingState.set(key, value);
+    try { storage()?.setItem(key, value); } catch { }
+  };
   const attempt = (trigger: UpdateTrigger): UpdateAttempt => ({ id: crypto.randomUUID(), trigger });
   const attemptProps = (current: string | null, context: UpdateAttempt, target: unknown): Properties => ({
     current_version: analyticsVersion(current), target_version: analyticsVersion(target),
@@ -142,15 +158,28 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
       const incident = record(state.policyReadIncident);
       const reason = enumValue(["timeout", "unreadable"], incident.reason);
       const phase = enumValue(["startup", "poll", "operation"], incident.phase);
-      if (!reason || !phase) return;
-      if (!policyFailureReported) {
-        policyFailureReported = true;
+      const id = uuid(incident.id);
+      if (!id || !reason || !phase) return;
+      const prior = getPolicyState(POLICY_READ_KEY);
+      const reported = `${id}:reported`;
+      const closed = `${id}:closed`;
+      if (prior === closed) return;
+      if (!policyReportingEnabled()) {
+        setPolicyState(POLICY_READ_KEY, closed);
+        return;
+      }
+      if (prior !== reported) {
         send("update_policy_read", { reason, phase, recovered: 0 });
+        setPolicyState(POLICY_READ_KEY, reported);
       }
-      if (incident.recovered === true && !policyRecoveryReported) {
-        policyRecoveryReported = true;
+      if (incident.recovered === true) {
         send("update_policy_read", { reason, phase, recovered: 1 });
+        setPolicyState(POLICY_READ_KEY, closed);
       }
+    },
+    cancelPolicyReadRecovery() {
+      const prior = getPolicyState(POLICY_READ_KEY);
+      if (prior?.endsWith(":reported")) setPolicyState(POLICY_READ_KEY, prior.replace(/:reported$/, ":closed"));
     },
     launched(current: string | null, channelState: unknown) {
       const version = analyticsVersion(current);
@@ -158,7 +187,13 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
       launchVerified = true;
       const state = record(channelState);
       const deferral = enumValue(["timeout", "unreadable", "interrupted"], state.deferredInstall);
-      if (deferral) failure(version, "install", attempt("quit"), { policyReadError: deferral }, { stage: "apply", reason: "policy_read_interrupted" });
+      const deferralId = uuid(state.deferredInstallAttemptId);
+      if (deferral && deferralId && getPolicyState(POLICY_DEFERRAL_KEY) !== deferralId) {
+        setPolicyState(POLICY_DEFERRAL_KEY, deferralId);
+        if (policyReportingEnabled()) {
+          failure(version, "install", attempt("quit"), { policyReadError: deferral }, { stage: "apply", reason: "policy_read_interrupted" });
+        }
+      }
       const verified = verifyPending(version, state.pendingInstall);
       try {
         const store = storage();
