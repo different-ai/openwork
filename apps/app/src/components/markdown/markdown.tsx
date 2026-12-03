@@ -13,7 +13,7 @@ import { useOpenTargets } from "@/lib/target-provider";
 import { useSessionReferencesMaybe } from "@/components/chat/session-reference-context";
 import { useUntrustedMarkdown } from "./untrusted-markdown";
 import { contextualizeFileTarget, precedingDirectory } from "@/react-app/domains/session/artifacts/path-reference-context";
-import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
+import { openTargetFromUrl, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { openTargetForHref, openTargetFromLocalPath, planFileOpen, resolveCollectibleOpenTarget } from "@/react-app/domains/session/artifacts/resolve-open-target";
 
 import { applyTextHighlights } from "./text-highlights";
@@ -464,6 +464,14 @@ function MarkdownBlockInner({
           onOpenTarget(target);
           return;
         }
+      }
+
+      const webLink = event.target.closest("a[href]");
+      const webTarget = webLink instanceof HTMLAnchorElement ? openTargetFromUrl(webLink.getAttribute("href") ?? "") : null;
+      if (webTarget && onOpenTarget) {
+        event.preventDefault();
+        onOpenTarget(webTarget);
+        return;
       }
 
       const preview = event.target.closest("[data-openwork-image-preview]");

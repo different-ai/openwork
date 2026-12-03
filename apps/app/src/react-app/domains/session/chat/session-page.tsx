@@ -97,7 +97,7 @@ import {
 import { isElectronRuntime, isMacPlatform } from "../../../../app/utils";
 import { isCollectibleArtifactTarget, isLocalhostBrowserTarget, isOpenableFileTarget, type OpenTarget } from "../artifacts/open-target";
 import { fileOriginForRuntime, nativeFileAction, planFileOpen, resolveCollectibleOpenTarget, unavailableFileMessage } from "../artifacts/resolve-open-target";
-import type { OpenTargetOptions } from "@/lib/target-provider";
+import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
 import { SidePanel } from "../panel/side-panel";
 import { getSidePanelSessionKey } from "../panel/side-panel-session";
 import { PanelSessionProvider } from "@/react-app/kernel/panel-session-context";
@@ -902,6 +902,10 @@ export function SessionPage(props: SessionPageProps) {
     }
     setCurrentSidePanel(null);
   }, [closeExtensionSidePane, extensionSidePaneSessionId, setCurrentSidePanel]);
+  const openTargetFromPrimarySlot = useCallback((target: OpenTarget, options?: OpenTargetOptions) => {
+    if (closeExtensionSidePane && extensionSidePaneSessionId) closeExtensionSidePane(extensionSidePaneSessionId);
+    openTarget(target, options, props.selectedSessionId ?? undefined);
+  }, [closeExtensionSidePane, extensionSidePaneSessionId, openTarget, props.selectedSessionId]);
   const openGeneralSidePanel = useCallback(() => {
     setCurrentSidePanel("panel");
   }, [setCurrentSidePanel]);
@@ -2056,7 +2060,9 @@ export function SessionPage(props: SessionPageProps) {
               <SessionFloatingLayer />
               {props.primarySlot && !props.retainedArtifactSlot?.active ? (
                 <div className="h-full overflow-y-auto" data-workspace-primary-slot>
-                  {props.primarySlot}
+                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot}>
+                    {props.primarySlot}
+                  </OpenTargetProvider>
                 </div>
               ) : null}
               {hasMainContentTakeover ? props.mainContentTakeover : null}
