@@ -221,8 +221,14 @@ export function startOtel(config: OTelBackendObservabilityConfig): void {
   }
 
   if (config.otel.signals.metrics.exporter === "otlp") {
+    const interval = Number(process.env.OTEL_METRIC_EXPORT_INTERVAL);
+    // Node timers coerce delays above a signed 32-bit integer to one millisecond.
+    const exportIntervalMillis = Number.isInteger(interval) && interval > 0 && interval <= 2_147_483_647
+      ? interval
+      : undefined;
     sdkConfig.metricReaders = [
       new PeriodicExportingMetricReader({
+        exportIntervalMillis,
         exporter: new OTLPMetricExporter(exporterOptions(config.otel.signals.metrics)),
       }),
     ];
