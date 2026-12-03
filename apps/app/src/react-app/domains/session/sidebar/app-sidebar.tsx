@@ -167,7 +167,7 @@ import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { EMPTY_SESSION_TREE, buildSessionTree, sessionTreeKindLabel, type SessionTree, type SessionTreeRow } from "./session-tree";
-import { SessionTreeGuides, sessionTreeTitleX } from "./session-tree-guides";
+import { SIDE_CHAT_TITLE_X, SideChatHairline } from "./side-chat-hairline";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -2354,8 +2354,6 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
 }
 
 const NO_NESTED_ROWS: ReturnType<SessionTree["descendantsOf"]> = [];
-const TREE_OPENS_BELOW_FEED_ROW_PX = 44;
-const TREE_OPENS_BELOW_LIST_ROW_PX = 26;
 
 export function SessionMenuItem({
   session,
@@ -2440,7 +2438,7 @@ export function SessionMenuItem({
   const accessibleState = isMultiSelected ? `${treeState}, ${t("session_management.selected_chat")}` : treeState;
 
   const feedLayout = Boolean(feedRow) && !nested;
-  const rowButtonStyle = { paddingInlineStart: nested ? sessionTreeTitleX(nested.indent) : sidebarRowPaddingInlineStart(0) };
+  const rowButtonStyle = { paddingInlineStart: nested ? SIDE_CHAT_TITLE_X : sidebarRowPaddingInlineStart(0) };
   const showsStatus = resolvedActiveWork || isStarting || isUnread || isNeedsAttentionSessionStatus(sessionActivityStatus);
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
   const decisionLabel = !feedLayout || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
@@ -2489,13 +2487,7 @@ export function SessionMenuItem({
       data-session-tree-depth={nested?.depth}
       data-session-tree-kind={nested?.kind}
     >
-      {nested || nestedRows.length > 0 ? (
-        <SessionTreeGuides
-          indent={nested?.indent ?? 0}
-          guide={nested?.guide ?? { ancestorLinesContinue: [], lastSibling: true, childrenFollow: true }}
-          childLineTop={feedLayout ? TREE_OPENS_BELOW_FEED_ROW_PX : TREE_OPENS_BELOW_LIST_ROW_PX}
-        />
-      ) : null}
+      {nested ? <SideChatHairline last={nested.last} /> : null}
       <SessionContextMenu
         sessionId={session.id}
         workspaceId={workspaceId}
@@ -2525,6 +2517,7 @@ export function SessionMenuItem({
               SESSION_ROW_BUTTON_CLASS,
               "w-full text-start",
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
+              nested && "h-7 text-[12.5px] text-sidebar-foreground/60",
               feedLayout && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
             )}
             style={feedLayout ? undefined : rowButtonStyle}
@@ -2584,7 +2577,7 @@ export function SessionMenuItem({
   return (
     <>
       {item}
-      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} depth={nested?.indent} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
+      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} depth={nested ? 1 : 0} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
       {nestedItems}
     </>
   );

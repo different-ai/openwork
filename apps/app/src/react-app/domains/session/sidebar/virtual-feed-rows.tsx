@@ -3,7 +3,7 @@ import { defaultRangeExtractor, useVirtualizer, type Range, type Virtualizer } f
 import { useDraggedSession } from "./session-reorder";
 
 const ROW_HEIGHT = 50;
-const NESTED_ROW_HEIGHT = 34;
+const NESTED_ROW_HEIGHT = 30;
 
 export function feedRowRange(range: Range, draggedIndex: number, focusedIndex: number): number[] {
   const indexes = new Set(defaultRangeExtractor(range));

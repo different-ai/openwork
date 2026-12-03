@@ -3,16 +3,11 @@ import type { SessionLinkKind } from "@openwork/types/session-link";
 import { t } from "../../../../i18n";
 import { isSessionArchived, type SessionListItem } from "./utils";
 
-export const SESSION_TREE_MAX_INDENT = 6;
-
-export type SessionTreeGuide = { ancestorLinesContinue: readonly boolean[]; lastSibling: boolean; childrenFollow: boolean };
-
 export type SessionTreeChild = {
   session: SessionListItem;
   kind: SessionLinkKind;
   depth: number;
-  indent: number;
-  guide: SessionTreeGuide;
+  last: boolean;
 };
 
 export type SessionTreeRow = Omit<SessionTreeChild, "session">;
@@ -39,24 +34,6 @@ const createdAt = (session: SessionListItem) => {
   const value = session.time?.created;
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 };
-
-export function sessionTreeGuides(indents: readonly number[]): SessionTreeGuide[] {
-  return indents.map((indent, index) => {
-    const continues = (level: number) => {
-      for (let next = index + 1; next < indents.length; next += 1) {
-        const other = indents[next] ?? 0;
-        if (other < level) return false;
-        if (other === level) return true;
-      }
-      return false;
-    };
-    return {
-      ancestorLinesContinue: Array.from({ length: Math.max(0, indent - 1) }, (_, level) => continues(level + 1)),
-      lastSibling: !continues(indent),
-      childrenFollow: (indents[index + 1] ?? 0) > indent,
-    };
-  });
-}
 
 export function buildSessionTree(
   sessions: readonly SessionListItem[],
@@ -108,11 +85,11 @@ export function buildSessionTree(
   };
 
   const descendants = new Map<string, readonly SessionTreeChild[]>();
-  const collect = (parentId: string, depth: number, into: Omit<SessionTreeChild, "guide">[]) => {
+  const collect = (parentId: string, depth: number, into: Omit<SessionTreeChild, "last">[]) => {
     for (const session of childrenByParent.get(parentId) ?? []) {
       const kind = parents.get(session.id)?.kind;
       if (!kind) continue;
-      into.push({ session, kind, depth, indent: Math.min(depth, SESSION_TREE_MAX_INDENT) });
+      into.push({ session, kind, depth });
       collect(session.id, depth + 1, into);
     }
   };
@@ -123,12 +100,11 @@ export function buildSessionTree(
       if (!childrenByParent.has(sessionId)) return NO_CHILDREN;
       const known = descendants.get(sessionId);
       if (known) return known;
-      const rows: Omit<SessionTreeChild, "guide">[] = [];
+      const rows: Omit<SessionTreeChild, "last">[] = [];
       collect(sessionId, depthOf(sessionId) + 1, rows);
-      const guides = sessionTreeGuides(rows.map((row) => row.indent));
-      const withGuides = rows.map((row, index) => ({ ...row, guide: guides[index] ?? { ancestorLinesContinue: [], lastSibling: true, childrenFollow: false } }));
-      descendants.set(sessionId, withGuides);
-      return withGuides;
+      const listed = rows.map((row, index) => ({ ...row, last: index === rows.length - 1 }));
+      descendants.set(sessionId, listed);
+      return listed;
     },
     parentOf: (sessionId) => parents.get(sessionId),
     depthOf,
@@ -138,6 +114,13 @@ export function buildSessionTree(
 export function canLinkSessionTo(sessions: readonly SessionListItem[], parentId: string): boolean {
   const parent = sessions.find((session) => session.id === parentId);
   return Boolean(parent && !parent.parentID?.trim() && !isSessionArchived(parent));
+}
+
+export function topLevelSessionOf(sessions: readonly SessionListItem[], sessionId: string): string {
+  const tree = buildSessionTree(sessions);
+  let cursor = sessionId;
+  for (let parent = tree.parentOf(cursor); parent; parent = tree.parentOf(cursor)) cursor = parent.sessionId;
+  return cursor;
 }
 
 export function sessionTreeKindLabel(kind: SessionLinkKind): string {
