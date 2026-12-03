@@ -16,7 +16,11 @@ import { bootDen, field, startFakeHttpServer, startFakeMcpServer, summary, text 
 
 const restoreCatalog = stubPublicModelCatalog()
 const runner = await startFakeHttpServer((_request, _raw, response) => response.writeHead(404).end())
-const tracker = await startFakeMcpServer({ tools: [{ name: "create_issue", description: "File an issue", text: "Issue filed" }] })
+const tracker = await startFakeMcpServer({ tools: [
+  { name: "create_issue", description: "File an issue", text: "Issue filed" },
+  { name: "update_issue", description: "Update an issue", text: "Issue updated" },
+  { name: "delete_issue", description: "Delete an issue", text: "Issue deleted" },
+] })
 const den = await bootDen({ env: {
   ...gatewayFixtureEnv,
   DEN_DEPLOYMENT: "cloud",
@@ -24,6 +28,8 @@ const den = await bootDen({ env: {
   DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters",
 } })
 after(async () => { await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
+const { env } = await import("../../src/env.js")
+assert.equal(env.features.deployment, "cloud", "Personal agent admin tests require cloud deployment")
 
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana-reyes@acme.test"), "Personal agents admin fixture")
 const lee = await den.newMember(dana, orgId, "Lee Park", "admin")
@@ -80,7 +86,7 @@ test("admins can manage agents across owners without getting their briefs", asyn
   assert.equal(connected.status, 200, summary(connected))
   const connectionId = text(field(connected.body, "id"), "connection id")
   const created = await asDana("POST", "/v1/personal-agents", {
-    name: "Bug watcher", brief,
+    name: "Bug watcher", brief, connectorNames: ["Bug tracker"],
     toolPolicy: { tools: { [connectionId]: { create_issue: "allow", update_issue: "ask", delete_issue: "block" } } },
   })
   assert.equal(created.status, 201, summary(created))
@@ -196,6 +202,9 @@ test("admins can manage agents across owners without getting their briefs", asyn
   const movedRoutine = automationDetailSchema.parse(samRoutine.body).automation
   assert.equal(movedRoutine.ownerMemberId, sam.memberId)
   assert.equal(movedRoutine.nextDueAt, dueBeforeTransfer)
+  await assert.rejects(automationRepository.claim({ automation: routine, revision, trigger: "scheduled", scheduledFor: now + 1, leaseOwner: "fixture", leaseMs: 60_000, now }), {
+    message: "automation_ownership_changed",
+  })
   assert.equal(await actorFor(queued.run.id), dana.memberId)
   assert.equal(await actorFor(legacy.run.id), dana.memberId)
   assert.equal((await asSam("GET", `${memberAgent}/runs/${legacy.run.id}`)).status, 404)
@@ -261,6 +270,8 @@ test("admins can manage agents across owners without getting their briefs", asyn
 
 test("member removal suspends owner-bound routines without stopping a run or blocking collaborators", async () => {
   assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const sharing = await asLee("PUT", policyPath, { shareMode: "everyone" })
+  assert.equal(sharing.status, 200, summary(sharing))
   const departing = await den.newMember(dana, orgId, "Departing member")
   const asDeparting = den.as(departing, orgId)
   await grantGatewayModels(den, dana, orgId, [departing, sam])
@@ -366,7 +377,7 @@ test("member removal suspends owner-bound routines without stopping a run or blo
   assert.ok(resumed.nextDueAt !== null && resumed.nextDueAt > now)
 })
 
-test("transfer preserves schedule attention for a departed owner and permits manual runs", async () => {
+test("transfer preserves schedule attention for a departed owner and permits manual runs", async (t) => {
   assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
   assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
   const departing = await den.newMember(dana, orgId, "Former routine owner")
@@ -429,6 +440,23 @@ test("transfer preserves schedule attention for a departed owner and permits man
   assert.equal(automationDetailSchema.parse(stillSuspended.body).automation.needsAttentionReason?.code, "owner_membership_lost")
   const activated = await asSam("POST", `/v1/automations/${automation.id}/activate`)
   assert.equal(activated.status, 200, summary(activated))
+
+  const { automationRepository } = await import("../../src/automations/repository.js")
+  const ownershipChanged = new Error("automation_ownership_changed")
+  const claimRace = t.mock.method(automationRepository, "claim", async () => { throw ownershipChanged })
+  try {
+    const conflict = await asSam("POST", `${path}/run`, { routineId: automation.id })
+    assert.equal(conflict.status, 409, summary(conflict))
+    assert.equal(field(conflict.body, "error"), ownershipChanged.message)
+    await deliver()
+    const retried = (await deliveries()).find((delivery) => delivery.status === "pending")
+    assert.equal(retried?.error, ownershipChanged.message)
+    assert.ok(retried?.payload)
+    assert.equal(retried.run_id, null)
+  } finally {
+    claimRace.mock.restore()
+  }
+
   const paused = await deactivate()
   assert.equal(paused.status, 200, summary(paused))
   await deliver()

@@ -611,7 +611,7 @@ export class DenAutomationRepository implements AutomationRepository {
     actingMemberId?: string
     listenerDelivery?: boolean
   }): Promise<AutomationClaimResult> {
-    const result = await db.transaction<AutomationClaimResult | "automation_not_active" | "automation_owner_inactive">(async (tx) => {
+    const result = await db.transaction<AutomationClaimResult | "automation_owner_inactive">(async (tx) => {
       const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
       const organizationId = normalizeOrganizationId(input.automation.organizationId)
       const actingMemberId = input.actingMemberId ? normalizeMemberId(input.actingMemberId) : ownerMemberId
@@ -626,7 +626,7 @@ export class DenAutomationRepository implements AutomationRepository {
       const [current] = locked
       if (!current) throw new Error("automation_not_active")
       const ownershipChanged = current.owner_member_id !== ownerMemberId || current.organization_id !== organizationId
-      if (current.agent_id && ownershipChanged) return "automation_not_active"
+      if (current.agent_id && ownershipChanged) throw new Error("automation_ownership_changed")
       if (ownerBound && !activeOwner) {
         await suspendDepartedOwnerRoutines(tx, { organizationId, ownerMemberId, now: new Date(input.now), automationId: current.id })
         return "automation_owner_inactive"

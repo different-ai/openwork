@@ -573,6 +573,11 @@ export class AutomationService {
       claimDeadlineMs: AUTOMATION_MANUAL_CLAIM_WINDOW_MS,
       now: claimedAt,
     }).catch((error: unknown) => {
+      if (!options.listenerDelivery && error instanceof Error && error.message === "automation_ownership_changed") {
+        throw new HTTPException(409, { message: error.message, res: Response.json({
+          error: error.message, message: "This routine changed owners. Refresh and try again.",
+        }, { status: 409 }) })
+      }
       if (error instanceof Error && error.message === "personal_agent_run_queue_full") {
         throw new HTTPException(409, { message: error.message, res: Response.json({
           error: error.message, message: "This agent already has several runs waiting. Try again when one finishes.",
@@ -666,7 +671,7 @@ export class AutomationService {
         now,
       })
     } catch (error) {
-      if (error instanceof Error && ["automation_not_active", "automation_owner_inactive"].includes(error.message)) return null
+      if (error instanceof Error && ["automation_not_active", "automation_owner_inactive", "automation_ownership_changed"].includes(error.message)) return null
       throw error
     }
     if (claim.kind !== "duplicate") await recordAutomationRunStarted(claim.run.id)
