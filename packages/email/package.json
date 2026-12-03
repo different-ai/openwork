@@ -11,6 +11,14 @@
       "development": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./transport": {
+      "types": {
+        "openwork-build": "./dist/types/src/transport.d.ts",
+        "default": "./src/transport.ts"
+      },
+      "development": "./src/transport.ts",
+      "default": "./dist/transport.js"
+    },
     "./templates": {
       "types": {
         "openwork-build": "./dist/types/src/templates/index.d.ts",
