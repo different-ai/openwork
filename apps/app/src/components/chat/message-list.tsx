@@ -674,6 +674,7 @@ const AssistantMessage = React.memo(
         <div className="group flex w-full flex-col gap-0 space-y-2">
           {assistantRenderGroups.map((group, index) => {
             if (group.kind === "text") {
+              const isTextStreaming = isStreaming && index === assistantRenderGroups.length - 1
               return (
                 <div key={`text-${index}`} className="flex min-w-0 items-start gap-2">
                   <MessageContent
@@ -683,8 +684,8 @@ const AssistantMessage = React.memo(
                     markdown
                     sessionReferences
                     githubReferences
-                    onRunCommand={onRunCommand}
-                    isStreaming={isStreaming}
+                    onRunCommand={isStreaming ? undefined : onRunCommand}
+                    isStreaming={isTextStreaming}
                     highlightQuery={highlightQuery}
                   >
                     {group.text}

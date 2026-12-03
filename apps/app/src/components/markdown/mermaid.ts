@@ -1,5 +1,5 @@
 import DOMPurify from "dompurify";
-import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { MermaidConfig } from "mermaid";
 import { enhanceNearViewport } from "./near-viewport";
 import type { MermaidZoomDiagram } from "./mermaid-zoom-viewport";
@@ -397,25 +397,55 @@ async function enhanceMermaidElement(
   setMermaidView(element, preserveSource ? "source" : "rendered");
 }
 
+type TrackedMermaidElement = {
+  key: string;
+  controller: AbortController;
+};
+
+export type MermaidEnhancerOptions = {
+  deferIncomplete?: boolean;
+};
+
 export function useMermaidEnhancer(
   rootRef: RefObject<HTMLElement | null>,
   content: unknown,
   enabled = true,
+  options: MermaidEnhancerOptions = {},
 ): MermaidZoomDiagram[] {
   const theme = useSyncExternalStore(subscribeToTheme, getResolvedThemeMode, getResolvedThemeMode);
   const [diagrams, setDiagrams] = useState<MermaidZoomDiagram[]>([]);
+  const deferIncomplete = options.deferIncomplete === true;
+  const trackedRef = useRef(new Map<HTMLElement, TrackedMermaidElement>());
+  const unmountPendingRef = useRef(false);
 
   useEffect(() => {
+    unmountPendingRef.current = false;
     const root = rootRef.current;
+    const tracked = trackedRef.current;
     setDiagrams((current) => {
       const next = root ? current.filter((diagram) => root.contains(diagram.slot)) : [];
       return next.length === current.length ? current : next;
     });
-    if (!root || !enabled) return;
+    if (!root || !enabled) {
+      for (const entry of tracked.values()) entry.controller.abort();
+      tracked.clear();
+      return;
+    }
 
-    const controller = new AbortController();
     const diagramElements = Array.from(root.querySelectorAll("[data-openwork-mermaid]"))
       .filter((element): element is HTMLElement => element instanceof HTMLElement);
+    const readyElements = deferIncomplete
+      ? diagramElements.filter((element) => element.dataset.openworkMermaidIncomplete !== "true")
+      : diagramElements;
+    const readySet = new Set(readyElements);
+
+    for (const [element, entry] of tracked) {
+      if (!element.isConnected || !readySet.has(element)) {
+        entry.controller.abort();
+        tracked.delete(element);
+      }
+    }
+
     const publish: MermaidPublish = (element, slot, svg) => {
       const key = mermaidDiagramKey(element);
       setDiagrams((current) => {
@@ -457,17 +487,44 @@ export function useMermaidEnhancer(
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
     };
 
+    const pendingKeys = new Map<HTMLElement, string>();
+    const toEnhance: HTMLElement[] = [];
+    for (const diagram of readyElements) {
+      const source = diagram.querySelector("[data-openwork-mermaid-source] code")?.textContent ?? "";
+      const key = `${theme}\0${source}`;
+      const existing = tracked.get(diagram);
+      if (existing?.key === key) continue;
+      if (existing) {
+        existing.controller.abort();
+        tracked.delete(diagram);
+      }
+      pendingKeys.set(diagram, key);
+      toEnhance.push(diagram);
+    }
+
     root.addEventListener("click", handleClick);
-    const stopObserving = enhanceNearViewport(diagramElements, (diagram) => {
+    const stopObserving = enhanceNearViewport(toEnhance, (diagram) => {
+      const key = pendingKeys.get(diagram);
+      if (!key || !diagram.isConnected) return;
+      const previous = tracked.get(diagram);
+      if (previous?.key === key) return;
+      previous?.controller.abort();
+      const controller = new AbortController();
+      tracked.set(diagram, { key, controller });
       void enhanceMermaidElement(diagram, theme, controller.signal, publish);
     });
 
     return () => {
-      controller.abort();
       stopObserving();
       root.removeEventListener("click", handleClick);
+      unmountPendingRef.current = true;
+      queueMicrotask(() => {
+        if (!unmountPendingRef.current) return;
+        for (const entry of tracked.values()) entry.controller.abort();
+        tracked.clear();
+      });
     };
-  }, [content, enabled, rootRef, theme]);
+  }, [content, deferIncomplete, enabled, rootRef, theme]);
 
   return diagrams;
 }

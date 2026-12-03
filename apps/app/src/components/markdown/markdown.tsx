@@ -178,9 +178,10 @@ function MarkdownBlockInner({
     return { kind: "document", html: syncHtml };
   }, [highlightedHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
   const rendered = useSelectionStableValue(rootRef, candidate);
+  const documentHtml = rendered.kind === "document" ? rendered.html : "";
   const stableInnerHtml = useMemo(
-    () => ({ __html: rendered.kind === "document" ? rendered.html : "" }),
-    [rendered],
+    () => ({ __html: documentHtml }),
+    [documentHtml],
   );
   const isEmpty = rendered.kind === "document"
     ? !rendered.html
@@ -207,7 +208,7 @@ function MarkdownBlockInner({
     };
   }, [isEmpty, rendered.kind, streaming, text, presentation, resolveReference]);
 
-  const mermaidDiagrams = useMermaidEnhancer(rootRef, rendered, !streaming);
+  const mermaidDiagrams = useMermaidEnhancer(rootRef, rendered, true, { deferIncomplete: Boolean(streaming) || rendered.kind === "blocks" });
 
   useEffect(() => {
     const root = rootRef.current;
