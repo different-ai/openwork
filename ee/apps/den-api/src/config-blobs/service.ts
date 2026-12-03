@@ -61,6 +61,7 @@ import { getOrganizationFeatures, type FeatureMap } from "../features.js"
 import { appLogger } from "../observability/logger.js"
 import { updateOrganizationMetadata } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
+import { configActorForMembership } from "./actor.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
 import { ConfigApplyError } from "./areas/route-support.js"
 import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
@@ -424,7 +425,7 @@ export async function uploadConfigSkillFile(
   return storeSkillFileBlob(org.id, bytes)
 }
 
-async function loadActor(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
+async function loadActor(organizationId: OrganizationId, memberId: string | null, purpose: "identity" | "execution"): Promise<ConfigActor | null> {
   if (!memberId) return null
   let id: MemberId
   try {
@@ -433,11 +434,11 @@ async function loadActor(organizationId: OrganizationId, memberId: string | null
     return null
   }
   const [row] = await db.$primary
-    .select({ id: MemberTable.id, userId: MemberTable.userId })
+    .select({ id: MemberTable.id, userId: MemberTable.userId, removedAt: MemberTable.removedAt })
     .from(MemberTable)
     .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, id)))
     .limit(1)
-  return row?.userId ? { memberId: row.id, userId: row.userId } : null
+  return configActorForMembership(row, purpose)
 }
 
 async function loadPeople(organizationId: OrganizationId): Promise<Map<string, string>> {
@@ -885,8 +886,8 @@ type PlanSource = Pick<ConfigChangeRequestRow, "organizationId" | "blob" | "mode
   & Partial<Pick<ConfigChangeRequestRow, "sourceKind" | "revertsChangeRequestId">>
 
 async function planningActor(row: PlanSource): Promise<ConfigActor | null> {
-  return await loadActor(row.organizationId, row.createdByMemberId)
-    ?? await loadActor(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
+  return await loadActor(row.organizationId, row.createdByMemberId, "identity")
+    ?? await loadActor(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null, "identity")
 }
 
 async function planChangeRequest(row: PlanSource, overrides: { decisions?: ConfigDecisions; secretInputs?: ConfigSecretInput[]; dryRun?: boolean } = {}): Promise<Planned | { invalid: string[] }> {
@@ -1504,7 +1505,7 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
     return "needs_review"
   }
 
-  const actor = await loadActor(organizationId, approval.memberId)
+  const actor = await loadActor(organizationId, approval.memberId, "execution")
   const refusal = async (message: string): Promise<ConfigChangeRequestStatus> => {
     await releaseClaim(claim, { status: "failed", errors: [storedError(message)], secretInputs: null })
     return "failed"
@@ -1566,7 +1567,7 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
 
   const auditActor: AuditActor = { type: "user", id: actor.userId, memberId: actor.memberId, ...(approval.apiKeyId ? { credentialId: approval.apiKeyId } : {}) }
   const requestedBy = claim.applyRequestedBy ?? { memberId: approval.memberId, at: approval.at, ...(approval.apiKeyId ? { apiKeyId: approval.apiKeyId } : {}) }
-  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActor(organizationId, requestedBy.memberId)
+  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActor(organizationId, requestedBy.memberId, "identity")
   const initiatingActor: AuditActor = requester
     ? { type: "user", id: requester.userId, memberId: requester.memberId, ...(requestedBy.apiKeyId ? { credentialId: requestedBy.apiKeyId } : {}) }
     : auditActor
