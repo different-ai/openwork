@@ -88,6 +88,7 @@ jobs:
           .github/scripts/desktop-helper-cache.test.mjs
           apps/desktop/scripts/electron-build.test.mjs
           .github/scripts/release-inputs.test.mjs
+          scripts/release/publish-electron-staging.test.mjs
           apps/desktop/scripts/prepare-opencode-v1.test.mjs
           apps/desktop/scripts/prepare-runtime-node-modules.test.mjs
           apps/desktop/scripts/prepare-packaged-sandbox-image.test.mjs

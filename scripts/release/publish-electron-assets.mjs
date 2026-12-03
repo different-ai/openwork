@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   compareOsVersions,
@@ -148,6 +149,15 @@ export function assertMacMinimumOsPolicy({ electronMajor, configuredMacMinOs }) 
   return { configuredMacMinOs: null, darwinMinimum: null };
 }
 
+function parseStagingPercentage(value, source) {
+  // Canonical decimal avoids ambiguous YAML forms such as 01, 1e2 and 10.0.
+  const text = String(value);
+  if (text.trim() !== text || !/^(?:0|[1-9][0-9]?|100)$/.test(text)) {
+    throw new Error(`${source}: stagingPercentage must be an integer from 0 to 100.`);
+  }
+  return Number(value);
+}
+
 export function parseManifest(path) {
   const raw = readFileSync(path, "utf8");
   const parsed = { files: [] };
@@ -157,7 +167,14 @@ export function parseManifest(path) {
     const topLevel = line.match(/^([A-Za-z][A-Za-z0-9_-]*):\s*(.*?)\s*$/);
     if (topLevel) {
       const [, key, value] = topLevel;
-      if (key !== "files") parsed[key] = unquoteYamlScalar(value);
+      if (key === "stagingPercentage") {
+        if (parsed.stagingPercentage !== undefined) {
+          throw new Error(`${path}: duplicate stagingPercentage.`);
+        }
+        parsed.stagingPercentage = parseStagingPercentage(value.replace(/\s+#.*$/, ""), path);
+      } else if (key !== "files") {
+        parsed[key] = unquoteYamlScalar(value);
+      }
       currentFile = null;
       continue;
     }
@@ -199,6 +216,9 @@ export function stringifyManifest(manifest) {
   }
   if (manifest.minimumMacOSVersion) {
     lines.push(`minimumMacOSVersion: ${quoteYamlScalar(manifest.minimumMacOSVersion)}`);
+  }
+  if (manifest.stagingPercentage !== undefined) {
+    lines.push(`stagingPercentage: ${parseStagingPercentage(manifest.stagingPercentage, "Merged manifest")}`);
   }
   if (manifest.releaseDate) lines.push(`releaseDate: ${quoteYamlScalar(manifest.releaseDate)}`);
   return `${lines.join("\n")}\n`;
@@ -272,7 +292,7 @@ export function applyMacMinimumOsToManifest(name, manifest, configuredMacMinOs) 
   return result;
 }
 
-export function mergeManifests(name, paths, { configuredMacMinOs = null } = {}) {
+export function mergeManifests(name, paths, { configuredMacMinOs = null, stagingPercentage } = {}) {
   const manifests = paths.map(parseManifest);
   const version = manifests[0].version;
   for (const manifest of manifests) {
@@ -283,6 +303,15 @@ export function mergeManifests(name, paths, { configuredMacMinOs = null } = {}) 
 
   const minimumSystemVersion = mergeConsistentField(name, manifests, "minimumSystemVersion");
   const minimumMacOSVersion = mergeConsistentField(name, manifests, "minimumMacOSVersion");
+
+  const percentages = new Set(manifests.map((manifest) => manifest.stagingPercentage));
+  percentages.delete(undefined);
+  if (stagingPercentage === undefined && percentages.size > 1) {
+    throw new Error(`${name} has conflicting stagingPercentage values: ${[...percentages].join(", ")}.`);
+  }
+  const percentage = stagingPercentage === undefined
+    ? percentages.values().next().value
+    : parseStagingPercentage(stagingPercentage, name);
 
   const filesByUrl = new Map();
   for (const manifest of manifests) {
@@ -299,6 +328,7 @@ export function mergeManifests(name, paths, { configuredMacMinOs = null } = {}) 
   };
   if (minimumSystemVersion) merged.minimumSystemVersion = minimumSystemVersion;
   if (minimumMacOSVersion) merged.minimumMacOSVersion = minimumMacOSVersion;
+  if (percentage !== undefined) merged.stagingPercentage = percentage;
   if (releaseDates.length) merged.releaseDate = releaseDates[releaseDates.length - 1];
   return applyMacMinimumOsToManifest(name, merged, configuredMacMinOs);
 }
@@ -390,15 +420,27 @@ export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.met
   }
 }
 
+const options = {
+  "manifests-only": { type: "boolean" },
+  "stamp-macos-manifests": { type: "boolean" },
+  "staging-percentage": { type: "string" },
+};
+
 function main(argv) {
-  const stampMacosOnly = argv.includes("--stamp-macos-manifests");
-  const manifestsOnly = argv.includes("--manifests-only");
-  const positional = argv.filter((arg) => arg !== "--manifests-only" && arg !== "--stamp-macos-manifests");
+  const { values, positionals: positional } = parseArgs({ args: argv, allowPositionals: true, options });
+  const stampMacosOnly = values["stamp-macos-manifests"];
+  const manifestsOnly = values["manifests-only"];
+  const stagingPercentage = values["staging-percentage"] === undefined
+    ? undefined
+    : parseStagingPercentage(values["staging-percentage"], "--staging-percentage");
   const electronMajor = readConfiguredElectronMajor();
   const configuredMacMinOs = readConfiguredMacMinimumSystemVersion();
   const { darwinMinimum } = assertMacMinimumOsPolicy({ electronMajor, configuredMacMinOs });
 
   if (stampMacosOnly) {
+    if (stagingPercentage !== undefined) {
+      throw new Error("--staging-percentage is only supported when publishing merged manifests.");
+    }
     const [distRootArg] = positional;
     if (!distRootArg) {
       console.error("Usage: node scripts/release/publish-electron-assets.mjs --stamp-macos-manifests <dist-root>");
@@ -425,8 +467,8 @@ function main(argv) {
   }
 
   const [distRootArg, releaseTag] = positional;
-  if (!distRootArg || !releaseTag) {
-    console.error("Usage: node scripts/release/publish-electron-assets.mjs [--manifests-only] <dist-root> <release-tag>");
+  if (!distRootArg || !releaseTag || positional.length !== 2) {
+    console.error("Usage: node scripts/release/publish-electron-assets.mjs [--manifests-only] [--staging-percentage <0–100>] <dist-root> <release-tag>");
     process.exit(2);
   }
 
@@ -461,12 +503,11 @@ function main(argv) {
     process.exit(1);
   }
 
-  if (!manifestsOnly) {
-    runGh(["release", "upload", releaseTag, ...releaseAssets, "--repo", repo, "--clobber"]);
-  }
-
+  // Validate the whole set before uploading anything; a malformed percentage
+  // (or other invalid manifest) must not leave a partially updated release.
+  const manifestAssets = [];
   for (const [name, paths] of [...manifestsByName.entries()].sort()) {
-    const manifest = mergeManifests(name, paths, { configuredMacMinOs });
+    const manifest = mergeManifests(name, paths, { configuredMacMinOs, stagingPercentage });
     validateManifest(name, manifest, { configuredMacMinOs, electronMajor });
     const outputPath = join(outputDir, name);
     mkdirSync(dirname(outputPath), { recursive: true });
@@ -477,7 +518,14 @@ function main(argv) {
         throw new Error(`Serialized ${name} failed minimum OS verification.`);
       }
     }
-    runGh(["release", "upload", releaseTag, `${outputPath}#${name}`, "--repo", repo, "--clobber"]);
+    manifestAssets.push(`${outputPath}#${name}`);
+  }
+
+  if (!manifestsOnly) {
+    runGh(["release", "upload", releaseTag, ...releaseAssets, "--repo", repo, "--clobber"]);
+  }
+  for (const asset of manifestAssets) {
+    runGh(["release", "upload", releaseTag, asset, "--repo", repo, "--clobber"]);
   }
 }
 

@@ -66,6 +66,10 @@ on:
         required: false
         type: boolean
         default: true
+      staging_percentage:
+        description: "Stable desktop rollout percentage (0–100); blank preserves generated manifest values"
+        required: false
+        type: string
       sign_windows:
         description: "Sign Windows Electron installers with Azure Artifact Signing"
         required: false
@@ -153,6 +157,24 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.22.1
+
+      - name: Validate staged rollout input
+        shell: bash
+        env:
+          STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          BUILD_ELECTRON: ${{ inputs.build_electron }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$STAGING_PERCENTAGE" ]]; then
+            if [[ ! "$STAGING_PERCENTAGE" =~ ^(0|[1-9][0-9]?|100)$ ]]; then
+              echo "::error::staging_percentage must be an integer from 0 to 100." >&2
+              exit 1
+            fi
+            if [[ "$BUILD_ELECTRON" != "true" ]]; then
+              echo "::error::staging_percentage requires build_electron=true." >&2
+              exit 1
+            fi
+          fi
 
       # The built-in GitHub Actions app cannot be a ruleset bypass actor
       # (GitHub rejects it), so fresh cuts push their tag as the org-owned
@@ -393,11 +415,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
           BUILD_ELECTRON: ${{ steps.resolve.outputs.build_electron }}
+          STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
         run: |
           set -euo pipefail
           build_electron="$BUILD_ELECTRON"
           is_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)"
           if [ "$build_electron" = "true" ] && [ "$is_draft" != "true" ]; then
+            if [[ -n "$STAGING_PERCENTAGE" ]]; then
+              echo "::error::For a published release, change the rollout by replacing only the manifest assets." >&2
+              exit 1
+            fi
             echo "::warning::$RELEASE_TAG is already published; skipping desktop builds so its installers and updater manifests stay consistent. Cut the next patch to ship new desktop bytes."
             build_electron="false"
           fi
@@ -484,6 +511,15 @@ jobs:
       - name: Verify release tag
         if: needs.resolve-release.outputs.benchmark_only != 'true'
         run: node scripts/release/verify-tag.mjs --tag "$RELEASE_TAG" --mode "$RELEASE_MODE"
+
+      - name: Verify tagged publisher supports staged rollout
+        if: needs.resolve-release.outputs.build_electron == 'true' && inputs.staging_percentage != ''
+        shell: bash
+        run: |
+          if ! grep -qF -- '--staging-percentage' scripts/release/publish-electron-assets.mjs; then
+            echo "::error::The tagged desktop publisher does not support staging_percentage; use a tag that includes this change." >&2
+            exit 1
+          fi
 
       - name: Release review (strict)
         run: node scripts/release/review.mjs --strict
@@ -1039,9 +1075,17 @@ jobs:
 
       - name: Upload merged updater manifests
         if: needs.resolve-release.outputs.build_electron == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release/publish-electron-assets.mjs --manifests-only "${{ runner.temp }}/electron-dist" "$RELEASE_TAG"
+          STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+        run: |
+          set -euo pipefail
+          args=(--manifests-only)
+          if [[ -n "$STAGING_PERCENTAGE" ]]; then
+            args+=("--staging-percentage=$STAGING_PERCENTAGE")
+          fi
+          node scripts/release/publish-electron-assets.mjs "${args[@]}" "$RUNNER_TEMP/electron-dist" "$RELEASE_TAG"
 
       - name: Verify macOS updater manifests declare minimum OS
         if: needs.resolve-release.outputs.build_electron == 'true'
