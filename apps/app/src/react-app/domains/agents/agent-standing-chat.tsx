@@ -72,6 +72,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const artifactsEnabled = features.data?.personalAgents === true;
   const desktopEnabled = features.data?.personalAgents === true;
   const computerEnabled = catalog?.connections.some((connection) => connection.connectionId === "computer" && !connection.blocked) ?? false;
+  const desktopOpen = useAgentChatStore((state) => state.sides[threadKey]?.opened?.kind === "desktop");
   const sessionsQuery = useQuery({
     queryKey: [...agentsQueryRoot(runtime), "member-sessions"],
     queryFn: ({ signal }) => runtime.client.listMemberSessions(runtime.organizationId, signal),
@@ -250,13 +251,14 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   return <AgentArtifactSurface
     runtime={runtime}
     agentId={agentId}
+    sessionId={sessionId}
     agentName={displayName}
     turns={thread.data?.turns ?? []}
     enabled={artifactsEnabled}
     desktopEnabled={desktopEnabled && computerEnabled}
   >
     <div data-agent-thread className="flex h-full min-h-0 flex-col">
-      {desktopEnabled && computerEnabled ? <AgentDesktopBar agentName={displayName} /> : null}
+      {desktopEnabled && computerEnabled && !desktopOpen ? <AgentDesktopBar agentName={displayName} /> : null}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scroll.containerRef}

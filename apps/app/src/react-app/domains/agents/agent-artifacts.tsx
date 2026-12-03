@@ -14,18 +14,21 @@ import {
   type RemoteDesktopView,
 } from "@openwork/remote-desktop";
 import type { PersonalAgentChatTurn, PersonalAgentDesktopActivity } from "@openwork/types/den/personal-agents";
-import { Globe, Monitor } from "lucide-react";
+import { FileText, Globe, Monitor } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
+import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
+import { SidePaneTabs } from "@/react-app/design-system/side-pane-frame";
 
 import { agentChatKey, EMPTY_AGENT_SIDE, useAgentChatStore, type AgentSideView } from "./agent-chat-store";
 import { AgentDesktopChrome } from "./agent-desktop-chrome";
+import { useAgentSidePaneHost } from "./agent-side-pane";
 import type { AgentsRuntime } from "./agents-runtime";
 import { standingThreadKey } from "./use-agents";
 
@@ -134,9 +137,31 @@ export function AgentDesktopBar({ agentName }: { agentName: string }) {
   );
 }
 
+const SIDE_PANE_PAGE = { "data-browser-page": "" } as const;
+
+function ArtifactPaneTab({ file, titlebar, onClose }: { file: ArtifactItem; titlebar: boolean; onClose: () => void }) {
+  const title = artifactTitle(file);
+  return (
+    <SidePaneTabs titlebar={titlebar}>
+      <PanelTabList values={[file.id]} onReorder={() => {}}>
+        <PanelTabItem value={file.id}>
+          <div className="relative">
+            <PanelTab active title={file.name} aria-current="page">
+              <FileText />
+              <span className="min-w-0 flex-1 truncate text-left">{title}</span>
+            </PanelTab>
+            <PanelTabClose active label={title} onClose={onClose} />
+          </div>
+        </PanelTabItem>
+      </PanelTabList>
+    </SidePaneTabs>
+  );
+}
+
 export function AgentArtifactSurface({
   runtime,
   agentId,
+  sessionId,
   agentName = "Agent",
   turns,
   enabled,
@@ -145,6 +170,7 @@ export function AgentArtifactSurface({
 }: {
   runtime: AgentsRuntime;
   agentId: string;
+  sessionId: string;
   agentName?: string;
   turns: readonly PersonalAgentChatTurn[];
   enabled: boolean;
@@ -156,12 +182,10 @@ export function AgentArtifactSurface({
   const chatKey = agentChatKey(runtime, agentId);
   const side = useAgentChatStore((state) => state.sides[chatKey] ?? EMPTY_AGENT_SIDE);
   const setSide = useAgentChatStore((state) => state.setSide);
-  const { opened, expanded } = side;
+  const { opened } = side;
+  const paneHost = useAgentSidePaneHost(isMobile ? null : sessionId);
   const setOpened = useCallback((change: AgentSideView | null | ((current: AgentSideView | null) => AgentSideView | null)) => {
     setSide(chatKey, (current) => ({ opened: typeof change === "function" ? change(current.opened) : change }));
-  }, [chatKey, setSide]);
-  const setExpanded = useCallback((change: boolean | ((current: boolean) => boolean)) => {
-    setSide(chatKey, (current) => ({ expanded: typeof change === "function" ? change(current.expanded) : change }));
   }, [chatKey, setSide]);
   const setControl = useCallback((control: boolean) => setSide(chatKey, { control }), [chatKey, setSide]);
   const setHeld = useCallback((held: boolean) => setSide(chatKey, { held }), [chatKey, setSide]);
@@ -182,9 +206,8 @@ export function AgentArtifactSurface({
   const openDesktop = useCallback((view: RemoteDesktopView, task?: RemoteDesktopTask) => {
     if (!desktopEnabled) return;
     rememberOpener();
-    setExpanded(false);
     setOpened({ kind: "desktop", view, task });
-  }, [desktopEnabled, setExpanded, setOpened]);
+  }, [desktopEnabled, setOpened]);
 
   const switchDesktopView = useCallback((view: RemoteDesktopView) => {
     setOpened((current) => (current?.kind === "desktop" ? { ...current, view } : current));
@@ -192,11 +215,10 @@ export function AgentArtifactSurface({
 
   const close = useCallback(() => {
     setOpened(null);
-    setExpanded(false);
     const back = opener.current;
     opener.current = null;
     if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }));
-  }, [setExpanded, setOpened]);
+  }, [setOpened]);
 
   const artifactAdapter = useMemo<ArtifactHostAdapter>(
     () => ({
@@ -272,14 +294,13 @@ export function AgentArtifactSurface({
     close();
   };
 
+  const tabsHost = paneHost?.tabs ?? null;
+  const titlebar = paneHost?.titlebar ?? false;
   const panelBody = activeArtifact ? (
-    <ArtifactView
-      key={activeArtifact.id}
-      file={activeArtifact}
-      onClose={close}
-      expanded={expanded}
-      onExpand={!isMobile ? () => setExpanded((value) => !value) : undefined}
-    />
+    <>
+      {tabsHost ? createPortal(<ArtifactPaneTab file={activeArtifact} titlebar={titlebar} onClose={close} />, tabsHost) : null}
+      <ArtifactView key={activeArtifact.id} file={activeArtifact} onClose={close} />
+    </>
   ) : activeDesktop ? (
     <RemoteDesktopScreen
       key={activeDesktop.task?.id ?? "live"}
@@ -293,15 +314,9 @@ export function AgentArtifactSurface({
       onControlChange={setControl}
       onAgentPausedChange={setHeld}
       controlOnInput
+      screenProps={SIDE_PANE_PAGE}
       renderChrome={(chrome) => (
-        <AgentDesktopChrome
-          chrome={chrome}
-          agentName={agentName}
-          running={running}
-          expanded={expanded}
-          onExpand={!isMobile ? () => setExpanded((value) => !value) : undefined}
-          onClose={close}
-        />
+        <AgentDesktopChrome chrome={chrome} agentName={agentName} running={running} tabsHost={tabsHost} titlebar={titlebar} onClose={close} />
       )}
     />
   ) : null;
@@ -310,20 +325,18 @@ export function AgentArtifactSurface({
     <RemoteDesktopHostProvider adapter={desktopAdapter}>
       <OpenAgentDesktopContext.Provider value={openDesktop}>
         <ArtifactHostProvider adapter={artifactAdapter} openFile={openFile} openFileId={activeArtifact?.id ?? null}>
-          <div className="flex h-full min-h-0 min-w-0 flex-1" data-agent-artifact-layout="" onKeyDown={onKeyDown}>
-            <div className={cn("flex min-h-0 min-w-0 flex-col", !isMobile && panelOpen ? (expanded ? "hidden" : "w-[clamp(360px,38%,540px)] shrink-0") : "flex-1")}>
-              {children}
-            </div>
-            {!isMobile && panelOpen ? (
-              <aside
+          <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-agent-artifact-layout="" onKeyDown={onKeyDown}>
+            {children}
+            {!isMobile && panelOpen && paneHost?.body ? createPortal(
+              <div
+                role="region"
                 aria-label={label}
+                className="contents"
                 {...(activeArtifact ? { "data-agent-artifact-panel": activeArtifact.id } : { "data-agent-desktop-panel": activeDesktop?.view ?? "browser" })}
-                className={cn("flex min-h-0 min-w-0 flex-1 flex-col", expanded ? "p-2" : "py-2 pe-2 ps-0")}
               >
-                <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-border bg-dls-surface shadow-[0_8px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)] mac:bg-dls-surface/85 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
-                  {panelBody}
-                </div>
-              </aside>
+                {panelBody}
+              </div>,
+              paneHost.body,
             ) : null}
           </div>
           {isMobile ? (

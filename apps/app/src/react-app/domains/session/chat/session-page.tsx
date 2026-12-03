@@ -550,7 +550,10 @@ export function SessionPage(props: SessionPageProps) {
   const artifactTargetCount = artifactFileTargets.length;
   const hasArtifactTargets = artifactTargetCount > 0;
   const activeSidePanel = sessionSidePanel;
-  const sidePanelOpen = activeSidePanel !== null;
+  const extensionSidePane = !isMobile && props.selectedSessionId && extensions.sidePane?.sessionIds.has(props.selectedSessionId)
+    ? { ...extensions.sidePane, sessionId: props.selectedSessionId }
+    : null;
+  const sidePanelOpen = activeSidePanel !== null || extensionSidePane !== null;
   const panelRailActive = activeSidePanel === "panel";
   const browserRailActive = panelRailActive && activePanelTab?.type === "browser";
   const [emptyFilesPanelKey, setEmptyFilesPanelKey] = useState<string | null>(null);
@@ -887,9 +890,15 @@ export function SessionPage(props: SessionPageProps) {
     props.selectedWorkspaceDisplay.sandboxBackend,
     props.selectedWorkspaceRoot,
   ]);
+  const closeExtensionSidePane = extensionSidePane?.close;
+  const extensionSidePaneSessionId = extensionSidePane?.sessionId;
   const closeRightPane = useCallback(() => {
+    if (closeExtensionSidePane && extensionSidePaneSessionId) {
+      closeExtensionSidePane(extensionSidePaneSessionId);
+      return;
+    }
     setCurrentSidePanel(null);
-  }, [setCurrentSidePanel]);
+  }, [closeExtensionSidePane, extensionSidePaneSessionId, setCurrentSidePanel]);
   const openGeneralSidePanel = useCallback(() => {
     setCurrentSidePanel("panel");
   }, [setCurrentSidePanel]);
@@ -1476,7 +1485,9 @@ export function SessionPage(props: SessionPageProps) {
     }
   };
 
-  const sidePanelContent = activeSidePanel === "extensions" && props.settingsSlot ? (
+  const sidePanelContent = extensionSidePane ? (
+    <extensionSidePane.Pane sessionId={extensionSidePane.sessionId} titlebar={flatPanes} onClose={closeRightPane} />
+  ) : activeSidePanel === "extensions" && props.settingsSlot ? (
     <div className={cn("flex h-full min-h-0 flex-col", !flatPanes && "bg-background")}>
       {flatPanes ? (
         <div data-panel-titlebar className="window-titlebar flex shrink-0 items-center justify-end px-2 electron:titlebar-drag">
@@ -2214,8 +2225,10 @@ export function SessionPage(props: SessionPageProps) {
                 <ResizableHandle withHandle aria-label="Resize side panel" className={cn("hidden bg-transparent transition-colors hover:bg-border focus-visible:bg-border lg:flex [&>div]:opacity-0 [&>div]:transition-opacity hover:[&>div]:opacity-100 focus-visible:[&>div]:opacity-100", flatPanes && "lg:w-0")} />
                 <ResizablePanel
                   panelRef={browserPanelRef}
-                  defaultSize={`${activeSidePanel === "extensions" ? Math.max(browserPanelDefaultWidth, 480) : browserPanelDefaultWidth}px`}
-                  minSize={activeSidePanel === "extensions" ? "420px" : "320px"}
+                  defaultSize={`${extensionSidePane
+                    ? personBrowserPanelWidth(browserPanelDefaultWidth, panelGroupRef.current?.clientWidth ?? window.innerWidth)
+                    : activeSidePanel === "extensions" ? Math.max(browserPanelDefaultWidth, 480) : browserPanelDefaultWidth}px`}
+                  minSize={!extensionSidePane && activeSidePanel === "extensions" ? "420px" : "320px"}
                   maxSize="70%"
                   className={cn("min-h-0 overflow-hidden lg:flex lg:flex-col", !flatPanes && "pl-2")}
                 >
