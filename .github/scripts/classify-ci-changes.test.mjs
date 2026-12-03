@@ -13,7 +13,7 @@ const modified = (filename) => ({ filename, status: "modified" });
 const quick = (files, expectedCount = files?.length) => classifyQuickChanges({ eventName: "pull_request", files, expectedCount }, isBuildAffected);
 // PR quick check: the Den API auth and permission tests follow their inputs.
 test("PRs run the Den API auth tests only when Den API inputs change", () => {
-  for (const path of [backend, "ee/packages/den-db/src/schema.ts", "packages/types/src/index.ts", "pnpm-lock.yaml", ".github/workflows/ci-tests.yml", "packaging/docker/docker-compose.ci-mysql.yml"]) {
+  for (const path of [backend, "ee/packages/den-db/src/schema.ts", "packages/types/src/index.ts", "pnpm-lock.yaml", ".github/workflows/ci-tests.yml", "packaging/docker/docker-compose.ci-mysql.yml", ".spectral.yaml", ".spectral-baseline.json", "scripts/api-lint.mjs"]) {
     assert.deepEqual(quick([modified(path)]), { den_quick: true }, path);
   }
   for (const path of [landing, electron, "apps/app/src/index.ts", "ee/apps/den-web/app/page.tsx", "packages/docs/guide.mdx", "evals/specs/drive-files.e2e.test.ts"]) {
@@ -203,6 +203,7 @@ test("the PR gate requires the always-run checks and the Den job only when selec
   assert.match(job("quick-typecheck", quickCheck), /node \.github\/scripts\/typecheck-shipped\.mjs --base HEAD\^1 --head HEAD/);
   assert.match(job("den-quick", quickCheck), /pnpm --filter @openwork-ee\/den-api test:api:security/);
   assert.match(job("den-quick", quickCheck), /pnpm --filter @openwork-ee\/den-api audit:coverage/);
+  assert.match(job("den-quick", quickCheck), /pnpm api:snapshot && pnpm api:lint/);
   // The desktop build check bundles the server the way packaged builds do, then typechecks Electron main.
   const desktop = job("desktop-build", quickCheck);
   const bundle = desktop.indexOf("pnpm --filter openwork-server build");
