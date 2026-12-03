@@ -14,10 +14,8 @@ it is. The window is not brought to the front, the person's cursor does not
 move and their Space does not change, so they keep working in their own apps.
 Several chats can each work in their own window at the same time.
 
-While the person watches the chat in OpenWork, the agent works in view
-instead: its app comes forward beside the OpenWork window. Selecting another
-chat, hiding OpenWork or bringing another app in front sends it back to the
-background, and returning to the chat brings it into view again.
+This holds while the person watches the chat too: they follow the agent in the
+chat's live view, and its app stays behind their work.
 
 Agents also read the window's accessibility tree first. An observation skips
 the screenshot when the tree names at least eight controls to act on, and the
@@ -28,11 +26,15 @@ Some apps and steps still need the front, and get it the way they did before
 
 - whole sessions in Blender, Unity, Unreal, games, and apps built with Qt,
   wxWidgets or Tk, which read only real pointer input;
-- single steps in any app: menu shortcuts (⌘ keys), clicks with modifier
-  keys, hover, drags, and typing in Chromium, Electron and Catalyst apps.
+- single steps in any app: ⌘ shortcuts the app's menus do not list (one they
+  list runs as its menu command in the background), clicks with modifier keys,
+  hover, drags, coordinate right-clicks, file panels and open menus, and typing
+  in Chromium, Electron and Catalyst apps where macOS cannot sign keys. The
+  app's own sheets and dialogs stay in the background.
   When such a step needs the window brought forward and uses coordinates,
   nothing is sent and the agent is asked to look again. That look and the
-  session's later steps take the front, so the repeated step goes through.
+  next act take the front once, so the repeated step goes through; then the
+  session is back in the background.
 
 ## How it works
 
@@ -47,9 +49,10 @@ Some apps and steps still need the front, and get it the way they did before
   activating them. Per step, `InputDelivery.stepNeedsFront` picks the steps
   that take the front anyway. The open result carries the session's
   `delivery`; every action receipt carries the step's.
-- The agent's frame and cursor are drawn just above the session's window, not
-  above every window, so a window the person brings forward covers them. The
-  Take over / Stop pill stays on top.
+- The agent's frame, cursor and Take over / Stop pill are drawn just above the
+  window the agent works in, not above every window, so a window the person
+  brings forward covers them. While that window is off screen only the pill
+  shows, in the screen's corner.
 - Background input never raises the window or activates the app, and never
   sends the person's front app anything. Before a click it sends the app one
   WindowServer focus record for the window (`SLPSPostEventRecordTo`); before
