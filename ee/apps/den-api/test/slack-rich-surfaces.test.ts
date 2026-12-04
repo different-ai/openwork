@@ -485,3 +485,54 @@ test("a notice that an app needs reconnecting becomes a sentence and a button to
 function z_rich(input: Record<string, unknown> | undefined): SlackOutgoingMessage[] {
   return Array.isArray(input?.rich) ? input.rich : []
 }
+
+const CHART = { type: "chart", kind: "line", title: "Weekly active users", categories: ["Nov 9", "Nov 16", "Nov 23"], series: [{ name: "Users", values: [1240, 1315, 1402] }] }
+const CHART_FENCE = ["```slack", JSON.stringify(CHART), "```"].join("\n")
+
+test("a chart is offered and drawn wherever components are: answers, task reports, slack_send_as_bot and desktop results", async () => {
+  const answer = fakeSlack()
+  await advanceSlackRun({ checkpoint: finishing({ rich: true, answerText: `Active users are up 13% in three weeks.\n\n${CHART_FENCE}` }), runner: fakeRunner().runner, slack: answer.slack, messageId: "msg_e1", saveSession: async () => {}, clearSession: async () => {}, title: "t", richOptions: options })
+  assert.deepEqual(posts(answer).map(typesOf), [["markdown", "data_visualization", "context_actions"]])
+  assert.match(String(posts(answer)[0]?.text), /• Nov 23: 1,402/)
+
+  const report = fakeSlack()
+  const { runner } = fakeRunner([], {
+    background: async () => ({ ok: true, tasks: [{ id: "t1", title: "Usage", status: "completed" }], reports: [{ id: "r1", task: "t1", title: "Usage", status: "completed" }] }),
+    turnText: async () => ({ ok: true, text: CHART_FENCE }),
+  })
+  await advanceSlackWatch({ checkpoint: checkpointSchema.parse({ phase: "watch", channel: "C1", threadTs: "10.1", workbot: true, sessionId: "hs_1", recipientUserId: "U0MEMBER", taskIds: ["t1"], watchUntil: Date.now() + 60_000, rich: true }), runner, slack: report.slack, messageId: "msg_e1", richOptions: options })
+  assert.deepEqual(posts(report).map(typesOf), [["section", "data_visualization"]])
+
+  const tool = sendDeps()
+  const sent = await call({ target: "me", text: "Active users are up 13% in three weeks.", components: [CHART] }, true, tool.deps)
+  assert.equal(sent.structuredContent.sent, true, JSON.stringify(sent.structuredContent))
+  assert.deepEqual(tool.direct[0]?.rich?.map((message) => message.blocks.map((block) => block.type)), [["section", "data_visualization"]])
+  assert.ok(JSON.stringify(searchSlackSendAsBotCapability("slack_send_as_bot", { rich: true })[0]?.argumentsSchema).includes('"chart"'))
+  assert.equal(JSON.stringify(searchSlackSendAsBotCapability("slack_send_as_bot")[0]?.argumentsSchema).includes("chart"), false)
+
+  const desktop = desktopHandoffRichMessages("U0MEMBER", { kind: "finished", finalText: `Here is the trend.\n\n${CHART_FENCE}` }, options)
+  assert.deepEqual(desktop?.messages.map((message) => message.blocks.map((block) => block.type)), [["section", "markdown", "data_visualization"]])
+  assert.match(desktopHandoffMessage("U0MEMBER", { kind: "finished", finalText: CHART_FENCE }).blocks?.[0]?.text.text ?? "", /```/, "with the feature off the desktop result is sent as before")
+})
+
+test("slack_send_as_bot sends too many or too large charts as tables or text instead of refusing them", async () => {
+  const tool = sendDeps()
+  const wide = { type: "chart", kind: "bar", title: "Tickets by team", categories: ["Open", "Closed"], series: Array.from({ length: 14 }, (_, index) => ({ name: `Team ${index + 1}`, values: [index, index * 2] })) }
+  const sent = await call({ target: "me", text: "Usage this month.", components: [CHART, { ...CHART, title: "Sessions" }, { ...CHART, title: "Messages" }, wide] }, true, tool.deps)
+  assert.equal(sent.structuredContent.sent, true, JSON.stringify(sent.structuredContent))
+  assert.deepEqual(tool.direct[0]?.rich?.map((message) => message.blocks.map((block) => block.type)), [["section", "data_visualization", "data_visualization", "section", "table", "section"]])
+  assert.match(tool.direct[0]?.rich?.[0]?.text ?? "", /\*Tickets by team\*\n• Open: Team 1 0 · Team 2 1/)
+
+  const refused = await call({ target: "me", text: "x", components: [{ ...CHART, series: [{ name: "Users", values: [1] }] }] }, true, tool.deps)
+  assert.equal(refused.structuredContent.error, "invalid_capability_arguments")
+  assert.match(JSON.stringify(refused.structuredContent.issues), /exactly one value for every category/)
+})
+
+test("agents are told when a chart beats a table, only with the feature on", async () => {
+  const on = slackWorkbotInstructions({ driveFiles: true, answerReply: true, rich: true })
+  for (const phrase of ['"type":"chart"', "trend over time", "share of a whole", "comparison of a few categories", "exact figures people will copy", "more than about 20 points", "never chart a single number", "at most two charts"])
+    assert.ok(on.includes(phrase), phrase)
+  assert.equal(slackWorkbotInstructions({ driveFiles: true, answerReply: true }).includes("chart"), false)
+  const { SLACK_SEND_AS_BOT_RICH_INSTRUCTIONS } = await import("../src/mcp/agent-server.js")
+  for (const phrase of ["chart", "trend over time", "share of a whole", "exact figures to copy", "more than about 20 points", "single number"]) assert.ok(SLACK_SEND_AS_BOT_RICH_INSTRUCTIONS.includes(phrase), phrase)
+})
