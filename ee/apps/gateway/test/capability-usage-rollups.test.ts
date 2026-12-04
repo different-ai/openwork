@@ -8,6 +8,7 @@ import {
   type CapabilityUsageAggregate,
   type CapabilityUsageRollupRepository,
   type CapabilityUsageRollupRow,
+  type ToolOutcomeDailyRow,
 } from "../src/capability-usage-rollups.js"
 
 const DAY_MS = 86_400_000
@@ -24,6 +25,8 @@ type RawEvent = {
   source: CapabilityUsageSource
   outcome: "ok" | "error" | null
   connection: string | null
+  tool?: string
+  reason?: string
   at: Date
 }
 
@@ -56,6 +59,8 @@ function aggregate(events: readonly RawEvent[]): CapabilityUsageAggregate[] {
 /** An in-memory store with the SQL's semantics: claim in order, sum on duplicate keys, delete what was claimed. */
 function memoryRepository(events: RawEvent[]) {
   const rollups = new Map<string, CapabilityUsageRollupRow>()
+  const toolRows = new Map<string, ToolOutcomeDailyRow>()
+  const claimedIds = new Map<string, RawEvent>()
   let transactions = 0
   const repository: CapabilityUsageRollupRepository = {
     async listCandidateDayBuckets(before, limit) {
@@ -71,7 +76,30 @@ function memoryRepository(events: RawEvent[]) {
             .filter((event) => event.at.getTime() >= dayStart.getTime() && event.at.getTime() < end)
             .sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id))
             .slice(0, limit)
+          for (const event of claimed) claimedIds.set(event.id, event)
           return { ids: claimed.map((event) => event.id), groups: aggregate(claimed) }
+        },
+        async aggregateToolOutcomes(ids) {
+          const groups = new Map<string, { kind: RawEvent["kind"]; tool_name: string; failure_reason: string | null; call_count: number; error_count: number }>()
+          for (const id of ids) {
+            const event = claimedIds.get(id)
+            if (!event?.tool) continue
+            const key = JSON.stringify([event.kind, event.tool, event.reason ?? null])
+            const group = groups.get(key) ?? { kind: event.kind, tool_name: event.tool, failure_reason: event.reason ?? null, call_count: 0, error_count: 0 }
+            group.call_count += 1
+            if (event.outcome === "error") group.error_count += 1
+            groups.set(key, group)
+          }
+          return [...groups.values()]
+        },
+        async upsertToolOutcomes(rows) {
+          for (const row of rows) {
+            const key = `${row.bucket_start.getTime()}:${row.dimension_key}`
+            const existing = toolRows.get(key)
+            if (!existing) { toolRows.set(key, { ...row }); continue }
+            existing.call_count = (existing.call_count ?? 0) + (row.call_count ?? 0)
+            existing.error_count = (existing.error_count ?? 0) + (row.error_count ?? 0)
+          }
         },
         async upsertRollups(rows) {
           for (const row of rows) {
@@ -100,7 +128,7 @@ function memoryRepository(events: RawEvent[]) {
       })
     },
   }
-  return { repository, rollups, transactions: () => transactions }
+  return { repository, rollups, toolRows, transactions: () => transactions }
 }
 
 let sequence = 0
@@ -179,4 +207,29 @@ test("invalid bounds are rejected before touching the database", async () => {
   const memory = memoryRepository([])
   await assert.rejects(runCapabilityUsageRollups({ repository: memory.repository, maxSourceRowsPerBucket: 0 }), /Invalid capability usage rollup bounds/)
   await assert.rejects(runCapabilityUsageRollups({ repository: memory.repository, rawRetentionMs: -1 }), /Invalid capability usage rollup bounds/)
+})
+
+test("per-tool call and error counts survive the raw rows, with no organization or member, summed across batches", async () => {
+  const connector = { kind: "connector_tool" as const, connection: "emc_01aaaaaaaaaaaaaaaaaaaaaaaa" }
+  const events = [
+    event("2026-10-03T01:00:00Z", alice, "agent", { ...connector, tool: "list_issues", outcome: "ok" }),
+    event("2026-10-03T02:00:00Z", blair, "agent", { ...connector, tool: "list_issues", outcome: "ok" }),
+    event("2026-10-03T03:00:00Z", alice, "agent", { ...connector, tool: "save_issue", outcome: "error", reason: "timeout" }),
+    event("2026-10-03T04:00:00Z", blair, "app", { ...connector, tool: "save_issue", outcome: "error", reason: "timeout" }),
+    event("2026-10-03T05:00:00Z", alice, "agent", { ...connector, tool: "save_issue", outcome: "ok" }),
+    event("2026-10-03T06:00:00Z", alice, "agent", { ...connector, outcome: "ok" }),
+  ]
+  const memory = memoryRepository(events)
+  await runCapabilityUsageRollups({ repository: memory.repository, now: new Date("2026-10-13T00:00:00Z"), maxSourceRowsPerBucket: 4 })
+  assert.equal(events.length, 0)
+  const rows = [...memory.toolRows.values()].map(({ tool_name, failure_reason, call_count, error_count, bucket_start }) =>
+    ({ tool_name, failure_reason, call_count, error_count, day: bucket_start.toISOString() }))
+    .sort((a, b) => `${a.tool_name}${a.failure_reason}`.localeCompare(`${b.tool_name}${b.failure_reason}`))
+  const day = "2026-10-03T00:00:00.000Z"
+  assert.deepEqual(rows, [
+    { tool_name: "list_issues", failure_reason: null, call_count: 2, error_count: 0, day },
+    { tool_name: "save_issue", failure_reason: null, call_count: 1, error_count: 0, day },
+    { tool_name: "save_issue", failure_reason: "timeout", call_count: 2, error_count: 2, day },
+  ])
+  assert.ok([...memory.toolRows.values()].every((row) => !("organization_id" in row) && !("org_membership_id" in row)))
 })

@@ -10,7 +10,8 @@ import { HARNESS_FEEDBACK_ISSUE_STATES, listHarnessFeedback, readHarnessFeedback
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { organizationRoleValueSatisfies } from "../organization-role-hierarchy.js"
 import { resolveOrganizationMemberAuthority } from "../organization-team-roles.js"
-import { HARNESS_FEEDBACK_AGENT_TOOLS, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, SUPPORT_TRIAGE_AGENT_TOOLS } from "../personal-agents/connector-access.js"
+import { readToolOutcomes } from "../capability-usage.js"
+import { HARNESS_FEEDBACK_AGENT_TOOLS, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, SUPPORT_TRIAGE_AGENT_TOOLS, TOOL_OUTCOME_AGENT_TOOLS } from "../personal-agents/connector-access.js"
 import { supportTriageCategory } from "../support-triage/classifier.js"
 import { listTriageThreads } from "../support-triage/repository.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
@@ -40,13 +41,21 @@ const resolveArgs = z.strictObject({
 })
 const reopenArgs = z.strictObject({ groupId })
 
+const TOOL_OUTCOME_MAX_DAYS = 90
+const toolOutcomesArgs = z.strictObject({
+  since: z.iso.datetime().describe("Start of the window. Older than two days, counts are whole UTC days, so the window starts at midnight UTC of this date."),
+  until: z.iso.datetime().optional().describe("End of the window (exclusive). Defaults to now. Compare the same length of window before and after a fix."),
+  tool: z.string().trim().min(1).max(128).optional().describe("Only this tool, by the exact name Den records, such as list_issues or getCapabilitiesGoogleWorkspaceDriveFiles."),
+  limit: z.number().int().min(1).max(100).default(30).optional().describe("Most tools to return, highest failure count first (1-100, default 30)."),
+})
+
 const threadsArgs = z.strictObject({
   category: supportTriageCategory.optional().describe("Optional category filter: bug, enterprise, job_ask, pitch, needs_review or other."),
   limit: z.number().int().min(1).max(100).default(25).optional().describe("Maximum threads to return (1-100, default 25)."),
   offset: z.number().int().min(0).max(1_000_000).default(0).optional().describe("Threads to skip, for paging."),
 })
 
-const actionSchema = z.enum(["harness-feedback:issues", "harness-feedback:issue", "harness-feedback:resolve", "harness-feedback:reopen", "support-triage:threads"])
+const actionSchema = z.enum(["harness-feedback:issues", "harness-feedback:issue", "harness-feedback:resolve", "harness-feedback:reopen", "harness-feedback:tool-outcomes", "support-triage:threads"])
 export type HarnessFeedbackAction = z.infer<typeof actionSchema>
 type ReadContext = Pick<CapabilityRegistryContext, "organizationId" | "member" | "principal" | "resolvePlatformAdmin">
 
@@ -82,6 +91,14 @@ const definitions = {
     summary: "Clear the recorded fix on an OpenWork harness feedback issue so it is open again.",
     aliases: "harness feedback reopen unresolve issue",
     readOnly: false,
+  },
+  "harness-feedback:tool-outcomes": {
+    args: toolOutcomesArgs,
+    readable: contextCanReadSupportTriage,
+    tool: TOOL_OUTCOME_AGENT_TOOLS[0],
+    summary: "Read how often each connector tool called through OpenWork failed in a time window, across all organizations: calls, failures, failure rate in percent and failure reasons. Use it to measure a harness fix before and after it went live.",
+    aliases: "harness tool failure rate outcomes errors calls measure fix before after",
+    readOnly: true,
   },
   "support-triage:threads": {
     args: threadsArgs,
@@ -179,6 +196,20 @@ async function runAction(organizationId: DenTypeId<"organization">, action: Harn
     }
     const { category, limit = 25, offset = 0 } = parsed.data
     return output(await listTriageThreads({ category, limit, offset }))
+  }
+
+  if (action === "harness-feedback:tool-outcomes") {
+    const parsed = toolOutcomesArgs.safeParse(rawBody ?? {})
+    if (!parsed.success) {
+      return output({ error: "invalid_capability_arguments", message: parsed.error.issues[0]?.message ?? "Invalid harness-feedback:tool-outcomes arguments." }, true)
+    }
+    const from = new Date(parsed.data.since)
+    const to = parsed.data.until ? new Date(parsed.data.until) : new Date()
+    if (from >= to || to.getTime() - from.getTime() > TOOL_OUTCOME_MAX_DAYS * 86_400_000) {
+      return output({ error: "invalid_capability_arguments", message: `since must be before until, and the window at most ${TOOL_OUTCOME_MAX_DAYS} days.` }, true)
+    }
+    const tools = await readToolOutcomes({ from, to, tool: parsed.data.tool, limit: parsed.data.limit ?? 30 })
+    return output({ since: from.toISOString(), until: to.toISOString(), source: "Den connector calls across all organizations", tools })
   }
 
   if (action === "harness-feedback:resolve" || action === "harness-feedback:reopen") {

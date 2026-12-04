@@ -15,6 +15,7 @@ import {
   COMPUTER_CONNECTION_TOOLS,
   HARNESS_FEEDBACK_AGENT_TOOLS,
   SUPPORT_TRIAGE_AGENT_TOOLS,
+  TOOL_OUTCOME_AGENT_TOOLS,
   SLACK_DM_AGENT_TOOLS,
   listRequestablePersonalAgentConnections,
   normalizedPersonalAgentConnectorName,
@@ -113,7 +114,7 @@ async function requestableAgentConnections(ctx: CapabilityRegistryContext) {
             ...openWorkConnectionTools(openWorkOperations(ctx)),
             ...(ctx.conversationMentionsEnabled ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
             ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
-            ...(supportTriageOffered ? SUPPORT_TRIAGE_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
+            ...(supportTriageOffered ? [...SUPPORT_TRIAGE_AGENT_TOOLS, ...TOOL_OUTCOME_AGENT_TOOLS].map(({ name, title }) => ({ name, title })) : []),
             ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title })) : []),
           ],
         }]
