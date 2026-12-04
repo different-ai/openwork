@@ -1744,6 +1744,13 @@
       "when": 1796336379916,
       "tag": "0249_harness_issue_resolution",
       "breakpoints": true
+    },
+    {
+      "idx": 250,
+      "version": "5",
+      "when": 1796342391381,
+      "tag": "0250_capability_usage_tool_outcome",
+      "breakpoints": true
     }
   ]
 }

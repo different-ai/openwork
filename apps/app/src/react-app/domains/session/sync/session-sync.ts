@@ -33,7 +33,7 @@ import {
   presentOpencodeSessionError,
   taskRunErrorAnalytics,
 } from "./session-error";
-import { observeTaskTurnSnapshot, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
+import { observeTaskTurnSnapshot, observeTaskTurnTool, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
 import {
   parseDynamicToolUIPart,
   parseStructuredOutputUIPart,
@@ -1539,7 +1539,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { part?: Part };
     const part = props.part;
     if (!part?.sessionID || !part.messageID) return;
-    if (part.type === "tool") taskTurns.tool(taskTurnScope(entry.input.baseUrl, part.sessionID), part.messageID, part.callID);
+    if (part.type === "tool") observeTaskTurnTool(taskTurnScope(entry.input.baseUrl, part.sessionID), part);
     if (partHasVisibleAssistantOutput(part)) {
       observeAnalyticsOutput(entry.input.baseUrl, part.sessionID, part.messageID, part.type === "text");
       clearSessionRetry(entry, workspaceId, part.sessionID);

@@ -62,6 +62,11 @@ export const CHECKS = [
     fix: "Restore the renderer's managed and pending states, update checks, and restart controls.",
   },
   {
+    name: "product-analytics",
+    command: ["pnpm", "exec", "tsx", "--test", "packages/product-analytics/src/analytics-task-turns.test.ts"],
+    fix: "Fix the task-turn or tool-outcome analytics regression; never send tool arguments, output or private tool names.",
+  },
+  {
     name: "demo-desktops-types",
     command: ["pnpm", "exec", "tsc", "-p", "scripts/demo/tsconfig.json"],
     fix: "Fix the demo launcher type errors; do not silence or cast them away.",

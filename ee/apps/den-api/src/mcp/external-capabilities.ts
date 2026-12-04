@@ -1421,6 +1421,7 @@ export async function executeExternalCapability(input: {
     organizationId: input.organizationId,
     orgMembershipId: input.member?.orgMembershipId,
     connectionId: input.connectionId,
+    toolName: input.toolName,
     source: input.usageSource,
   }, "external", () => executeExternalConnector(input), (result) => result.ok ? connectorToolResultFailure(result.result) : connectorResultFailure(result))
 }
