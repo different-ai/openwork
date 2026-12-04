@@ -158,7 +158,7 @@ parts:
           HEADLESS_DIFFERENTLY_API_KEY: {need: sandboxes, field: key}
 
 update:
-  # The release package stamps its own version here for same-version changes.
+  # package.sh sets the release floor (0.18.76); this one is for source checkouts.
   from: ">=0.2.0"
   migration:
     rolling: false

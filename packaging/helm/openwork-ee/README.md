@@ -23,11 +23,11 @@ See [Gateway configuration and stable contracts](../../../ee/apps/gateway/README
 The chart includes [stack.yaml](stack.yaml) for the Differently CLI. It describes
 Den with MySQL 8.4, optional Redis (required by the two-replica `production`
 profile), and the optional `mail`, `gateway`, `runner`, `workbot` and `computers`
-parts. The published **0.18.75** chart supports the Den database/cache setup.
-Its schema rejects `workbotDifferently`, and its runner template lacks the
-Differently connection. Use a release containing this description and matching
-Den, Gateway, runner and Workbot images before enabling computers. The source
-chart's `0.2.0` and appVersion `0.1.0` are development metadata.
+parts. Computers need chart **0.18.76** or later: earlier charts reject
+`workbotDifferently` and their runner has no Differently connection. Releases
+before this description shipped can use this file with the stack's
+`description` setting. The source chart's `0.2.0` and appVersion `0.1.0` are
+development metadata.
 
 **Check the chart offline.** Use Helm and a Differently CLI with `chart check`
 from the [Differently pre-release branch](https://github.com/different-ai/differently/tree/pre-release).
@@ -40,9 +40,11 @@ differently chart check packaging/helm/openwork-ee
 This renders each profile with Den alone and again with all parts, using sample
 inputs. To check a release, pull the pinned OCI chart with `helm pull --untar`
 and run the same check on the extracted directory. The release job stamps the
-chart and image versions and generates the feature schema. The stack description
-permits same-release configuration changes. A cross-version database upgrade
-needs separate migration verification.
+chart and image versions and generates the feature schema.
+
+**Updates.** A released chart takes updates from 0.18.76 onward. Migrations are
+declared neither rolling nor reversible, so Differently refuses a step back to
+an older version, and with a managed database it snapshots before each update.
 
 **Plan in two stages.** Start with the
 [Differently stack example](https://github.com/different-ai/differently/blob/pre-release/examples/stacks/openwork/differently.yaml).

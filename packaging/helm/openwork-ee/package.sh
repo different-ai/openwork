@@ -9,14 +9,17 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 cp -R "$chart" "$stage/openwork-ee"
 
-# A same-version change can enable companions after Den has its model and
-# organization. Cross-version migrations need their own compatibility evidence.
-# Differently accepts SemVer precedence here (without optional build metadata).
-ruby -ryaml -e '
-  path, version = ARGV
-  stack = YAML.safe_load(File.read(path))
-  stack.fetch("update")["from"] = ">=" + version.split("+", 2).first
-  File.write(path, YAML.dump(stack))
-' "$stage/openwork-ee/stack.yaml" "$version"
+# Released charts take updates from 0.18.76, the first release whose chart
+# carries the runner's Differently settings. The source chart keeps its
+# development floor, so a checkout can still change its own installation.
+stack="$stage/openwork-ee/stack.yaml"
+source_floor='  from: ">=0.2.0"'
+release_floor='  from: ">=0.18.76"'
+if [ "$(grep -cxF -- "$source_floor" "$stack")" != 1 ]; then
+  printf 'stack.yaml must contain exactly one line: %s\n' "$source_floor" >&2
+  exit 1
+fi
+awk -v from="$source_floor" -v to="$release_floor" '$0 == from { $0 = to } { print }' "$stack" > "$stack.new"
+mv "$stack.new" "$stack"
 
 helm package "$stage/openwork-ee" --version "$version" --app-version "$version" --destination "$destination"
