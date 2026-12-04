@@ -36,6 +36,7 @@ COPY packages/workbook/package.json /app/packages/workbook/package.json
 RUN pnpm install --frozen-lockfile --filter "@openwork-ee/headless-runner..."
 
 COPY ee/apps/headless-runner /app/ee/apps/headless-runner
+COPY ee/packages/cell-host /app/ee/packages/cell-host
 COPY ee/packages/headless-computer /app/ee/packages/headless-computer
 COPY ee/packages/headless-protocol /app/ee/packages/headless-protocol
 COPY packages/codemode /app/packages/codemode
