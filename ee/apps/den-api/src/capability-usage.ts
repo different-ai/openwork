@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto"
 import { appLogger } from "./observability/logger.js"
 import { countOutcome } from "./observability/outcome-metrics.js"
 import { connectorExceptionFailure, connectorFields, connectorToolResultFailure, type ConnectorFailure } from "./observability/connector-outcome.js"
-import { and, desc, eq, gte, inArray, isNotNull, isNull, min, sql, type SQL } from "@openwork-ee/den-db/drizzle"
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, min, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import {
+  CapabilityToolOutcomeDailyTable,
   CapabilityUsageEventTable,
   CapabilityUsageRollupTable,
   ConfigObjectTable,
@@ -131,6 +132,41 @@ async function writeConnectorUse(use: ConnectorUse): Promise<void> {
 }
 
 const raw = CapabilityUsageEventTable
+
+const DAY_MS = 86_400_000
+const at = (date: Date) => sql`from_unixtime(${date.getTime() / 1000})`
+
+export type ToolOutcome = { tool: string; calls: number; failures: number; failureRatePercent: number; reasons: Record<string, number> }
+
+export async function readToolOutcomes(query: { from: Date; to: Date; tool?: string; limit: number }): Promise<ToolOutcome[]> {
+  const daily = CapabilityToolOutcomeDailyTable
+  const dayFrom = new Date(Math.floor(query.from.getTime() / DAY_MS) * DAY_MS)
+  const [recent, older] = await Promise.all([
+    db.select({
+      tool: sql<string>`${raw.tool_name}`, reason: raw.failure_reason,
+      calls: sql<number>`count(*)`.mapWith(Number),
+      errors: sql<number>`coalesce(sum(case when ${raw.outcome} = 'error' then 1 else 0 end), 0)`.mapWith(Number),
+    }).from(raw).where(and(eq(raw.kind, "connector_tool"), isNotNull(raw.tool_name), gte(raw.created_at, at(query.from)), lt(raw.created_at, at(query.to)),
+      query.tool ? eq(raw.tool_name, query.tool) : undefined)).groupBy(raw.tool_name, raw.failure_reason),
+    db.select({
+      tool: daily.tool_name, reason: daily.failure_reason,
+      calls: sql<number>`sum(${daily.call_count})`.mapWith(Number), errors: sql<number>`sum(${daily.error_count})`.mapWith(Number),
+    }).from(daily).where(and(eq(daily.kind, "connector_tool"), gte(daily.bucket_start, at(dayFrom)), lt(daily.bucket_start, at(query.to)),
+      query.tool ? eq(daily.tool_name, query.tool) : undefined)).groupBy(daily.tool_name, daily.failure_reason),
+  ])
+  const tools = new Map<string, ToolOutcome>()
+  for (const row of [...recent, ...older]) {
+    const entry = tools.get(row.tool) ?? { tool: row.tool, calls: 0, failures: 0, failureRatePercent: 0, reasons: {} }
+    entry.calls += row.calls
+    entry.failures += row.errors
+    if (row.reason && row.errors) entry.reasons[row.reason] = (entry.reasons[row.reason] ?? 0) + row.errors
+    tools.set(row.tool, entry)
+  }
+  return [...tools.values()]
+    .map((entry) => ({ ...entry, failureRatePercent: entry.calls ? Math.round(entry.failures / entry.calls * 10_000) / 100 : 0 }))
+    .sort((a, b) => b.failures - a.failures || b.calls - a.calls || a.tool.localeCompare(b.tool))
+    .slice(0, query.limit)
+}
 const rollup = CapabilityUsageRollupTable
 const workflowRun = WorkflowRunTable
 

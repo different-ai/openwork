@@ -7,6 +7,7 @@ import {
   COMPUTER_CONNECTION_TOOLS,
   HARNESS_FEEDBACK_AGENT_TOOLS,
   SUPPORT_TRIAGE_AGENT_TOOLS,
+  TOOL_OUTCOME_AGENT_TOOLS,
   SLACK_DM_AGENT_TOOLS,
   personalAgentCloudCodingOffered,
   personalAgentSlackDmOffered,
@@ -155,7 +156,7 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
     ...operationTools(openWork),
     ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
     ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title, annotations }) => ({ name, title, write: !annotations.readOnlyHint })) : []),
-    ...(supportTriageOffered ? SUPPORT_TRIAGE_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(supportTriageOffered ? [...SUPPORT_TRIAGE_AGENT_TOOLS, ...TOOL_OUTCOME_AGENT_TOOLS].map(({ name, title }) => ({ name, title, write: false })) : []),
     ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: true })) : []),
   ]
   const catalog: PersonalAgentToolCatalog["connections"] = [
