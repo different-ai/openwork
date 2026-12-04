@@ -1767,3 +1767,5 @@ export const OpenWorkExtensionsPreview = async (factoryInput?: unknown, _options
   },
   };
 };
+
+export default { id: "openwork-extensions-preview", server: OpenWorkExtensionsPreview };

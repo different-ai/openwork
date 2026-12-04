@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { personalAgentProposalSchema } from "@openwork/types/den/personal-agents";
 import { z } from "zod";
 
-import { OpenWorkExtensionsPreview } from "../src/opencode-plugins/openwork-extensions-preview.js";
+import extensionsPlugin from "../src/opencode-plugins/openwork-extensions-preview.js";
 import { openworkReadTransport } from "../src/opencode-plugins/openwork-read-transport.js";
 
 const contract = z.object({
@@ -29,7 +29,7 @@ const args = {
 };
 
 test("personal agent discovery and execution check the flag independently", async () => {
-  const plugin = await OpenWorkExtensionsPreview();
+  const plugin = await extensionsPlugin.server();
   let enabled = true;
   let checks = 0;
   try {
@@ -67,7 +67,7 @@ test("personal agent discovery and execution check the flag independently", asyn
 });
 
 test("a proposal with never restrictions and weekday names parses", async () => {
-  const plugin = await OpenWorkExtensionsPreview();
+  const plugin = await extensionsPlugin.server();
   const resultSchema = z.object({ ok: z.literal(true), result: z.object({ proposal: personalAgentProposalSchema }) });
   try {
     await openworkReadTransport.run({
