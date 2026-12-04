@@ -61,3 +61,23 @@ test("an HTML success response cannot report a loaded catalog or a saved key", a
   expect((await client().connectKey({ integrationID, key: "sample" })).error).toBeDefined();
   expect((await client().oauthStatus({ integrationID, attemptID })).error).toBeDefined();
 });
+
+test("native credential discovery retains direct and mounted targets and scopes a root proxy before sending its token", async () => {
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    expect(url.pathname).toBe("/workspace/selected%20space/opencode2/api/integration");
+    expect(url.searchParams.get("location[directory]")).toBe(directory);
+    expect(request.headers.get("authorization")).toBe("Bearer selected-token");
+    return Response.json({ data: [{ id: "fixture", methods: [], connections: [] }] });
+  });
+  const root = createClientV2("http://localhost:8787/opencode2", directory, { token: "selected-token" });
+  const mounted = createClientV2(base, directory, { token: "selected-token" });
+  const direct = createClientV2("http://localhost:4096", directory, { token: "selected-token" });
+  expect(root.forProviderWorkspace(null)).toBeNull();
+  expect(mounted.forProviderWorkspace("another")).toBeNull();
+  expect(mounted.forProviderWorkspace(null)).toBe(mounted.integration);
+  expect(direct.forProviderWorkspace(null)).toBe(direct.integration);
+  expect(fetch).not.toHaveBeenCalled();
+  expect((await root.forProviderWorkspace("selected space")?.list())?.data).toHaveLength(1);
+});

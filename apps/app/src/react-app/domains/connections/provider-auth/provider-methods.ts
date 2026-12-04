@@ -23,7 +23,9 @@ const method = z.object({
 export function integrationMethods(items: unknown[], apiKeyLabel: string): Record<string, ProviderAuthMethod[]> {
   const result: Record<string, ProviderAuthMethod[]> = {};
   for (const item of items) {
-    const parsed = integration.parse(item);
+    const entry = integration.safeParse(item);
+    if (!entry.success) continue;
+    const parsed = entry.data;
     const available: ProviderAuthMethod[] = [];
     for (const raw of parsed.methods) {
       const parsedMethod = method.safeParse(raw);
@@ -62,4 +64,11 @@ export function providerFormState(fields: ProviderField[] = [], inputs: Provider
     if (Array.isArray(input) && (input.length < (field.minItems ?? 0) || input.length > (field.maxItems ?? Infinity))) ready = false;
   }
   return { answer, visible, ready };
+}
+
+const legacyMethods = z.record(z.string(), z.array(z.object({
+  type: z.enum(["api", "oauth", "cloud", "external"]), label: z.string(),
+})));
+export function legacyProviderMethods(data: unknown): Record<string, ProviderAuthMethod[]> {
+  return legacyMethods.parse(data);
 }

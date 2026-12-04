@@ -24,7 +24,7 @@ import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, sessionLinkMetadata, type SessionLink } from "@openwork/types/session-link";
-import type { OpenworkSessionHistory } from "./openwork-server";
+import { parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
 import { isDesktopRuntime } from "./runtime-env";
 import type { McpStatusMap, OpencodeEvent } from "../types";
 import { normalizeDirectoryPath } from "../utils";
@@ -3367,8 +3367,17 @@ export function createClientV2(
       mutation(integrationRequest("DELETE", integrationPath(ref) + "/connections", undefined, options)),
   };
 
+  const forProviderWorkspace = (workspaceID: string | null): typeof integration | null => {
+    if (!isOpencodeV2BaseUrl(baseUrl)) return integration;
+    const mountedWorkspace = parseOpenworkWorkspaceIdFromUrl(baseUrl);
+    if (mountedWorkspace) return !workspaceID || workspaceID === mountedWorkspace ? integration : null;
+    if (!workspaceID) return null;
+    const mount = baseUrl.replace(/\/opencode2$/, "/workspace/" + encodeURIComponent(workspaceID) + "/opencode2");
+    return createClientV2(mount, directory, auth).integration;
+  };
+
   const client = Object.assign(compatibilityClient, {
-    integration,
+    integration, forProviderWorkspace,
     listRunningShells,
     removeBackgroundShell,
     generateWithSmallModel,
