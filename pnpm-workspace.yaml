@@ -109,7 +109,7 @@ overrides:
   # Only 9.x/10.x share v11's named-export API. 3.x and 5.x export a bare
   # function (require("minimatch")(...)), so forcing them onto 11 breaks
   # eslint 8, @electron/asar and spectral; they have no patched release.
-  "minimatch@>=9.0.0 <11.0.9": 11.0.9
+  "minimatch@>=9.0.0 <11.0.1": 11.0.1
   "nanoid@<3.3.18": 3.3.18
   "nanoid@>=4.0.0 <5.1.16": 5.1.16
   # @electron/rebuild requires node-abi >= 4.43.0 to recognize Electron 45 (ABI 150).
