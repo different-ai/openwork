@@ -56,7 +56,7 @@ export function RemoteThreadRunLine({ start, part, className }: { start: RemoteT
     return (
       <div className="flex min-w-0 max-w-full flex-col gap-1.5">
         {row}
-        <RemoteThreadRowAnswers entry={entry} choices={choices} openPanel={openTask} />
+        <RemoteThreadRowAnswers entry={entry} choices={choices} computer={view.computer} openPanel={openTask} />
       </div>
     )
   }

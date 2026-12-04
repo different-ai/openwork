@@ -5,6 +5,7 @@ import { create } from "zustand"
 import {
   REMOTE_SESSION_STATUS_THREADS_MAX,
   REMOTE_SESSION_STATUS_WAIT_MAX_MS,
+  type RemoteSessionAnswerInput,
   type RemoteSessionStatusResult,
   type RemoteSessionThreadStatus,
 } from "@openwork/types/automations"
@@ -19,6 +20,7 @@ import {
   type RemoteThreadStart,
   type RemoteTranscriptPage,
 } from "@/lib/remote-session-thread"
+import type { RemoteAnswerFailure } from "@/lib/remote-session-answers"
 import { remoteThreadFollowUpsInPart } from "@/lib/remote-thread-starts"
 import { clearRemoteHelperOrigins } from "./remote-helper-navigation"
 import { clearRemoteDraftMessageIds } from "./remote-draft-message-id"
@@ -35,7 +37,19 @@ const REVIVE_WINDOW_MS = 2 * 60_000
 
 export type RemoteThreadOwner = { workspaceId: string; sessionId: string }
 
+const ANSWER_GRACE_MS = 15_000
+
+export type RemoteAnswerAttempt = {
+  answer: RemoteSessionAnswerInput
+  phase: "sending" | "sent" | "failed"
+  failure: RemoteAnswerFailure | null
+  startedAt: number
+  settledAt: number | null
+  expired?: boolean
+}
+
 export type RemoteThreadEntry = {
+  answerAttempt?: RemoteAnswerAttempt
   start: RemoteThreadStart
   organizationId: string
   version: string | null
@@ -69,6 +83,18 @@ type RemoteThreadState = {
   setTail: (threadKey: string, page: RemoteTranscriptPage, updatedAt?: number) => void
   markStale: (keys: readonly string[]) => void
   clearAll: () => void
+}
+
+function retainedAnswer(status: RemoteSessionThreadStatus, attempt?: RemoteAnswerAttempt) {
+  return attempt && status.state === "waiting" && status.pending?.requestId === attempt.answer.requestId ? attempt : undefined
+}
+
+export function optimisticRemoteAnswer(entry: RemoteThreadEntry, now: number) {
+  const attempt = entry.answerAttempt
+  if (!attempt || entry.status?.state !== "waiting") return null
+  if (entry.status.pending && entry.status.pending.requestId !== attempt.answer.requestId) return null
+  return attempt.phase === "sending" || (attempt.phase === "sent" && !attempt.expired && attempt.settledAt !== null && now - attempt.settledAt < ANSWER_GRACE_MS)
+    ? attempt.answer : null
 }
 
 function settled(entry: RemoteThreadEntry) {
@@ -130,6 +156,7 @@ function boundToEntry(
     organizationId,
     version: session.status.version,
     status: session.status,
+    answerAttempt: retainedAnswer(session.status, sameOrg ? existing.answerAttempt : undefined),
     stale: false,
     checkedAt,
     activeSince,
@@ -290,7 +317,10 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
           computerId: thread.computerId ?? current.start.computerId,
           title: thread.title && thread.title !== "Remote session" ? thread.title : current.start.title,
         }
-        threads[key] = { ...current, start: enrichedStart, version: thread.version, status: thread, stale: false, checkedAt, followedUpAt }
+        threads[key] = {
+          ...current, start: enrichedStart, version: thread.version, status: thread, stale: false, checkedAt, followedUpAt,
+          answerAttempt: retainedAnswer(thread, current.answerAttempt),
+        }
       }
       return { threads }
     })
@@ -306,6 +336,50 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
     })
   },
 }))
+
+export function beginRemoteAnswer(entry: RemoteThreadEntry, answer: RemoteSessionAnswerInput): RemoteAnswerAttempt | null {
+  const key = entry.start.key
+  const { threads } = useRemoteThreadStore.getState()
+  const current = threads[key]
+  if (!current || current.organizationId !== entry.organizationId || current.status?.state !== "waiting") return null
+  if (current.status.pending && current.status.pending.requestId !== answer.requestId) return null
+  const previous = current.answerAttempt
+  if (previous?.answer.requestId === answer.requestId && !previous.failure?.retryable) return null
+  const attempt: RemoteAnswerAttempt = { answer, phase: "sending", failure: null, startedAt: Date.now(), settledAt: null }
+  useRemoteThreadStore.setState({ threads: { ...threads, [key]: { ...current, answerAttempt: attempt } } })
+  return attempt
+}
+
+export function settleRemoteAnswer(key: string, sending: RemoteAnswerAttempt, failure: RemoteAnswerFailure | null) {
+  const { threads } = useRemoteThreadStore.getState()
+  const entry = threads[key]
+  if (entry?.answerAttempt !== sending) return false
+  const attempt: RemoteAnswerAttempt = { ...sending, phase: failure ? "failed" : "sent", failure, settledAt: Date.now() }
+  useRemoteThreadStore.setState({ threads: { ...threads, [key]: { ...entry, answerAttempt: attempt } } })
+  if (!failure) {
+    setTimeout(() => {
+      const { threads } = useRemoteThreadStore.getState()
+      const current = threads[key]
+      if (current?.answerAttempt === attempt) {
+        useRemoteThreadStore.setState({ threads: { ...threads, [key]: { ...current, answerAttempt: { ...attempt, expired: true } } } })
+      }
+    }, ANSWER_GRACE_MS)
+  }
+  return true
+}
+
+export function refreshRemoteThreadStatus(key: string) {
+  if (liveSyncEnabled) {
+    kickStream(true)
+    return
+  }
+  const { threads } = useRemoteThreadStore.getState()
+  const entry = threads[key]
+  if (!entry) return
+  useRemoteThreadStore.setState({ threads: { ...threads, [key]: { ...entry, version: null } } })
+  inflight?.controller.abort()
+  kick(true)
+}
 
 let liveSyncEnabled = false
 let streamRunning = false
@@ -556,6 +630,7 @@ async function follow() {
             return { ...entry?.start.ref, ...(entry?.version ? { version: entry.version } : {}) }
           }),
           waitMs,
+          includePendingDetail: true,
         }, { signal: controller.signal })
         if (controller.signal.aborted) continue
         useRemoteThreadStore.getState().apply(result, keys, Date.now())
@@ -564,7 +639,8 @@ async function follow() {
         const changed = result.threads.some((thread) => thread.changed)
         const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1))
         const next = unchecked ? backoff : changed || waitMs > 0 ? 0 : result.retryAfterMs ?? 0
-        await pause(Math.max(next, MIN_CALL_INTERVAL_MS - (Date.now() - calledAt)))
+        const floor = changed ? 250 : MIN_CALL_INTERVAL_MS
+        await pause(Math.max(next, floor - (Date.now() - calledAt)))
       } catch (error) {
         if (controller.signal.aborted) continue
         if (error instanceof DenApiError && error.status === 401) {
@@ -645,7 +721,7 @@ export function useRemoteThreadAttentionKey(): string {
     const rows: string[][] = []
     for (const entry of Object.values(state.threads)) {
       if (entry.organizationId !== organizationId) continue
-      if (entry.checkedAt === null || entry.status?.state !== "waiting") continue
+      if (entry.checkedAt === null || entry.status?.state !== "waiting" || optimisticRemoteAnswer(entry, Date.now())) continue
       for (const owner of Object.values(entry.owners)) {
         rows.push([owner.sessionId, entry.status.waitingFor ?? "question", entry.status.title ?? entry.start.title])
       }
