@@ -1417,6 +1417,10 @@ async function forwardOpencodeV2Request(input: {
   const withoutPrefix = input.proxyPath.slice("/opencode2".length);
   const forwardedPath = withoutPrefix || "/";
   const decodedPath = decodeURIComponent(forwardedPath);
+  const disconnectIntegration = method === "DELETE" ? /^\/api\/integration\/([^/]+)\/connections$/.exec(decodedPath)?.[1] : undefined;
+  if (disconnectIntegration && input.actor.type !== "host" && input.actor.scope !== "owner") {
+    throw new ApiError(403, "forbidden", "Only a workspace owner can remove provider credentials");
+  }
   const credentialDelete = method === "DELETE" ? /^\/api\/credential\/([^/]+)$/.exec(decodedPath) : null;
   if (/^\/api\/(?:experimental\/)?credential(?:\/|$)/.test(decodedPath) && !credentialDelete) {
     throw new ApiError(403, "engine_credentials_private", "Provider credentials are private");
@@ -1475,9 +1479,34 @@ async function forwardOpencodeV2Request(input: {
       headers: { authorization: headers.get("authorization") ?? "" },
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
     });
+    if (!result.ok && path.startsWith("/api/integration/")) {
+      throw new ApiError(result.status, "provider_unavailable", "Provider connections could not be read");
+    }
     if (!result.ok) throw new ApiError(result.status, "session_unavailable", "Conversation could not be read");
     return result.json();
   };
+  if (disconnectIntegration) {
+    const payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    const integration = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
+    if (integration?.id !== disconnectIntegration || !Array.isArray(integration.connections)) {
+      throw new ApiError(502, "invalid_engine_response", "The engine did not return the requested provider connections");
+    }
+    for (const connection of integration.connections) {
+      if (!isRecord(connection) || connection.type !== "credential" || (connection.method !== "key" && connection.method !== "oauth")) continue;
+      if (typeof connection.id !== "string" || !connection.id || connection.id === "." || connection.id === "..") {
+        throw new ApiError(502, "invalid_engine_response", "The engine returned an invalid provider credential reference");
+      }
+      const credential = new URL(target);
+      credential.pathname = `/api/credential/${encodeURIComponent(connection.id)}`;
+      const result = await engineFetch(credential.toString(), {
+        method: "DELETE", headers: { authorization: headers.get("authorization") ?? "" }, signal,
+      });
+      if (!result.ok && result.status !== 404) {
+        throw new ApiError(result.status, "provider_disconnect_failed", "The engine could not remove this provider credential");
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
   if (credentialDelete) {
     const integration = await readNative("/api/integration/claude-agent");
     const claude = isRecord(integration) && isRecord(integration.data) ? integration.data : null;
