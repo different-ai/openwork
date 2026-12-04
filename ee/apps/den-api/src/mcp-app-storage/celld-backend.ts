@@ -34,7 +34,7 @@ export function createCelldStorageBackend(input: { url: string; token: string; s
       })
       return await parse(response)
     } catch {
-      throw new McpAppStorageBackendError(`The celld artifact database ${action} failed.`)
+      throw new McpAppStorageBackendError(`The artifact database ${action} failed.`)
     }
   }
 
@@ -59,7 +59,7 @@ export function createCelldStorageBackend(input: { url: string; token: string; s
       try {
         return await rebuildSqliteFile((statement) => backend.query(ref, statement))
       } catch {
-        throw new McpAppStorageBackendError("The celld artifact database export failed.")
+        throw new McpAppStorageBackendError("The artifact database export failed.")
       }
     },
     async delete(ref) {

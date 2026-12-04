@@ -39,6 +39,21 @@ test("celld requires a token of at least 24 characters and an absolute HTTP(S) U
   }
 })
 
+test("neutral and legacy settings identify the same backend, separately for URL and token", () => {
+  const cellUrl = celld.celldUrl
+  const cellToken = celld.celldToken
+  const expected = resolveArtifactStorageConfig(celld)
+  for (const settings of [{ cellUrl, cellToken }, { cellUrl, celldToken: cellToken }, { celldUrl: cellUrl, cellToken }, { ...celld, cellUrl, cellToken }]) {
+    assert.deepEqual(resolveArtifactStorageConfig({ ...defaults, backend: "celld", ...settings }), expected)
+  }
+  assert.throws(() => resolveArtifactStorageConfig({ ...celld, cellUrl: "https://other.test" }), { message: "DEN_ARTIFACT_STORAGE_CELL_URL and DEN_ARTIFACT_STORAGE_CELLD_URL must match when both are set." })
+  assert.throws(() => resolveArtifactStorageConfig({ ...defaults, cellUrl, celldUrl: "https://other.test" }), /DEN_ARTIFACT_STORAGE_CELL_URL and DEN_ARTIFACT_STORAGE_CELLD_URL must match/u)
+  assert.throws(() => resolveArtifactStorageConfig({ ...celld, cellToken: "another-token" }), { message: "DEN_ARTIFACT_STORAGE_CELL_TOKEN and DEN_ARTIFACT_STORAGE_CELLD_TOKEN must match when both are set." })
+  assert.throws(() => resolveArtifactStorageConfig({ ...celld, cellUrl: "bad", celldUrl: "bad" }), /DEN_ARTIFACT_STORAGE_CELL_URL must be an absolute/u)
+  assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldToken: undefined, cellToken: "short" }), /DEN_ARTIFACT_STORAGE_CELL_TOKEN must contain/u)
+  assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldToken: "short" }), /DEN_ARTIFACT_STORAGE_CELLD_TOKEN must contain/u)
+})
+
 test("celld rejects credentials, query strings and fragments", () => {
   for (const celldUrl of ["http://user@host", "http://:password@host", "http://host/?key=value", "http://host/#section", "http://host/?", "http://host/#"]) {
     assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldUrl }), /DEN_ARTIFACT_STORAGE_CELLD_URL must not contain credentials, a query string, or a fragment/u)

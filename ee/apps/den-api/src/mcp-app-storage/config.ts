@@ -28,7 +28,18 @@ function positiveInteger(name: string, value: string | undefined, fallback: numb
   return parsed
 }
 
+function cellSetting(suffix: "URL" | "TOKEN", current: string | undefined, legacy: string | undefined) {
+  const name = `DEN_ARTIFACT_STORAGE_CELL_${suffix}`
+  const oldName = `DEN_ARTIFACT_STORAGE_CELLD_${suffix}`
+  const value = trimmed(current)
+  const oldValue = trimmed(legacy)
+  if (value && oldValue && value !== oldValue) throw new Error(`${name} and ${oldName} must match when both are set.`)
+  return { name: !value && oldValue ? oldName : name, value: value ?? oldValue }
+}
+
 export function resolveArtifactStorageConfig(input: {
+  cellUrl?: string
+  cellToken?: string
   backend: string | undefined
   localDir: string | undefined
   celldUrl: string | undefined
@@ -41,6 +52,8 @@ export function resolveArtifactStorageConfig(input: {
     maxBytes: positiveInteger("DEN_ARTIFACT_STORAGE_MAX_BYTES", input.maxBytes, ARTIFACT_STORAGE_DEFAULT_MAX_BYTES, 1024 * 1024 * 1024),
     maxRows: positiveInteger("DEN_ARTIFACT_STORAGE_MAX_ROWS", input.maxRows, ARTIFACT_STORAGE_DEFAULT_MAX_ROWS, 1_000_000),
   }
+  const { name: urlName, value: url } = cellSetting("URL", input.cellUrl, input.celldUrl)
+  const { name: tokenName, value: token } = cellSetting("TOKEN", input.cellToken, input.celldToken)
   const kind = trimmed(input.backend)?.toLowerCase()
   const localDirectory = () => path.resolve(trimmed(input.localDir) ?? path.join(os.tmpdir(), "openwork-den-artifact-storage"))
   if (kind === undefined) {
@@ -49,20 +62,18 @@ export function resolveArtifactStorageConfig(input: {
       : { backend: null, unavailableReason: "DEN_ARTIFACT_STORAGE_BACKEND is not set.", ...limits }
   }
   if (kind === "celld") {
-    const url = trimmed(input.celldUrl)
-    const token = trimmed(input.celldToken)
-    if (!url || !token) throw new Error("DEN_ARTIFACT_STORAGE_BACKEND=celld needs DEN_ARTIFACT_STORAGE_CELLD_URL and DEN_ARTIFACT_STORAGE_CELLD_TOKEN.")
+    if (!url || !token) throw new Error(`DEN_ARTIFACT_STORAGE_BACKEND=celld needs ${urlName} and ${tokenName}.`)
     let parsed: URL
     try {
       parsed = new URL(url)
     } catch {
-      throw new Error("DEN_ARTIFACT_STORAGE_CELLD_URL must be an absolute http or https URL.")
+      throw new Error(`${urlName} must be an absolute http or https URL.`)
     }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error("DEN_ARTIFACT_STORAGE_CELLD_URL must be an absolute http or https URL.")
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error(`${urlName} must be an absolute http or https URL.`)
     if (parsed.username || parsed.password || /[?#]/u.test(parsed.href)) {
-      throw new Error("DEN_ARTIFACT_STORAGE_CELLD_URL must not contain credentials, a query string, or a fragment.")
+      throw new Error(`${urlName} must not contain credentials, a query string, or a fragment.`)
     }
-    if (token.length < 24) throw new Error("DEN_ARTIFACT_STORAGE_CELLD_TOKEN must contain at least 24 characters.")
+    if (token.length < 24) throw new Error(`${tokenName} must contain at least 24 characters.`)
     return { backend: { kind: "celld", url: parsed.toString().replace(/\/+$/u, ""), token }, ...limits }
   }
   if (kind === "local") {

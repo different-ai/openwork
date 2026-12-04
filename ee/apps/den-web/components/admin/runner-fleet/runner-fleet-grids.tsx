@@ -1,6 +1,6 @@
 "use client";
 
-import type { AdminRunnerFleetHistory, RunnerFleetCell, RunnerFleetHistoryRange, RunnerFleetNode, RunnerFleetNodeState } from "@openwork/types/den/admin-runner-fleet";
+import type { CelldRunnerFleetHistory, RunnerFleetCell, RunnerFleetHistoryRange, RunnerFleetNode, RunnerFleetNodeState } from "@openwork/types/den/admin-runner-fleet";
 import { useMemo } from "react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../app/(den)/_components/ui/tooltip";
 import {
@@ -93,7 +93,7 @@ function Legend({ metric, proportional }: { metric: HistoryMetric; proportional:
 function NodeHistoryGrid({ id, label, buckets, range, metric, max, now, proportional }: {
   id: string;
   label?: string;
-  buckets: AdminRunnerFleetHistory["nodes"][number]["buckets"];
+  buckets: CelldRunnerFleetHistory["nodes"][number]["buckets"];
   range: RunnerFleetHistoryRange;
   metric: HistoryMetric;
   max: number;
@@ -136,13 +136,13 @@ function NodeHistoryGrid({ id, label, buckets, range, metric, max, now, proporti
   );
 }
 
-export function HistoryGrids({ history, metric, liveIds, now }: { history: AdminRunnerFleetHistory; metric: HistoryMetric; liveIds: readonly string[]; now: number }) {
+export function HistoryGrids({ history, metric, liveIds, now }: { history: CelldRunnerFleetHistory; metric: HistoryMetric; liveIds: readonly string[]; now: number }) {
   const fleet = useMemo(() => fleetBuckets(history.nodes), [history]);
   const max = useMemo(() => fleet.reduce((highest, bucket) => Math.max(highest, bucketValue(bucket, metric)), 0), [fleet, metric]);
   const proportional = metric === "memory" && history.nodes.every((node) => node.buckets.every((bucket) => bucket.ratio === null));
   const running = liveIds.flatMap((id) => history.nodes.find((node) => node.id === id) ?? []);
   const earlier = history.nodes.filter((node) => !liveIds.includes(node.id));
-  const grids = (nodes: AdminRunnerFleetHistory["nodes"]) => (
+  const grids = (nodes: CelldRunnerFleetHistory["nodes"]) => (
     <div className="flex flex-wrap gap-x-10 gap-y-6">
       {nodes.map((node) => <NodeHistoryGrid key={node.id} id={node.id} buckets={node.buckets} range={history.range} metric={metric} max={max} now={now} proportional={proportional} />)}
     </div>

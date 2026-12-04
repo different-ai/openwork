@@ -3,6 +3,8 @@ import {
   RUNNER_FLEET_REOPEN_RATIO,
   RUNNER_FLEET_RESIDENT_LIMIT,
   type AdminRunnerFleet,
+  type CelldRunnerFleet,
+  type WorkerdFleetNode,
   type RunnerFleetNode,
   type RunnerFleetNodeState,
   type RunnerFleetStatus,
@@ -95,20 +97,20 @@ export function nodeFromState(id: string, raw: unknown, limitBytes: number | nul
   }
 }
 
-export function fleetStatus(nodes: readonly RunnerFleetNode[]): RunnerFleetStatus {
+export function fleetStatus(nodes: readonly (RunnerFleetNode | WorkerdFleetNode)[]): RunnerFleetStatus {
   const reachable = nodes.filter((node) => node.state !== "unreachable")
   if (reachable.length === 0) return "unreachable"
-  if (reachable.some((node) => node.state === "closed" || node.cells.waitingForRoom > 0)) return "alert"
-  if (reachable.length < nodes.length || reachable.length === 1 || reachable.some((node) => node.state === "no_headroom")) return "warning"
+  if (reachable.some((node) => node.state === "closed" || ("cells" in node && node.cells.waitingForRoom > 0))) return "alert"
+  if (reachable.length < nodes.length || reachable.length === 1 || reachable.some((node) => node.state === "no_headroom" || node.state === "not_ready")) return "warning"
   return "healthy"
 }
 
-export function fleetFromNodes(nodes: RunnerFleetNode[], now: Date, discoveryError: string | null): AdminRunnerFleet {
+export function fleetFromNodes(nodes: RunnerFleetNode[], now: Date, discoveryError: string | null): CelldRunnerFleet {
   const sorted = [...nodes].sort((a, b) => Number(a.state === "unreachable") - Number(b.state === "unreachable") || b.memory.usedBytes - a.memory.usedBytes || a.id.localeCompare(b.id))
   const reachable = sorted.filter((node) => node.state !== "unreachable")
   const owned = reachable.map((node) => node.cells.owned)
   return {
-    status: sorted.length === 0 ? "unreachable" : fleetStatus(sorted),
+    status: fleetStatus(sorted), host: "celld",
     generatedAt: now.toISOString(),
     nodes: sorted,
     totals: {
@@ -125,9 +127,18 @@ export function fleetFromNodes(nodes: RunnerFleetNode[], now: Date, discoveryErr
   }
 }
 
-export function notConfiguredFleet(now: Date): AdminRunnerFleet {
+export function fleetFromReadiness(nodes: WorkerdFleetNode[], now: Date, discoveryError: string | null): Extract<AdminRunnerFleet, { host: "workerd" }> {
   return {
-    status: "not_configured", generatedAt: now.toISOString(), nodes: [],
+    host: "workerd", status: fleetStatus(nodes), generatedAt: now.toISOString(), nodes,
+    totals: { nodes: nodes.length, reachable: nodes.filter((node) => node.state !== "unreachable").length },
+    discoveryError, cellNamesError: null,
+  }
+}
+
+export function notConfiguredFleet(now: Date, host: AdminRunnerFleet["host"] = "celld"): AdminRunnerFleet {
+  if (host === "workerd") return { ...fleetFromReadiness([], now, null), status: "not_configured" }
+  return {
+    host: "celld", status: "not_configured", generatedAt: now.toISOString(), nodes: [],
     totals: { nodes: 0, reachable: 0, closed: 0, residentCells: 0, ownedCells: null, waitingForRoom: 0, usedBytes: 0 },
     discoveryError: null,
     cellNamesError: null,
