@@ -49,5 +49,21 @@ export function testOidcRedirect(deployment: "single-origin" | "split-origin") {
     assert.equal(emitted, `${web}/api/auth/sso/callback/${encodeURIComponent(providerId)}`)
     assert.equal(text(displayed, "redirect URL"), emitted)
     assert.equal(text(field(saved.body, "connection", "redirectUrl"), "saved redirect URL"), emitted)
+
+    if (deployment === "split-origin") {
+      const saml = await request("POST", "/v1/sso/connections/saml", {
+        issuer: "https://saml.example.test", domain: "saml.example.test",
+        entryPoint: "https://saml.example.test/sso", cert: "idp-test-signing-certificate",
+      })
+      assert.equal(saml.status, 201, summary(saml))
+      const acs = text(field(saml.body, "connection", "acsUrl"), "SAML ACS URL")
+      const metadata = new URL(text(field(saml.body, "connection", "metadataUrl"), "SAML metadata URL"))
+      const samlId = text(field(saml.body, "connection", "providerId"), "SAML provider id")
+      assert.equal(acs, `${web}/api/auth/sso/saml2/sp/acs/${encodeURIComponent(samlId)}`)
+      assert.equal(metadata.origin, web)
+      const descriptor = await den.request(null, "GET", metadata.href)
+      assert.equal(descriptor.status, 200, summary(descriptor))
+      assert.ok([...descriptor.text.matchAll(/<(?:[\w-]+:)?AssertionConsumerService\b[^>]*\sLocation="([^"]+)"/g)].some(match => match[1] === acs), "SP metadata must advertise the displayed ACS URL")
+    }
   })
 }
