@@ -25,9 +25,9 @@ function mockEngine(authFails: boolean) {
     const request = input instanceof Request ? input : new Request(input, init);
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
-    if (path.endsWith("/provider/auth")) {
+    if (path.endsWith("/api/integration")) {
       if (authFails) return Response.json({ name: "UnknownError", data: { message: engineError } }, { status: 500 });
-      return Response.json({ anthropic: [{ type: "api", label: "API key" }] });
+      return Response.json({ data: [{ id: "anthropic", methods: [{ type: "key", label: "API key" }], connections: [] }] });
     }
     return Response.json({});
   });
@@ -59,7 +59,7 @@ test("Connect opens the dialog with the engine error when sign-in methods fail t
   try {
     await store.openProviderAuthModal({ returnFocusTarget: "composer" });
     const snapshot = store.getSnapshot();
-    expect(engine.requests.some((request) => request.endsWith("/provider/auth"))).toBe(true);
+    expect(engine.requests.some((request) => request.endsWith("/api/integration"))).toBe(true);
     expect(snapshot.providerAuthModalOpen).toBe(true);
     expect(snapshot.providerAuthBusy).toBe(false);
     expect(snapshot.providerAuthMethods).toEqual({});
@@ -110,5 +110,72 @@ test("without a workspace engine Connect still rejects so callers can open AI Pr
   } finally {
     store.dispose();
     engine.restore();
+  }
+});
+
+test("native sign-in sends form answers, waits for its own attempt, and accepts a 204 key or callback response", async () => {
+  const calls: { path: string; body: unknown }[] = [];
+  let status = "pending";
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    const body = request.body ? await request.json() : undefined;
+    calls.push({ path, body });
+    if (path.endsWith("/api/integration")) return Response.json({ data: [{
+      id: "fixture", methods: [
+        { type: "key", form: [{ key: "resource", type: "string", required: true }] },
+        { type: "oauth", id: "browser", label: "Sign in" },
+      ], connections: [],
+    }] });
+    if (path.endsWith("/connect/key") || path.endsWith("/complete")) return new Response(null, { status: 204 });
+    if (path.endsWith("/connect/oauth")) return Response.json({ data: {
+      attemptID: "con_test", url: "https://example.test/authorize", instructions: "Approve", mode: "auto", paste: true,
+    } });
+    if (path.endsWith("/con_test")) return Response.json({ data: { status } });
+    if (path.endsWith("/engine-v2-preview/status")) return Response.json({ enabled: true, chatRouting: true });
+    return Response.json({ data: [] });
+  });
+  const store = createStore();
+  try {
+    await store.openProviderAuthModal();
+    const key = await store.submitProviderApiKey("fixture", " example-key ", { resource: "example" });
+    expect(key).toContain("fixture");
+    expect(calls.find(call => call.path.endsWith("/connect/key"))?.body).toEqual({ key: "example-key", answer: { resource: "example" } });
+    const started = await store.startProviderAuth("fixture", 1, { deployment: "example" });
+    expect(calls.find(call => call.path.endsWith("/connect/oauth"))?.body).toEqual({ methodID: "browser", answer: { deployment: "example" } });
+    expect(started.attemptID).toBe("con_test");
+    expect(started.paste).toBe(true);
+    expect(await store.completeProviderAuthOAuth("fixture", 1, undefined, started.attemptID)).toEqual({ connected: false, pending: true });
+    status = "complete";
+    const redirect = "http://127.0.0.1:123/callback?code=fake&state=fixture";
+    expect((await store.completeProviderAuthOAuth("fixture", 1, redirect, started.attemptID)).connected).toBe(true);
+    expect(calls.find(call => call.path.endsWith("/complete"))?.body).toEqual({ code: redirect });
+    expect(calls.some(call => call.path.endsWith("/provider/auth"))).toBe(false);
+    status = "expired";
+    await expect(store.completeProviderAuthOAuth("fixture", 1, undefined, started.attemptID)).rejects.toThrow("expired");
+  } finally {
+    store.dispose();
+    fetch.mockRestore();
+  }
+});
+
+test("disconnecting a saved key preserves an OpenAI model still available through the environment", async () => {
+  const requests: string[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    requests.push(`${request.method} ${path}`);
+    if (path.endsWith("/api/integration/openai/connections")) return new Response(null, { status: 204 });
+    if (path.endsWith("/api/model")) return Response.json({ data: [{ providerID: "openai", id: "example" }] });
+    return Response.json({});
+  });
+  const store = createStore();
+  try {
+    expect(await store.disconnectProvider("openai")).toContain("still reports it as connected");
+    expect(requests).toContain("DELETE /opencode2/api/integration/openai/connections");
+    expect(requests).not.toContain("POST /workspace/workspace/runtime-config/disabled-providers");
+  } finally {
+    store.dispose();
+    fetch.mockRestore();
   }
 });

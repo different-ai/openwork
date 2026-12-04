@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { integrationMethods, type ProviderAnswers, type ProviderField } from "./provider-methods";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { providerCredentialScope, useProviderCredentialHealth } from "./credential-health";
 import { liveProviderSyncStatusQueryKey, usesLiveProviderSync, type LiveProviderSyncStatus } from "./live-provider-sync";
-import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { CLAUDE_AGENT_HOST_PROVIDER_ID, CLAUDE_AGENT_PROVIDER_ID, CLAUDE_CODE_CHECK_TIMEOUT_MESSAGE, CLAUDE_CODE_CHECK_TIMEOUT_MS, CLAUDE_CODE_NAME, CLAUDE_CODE_SIGN_IN_POLL_MS, claudeCodeMissing, plainClaudeMessage, type ClaudeAgentSetupState, type ClaudeAgentIntegration } from "@/app/lib/claude-agent";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { fetchProviderCatalog, providerListQueryKey, refreshProviderListQueries } from "../../../infra/provider-list-query";
@@ -270,6 +271,8 @@ export type ProviderAuthMethod = {
   type: "oauth" | "api" | "cloud" | "external";
   label: string;
   methodIndex?: number;
+  methodID?: string;
+  form?: ProviderField[];
 };
 
 export type CloudProviderSyncError = {
@@ -286,6 +289,9 @@ export type ProviderAuthProvider = {
 export type ProviderOAuthStartResult = {
   methodIndex: number;
   authorization: ProviderAuthAuthorization;
+  attemptID?: string;
+  paste?: boolean;
+  cancel?: () => void;
 };
 
 export type CloudProviderServerSyncState = {
@@ -1488,6 +1494,12 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       throw new Error(t("providers.not_connected"));
     }
 
+    if (isOpencodeV2Client(c)) {
+      assertNoClientError(await c.integration.disconnect({ integrationID: providerId }));
+      changed();
+      return;
+    }
+
     const authClient = c.auth as unknown as {
       remove?: (options: { providerID: string }) => Promise<unknown>;
       set?: (options: { providerID: string; auth: unknown }) => Promise<unknown>;
@@ -1599,6 +1611,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   const buildProviderAuthMethods = (
     methods: Record<string, ProviderAuthMethod[]>,
     availableProviders: ProviderAuthProvider[],
+    native = false,
   ) => {
     const restrictToCloud = options.checkDesktopAppRestriction({ restriction: "allowCustomProviders" });
     const merged = Object.fromEntries(
@@ -1623,7 +1636,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       ) {
         continue;
       }
-      if (!Array.isArray(provider.env) || provider.env.length === 0) continue;
+      if (native || !Array.isArray(provider.env) || provider.env.length === 0) continue;
       const existing = merged[id] ?? [];
       if (existing.some((method) => method.type === "api")) continue;
       merged[id] = [...existing, { type: "api", label: t("providers.api_key_label") }];
@@ -1648,7 +1661,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       if (!isOpenAiProvider) continue;
       merged[id] = providerMethods.filter((method) => {
         if (method.type !== "oauth") return true;
-        if (!isDesktopRuntime()) return false;
+        if (!isDesktopRuntime()) return native;
         const label = method.label.toLowerCase();
         return !/headless|device/.test(label);
       });
@@ -1897,8 +1910,13 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     let legacyError: unknown = null;
     try {
       if (c) {
-        const [legacyMethods] = await Promise.all([c.provider.auth().then(unwrap), loadProviderCatalog(c)]);
-        methods = buildProviderAuthMethods(legacyMethods as Record<string, ProviderAuthMethod[]>, getProviderAuthProviders());
+        if (isOpencodeV2Client(c)) {
+          const [items] = await Promise.all([c.integration.list().then(unwrap), loadProviderCatalog(c)]);
+          methods = buildProviderAuthMethods(integrationMethods(items, t("providers.api_key_label")), getProviderAuthProviders(), true);
+        } else {
+          const [legacy] = await Promise.all([c.provider.auth().then(unwrap), loadProviderCatalog(c)]);
+          methods = buildProviderAuthMethods(legacy as Record<string, ProviderAuthMethod[]>, getProviderAuthProviders());
+        }
       }
     } catch (error) {
       legacyError = error;
@@ -1916,6 +1934,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   async function startProviderAuth(
     providerId?: string,
     methodIndex?: number,
+    answer?: ProviderAnswers,
   ): Promise<ProviderOAuthStartResult> {
     setStateField("providerAuthError", null);
     const c = options.client();
@@ -1959,6 +1978,21 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       }
 
       reportedOAuthConnections.delete(resolved);
+      if (isOpencodeV2Client(c)) {
+        if (!selectedMethod.methodID) throw new Error(t("providers.oauth_method_required"));
+        if (resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) await ensureProjectProviderDisabledState(resolved, false);
+        const attempt = unwrap(await c.integration.connectOAuth({ integrationID: resolved, methodID: selectedMethod.methodID, answer }));
+        if (!isRecord(attempt) || typeof attempt.attemptID !== "string" || typeof attempt.url !== "string"
+          || typeof attempt.instructions !== "string" || (attempt.mode !== "auto" && attempt.mode !== "code")) {
+          throw new Error("OpenCode returned an invalid sign-in attempt.");
+        }
+        const attemptID = attempt.attemptID;
+        return {
+          methodIndex: oauthIndex, attemptID, paste: attempt.paste === true,
+          authorization: { method: attempt.mode, url: attempt.url, instructions: attempt.instructions },
+          cancel: () => { void c.integration.cancelOAuth({ integrationID: resolved, attemptID }).catch(() => undefined); },
+        };
+      }
       const auth = unwrap(
         await c.provider.oauth.authorize({ providerID: resolved, method: oauthIndex }),
       );
@@ -2106,6 +2140,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     providerId: string,
     methodIndex: number,
     code?: string,
+    attemptID?: string,
   ) {
     setStateField("providerAuthError", null);
     const c = options.client();
@@ -2145,11 +2180,25 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     };
 
     try {
+      const trimmedCode = code?.trim();
+      const workspaceId = options.runtimeWorkspaceId();
+      if (isOpencodeV2Client(c)) {
+        if (!attemptID) throw new Error("OpenCode sign-in attempt is missing.");
+        const attempt = { integrationID: resolved, attemptID };
+        if (trimmedCode) assertNoClientError(await c.integration.completeOAuth({ ...attempt, code: trimmedCode }));
+        const status = unwrap(await c.integration.oauthStatus(attempt));
+        if (!isRecord(status)) throw new Error("OpenCode returned an invalid sign-in status.");
+        if (status.status === "pending") return { connected: false, pending: true };
+        if (status.status === "expired") throw new Error("Sign-in expired. Start again to reconnect.");
+        if (status.status !== "complete") throw new Error(typeof status.message === "string" ? status.message : "Sign-in failed.");
+        if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, resolved);
+        reportOAuthConnected(resolved);
+        await refreshProviders({ force: true });
+        return { connected: true, message: `${t("status.connected")} ${resolved}` };
+      }
       if (resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) {
         await ensureProjectProviderDisabledState(resolved, false);
       }
-      const trimmedCode = code?.trim();
-      const workspaceId = options.runtimeWorkspaceId();
       const result = await c.provider.oauth.callback({
         providerID: resolved,
         method: methodIndex,
@@ -2170,7 +2219,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       }
       return { connected: false, pending: true };
     } catch (error) {
-      if (isPendingOauthError(error)) {
+      if (!isOpencodeV2Client(c) && isPendingOauthError(error)) {
         const updated = await refreshProviders({ dispose: true });
         if (Array.isArray(updated?.connected) && updated.connected.includes(resolved)) {
           reportOAuthConnected(resolved);
@@ -2189,7 +2238,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
   }
 
-  async function submitProviderApiKey(providerId: string, apiKey: string) {
+  async function submitProviderApiKey(providerId: string, apiKey: string, answer?: ProviderAnswers) {
     if (providerId === CLAUDE_AGENT_PROVIDER_ID) throw new Error("Claude Code uses its own sign-in, not an API key.");
     setStateField("providerAuthError", null);
     const c = options.client();
@@ -2209,10 +2258,14 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         await ensureProjectProviderDisabledState(providerId, false);
       }
       const workspaceId = options.runtimeWorkspaceId();
-      assertNoClientError(await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } }));
+      if (isOpencodeV2Client(c)) {
+        assertNoClientError(await c.integration.connectKey({ integrationID: providerId, key: trimmed, answer }));
+      } else {
+        assertNoClientError(await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } }));
+      }
       featureAnalytics.providerConnected(providerId, "api_key");
       if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId);
-      await refreshProviders({ dispose: true });
+      await refreshProviders(isOpencodeV2Client(c) ? { force: true } : { dispose: true });
       await getReactQueryClient().invalidateQueries({ queryKey: ["local-provider-engine-states"] });
       return `${t("status.connected")} ${providerId}`;
     } catch (error) {
@@ -2944,7 +2997,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       const updated = requireDiscovery(await refreshProviders({ dispose: true }, isCurrentWorkspace));
       if (updated.connected.includes(resolved)) {
         const stillConnected = updated.all.find((provider) => provider.id === resolved);
-        if (stillConnected && stillConnected.source !== "env") {
+        if (!isOpencodeV2Client(c) && stillConnected && stillConnected.source !== "env") {
           const configChanged = await ensureProjectProviderDisabledState(resolved, true);
           requireDiscovery(await refreshProviders({ dispose: true, configChanged }, isCurrentWorkspace), true);
           removeProviderFromState(resolved);
