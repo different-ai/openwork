@@ -27,6 +27,7 @@ function fixture() {
         return { id: "ses_fixture" };
       };
     },
+    hasDraftConflict: () => fault === "conflict",
     saveDraft: (session: { id: string }, prompt: string): "saved" | "conflict" | "unavailable" => {
       events.push(`draft:${session.id}:${prompt}`);
       return fault === "draft" ? "unavailable" : fault === "conflict" ? "conflict" : "saved";
@@ -93,7 +94,8 @@ test("an ambiguous create is not automatically or manually replayed", async () =
 test("a changed target after routing prevents the POST", async () => {
   const f = fixture();
   const prepare = f.input.prepare;
-  await expect(f.conversation.start({ ...f.input, prepare: async () => { const create = await prepare(); f.stale(); return create; } })).rejects.toThrow("No conversation was created");
+  await f.conversation.start({ ...f.input, prepare: async () => { const create = await prepare(); f.stale(); return create; } });
+  expect(f.conversation.stateFor(f.input.targetKey)).toBe("waiting");
   expect(f.events).toEqual(["probe"]);
 });
 
@@ -119,6 +121,28 @@ test("a navigation dispatch does not release the known ID until its matching rou
   expect(f.conversation.confirmOpened(f.input.targetKey, (session) => session.id === "ses_fixture")).toBe(true);
   await f.conversation.start(f.input);
   expect(f.events.filter((event) => event === "create")).toHaveLength(2);
+});
+
+for (const userAction of ["cleared", "sent"]) test(`an unacknowledged open never restores a starter the user ${userAction}`, async () => {
+  const f = fixture();
+  let draft = "";
+  const submitted: string[] = [];
+  const opened: string[] = [];
+  const input = {
+    ...f.input,
+    saveDraft: (_session: { id: string }, text: string): "saved" => { draft = text; return "saved"; },
+    open: ({ id }: { id: string }) => { opened.push(id); },
+  };
+  await f.conversation.start(input);
+  expect(draft).toBe(f.input.prompt);
+  expect(f.conversation.stateFor(input.targetKey)).toBe("created");
+  if (userAction === "sent") submitted.push(draft);
+  draft = "";
+  await f.conversation.start(input);
+  expect(opened).toEqual(["ses_fixture", "ses_fixture"]);
+  expect(f.events.filter((event) => event === "create")).toHaveLength(1);
+  expect(submitted).toEqual(userAction === "sent" ? [f.input.prompt] : []);
+  expect(draft).toBe("");
 });
 
 test("two simultaneous clicks share one in-flight create", async () => {
@@ -166,6 +190,18 @@ test("a proven pre-admission rejection releases only that target for an explicit
   f.fault("");
   await f.conversation.start(f.input);
   expect(f.events.filter((event) => event === "create")).toHaveLength(2);
+});
+
+test("a failure reset belongs to the observed failed attempt, never its replacement", async () => {
+  const f = fixture();
+  f.fault("probe");
+  await expect(f.conversation.start(f.input)).rejects.toThrow("No conversation was created");
+  const staleReset = f.conversation.failureResetFor(f.input.targetKey);
+  await expect(f.conversation.start(f.input)).rejects.toThrow("No conversation was created");
+  expect(staleReset?.()).toBe(false);
+  expect(f.conversation.stateFor(f.input.targetKey)).toBe("failed");
+  expect(f.conversation.failureResetFor(f.input.targetKey)?.()).toBe(true);
+  expect(f.conversation.stateFor(f.input.targetKey)).toBe("idle");
 });
 
 test("an outstanding create blocks only its own target, including after switching back", async () => {
@@ -224,10 +260,10 @@ test("a confirmed V1/V2 mismatch requests a routing refresh but never replays or
   const refresh = () => { refreshes += 1; };
   const v1 = { ...endpoint, opencodeBaseUrl: `${endpoint.mountedBaseUrl}/opencode` };
   const input = { ...f.input, isCurrent: () => checkArtifactConversationEngine(endpoint, v1, refresh) };
-  await expect(f.conversation.start(input)).rejects.toThrow("No conversation was created");
+  await f.conversation.start(input);
   expect(refreshes).toBe(1);
   expect(f.events).toEqual(["probe"]);
-  expect(f.conversation.stateFor(f.input.targetKey)).toBe("idle");
+  expect(f.conversation.stateFor(f.input.targetKey)).toBe("waiting");
   expect(checkArtifactConversationEngine(endpoint, { ...v1, token: "other" }, refresh)).toBe(false);
   expect(refreshes).toBe(1);
   await f.conversation.start({ ...input, isCurrent: () => checkArtifactConversationEngine(endpoint, endpoint, refresh) });

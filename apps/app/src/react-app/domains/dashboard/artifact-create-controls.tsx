@@ -1,13 +1,13 @@
 import { MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { artifactConversationNotice, type ArtifactConversationState } from "./artifact-conversation";
+import { ARTIFACT_ROUTE_WAIT, artifactConversationNotice, type ArtifactConversationState } from "./artifact-conversation";
 
 export function artifactCreatePresentation(state: ArtifactConversationState, blocker: string | null, disabled: boolean) {
   const opensExisting = state === "handoff" || state === "created";
   return {
     disabled: disabled || Boolean(blocker) || state === "creating" || state === "unknown",
     opensExisting,
-    status: state === "unknown" ? null : blocker,
+    status: state === "unknown" ? null : blocker ?? (state === "waiting" ? ARTIFACT_ROUTE_WAIT : null),
     notice: state === "unknown" || !blocker ? artifactConversationNotice(state) : null,
   };
 }

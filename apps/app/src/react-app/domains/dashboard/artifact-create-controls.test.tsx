@@ -43,6 +43,7 @@ test("a known conflict offers the same conversation until a matching sidebar ope
   const start = {
     targetKey: "workspace one", blocker: null, prompt: "Starter", isCurrent: () => true,
     onStateChange: () => {}, prepare: async () => async () => ({ id: "ses_one" }),
+    hasDraftConflict: () => true,
     saveDraft: (): "conflict" => "conflict", open: () => { throw new Error("A conflict must not navigate"); },
   };
   await expect(controller.start(start)).rejects.toThrow("Conversation created");

@@ -3987,6 +3987,10 @@ export function SessionRoute() {
     const { workspace, workspacePath, endpoint, scope, key } = target;
     if (!workspace || !endpoint || !scope || !key || target.blocker) return;
     const previousTaskError = taskCreateErrorOwner.current;
+    const hasDraftConflict = (sessionId: string, starter: string) => {
+      const existing = getSessionDraft(scope, workspace.id, sessionId);
+      return !!existing && (existing.text !== starter || existing.mode !== "prompt" || Boolean(existing.queued?.length));
+    };
     let preparedEndpoint: typeof endpoint | undefined;
     await artifactConversation.start({
       targetKey: key, blocker: target.blocker, prompt,
@@ -4015,11 +4019,9 @@ export function SessionRoute() {
         };
       },
       onCreated: () => captureAnalyticsEvent("task_created", { source: "new_task", workspace_type: workspace.workspaceType ?? "unknown" }),
-      saveDraft: ({ session }, starter) => {
-        const existing = getSessionDraft(scope, workspace.id, session.id);
-        if (existing && (existing.text !== starter || existing.mode !== "prompt" || existing.queued?.length)) return "conflict";
-        return saveSessionDraft(scope, workspace.id, session.id, { text: starter, mode: "prompt" }).status;
-      },
+      hasDraftConflict: ({ session }, starter) => hasDraftConflict(session.id, starter),
+      saveDraft: ({ session }, starter) => hasDraftConflict(session.id, starter) ? "conflict"
+        : saveSessionDraft(scope, workspace.id, session.id, { text: starter, mode: "prompt" }).status,
       open: ({ session, endpoint: sessionEndpoint }) => {
         if (previousTaskError && taskCreateErrorOwner.current === previousTaskError
           && previousTaskError.workspaceId === workspace.id && previousTaskError.scope === artifactInputsRef.current.retainedArtifactsScope
@@ -4059,10 +4061,13 @@ export function SessionRoute() {
         verified: isSessionReferenceCurrent({ workspaceId: workspace.id, sessionId: artifactSelectedSession.id }),
       }))) refreshArtifactConversation();
   };
+  const resetArtifactFailure = selectedArtifactTarget.key ? artifactConversation.failureResetFor(selectedArtifactTarget.key) : undefined;
   const newArtifact = {
     create: startArtifactConversation,
+    targetKey: selectedArtifactTarget.key,
     blocker: selectedArtifactTarget.blocker,
     state: selectedArtifactTarget.key ? artifactConversation.stateFor(selectedArtifactTarget.key) : "idle" satisfies ArtifactConversationState,
+    clearObsoleteFailure: resetArtifactFailure && (() => { if (resetArtifactFailure()) refreshArtifactConversation(); }),
   };
 
   const composerImpressionRef = useOnboardingStep("composer", !effectiveLoading && !selectedSessionId && !activityRouteActive && !cloudWorkspaceMainContentTakeover);

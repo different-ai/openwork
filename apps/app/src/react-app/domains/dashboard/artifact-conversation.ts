@@ -1,4 +1,6 @@
-export type ArtifactConversationState = "idle" | "creating" | "created" | "handoff" | "unknown" | "failed";
+export type ArtifactConversationState = "idle" | "creating" | "waiting" | "created" | "handoff" | "unknown" | "failed";
+
+export const ARTIFACT_ROUTE_WAIT = "The workspace was not ready to open a conversation. No conversation was created. Try again when the workspace is ready.";
 
 const UNKNOWN_OUTCOME = "A conversation may have been created. Check your workspace conversations. New artifact won’t try again here because it could create a duplicate.";
 const KNOWN_HANDOFF = "Conversation created. The starter may not have been saved. Use Open conversation to try opening the same conversation, or open it from the sidebar.";
@@ -65,13 +67,14 @@ type StartArtifactConversation<Created> = {
   prepare: () => Promise<() => Promise<Created>>;
   notAdmitted?: (error: unknown) => boolean;
   onCreated?: (created: Created) => void;
+  hasDraftConflict: (created: Created, prompt: string) => boolean;
   saveDraft: (created: Created, prompt: string) => "saved" | "conflict" | "unavailable";
   open: (created: Created) => void;
 };
 
 type TargetAttempt<Created> = {
   state: ArtifactConversationState;
-  created?: { session: Created; starter: string };
+  created?: { session: Created; starter: string; saved: boolean };
 };
 
 export function createArtifactConversation<Created>() {
@@ -82,6 +85,11 @@ export function createArtifactConversation<Created>() {
     },
     pendingFor(targetKey: string) {
       return targets.get(targetKey)?.created?.session;
+    },
+    failureResetFor(targetKey: string) {
+      const failed = targets.get(targetKey);
+      if (failed?.state !== "failed") return undefined;
+      return () => targets.get(targetKey) === failed && targets.delete(targetKey);
     },
     confirmOpened(targetKey: string, isOpened: (created: Created) => boolean) {
       const attempt = targets.get(targetKey);
@@ -100,7 +108,6 @@ export function createArtifactConversation<Created>() {
       const publish = (state: ArtifactConversationState) => {
         if (targets.get(targetKey) !== attempt) return;
         attempt.state = state;
-        if (state === "idle") targets.delete(targetKey);
         input.onStateChange(state);
       };
       input.onStateChange("creating");
@@ -109,17 +116,22 @@ export function createArtifactConversation<Created>() {
         if (!attempt.created) {
           const create = await input.prepare();
           if (!input.isCurrent()) {
-            publish("idle");
-            throw new Error("Workspace changed.");
+            publish("waiting");
+            return;
           }
           postStarted = true;
           const created = await create();
-          attempt.created = { session: created, starter: input.prompt };
+          attempt.created = { session: created, starter: input.prompt, saved: false };
           input.onCreated?.(created);
         }
-        const { session, starter } = attempt.created;
+        const { session, starter, saved } = attempt.created;
         if (!input.isCurrent(session)) throw new Error("Workspace changed.");
-        if (input.saveDraft(session, starter) !== "saved") throw new Error("Starter could not be saved.");
+        if (saved) {
+          if (input.hasDraftConflict(session, starter)) throw new Error("A different draft already exists.");
+        } else {
+          if (input.saveDraft(session, starter) !== "saved") throw new Error("Starter could not be saved.");
+          attempt.created.saved = true;
+        }
         input.open(session);
         publish("created");
       } catch (error) {

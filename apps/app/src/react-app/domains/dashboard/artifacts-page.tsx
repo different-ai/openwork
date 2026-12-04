@@ -20,7 +20,21 @@ import { artifactRows, groupArtifacts, readArtifactSelection, rememberArtifactSe
 import type { ArtifactConversationState } from "./artifact-conversation";
 import { ArtifactCreateButton, ArtifactCreateNotice, artifactCreatePresentation } from "./artifact-create-controls";
 
-export type NewArtifactAction = { create: CreateDashboardApp; blocker: string | null; state: ArtifactConversationState };
+export type NewArtifactAction = {
+  create: CreateDashboardApp;
+  blocker: string | null;
+  state: ArtifactConversationState;
+  targetKey?: string | null;
+  clearObsoleteFailure?: () => void;
+};
+
+type ArtifactView = {
+  active: boolean;
+  targetKey: string | null | undefined;
+  blocker: string | null;
+  clearFailure?: () => void;
+  clearFailureAtBlock?: () => void;
+};
 
 const CREATE_ARTIFACT_PROMPT = "Create and save one live artifact that fetches fresh data with each viewer’s own connections whenever opened or refreshed. My artifact should ";
 
@@ -37,14 +51,24 @@ export function ArtifactsPage({ onCreateApp, newArtifact, fallbackEndpoints, hea
   const saved = useSavedApps();
   const cache = useQueryClient();
   const scope = built.cacheScopeKey;
-  const wasActive = useRef(active);
+  const artifactView = useRef<ArtifactView | null>(null);
+  const targetKey = newArtifact?.targetKey;
+  const blocker = newArtifact?.blocker ?? null;
+  const clearFailure = newArtifact?.clearObsoleteFailure;
   useEffect(() => {
-    if (active && !wasActive.current) {
+    const previous = artifactView.current;
+    const sameTarget = previous && targetKey && previous.targetKey === targetKey;
+    const clearFailureAtBlock = sameTarget && blocker
+      ? previous.blocker ? previous.clearFailureAtBlock : previous.clearFailure
+      : undefined;
+    artifactView.current = { active, targetKey, blocker, clearFailure, clearFailureAtBlock };
+    if (previous?.active && !active) previous.clearFailure?.();
+    if (sameTarget && previous.blocker && !blocker) previous.clearFailureAtBlock?.();
+    if (active && previous && !previous.active) {
       void cache.invalidateQueries({ queryKey: ["built-dashboard-apps", ...built.scope] });
       void cache.invalidateQueries({ queryKey: ["saved-apps", ...saved.scope] });
     }
-    wasActive.current = active;
-  }, [active, scope, cache]);
+  }, [active, scope, cache, targetKey, blocker, clearFailure]);
   const [selection, setSelection] = useState(() => ({ scope, id: readArtifactSelection(scope) }));
   const [showDetail, setShowDetail] = useState(true);
   const [search, setSearch] = useState("");
