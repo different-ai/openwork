@@ -1,30 +1,18 @@
-import { useState } from "react"
-
 import { Button } from "@/components/ui/button"
 import { t } from "@/i18n"
 import { singleChoiceAnswer } from "@/lib/remote-session-answers"
 import { answerRemoteThread } from "./remote-thread-actions"
+import { RemoteAnswerFeedback } from "./remote-thread-answer-card"
 import type { RemoteThreadEntry } from "./remote-thread-store"
 
-export function RemoteThreadRowAnswers({ entry, choices, openPanel }: {
+export function RemoteThreadRowAnswers({ entry, choices, computer, openPanel }: {
   entry: RemoteThreadEntry
   choices: { requestId: string; options: string[] }
+  computer: string
   openPanel: (() => void) | null
 }) {
-  const [busy, setBusy] = useState<string | null>(null)
-  const [answered, setAnswered] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  if (answered === choices.requestId) return null
-
-  async function choose(label: string) {
-    setBusy(label)
-    setError(null)
-    const failure = await answerRemoteThread(entry, singleChoiceAnswer(choices.requestId, label))
-    setBusy(null)
-    if (failure) setError(failure.message)
-    else setAnswered(choices.requestId)
-  }
-
+  const attempt = entry.answerAttempt
+  const blocked = Boolean(attempt && !attempt.failure?.retryable)
   return (
     <div className="flex min-w-0 flex-col gap-1" data-remote-thread-answers={choices.requestId}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -34,21 +22,21 @@ export function RemoteThreadRowAnswers({ entry, choices, openPanel }: {
             variant="outline"
             size="xs"
             className="max-w-full truncate"
-            disabled={busy !== null}
+            disabled={blocked}
             aria-label={t("session.remote_answer_choose", { option })}
             data-remote-thread-answer-option={option}
-            onClick={() => void choose(option)}
+            onClick={() => void answerRemoteThread(entry, singleChoiceAnswer(choices.requestId, option))}
           >
             {option}
           </Button>
         ))}
         {openPanel ? (
-          <Button variant="ghost" size="xs" disabled={busy !== null} onClick={openPanel}>
+          <Button variant="ghost" size="xs" onClick={openPanel}>
             {t("session.remote_answer_other_row")}
           </Button>
         ) : null}
       </div>
-      {error ? <span className="text-xs text-red-11" role="alert">{t("session.remote_answer_failed", { reason: error })}</span> : null}
+      <RemoteAnswerFeedback attempt={attempt} computer={computer} onAnswer={(answer) => answerRemoteThread(entry, answer)} />
     </div>
   )
 }

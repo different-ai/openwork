@@ -86,7 +86,7 @@ import {
   sessionAccessOf,
 } from "../remote-sessions/sessions.js"
 import { listedTargets } from "../remote-sessions/targets.js"
-import { commandProjection, readRemoteSessionStatus, type RemoteSessionStatusSources } from "./remote-session-status.js"
+import { commandProjection, projectionVersion, readRemoteSessionStatus, type RemoteSessionStatusSources } from "./remote-session-status.js"
 import { scoreText, tokenize, type CapabilityMatch } from "./search.js"
 
 export const REMOTE_SESSION_CAPABILITY_PREFIX = "remote-session:"
@@ -1897,10 +1897,6 @@ export async function executeRemoteSessionCapability(
   }
 }
 
-function versionForProjection(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16)
-}
-
 export async function listBoundRemoteSessions(
   input: { organizationId: DenTypeId<"organization">; userId: string; parentSessionId?: string; limit?: number },
   deps: RemoteSessionExecuteDeps = DEFAULT_REMOTE_SESSION_DEPS,
@@ -1945,7 +1941,7 @@ export async function listBoundRemoteSessions(
   return commands.map((command) => {
     const projection = commandProjection(command)
     const threadKey = `command:${command.id}`
-    const version = versionForProjection({ ...projection, observedAt: undefined })
+    const version = projectionVersion(projection)
     const rawPrompt = command.prompt?.trim() ?? null
     const latestSendAt = latestSendByCommandId.get(command.id) ?? null
     const activeSince = latestSendAt !== null ? Math.max(command.createdAt, latestSendAt) : command.createdAt

@@ -4,10 +4,10 @@ import { hostname } from "node:os"
 import {
   createRemoteSessionTransport, createSessionRunner, emptyJournal, parseJournal,
   RemoteSessionHttpError,
-  type SessionRunner,
+  type Journal, type SessionRunner,
 } from "../../remote-sessions/src/index.ts"
 import { INTEGRATION_ID, readCredentialMetadata } from "./auth.ts"
-import { DenAuthError, DenRequestError, denRequest, isAllowedApiBaseUrl, isRecord, readMe, type DenSession, type Fetch } from "./den.ts"
+import { DenAuthError, DenRequestError, denRequest, denRequestWithHeaders, isAllowedApiBaseUrl, isRecord, readMe, type DenSession, type Fetch } from "./den.ts"
 import { createNativeOpenCodeAdapter, nativeWorkspace } from "./native-opencode.ts"
 export { hasNativeSessionHost } from "./native-opencode.ts"
 import type { NativePluginContext } from "./opencode.ts"
@@ -18,10 +18,20 @@ const ANSWER_CAPABILITIES = [...CAPABILITIES, "remote_session_answer_v1"]
 const RENEW_MS = 30 * 60_000
 const INVENTORY_MS = 60_000
 const POLL_MS = 3000
+const ATTENTION_PEEK_MS = 500
+const WORK_WAIT_MS = 20_000
+const WORK_TIMEOUT_MS = WORK_WAIT_MS + 10_000
+
+type Schedule = (callback: () => void, delayMs: number) => () => void
+const scheduleTimer: Schedule = (callback, delay) => {
+  const timer = setTimeout(callback, delay)
+  timer.unref?.()
+  return () => clearTimeout(timer)
+}
 
 function hash(value: string): string { return createHash("sha256").update(value).digest("hex").slice(0, 32) }
-function hostRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+function hostRead<T>(read: () => Promise<T>, signal: AbortSignal, timeoutMs = 10_000): Promise<T> {
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   bounded.throwIfAborted()
   return new Promise((resolve, reject) => {
     const abort = () => reject(bounded.reason)
@@ -43,7 +53,15 @@ interface Account {
   session: DenSession
   credentialExpiresAt: number
 }
+function attentionTargets(journal: Journal) {
+  return journal.commands.flatMap(({ phase, receipt, reportedProgress: progress }) => {
+    if (phase !== "delivered" || !receipt || (progress && progress.status !== "running" && progress.status !== "waiting")) return []
+    const waiting = progress?.waitingFor === "permission"
+    return [{ sessionID: receipt.sessionId, waiting, requestId: waiting ? progress.pending?.requestId : undefined }]
+  })
+}
 interface Active {
+  attention: ReturnType<typeof attentionTargets>
   account: Account
   runnerId: string
   workspaceId: string
@@ -77,18 +95,19 @@ export function createRemoteRunnerController(input: {
   fetch?: Fetch
   now?: () => number
   random?: () => number
-  schedule?: (callback: () => void, delayMs: number) => () => void
+  schedule?: Schedule
+  scheduleWatch?: Schedule
   acquireOwnership?: (directory: string) => Promise<RunnerOwnership | null>
 }): RemoteRunnerController {
   const { ctx } = input
   const now = input.now ?? Date.now
   const random = input.random ?? Math.random
   const fetcher = input.fetch ?? ((url, init) => fetch(url, init))
-  const schedule = input.schedule ?? ((callback, delay) => {
-    const timer = setTimeout(callback, delay)
-    timer.unref?.()
-    return () => clearTimeout(timer)
-  })
+  const schedule = input.schedule ?? scheduleTimer
+  const scheduleWatch = input.scheduleWatch ?? scheduleTimer
+  let stopIdleWatch: (() => Promise<void>) | undefined
+  let peeking = false
+  let attempted = new Set<string>()
   let disposed = false
   let started = false
   let active: Active | null = null
@@ -166,16 +185,19 @@ export function createRemoteRunnerController(input: {
             const stored = await ctx.storage.get(journalKey)
             return stored === undefined ? emptyJournal() : parseJournal(stored)
           },
-          async save(journal) { await ctx.storage.set(journalKey, JSON.parse(JSON.stringify(journal))) },
+          async save(journal) {
+            await ctx.storage.set(journalKey, JSON.parse(JSON.stringify(journal)))
+            state.attention = attentionTargets(journal)
+          },
         },
         transport: createRemoteSessionTransport({ baseUrl: value.session.apiBaseUrl,
           token: () => disposed || active !== state || state.account.credentialExpiresAt <= now() || state.tokenExpiresAt <= now() ? null : state.token,
           fetch: (url, init) => fetcher(String(url), init), timeoutMs: 10_000 }),
         now,
       }),
-      token: null, tokenExpiresAt: 0, registeredAt: 0, inventoryAt: 0,
+      attention: [], token: null, tokenExpiresAt: 0, registeredAt: 0, inventoryAt: 0,
     }
-    await state.runner.inspect()
+    state.attention = attentionTargets(await state.runner.inspect())
     signal.throwIfAborted()
     return state
   }
@@ -202,14 +224,66 @@ export function createRemoteRunnerController(input: {
     state.inventoryAt = 0
   }
 
-  async function runnerRequest(state: Active, path: string, signal: AbortSignal, body?: unknown): Promise<unknown> {
+  async function runnerRequest(state: Active, path: string, signal: AbortSignal, body?: unknown, timeoutMs = 10_000) {
     const token = state.token
     if (!token || state.tokenExpiresAt <= now()) throw new RemoteSessionHttpError(401)
-    return hostRead(() => denRequest(fetcher, { ...state.account.session, token }, path,
-      { signal, ...(body === undefined ? {} : { method: "PUT", body }) }), signal)
+    return hostRead(() => denRequestWithHeaders(fetcher, { ...state.account.session, token }, path,
+      { signal, timeoutMs, ...(body === undefined ? {} : { method: "PUT", body }) }), signal, timeoutMs)
   }
 
-  async function cycle(signal: AbortSignal): Promise<void> {
+  function watchLocal(state: Active, parent: AbortSignal, workWait?: AbortController) {
+    const scope = new AbortController()
+    const signal = AbortSignal.any([parent, scope.signal])
+    let due = workWait ? now() + POLL_MS : Infinity
+    let cancel: (() => void) | undefined
+    let reconcile: Promise<void> | undefined
+    function observe() {
+      if (signal.aborted || reconcile) return
+      cancel?.()
+      reconcile = state.runner.reconcile(signal).catch(error => {
+        if (!signal.aborted) { workWait?.abort(error); scope.abort() }
+      }).finally(() => { reconcile = undefined; arm() })
+    }
+    async function peek() {
+      peeking = true
+      try {
+        for (const target of state.attention) {
+          const first = (await ctx.permission.list({ sessionID: target.sessionID }, { signal }))[0]
+          if (signal.aborted) return
+          if (ctx.permission.reply ? first?.id !== target.requestId : Boolean(first) !== target.waiting) {
+            observe()
+            return
+          }
+        }
+      } finally { peeking = false }
+    }
+    function arm() {
+      if (signal.aborted || reconcile) return
+      const delay = Math.min(state.attention.length ? ATTENTION_PEEK_MS : Infinity, Math.max(0, due - now()))
+      if (Number.isFinite(delay)) cancel = scheduleWatch(() => {
+        if (signal.aborted) return
+        if (now() >= due) { due = now() + POLL_MS; observe() }
+        else if (state.attention.length && !peeking && !reconcile) void peek().catch(() => {})
+        arm()
+      }, delay)
+    }
+    arm()
+    signal.addEventListener("abort", () => cancel?.(), { once: true })
+    return async () => { scope.abort(); await reconcile }
+  }
+
+  async function readWork(state: Active, signal: AbortSignal) {
+    const wait = new AbortController()
+    const waiting = AbortSignal.any([signal, wait.signal])
+    const stop = watchLocal(state, waiting, wait)
+    try {
+      return await runnerRequest(state, `/v1/session-runners/work?waitMs=${WORK_WAIT_MS}`, waiting, undefined, WORK_TIMEOUT_MS)
+    } finally { await stop() }
+  }
+
+  async function cycle(signal: AbortSignal) {
+    const previous = attempted
+    attempted = new Set<string>()
     phase = "credentials"
     let value: Account | null
     try { value = await account(signal) }
@@ -234,7 +308,7 @@ export function createRemoteRunnerController(input: {
     if (state.inventoryAt === 0 || now() - state.inventoryAt >= INVENTORY_MS) {
       phase = "inventory"
       const workspace = await hostRead(() => nativeWorkspace(ctx, state.workspaceId, signal), signal)
-      const published = await runnerRequest(state, "/v1/session-runners/inventory", signal, {
+      const { body: published } = await runnerRequest(state, "/v1/session-runners/inventory", signal, {
         computer: { label: (input.label?.trim() || hostname() || "OpenCode").slice(0, 120), platform: platform(), appVersion: ctx.app.version },
         workspaces: [workspace],
       })
@@ -251,7 +325,7 @@ export function createRemoteRunnerController(input: {
       await state.runner.prune({ retainCommands: 128, retainRequests: 128 })
     }
     phase = "work"
-    const response = await runnerRequest(state, "/v1/session-runners/work", signal)
+    const { body: response, headers } = await readWork(state, signal)
     signal.throwIfAborted()
     if (!isRecord(response) || !Array.isArray(response.items) || response.items.length > 10) throw new Error("Invalid session-runner work response.")
     for (const item of response.items) {
@@ -259,8 +333,10 @@ export function createRemoteRunnerController(input: {
       if (!isRecord(item)) throw new Error("Invalid session-runner work item.")
       try {
         if (item.kind === "remote_session_create" && typeof item.commandId === "string") {
+          attempted.add(item.commandId)
           await state.runner.accept(await transport.claimCommand(item.commandId, signal), signal)
         } else if (item.kind === "remote_session_request" && typeof item.requestId === "string") {
+          attempted.add(item.requestId)
           await state.runner.execute(await transport.claimRequest(item.requestId, signal), signal)
         } else {
           throw new Error("Unexpected session-runner work kind.")
@@ -271,6 +347,10 @@ export function createRemoteRunnerController(input: {
       }
     }
     await state.runner.reconcile(signal)
+    const held = headers.get("X-OpenWork-Work-Wait") === "1"
+    const repeated = held && [...attempted].some(id => previous.has(id))
+    if (started && (!held || repeated) && state.attention.length) stopIdleWatch = watchLocal(state, signal)
+    return repeated ? "cooldown" : held ? "immediate" : "normal"
   }
 
   function poll(): Promise<void> {
@@ -280,7 +360,11 @@ export function createRemoteRunnerController(input: {
     cancelTimer = null
     const controller = new AbortController()
     operation = controller
-    flight = cycle(controller.signal).then(async () => {
+    const stopped = stopIdleWatch?.()
+    stopIdleWatch = undefined
+    let cadence: Awaited<ReturnType<typeof cycle>>
+    flight = Promise.resolve(stopped).then(() => cycle(controller.signal)).then(async result => {
+      cadence = result
       failures = 0
       await recordStatus(active ? "connected" : "waiting")
     }).catch(async error => {
@@ -294,7 +378,8 @@ export function createRemoteRunnerController(input: {
       flight = null
       if (operation === controller) operation = null
       if (disposed || !started) return
-      const delay = queued ? 0 : Math.round((failures ? Math.min(30_000, POLL_MS * 2 ** Math.min(failures, 4)) : POLL_MS) * (0.8 + random() * 0.4))
+      const immediate = cadence === "immediate" || (queued && (cadence !== "cooldown" || controller.signal.aborted))
+      const delay = immediate ? 0 : Math.round((failures ? Math.min(30_000, POLL_MS * 2 ** Math.min(failures, 4)) : POLL_MS) * (0.8 + random() * 0.4))
       queued = false
       cancelTimer = schedule(() => { void poll() }, delay)
     })
@@ -317,6 +402,8 @@ export function createRemoteRunnerController(input: {
       started = false
       cancelTimer?.()
       operation?.abort(new Error("The OpenWork plugin unloaded."))
+      await stopIdleWatch?.()
+      stopIdleWatch = undefined
       await flight
       active = null
       await ownership?.release()

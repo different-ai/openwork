@@ -772,6 +772,7 @@ export const remoteSessionStatusThreadInputSchema = z.object({
 export const remoteSessionStatusRequestSchema = z.object({
   threads: z.array(remoteSessionStatusThreadInputSchema).min(1).max(REMOTE_SESSION_STATUS_THREADS_MAX),
   waitMs: z.number().int().min(0).max(REMOTE_SESSION_STATUS_WAIT_MAX_MS).optional(),
+  includePendingDetail: z.boolean().optional(),
 })
 export type RemoteSessionStatusRequest = z.infer<typeof remoteSessionStatusRequestSchema>
 /** starting: not yet picked up by its computer. idle: finished its turn. */
@@ -795,6 +796,7 @@ export const remoteSessionThreadStatusSchema = z.object({
   error: remoteSessionCommandErrorSchema.nullable(),
   observedAt: timestampSchema.nullable(),
   pending: remoteSessionPendingSummarySchema.nullable().optional(),
+  pendingDetail: remoteSessionPendingSchema.nullable().optional(),
 })
 export type RemoteSessionThreadStatus = z.infer<typeof remoteSessionThreadStatusSchema>
 export const remoteSessionThreadUnchangedSchema = z.object({

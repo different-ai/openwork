@@ -41,8 +41,9 @@ type Observation =
 
 type Thread = { key: string; ref: string; kind: "command" | "cloud"; known: string | undefined }
 
-function versionOf(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16)
+export function projectionVersion(projection: Projection, extra?: unknown): string {
+  const summary = { ...projection, observedAt: undefined, pendingDetail: undefined, extra }
+  return createHash("sha256").update(JSON.stringify(summary)).digest("hex").slice(0, 16)
 }
 
 function preview(text: string | null | undefined): string | null {
@@ -70,7 +71,7 @@ export function pendingSummary(pending: RemoteSessionPending | null | undefined)
 }
 
 function known(projection: Projection, extra?: unknown): Observation {
-  return { kind: "known", projection, version: versionOf({ ...projection, observedAt: undefined, extra }) }
+  return { kind: "known", projection, version: projectionVersion(projection, extra) }
 }
 
 function failed(target: Projection["target"], code: string, message: string, now: number): Observation {
@@ -113,6 +114,7 @@ export function commandProjection(command: RemoteSessionCommand): Projection {
     error,
     observedAt: session?.observedAt ?? command.updatedAt,
     pending: state === "waiting" ? pendingSummary(session?.pending) : null,
+    ...(state === "waiting" && session?.pending ? { pendingDetail: session.pending } : {}),
   }
 }
 
@@ -160,6 +162,7 @@ async function observeCloudThread(client: RemoteSessionStatusCloudClient, sessio
       error: terminalError ? { code: terminalError.name || "session_error", message: terminalError.message || "The task stopped with an error." } : null,
       observedAt: now,
       pending: state === "waiting" ? pendingSummary(pending) : null,
+      ...(state === "waiting" && pending ? { pendingDetail: pending } : {}),
     }, last?.id ?? null)
   } catch (error) {
     if (typeof error === "object" && error !== null && "status" in error && error.status === 404) {
@@ -257,12 +260,13 @@ export async function readRemoteSessionStatus(
         return { ref: thread.ref, changed: false, version: thread.known ?? UNAVAILABLE_VERSION, stale: true }
       }
       if (observation.version === thread.known) return { ref: thread.ref, changed: false, version: observation.version }
-      const { projection } = observation
+      const { pendingDetail, ...projection } = observation.projection
       return {
         ref: thread.ref,
         changed: true,
         version: observation.version,
         ...projection,
+        ...(body.includePendingDetail === true && pendingDetail ? { pendingDetail } : {}),
         computerLabel: projection.computerId ? labels.get(projection.computerId) ?? null : null,
       }
     }),

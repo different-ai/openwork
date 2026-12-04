@@ -5,8 +5,8 @@ import { createRemoteRunnerController } from "./remote-runner.ts"
 import { createNativeHost } from "./test-native.ts"
 import { DenAuthError, isRecord } from "./den.ts"
 
-function fixture() {
-  const host = createNativeHost()
+function fixture(options: { permissionReply?: boolean; workWait?: boolean; random?: number } = {}) {
+  const host = createNativeHost(undefined, options)
   let now = 5000
   let offline = false
   let status = 200
@@ -19,14 +19,16 @@ function fixture() {
   let work: unknown[] = [{ kind: "remote_session_create", commandId: "cmd_example" }]
   const command: Command = { kind: "remote_session_create", commandId: "cmd_example", title: "Remote task", prompt: "Review", model: null, expiresAt: 100_000_000 }
   const requests = new Map<string, Request>()
-  const calls: Array<{ path: string; auth: string | null; body: unknown }> = []
+  const calls: Array<{ path: string; method: string; auth: string | null; body: unknown }> = []
   const scheduled: number[] = []
+  const watchTimers = new Map<() => void, number>()
+  const workCalls: { url: URL; signal: AbortSignal | null }[] = []
   let acquired = 0
   let released = 0
   const fetcher = async (url: string, init?: RequestInit): Promise<Response> => {
     const path = new URL(url).pathname
     const body: unknown = init?.body ? JSON.parse(String(init.body)) : null
-    calls.push({ path, auth: new Headers(init?.headers).get("authorization"), body })
+    calls.push({ path, method: init?.method ?? "GET", auth: new Headers(init?.headers).get("authorization"), body })
     if (offline) throw new TypeError("offline")
     if (status !== 200) return Response.json({ error: "unavailable" }, { status })
     if (path === "/v1/me") return blockedMe ? blockedMe() : Response.json({
@@ -35,7 +37,10 @@ function fixture() {
     }, { status: meStatus })
     if (path === "/v1/session-runners/token") return Response.json({ token: `runner_${++tokenGeneration}_${"x".repeat(64)}`, expiresAt: now + 60 * 60_000 })
     if (path === "/v1/session-runners/inventory") return Response.json({ ok: true, updatedAt: now })
-    if (path === "/v1/session-runners/work") return blockedWork ? blockedWork() : Response.json({ items: work })
+    if (path === "/v1/session-runners/work") {
+      workCalls.push({ url: new URL(url), signal: init?.signal ?? null })
+      return blockedWork ? blockedWork() : Response.json({ items: work }, { headers: options.workWait ? { "X-OpenWork-Work-Wait": "1" } : {} })
+    }
     if (path === `/v1/remote-session-commands/${command.commandId}/claim`) return Response.json({ assignment: command })
     if (path === `/v1/remote-session-commands/${command.commandId}/complete`) {
       if (completionStatus !== 200) return Response.json({ error: "unavailable" }, { status: completionStatus })
@@ -52,12 +57,21 @@ function fixture() {
     throw new Error(`Unexpected path ${path}`)
   }
   const controller = createRemoteRunnerController({ ctx: host.ctx, apiBaseUrl: "https://den.example.test", label: "Example workstation",
-    fetch: fetcher, now: () => now, random: () => 0.5,
+    fetch: fetcher, now: () => now, random: () => options.random ?? 0.5,
     schedule: (_callback, delay) => { scheduled.push(delay); return () => {} },
+    scheduleWatch: (callback, delay) => { watchTimers.set(callback, delay); return () => { watchTimers.delete(callback) } },
     acquireOwnership: async () => { acquired++; return { release: async () => { released++ } } },
   })
   return {
-    host, calls, command, requests, scheduled, controller, fetcher, users,
+    host, calls, command, requests, scheduled, controller, fetcher, users, workCalls, watchTimers,
+    tickWatch(delay: number) {
+      const [timer] = watchTimers.keys()
+      assert.ok(timer)
+      assert.equal(watchTimers.get(timer), delay)
+      watchTimers.delete(timer)
+      now += delay
+      timer()
+    },
     set meStatus(value: number) { meStatus = value },
     set completionStatus(value: number) { completionStatus = value },
     set blockedMe(value: (() => Promise<Response>) | null) { blockedMe = value },
@@ -70,6 +84,142 @@ function fixture() {
 }
 
 function nativePrompts(f: ReturnType<typeof fixture>) { return f.host.calls.filter(call => call.method === "session.prompt").length }
+
+async function until(condition: () => boolean) {
+  const deadline = Date.now() + 5000
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "The expected runner event did not arrive")
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
+test("an older server keeps the jittered poll delay; a wait-capable server is polled again immediately", async () => {
+  for (const workWait of [false, true]) {
+    const f = fixture({ workWait, random: 0.25 })
+    f.work = []
+    f.controller.start()
+    await until(() => f.scheduled.length > 0)
+    assert.equal(f.workCalls[0]?.url.searchParams.get("waitMs"), "20000")
+    assert.deepEqual(f.scheduled, [workWait ? 0 : 2700])
+    assert.equal(f.watchTimers.size, 0, "no permission checks without a delivered command")
+    await f.controller.close()
+  }
+})
+
+test("the held fetch survives 20 seconds but even an uncooperative fetch is bounded at 30 seconds", async t => {
+  const f = fixture()
+  f.work = []
+  await f.controller.poll()
+  const deadlines = new Map<AbortController, number>()
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const controller = new AbortController()
+    deadlines.set(controller, ms)
+    return controller.signal
+  })
+  const advance = (ms: number) => { for (const [controller, deadline] of deadlines) if (deadline <= ms) controller.abort() }
+  f.blockedWork = () => new Promise(() => {})
+  const held = f.controller.poll()
+  await until(() => f.workCalls.length === 2)
+  advance(20_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.workCalls[1]?.signal?.aborted, false)
+  assert.equal(f.watchTimers.size, 1, "the work cycle is still waiting")
+  advance(30_000)
+  await held
+  assert.equal(f.workCalls[1]?.signal?.aborted, true)
+  assert.equal(f.controller.inspectStatus().state, "retrying")
+  assert.equal(f.watchTimers.size, 0)
+  await f.controller.close()
+})
+
+test("a wait-capable server repeating the previous item gets one ordinary polling delay", async () => {
+  const f = fixture({ workWait: true })
+  f.controller.start()
+  await until(() => f.scheduled.length > 0)
+  await f.controller.poll()
+  f.work = []
+  await f.controller.poll()
+  f.work = [{ kind: "remote_session_create", commandId: f.command.commandId }]
+  await f.controller.poll()
+  assert.deepEqual(f.scheduled, [0, 3000, 0, 0])
+  assert.equal(nativePrompts(f), 1)
+  await f.controller.close()
+})
+
+test("a local permission appears during a held call, then its answer runs once and clears the waiting report", async () => {
+  const f = fixture({ permissionReply: true, workWait: true })
+  await f.controller.poll()
+  const receipt = f.journals()[0]!.commands[0]!.receipt!
+  let release!: (response: Response) => void
+  f.blockedWork = () => new Promise(resolve => { release = resolve })
+  const held = f.controller.poll()
+  await until(() => Boolean(release))
+  const before = f.calls.length
+  f.tickWatch(500)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.calls.length, before, "an unchanged peek never calls Den")
+  f.host.pendingPermissions = true
+  f.tickWatch(500)
+  await until(() => f.journals()[0]?.commands[0]?.reportedProgress?.status === "waiting")
+  const [report] = f.calls.slice(before)
+  assert.ok(report?.path.endsWith("/session") && isRecord(report.body))
+  assert.equal(report.method, "POST")
+  assert.equal(report.body.status, "waiting")
+  assert.equal(report.body.waitingFor, "permission")
+  assert.ok(isRecord(report.body.pending))
+  assert.equal(report.body.pending.requestId, "perm_example")
+  const workItem = { kind: "remote_session_request", requestId: "req_answer" } as const
+  f.requests.set(workItem.requestId, { ...workItem, ...receipt, commandId: f.command.commandId,
+    engine: "v2", expiresAt: 100_000_000, action: "answer", input: { kind: "permission", requestId: "perm_example", decision: "once" } })
+  release(Response.json({ items: [workItem] }, { headers: { "X-OpenWork-Work-Wait": "1" } }))
+  await held
+  const resumed = f.calls.filter(call => call.path.endsWith("/session")).at(-1)
+  assert.ok(isRecord(resumed?.body))
+  assert.equal(resumed.body.status, "running")
+  assert.equal(resumed.body.waitingFor, null)
+  assert.equal(resumed.body.pending, null)
+  f.blockedWork = null
+  f.work = [workItem]
+  await f.controller.poll()
+  assert.equal(f.host.calls.filter(call => call.method === "permission.reply").length, 1)
+  assert.equal(f.journals()[0]?.requests[0]?.completion?.status, "done")
+  await f.controller.close()
+})
+
+test("permission checks between legacy polls do not stack when a check stalls, and recover if it fails", async () => {
+  const f = fixture({ permissionReply: true })
+  f.controller.start()
+  await until(() => f.scheduled.length > 0)
+  let fail!: (error: Error) => void
+  let peeks = 0
+  const list = f.host.ctx.permission.list
+  f.host.ctx.permission.list = () => { peeks++; return new Promise((_resolve, reject) => { fail = reject }) }
+  f.tickWatch(500)
+  f.tickWatch(500)
+  assert.equal(peeks, 1)
+  fail(new Error("Native permission list unavailable"))
+  await new Promise(resolve => setImmediate(resolve))
+  f.host.ctx.permission.list = list
+  f.host.pendingPermissions = true
+  f.tickWatch(500)
+  await until(() => f.journals()[0]?.commands[0]?.reportedProgress?.waitingFor === "permission")
+  assert.equal(f.workCalls.length, 1, "the next poll did not have to run")
+  await f.controller.close()
+  assert.equal(f.watchTimers.size, 0)
+})
+
+test("ordinary progress is still observed every three seconds during a held work call", async () => {
+  const f = fixture({ workWait: true })
+  await f.controller.poll()
+  f.blockedWork = () => new Promise(() => {})
+  const held = f.controller.poll()
+  await until(() => f.workCalls.length === 2)
+  f.host.finish(f.journals()[0]!.commands[0]!.receipt!.sessionId, "Finished during the wait")
+  for (let i = 0; i < 6; i++) f.tickWatch(500)
+  await until(() => f.journals()[0]?.commands[0]?.reportedProgress?.finalText === "Finished during the wait")
+  await f.controller.close()
+  await held
+})
 
 test("registers a standalone remote-only runner and reports just the approved native Location", async () => {
   const f = fixture()
@@ -392,6 +542,7 @@ test("unload is bounded even when a polling fetch ignores AbortSignal", async ()
   let entered: (() => void) | undefined
   const workStarted = new Promise<void>(resolve => { entered = resolve })
   f.blockedWork = () => { entered?.(); return new Promise(() => {}) }
+  f.controller.start()
   const poll = f.controller.poll()
   let deadline: ReturnType<typeof setTimeout> | undefined
   try {
@@ -400,8 +551,12 @@ test("unload is bounded even when a polling fetch ignores AbortSignal", async ()
     await Promise.race([workStarted, new Promise<never>((_resolve, reject) => {
       deadline = setTimeout(() => reject(new Error("The work-fetch witness was not reached.")), 5000)
     })])
+    assert.equal(f.watchTimers.size, 1)
     await f.controller.close()
     await poll
+    assert.equal(f.workCalls[0]?.signal?.aborted, true)
+    assert.equal(f.watchTimers.size, 0)
+    assert.deepEqual(f.scheduled, [])
     assert.equal(nativePrompts(f), 0)
     assert.equal(f.released, 1)
   } finally {
