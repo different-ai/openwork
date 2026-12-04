@@ -190,12 +190,12 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         let lastPushCheckAt = 0
         let lastRemoteActivityAt = 0
         let announced = new Set<string>()
+        const wantsNotifications = Boolean(options.automationService) && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
         let woken = false
-        let notificationWoken = true
+        let notificationWoken = wantsNotifications
         let wake: (() => void) | null = null
         const normalizedOrgId = normalizeDenTypeId("organization", identity.organizationId)
         const normalizedOwnerMemberId = normalizeDenTypeId("member", identity.ownerMemberId)
-        const wantsNotifications = Boolean(options.automationService) && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
         const unsubscribeWork = wantsPush
           ? onRemoteSessionWork(normalizedOrgId, normalizedOwnerMemberId, () => { woken = true; wake?.() })
           : () => undefined
@@ -275,7 +275,7 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
                   : REMOTE_SESSION_PUSH_IDLE_CHECK_MS
               delayMs = Math.min(delayMs, Math.max(0, nextPushMs - (nowAfterWork - lastPushCheckAt)))
             }
-            if (woken || notificationWoken) continue
+            if ((wantsPush && woken) || (wantsNotifications && notificationWoken)) continue
             await Promise.race([stream.sleep(delayMs), new Promise<void>((resolve) => { wake = resolve })])
             wake = null
           }
