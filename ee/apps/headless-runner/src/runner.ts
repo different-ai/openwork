@@ -583,7 +583,7 @@ export class Runner {
     const agentChat = session.profile === "agent_chat"
     if (existing && existing.profile !== session.profile) return { ok: false, error: "invalid_agent_chat_turn" }
     if (agentChat) {
-      const { agentChatToken, modelAccess: _modelAccess, ...other } = input.credentials
+      const { agentChatToken, modelAccess: _modelAccess, resumeGrant: _resumeGrant, ...other } = input.credentials
       if (!agentChatToken || Object.values(other).some(value => value !== undefined) || input.attachments?.length || input.execution) {
         return { ok: false, error: "invalid_agent_chat_turn" }
       }
@@ -623,7 +623,7 @@ export class Runner {
     if (indexCapability) store.setIndexCapability(input.sessionId, indexCapability)
     const { resumeGrant, ...withoutGrant } = turnCredentials
     const resume = this.options.resume
-    if (resume && resumeGrant && rememberGrant) resume.remember(input.sessionId, input.messageId, resumeGrant)
+    if (resume && resumeGrant && rememberGrant && !agentChat) resume.remember(input.sessionId, input.messageId, resumeGrant)
     const credentials = resume ? turnCredentials : withoutGrant
     this.enqueue(
       { sessionId: input.sessionId, messageId: input.messageId, kind: turn.kind ?? "message", ...(turn.execution === "steps" ? { steps: true } : {}) },
@@ -1049,7 +1049,8 @@ export class Runner {
       if (!fresh || (fresh.readOnly && credentials.readOnly !== true)) return false
       if (store.modelAccessRequired(sessionId, messageId) && !fresh.modelAccess) return false
       if (fresh.modelAccess) store.requireModelAccess(sessionId, messageId)
-      credentials = { ...credentials, mcpToken: fresh.mcpToken, ...(fresh.modelAccess ? { modelAccess: fresh.modelAccess } : {}) }
+      const token = credentials.agentChatToken ? { agentChatToken: fresh.mcpToken } : { mcpToken: fresh.mcpToken }
+      credentials = { ...credentials, ...token, ...(fresh.modelAccess ? { modelAccess: fresh.modelAccess } : {}) }
       credentialsAt = Date.now()
       issuedAt = credentialsAt
       clearTimeout(timeout)
@@ -1121,9 +1122,13 @@ export class Runner {
         signal.throwIfAborted()
         if (superseded()) return wrapUp()
         if (waitBeforeNextStep) await sleep(waitBeforeNextStep, signal)
-        if (!agentChat && tools && (step > 0 || inherited) && Date.now() - credentialsAt >= limits.credentialRefreshMs) {
-          const reconnected = (await refreshCredentials()) && credentials.mcpToken && this.options.mcp
-            ? await this.options.mcp({ token: credentials.mcpToken, signal }).catch(() => null)
+        const renewable = !agentChat || credentials.resumeGrant !== undefined
+        if (renewable && tools && (step > 0 || inherited) && Date.now() - credentialsAt >= limits.credentialRefreshMs) {
+          const refreshed = await refreshCredentials()
+          const renewedConnector = agentChat ? this.options.agentChatMcp : this.options.mcp
+          const renewedToken = agentChat ? credentials.agentChatToken : credentials.mcpToken
+          const reconnected = refreshed && renewedToken && renewedConnector
+            ? await renewedConnector({ token: renewedToken, signal }).catch(() => null)
             : null
           if (signal.aborted) {
             await reconnected?.close().catch(() => undefined)

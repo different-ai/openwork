@@ -8,7 +8,10 @@ import { createApp } from "../src/app.js"
 import type { BlobStore } from "../src/blobs.js"
 import { agentChatMcpConnector } from "../src/mcp.js"
 import { nodeSqlite } from "../src/node-sqlite.js"
+import type { ResumeExchangeInput } from "../src/den-resume.js"
+import { grantVault } from "../src/resume-grants.js"
 import { Runner } from "../src/runner.js"
+import { SelfResume } from "../src/self-resume.js"
 import { SavedFiles } from "../src/saved-files.js"
 import { Store } from "../src/store.js"
 
@@ -83,7 +86,7 @@ test("standing chat runs only the trusted Den tools and rejects forged local or 
   for (const path of ["files", "files/content", "saved-files", "saved-files/fl_example", "desktop/viewer", "computer"]) {
     assert.equal((await app.request(`${sessionPath}/${path}`, request(path === "computer" ? "DELETE" : path === "desktop/viewer" ? "POST" : "GET"))).status, 403)
   }
-  for (const unsafe of [{ credentials: { mcpToken: "generic" } }, { credentials: { agentChatToken, resumeGrant: `hrg_${"A".repeat(43)}` } }, { execution: "steps" }, { attachments: [`fl_${"a".repeat(32)}`] }]) {
+  for (const unsafe of [{ credentials: { mcpToken: "generic" } }, { credentials: { agentChatToken, readOnly: true } }, { execution: "steps" }, { attachments: [`fl_${"a".repeat(32)}`] }]) {
     assert.equal((await app.request(`${sessionPath}/turns`, request("POST", { messageId: "rejected", prompt: "Do work", credentials: { agentChatToken }, ...unsafe }))).status, 400)
   }
   const admitted = await client.sendAgentChatTurn({ sessionId, messageId: "first", prompt: "Check this", agentChatToken })
@@ -149,6 +152,50 @@ test("standing chat gets its own computer only while the session says so", async
   assert.deepEqual(offered[2], tools.slice(0, 3))
   assert.deepEqual(ran, ["bash"])
   assert.equal((await app.request(`${sessionPath}/computer`, request("DELETE"))).status, 403)
+})
+
+test("a long standing chat reply renews its token with its resume grant and reconnects the agent chat tools", async (t) => {
+  const grant = `hrg_${"g".repeat(43)}`
+  const renewed = "renewed-standing-chat-token"
+  const seen: string[] = []
+  const calls: string[] = []
+  const handler = mcpHandler(calls)
+  t.after(() => handler.close())
+  const origin = await listen(t, async (incoming) => {
+    seen.push(incoming.headers.get("authorization") ?? "")
+    return handler.fetch(incoming)
+  })
+  const store = new Store(nodeSqlite(":memory:"))
+  t.after(() => store.close())
+  const exchanged: ResumeExchangeInput[] = []
+  const answers = [true, false]
+  const resume = new SelfResume({ store, vault: grantVault("grant-key-0123456789-0123456789-0123456789"), exchange: async (input) => {
+    exchanged.push(input)
+    return answers.shift() ? { ok: true, mcpToken: renewed, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), readOnly: false }
+      : { ok: false, kind: "permanent", code: "grant_revoked", status: 403 }
+  } })
+  let steps = 0
+  const runner = new Runner({ ...basic, limits: { ...limits, maxSteps: 4 }, store, resume, agentChatMcp: agentChatMcpConnector(`${origin}/mcp/agent`),
+    model: { complete: async () => {
+      steps += 1
+      return { text: "Still working", toolCalls: steps < 4 ? [{ name: "search_capabilities", id: `search-${steps}`, input: { query: `step ${steps}` } }] : [], usage }
+    } },
+  })
+  const app = createApp({ store, runner, apiToken })
+  const client = createHeadlessRunnerClient({ config: { url: "https://runner.example.test", token: apiToken }, maxTokenTtlMs: 1000,
+    mintToken: async () => assert.fail("should not mint a generic token"), fetch: (url, init) => app.request(String(url), init),
+  })
+  assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "standing@example", title: "Standing agent" })).ok)
+  assert.ok((await client.sendAgentChatTurn({ sessionId, messageId: "long", prompt: "Keep going", agentChatToken, resumeGrant: grant })).ok)
+  await runner.idle()
+  assert.deepEqual(exchanged.map(({ grant: used, sessionId: session, messageId }) => [used, session, messageId]), [[grant, sessionId, "long"], [grant, sessionId, "long"]])
+  assert.ok(seen.includes(`Bearer ${agentChatToken}`))
+  assert.ok(seen.includes(`Bearer ${renewed}`))
+  assert.ok(seen.indexOf(`Bearer ${renewed}`) > seen.lastIndexOf(`Bearer ${agentChatToken}`))
+  assert.deepEqual(calls, ["search_capabilities", "search_capabilities"])
+  assert.deepEqual([store.getTurn(sessionId, "long")?.status, store.getTurn(sessionId, "long")?.error], ["interrupted", "credentials_refresh"])
+  assert.equal(store.resumeGrantOf(sessionId, "long"), null)
+  assert.ok(!JSON.stringify(store.exportConversation(sessionId)).includes(grant))
 })
 
 test("standing chat never follows a redirect from the scoped MCP path", async (t) => {

@@ -29,7 +29,7 @@ const runner = await startFakeHttpServer((request, raw, response) => {
   if (request.method === "POST") {
     const body: unknown = JSON.parse(raw)
     assert.equal(field(body, "credentials", "mcpToken"), undefined)
-    assert.equal(field(body, "credentials", "resumeGrant"), undefined)
+    assert.match(text(field(body, "credentials", "resumeGrant"), "resume grant"), /^hrg_[A-Za-z0-9_-]{43}$/)
     sent.push({ session, id: text(field(body, "messageId"), "turn id"), token: text(field(body, "credentials", "agentChatToken"), "chat token"), status: "running" })
     response.writeHead(202).end(JSON.stringify({ state: "accepted", turn: { profile: "agent_chat" } }))
     return
