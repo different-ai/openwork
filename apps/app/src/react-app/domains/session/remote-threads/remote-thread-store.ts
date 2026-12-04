@@ -42,6 +42,7 @@ export type RemoteThreadEntry = {
   status: RemoteSessionThreadStatus | null
   stale: boolean
   checkedAt: number | null
+  lastAttemptedAt?: number
   activeSince: number | null
   firstSeenAt: number
   followedUpAt: number | null
@@ -50,6 +51,7 @@ export type RemoteThreadEntry = {
   owners: Record<string, RemoteThreadOwner>
   viewers: number
   lastViewedAt: number
+  streamCovered?: boolean
   tailUpdatedAt?: number | null
 }
 
@@ -64,10 +66,10 @@ type RemoteThreadState = {
   applyBoundSessions: (
     organizationId: string,
     sessions: readonly BoundRemoteSession[],
-    options?: { replace?: boolean; tails?: Readonly<Record<string, unknown>>; checkedAt?: number },
+    options?: { replace?: boolean; fromStream?: boolean; tails?: Readonly<Record<string, unknown>>; checkedAt?: number },
   ) => void
   setTail: (threadKey: string, page: RemoteTranscriptPage, updatedAt?: number) => void
-  markStale: (keys: readonly string[]) => void
+  markStale: (keys: readonly string[], attemptedAt?: number) => void
   clearAll: () => void
 }
 
@@ -173,11 +175,15 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
       const threads = options.replace ? {} : { ...state.threads }
       if (options.replace) {
         for (const [key, entry] of Object.entries(state.threads)) {
-          if (entry.organizationId === organizationId && entry.viewers > 0) threads[key] = entry
+          if (entry.organizationId === organizationId && entry.viewers > 0) threads[key] = { ...entry, streamCovered: false }
         }
       }
       for (const session of sessions) {
-        threads[session.threadKey] = boundToEntry(organizationId, session, state.threads[session.threadKey], checkedAt)
+        const previous = state.threads[session.threadKey]
+        threads[session.threadKey] = {
+          ...boundToEntry(organizationId, session, previous, checkedAt),
+          streamCovered: options.fromStream || options.replace || (previous?.organizationId === organizationId && previous.streamCovered),
+        }
       }
       let tailsByKey = state.tailsByKey
       if (options.tails) {
@@ -198,6 +204,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
         liveHydratedOrgId: options.replace ? organizationId : state.liveHydratedOrgId ?? organizationId,
       }
     })
+    if (liveSyncEnabled) kick()
   },
   watch: (start, input) => {
     const owner = input.owner && input.owner.workspaceId && input.owner.sessionId ? input.owner : null
@@ -238,7 +245,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
           }
       return { threads: { ...state.threads, [start.key]: entry } }
     })
-    if (!liveSyncEnabled) kick()
+    scheduleStatusCheck()
     return () => {
       set((state) => {
         const current = state.threads[start.key]
@@ -254,7 +261,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
       if (!current) return state
       return { threads: { ...state.threads, [key]: { ...current, followedUpAt: now, followUpVersion: current.version, activeSince: now } } }
     })
-    if (!liveSyncEnabled) kick(true)
+    kick(true)
   },
   revive: (followUp) => {
     const sentAt = followUp.sentAt
@@ -275,9 +282,9 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
       for (const thread of result.threads) {
         const key = byRef.get(thread.ref)
         const current = key ? threads[key] : undefined
-        if (!key || !current) continue
+        if (!key || !current || (liveSyncEnabled && current.streamCovered)) continue
         if (!thread.changed) {
-          threads[key] = { ...current, version: thread.version, stale: thread.stale === true, checkedAt: thread.stale ? current.checkedAt : checkedAt }
+          threads[key] = { ...current, version: thread.version, stale: thread.stale === true, lastAttemptedAt: checkedAt, checkedAt: thread.stale ? current.checkedAt : checkedAt }
           continue
         }
         const newTurn = thread.state !== "idle" && thread.state !== "error"
@@ -295,12 +302,12 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
       return { threads }
     })
   },
-  markStale: (keys) => {
+  markStale: (keys, attemptedAt) => {
     set((state) => {
       const threads = { ...state.threads }
       for (const key of keys) {
         const current = threads[key]
-        if (current) threads[key] = { ...current, stale: true }
+        if (current) threads[key] = { ...current, stale: true, lastAttemptedAt: attemptedAt ?? current.lastAttemptedAt }
       }
       return { threads }
     })
@@ -345,23 +352,30 @@ function canCall() {
   return typeof navigator === "undefined" || navigator.onLine !== false
 }
 
+function lastStatusAttempt(entry: RemoteThreadEntry): number {
+  return Math.max(entry.lastAttemptedAt ?? 0, entry.checkedAt ?? 0)
+}
+
 export function selectRemoteThreadKeysToCheck(
   threads: Readonly<Record<string, RemoteThreadEntry>>,
   organizationId: string,
   now: number,
+  liveSync = false,
 ): string[] {
   return Object.values(threads)
+    .filter(entry => !liveSync || (entry.viewers > 0 && !entry.streamCovered))
     .filter((entry) => remoteThreadNeedsStatus(entry, organizationId, now))
     .sort((left, right) => Number(right.viewers > 0) - Number(left.viewers > 0)
-      || Number(left.checkedAt !== null) - Number(right.checkedAt !== null)
-      || (left.checkedAt ?? 0) - (right.checkedAt ?? 0)
+      || lastStatusAttempt(left) - lastStatusAttempt(right)
       || (right.activeSince ?? right.firstSeenAt) - (left.activeSince ?? left.firstSeenAt))
     .slice(0, REMOTE_SESSION_STATUS_THREADS_MAX)
     .map((entry) => entry.start.key)
 }
 
 function keysToCheck(organizationId: string, now: number): string[] {
-  return selectRemoteThreadKeysToCheck(useRemoteThreadStore.getState().threads, organizationId, now)
+  const state = useRemoteThreadStore.getState()
+  if (liveSyncEnabled && state.liveHydratedOrgId !== organizationId) return []
+  return selectRemoteThreadKeysToCheck(state.threads, organizationId, now, liveSyncEnabled)
 }
 
 function pause(ms: number) {
@@ -418,6 +432,7 @@ export async function fetchBoundRemoteSessions(parentSessionId?: string): Promis
       ...(parentSessionId ? { parentSessionId } : {}),
       limit: 50,
     })
+    if (!liveSyncEnabled || activeOrganization() !== context.organizationId) return
     useRemoteThreadStore.getState().applyBoundSessions(context.organizationId, sessions, {
       replace: !parentSessionId,
     })
@@ -467,7 +482,7 @@ async function followStream() {
           },
           onUpdate: (event) => {
             failures = 0
-            useRemoteThreadStore.getState().applyBoundSessions(context.organizationId, event.sessions, { tails: event.tails })
+            useRemoteThreadStore.getState().applyBoundSessions(context.organizationId, event.sessions, { fromStream: true, tails: event.tails })
           },
         })
       } catch (error) {
@@ -496,9 +511,8 @@ function listen() {
     if (!canCall()) {
       inflight?.controller.abort()
       streamController?.abort()
-    } else if (liveSyncEnabled) {
-      kickStream(true)
     } else {
+      if (liveSyncEnabled) kickStream(true)
       kick(true)
     }
   }
@@ -514,17 +528,31 @@ function listen() {
     }
     inflight?.controller.abort()
     if (liveSyncEnabled) kickStream(true)
-    else kick(true)
+    kick(true)
   })
 }
 
 listen()
 
+let statusCheckScheduled = false
+
+function scheduleStatusCheck() {
+  if (statusCheckScheduled) return
+  statusCheckScheduled = true
+  queueMicrotask(() => {
+    statusCheckScheduled = false
+    kick()
+  })
+}
+
 function kick(now = false) {
   listen()
-  if (liveSyncEnabled) return
   const context = denContext()
   const keys = context ? keysToCheck(context.organizationId, Date.now()) : []
+  if (keys.length === 0) {
+    inflight?.controller.abort()
+    return
+  }
   const added = keys.some((key) => !lastKeys.has(key))
   if (added && inflight) inflight.controller.abort()
   if (added || now) wake?.()
@@ -536,7 +564,6 @@ async function follow() {
   let failures = 0
   try {
     for (;;) {
-      if (liveSyncEnabled) return
       const context = denContext()
       if (!context) return
       const keys = keysToCheck(context.organizationId, Date.now())
@@ -558,6 +585,7 @@ async function follow() {
           waitMs,
         }, { signal: controller.signal })
         if (controller.signal.aborted) continue
+        if (activeOrganization() !== context.organizationId) return
         useRemoteThreadStore.getState().apply(result, keys, Date.now())
         const unchecked = result.threads.length > 0 && result.threads.every((thread) => !thread.changed && thread.stale)
         failures = unchecked ? failures + 1 : 0
@@ -571,7 +599,7 @@ async function follow() {
           return
         }
         failures += 1
-        useRemoteThreadStore.getState().markStale(keys)
+        useRemoteThreadStore.getState().markStale(keys, Date.now())
         await pause(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (failures - 1)))
       } finally {
         if (inflight?.controller === controller) inflight = null

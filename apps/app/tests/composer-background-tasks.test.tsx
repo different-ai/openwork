@@ -20,10 +20,10 @@ afterAll(() => {
   GlobalRegistrator.unregister()
 })
 
-const { ComposerBackgroundTasks } = await import("../src/react-app/domains/session/surface/composer/composer-background-tasks")
+const { ComposerBackgroundTasks, composerBackgroundTasks } = await import("../src/react-app/domains/session/surface/composer/composer-background-tasks")
 
 function shell(id: string, command: string, startedAt: number) {
-  return { id, sessionId: "ses_1", command, startedAt, observedAt: Date.now() }
+  return { id, kind: "shell" as const, label: command, startedAt }
 }
 
 async function render(shells: ReturnType<typeof shell>[], syncDegraded = false, onStop?: (shellID: string) => Promise<void>) {
@@ -31,7 +31,7 @@ async function render(shells: ReturnType<typeof shell>[], syncDegraded = false, 
   document.body.append(container)
   const root = createRoot(container)
   mounted = { root, container }
-  await act(async () => root.render(createElement(ComposerBackgroundTasks, { shells, syncDegraded, onStop })))
+  await act(async () => root.render(createElement(ComposerBackgroundTasks, { tasks: shells, syncDegraded, onStop })))
   return container
 }
 
@@ -105,6 +105,14 @@ test("Stop is unavailable without V2 support and disabled while reconnecting", a
   expect(button.disabled).toBe(true)
   await act(async () => button.click())
   expect(calls).toEqual([])
-  await act(async () => mounted?.root.render(createElement(ComposerBackgroundTasks, { shells: [shell("sh_1", "sleep 120", Date.now())], syncDegraded: false })))
+  await act(async () => mounted?.root.render(createElement(ComposerBackgroundTasks, { tasks: [shell("sh_1", "sleep 120", Date.now())], syncDegraded: false })))
   expect(container.querySelector("[data-background-task-stop]")).toBeNull()
+})
+
+test("a delayed jobs list cannot bring a finished shell back into the composer", () => {
+  const oldJobs = [
+    { kind: "shell" as const, id: "job_report", shellId: "sh_report", label: "export report", startedAt: 10 },
+    { kind: "shell" as const, id: "job_images", shellId: "sh_images", label: "resize images", startedAt: 20 },
+  ]
+  expect(composerBackgroundTasks([], oldJobs, ["sh_report"]).map(task => task.id)).toEqual(["sh_images"])
 })

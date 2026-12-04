@@ -11,7 +11,7 @@ import {
 } from "@/components/chat/subagent-run-line"
 import { isTaskToolPart, taskChildSessionId, type TaskToolPart } from "@/lib/build-in-tools"
 import { useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store"
-import { REMOTE_SESSION_STATUS_THREADS_MAX } from "@openwork/types/automations"
+import { NO_RUNNING_JOBS, type RunningJob } from "@/app/lib/background-shell-tasks"
 import {
   mergeRemoteThreadStart,
   remoteFollowUpMatches,
@@ -24,7 +24,6 @@ import {
 } from "@/lib/remote-thread-starts"
 import { RemoteTrackerRow } from "@/react-app/domains/session/remote-threads/remote-tracker-row"
 import {
-  REMOTE_THREAD_FOLLOW_MAX_MS,
   fetchBoundRemoteSessions,
   remoteThreadAwaitingFollowUp,
   reviveRemoteThreads,
@@ -94,13 +93,14 @@ const NO_PARTS: readonly TaskToolPart[] = []
 export function useComposerSubagentParts(
   messages: readonly UIMessage[],
   workspaceId: string,
-  options: { enabled: boolean; keepEarlier: boolean },
+  options: { enabled: boolean; keepEarlier: boolean; jobs?: readonly RunningJob[] },
 ): readonly TaskToolPart[] {
   const current = useMemo(() => options.enabled ? currentTurnSubagentParts(messages) : [], [options.enabled, messages])
   const earlier = useMemo(
     () => options.enabled && options.keepEarlier ? earlierTurnSubagentParts(messages) : [],
     [options.enabled, options.keepEarlier, messages],
   )
+  const jobs = options.jobs ?? NO_RUNNING_JOBS
   const turnKey = currentTurnKey(messages)
   const candidates = earlier
     .map((part) => ({ part, childSessionId: taskChildSessionId(part) }))
@@ -120,9 +120,19 @@ export function useComposerSubagentParts(
   return useMemo(() => {
     const ids = new Set(keptSignature ? keptSignature.split("\n") : [])
     const listed = earlier.filter((part) => ids.has(part.toolCallId))
-    if (listed.length === 0 && current.length === 0) return NO_PARTS
-    return [...listed, ...current]
-  }, [earlier, current, keptSignature])
+    const parts = [...listed, ...current]
+    const byChild = new Map(parts.map(part => [taskChildSessionId(part) ?? part.toolCallId, part]))
+    for (const job of jobs) {
+      if (job.kind !== "subagent" || byChild.has(job.childSessionId)) continue
+      const part = earlier.findLast(part => taskChildSessionId(part) === job.childSessionId)
+      byChild.set(job.childSessionId, part ?? {
+        type: "dynamic-tool", toolName: "task", toolCallId: job.id, state: "input-available",
+        input: { description: job.label, subagent_type: job.agent, prompt: "" },
+        callProviderMetadata: { openwork: { childSessionId: job.childSessionId, toolStartedAt: job.startedAt } },
+      })
+    }
+    return byChild.size ? [...byChild.values()] : NO_PARTS
+  }, [earlier, current, keptSignature, jobs])
 }
 
 export type RemoteTrackerTask = { start: RemoteThreadStart; startedAt: number | null }
@@ -155,7 +165,7 @@ function latest(left: number | null, right: number | null): number | null {
   return left === null ? right : right === null ? left : Math.max(left, right)
 }
 
-export function conversationRemoteTasks(messages: readonly UIMessage[], now = Date.now()): ConversationRemoteTasks {
+export function conversationRemoteTasks(messages: readonly UIMessage[]): ConversationRemoteTasks {
   const turnStart = currentTurnStart(messages)
   const currentMap = new Map<string, RemoteTrackerTask>()
   for (const task of currentTurnRemoteTasks(messages)) currentMap.set(task.start.key, task)
@@ -198,10 +208,8 @@ export function conversationRemoteTasks(messages: readonly UIMessage[], now = Da
       startedAt: allFollowUps.filter((followUp) => remoteFollowUpMatches(followUp, task.start, null))
         .reduce<number | null>((at, followUp) => latest(at, followUp.sentAt), task.startedAt),
     }))
-    .filter((task) => task.startedAt === null || now - task.startedAt <= REMOTE_THREAD_FOLLOW_MAX_MS)
     .reverse()
     .sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0))
-    .slice(0, REMOTE_SESSION_STATUS_THREADS_MAX)
   return { current, earlier: candidates, followUps }
 }
 
@@ -257,10 +265,7 @@ export function useComposerRemoteTasks(messages: readonly UIMessage[], owner: Re
   const latestTasks = useRef(tasks)
   latestTasks.current = tasks
   useEffect(() => {
-    if (liveSyncEnabled) {
-      if (organizationId && sessionId) void fetchBoundRemoteSessions(sessionId)
-      return
-    }
+    if (liveSyncEnabled && organizationId && sessionId) void fetchBoundRemoteSessions(sessionId)
     if (!earlierSignature || !organizationId) return
     const store = useRemoteThreadStore.getState()
     const stops = latestTasks.current.earlier.map((task) => store.watch(task.start, { owner: { workspaceId, sessionId }, organizationId, startedAt: task.startedAt }))
@@ -270,8 +275,8 @@ export function useComposerRemoteTasks(messages: readonly UIMessage[], owner: Re
   const matchSignature = useRemoteThreadStore((state) => followUps.length === 0 ? ""
     : Object.values(state.threads).map((entry) => `${entry.start.key}=${entry.status?.sessionId ?? entry.start.sessionId ?? ""}`).sort().join("\n"))
   useEffect(() => {
-    if (!liveSyncEnabled && followUps.length > 0) reviveRemoteThreads(followUps)
-  }, [liveSyncEnabled, followUps, matchSignature])
+    if (followUps.length > 0) reviveRemoteThreads(followUps)
+  }, [followUps, matchSignature])
   const scope = JSON.stringify([organizationId, workspaceId, sessionId, currentTurnKey(messages), liveSyncEnabled])
   const kept = useRef({ scope, ids: new Set<string>() })
   const listedSignature = useRemoteThreadStore((state) =>
@@ -315,6 +320,7 @@ type ComposerSubagentTrackerProps = {
   onStopSubagentSession?: (sessionId: string) => void | Promise<void>
   includeLocal?: boolean
   parts?: readonly TaskToolPart[]
+  jobs?: readonly RunningJob[]
   remote?: {
     tasks: readonly RemoteTrackerTask[]
     owner: RemoteThreadOwner
@@ -350,13 +356,14 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const expanded = manualExpanded ?? (anyAttention || ((!allQuiet || remoteTasks.length > 0) && ids.length <= 3))
   const summary = subagentTrackerSummary(current)
 
-  if (ids.length === 0 || (!props.parentActive && settled && remoteTasks.length === 0)) return null
+  if (ids.length === 0) return null
+  const finished = !props.parentActive && settled && remoteTasks.length === 0
   const unresolved = !props.parentActive && current.length < ids.length
 
   return (
     <div
-      hidden={unresolved}
-      data-subagent-tracker
+      hidden={unresolved || finished}
+      data-subagent-tracker={finished ? undefined : ""}
       data-subagent-tracker-count={ids.length}
       data-subagent-tracker-expanded={expanded ? "true" : "false"}
       data-subagent-tracker-parts={partIds}
@@ -388,6 +395,7 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
           <SubagentTrackerRow
             key={part.toolCallId}
             part={part}
+            job={props.jobs?.find(job => job.kind === "subagent" && job.childSessionId === taskChildSessionId(part))}
             workspaceId={props.workspaceId}
             parentActive={props.parentActive}
             syncDegraded={props.syncDegraded}
@@ -423,6 +431,7 @@ function focusComposerInteraction(): boolean {
 
 function SubagentTrackerRow(props: {
   part: TaskToolPart
+  job?: RunningJob
   workspaceId: string
   parentActive: boolean
   syncDegraded: boolean
@@ -433,7 +442,7 @@ function SubagentTrackerRow(props: {
   const { part, onKind } = props
   const [stopping, setStopping] = useState(false)
   const stoppedByPerson = useRef(false)
-  const state = useSubagentRunState(part, props.parentActive, props.workspaceId, props.syncDegraded)
+  const state = useSubagentRunState(part, props.parentActive, props.workspaceId, props.syncDegraded, props.job?.startedAt)
   const elapsedSeconds = useElapsedSeconds(state.inFlight, state.startedAt, props.syncDegraded, part.toolCallId)
   const agent = agentName(part.input?.subagent_type ?? "")
   const task = part.input?.description?.trim().slice(0, 160) || t("session.subagent_task")

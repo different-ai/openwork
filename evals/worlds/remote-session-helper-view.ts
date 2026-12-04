@@ -78,7 +78,7 @@ export async function startRunner(seed: Seed, input: { apiUrl: string; member: P
     headers: { "x-openwork-org-id": input.orgId },
     body: JSON.stringify({
       runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], platform: "darwin", appVersion: "2.0.26", concurrency: 1,
-      capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_only_v1", "remote_session_recovery_v1"],
+      capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_only_v1", "remote_session_recovery_v1", "remote_session_access_v1", "remote_session_choice_v1"],
     }),
   });
   if (!issued.response.ok || !isRecord(issued.body) || typeof issued.body.token !== "string") throw new Error(`Runner registration failed: ${issued.response.status}`);
@@ -91,6 +91,12 @@ export async function startRunner(seed: Seed, input: { apiUrl: string; member: P
     workspaces: [{ workspaceId, name: "demo-videos", active: true, engine: "v2", defaultModel: null, models: [] }],
   }) });
   if (!inventory.ok) throw new Error(`Runner inventory failed: ${inventory.status}`);
+
+  const optIn = await runnerFetch("/v1/session-runners/sessions", {
+    method: "PUT",
+    body: JSON.stringify({ access: "created", chosen: true, sessions: [] }),
+  });
+  if (!optIn.ok) throw new Error(`Could not opt the fixture computer into remote tasks: ${optIn.status}`);
 
   const startedAt = Date.now();
   const sessionId = "ses_demovideos";
