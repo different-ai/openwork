@@ -1768,6 +1768,4 @@ export const OpenWorkExtensionsPreview = async (factoryInput?: unknown, _options
   };
 };
 
-// OpenCode v1 otherwise calls every named export during plugin startup,
-// including the context readers used by the v2 bridge.
 export default { id: "openwork-extensions-preview", server: OpenWorkExtensionsPreview };
