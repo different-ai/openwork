@@ -13,6 +13,7 @@ import { DOCUMENT_NAVIGATION_TOOL, TEACHING_NAVIGATION_TOOL, openDocument, openT
 import { REACTION_TOOL_NAMES, REACTION_TOOLS, reactionEndsTurn, runReactionTool } from "./reactions.js"
 import { asAttachment, runSavedFileTool, SAVED_FILE_TOOL_NAMES, SAVED_FILE_TOOLS, type SavedFiles } from "./saved-files.js"
 import type { SelfResume, SweepResult } from "./self-resume.js"
+import { turnSiteLogins, type SiteLoginClient } from "./site-logins.js"
 import { LargeBodyUnavailableError, type SessionStorage } from "./storage/index.js"
 import {
   afterStep,
@@ -145,6 +146,7 @@ export type RunnerOptions = {
   events?: SessionEvents
   files?: SavedFiles
   computer?: SessionComputer
+  siteLogins?: SiteLoginClient
   errors?: ErrorReporter
   workbotTelemetry?: (fact: WorkbotTurnFact, token: string) => Promise<void>
   resume?: SelfResume
@@ -926,6 +928,10 @@ export class Runner {
     const { store } = this.options
     const { readOnly, files, reactions, taskTools, turn, computer, memory } = setup
     const { sessionId, kind, tools, signal } = context
+    const desktopPolicy = (browserRecovery: boolean) => {
+      const siteLogins = turnSiteLogins(this.options.siteLogins, context.held.credentials)
+      return { browserRecovery, ...(siteLogins ? { siteLogins } : {}) }
+    }
     if (setup.session?.profile === "agent_chat") {
       if (call.inputError) return { output: call.inputError, isError: true }
       if (files && FILE_TOOL_NAMES.has(call.name)) {
@@ -940,7 +946,7 @@ export class Runner {
       if (call.name === "desktop" && setup.session.desktop && computer?.desktopRun) {
         signal.throwIfAborted()
         return desktopViewRefused(setup.session.desktopViews ?? null, call.input)
-          ?? await computer.desktopRun(sessionId, call.input, signal, { browserRecovery: false }).catch((error: unknown) => ({
+          ?? await computer.desktopRun(sessionId, call.input, signal, desktopPolicy(false)).catch((error: unknown) => ({
             output: error instanceof Error ? error.message : "Desktop unavailable",
             isError: true,
           }))
@@ -991,7 +997,7 @@ export class Runner {
           ? this.runTaskTool(turn, call.name, call.input, context.held)
         : call.name === "desktop" && store.getSession(sessionId)?.desktop && computer?.desktopRun
           ? desktopViewRefused(store.getSession(sessionId)?.desktopViews ?? null, call.input)
-            ?? await computer.desktopRun(sessionId, call.input, signal, { browserRecovery: store.getSession(sessionId)?.browserRecovery === true }).catch((error: unknown) => ({ output: error instanceof Error ? error.message : "Desktop unavailable", isError: true }))
+            ?? await computer.desktopRun(sessionId, call.input, signal, desktopPolicy(store.getSession(sessionId)?.browserRecovery === true)).catch((error: unknown) => ({ output: error instanceof Error ? error.message : "Desktop unavailable", isError: true }))
         : computer?.toolNames.has(call.name)
           ? await computer.run(sessionId, call.name, call.input, context.callKey).catch((error: unknown) => ({
               output: `The computer didn't respond: ${error instanceof Error ? error.message : "unknown error"}. Its outcome is unknown; check before repeating it.`,

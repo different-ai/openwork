@@ -304,7 +304,7 @@ export async function useOrgSecret(input: {
   return { ok: true, secret: shown, decision, canChooseAlways, release }
 }
 
-async function grantedSecretIds(organizationId: OrganizationId, memberId: MemberId, teamIds: string[]): Promise<SecretId[]> {
+export async function grantedSecretIds(organizationId: OrganizationId, memberId: MemberId, teamIds: string[]): Promise<SecretId[]> {
   const grants = await db.$primary
     .select({
       secretId: OrgSecretGrantTable.secret_id,
