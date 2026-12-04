@@ -67,15 +67,20 @@ export type RunnerFleetNode = z.infer<typeof runnerFleetNodeSchema>
 
 /**
  * `not_configured`: the deployment does not say where the nodes answer. `unreachable`: no node answered.
- * `alert`: a node is closed, cells are waiting for room, or one node is left. `warning`: a node is near its line or
- * did not answer.
+ * `alert`: a node is closed or cells are waiting for room. `warning`: only one node is left, or a node is near its
+ * line, not ready or did not answer.
  */
 export const runnerFleetStatusSchema = z.enum(["not_configured", "healthy", "warning", "alert", "unreachable"])
 export type RunnerFleetStatus = z.infer<typeof runnerFleetStatusSchema>
 
-export const adminRunnerFleetSchema = z.object({
+const fleetBase = z.object({
   status: runnerFleetStatusSchema,
   generatedAt: z.string().datetime(),
+  discoveryError: z.string().max(40).nullable(),
+  cellNamesError: z.string().max(40).nullable().default(null),
+})
+const celldFleetSchema = fleetBase.extend({
+  host: z.literal("celld").default("celld"),
   nodes: z.array(runnerFleetNodeSchema).max(RUNNER_FLEET_NODE_LIMIT),
   totals: z.object({
     nodes: count,
@@ -86,9 +91,19 @@ export const adminRunnerFleetSchema = z.object({
     waitingForRoom: count,
     usedBytes: count,
   }),
-  discoveryError: z.string().max(40).nullable(),
-  cellNamesError: z.string().max(40).nullable().default(null),
-}).meta({ ref: "AdminRunnerFleet" })
+})
+export type CelldRunnerFleet = z.infer<typeof celldFleetSchema>
+
+const workerdNodeSchema = runnerFleetNodeSchema.pick({ id: true, error: true }).extend({
+  state: z.enum(["serving", "not_ready", "unreachable"]),
+})
+export type WorkerdFleetNode = z.infer<typeof workerdNodeSchema>
+const workerdFleetSchema = fleetBase.extend({
+  host: z.literal("workerd"),
+  nodes: z.array(workerdNodeSchema).max(RUNNER_FLEET_NODE_LIMIT),
+  totals: celldFleetSchema.shape.totals.pick({ nodes: true, reachable: true }),
+})
+export const adminRunnerFleetSchema = z.union([celldFleetSchema, workerdFleetSchema]).meta({ ref: "AdminRunnerFleet" })
 export type AdminRunnerFleet = z.infer<typeof adminRunnerFleetSchema>
 
 export const runnerFleetHistoryRangeSchema = z.enum(["24h", "7d", "30d"])
@@ -110,11 +125,21 @@ export const runnerFleetHistoryBucketSchema = z.object({
 })
 export type RunnerFleetHistoryBucket = z.infer<typeof runnerFleetHistoryBucketSchema>
 
-export const adminRunnerFleetHistorySchema = z.object({
+const celldHistorySchema = z.object({
+  host: z.literal("celld").optional(),
   range: runnerFleetHistoryRangeSchema,
   bucketMinutes: z.number().int().positive(),
   from: z.string().datetime(),
   to: z.string().datetime(),
   nodes: z.array(z.object({ id: z.string().min(1).max(64), buckets: z.array(runnerFleetHistoryBucketSchema).max(30 * 24) })).max(512),
-}).meta({ ref: "AdminRunnerFleetHistory" })
+})
+export type CelldRunnerFleetHistory = z.infer<typeof celldHistorySchema>
+const workerdHistorySchema = celldHistorySchema.extend({
+  host: z.literal("workerd"),
+  nodes: z.array(z.object({
+    id: runnerFleetNodeSchema.shape.id,
+    buckets: z.array(runnerFleetHistoryBucketSchema.pick({ at: true, unreachable: true })).max(30 * 24),
+  })).max(512),
+})
+export const adminRunnerFleetHistorySchema = z.union([celldHistorySchema, workerdHistorySchema]).meta({ ref: "AdminRunnerFleetHistory" })
 export type AdminRunnerFleetHistory = z.infer<typeof adminRunnerFleetHistorySchema>

@@ -84,6 +84,12 @@ async function seed(org: typeof main, saved = true, declared = true) {
   return { ...ref, path: `/v1/mcp-apps/${appId}/storage`, file: join(directory, organizationId, `${appId}.sqlite`) }
 }
 
+async function assertResetBinding(ref: { organizationId: string; appId: string }) {
+  const row = await readMcpAppStorageRecord(ref)
+  assert.ok(row)
+  assert.deepEqual([row.backend, row.deletedAt, row.rowCount, row.sizeBytes], [backend.kind, null, 0, 0])
+}
+
 function exportPath(ref: { path: string }, query = "format=sqlite") {
   return `${ref.path}/export?${query}`
 }
@@ -177,7 +183,7 @@ test("archive retains storage; deletion removes it even with the feature off", a
   const deleted = await request("POST", `/v1/config-objects/${ref.appId}/delete`)
   assert.equal(deleted.status, 200, summary(deleted))
   assert.equal(existsSync(ref.file), false)
-  assert.equal(await readMcpAppStorageRecord(ref), null)
+  await assertResetBinding(ref)
 })
 
 test("unavailable storage returns 503; a backend deletion failure keeps its registry row and does not block deletion", async () => {
@@ -237,7 +243,7 @@ test("unavailable storage returns 503; a backend deletion failure keeps its regi
   assert.deepEqual(await retryMcpAppStorageDeletes(), { deleted: 2, failed: 0 })
   for (const purged of [ref, pending]) {
     assert.equal(existsSync(purged.file), false)
-    assert.equal(await readMcpAppStorageRecord(purged), null)
+    await assertResetBinding(purged)
   }
 })
 

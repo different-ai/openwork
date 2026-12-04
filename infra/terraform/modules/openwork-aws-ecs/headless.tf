@@ -6,7 +6,7 @@
 # tokens Den mints per turn. Den and Workbot reach it through ECS Service
 # Connect at http://headless-runner:8795. State is one SQLite file, so it runs
 # as a single task with its data on EFS, unless external_url selects an existing
-# celld/S3 fleet. Workbot is a diskless public chat app at workbot.domain_name
+# cell fleet on celld or workerd. Workbot is a diskless public chat app at workbot.domain_name
 # whose turns run on either backend.
 
 locals {

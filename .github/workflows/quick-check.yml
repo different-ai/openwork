@@ -114,6 +114,15 @@ jobs:
           .github/scripts/managed-stable-release-smoke.test.mjs
           .github/scripts/render-build-filters.test.mjs
           .github/scripts/celld-fleet-health.test.mjs
+          .github/scripts/workerd-backup.test.mjs
+          .github/scripts/workerd-deploy.test.mjs
+          .github/scripts/workerd-fleet-health.test.mjs
+          ee/packages/cell-host/test/cli.test.mjs
+          ee/packages/cell-host/test/identity.test.mjs
+          ee/packages/cell-host/test/s3.test.mjs
+          ee/packages/cell-host/test/transfer-cli.test.mjs
+          ee/packages/cell-host/test/transfer-sql.test.mjs
+          ee/packages/cell-host/test/workerd-config.test.mjs
           .github/scripts/runtime-scope.test.mjs
           .github/scripts/build-boundaries-native.test.mjs
           .github/scripts/build-boundaries-codeql.test.mjs

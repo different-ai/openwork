@@ -1,0 +1,45 @@
+# Sample workerd leases, Render memory and restart events, and each application health endpoint.
+# Disabled until CELL_HOST_WORKERD is enabled in repository variables.
+name: Check workerd fleet health
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "11,26,41,56 * * * *"
+permissions:
+  contents: read
+concurrency:
+  group: workerd-health
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: vars.CELL_HOST_WORKERD == 'enabled'
+    environment: workerd-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        fleet: [runner, artifact]
+    env:
+      FLEET: ${{ matrix.fleet }}
+      CELL_HOST_BUCKET: ${{ vars[format('WORKERD_{0}_BUCKET', matrix.fleet)] }}
+      FLEET_URL: ${{ vars[format('WORKERD_{0}_URL', matrix.fleet)] }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_ENDPOINT_URL: ${{ vars.WORKERD_AWS_ENDPOINT_URL }}
+      AWS_REGION: ${{ vars.WORKERD_AWS_REGION }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.22.1
+      - name: Read fleet health
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_READ_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_READ_AWS_SECRET_ACCESS_KEY }}
+          RENDER_API_KEY: ${{ secrets.WORKERD_RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars[format('WORKERD_{0}_SERVICE_ID', matrix.fleet)] }}
+          STOP_TIMEOUT_MS: ${{ vars[format('WORKERD_{0}_STOP_TIMEOUT_MS', matrix.fleet)] }}
+        run: |
+          node .github/scripts/workerd-fleet-health.mjs

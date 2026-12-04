@@ -7,13 +7,12 @@ import { db } from "../db.js"
 import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps } from "../headless-runner/client.js"
 import { appLogger } from "../observability/logger.js"
 import { describeCells, emptyDirectory, knownCellNames, nextSeen, shortCellId, storedSeen, type CellDirectory, type KnownCell } from "./cells.js"
-import { runnerFleetConfig } from "./config.js"
-import { foldFleet, historyFromHours, historyHourKeys, hourKey, mergeHours, storedHour } from "./history.js"
+import { runnerFleetConfig, runnerFleetHost } from "./config.js"
+import { foldFleet, HISTORY_METRIC, historyFromHours, historyHourKeys, hourKey, mergeHours, storedHour, workerdHistoryFromHours } from "./history.js"
 import { readRunnerFleet } from "./reader.js"
 import { notConfiguredFleet } from "./state.js"
 
 const logger = appLogger.child({ component: "runner_fleet" })
-const HISTORY_METRIC = "runner_fleet_history"
 const SAMPLER_LEASE = "runner_fleet_sampler"
 const SAMPLE_INTERVAL_MS = 60_000
 const SAMPLER_LEASE_MS = 150_000
@@ -21,15 +20,15 @@ const FIRST_SAMPLE_DELAY_MS = 20_000
 const RETENTION_HOURS = 31 * 24
 const SHARE_MS = 4_000
 
-let shared: { at: number; fleet: Promise<AdminRunnerFleet> } | null = null
+let shared: { at: number; host: AdminRunnerFleet["host"]; fleet: Promise<AdminRunnerFleet> } | null = null
 
 export function currentRunnerFleet(): Promise<AdminRunnerFleet> {
   const config = runnerFleetConfig()
-  if (!config) return Promise.resolve(notConfiguredFleet(new Date()))
+  if (!config) return Promise.resolve(notConfiguredFleet(new Date(), runnerFleetHost() ?? "celld"))
   const now = Date.now()
-  if (shared && now - shared.at < SHARE_MS) return shared.fleet
+  if (shared?.host === config.host && now - shared.at < SHARE_MS) return shared.fleet
   const fleet = readRunnerFleet(config, { resolve: resolve4, fetch, now: () => new Date() })
-  shared = { at: now, fleet }
+  shared = { at: now, host: config.host, fleet }
   fleet.catch(() => { if (shared?.fleet === fleet) shared = null })
   return fleet
 }
@@ -129,7 +128,7 @@ export function describedRunnerFleet(): Promise<AdminRunnerFleet> {
   const source = currentRunnerFleet()
   if (described?.source === source) return described.fleet
   const fleet = source.then(async (reading) => {
-    if (reading.nodes.length === 0) return reading
+    if (reading.host === "workerd" || reading.nodes.length === 0) return reading
     const now = Date.now()
     const sampled = await sampledSeen(now).catch(() => ({}))
     memorySeen = nextSeen(reading, memorySeen, now, sampled)
@@ -145,7 +144,7 @@ export function describedRunnerFleet(): Promise<AdminRunnerFleet> {
   return fleet
 }
 
-async function recordResidents(fleet: AdminRunnerFleet, now: number) {
+async function recordResidents(fleet: Extract<AdminRunnerFleet, { host: "celld" }>, now: number) {
   const [existing] = await db.$primary.select({ payload: AdminMetricSnapshotTable.payload }).from(AdminMetricSnapshotTable)
     .where(and(eq(AdminMetricSnapshotTable.metric_key, RESIDENTS_METRIC), eq(AdminMetricSnapshotTable.range_key, RESIDENTS_KEY))).limit(1)
   const seen = nextSeen(fleet, storedSeen(existing?.payload), now, memorySeen)
@@ -154,24 +153,26 @@ async function recordResidents(fleet: AdminRunnerFleet, now: number) {
 }
 
 export async function readRunnerFleetHistory(range: RunnerFleetHistoryRange, now = Date.now()): Promise<AdminRunnerFleetHistory> {
+  const host = runnerFleetHost() ?? "celld"
   const keys = historyHourKeys(range, now)
   const rows = await db.select({ hour: AdminMetricSnapshotTable.range_key, payload: AdminMetricSnapshotTable.payload }).from(AdminMetricSnapshotTable)
-    .where(and(eq(AdminMetricSnapshotTable.metric_key, HISTORY_METRIC), gte(AdminMetricSnapshotTable.range_key, keys.from), lte(AdminMetricSnapshotTable.range_key, keys.to)))
-  return historyFromHours(rows, range, now)
+    .where(and(eq(AdminMetricSnapshotTable.metric_key, HISTORY_METRIC[host]), gte(AdminMetricSnapshotTable.range_key, keys.from), lte(AdminMetricSnapshotTable.range_key, keys.to)))
+  return host === "workerd" ? workerdHistoryFromHours(rows, range, now) : historyFromHours(rows, range, now)
 }
 
 async function recordFleet(fleet: AdminRunnerFleet, now: number) {
   const key = hourKey(now)
+  const metric = HISTORY_METRIC[fleet.host]
   const [existing] = await db.$primary.select({ payload: AdminMetricSnapshotTable.payload }).from(AdminMetricSnapshotTable)
-    .where(and(eq(AdminMetricSnapshotTable.metric_key, HISTORY_METRIC), eq(AdminMetricSnapshotTable.range_key, key))).limit(1)
-  const payload = mergeHours(storedHour(existing?.payload), foldFleet(storedHour(null), fleet, now))
+    .where(and(eq(AdminMetricSnapshotTable.metric_key, metric), eq(AdminMetricSnapshotTable.range_key, key))).limit(1)
+  const payload = mergeHours(storedHour(existing?.payload, fleet.host), foldFleet(storedHour(null), fleet, now))
   const values = { payload, computed_at: new Date(now), duration_ms: 0, error: null, attempted_at: new Date(now) }
-  await db.insert(AdminMetricSnapshotTable).values({ metric_key: HISTORY_METRIC, range_key: key, ...values }).onDuplicateKeyUpdate({ set: values })
+  await db.insert(AdminMetricSnapshotTable).values({ metric_key: metric, range_key: key, ...values }).onDuplicateKeyUpdate({ set: values })
 }
 
 async function pruneHistory(now: number) {
   await db.delete(AdminMetricSnapshotTable)
-    .where(and(eq(AdminMetricSnapshotTable.metric_key, HISTORY_METRIC), lt(AdminMetricSnapshotTable.range_key, hourKey(now - RETENTION_HOURS * 60 * 60_000))))
+    .where(and(inArray(AdminMetricSnapshotTable.metric_key, Object.values(HISTORY_METRIC)), lt(AdminMetricSnapshotTable.range_key, hourKey(now - RETENTION_HOURS * 60 * 60_000))))
 }
 
 export function startRunnerFleetSampler() {
@@ -186,7 +187,7 @@ export function startRunnerFleetSampler() {
       const fleet = await currentRunnerFleet()
       if (fleet.nodes.length === 0) return
       await recordFleet(fleet, now)
-      await recordResidents(fleet, now)
+      if (fleet.host === "celld") await recordResidents(fleet, now)
       if (prunedHour !== hourKey(now)) {
         prunedHour = hourKey(now)
         await pruneHistory(now)
