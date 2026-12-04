@@ -20,7 +20,7 @@ type CatalogSkill = Catalog["skills"][number];
 type NativeSkill = { id: string; name: string; description: string; path: string; content: string };
 type Registration = { dispose(): Promise<void> };
 type PromptEvent = { prompt: { text: string; skills?: Array<{ id: string }> } };
-type ToolEvent = { tool: string; input: unknown };
+type ToolEvent = { tool: string; input: unknown; sessionID?: string };
 export type CloudSkillContext = {
   options: { url: string; token: string };
   skill: {

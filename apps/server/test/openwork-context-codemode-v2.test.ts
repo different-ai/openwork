@@ -18,7 +18,7 @@ const contextSchema = z.object({ context: z.object({ availableAffordances: z.arr
 async function register(options: Parameters<typeof nativeContext.setup>[0]["options"]) {
   const tools = new Map<string, NativeTool>();
   const stop = await nativeContext.setup({ options,
-    tool: { async transform(callback) {
+    tool: { async hook() { return { async dispose() {} }; }, async transform(callback) {
       callback({ add: tool => tools.set(tool.name, tool) });
       return { async dispose() { tools.clear(); } };
     } },
@@ -38,6 +38,49 @@ async function invoke(tool: NativeTool | undefined, input: unknown) {
 async function post(endpoint: { url: string; token: string }, body: unknown) {
   return fetch(endpoint.url, { method: "POST", headers: { Authorization: `Bearer ${endpoint.token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
+
+test("context topics return the requested guide and keep the full no-argument lookup compatible", async () => {
+  const state = groupHost();
+  const bridge = await createV2ContextBridge(state.request);
+  const native = await register(bridge);
+  try {
+    const tool = native.tools.get("openwork_context");
+    const properties = z.object({ properties: z.object({ topic: z.object({ enum: z.array(z.string()) }) }) }).parse(tool?.input).properties;
+    assert.deepEqual(properties.topic.enum, ["app", "automations", "connections"]);
+    const full = await invoke(tool, {});
+    const app = await invoke(tool, { topic: "app" });
+    assert.deepEqual(Object.keys(app.instructions), ["context"]);
+    assert.equal(app.instructions.context, full.instructions.context);
+    assert.deepEqual(app.context.availableAffordances, full.context.availableAffordances);
+    assert.ok(full.context.contributions.some((provider: { affordances: unknown[] }) => provider.affordances.length > 0));
+    for (const provider of app.context.contributions) assert.equal(provider.affordances, undefined);
+    const automation = await invoke(tool, { topic: "automations" });
+    assert.deepEqual(automation.instructions, { automations: full.instructions.automations });
+    assert.deepEqual(automation.context.availableAffordances, full.context.availableAffordances.filter((action: { id: string }) => action.id === "automation.propose"));
+    assert.equal(automation.context.revision, full.context.revision);
+    assert.match(automation.instructions.automations, /only when the person asks/);
+    const connections = await invoke(tool, { topic: "connections" });
+    assert.deepEqual(connections, { ok: true, instructions: { connectionQuestions: full.instructions.connectionQuestions } });
+    await assert.rejects(invoke(tool, { topic: "unknown" }), /400/);
+    assert.deepEqual(state.writes, []);
+  } finally { await native.stop(); await bridge.close(); }
+});
+
+test("a connection guide uses the host's sign-in UI without loading skill or action catalogs", async () => {
+  const reads: string[] = [];
+  const bridge = await createV2ContextBridge(async path => {
+    reads.push(path);
+    return { ok: true, context: { features: { connectionQuestions: true } } };
+  });
+  try {
+    const response = await post(bridge, { name: "openwork_context", input: { topic: "connections" } });
+    assert.equal(response.status, 200);
+    const body = z.object({ instructions: z.object({ connectionQuestions: z.string() }) }).parse(await response.json());
+    assert.match(body.instructions.connectionQuestions, /verified, unambiguous connection identity/);
+    assert.match(body.instructions.connectionQuestions, /On Skip, continue without that connection/);
+    assert.deepEqual(reads, ["/experimental/ui-control/request"]);
+  } finally { await bridge.close(); }
+});
 
 test("native affordances are available directly and through Code Mode", async () => {
   const state = groupHost();

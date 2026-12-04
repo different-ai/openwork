@@ -348,6 +348,7 @@ export function renderOpencodeV2Config(input: {
   const { $schema: _schema, providers: managedProviders, plugins: _plugins, permissions: _permissions, skills: _skills, ...managedRest } = managed;
   const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION];
   const permissions: EngineV2PermissionRule[] = [
+    ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),
     ...managedPermissions,
     ...agentPermissionEngineV2Rules(input.agentPermissionRules ?? []),
@@ -366,6 +367,13 @@ export function renderOpencodeV2Config(input: {
     ...(skillFolders.length ? { skills: skillFolders } : {}),
   };
 }
+
+export const ENGINE_FEATURES_OPENWORK_REPLACES: EngineV2PermissionRule[] = [
+  { action: "automation*", resource: "*", effect: "deny" },
+  { action: "generate_*", resource: "*", effect: "deny" },
+  { action: "skill", resource: "opencode", effect: "deny" },
+  { action: "skill", resource: "report", effect: "deny" },
+];
 
 const ENGINE_INHERITED_ENV = [
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP",
