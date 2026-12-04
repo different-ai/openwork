@@ -32,6 +32,7 @@ function emptyMentionReason(mentions: TextComposerConversationMentions, query: s
 export function TextComposer({
   label,
   draft,
+  focusRequest,
   onDraftChange,
   onSend,
   disabled,
@@ -48,6 +49,15 @@ export function TextComposer({
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [highlighted, setHighlighted] = useState(0);
+
+  const focusedRequest = useRef<number | undefined>(undefined);
+  const attachEditor = useCallback((editor: LexicalPromptEditorHandle | null) => {
+    editorRef.current = editor;
+    if (editor && focusRequest && focusedRequest.current !== focusRequest) {
+      focusedRequest.current = focusRequest;
+      editor.focus();
+    }
+  }, [focusRequest]);
 
   const mentionsEnabled = Boolean(conversationMentions?.enabled && !disabled && !sending && !question);
   const mentionOpen = mentionsEnabled && mentionTrigger !== null && dismissedAt !== mentionTrigger.offset;
@@ -227,7 +237,7 @@ export function TextComposer({
           </div>
         ) : null}
         <LexicalPromptEditor
-          ref={editorRef}
+          ref={attachEditor}
           value={draft}
           mentions={NO_MENTIONS}
           readOnly={sending}
