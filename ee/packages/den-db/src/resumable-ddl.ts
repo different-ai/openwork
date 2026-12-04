@@ -1,5 +1,3 @@
-// An allowlist for Drizzle's additive MySQL syntax, not a general SQL parser.
-// A whole packet must parse before the runner can substitute or skip any of it.
 export type ColumnDefinition = {
   name: string
   dataType: string
@@ -13,15 +11,15 @@ export type ColumnDefinition = {
 
 export type IndexDefinition = { name: string; unique: boolean; columns: string[] }
 export type AdditiveDdl =
-  | { kind: "create-table"; table: string; columns: ColumnDefinition[]; indexes: IndexDefinition[] }
+  | { kind: "create-table"; table: string; ifNotExists: boolean; columns: ColumnDefinition[]; indexes: IndexDefinition[] }
   | { kind: "create-index"; table: string; index: IndexDefinition }
+  | { kind: "add-unique-constraint"; table: string; index: IndexDefinition }
   | { kind: "add-columns"; table: string; adds: { column: ColumnDefinition; sql: string }[] }
 
 type Token = { text: string; start: number; end: number }
 const unsupported = Symbol("unsupported DDL")
 
 function tokenize(sql: string) {
-  // In particular, don't interpret executable comments or backslash escapes (SQL mode dependent).
   const lex = /[ \t\r\n]+|`(?:[A-Za-z0-9_$]|``)+`|'(?:[^'\\\x00-\x1f]|'')*'|[A-Za-z_0-9]+|[(),;=-]/y
   const tokens: Token[] = []
   let start = 0
@@ -55,7 +53,6 @@ class Parser {
   string() { return this.matching(/^'/).slice(1, -1).replace(/''/g, "'") }
   number() {
     const token = this.matching(/^\d+$/)
-    // Do not round large numeric literals or interpret leading zeros.
     if (!/^(?:0|[1-9]\d*)$/.test(token)) throw unsupported
     return token
   }
@@ -132,7 +129,6 @@ function column(p: Parser, inlinePrimary: boolean) {
         defaultValue = p.matching(/^(?:TRUE|FALSE)$/i).toUpperCase() === "TRUE" ? "1" : "0"
       } else if (p.peek().startsWith("'")) defaultValue = p.string()
       else if (p.take("(")) {
-        // NOW() as an expression is not CURRENT_TIMESTAMP with column precision.
         p.need("NOW"); p.need("("); p.need(")"); p.need(")")
         defaultValue = "now()"
         defaultGenerated = true
@@ -150,7 +146,6 @@ function column(p: Parser, inlinePrimary: boolean) {
     else if (inlinePrimary && !primary && p.take("PRIMARY")) { p.need("KEY"); primary = true }
     else break
   }
-  // Mixed ADDs may only be reduced to independent, unpositioned additions.
   if ((!inlinePrimary && autoIncrement) || (primary && nullable === true) || (nullable === false && hasDefault && defaultValue === null)) throw unsupported
   return { definition: { name, ...type, nullable: nullable ?? true, defaultValue, defaultGenerated, autoIncrement, onUpdate }, primary, explicitlyNullable: nullable === true || (hasDefault && defaultValue === null) }
 }
@@ -178,7 +173,8 @@ export function classifyAdditiveDdl(sql: string): AdditiveDdl | undefined {
     let result: AdditiveDdl
     if (p.take("CREATE")) {
       if (p.take("TABLE")) {
-        if (p.take("IF")) { p.need("NOT"); p.need("EXISTS") }
+        const ifNotExists = p.take("IF")
+        if (ifNotExists) { p.need("NOT"); p.need("EXISTS") }
         const table = p.identifier()
         const columns: ColumnDefinition[] = []
         const explicitlyNullable = new Set<string>()
@@ -202,7 +198,7 @@ export function classifyAdditiveDdl(sql: string): AdditiveDdl | undefined {
             }
           }
         }
-        result = { kind: "create-table", table, columns, indexes }
+        result = { kind: "create-table", table, ifNotExists, columns, indexes }
       } else {
         const unique = p.take("UNIQUE")
         p.need("INDEX")
@@ -216,15 +212,26 @@ export function classifyAdditiveDdl(sql: string): AdditiveDdl | undefined {
     } else {
       p.need("ALTER"); p.need("TABLE")
       const table = p.identifier()
-      const adds = []
-      do {
-        const start = p.tokens[p.pos]?.start
-        p.need("ADD"); p.take("COLUMN")
-        const parsed = column(p, false)
-        adds.push({ column: parsed.definition, sql: sql.slice(start, p.tokens[p.pos - 1].end) })
-      } while (p.take(","))
-      if (!allDistinct(adds.map((add) => add.column.name))) throw unsupported
-      result = { kind: "add-columns", table, adds }
+      const firstAdd = p.pos
+      p.need("ADD")
+      if (p.take("CONSTRAINT")) {
+        const name = p.identifier()
+        p.need("UNIQUE")
+        const columns = p.list(() => p.identifier())
+        if (name.toUpperCase() === "PRIMARY" || !allDistinct(columns)) throw unsupported
+        result = { kind: "add-unique-constraint", table, index: { name, unique: true, columns } }
+      } else {
+        p.pos = firstAdd
+        const adds = []
+        do {
+          const start = p.tokens[p.pos]?.start
+          p.need("ADD"); p.take("COLUMN")
+          const parsed = column(p, false)
+          adds.push({ column: parsed.definition, sql: sql.slice(start, p.tokens[p.pos - 1].end) })
+        } while (p.take(","))
+        if (!allDistinct(adds.map((add) => add.column.name))) throw unsupported
+        result = { kind: "add-columns", table, adds }
+      }
     }
     p.take(";")
     if (p.peek()) throw unsupported
@@ -246,10 +253,13 @@ function normalizeMetadataType(text: string) {
   }
 }
 
-export function columnMismatch(expected: ColumnDefinition, row: Record<string, unknown>) {
+const collatedTypes = /^(?:varchar|char|(?:tiny|medium|long)?text|enum|set)$/
+
+export function columnMismatch(expected: ColumnDefinition, row: Record<string, unknown>, tableCollation?: unknown) {
   if (row.name !== expected.name) return "name"
   if (row.data_type !== expected.dataType || typeof row.column_type !== "string" || normalizeMetadataType(row.column_type) !== expected.columnType) return "type"
   if (row.nullable !== (expected.nullable ? "YES" : "NO")) return "nullability"
+  if (collatedTypes.test(expected.dataType) && (typeof tableCollation !== "string" || !tableCollation || row.collation !== tableCollation)) return "collation differs from table default"
   const defaultValue = expected.defaultGenerated && typeof row.default_value === "string" ? row.default_value.toLowerCase() : row.default_value
   if (defaultValue !== expected.defaultValue) return "default"
   const extra = [expected.defaultGenerated ? "default_generated" : "", expected.autoIncrement ? "auto_increment" : "", expected.onUpdate ? `on update ${expected.onUpdate}` : ""].filter(Boolean).join(" ")

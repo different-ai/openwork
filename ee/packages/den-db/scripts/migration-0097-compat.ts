@@ -84,7 +84,7 @@ export async function migrateWith0097Compatibility(
   options: { writersStoppedFor0097?: boolean; log?: (message: string) => void } = {},
 ) {
   const log = options.log ?? console.log
-  const regularMigrate = (folder: string) => runResumableMigrations(executor, folder, log)
+  const regularMigrate = (folder: string) => runResumableMigrations(executor, folder, { log })
   const plan = loadUpgradePlan(migrationsFolder)
   const prefix = await upgradeHistoryPrefix(executor, plan)
   if (prefix >= 97) {

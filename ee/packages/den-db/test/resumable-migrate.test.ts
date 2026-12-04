@@ -8,9 +8,12 @@ import { classifyAdditiveDdl, columnMismatch, indexMatches, type ColumnDefinitio
 import { resolveDrizzleDbCredentials } from "../src/drizzle-db-credentials.ts"
 import { runResumableMigrations } from "../src/resumable-migrate.ts"
 
+const collation = "utf8mb4_0900_ai_ci"
+const tableRow = { name: "t", kind: "BASE TABLE", engine: "InnoDB", collation }
+
 function row(column: ColumnDefinition, overrides = {}) {
   return { name: column.name, data_type: column.dataType, column_type: column.columnType, nullable: column.nullable ? "YES" : "NO", default_value: column.defaultValue,
-    extra: "", generated: "", ...overrides }
+    extra: "", generated: "", collation, ...overrides }
 }
 
 function indexRow(name: string, column: string, position: number, nonUnique = 0) {
@@ -27,6 +30,7 @@ test("only classifies complete additive packets; understands table constraints a
   );`)
   assert.equal(ddl?.kind, "create-table")
   assert.equal(ddl.table, "Odd$Table")
+  assert.equal(ddl.ifNotExists, true)
   assert.deepEqual(ddl.indexes, [
     { name: "PRIMARY", unique: true, columns: ["i"] },
     { name: "uq", unique: true, columns: ["e", "nullable"] },
@@ -82,7 +86,7 @@ test("column comparator preserves type, enum case, default, precision, attribute
   assert.equal(columnMismatch(time, row(time, matchingTime)), undefined)
   assert.equal(columnMismatch(time, row(time, { ...matchingTime, default_value: "CURRENT_TIMESTAMP" })), "default")
   assert.ok(columnMismatch(time, row(time, { ...matchingTime, extra: "DEFAULT_GENERATED" })))
-  assert.equal(columnMismatch(enumeration, row(enumeration, { column_type: "ENUM('A', 'b')" })), undefined)
+  assert.equal(columnMismatch(enumeration, row(enumeration, { column_type: "ENUM('A', 'b')" }), collation), undefined)
   assert.equal(columnMismatch(enumeration, row(enumeration, { column_type: "enum('a','b')" })), "type")
   assert.equal(columnMismatch(json, row(json, { data_type: "longtext", column_type: "longtext" })), "type")
 })
@@ -118,8 +122,9 @@ test("runner reduces mixed ADD, executes unsupported packets verbatim, and write
     const actions: string[] = []
     await runResumableMigrations({ query: async (sql, args) => {
       queries.push({ sql, args })
+      if (sql.includes("information_schema.TABLES")) return [tableRow]
       return sql.includes("information_schema.COLUMNS") ? [row(ddl.adds[0].column)] : []
-    } }, folder, (line) => actions.push(JSON.parse(line).action))
+    } }, folder, { log: (line) => actions.push(JSON.parse(line).action) })
     assert.deepEqual(actions, ["plan", "executed-missing-adds", "executed", "receipt-committed"])
     assert.ok(queries.some(({ sql }) => sql === "ALTER TABLE `t` ADD `b` JSON;"))
     assert.ok(queries.some(({ sql }) => sql === unsupported))
@@ -142,7 +147,7 @@ test("runner neither ignores duplicate errors nor records a receipt on conflict 
         throw Object.assign(new Error("duplicate column"), { code: "ER_DUP_FIELDNAME", errno: 1060 })
       }
       return []
-    } }, folder, () => {}), mode === "conflict" ? /column t\.a definition mismatch: nullability/ : mode === "duplicate" ? /ER_DUP_FIELDNAME/ : /direct DDL is disabled/)
+    } }, folder, { log: () => {} }), mode === "conflict" ? /column t\.a definition mismatch: nullability/ : mode === "duplicate" ? /ER_DUP_FIELDNAME/ : /direct DDL is disabled/)
     assert.equal(queries.includes(source), mode !== "conflict")
     assert.equal(queries.some((sql) => sql.startsWith("INSERT INTO")), false)
     assert.equal(queries.at(-1), "ROLLBACK")
@@ -157,9 +162,109 @@ test("a missing earlier ADD cannot be appended after a later already-present col
     const queries: string[] = []
     await assert.rejects(runResumableMigrations({ query: async (sql) => {
       queries.push(sql)
+      if (sql.includes("information_schema.TABLES")) return [tableRow]
       return sql.includes("information_schema.COLUMNS") ? [row(ddl.adds[1].column)] : []
-    } }, folder, () => {}), /mixed ADD has no matching prefix/)
+    } }, folder, { log: () => {} }), /mixed ADD has no matching prefix/)
     assert.equal(queries.some((sql) => /^(?:ALTER|INSERT)/.test(sql)), false)
+  })
+})
+
+test("preflight blocks INSERT, UPDATE and DELETE before existing DDL without executing any migration packet", async () => {
+  const ddl = "ALTER TABLE `t` ADD `a` int, ADD `b` int;"
+  const parsed = classifyAdditiveDdl(ddl)
+  assert.equal(parsed?.kind, "add-columns")
+  const separator = "--> statement-breakpoint"
+  const mutations = ["INSERT INTO `counter` VALUES (1)", "UPDATE `counter` SET `n` = `n` + 1", "DELETE FROM `counter` LIMIT 1"]
+  for (const [i, mutation] of mutations.entries()) {
+    const dml = `\n -- comment\n /* explanation */ ${mutation};`
+    const extra = "CREATE TABLE `earlier` (`id` int);"
+    await fixture([extra, dml, ddl].join(separator), async (folder) => {
+      const queries: string[] = []
+      const run = runResumableMigrations({ query: async (sql) => {
+        queries.push(sql)
+        // Test both an applied packet and a mixed ADD with just its first column applied.
+        if (sql.includes("information_schema.COLUMNS")) return parsed.adds.slice(0, i === 1 ? 1 : 2).map(({ column }) => row(column))
+        return []
+      } }, folder, { log: () => {} })
+      await assert.rejects(run, /statement 3 preflight: partial migration has replayable DML before applied DDL; manual review required/)
+      assert.ok(!queries.some((sql) => [extra, dml, ddl, "START TRANSACTION"].includes(sql) || sql.startsWith("INSERT INTO")))
+    })
+  }
+})
+
+test("plain CREATE TABLE refuses extra columns and indexes; IF NOT EXISTS keeps subset checks", async () => {
+  for (const ifNotExists of [false, true]) for (const extra of ["column", "index"]) {
+    const source = `CREATE TABLE ${ifNotExists ? "IF NOT EXISTS " : ""}\`t\` (\`id\` int NOT NULL, PRIMARY KEY (\`id\`), KEY \`lookup\` (\`id\`));`
+    const ddl = classifyAdditiveDdl(source)
+    assert.equal(ddl?.kind, "create-table")
+    assert.equal(ddl.ifNotExists, ifNotExists)
+    await fixture(source, async (folder) => {
+      const queries: string[] = []
+      const run = runResumableMigrations({ query: async (sql, args) => {
+        queries.push(sql)
+        if (sql.includes("information_schema.TABLES")) return [tableRow]
+        if (sql.includes("information_schema.COLUMNS")) return [row(ddl.columns[0]), ...(extra === "column" ? [row(ddl.columns[0], { name: "unexpected" })] : [])]
+        if (sql.includes("SELECT DISTINCT INDEX_NAME")) return ["PRIMARY", "lookup", ...(extra === "index" ? ["unexpected"] : [])].map((name) => ({ name }))
+        if (sql.includes("information_schema.STATISTICS")) return [indexRow(String(args?.[1]), "id", 1, args?.[1] === "PRIMARY" ? 0 : 1)]
+        return []
+      } }, folder, { log: () => {} })
+      if (ifNotExists) await run
+      else await assert.rejects(run, new RegExp(`unexpected ${extra} name`))
+      assert.equal(queries.includes(source), false)
+      assert.equal(queries.some((sql) => sql.startsWith("INSERT INTO")), ifNotExists)
+    })
+  }
+})
+
+test("both CREATE TABLE and ALTER ADD reject string collation drift without stamping a receipt", async () => {
+  for (const source of ["CREATE TABLE `t` (`a` varchar(64));", "ALTER TABLE `t` ADD `a` enum('a','b');"]) {
+    const ddl = classifyAdditiveDdl(source)
+    assert.ok(ddl?.kind === "create-table" || ddl?.kind === "add-columns")
+    const column = ddl.kind === "create-table" ? ddl.columns[0] : ddl.adds[0].column
+    await fixture(source, async (folder) => {
+      const queries: string[] = []
+      await assert.rejects(runResumableMigrations({ query: async (sql) => {
+        queries.push(sql)
+        if (sql.includes("information_schema.TABLES")) return [tableRow]
+        if (sql.includes("information_schema.COLUMNS")) return [row(column, { collation: "utf8mb4_bin" })]
+        return []
+      } }, folder, { log: () => {} }), /column t\.a definition mismatch: collation differs from table default/)
+      assert.ok(!queries.some((sql) => sql === source || sql.startsWith("INSERT INTO")))
+    })
+  }
+})
+
+test("0240-style ADD CONSTRAINT skips a verified unique index but fails closed on mismatch", async () => {
+  const source = "ALTER TABLE `t` ADD CONSTRAINT `uq` UNIQUE(`a`, `b`);"
+  assert.deepEqual(classifyAdditiveDdl(source), { kind: "add-unique-constraint", table: "t", index: { name: "uq", unique: true, columns: ["a", "b"] } })
+  for (const nonUnique of [0, 1]) await fixture(source, async (folder) => {
+    const queries: string[] = []
+    const run = runResumableMigrations({ query: async (sql) => {
+      queries.push(sql)
+      if (sql.includes("information_schema.STATISTICS")) return [indexRow("uq", "a", 1, nonUnique), indexRow("uq", "b", 2, nonUnique)]
+      return []
+    } }, folder, { log: () => {} })
+    if (nonUnique) await assert.rejects(run, /existing index t\.uq definition mismatch/)
+    else await run
+    assert.equal(queries.includes(source), false)
+    assert.equal(queries.some((sql) => sql.startsWith("INSERT INTO")), !nonUnique)
+  })
+})
+
+test("runner lock contention stops before touching the ledger; failure releases on the same executor", async () => {
+  await fixture("UPDATE `t` SET `a` = 1;", async (folder) => {
+    for (const acquired of [0, 1]) {
+      const queries: string[] = []
+      await assert.rejects(runResumableMigrations({ query: async (sql) => {
+        queries.push(sql)
+        if (sql.includes("GET_LOCK")) return [{ acquired }]
+        if (sql.includes("RELEASE_LOCK")) return [{ released: 1 }]
+        throw new Error("fixture database failure")
+      } }, folder, { advisoryLock: true }), acquired ? /migration ledger/ : /another Helm migration Job/)
+      assert.match(queries[0], /GET_LOCK/)
+      if (acquired) assert.match(queries.at(-1)!, /RELEASE_LOCK/)
+      else assert.equal(queries.length, 1)
+    }
   })
 })
 

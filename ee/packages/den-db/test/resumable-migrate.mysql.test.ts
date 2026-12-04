@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -9,6 +10,7 @@ import mysql from "mysql2/promise"
 import { localConnectionConfig, migrateLocalDatabase } from "../scripts/dev-migrate.ts"
 import { loadUpgradePlan } from "../scripts/migration-0097-compat.ts"
 import { foundationSql, journalTable, record, stateTable } from "../scripts/migration-baseline.ts"
+import { runResumableMigrations } from "../src/resumable-migrate.ts"
 import type { Executor } from "../src/schema-repairs.ts"
 
 const fixtureUrl = process.env.OPENWORK_MIGRATION_TEST_MYSQL_URL
@@ -153,11 +155,70 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       await receipts(db)
     }))
 
+    await t.test("packaged Helm verifies the interrupted 0240 unique constraint before writing its receipt", async () => database(async (db, env) => {
+      await seed(db, 239)
+      assert.equal(plan[239].sql.length, 8)
+      await inject(db, 240, 0, 1, 2, 3, 4, 5, 6)
+      await db.query("CREATE INDEX `mcp_native_subscription_upstream` ON `mcp_native_subscription` (`upstream_id`)")
+      await rejectHelm(env, /0240_.*statement 8: existing index .*_upstream definition mismatch/)
+      await receipts(db, 239)
+      await db.query("DROP INDEX `mcp_native_subscription_upstream` ON `mcp_native_subscription`")
+      await inject(db, 240, 7)
+      assert.deepEqual(skipped(await helm(env), 240), [0, 1, 2, 3, 4, 5, 6, 7])
+      await receipts(db)
+    }))
+
+    await t.test("DML committed by later DDL is not replayed, and no receipt is written", async () => database(async (db) => {
+      const fixture = mkdtempSync(path.join(tmpdir(), "den-resumable-dml-mysql-"))
+      const when = 1796107266480
+      const dml = "UPDATE `counter` SET `n` = `n` + 1;"
+      const ddl = "ALTER TABLE `counter` ADD `applied` int;"
+      const lockFreeSql = "SELECT IS_FREE_LOCK(CONCAT('den-db-migrate:', LEFT(SHA2(DATABASE(), 256), 40))) AS free"
+      try {
+        mkdirSync(path.join(fixture, "meta"))
+        writeFileSync(path.join(fixture, "meta/_journal.json"), JSON.stringify({ dialect: "mysql", entries: [{ tag: "0001_dml", when, breakpoints: true }] }))
+        writeFileSync(path.join(fixture, "0001_dml.sql"), `${dml}--> statement-breakpoint\n${ddl}`)
+        await db.query("CREATE TABLE `counter` (`n` int NOT NULL)")
+        await db.query("INSERT INTO `counter` VALUES (0)")
+        await db.query("START TRANSACTION")
+        await db.query(dml)
+        await db.query(ddl) // Implicit commit. Simulate interruption before the receipt.
+        await assert.rejects(runResumableMigrations(db, fixture, { advisoryLock: true, log: () => {} }), /partial migration has replayable DML before applied DDL/)
+        assert.deepEqual(await db.query("SELECT `n` FROM `counter`"), [{ n: 1 }])
+        assert.deepEqual(await db.query(`SELECT hash FROM \`${journalTable}\``), [])
+        assert.deepEqual(await db.query(lockFreeSql), [{ free: 1 }], "failure released the lock before the session closed")
+
+        await db.query("ALTER TABLE `counter` DROP COLUMN `applied`")
+        await runResumableMigrations(db, fixture, { advisoryLock: true, log: () => {} })
+        assert.deepEqual(await db.query("SELECT `n` FROM `counter`"), [{ n: 2 }])
+        assert.deepEqual(await db.query(`SELECT created_at FROM \`${journalTable}\``), [{ created_at: when }])
+        assert.deepEqual(await db.query(lockFreeSql), [{ free: 1 }], "success released the lock before the session closed")
+      } finally {
+        rmSync(fixture, { recursive: true, force: true })
+      }
+    }))
+
+    await t.test("packaged Helm rejects a competing Job before initializing an empty schema", async () => database(async (db, env) => {
+      const lock = "CONCAT('den-db-migrate:', LEFT(SHA2(DATABASE(), 256), 40))"
+      assert.deepEqual(await db.query(`SELECT GET_LOCK(${lock}, 0) AS acquired`), [{ acquired: 1 }])
+      try {
+        await rejectHelm(env, /another Helm migration Job holds the database migration lock/)
+        assert.deepEqual(await db.query("SHOW TABLES"), [])
+      } finally {
+        assert.deepEqual(await db.query(`SELECT RELEASE_LOCK(${lock}) AS released`), [{ released: 1 }])
+      }
+      await helm(env)
+      await receipts(db)
+    }))
+
     await t.test("packaged Helm recovers 0243 from two tables and two indexes", async () => database(async (db, env) => {
       await seed(db, 242)
       assert.equal(plan[242].sql.length, 9)
       await inject(db, 243, 0, 1, 3, 4)
+      await db.query("CREATE INDEX `out_of_band` ON `org_secret_grant` (`source_key`)")
+      await rejectHelm(env, /0243_.*statement 1: existing table org_secret_grant definition mismatch: unexpected index name/)
       await receipts(db, 242)
+      await db.query("DROP INDEX `out_of_band` ON `org_secret_grant`")
       assert.deepEqual(skipped(await helm(env), 243), [0, 1, 3, 4])
       await receipts(db)
     }))
@@ -209,6 +270,20 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       await assert.rejects(migrateLocalDatabase(db, plan), /prior local migration\/repair was interrupted/)
       await receipts(db, 234)
       assert.deepEqual(await db.query(`SELECT step FROM \`${stateTable}\``), [{ step: "0235_managed_opencode_config" }])
+    }))
+
+    await t.test("Cloud reports a safe cause code without connection settings", async () => database(async (_db, env) => {
+      const invalid = new URL(env.DATABASE_URL!)
+      invalid.username = "fixture_rejected_user"
+      invalid.password = "fixture_rejected_password"
+      await assert.rejects(run("pnpm", ["db:migrate"], {
+        cwd: packageDir, env: { ...env, DATABASE_URL: invalid.href }, timeout: 60_000,
+      }), (error: unknown) => {
+        assert.ok(record(error))
+        assert.match(String(error.stderr), /Could not open the migration connection \(cause code: ER_ACCESS_DENIED_ERROR\)/)
+        assert.doesNotMatch(String(error.stderr), /mysql:\/\/|fixture_rejected_(?:user|password)/)
+        return true
+      })
     }))
 
     await t.test("Cloud db:migrate script recovers a partial 0235 then runs repairs and permissions", async () => database(async (db, env) => {
