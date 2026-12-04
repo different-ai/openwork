@@ -101,7 +101,9 @@ runs:
           exit 1
         fi
 
-        install_dir="$HOME/.opencode/bin"
+        # Workspaces under RUNNER_TEMP can be inside HOME. A ~/.opencode
+        # directory makes the engine discover a project config and install plugins.
+        install_dir="$tmp_dir/bin"
         mkdir -p "$install_dir"
         cp "$bin_path" "$install_dir/opencode"
         chmod 755 "$install_dir/opencode"
