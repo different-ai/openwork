@@ -234,8 +234,6 @@ function isDuplicateKeyName(error: unknown) {
 }
 
 export async function ensureManagedOpencodeConfigIndexes(executor: Executor) {
-  // 0235 originally ran separate index DDL. A retry can find either table
-  // already present, in which case its guarded CREATE cannot add the index.
   for (const table of ["managed_opencode_config_assignment", "managed_opencode_config_delivery"]) {
     if (!(await tableExists(executor, table)) || !(await columnExists(executor, table, "config_id"))) continue
 
@@ -259,7 +257,6 @@ export async function ensureManagedOpencodeConfigIndexes(executor: Executor) {
       }
     }
     if (rows.length === 0) {
-      console.log(`[den-db] ${table}.config_id index created`)
       continue
     }
     const [key] = rows
