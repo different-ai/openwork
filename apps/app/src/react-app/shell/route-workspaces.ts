@@ -69,14 +69,25 @@ export async function createRouteSessionOnEngine(
   return createRouteSessionAtEndpoint(await routeSessionEndpoint(endpoint), directory, link);
 }
 
+export class RouteSessionCreateNotAdmitted extends Error {
+  override name = "RouteSessionCreateNotAdmitted";
+}
+
 export async function createRouteSessionAtEndpoint(
   native: ResolvedWorkspaceEndpoint,
   directory?: string,
   link?: SessionLink,
+  options?: { reportAdmissionRejection?: boolean },
 ): Promise<{ session: Session; endpoint: ResolvedWorkspaceEndpoint }> {
   if (isOpencodeV2BaseUrl(native.opencodeBaseUrl)) {
     const client = createClientV2(native.opencodeBaseUrl, directory, { token: native.token });
-    return { session: unwrap(await client.session.create({ directory, ...(link ? { link } : {}) })), endpoint: native };
+    const result = await client.session.create({ directory, ...(link ? { link } : {}) });
+    if (options?.reportAdmissionRejection && result.response.status === 503
+      && result.response.headers.get("X-OpenWork-Session-Create-Admission") === "not-admitted"
+      && proxyFailure(result.error).code === "engine_v2_preview_not_running") {
+      throw new RouteSessionCreateNotAdmitted("The engine is restarting.");
+    }
+    return { session: unwrap(result), endpoint: native };
   }
   const client = createClient(native.opencodeBaseUrl, directory, { token: native.token, mode: "openwork" });
   return { session: unwrap(await client.session.create({ directory })), endpoint: native };

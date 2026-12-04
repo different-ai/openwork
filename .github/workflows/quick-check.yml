@@ -314,6 +314,14 @@ jobs:
         uses: ./.github/actions/setup-tests
         with:
           evals: "false"
+      - name: Test artifact conversation startup
+        run: >-
+          pnpm --dir apps/app exec bun test --isolate
+          src/react-app/domains/dashboard/artifact-conversation.test.ts
+          src/react-app/domains/dashboard/artifact-create-controls.test.tsx
+          tests/artifact-create-admission.test.ts
+          tests/artifact-startup-retained.test.tsx
+          ../server/test/session-create-admission.test.ts
       - name: Bundle the server plugins the way packaged builds do
         run: |
           rm -rf packages/types/dist

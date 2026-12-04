@@ -1365,6 +1365,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     routeNotFoundMessage,
     endpointForWorkspace,
     endpointForSessionWorkspace,
+    refreshEngineRouting: engineRoutingPoller.refresh,
     refreshRouteState,
     reloadWorkspaceSessions,
     loadWorkspaceSessionsInBackground,
