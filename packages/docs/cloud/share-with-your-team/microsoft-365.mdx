@@ -107,8 +107,8 @@ and choose **Save permissions**.
 | Calendar | Read events, or create and manage events |
 | OneDrive | Read or update the member's own files, or every file they can open, including SharePoint libraries, files shared with them, and Teams files |
 | SharePoint | Find sites and list their document libraries |
-| People | Look up people in your organization (when the feature is on) |
-| Teams | Read chats, send messages in existing chats, or read meeting transcripts. With the corresponding features on, list teams and channels, read channel messages, and post channel messages or thread replies. |
+| People | Look up people in your organization |
+| Teams | Read chats, send messages in existing chats, read meeting transcripts, list teams and channels, read channel messages, or post channel messages and thread replies |
 
 Draft access requires mailbox read/write permission. It does not enable the
 separate **Send Outlook email** option. Drafts, reply drafts, and calendar
@@ -122,15 +122,13 @@ Microsoft permission. If Microsoft returns no link, for example because Teams
 meetings are turned off for Outlook in your tenant, the agent says so instead of
 reporting a normal invitation.
 
-With the **Outlook attachments** feature turned on for your organization, the
-desktop app can also attach workspace files to a new draft or a reply draft:
+The desktop app can also attach workspace files to a new draft or a reply draft:
 up to ten files, each under 3 MB and 4 MiB in all. You approve each draft in
 the chat, files are sent outside the model's context, and the draft is never
 sent. If a file cannot be attached, the draft is moved to Deleted Items rather
 than left without it. Agents can also read the files attached to an Outlook
 message.
 
-With the **Teams meeting transcripts** feature turned on for your organization,
 **Read Teams meeting transcripts** appears under Teams. Ask your agent about a
 Teams meeting on your calendar and it reads the transcript for that event. If a
 recurring meeting has several transcripts near that occurrence, it asks which
@@ -139,9 +137,9 @@ block access to transcripts or hide speaker names; the agent then explains the
 block or returns the text without names. Recordings and attendance reports are
 not included.
 
-With the **Microsoft 365 mail folders, profile, people and Teams channels** feature turned on for your organization, agents can read the connected member's profile, browse Outlook folders, and read message summaries, including unread messages. With the corresponding optional permissions, they can also find people by name and list joined teams and their channels.
+Agents can read the connected member's profile, browse Outlook folders, and read message summaries, including unread messages. With the corresponding optional permissions, they can also find people by name and list joined teams and their channels.
 
-With the **Microsoft 365: Teams channels, SharePoint pages, availability and draft editing** feature turned on for your organization, agents can also inspect Teams chat members, read modern SharePoint pages (by site or `.aspx` link), check colleague calendar free/busy availability, and edit unsent Outlook drafts using existing permissions. Enabling **Read Teams channel messages** or **Send Teams channel messages** adds delegated access to read or post in Teams channels and thread replies.
+Agents can also inspect Teams chat members, read modern SharePoint pages (by site or `.aspx` link), check colleague calendar free/busy availability, and edit unsent Outlook drafts using existing permissions. Enabling **Read Teams channel messages** or **Send Teams channel messages** adds delegated access to read or post in Teams channels and thread replies.
 
 File permissions that mention “all
 files” can include shared files the member can access beyond their own drive,
