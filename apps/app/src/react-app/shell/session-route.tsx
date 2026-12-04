@@ -124,6 +124,8 @@ import { agentPromptNoteParts } from "@/react-app/domains/agents/agent-prompt-no
 import { assertWorkspaceChat } from "@/react-app/domains/agents/agent-chat-mode";
 import { agentFeatureSnapshotKey, usePersonalAgentSessionExtensions, useStandingChatFeature } from "@/react-app/domains/agents/agents-extension";
 import { PersonalAgentsProvider, type AgentScope, type AgentsRuntime } from "@/react-app/domains/agents/agents-runtime";
+import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
+import { buildConnectorToolIdentities } from "@/react-app/kernel/connector-tool-identity";
 import { rememberAgentScope, rememberedAgentScope } from "@/react-app/domains/agents/agent-offline-scope";
 import { useAgentNames } from "@/react-app/domains/agents/use-agents";
 import { SessionExtensionsProvider } from "@/react-app/kernel/session-extensions";
@@ -2807,12 +2809,18 @@ export function SessionRoute() {
     await reloadWorkspaceSessions(owner.id);
   }, [endpointForSessionWorkspace, reloadWorkspaceSessions, workspaces]);
 
+  const agentOrgConnections = useOrgMcpConnections().connections;
+  const agentConnectorIdentities = useMemo(
+    () => buildConnectorToolIdentities({ mcpServers: [], orgConnections: agentOrgConnections }),
+    [agentOrgConnections],
+  );
   const agentsRuntime = useMemo<AgentsRuntime | null>(() => {
     const restoring = denAuth.status === "checking" && Boolean(agentsDen.organizationId);
     if (!personalAgentsEnabled || !(agentsDen.ready || restoring) || !agentsDen.client || !personalAgentsScope) return null;
     return {
       ...personalAgentsScope,
       client: agentsDen.client,
+      connectorIdentities: agentConnectorIdentities,
       workspaceId: selectedWorkspaceId,
       selectedSessionId: selectedSessionId ?? null,
       createSession: (workspaceId) => handleCreateTaskInWorkspaceWithOpenMode(workspaceId, "primary", "agent_chat"),
@@ -2829,7 +2837,7 @@ export function SessionRoute() {
         }
       },
     };
-  }, [agentsDen.client, agentsDen.organizationId, agentsDen.ready, denAuth.status, handleCreateTaskInWorkspaceWithOpenMode, navigateToWorkspaceSession, opencodeClient, personalAgentsEnabled, personalAgentsScope, renameSessionTitle, selectedSessionId, selectedWorkspaceId]);
+  }, [agentConnectorIdentities, agentsDen.client, agentsDen.organizationId, agentsDen.ready, denAuth.status, handleCreateTaskInWorkspaceWithOpenMode, navigateToWorkspaceSession, opencodeClient, personalAgentsEnabled, personalAgentsScope, renameSessionTitle, selectedSessionId, selectedWorkspaceId]);
   const agentExtensions = usePersonalAgentSessionExtensions(agentsRuntime, standingChatFeature, TextComposer);
   const standingChatSlot = selectedSessionId ? agentExtensions.renderStandingChat?.(selectedSessionId) : null;
   const approvalsScope = useMemo(() => toolPermissionsEnabled && agentsDen.ready && agentsDen.client && personalAgentsScope
