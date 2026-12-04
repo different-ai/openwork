@@ -541,10 +541,15 @@ For a workerd runner, configure Den's `DEN_HEADLESS_RUNNER_URL` and
 `DEN_HEADLESS_RUNNER_TOKEN` for the app listener. For the admin fleet view,
 set `DEN_HEADLESS_FLEET_HOST=workerd` and `DEN_HEADLESS_FLEET_STATE_HOST` to
 the private cluster listener addresses or discovery name (port 7000 unless
-overridden). Readiness does not report memory or resident cells. For a separate
-workerd artifact service keep `DEN_ARTIFACT_STORAGE_BACKEND=celld`, with
-`DEN_ARTIFACT_STORAGE_CELL_URL` and `DEN_ARTIFACT_STORAGE_CELL_TOKEN` for its
-app listener. See [Operating workerd fleets](../../../../docs/operations/workerd-fleets.md).
+overridden). Readiness does not report memory or resident cells. The runner is not
+covered by `workerdCellHost`. For a second artifact host set
+`DEN_ARTIFACT_STORAGE_WORKERD_URL`, `DEN_ARTIFACT_STORAGE_WORKERD_TOKEN` and
+`DEN_ARTIFACT_STORAGE_WORKERD_SINCE` together in a later deploy, after every Den
+replica is upgraded. Choose a cutoff after that upgrade and never move it earlier:
+old Den versions could remove bindings. A later cutoff only narrows new placements.
+New databases of eligible post-cutoff artifacts use workerd when the organization's
+flag is on; existing bindings keep their recorded host. Changing the primary URL
+is a fleet-wide cutover outside the flag and requires a fenced, verified move. See [Operating workerd fleets](../../../../docs/operations/workerd-fleets.md).
 
 **On celld with Fargate or other temporary disks: set `CELLD_DURABILITY=bucket`
 on every fleet node.** The default `fleet` mode can keep acknowledged writes

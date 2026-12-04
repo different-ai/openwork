@@ -1,23 +1,23 @@
 import type { StorageDatabaseRef } from "./backend.js"
-import { getMcpAppStorageBackend } from "./index.js"
+import { getMcpAppStorageHosts } from "./index.js"
+import { resolveStorageBackend } from "./placement.js"
 import {
   listMcpAppStoragePendingDelete,
   listOrganizationMcpAppStorage,
   markMcpAppStorageDeleted,
   markOrganizationMcpAppStorageDeleted,
-  removeMcpAppStorageRecord,
+  finishMcpAppStorageDelete,
   type McpAppStorageRecord,
 } from "./registry.js"
 
 const RETRY_BATCH = 50
 
-async function purge(record: Pick<McpAppStorageRecord, "appId" | "organizationId" | "backend">): Promise<boolean> {
+async function purge(record: McpAppStorageRecord, forget = false): Promise<boolean> {
   const ref: StorageDatabaseRef = { organizationId: record.organizationId, appId: record.appId }
   try {
-    const backend = getMcpAppStorageBackend()
-    if (!backend || backend.kind !== record.backend) throw new Error("Storage backend unavailable")
+    const backend = resolveStorageBackend(getMcpAppStorageHosts(), ref, record.backend)
     await backend.delete(ref)
-    await removeMcpAppStorageRecord(ref)
+    await finishMcpAppStorageDelete(record, forget)
     return true
   } catch {
     console.error("mcp_app_storage_delete_failed", { organizationId: ref.organizationId, appId: ref.appId })
@@ -55,7 +55,7 @@ export async function deleteOrganizationMcpAppStorage(organizationId: string): P
   try {
     await markOrganizationMcpAppStorageDeleted(organizationId)
     for (const record of await listOrganizationMcpAppStorage(organizationId)) {
-      if (await purge(record)) deleted++
+      if (await purge(record, true)) deleted++
       else failed++
     }
   } catch {

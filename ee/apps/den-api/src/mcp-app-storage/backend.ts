@@ -11,7 +11,7 @@ export type StorageWriteResult = { changes: number[]; sizeBytes: number }
 
 export type McpAppStorageSchema = { version: number; statements: string[] }
 
-export type McpAppStorageBackendKind = "local" | "celld"
+export type McpAppStorageBackendKind = "local" | "celld" | "workerd"
 
 export interface McpAppStorageBackend {
   readonly kind: McpAppStorageBackendKind

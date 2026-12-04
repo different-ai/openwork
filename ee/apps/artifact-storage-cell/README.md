@@ -77,18 +77,18 @@ Run the nodes with the settings `ee/apps/headless-runner/OWNER-CELLS.md` recomme
 From this package use Node 24.22.1 and workerd 1.20261202.1. Set `WORKERD_BIN` or put `workerd` on `PATH`.
 
 ```sh
-pnpm dev:workerd --port 9876
+pnpm dev:workerd --port 8787
 ```
 
 The first run creates a random token at `.workerd/storage-token` (mode 0600). Later runs use the same token and disk. In Den's environment, set:
 
 ```sh
-export DEN_ARTIFACT_STORAGE_BACKEND=celld
-export DEN_ARTIFACT_STORAGE_CELL_URL=http://127.0.0.1:9876
-export DEN_ARTIFACT_STORAGE_CELL_TOKEN="$(cat .workerd/storage-token)"
+export DEN_ARTIFACT_STORAGE_WORKERD_URL=http://127.0.0.1:8787
+export DEN_ARTIFACT_STORAGE_WORKERD_TOKEN="$(cat .workerd/storage-token)"
+export DEN_ARTIFACT_STORAGE_WORKERD_SINCE='<ISO instant after all Den replicas were upgraded>'
 ```
 
-Keep `DEN_ARTIFACT_STORAGE_BACKEND=celld` on both hosts: it names the HTTP contract and is pinned in existing registry rows. `DEN_ARTIFACT_STORAGE_CELL_URL` is the **app** listener; `DEN_ARTIFACT_STORAGE_CELL_TOKEN` must match its `ARTIFACT_STORAGE_TOKEN`. The `DEN_ARTIFACT_STORAGE_CELLD_URL` and `DEN_ARTIFACT_STORAGE_CELLD_TOKEN` aliases still work; values must match when both spellings are set. `sizeBytes` includes host-specific SQLite overhead, so the same rows can report different sizes. Den enforces its byte quota on encoded row data, not the reported file size. Change counts exclude index updates and writes performed by triggers.
+Deploy Den everywhere first. In a later deploy, configure all three settings with a cutoff after that upgrade, then enable the feature for selected organizations. Unbound artifacts created before or within the cutoff second use primary. Never move the cutoff earlier: an old replica may have erased a binding. Moving it later only narrows new placements. Keep the primary backend configured. Den places new databases of eligible post-cutoff artifacts on the second host when the organization's [`workerdCellHost`](../../../docs/features/workerd-cell-host/README.md) feature is on; its workerd token must match that host's `ARTIFACT_STORAGE_TOKEN`. Existing databases stay on the host recorded in their registry row. The flag does not route the runner. For the primary HTTP host, `DEN_ARTIFACT_STORAGE_CELL_URL` is the **app** listener; `DEN_ARTIFACT_STORAGE_CELL_TOKEN` must match its bearer. The `DEN_ARTIFACT_STORAGE_CELLD_URL` and `DEN_ARTIFACT_STORAGE_CELLD_TOKEN` aliases still work; values must match when both spellings are set. `sizeBytes` includes host-specific SQLite overhead, so the same rows can report different sizes. Den enforces its byte quota on encoded row data, not the reported file size. Change counts exclude index updates and writes performed by triggers.
 
 ### Publish and serve
 
@@ -131,7 +131,7 @@ pnpm exec cell-host ready --cluster-addr 10.0.0.11:7000 --url http://10.0.0.11:8
    ```
 
    Stop on any failure. The dry run checks source manifests without creating destination cells. Copy refuses a nonempty destination by default. After an ambiguous import, verify before retrying.
-4. Only after every id verifies, change Den's `DEN_ARTIFACT_STORAGE_CELL_URL` and `DEN_ARTIFACT_STORAGE_CELL_TOKEN` to the new fleet's app URL and storage bearer. Resume Den on that fleet only. The URL does not migrate data. To go back after new writes, stop Den again, **refresh the inventory** (include new databases and reconcile deletions), back up both sides, reverse `--from`/`--to` and token names, copy with `--replace`, then verify before switching Den back. Remove the transfer bindings and deploy on both hosts when finished.
+4. For a fleet-wide primary cutover (outside `workerdCellHost`), only after every id verifies, change Den's `DEN_ARTIFACT_STORAGE_CELL_URL` and `DEN_ARTIFACT_STORAGE_CELL_TOKEN` to the new fleet's app URL and storage bearer. Resume Den on that fleet only. The URL does not migrate data. To go back after new writes, stop Den again, **refresh the inventory** (include new databases and reconcile deletions), back up both sides, reverse `--from`/`--to` and token names, copy with `--replace`, then verify before switching Den back. Remove the transfer bindings and deploy on both hosts when finished.
 
 For a backup and restore, use a new private archive directory and an empty destination. Keep the full archive encrypted and access-controlled. Each cell is a snapshot, not the whole fleet at one instant. The archive includes the Worker's first-write marker; Den's user-facing SQLite export is not a transfer archive.
 

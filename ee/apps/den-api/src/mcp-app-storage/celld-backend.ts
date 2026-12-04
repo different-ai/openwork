@@ -12,7 +12,7 @@ const REQUEST_TIMEOUT_MS = 15_000
 const queryResult = z.object({ rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).max(2_000) })
 const writeResult = z.object({ changes: z.array(z.int().nonnegative()), sizeBytes: z.int().nonnegative() })
 
-export function createCelldStorageBackend(input: { url: string; token: string; schema: McpAppStorageSchema; fetch?: typeof fetch }): McpAppStorageBackend {
+export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; url: string; token: string; schema: McpAppStorageSchema; fetch?: typeof fetch }): McpAppStorageBackend {
   const fetchRequest = input.fetch ?? fetch
   const base = input.url.replace(/\/+$/u, "")
 
@@ -39,7 +39,7 @@ export function createCelldStorageBackend(input: { url: string; token: string; s
   }
 
   const backend: McpAppStorageBackend = {
-    kind: "celld",
+    kind: input.kind ?? "celld",
     async query(ref, statement) {
       return request(ref, "query", { method: "POST", body: JSON.stringify({ schema: input.schema, statement }) }, async (response) => {
         if (response.status !== 200) throw new Error("Unexpected status")
