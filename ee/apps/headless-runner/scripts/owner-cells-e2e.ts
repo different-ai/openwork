@@ -15,7 +15,7 @@ import { nodeSqlite } from "../src/node-sqlite.js"
 import { Runner } from "../src/runner.js"
 import { Store } from "../src/store.js"
 
-const runtime = process.argv.includes("--celld") ? "celld" : "wrangler"
+const runtime = process.argv.includes("--celld") ? "celld" : process.argv.includes("--workerd") ? "workerd" : "wrangler"
 const project = join(import.meta.dirname, "..")
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "owner-cells-e2e-")))
 const token = `test_${crypto.randomUUID().replaceAll("-", "")}`
@@ -177,9 +177,18 @@ async function start(modelPort: number) {
   execFileSync(join(project, "node_modules/.bin/esbuild"), [join(project, "src/worker/index.ts"), "--bundle", "--platform=neutral", "--conditions=workerd,browser", "--main-fields=browser,module,main", "--format=esm", "--external:node:*", "--external:cloudflare:*", ...builtinModules.filter((name) => !name.startsWith("node:")).map((name) => `--alias:${name}=node:${name}`), `--outfile=${join(temporary, "index.js")}`], { cwd: project, stdio: "pipe" })
   const config = readFileSync(join(project, "wrangler.jsonc"), "utf8").replace('"src/worker/index.ts"', '"index.js"')
   writeFileSync(join(temporary, "wrangler.jsonc"), config)
-  const binary = runtime === "celld" ? process.env.CELLD_BIN ?? "celld" : join(project, "node_modules/.bin/wrangler")
+  if (runtime === "workerd") {
+    const json = config.split("\n").filter(line => !line.trimStart().startsWith("//")).join("\n")
+    writeFileSync(join(temporary, "wrangler.json"), json)
+  }
+  await launch(port)
+}
+
+async function launch(port: number) {
+  const binary = runtime === "celld" ? process.env.CELLD_BIN ?? "celld" : join(project, `node_modules/.bin/${runtime === "workerd" ? "cell-host" : "wrangler"}`)
   const args = runtime === "celld"
     ? ["dev", ".", "--host", "127.0.0.1", "--port", String(port), "--no-watch", "--logs"]
+    : runtime === "workerd" ? ["dev", ".", "--port", String(port)]
     : ["dev", "--ip", "127.0.0.1", "--port", String(port), "--persist-to", join(temporary, "state"), "--show-interactive-dev-session=false"]
   const child = spawn(binary, args, { cwd: temporary, detached: true, stdio: ["ignore", "pipe", "pipe"], env: {
     ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", CELLD_ESBUILD: join(project, "node_modules/.bin/esbuild"),
@@ -206,6 +215,30 @@ async function stop() {
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
   try { process.kill(-child.pid, "SIGKILL") } catch { return }
   await exited
+}
+
+async function restartWorkerd() {
+  await stop()
+  writeFileSync(join(temporary, "index.js"), `\n// version switch ${Date.now()}\n`, { flag: "a" })
+  await launch(Number(new URL(base).port))
+}
+
+async function checkSocketReconnect(client: ReturnType<typeof createHeadlessRunnerClient>, ended: () => boolean, session: string, owner: string, messageId: string) {
+  await restartWorkerd()
+  await until(ended, 5_000, "the socket to close on restart")
+  const stop = new AbortController()
+  const socket = await client.openEventsSocket(session, stop.signal)
+  assert.ok(socket, "the same client opened a replacement socket")
+  const events: unknown[] = []
+  const done = (async () => { for await (const event of socket) events.push(event) })()
+  try {
+    await until(() => events.length > 0, 5_000, "the replacement socket to be ready")
+    assert.equal((await send(session, messageId, "[write] After the switch", owner)).status, 202)
+    await until(() => events.some(completedEvent(messageId)), 10_000, "the new socket to receive the completed turn")
+  } finally {
+    stop.abort()
+    await done
+  }
 }
 
 function call(path: string, owner: string = ownerA, init: RequestInit = {}) {
@@ -412,6 +445,9 @@ try {
     await until(() => socketEvents.some(completedEvent("msg_live_2")), 10_000, "the socket to see the turn after the switch")
     assert.equal(socketEnded, false)
     console.log(`PASS an open hibernatable socket didn't hold up a celld version switch (${switchMs} ms) and kept receiving events after it`)
+  } else if (runtime === "workerd") {
+    await checkSocketReconnect(liveClient, () => socketEnded, live, ownerA, "msg_live_2")
+    process.stdout.write("PASS workerd closed the event socket on restart; its replacement received the next turn\n")
   }
   socketStop.abort()
   await socketDone
@@ -480,6 +516,10 @@ try {
     const stepsAtSwitch = stepCalls.size
     assert.ok(stepsAtSwitch <= STEP_COUNT, `the cell switched before the turn's last step (${stepsAtSwitch} of ${STEP_COUNT + 1} model calls made)`)
     switchNote = `switched to generation ${reload.generation} in ${switchMs} ms after ${stepsAtSwitch} of ${STEP_COUNT + 1} model calls`
+  } else if (runtime === "workerd") {
+    assert.ok(stepCalls.size <= STEP_COUNT, "the turn was still in flight at restart")
+    switchNote = `restarted on the changed bundle after ${stepCalls.size} of ${STEP_COUNT + 1} model calls`
+    await restartWorkerd()
   } else {
     const reloadsBefore = output.match(/Local server updated and ready/g)?.length ?? 0
     writeFileSync(join(temporary, "index.js"), `${readFileSync(join(temporary, "index.js"), "utf8")}\n// version switch ${Date.now()}\n`)
@@ -543,6 +583,9 @@ try {
     }
     assert.ok(Object.values(after.cells).every((generation) => generation === reload.generation) && after.swapping === 0, `every resident cell switched: ${JSON.stringify(after)}`)
     storageSwitch = `celld generation ${reload.generation}`
+  } else if (runtime === "workerd") {
+    await restartWorkerd()
+    storageSwitch = "a workerd restart"
   } else {
     const reloadsBefore = output.match(/Local server updated and ready/g)?.length ?? 0
     writeFileSync(join(temporary, "index.js"), `${readFileSync(join(temporary, "index.js"), "utf8")}\n// storage version switch ${Date.now()}\n`)
@@ -760,6 +803,9 @@ try {
     assert.equal((await untilIdle(cSide, ownerC)).turns.find((turn) => turn.messageId === "c_s4")?.status, "completed")
     await until(() => movedEvents.some(completedEvent("c_s4")), 10_000, "the forwarded socket to see a turn after the switch")
     forwardedSwitch = `, and through a celld version switch (${switchMs} ms)`
+  } else if (runtime === "workerd") {
+    await checkSocketReconnect(movedClient, () => movedEnded, cSide, ownerC, "c_s4")
+    forwardedSwitch = ", and reconnected after a workerd restart"
   }
   movedStop.abort()
   await movedDone

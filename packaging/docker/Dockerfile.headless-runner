@@ -21,6 +21,7 @@ RUN node -e "const fs = require('node:fs'); fs.appendFileSync('/app/pnpm-workspa
 # Only the runner's transitive workspace build/runtime dependencies belong in
 # this image. In particular, landing and unrelated desktop source are not inputs.
 COPY ee/apps/headless-runner/package.json /app/ee/apps/headless-runner/package.json
+COPY ee/packages/cell-host/package.json /app/ee/packages/cell-host/package.json
 COPY ee/packages/headless-computer/package.json /app/ee/packages/headless-computer/package.json
 COPY ee/packages/headless-protocol/package.json /app/ee/packages/headless-protocol/package.json
 COPY packages/codemode/package.json /app/packages/codemode/package.json

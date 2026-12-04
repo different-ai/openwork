@@ -11,8 +11,8 @@ import { z } from "zod"
 const { values: args } = parseArgs({
   options: { base: { type: "string" }, head: { type: "string" }, runtime: { type: "string", default: "celld" } },
 })
-const runtime = z.enum(["celld", "wrangler"]).parse(args.runtime)
-if (!args.base) throw new Error("usage: compat-check.ts --base <git ref> [--head <git ref>] [--runtime celld|wrangler]")
+const runtime = z.enum(["celld", "wrangler", "workerd"]).parse(args.runtime)
+if (!args.base) throw new Error("usage: compat-check.ts --base <git ref> [--head <git ref>] [--runtime celld|wrangler|workerd]")
 const project = join(import.meta.dirname, "..")
 const esbuild = join(project, "node_modules/.bin/esbuild")
 const annotate = process.env.GITHUB_ACTIONS === "true"
@@ -146,7 +146,7 @@ function prepare(dir: string, router: string, cell: string, modelPort: number) {
     "",
   ].join("\n"))
   bundle(entry, join(dir, "index.js"))
-  writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify({ ...JSON.parse(after.source), main: "index.js" }))
+  writeFileSync(join(dir, runtime === "workerd" ? "wrangler.json" : "wrangler.jsonc"), JSON.stringify({ ...JSON.parse(after.source), main: "index.js" }))
   const vars = {
     HEADLESS_API_TOKEN: token,
     HEADLESS_MODEL_PROTOCOL: "openai",
@@ -161,9 +161,10 @@ async function start(dir: string) {
   const port = await freePort()
   baseUrl = `http://127.0.0.1:${port}`
   output = ""
-  const binary = runtime === "celld" ? process.env.CELLD_BIN ?? "celld" : join(project, "node_modules/.bin/wrangler")
+  const binary = runtime === "celld" ? process.env.CELLD_BIN ?? "celld" : join(project, `node_modules/.bin/${runtime === "workerd" ? "cell-host" : "wrangler"}`)
   const runtimeArgs = runtime === "celld"
     ? ["dev", ".", "--host", "127.0.0.1", "--port", String(port), "--no-watch"]
+    : runtime === "workerd" ? ["dev", ".", "--port", String(port)]
     : ["dev", "--ip", "127.0.0.1", "--port", String(port), "--persist-to", join(dir, "state"), "--show-interactive-dev-session=false"]
   const child = spawn(binary, runtimeArgs, { cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: {
     ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", CELLD_ESBUILD: esbuild,

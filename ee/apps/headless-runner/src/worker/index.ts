@@ -1,5 +1,6 @@
 import "./http.js"
 import { createHmac, timingSafeEqual } from "node:crypto"
+import { cellTransfer } from "@openwork-ee/cell-host/transfer"
 import { Hono, type Context } from "hono"
 import { routePath } from "hono/route"
 import { bodyLimit } from "hono/body-limit"
@@ -18,7 +19,7 @@ import { serviceHealthResponse } from "../service-health.js"
 import { cellIdsResponse } from "../cell-ids.js"
 import { computerDetailResponse, computerFleetResponse } from "../computer-fleet.js"
 import { durableObjectSql } from "./sql.js"
-import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, type CellRouteFailure } from "./route-failure.js"
+import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, rethrowCellFetchError, type CellRouteFailure } from "./route-failure.js"
 
 const OWNER_HEADER = "x-openwork-headless-owner"
 const CELL_HEADER = "x-openwork-headless-cell"
@@ -79,6 +80,44 @@ function closeSocket(socket: WebSocket, code: number) {
 }
 
 export class HeadlessCell {
+  private active: CellRuntime | null
+
+  constructor(private readonly ctx: DurableObjectState, private readonly env: CellEnv) {
+    this.active = new CellRuntime(ctx, env)
+  }
+
+  private runtime() {
+    return this.active ??= new CellRuntime(this.ctx, this.env)
+  }
+
+  fetch(request: Request) {
+    if (cellTransfer.isCellRequest(request)) {
+      return cellTransfer.handle(request, this.ctx, {
+        token: this.env.CELL_TRANSFER_TOKEN,
+        maxBytes: 64 * 1024 * 1024,
+        untouched: () => {
+          const sql = this.ctx.storage.sql
+          for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table'")) {
+            if (/^(?:_cf_|_litestream_|sqlite_)/i.test(name)) continue
+            const table = `"${name.replaceAll('"', '""')}"`
+            const where = name === "meta" ? " WHERE key <> 'schema_version'" : ""
+            if (sql.exec(`SELECT 1 FROM ${table}${where} LIMIT 1`).toArray().length) return false
+          }
+          return true
+        },
+        afterImport: () => { this.active = null },
+      })
+    }
+    return this.runtime().fetch(request)
+  }
+
+  alarm() { return this.runtime().alarm() }
+  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) { this.runtime().webSocketMessage(socket, message) }
+  webSocketClose(socket: WebSocket, code: number) { this.runtime().webSocketClose(socket, code) }
+  webSocketError(socket: WebSocket) { this.runtime().webSocketError(socket) }
+}
+
+class CellRuntime {
   private readonly ready: Promise<Runtime>
   private name: string | null = null
   private readonly store: Store
@@ -329,13 +368,18 @@ function forward(env: CellEnv, request: Request, cell: Cell, init: { method?: st
   headers.delete(FROM_HEADER)
   headers.delete(INTERNAL_HEADER)
   const forwarded = new Request(init.url ?? request.url, { method: init.method ?? request.method, headers, body: request.body })
-  return env.HEADLESS_CELL.get(env.HEADLESS_CELL.idFromName(name)).fetch(forwarded)
+  return env.HEADLESS_CELL.get(env.HEADLESS_CELL.idFromName(name)).fetch(forwarded).catch(rethrowCellFetchError)
 }
 
 const router = new Hono<{ Bindings: CellEnv }>()
 router.use("*", async (c, next) => {
   await next()
   if (c.res.status !== 101) c.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+})
+router.use("/cell-transfer/*", (c, next) => {
+  const token = c.env.CELL_TRANSFER_TOKEN
+  if (typeof token !== "string" || token.length < 32) return next()
+  return cellTransfer.route(c.req.raw, { token, namespace: c.env.HEADLESS_CELL }) ?? next()
 })
 router.get("/health", (c) => c.json({ ok: true }))
 router.all("/internal/*", (c) => c.json({ error: "not_found" }, 404))
