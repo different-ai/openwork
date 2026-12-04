@@ -197,7 +197,10 @@ function isConfigTokenScope(value: unknown): value is DenConfigTokenScope {
   return typeof value === "string" && (DEN_CONFIG_TOKEN_SCOPES as readonly string[]).includes(value);
 }
 
+export type DenOrgScimTeamLink = { groupId: string; teamId: string; name: string; grantsOrganizationAdmin: boolean };
+
 export type DenOrgScimConnection = {
+  linkableTeams: DenOrgScimTeamLink[];
   id: string;
   providerId: string;
   organizationId: string;
@@ -1519,6 +1522,10 @@ export function parseOrgScimPayload(payload: unknown): {
           providerId,
           organizationId,
           groupMappingMode,
+          linkableTeams: Array.isArray(rawConnection.linkableTeams) ? rawConnection.linkableTeams.flatMap((row) => {
+            if (!isRecord(row) || typeof row.groupId !== "string" || typeof row.teamId !== "string" || typeof row.name !== "string") return [];
+            return [{ groupId: row.groupId, teamId: row.teamId, name: row.name, grantsOrganizationAdmin: row.grantsOrganizationAdmin === true }];
+          }) : [],
           createdAt: asIsoString(rawConnection.createdAt),
           updatedAt: asIsoString(rawConnection.updatedAt),
         } satisfies DenOrgScimConnection;

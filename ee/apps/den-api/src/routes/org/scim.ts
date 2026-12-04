@@ -2,6 +2,7 @@ import type { Hono } from "hono"
 import { describeRoute, resolver } from "hono-openapi"
 import { z } from "zod"
 import { deleteOrganizationScimConnection, getOrganizationScimConnection, getOrganizationScimHealth, getScimBaseUrl, reconcileOrganizationScimDrift, rotateOrganizationScimToken } from "../../scim.js"
+import { scimTeamLinkCandidates, ScimAdminTeamRequiresAdmin, ScimTeamLinkConflict, type ScimTeamLink } from "../../scim-team-links.js"
 import { setScimGroupMappingMode } from "../../scim-groups.js"
 import { db } from "../../db.js"
 import { hasEnabledOrganizationSsoConnection } from "../../sso.js"
@@ -11,9 +12,11 @@ import { scimReconciledEvent, scimTokenRotatedEvent } from "../../audit/domain/s
 import { auditChangeCapture, type AuditChangeCapture } from "../../audit/request-capture.js"
 import { jsonValidator, orgPermissionRoute } from "../../middleware/index.js"
 import { checkEntitlement } from "../../entitlements.js"
-import { enterprisePlanRequiredSchema } from "../../openapi.js"
+import { denTypeIdSchema, enterprisePlanRequiredSchema } from "../../openapi.js"
 import type { OrgRouteVariables } from "./shared.js"
-import { permissionDeniedResponse, permissionFailureHeaders } from "./shared.js"
+import { getFreshPrivilegedSessionRequiredResponse, hasFreshPrivilegedSession, permissionDeniedResponse, permissionFailureHeaders } from "./shared.js"
+import { requiresAdminError } from "../../agent-error-envelope.js"
+import { ADMIN_GRANT_REQUIRES_ADMIN_MESSAGE } from "../../permissions/role-assignment.js"
 import { PermissionRevokedError } from "../../permissions/in-transaction.js"
 
 const invalidRequestSchema = z.object({
@@ -43,11 +46,14 @@ const ssoRequiredSchema = z.object({
   message: z.string(),
 }).meta({ ref: "ScimSsoRequiredError" })
 
+const teamLinkSchema = z.object({ groupId: denTypeIdSchema("scimGroup"), teamId: denTypeIdSchema("team") })
+
 const scimConnectionSchema = z.object({
   id: z.string(),
   providerId: z.string(),
   organizationId: z.string(),
   groupMappingMode: z.enum(["metadata_only", "create_teams"]),
+  linkableTeams: z.array(teamLinkSchema.extend({ name: z.string(), grantsOrganizationAdmin: z.boolean() })).optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 }).meta({ ref: "OrganizationScimConnection" })
@@ -83,6 +89,7 @@ const scimReconciliationResponseSchema = z.object({
 }).meta({ ref: "OrganizationScimReconciliationResponse" })
 
 const updateScimSettingsSchema = z.object({
+  teamLinks: z.array(teamLinkSchema).optional().describe("Empty, matching teams explicitly selected for linking when group synchronization is enabled."),
   groupMappingMode: z.enum(["metadata_only", "create_teams"]),
 })
 
@@ -115,12 +122,13 @@ export async function updateScimGroupMappingMode(input: {
   payload: ScimOrganizationPayload
   connection: ScimConnection
   mode: "metadata_only" | "create_teams"
+  teamLinks?: ScimTeamLink[]
   capture: AuditChangeCapture | null
 }): Promise<{ ok: true } | { ok: false; permission: PermissionRevokedError["key"] }> {
   const { payload, capture } = input
   let auditEventIds: string[]
   try {
-    auditEventIds = await setScimGroupMappingMode({ provider: input.connection, mode: input.mode, actorMemberId: payload.currentMember.id }, capture)
+    auditEventIds = await setScimGroupMappingMode({ provider: input.connection, mode: input.mode, teamLinks: input.teamLinks, actorMemberId: payload.currentMember.id }, capture)
   } catch (error) {
     if (!(error instanceof PermissionRevokedError)) throw error
     return { ok: false, permission: error.key }
@@ -198,7 +206,11 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
       return c.json({
         baseUrl: getScimBaseUrl(),
         ssoReady,
-        connection: connection ? serializeConnection(connection) : null,
+        connection: connection ? {
+          ...serializeConnection(connection),
+          linkableTeams: c.get("memberPermissions")?.has("scim.manage") && c.get("memberPermissions")?.has("teams.manage")
+            ? await scimTeamLinkCandidates(connection) : [],
+        } : null,
         health: serializeHealth(health),
       })
     },
@@ -333,6 +345,10 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
         401: { description: "Unauthorized" },
         403: { description: "The caller needs the Manage SCIM provisioning permission and a recent sign-in." },
         404: { description: "SCIM connection not found" },
+        409: {
+          description: "The selected teams are no longer eligible to link.",
+          content: { "application/json": { schema: resolver(z.object({ error: z.literal("team_link_conflict"), message: z.string() })) } },
+        },
       },
     }),
     orgPermissionRoute("scim.manage"),
@@ -345,7 +361,17 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
       }
 
       const input = c.req.valid("json")
-      const mappingUpdated = await updateScimGroupMappingMode({ payload, connection, mode: input.groupMappingMode, capture: auditChangeCapture(c) })
+      if (input.teamLinks?.length && (c.get("apiKey") || !hasFreshPrivilegedSession({ session: c.get("session") }))) {
+        return c.json(getFreshPrivilegedSessionRequiredResponse(), 403)
+      }
+      let mappingUpdated
+      try {
+        mappingUpdated = await updateScimGroupMappingMode({ payload, connection, mode: input.groupMappingMode, teamLinks: input.teamLinks, capture: auditChangeCapture(c) })
+      } catch (error) {
+        if (error instanceof ScimAdminTeamRequiresAdmin) return c.json({ error: "forbidden", ...requiresAdminError(ADMIN_GRANT_REQUIRES_ADMIN_MESSAGE) }, 403)
+        if (error instanceof ScimTeamLinkConflict) return c.json({ error: "team_link_conflict", message: error.message }, 409)
+        throw error
+      }
       if (!mappingUpdated.ok) {
         const denied = permissionDeniedResponse(mappingUpdated.permission)
         return c.json(denied, 403, permissionFailureHeaders(denied))
