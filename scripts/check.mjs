@@ -62,6 +62,14 @@ export const CHECKS = [
     fix: "Restore the renderer's managed and pending states, update checks, and restart controls.",
   },
   {
+    name: "artifact-conversation-startup",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate",
+      "src/react-app/domains/dashboard/artifact-conversation.test.ts",
+      "src/react-app/domains/dashboard/artifact-create-controls.test.tsx",
+      "tests/artifact-create-admission.test.ts", "tests/artifact-startup-retained.test.tsx", "../server/test/session-create-admission.test.ts"],
+    fix: "Restore scoped artifact startup and distinguish a rejected create from an uncertain outcome.",
+  },
+  {
     name: "product-analytics",
     command: ["pnpm", "exec", "tsx", "--test", "packages/product-analytics/src/analytics-task-turns.test.ts"],
     fix: "Fix the task-turn or tool-outcome analytics regression; never send tool arguments, output or private tool names.",

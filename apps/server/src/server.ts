@@ -77,7 +77,7 @@ import {
 } from "./mcp-app-sandbox.js";
 import { deleteSkill, listSkills, renderSkillContentForResponse, upsertSkill } from "./skills.js";
 import { deleteCommand, listCommands, repairCommands, upsertCommand } from "./commands.js";
-import { ApiError, formatError } from "./errors.js";
+import { ApiError, EngineV2NotRunningBeforeForward, formatError, SESSION_CREATE_ADMISSION_HEADER, sessionCreateAdmissionHeaders } from "./errors.js";
 import { unexpectedApiError, watchDiskSpace } from "./disk-space.js";
 import { createClaudeCodeLogin } from "./claude-code-login.js";
 import { inheritedEngineEnv } from "./managed-opencode-v2.js";
@@ -120,7 +120,7 @@ import { serve, type ServeResult } from "./serve-node.js";
 import { serveStaticUi } from "./static-ui.js";
 import { withSseHeartbeat } from "./sse-heartbeat.js";
 import { isAllowedHost } from "./allowed-hosts.js";
-import { externalFetch, loopbackFetch, transferResponseBody } from "./server-fetch.js";
+import { externalFetch, loopbackFetch, sanitizeForwardedSessionCreateAdmission, transferResponseBody } from "./server-fetch.js";
 import { registerCoreRoutes } from "./routes/core.js";
 import { sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { readAppliedSandboxSettings, readSandboxSettings, sandboxSettingsUpdateSchema, updateSandboxSettings } from "./sandbox-settings-store.js";
@@ -1008,7 +1008,7 @@ export async function startServer(
           }
           const connection = engineV2Preview.connection();
           if (!connection) {
-            throw new ApiError(503, "engine_v2_preview_not_running", "The engine is restarting. Try again in a moment.");
+            throw new EngineV2NotRunningBeforeForward("The engine is restarting. Try again in a moment.");
           }
           proxyService = "opencode";
           proxyBaseUrl = connection.url;
@@ -1037,7 +1037,7 @@ export async function startServer(
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined,
           });
           const response = taskRecovery ? await taskRecovery.forward(workspace, "v2", mount.restPath, request, send) : await send();
-          return finalizeProxyResponse(response);
+          return finalizeProxyResponse(sanitizeForwardedSessionCreateAdmission(response));
         } catch (error) {
           const requestCanceled = isExpectedRequestCancellation(error, request.signal);
           if (!(error instanceof ApiError) && !requestCanceled) {
@@ -1050,7 +1050,7 @@ export async function startServer(
               ? new ApiError(499, "request_aborted", "Request was canceled")
               : unexpectedApiError(error);
           recordApiError(apiError);
-          return finalize(jsonResponse(formatError(apiError), apiError.status));
+          return finalize(jsonResponse(formatError(apiError), apiError.status, sessionCreateAdmissionHeaders(request.method, mount.restPath, apiError)));
         }
       };
 
@@ -1373,7 +1373,7 @@ export async function proxyOpencodeV2Request(input: Parameters<typeof forwardOpe
   const current = () => {
     if (!input.resolveConnection) return input;
     const connection = input.resolveConnection();
-    if (!connection) throw new ApiError(503, "engine_v2_preview_not_running", "The engine is restarting. Retry this request.");
+    if (!connection) throw new EngineV2NotRunningBeforeForward("The engine is restarting. Retry this request.");
     return { ...input, connection };
   };
   if (["GET", "HEAD"].includes(input.request.method.toUpperCase())) {
@@ -2390,10 +2390,10 @@ function sanitizeProxyResponse(response: Response): Response {
   });
 }
 
-function jsonResponse(data: unknown, status = 200) {
+function jsonResponse(data: unknown, status = 200, headers?: Record<string, string>) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 
@@ -2416,7 +2416,9 @@ function withCors(response: Response, request: Request, config: ServerConfig) {
   );
   headers.set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   const exposed = headers.get("Access-Control-Expose-Headers");
-  headers.set("Access-Control-Expose-Headers", [exposed, "X-Next-Cursor", "Link"].filter(Boolean).join(", "));
+  headers.set("Access-Control-Expose-Headers", [exposed, "X-Next-Cursor", "Link",
+    headers.has(SESSION_CREATE_ADMISSION_HEADER) ? SESSION_CREATE_ADMISSION_HEADER : null,
+  ].filter(Boolean).join(", "));
   headers.set("Vary", "Origin");
   return new Response(transferResponseBody(response), {
     status: response.status,
