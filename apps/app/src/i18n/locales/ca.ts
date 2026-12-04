@@ -640,6 +640,7 @@ export default {
   "settings.update_checking": "S'està comprovant...",
   "settings.update_download_button": "Descarregar",
   "settings.update_downloading": "S'està baixant...",
+  "settings.update_downloading_short": "Baixant…",
   "settings.update_install_button": "Instal·la i reinicia",
   "settings.update_last_checked": "Darrera comprovació {time}",
   "settings.update_published": "Publicat {date}",

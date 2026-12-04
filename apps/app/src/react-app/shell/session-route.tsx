@@ -4043,8 +4043,8 @@ export function SessionRoute() {
         onCancelClaudeAgentSignIn: sessionProviderAuthStore.cancelClaudeAgentSignIn,
         onCheckClaudeAgentInstalled: sessionProviderAuthStore.checkClaudeAgentInstalled,
         onSelect: sessionProviderAuthStore.startProviderAuth,
-        onSubmitApiKey: async (providerId, apiKey) => {
-          const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey);
+        onSubmitApiKey: async (providerId, apiKey, answer) => {
+          const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer);
           modelPicker.setRecentProviderIds(new Set([providerId]));
           modelPicker.setQuery("");
           modelPicker.setOpen(true);

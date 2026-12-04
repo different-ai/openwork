@@ -105,7 +105,7 @@ describe("ensureCloudSkillFolder", () => {
 
 describe("engine permissions for skill folders", () => {
   test("the agent may read skill folders even where outside folders are restricted, may never edit them, and managed denials still come last", async () => {
-    const { renderOpencodeV2Config } = await import("../src/managed-opencode-v2.js");
+    const { ENGINE_FEATURES_OPENWORK_REPLACES, renderOpencodeV2Config } = await import("../src/managed-opencode-v2.js");
     const rendered = renderOpencodeV2Config({
       providers: [],
       skills: [],
@@ -122,6 +122,6 @@ describe("engine permissions for skill folders", () => {
     expect(folderRead).toBeGreaterThan(outside);
     expect(folderEdit).toBeGreaterThan(outside);
     expect(managed).toBeGreaterThan(Math.max(folderRead, folderEdit));
-    expect(renderOpencodeV2Config({ providers: [], skills: [] }).permissions).toBeUndefined();
+    expect(renderOpencodeV2Config({ providers: [], skills: [] }).permissions).toEqual(ENGINE_FEATURES_OPENWORK_REPLACES);
   });
 });

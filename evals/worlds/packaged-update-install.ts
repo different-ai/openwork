@@ -15,6 +15,7 @@ import { SkipError } from "@openwork/env";
 import type { Seed } from "@openwork/env";
 import { localHost } from "@openwork/hosts";
 import type { ElectronSurfaceOptions } from "@openwork/hosts";
+import type { UpdaterEnvironment } from "@openwork/types/desktop-ipc";
 import { updaterActivityFromLog } from "./packaged-preactivation-updater.ts";
 import type { UpdaterActivity } from "./packaged-preactivation-updater.ts";
 import type { RendererException } from "./packaged-first-launch.ts";
@@ -60,6 +61,7 @@ export interface UpdateLaunch extends AsyncDisposable {
   activation(): Promise<{ activatedAt: string; denBaseUrl: string } | null>;
   rootText(): Promise<string>;
   exceptions(): RendererException[];
+  updaterEnvironment(): Promise<UpdaterEnvironment>;
   /** Updater activity this launch logged (earlier launches on the same profile are excluded). */
   updaterActivity(): Promise<UpdaterActivity>;
   /** Quit the way Cmd+Q does and wait for the main process to be gone. */
@@ -322,6 +324,7 @@ export async function packagedUpdateInstallWorld(seed: Seed) {
       activation: () => readActivation(attached),
       rootText: () => evaluateOnSurface(attached, () => document.getElementById("root")?.innerText ?? ""),
       exceptions: () => [...observed.exceptions],
+      updaterEnvironment: () => evaluateOnSurface(attached, () => window.__OPENWORK_ELECTRON__.invokeDesktop("updaterEnvironment"), { awaitPromise: true }),
       updaterActivity: async () => updaterActivityFromLog((await readFile(log)).subarray(logOffset).toString("utf8")),
       async quit() {
         if (stopped) return { exited: true };

@@ -641,6 +641,7 @@ export default {
   "settings.update_checking": "Đang kiểm tra...",
   "settings.update_download_button": "Tải xuống",
   "settings.update_downloading": "Đang tải xuống...",
+  "settings.update_downloading_short": "Đang tải xuống…",
   "settings.update_install_button": "Cài đặt & Khởi động lại",
   "settings.update_last_checked": "Kiểm tra lần cuối {time}",
   "settings.update_published": "Phát hành {date}",

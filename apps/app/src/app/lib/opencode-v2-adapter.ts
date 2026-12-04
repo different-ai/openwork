@@ -24,7 +24,7 @@ import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, sessionLinkMetadata, type SessionLink } from "@openwork/types/session-link";
-import type { OpenworkSessionHistory } from "./openwork-server";
+import { parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
 import { isDesktopRuntime } from "./runtime-env";
 import type { McpStatusMap, OpencodeEvent } from "../types";
 import { normalizeDirectoryPath } from "../utils";
@@ -3308,7 +3308,78 @@ export function createClientV2(
     return successfulResult(result, undefined);
   };
 
+  type IntegrationRef = { integrationID: string };
+  type IntegrationAttempt = IntegrationRef & { attemptID: string };
+  type FormInput = { answer?: Record<string, unknown> };
+  const integrationPath = ({ integrationID }: IntegrationRef) => "/api/integration/" + encodeURIComponent(integrationID);
+  const attemptPath = (ref: IntegrationAttempt) => integrationPath(ref) + "/connect/oauth/" + encodeURIComponent(ref.attemptID);
+  const locationQuery = directory ? "?" + new URLSearchParams({ "location[directory]": directory }) : "";
+  const integrationRequest = (method: string, path: string, body?: Record<string, unknown>, options?: RequestOptions) =>
+    request(method, path + locationQuery, body, options?.signal);
+
+  const mutation = async (pending: Promise<TransportResult>): Promise<FieldsResult<void>> => {
+    const result = await pending;
+    if (!result.response.ok) return failedResult(result);
+    return result.response.status === 204
+      ? successfulResult(result, undefined)
+      : failedResult({ ...result, payload: { name: "InvalidIntegrationResponse" } });
+  };
+
+  const integration = {
+    list: async (options?: RequestOptions): Promise<FieldsResult<unknown[]>> => {
+      const read = () => integrationRequest("GET", "/api/integration", undefined, options);
+      let result = await read();
+      for (const delay of [250, 750, 1500]) {
+        const items = responseData(result.payload);
+        if (!result.response.ok || !Array.isArray(items) || items.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        result = await read();
+      }
+      if (!result.response.ok) return failedResult(result);
+      const items = responseData(result.payload);
+      return Array.isArray(items)
+        ? successfulResult(result, items)
+        : failedResult({ ...result, payload: { name: "InvalidIntegrationCatalog" } });
+    },
+    connectKey: ({ key, answer, ...ref }: IntegrationRef & FormInput & { key: string }, options?: RequestOptions) =>
+      mutation(integrationRequest("POST", integrationPath(ref) + "/connect/key", { key, answer }, options)),
+    connectOAuth: async ({ methodID, answer, ...ref }: IntegrationRef & FormInput & { methodID: string }, options?: RequestOptions) => {
+      const result = await integrationRequest("POST", integrationPath(ref) + "/connect/oauth", { methodID, answer }, options);
+      if (!result.response.ok) return failedResult<unknown>(result);
+      const attempt = responseData(result.payload);
+      return isRecord(attempt) && readString(attempt, "attemptID") && readString(attempt, "url") && (attempt.mode === "auto" || attempt.mode === "code")
+        ? successfulResult(result, attempt)
+        : failedResult<unknown>({ ...result, payload: { name: "InvalidOAuthAttempt" } });
+    },
+    oauthStatus: async (ref: IntegrationAttempt, options?: RequestOptions) => {
+      const result = await integrationRequest("GET", attemptPath(ref), undefined, options);
+      if (!result.response.ok) return failedResult<unknown>(result);
+      const entry = responseData(result.payload);
+      return isRecord(entry) && ["pending", "complete", "failed", "expired"].includes(readString(entry, "status") ?? "")
+        ? successfulResult(result, entry)
+        : failedResult<unknown>({ ...result, payload: { name: "InvalidOAuthStatus" } });
+    },
+    completeOAuth: ({ code, ...ref }: IntegrationAttempt & { code: string }, options?: RequestOptions) =>
+      mutation(integrationRequest("POST", attemptPath(ref) + "/complete", { code }, options)),
+    cancelOAuth: (ref: IntegrationAttempt, options?: RequestOptions) =>
+      mutation(integrationRequest("DELETE", attemptPath(ref), undefined, options)),
+    disconnect: (ref: IntegrationRef, options?: RequestOptions) =>
+      mutation(integrationRequest("DELETE", integrationPath(ref) + "/connections", undefined, options)),
+  };
+
+  const providerTarget = { client: compatibilityClient, baseUrl, integration };
+  const forProviderWorkspace = (workspaceID: string | null): typeof providerTarget | null => {
+    if (!isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
+    const mountedWorkspace = parseOpenworkWorkspaceIdFromUrl(baseUrl);
+    if (mountedWorkspace) return !workspaceID || workspaceID === mountedWorkspace ? providerTarget : null;
+    if (!workspaceID) return null;
+    const mount = baseUrl.replace(/\/opencode2$/, "/workspace/" + encodeURIComponent(workspaceID) + "/opencode2");
+    const scoped = createClientV2(mount, directory, auth);
+    return { client: scoped, baseUrl: mount, integration: scoped.integration };
+  };
+
   const client = Object.assign(compatibilityClient, {
+    integration, forProviderWorkspace,
     listRunningShells,
     removeBackgroundShell,
     generateWithSmallModel,

@@ -74,6 +74,9 @@ final class SessionRuntime {
         var frontForRetry = false
         /// The app would not take keys in the background: key and typing steps take the front.
         var keysNeedFront = false
+        /// The app's menu commands with their shortcuts, read once and kept for `MenuRules.shortcutsAge`:
+        /// a shortcut the menus list runs as that command, in the background.
+        var shortcutMenus: (pid: pid_t, entries: [MenuEntry], at: TimeInterval)?
         /// A file panel (drawn by another process) or an open menu takes input only in front; the
         /// app's own sheets, dialogs and windows work where they are, like the session's window.
         var dialogTakesFront: Bool { dialogKind == .filePanel || dialogKind == .menu }
@@ -958,7 +961,7 @@ final class SessionRuntime {
         // keys (Go To's Command-Shift-G, Return) only as a person's: real input with the window in front.
         let panelKeys = current.mode == .control && current.dialogKind == .filePanel && actions.contains(where: \.usesFilePanel)
         // In the background a Command shortcut runs as the app's menu command for it, focused field or not.
-        let shortcutMenus = inBackground && actions.contains(where: \.isCommandKey) ? access.menuCatalog(current.app).entries : []
+        let shortcutMenus = inBackground && actions.contains(where: \.isCommandKey) ? menuShortcuts(id) : []
         let front = asksReal || panelKeys || current.takesFront || inBackground && actions.contains { InputDelivery.stepNeedsFront($0, route: route, keysNeedFront: current.keysNeedFront, inMenus: { InputDelivery.menuForShortcut($0, in: shortcutMenus) != nil }) }
         // Whether `target` itself must be the front window: never for a dialog.
         let frontCheck = front && current.parents.isEmpty
@@ -1198,7 +1201,7 @@ final class SessionRuntime {
                 // to the app as a key; blocked chords never get this far.
                 let menuOnly = NativeKey.isMenuShortcut(action)
                 let shortcutMenu = background && action.isCommandKey ? InputDelivery.menuForShortcut(action, in: shortcutMenus)
-                    : focus == nil || menuOnly ? InputDelivery.menuForShortcut(action, in: access.menuCatalog(current.app).entries) : nil
+                    : focus == nil || menuOnly ? InputDelivery.menuForShortcut(action, in: menuShortcuts(id)) : nil
                 let action = shortcutMenu.map { Action.menu($0) } ?? action
                 // An expect step sends nothing: it reads the live state and stops the batch when a check
                 // does not hold. What the next step needs is still read back before that step runs.
@@ -1771,18 +1774,21 @@ final class SessionRuntime {
         [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.hidSystemState, button: $0) }
     }
     /// In foreground control, takes the next gap in the person's typing or a held button.
-    /// Someone writing in a field gets a real pause, for up to `typingDeferLimit`.
+    /// Someone writing in a field gets a real pause, for up to `typingDeferLimit`; if they
+    /// are still writing then, the step is not sent (`SharedDesktop.writing`).
     private func takeGap(_ current: Session, deadline: TimeInterval? = nil, front: Bool? = nil) async throws {
         guard front ?? current.takesFront else { return }
         let typing = personTyping()
         if typing { momentTyping = true }
-        let waited = try await SharedDesktop.takeGap(busy: {
+        let busy = {
             SharedDesktop.personBusy(keyAt: self.lastPersonInput(.keyDown), buttonDown: self.personHoldsButton(),
                 now: ProcessInfo.processInfo.systemUptime, inField: typing)
-        }, limit: typing ? SharedDesktop.typingDeferLimit : SharedDesktop.deferLimit, now: { self.now }, check: {
-            try self.checkActive(current, deadline: deadline)
-        }, sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) })
+        }
+        let waited = try await SharedDesktop.takeGap(busy: busy, limit: typing ? SharedDesktop.typingDeferLimit : SharedDesktop.deferLimit,
+            now: { self.now }, check: { try self.checkActive(current, deadline: deadline) },
+            sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) })
         waitedForPerson += waited
+        if typing, busy() { throw SharedDesktop.writing }
     }
     /// The person is writing in a text field of the front app, or in OpenWork's composer.
     private func personTyping() -> Bool {
@@ -2047,6 +2053,16 @@ final class SessionRuntime {
         // Renew technical accounting silently. Preserve paused state, generation,
         // target validation, observation freshness and at-most-once receipts.
         if now - current.started >= 900 { session?.started = now }
+    }
+    /// The session app's menu commands, for running a shortcut as its command. Read once and
+    /// kept for `MenuRules.shortcutsAge`: a read while the app is busy can run out of time
+    /// before it reaches Edit, and a missed shortcut would take the front instead.
+    private func menuShortcuts(_ id: String) -> [MenuEntry] {
+        guard let current = session, current.id == id else { return [] }
+        if let cached = current.shortcutMenus, cached.pid == current.app.pid, now - cached.at < MenuRules.shortcutsAge { return cached.entries }
+        let catalog = access.menuCatalog(current.app, deadline: MenuRules.shortcutsDeadline)
+        if !catalog.truncated { session?.shortcutMenus = (current.app.pid, catalog.entries, now) }
+        return catalog.entries
     }
     func close(stoppedByPerson: Bool = false) {
         // Windows the session arranged go back, unless the person has placed them since.

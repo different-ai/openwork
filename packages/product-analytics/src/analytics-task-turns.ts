@@ -1,3 +1,4 @@
+import type { ToolCallOutcome } from "./analytics-feature-tools.js";
 import type { createRunQualityTracker } from "./analytics-run-quality.js";
 
 const OPEN_TURNS_KEY = "openwork.analytics.openTaskTurns.v1";
@@ -126,8 +127,13 @@ export function createTaskTurnTracker(input: {
     delete turn.intent;
     if (outcome === "completed") accept(turn);
     remove(turn);
+    const failures = input.quality.toolFailures(turn.marker.turn_id);
     const quality = input.quality.finish(turn.marker.turn_id, outcome === "completed");
     const duration = Math.max(0, now() - turn.marker.startedAt);
+    for (const failure of failures) {
+      input.capture("tool_call_failed", { ...failure, turn_id: turn.marker.turn_id, origin: turn.marker.origin,
+        provider_id: turn.marker.provider_id, model_id: turn.marker.model_id, turn_outcome: outcome });
+    }
     input.capture(outcome === "send_failed" ? "task_send_failed" : `task_run_${outcome}`, {
       ...quality, ...properties(turn.marker), duration_ms: duration,
       ...(outcome === "completed" ? { has_text_output: turn.hasText } : {}),
@@ -209,6 +215,10 @@ export function createTaskTurnTracker(input: {
     tool(scope: string, assistantId: string, toolId: string) {
       const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
       if (turn) for (const participant of execution(turn)) input.quality.tool(participant.marker.turn_id, toolId);
+    },
+    toolResult(scope: string, assistantId: string, outcome: ToolCallOutcome) {
+      const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
+      if (turn) input.quality.toolResult(turn.marker.turn_id, outcome);
     },
     permission(scope: string, permissionId: string) {
       const turn = current(scope);

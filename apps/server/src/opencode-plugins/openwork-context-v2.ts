@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OPENWORK_CONTEXT_TOPICS } from "../openwork-agent-prompt.js";
 import { approvalLoopbackFetch } from "./approval-loopback-fetch.js";
 import { registerCloudSkillDiscovery, type CloudSkillContext } from "./openwork-cloud-skills-v2.js";
 import { registerMcpServerSkills } from "./openwork-mcp-server-skills-v2.js";
@@ -9,6 +10,8 @@ import { ASK_FORM, ASK_WITHOUT_WAITING, askArgs, askDescription, askFormArgs, as
 import { DRIVE_FILE_TOOLS } from "./drive-file-tools.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
+import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
+import { nameOpenWork } from "./engine-base-prompt.js";
 
 const browserResult = z.object({
   content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }),
@@ -24,8 +27,13 @@ type Tool = {
   options: { codemode: boolean };
   execute(input: unknown, context: ToolCall): Promise<z.infer<typeof browserResult>>;
 };
+type ModelRequest = { sessionID: string; system?: unknown; messages: unknown; tools: Record<string, unknown> };
 type Context = Omit<CloudSkillContext, "session"> & {
-  session?: CloudSkillContext["session"] & { get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string } | undefined> };
+  session?: CloudSkillContext["session"] & {
+    get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string } | undefined>;
+    hook?(name: "context", callback: (event: ModelRequest) => Promise<void>): Promise<{ dispose(): Promise<void> }>;
+  };
+  mcp?: { list(): Promise<unknown> };
   location?: { directory?: string };
   options: { url: string; token: string; browser?: { url: string; token: string } };
   tool: {
@@ -33,6 +41,8 @@ type Context = Omit<CloudSkillContext, "session"> & {
     reload?(): Promise<void>;
   };
 };
+
+const CLOUD_CHECK_MS = 5_000;
 
 async function refusalReason(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
@@ -82,11 +92,11 @@ export default {
         addProviderSafeTool(editor, {
           name,
           description: name === "openwork_context"
-            ? "Read OpenWork app context and available affordances. Discover session.search/read, session.archive/pin/rename/set_model for existing conversations, session.group commands for sidebar groups, session.create/send to start or message sessions, session.question.list/answer for pending questions, and automation.propose for scheduled work."
+            ? "Choose a topic: app for OpenWork state and available actions, automations for schedules, connections for account sign-in."
             : name === "openwork_query"
-              ? "Read an OpenWork affordance without changing the app or navigating. Use the exact id and arguments from openwork_context; session.read includes live background-agent activity."
-              : "Run an OpenWork command listed in openwork_context: archive/unarchive, pin/unpin, rename or change an idle session's model without opening it or starting inference; change sidebar groups; create or message sessions; answer pending questions with the person's answers; or propose an Automation. A proposal does not create, activate, or run anything. Use the exact discovered id, arguments and safety requirements.",
-          input: name === "openwork_context" ? { type: "object", properties: {}, additionalProperties: false } : {
+              ? "Read app state without navigating. Use the exact id and arguments from openwork_context."
+              : "Run a command from openwork_context with its exact id, arguments and confirmation requirements.",
+          input: name === "openwork_context" ? { type: "object", properties: { topic: { type: "string", enum: OPENWORK_CONTEXT_TOPICS } }, additionalProperties: false } : {
             type: "object", properties: { id: { type: "string" }, args: { type: "object", additionalProperties: true } },
             required: ["id"], additionalProperties: false,
           },
@@ -177,12 +187,30 @@ export default {
       }
     });
 
+    const scoped = {
+      bridged: new Set(Object.keys({ ...browserDefinitions, ...computerDefinitions })),
+      cloud: new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ...Object.keys(DRIVE_FILE_TOOLS)]),
+    };
+    const opened = sessionGroups(scoped);
     const singleAction = await context.tool.hook?.("execute.before", event => {
+      if (typeof event.sessionID === "string") opened.mark(event.sessionID, event.tool);
       if (event.tool === "computer_act" || event.tool === "browser_act") event.input = singleActionAsList(event.input);
+    });
+    let cloudCheck: { at: number; connected: Promise<boolean> } | undefined;
+    const cloudReady = () => {
+      const mcp = context.mcp;
+      if (!mcp) return Promise.resolve(true);
+      if (!cloudCheck || Date.now() - cloudCheck.at > CLOUD_CHECK_MS) cloudCheck = { at: Date.now(), connected: mcp.list().then(cloudConnected, () => true) };
+      return cloudCheck.connected;
+    };
+    const scope = await context.session?.hook?.("context", async event => {
+      nameOpenWork(event.system);
+      const open = new Set([...groupsUsedIn(event.messages, scoped), ...opened.get(event.sessionID)]);
+      scopeRequestTools(event.tools, scoped, open, open.has("cloud") || await cloudReady());
     });
     const stopSkills = await registerCloudSkillDiscovery(context);
     const stopMcpServerSkills = await registerMcpServerSkills(context);
     const stopMcpEvents = await registerMcpEventTool(context, driveCall);
-    return async () => { await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
+    return async () => { await scope?.dispose(); await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
   },
 };

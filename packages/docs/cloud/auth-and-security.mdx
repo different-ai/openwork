@@ -63,15 +63,18 @@ Google anywhere in OpenWork.
 
 ### OIDC callback URLs
 
-The OIDC callback is `<callback-origin>/api/auth/sso/callback/<provider-id>`.
-For the first connection, the provider ID is `openwork-sso-<organization-id>`.
-Find the organization ID in **Settings → General**. The callback origin is the
-server's configured public API URL, or its authentication origin when no public
-API URL is configured. Ask your deployment administrator for the actual origin.
+The OIDC callback is `<auth-origin>/api/auth/sso/callback/<provider-id>` on the
+web/auth origin, not a separate public API origin. For self-hosted deployments,
+`BETTER_AUTH_URL` sets this origin; if unset, it is derived from `DEN_BASE_URL`.
 
-Additional connections receive an ID when saved, so their callback cannot be
-derived from the organization ID alone. Use the saved connection's **Redirect URL**
-as the authoritative value, including on deployments with separate web and API hosts.
+<Note>
+  Older releases could show the API origin in the **Redirect URL** on split-origin
+  deployments. If yours does, keep the path and use the web/auth origin.
+</Note>
+
+For the first connection, the provider ID is `openwork-sso-<organization-id>`.
+Find the organization ID in **Settings → General**. Additional connections receive
+a provider ID when saved, so copy the path from the saved connection's **Redirect URL**.
 
 ### Editing and recovery
 

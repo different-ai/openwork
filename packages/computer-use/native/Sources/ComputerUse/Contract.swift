@@ -923,14 +923,12 @@ enum SharedDesktop {
     static let typingGap: TimeInterval = 0.2
     /// The longest the agent defers to a key or a held button before it goes anyway.
     static let deferLimit: TimeInterval = 0.5
-    /// In a text field, a pause this long ends a burst of writing. Keys within a word
-    /// come 0.1–0.3 s apart and the pause between words or after a comma rarely
-    /// passes 0.7 s, so 0.2 s read every word break as "done"; a second without a key
-    /// is a person who stopped to think or read, not one between words.
-    static let typingPause: TimeInterval = 1.0
-    /// The longest the agent defers to someone writing in a field. Long enough to
-    /// finish a sentence or a short message, short enough that a person who types
-    /// without pause still sees the agent move within a few seconds.
+    /// In a text field, a pause this long ends a burst of writing. People stop for a
+    /// second or two mid-sentence to think or reread, so a shorter pause took the
+    /// keyboard from someone still writing their message.
+    static let typingPause: TimeInterval = 3.0
+    /// The longest a step that needs the front waits for someone writing in a field to
+    /// stop. Past it the step is not sent (`writing`): the keyboard stays with them.
     static let typingDeferLimit: TimeInterval = 8.0
     /// Calls closer together than this are one moment, with no hand-back between them.
     static let handBackDelay: TimeInterval = 0.4
@@ -976,6 +974,9 @@ enum SharedDesktop {
     /// A person busy for a whole minute is doing their own work; the model looks again
     /// shortly rather than holding the call (the host allows a call 120 s).
     static let busyLimit: TimeInterval = 60
+    /// A step that needs the front while the person keeps writing: never sent, so their
+    /// keys never land in the agent's window.
+    static let writing = UseError("person_busy", "The person is writing, and this step needs the app in front, so nothing was sent: the keyboard stays with them. Do it in the background instead (press or set_value on an observed ref, or the app's menu command), or observe again in a few seconds and carry on; do not stop or ask them.", next: "wait")
     static let busy = UseError("person_busy", "The person is using the computer right now, so this step is waiting for them. Observe again in a few seconds and carry on; do not stop or ask them.", next: "wait")
     static func pausedStep(_ detail: String) -> UseError {
         UseError("person_paused_step", "The person used the computer during this step, so it paused for them. \(detail) Look at the fresh observation and carry on; this is not a reason to stop or ask them.", next: "observe")

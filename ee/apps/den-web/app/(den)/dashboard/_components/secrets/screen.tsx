@@ -356,8 +356,8 @@ function AddSecretComposer({
       ) : null}
       {form === "login" ? (
         <DenNotice
-          tone="warning"
-          message="You can store and share this login now. Filling it into the website from the OpenWork desktop browser is not released yet, so nobody can sign in with it today."
+          tone="info"
+          message="Workbot and agents fill this login in their cloud browser, on this site only, and never get the password. The OpenWork desktop browser does not fill it yet."
         />
       ) : null}
 

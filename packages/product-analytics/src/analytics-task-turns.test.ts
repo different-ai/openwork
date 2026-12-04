@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunQualityTracker } from "./analytics-run-quality.js";
+import { toolCallOutcomes } from "./analytics-feature-tools.js";
 import { createTaskTurnTracker, type TaskTurnProperties } from "./analytics-task-turns.js";
 
 function fixture() {
@@ -165,4 +166,37 @@ test("opted-out or excluded installs do not persist or later recover open turns"
   f.enabled = true;
   f.newTracker().recover();
   assert.equal(f.events.filter(({ event }) => event === "task_run_abandoned").length, 0);
+});
+
+test("tool results report per-tool counts and one failure event per failed call, with private tool names bucketed", () => {
+  const { tracker, events } = fixture();
+  const turn = tracker.start("session", "root", "composer", model, {});
+  tracker.accept(turn);
+  tracker.assistant("session", "reply", "root");
+  const part = (id: string, tool: string, state: { status: string; input?: unknown; output?: unknown; metadata?: unknown }) =>
+    ({ id, sessionID: "session", messageID: "reply", tool, state: { input: {}, ...state } });
+  const calls = [
+    part("1", "bash", { status: "error" }),
+    part("2", "bash", { status: "completed", output: "ok" }),
+    part("3", "browser_act", { status: "completed", output: JSON.stringify({ ok: false, code: "element_obscured", message: "Hidden /Users/someone/file" }) }),
+    part("4", "openwork-cloud_execute_capability", { status: "completed", input: { name: "remote-session:create" }, output: { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "expired" }) }] } }),
+    part("5", "openwork-cloud_execute_capability", { status: "completed", input: { name: "mcp:emc_private:acme_lookup" }, output: "{}" }),
+    part("6", "acme_internal_crm_lookup", { status: "error" }),
+  ];
+  assert.deepEqual(calls.flatMap(toolCallOutcomes).map(({ tool, failed, errorCode }) => [tool, failed, errorCode]), [
+    ["bash", true, null], ["bash", false, null], ["browser_act", true, "element_obscured"],
+    ["remote-session:create", true, "expired"], ["execute_capability:connector", false, null], ["mcp", true, null],
+  ]);
+  for (const call of calls) for (const outcome of toolCallOutcomes(call)) tracker.toolResult("session", "reply", outcome);
+  tracker.complete("session", "reply");
+  const failures = events.filter(({ event }) => event === "tool_call_failed").map(({ properties }) => properties)
+  assert.deepEqual(failures.map(({ tool, error_code, recovered, turn_id, turn_outcome }) => [tool, error_code, recovered, turn_id, turn_outcome]), [
+    ["bash", null, true, turn, "completed"], ["browser_act", "element_obscured", false, turn, "completed"],
+    ["remote-session:create", "expired", false, turn, "completed"], ["mcp", null, false, turn, "completed"],
+  ]);
+  const completed = events.find(({ event }) => event === "task_run_completed")?.properties;
+  assert.equal(completed?.tool_calls, "bash=2;browser_act=1;remote-session:create=1;execute_capability:connector=1;mcp=1");
+  assert.equal(completed?.tool_error_count, 4);
+  assert.equal(completed?.tool_recovered_count, 1);
+  assert.doesNotMatch(JSON.stringify(events), /acme|someone|Hidden/);
 });

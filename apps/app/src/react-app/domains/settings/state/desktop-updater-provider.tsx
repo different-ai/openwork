@@ -1,7 +1,9 @@
 /** @jsxImportSource react */
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { RotateCw } from "lucide-react";
+import { Progress as ProgressPrimitive } from "@base-ui/react/progress";
 import { Button } from "../../../../components/ui/button";
+import { ProgressIndicator, ProgressTrack } from "../../../../components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../../components/ui/tooltip";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from "../../../../components/ui/alert-dialog";
 import { t } from "../../../../i18n";
@@ -70,24 +72,42 @@ export function DesktopUpdateButton() {
   const updater = useContext(DesktopUpdaterContext);
   const appName = useBrandAppName();
   const [confirmRestart, setConfirmRestart] = useState(false);
-  if (updater?.updateEnv?.managed || updater?.updateEnv?.pending || updater?.updateStatus?.state !== "ready") return null;
+  const status = updater?.updateStatus;
+  const restarting = updater?.restartPending;
+  const downloading = restarting && status?.state === "downloading";
+  if (!updater || updater.updateEnv?.managed || updater.updateEnv?.pending || (!downloading && status?.state !== "ready")) return null;
+  const progress = downloading && status.totalBytes && status.totalBytes > 0
+    ? Math.max(0, Math.min(100, Math.round(100 * (status.downloadedBytes ?? 0) / status.totalBytes)))
+    : null;
+  const busyLabel = downloading ? t("settings.update_downloading_short") : t("settings.restarting");
   return (
-    <>
-      <Tooltip>
+    <div className="relative inline-flex shrink-0">
+      <Tooltip disabled={restarting}>
         <TooltipTrigger render={
           <Button
             variant="ghost"
             size="sm"
             data-update-button
+            disabled={restarting}
             onClick={() => setConfirmRestart(true)}
-            className="mac:titlebar-no-drag h-7 gap-1.5 rounded-lg border border-foreground/[0.06] bg-foreground/[0.04] px-2.5 text-xs font-medium text-foreground/80 shadow-none transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+            className="mac:titlebar-no-drag h-7 gap-1.5 rounded-lg border border-foreground/[0.06] bg-foreground/[0.04] px-2.5 text-xs font-medium text-foreground/80 shadow-none transition-colors hover:bg-foreground/[0.08] hover:text-foreground disabled:opacity-100"
           >
-            <RotateCw className="size-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-            {t("settings.update_restart_button")}
+            <span className={`flex items-center gap-1.5 ${restarting ? "invisible" : ""}`} aria-hidden={restarting}>
+              <RotateCw className="size-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
+              {t("settings.update_restart_button")}
+            </span>
+            {restarting && <span className={`absolute inset-x-1 truncate ${downloading ? "-translate-y-0.5" : ""}`}>{busyLabel}</span>}
           </Button>
         } />
         <TooltipContent side="bottom" align="end">{t("settings.update_on_quit_hint")}</TooltipContent>
       </Tooltip>
+      {downloading && (
+        <ProgressPrimitive.Root value={progress} aria-label={busyLabel} className="pointer-events-none absolute inset-x-2.5 bottom-1">
+          <ProgressTrack className="h-0.5 bg-foreground/15">
+            <ProgressIndicator className="rounded-full bg-foreground/65 transition-[width] duration-150 ease-out data-[indeterminate]:w-1/3 motion-safe:data-[indeterminate]:animate-pulse motion-reduce:transition-none" />
+          </ProgressTrack>
+        </ProgressPrimitive.Root>
+      )}
       <AlertDialog open={confirmRestart} onOpenChange={setConfirmRestart}>
         <AlertDialogContent className="max-w-[340px] gap-0 rounded-[15px] border border-border p-6 ring-0 sm:max-w-[340px]">
           <RotateCw className="mb-3 size-6 text-muted-foreground" aria-hidden="true" />
@@ -102,6 +122,6 @@ export function DesktopUpdateButton() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
+    </div>
   );
 }

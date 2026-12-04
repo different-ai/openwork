@@ -1455,7 +1455,8 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
           if (!live()) return changed;
           if (shown.code) return refuse(shown.code);
           if (!approveSecret) return refuse("sign_in_required");
-          const approved = await approveSecret(sessionId, { site, label: secret.label, kind: secret.kind, field: shown.field }, requestSignal) === true;
+          const question = Object.defineProperty({ site, label: secret.label, kind: secret.kind, field: shown.field }, "secretRef", { value: action.secretRef });
+          const approved = await approveSecret(sessionId, question, requestSignal) === true;
           if (!live()) return changed;
           if (!approved) return refuse("credential_declined");
           // The answer covers what the person was shown: this page, this secret and this kind of field.

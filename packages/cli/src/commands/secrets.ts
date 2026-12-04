@@ -334,13 +334,13 @@ export async function set(context: Context): Promise<void> {
     [
       `Stored ${summary.name}: ${kindLabel(summary.secretType)} for ${targetLabel(summary)}. The value is never shown again.`,
       nobody
-        ? summary.secretType === "http_header"
-          ? `Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> ${summary.name}`
-          : `Nobody can use it yet. Share it: openwork secrets allow ${summary.name} --members <emails>`
+        ? summary.secretType === "cli_env"
+          ? `Nobody can use it yet. Share it: openwork secrets allow ${summary.name} --members <emails>`
+          : `Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> ${summary.name}`
         : `Who can use it: ${blindUseLabel(summary)}.`,
       ...(summary.secretType === "http_header" ? [`Try it: openwork secrets request ${summary.name} GET https://${summary.targetHost ?? ""}/<path>`] : []),
       ...(summary.secretType === "cli_env" ? [`Try it: openwork secrets run ${summary.name} -- ${summary.targetCommand ?? ""} <arguments>`] : []),
-      ...(summary.secretType === "web_login" ? ["Nothing fills a website login into a page yet."] : []),
+      ...(summary.secretType === "web_login" ? [`An agent's cloud browser fills it on https://${summary.targetHost ?? ""}. The agent never sees the password.`] : []),
     ].join("\n"),
   )
 }
