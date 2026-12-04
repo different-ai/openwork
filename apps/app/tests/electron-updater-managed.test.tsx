@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement } from "react";
+import { createUpdateAnalytics } from "@openwork/product-analytics";
 
 import type { DenDesktopConfig } from "../src/app/lib/den";
 import { useElectronUpdaterState } from "../src/react-app/domains/settings/state/electron-updater-state";
@@ -11,6 +12,7 @@ afterAll(async () => {
   await GlobalRegistrator.unregister();
 });
 const { createRoot } = await import("react-dom/client");
+const { stageOnboardingUpdate } = await import("../src/react-app/domains/cloud/org-onboarding-page");
 const { UpdatesView } = await import("../src/react-app/domains/settings/pages/updates-view");
 
 type Bridge = NonNullable<NonNullable<Window["__OPENWORK_ELECTRON__"]>["updater"]>;
@@ -24,6 +26,11 @@ describe("IT-managed desktop updates UI and state", () => {
   let host: HTMLDivElement;
   let updater: Updater;
   let managed: boolean;
+  let channel: "stable" | "alpha";
+  let channelWriteError: "timeout" | undefined;
+  let deferredInstall: "timeout" | "unreadable" | undefined;
+  let policyReadError: "timeout" | "unreadable" | undefined;
+  let stagedVersion: string | null;
   let policySource: "device" | "den";
   let offline: boolean;
   let allowedVersionsKnown: boolean;
@@ -80,6 +87,11 @@ describe("IT-managed desktop updates UI and state", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     process.env.DEV = "true";
     managed = false;
+    channel = "stable";
+    channelWriteError = undefined;
+    policyReadError = undefined;
+    deferredInstall = undefined;
+    stagedVersion = null;
     policySource = "device";
     offline = false;
     allowedVersionsKnown = true;
@@ -101,10 +113,13 @@ describe("IT-managed desktop updates UI and state", () => {
 
     const bridge: Bridge = {
       getChannel: async () => ({
-        channel: "stable",
+        channel,
         currentVersion: installedVersion,
         feedUrl: "https://github.com/different-ai/openwork/releases/latest/download",
         managed,
+        stagedVersion,
+        deferredInstall,
+        policyReadError,
         policySource: managed ? policySource : null,
       }),
       setChannel: async (channel) => {
@@ -114,6 +129,7 @@ describe("IT-managed desktop updates UI and state", () => {
           currentVersion: installedVersion,
           feedUrl: "https://github.com/different-ai/openwork/releases/latest/download",
           managed,
+          policyReadError: channelWriteError,
         };
       },
       check: async (_channel, targetVersion, options) => {
@@ -272,6 +288,107 @@ describe("IT-managed desktop updates UI and state", () => {
     await act(async () => { root.render(createElement(Harness)); });
     expect(updater.updateEnv?.policySource).toBe("den");
     expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("via your OpenWork admin");
+  });
+
+  test("a policy timeout hides the install action without claiming IT management, then restores readiness", async () => {
+    await act(async () => { root.render(createElement(Harness)); });
+    await act(async () => { button("Check now")?.click(); });
+    expect(updater.updateStatus).toMatchObject({ state: "ready" });
+    policyReadError = "timeout";
+    stagedVersion = nextVersion;
+    desktopConfig = { desktopUpdatePolicy: { mode: "in_app", organizationId: "org", memberId: "member" } };
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(host.querySelector('[data-testid="updates-policy-read-error"]')?.textContent).toContain("Couldn’t verify this device’s update policy");
+    expect(host.querySelector('[data-testid="updates-managed"]')).toBeNull();
+    expect(button("Install & restart")).toBeNull();
+    policyReadError = undefined;
+    desktopConfig = {};
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
+    expect(button("Install & restart")).not.toBeNull();
+    expect(downloads).toBe(1);
+  });
+
+  test("re-arms the throttled automatic check when policy verification recovers", async () => {
+    autoCheck = true;
+    autoDownload = false;
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(checks).toBe(1);
+    policyReadError = "timeout";
+    desktopConfig = { desktopUpdatePolicy: { mode: "in_app", organizationId: "org", memberId: "member" } };
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(updater.updateEnv?.policyReadError).toBe("timeout");
+    expect(checks).toBe(1);
+    policyReadError = undefined;
+    desktopConfig = {};
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(checks).toBe(2);
+  });
+
+  test("onboarding propagates Alpha-to-Stable policy timeout without checking or downloading", async () => {
+    channel = "alpha";
+    channelWriteError = "timeout";
+    await expect(stageOnboardingUpdate({ allowAlphaUpdates: false })).rejects.toThrow("Couldn’t verify this device’s update policy.");
+    expect(setChannelCalls).toBe(1);
+    expect(checks).toBe(0);
+    expect(downloads).toBe(0);
+  });
+
+  test("does not replay a policy failure, recovery, or apply deferral after renderer reload", () => {
+    const events: Array<{ event: string; reason: unknown; phase: unknown; recovered: unknown; stage: unknown }> = [];
+    const buildAnalytics = () => createUpdateAnalytics(() => window.localStorage, (event, props) => events.push({
+      event, reason: props.failure_reason ?? props.reason, phase: props.phase, recovered: props.recovered, stage: props.stage,
+    }), () => true);
+    const policyReadIncident = { id: crypto.randomUUID(), reason: "timeout", phase: "startup", recovered: false };
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    policyReadIncident.recovered = true;
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    buildAnalytics().observePolicyRead({ policyReadIncident });
+    const deferral = { deferredInstall: "interrupted", deferredInstallAttemptId: crypto.randomUUID() };
+    buildAnalytics().launched(installedVersion, deferral);
+    buildAnalytics().launched(installedVersion, deferral);
+    expect(events).toEqual([
+      { event: "update_policy_read", reason: "timeout", phase: "startup", recovered: 0, stage: undefined },
+      { event: "update_policy_read", reason: "timeout", phase: "startup", recovered: 1, stage: undefined },
+      { event: "update_failed", reason: "policy_read_interrupted", phase: undefined, recovered: undefined, stage: "apply" },
+    ]);
+  });
+
+  test("does not send a recovery after the incident was suppressed or analytics were turned off", () => {
+    const events: unknown[] = [];
+    let enabled = false;
+    const buildAnalytics = () => createUpdateAnalytics(() => window.localStorage, (_event, props) => events.push(props.recovered), () => enabled);
+    const incident = { id: crypto.randomUUID(), reason: "timeout", phase: "poll", recovered: false };
+    buildAnalytics().observePolicyRead({ policyReadIncident: incident });
+    enabled = true;
+    buildAnalytics().observePolicyRead({ policyReadIncident: { ...incident, recovered: true } });
+    expect(events).toEqual([]);
+
+    const nextIncident = { ...incident, id: crypto.randomUUID() };
+    buildAnalytics().observePolicyRead({ policyReadIncident: nextIncident });
+    enabled = false;
+    buildAnalytics().cancelPolicyReadRecovery();
+    enabled = true;
+    buildAnalytics().observePolicyRead({ policyReadIncident: { ...nextIncident, recovered: true } });
+    expect(events).toEqual([0]);
+  });
+
+  test("explains a quit-time timeout on the next launch without showing Ready", async () => {
+    deferredInstall = "timeout";
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(host.textContent).toContain("The update was not installed because OpenWork couldn’t verify the device policy.");
+    expect(button("Install & restart")?.disabled).toBe(true);
+    expect(button("Check now")?.disabled).toBe(false);
+  });
+
+  test("an unreadable policy gives IT guidance rather than promising a transient retry", async () => {
+    policyReadError = "unreadable";
+    await act(async () => { root.render(createElement(Harness)); });
+    const notice = host.querySelector('[data-testid="updates-policy-read-error"]')?.textContent;
+    expect(notice).toContain("Contact your IT administrator.");
+    expect(notice).not.toContain("will try again");
+    expect(host.querySelector('[data-testid="updates-managed"]')).toBeNull();
   });
 
   test("keeps unmanaged self-update flow intact when policy is off", async () => {
