@@ -84,6 +84,7 @@ overrides:
   "brace-expansion@>=2.0.0 <2.1.7": 2.1.7
   "brace-expansion@>=5.0.0 <5.0.12": 5.0.12
   "builder-util-runtime@<9.7.0": 9.7.0
+  "cross-spawn@>=7.0.0 <7.1.1": 7.1.1
   "defu@<6.1.5": 6.1.5
   "diff@>=8.0.0 <8.0.3": 8.0.3
   "dompurify@<3.4.17": 3.4.17
