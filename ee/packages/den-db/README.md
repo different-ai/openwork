@@ -42,6 +42,31 @@ Hosted `db:migrate` applies journaled SQL, runs schema repairs, then reconciles
 default permission sets. The workflow also runs reconciliation separately so
 permission catalog changes take effect even when there is no pending migration.
 
+### Resuming an interrupted Helm or Cloud migration
+
+Use a **single migration writer per database**. The Cloud workflow serializes
+its own runs; do not run independent schema tools alongside it. For self-hosted
+retries, verify the prior Job is stopped before starting a new one against the
+same database. Inspect the last receipt and error first.
+
+Helm and Cloud share a runner for pending migrations. It skips only supported
+additive DDL that matches MySQL metadata: tables with all their declared columns
+and inline keys, named indexes with exactly the declared key parts and
+uniqueness, and simple independent `ADD [COLUMN]` clauses. A mismatched
+existing definition stops the migration without recording its receipt; the
+runner never ignores a duplicate-object error. For a mixed ADD it can append
+just the missing clauses when the already-present columns form a verified
+prefix; it refuses a gap rather than change column order. JSON log lines
+identify the migration, statement number, action, and committed receipt
+without printing raw SQL.
+
+This is not a schema diff or generic replay guarantee. Other SQL packets
+(including unsupported CREATE/ALTER forms, destructive DDL, and DML) retain
+their original MySQL behavior. MySQL DDL is not rolled back; if the runner
+stops, inspect the state and plan recovery before making manual changes. Do
+not stamp a receipt to bypass a mismatch. Fresh Helm snapshot provisioning and
+the local runner's interruption refusal are unchanged.
+
 The self-hosted job runs schema repairs and attempts permission reconciliation
 on fresh installs as well as upgrades. Reconciliation fills missing default
 Member and Admin permission rows and is idempotent. Bootstrap logs a
@@ -52,7 +77,10 @@ handles schema and receipts only.
 
 ## Development commands
 
-- Generate SQL after a schema edit with `pnpm --dir ee/packages/den-db db:generate`.
+- Generate SQL after a schema edit with `pnpm --dir ee/packages/den-db db:generate`. This normalizes only files created by that invocation: it guards table creation, inlines indexes on new tables when safe, and combines consecutive independent column adds to the same table. It does not edit existing SQL or rewrite statements at runtime.
+- Run `pnpm --dir ee/packages/den-db migrations:lint` to check SQL added since the merge base with `origin/dev`. To compare directly against a fetched commit instead, set `DEN_DB_MIGRATION_BASE` to its SHA or ref. Append new journal entries with consecutive indexes and strictly increasing timestamps so upgrades apply every new migration.
+- Hygiene linting targets standard Drizzle statement packets, not hand-written SQL with schema-qualified table names. If normalization leaves a standalone index on a new table, review the dependencies and restructure the SQL manually. `CREATE TABLE IF NOT EXISTS` does not detect schema drift on pre-existing tables. These checks reduce partial-apply windows; they do not make a migration fully retryable.
+- Prefer a new migration over editing a committed one. For a schema-equivalent correction to committed SQL, keep the original journal tag, index and timestamp, and register the prior SQL body's SHA-256 under that timestamp in `scripts/superseded-migrations.ts`. This preserves compatibility with recorded Helm and local upgrade receipts; it does not repair a partially applied schema.
 - Apply the guarded local upgrade directly with `pnpm --dir ee/packages/den-db db:migrate:local` and a loopback `DATABASE_URL`.
 - Use `pnpm --dir ee/packages/den-db db:push` only on a disposable development database. Direct schema pushes do not record the migration history used by upgrades.
 - To run self-hosted bootstrap from a source checkout, build the workspace dependencies with `pnpm --filter '@openwork-ee/den-db^...' --if-present run build`, then run `pnpm --dir ee/packages/den-db db:bootstrap` against the intended database.
@@ -79,12 +107,22 @@ both fresh layouts. For upgrades it seeds a dashboard and its access grant
 at migration 0147, runs the local and packaged upgrade paths on separate
 databases, and checks the rows and ordered migration receipts again at restart.
 
+The [resumable migration fixture](test/resumable-migrate.mysql.test.ts) uses the
+same opt-in URL on a non-default port and native MySQL 8 with
+`--default-time-zone=+00:00`. After building, run it with
+`pnpm --dir ee/packages/den-db exec node --conditions=development --import tsx --test test/resumable-migrate.mysql.test.ts`.
+It executes selected original journal packets without receipts, then tests the
+packaged Helm bootstrap and Cloud command on disposable databases. This
+simulates durable DDL without a receipt; it does not time a process kill or
+exercise a live PlanetScale DDL window.
+
 ## Production 0097 upgrade preconditions
 
 For an existing database with canonical 0097 still pending, use the compiled
-`bootstrap.js` entrypoint above, not the raw `db:migrate` command. Bootstrap runs
-ordinary predecessors through 0096 with Drizzle, then executes the hash-pinned
-0097 compatibility path, preserving the eight existing `PRIMARY(id)` keys. It
+`bootstrap.js` entrypoint above, not the Cloud `db:migrate` command. Bootstrap
+runs ordinary predecessors through 0096 with the shared runner, then executes
+the hash-pinned 0097 compatibility path, preserving the eight existing
+`PRIMARY(id)` keys. It
 verifies the affected source and target definitions and empty tables before
 recording the original 0097 hash/timestamp. Shipped SQL and history are unchanged.
 
@@ -161,11 +199,12 @@ preconditions above. See [0097 notes](drizzle/0097_gateway_access_matrix.md).
 
 ## Automated migrations (CI)
 
-Two GitHub Actions workflows keep schema and database in sync:
-
-- `.github/workflows/den-db-check.yml` — on every PR touching this package,
-  runs `db:generate` and fails if the schema changed without a committed
-  migration.
+- `.github/workflows/quick-check.yml`: The Den quick check lints migrations and
+  checks compatibility with prior receipts on relevant PRs and dev pushes with
+  a base commit. It also tests the migration hygiene tooling.
+- `.github/workflows/den-db-check.yml`: Run this manually to check schema and
+  migration sync. It runs `db:generate` and fails if the schema changed without
+  a committed migration.
 - `.github/workflows/den-db-migrate.yml` — applies migrations to the
   production PlanetScale database when migration files land on `dev`
   (and via manual `workflow_dispatch`).

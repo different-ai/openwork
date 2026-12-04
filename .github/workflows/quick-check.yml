@@ -242,8 +242,8 @@ jobs:
 
   # Security-critical Den API rules (roles, tenants, API keys, sessions, OAuth,
   # audit secrets, feature rollouts) against the real app and MySQL, plus audit
-  # route coverage and Spectral API lint, when a PR changes Den API or Spectral
-  # inputs and on every dev push.
+  # route coverage, Spectral API lint and Den DB migration hygiene when a PR
+  # changes Den API inputs and on every dev push.
   den-quick:
     name: Den API auth and permission tests
     needs: quick-select
@@ -264,6 +264,15 @@ jobs:
         with:
           engine: "false"
           evals: "false"
+      - name: Lint Den DB migrations against the base commit
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          DEN_DB_MIGRATION_BASE="$BASE_SHA" pnpm --filter @openwork-ee/den-db migrations:lint
+      - name: Test Den DB migration hygiene tooling
+        run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts'
       - name: Build the Den API's workspace dependencies
         run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
       - name: Wait for MySQL
