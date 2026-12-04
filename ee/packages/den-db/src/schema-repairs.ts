@@ -228,6 +228,37 @@ async function columnExists(executor: Executor, table: string, column: string) {
   return rows.length > 0
 }
 
+async function ensureManagedOpencodeConfigIndexes(executor: Executor) {
+  // 0235 originally ran separate index DDL. A retry can find either table
+  // already present, in which case its guarded CREATE cannot add the index.
+  for (const table of ["managed_opencode_config_assignment", "managed_opencode_config_delivery"]) {
+    if (!(await tableExists(executor, table)) || !(await columnExists(executor, table, "config_id"))) continue
+
+    const index = `${table}_config`
+    const rows = await executor.query(
+      `SELECT non_unique AS non_unique, column_name AS column_name, sub_part AS sub_part,
+              index_type AS index_type, collation AS direction, is_visible AS visible
+       FROM information_schema.STATISTICS
+       WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?
+       ORDER BY seq_in_index`,
+      [table, index],
+    )
+    if (rows.length === 0) {
+      await runDdl(executor, `CREATE INDEX ${quoteIdentifier(index)} ON ${quoteIdentifier(table)} (\`config_id\`)`)
+      console.log(`[den-db] ${table}.config_id index created`)
+      continue
+    }
+    const [key] = rows
+    if (rows.length !== 1 || Number(key.non_unique) !== 1 || key.column_name !== "config_id" ||
+        key.sub_part !== null || key.index_type !== "BTREE" || key.direction !== "A" || key.visible !== "YES") {
+      throw new Error(
+        `[den-db] Unexpected definition for index ${table}.${index}; ` +
+        "expected a visible non-unique BTREE index on (config_id ASC), without a prefix",
+      )
+    }
+  }
+}
+
 async function ensureSessionSsoProofSchema(executor: Executor) {
   if (await tableExists(executor, "deviceCode") && !(await columnExists(executor, "deviceCode", "sso_authenticated_at"))) {
     await runDdl(executor, "ALTER TABLE `deviceCode` ADD `sso_authenticated_at` timestamp(3)")
@@ -278,4 +309,5 @@ export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
   await ensureOrgDefaultModelTeamIndex(executor)
   await ensureSessionSsoProofSchema(executor)
   await ensureCloudCodingStagedChangeSchema(executor)
+  await ensureManagedOpencodeConfigIndexes(executor)
 }
