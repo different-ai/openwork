@@ -1581,7 +1581,8 @@ function WorkspaceSidebarGroup({
   const unreadIdList = useSessionManagementStore((state) => state.unreadIds);
   const unreadIds = React.useMemo(() => new Set(unreadIdList), [unreadIdList]);
   const orderIds = useSessionOrder(workspace.id);
-  const fullOrderIds = React.useMemo(() => getSessionOrder(getRootSessions(group.sessions), orderIds), [group.sessions, orderIds]);
+  const workedAtById = useSessionManagementStore((state) => state.workedAtById);
+  const fullOrderIds = React.useMemo(() => getSessionOrder(getRootSessions(group.sessions), orderIds, workedAtById), [group.sessions, orderIds, workedAtById]);
   const { groups: wsGroups, assignments } = useWorkspaceGroups(workspace.id);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
   const wsAssignments = React.useMemo(() => withPendingGroupAssignments(assignments, pendingConversations, ctx.draftScope, workspace.id),
@@ -1598,7 +1599,8 @@ function WorkspaceSidebarGroup({
     EMPTY_PINNED_IDS,
     orderIds,
     { exclude: pinnedIds },
-  ), [group.sessions, pinnedIds, orderIds, previewCount, wsGroups.length]);
+    workedAtById,
+  ), [group.sessions, pinnedIds, orderIds, previewCount, workedAtById, wsGroups.length]);
   const visibleRootIds = React.useMemo(
     () => sessionRows.map((row) => row.session.id),
     [sessionRows],
