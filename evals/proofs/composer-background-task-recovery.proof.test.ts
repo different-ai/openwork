@@ -24,10 +24,16 @@ test("the composer recovers two running commands after reload and removes each a
     expect(await count(2)).toBe(2);
     await user.screenshot();
   });
-  await step("each command disappears when it exits", async () => {
+  await step("each command wakes the chat with its own result after reload", async () => {
+    await user.notSee({ text: world.report.wake });
+    await user.notSee({ text: world.images.wake });
     await world.release(world.report);
     expect(await count(1)).toBe(1);
+    await user.see({ text: world.report.wake }, { timeoutMs: 30_000 });
+    await user.notSee({ text: world.images.wake });
     await world.release(world.images);
     expect(await count(0)).toBe(0);
+    await user.see({ text: world.images.wake }, { timeoutMs: 30_000 });
+    await user.screenshot();
   });
 });
