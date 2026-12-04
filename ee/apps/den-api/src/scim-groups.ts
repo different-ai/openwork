@@ -11,9 +11,10 @@ import {
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { appendDomainChanges } from "./audit/domain/legacy.js"
-import { scimGroupMappingUpdatedEvent } from "./audit/domain/scim.js"
+import { recordScimGroupTeamLink, scimGroupMappingUpdatedEvent } from "./audit/domain/scim.js"
 import type { AuditChangeCapture } from "./audit/request-capture.js"
 import { db } from "./db.js"
+import { linkScimTeams, ScimTeamLinkConflict, type ScimTeamLink } from "./scim-team-links.js"
 import { withOrganizationTeamMutation, withOrganizationMembershipUsageMutation, type TeamMutationTransaction } from "./organization-team-roles.js"
 import { archiveTeamPermissionSets } from "./permissions/team-set-archive.js"
 import { requireHeldInTransaction } from "./permissions/in-transaction.js"
@@ -250,6 +251,7 @@ async function ensureGroupTeam(tx: TeamMutationTransaction, provider: ScimProvid
     .set({ teamId, updatedAt: now })
     .where(and(eq(ScimGroupTable.id, group.id), isNull(ScimGroupTable.teamId)))
 
+  await recordScimGroupTeamLink(tx, provider.organizationId, group.id, teamId, name === group.displayName ? "created" : "created_with_suffix")
   return { ...group, teamId, updatedAt: now }
 }
 
@@ -593,6 +595,7 @@ export async function serializeScimGroup(group: ScimGroup, baseUrl: string, data
 export async function setScimGroupMappingMode(input: {
   provider: ScimProvider
   mode: ScimGroupMappingMode
+  teamLinks?: readonly ScimTeamLink[]
   actorMemberId?: typeof MemberTable.$inferSelect.id
 }, capture: AuditChangeCapture | null = null): Promise<string[]> {
   return withOrganizationMembershipUsageMutation(input.provider.organizationId, async (tx) => {
@@ -611,6 +614,10 @@ export async function setScimGroupMappingMode(input: {
           await tx.delete(TeamMemberTable).where(inArray(TeamMemberTable.teamId, teamIds))
         }
       }
+    }
+    if (input.teamLinks?.length) {
+      if (input.mode !== "create_teams" || !input.actorMemberId) throw new ScimTeamLinkConflict()
+      await linkScimTeams(tx, provider, input.actorMemberId, input.teamLinks)
     }
     if (input.mode === "metadata_only" || provider.groupMappingMode !== input.mode) {
       await tx.update(ScimGroupMemberTable).set({ teamMemberId: null })
