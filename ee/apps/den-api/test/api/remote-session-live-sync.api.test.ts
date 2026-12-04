@@ -6,7 +6,7 @@ import { automationRunnerWorkResponseSchema, remoteSessionCommandClaimResponseSc
 import { boundRemoteSessionsResponseSchema, remoteSessionTailResponseSchema } from "@openwork/types/den/remote-sessions"
 import { bootDen, field, list, summary, text, type Member } from "./harness.js"
 
-const den = await bootDen()
+const den = await bootDen({ http: true })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { automationRunnerRowId } = await import("../../src/automations/repository.js")
@@ -35,6 +35,14 @@ async function connectComputer(person: Member, runnerId: string, label: string) 
   })
   assert.equal(inv.status, 200, summary(inv))
   return { computerId, runnerId, token, call }
+}
+
+const WAIT_HEADER = "X-OpenWork-Work-Wait"
+const WORK = "/v1/session-runners/work"
+
+async function setLiveSync(enabled: boolean) {
+  const result = await den.setFeature(orgId, "remoteSessionLiveSync", enabled)
+  assert.equal(result.status, 200, summary(result))
 }
 
 function makeMessages(count: number, padding = 100) {
@@ -336,4 +344,105 @@ test("remoteSessionLiveSync is gated off by default, binds parent sessions, enfo
     const afterDisconnect = await asOwner("GET", `/v1/remote-sessions/tail/${encodeURIComponent(threadKey)}`)
     assert.equal(remoteSessionTailResponseSchema.parse(afterDisconnect.body).tail, null)
   }
+})
+
+test("only a session runner with live sync enabled can wait for work", async () => {
+  const studio = await connectComputer(owner, "runner_wait_empty", "Work computer")
+  await setLiveSync(false)
+  const plain = await studio.call("GET", WORK)
+  assert.equal(plain.status, 200, summary(plain))
+  assert.deepEqual(automationRunnerWorkResponseSchema.parse(plain.body).items, [])
+  assert.equal(plain.headers.get(WAIT_HEADER), null)
+
+  async function immediate(path: string) {
+    const start = performance.now()
+    const response = await studio.call("GET", path)
+    const elapsed = Math.round(performance.now() - start)
+    assert.ok(elapsed < 750, `${path} took ${elapsed} ms`)
+    assert.equal(response.status, 200, summary(response))
+    assert.equal(response.headers.get(WAIT_HEADER), null)
+    assert.equal(response.text, plain.text)
+  }
+  await immediate(`${WORK}?waitMs=20000`)
+  await setLiveSync(true)
+  await immediate("/v1/automation-runner/work?waitMs=20000")
+  await immediate(`${WORK}?waitMs=3.5`)
+
+  const start = performance.now()
+  const empty = await studio.call("GET", `${WORK}?waitMs=300`)
+  const elapsed = Math.round(performance.now() - start)
+  assert.equal(empty.status, 200, summary(empty))
+  assert.equal(empty.text, plain.text)
+  assert.equal(empty.headers.get(WAIT_HEADER), "1")
+  assert.ok(elapsed >= 295 && elapsed < 1_000, `300 ms empty wait took ${elapsed} ms`)
+})
+
+test("a waiting session exposes its full prompt on request and wakes its runner when answered", async (t) => {
+  await setLiveSync(true)
+  const studio = await connectComputer(owner, "runner_wait_answer", "Question computer")
+  const mcp = await den.mintMcpToken(owner, orgId)
+  const sessionId = "ses_wait_answer"
+  const created = await den.callMcpTool(mcp, "execute_capability", {
+    name: "remote-session:create",
+    body: { target: "registered", computerId: studio.computerId, workspaceId: WORKSPACE, prompt: "Ask for a choice.", originSessionId: "ses_question_parent" },
+  })
+  assert.equal(created.isError, false, created.text)
+  const commandId = text(field(created.body, "commandId"), "commandId")
+  const base = `/v1/remote-session-commands/${commandId}`
+  const queued = await studio.call("GET", `${WORK}?waitMs=20000`)
+  assert.equal(queued.headers.get(WAIT_HEADER), "1")
+  assert.deepEqual(automationRunnerWorkResponseSchema.parse(queued.body).items, [{ kind: "remote_session_create", commandId }])
+  const claim = await studio.call("POST", `${base}/claim`, {})
+  assert.equal(claim.status, 200, summary(claim))
+  const delivered = await studio.call("POST", `${base}/complete`, { status: "delivered", sessionId, workspaceId: WORKSPACE })
+  assert.equal(delivered.status, 200, summary(delivered))
+  const pending = { kind: "question", requestId: "que_plan", questions: [{ header: "Plan", question: "Which plan?", multiple: false, custom: true,
+    options: [{ label: "Short", description: "Use the shorter plan." }] }] }
+  const report = await studio.call("POST", `${base}/session`, { status: "waiting", waitingFor: "question", engine: "v2", observedAt: Date.now(), pending })
+  assert.equal(report.status, 200, summary(report))
+
+  async function status(includePendingDetail?: boolean, version?: string) {
+    const reply = await asOwner("POST", "/v1/remote-sessions/status", { threads: [{ commandId, version }], includePendingDetail })
+    assert.equal(reply.status, 200, summary(reply))
+    const [thread] = list(field(reply.body, "threads"))
+    assert.ok(thread)
+    return thread
+  }
+  const compact = await status()
+  assert.equal(compact.state, "waiting")
+  assert.equal(Object.hasOwn(compact, "pendingDetail"), false)
+  const version = text(compact.version, "version")
+  assert.deepEqual(await status(true), { ...compact, pendingDetail: pending })
+  for (const detail of [undefined, true]) {
+    assert.deepEqual(await status(detail, version), { ref: commandId, version, changed: false })
+  }
+  const bound = await asOwner("GET", "/v1/remote-sessions/bound?parentSessionId=ses_question_parent")
+  assert.equal(bound.status, 200, summary(bound))
+  const [session] = boundRemoteSessionsResponseSchema.parse(bound.body).sessions
+  assert.deepEqual(session?.status.pendingDetail, pending)
+  assert.equal(session.status.version, version)
+
+  const held = studio.call("GET", `${WORK}?waitMs=20000`)
+  const early = await Promise.race([held, new Promise<null>((resolve) => setTimeout(() => resolve(null), 150))])
+  assert.equal(early, null, "empty work call should still be held")
+  const start = performance.now()
+  const answer = asOwner("POST", "/v1/remote-sessions/answer", { sessionId, workspaceId: WORKSPACE, kind: "question", requestId: pending.requestId, answers: [["Short"]] })
+  const work = await held
+  const elapsed = Math.round(performance.now() - start)
+  t.diagnostic(`answer POST to runner work response: ${elapsed} ms`)
+  assert.ok(elapsed < 1_000, `answer POST to runner work response took ${elapsed} ms`)
+  assert.equal(work.status, 200, summary(work))
+  assert.equal(work.headers.get(WAIT_HEADER), "1")
+  const [item] = automationRunnerWorkResponseSchema.parse(work.body).items
+  assert.ok(item?.kind === "remote_session_request")
+  const request = `/v1/remote-session-requests/${item.requestId}`
+  const claimed = await studio.call("POST", `${request}/claim`, {})
+  assert.equal(claimed.status, 200, summary(claimed))
+  assert.equal(field(claimed.body, "assignment", "input", "requestId"), pending.requestId)
+  const complete = await studio.call("POST", `${request}/complete`, {
+    status: "done", outcome: { action: "answer", result: { requestId: pending.requestId, alreadyAnswered: false } },
+  })
+  assert.equal(complete.status, 200, summary(complete))
+  const answered = await answer
+  assert.equal(answered.status, 200, summary(answered))
 })

@@ -16,7 +16,7 @@ const INTERNAL_RESPONSE_HEADERS = new Set([
   "x-request-id",
   "x-vercel-id",
 ])
-const SAFE_X_RESPONSE_HEADERS = new Set(["x-content-type-options", "x-robots-tag", "x-audit-next-cursor", "x-audit-snapshot-at", "x-audit-resource-scope"])
+const SAFE_X_RESPONSE_HEADERS = new Set(["x-content-type-options", "x-robots-tag", "x-audit-next-cursor", "x-audit-snapshot-at", "x-audit-resource-scope", "x-openwork-work-wait"])
 
 function isInternalResponseHeader(name: string) {
   const normalized = name.toLowerCase()
