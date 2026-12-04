@@ -85,7 +85,7 @@ overrides:
   zod@<4.6.6: 4.6.6
   js-yaml@>=4.0.0 <4.3.2: 4.3.2
   katex@>=0.11.0 <0.18.2: 0.18.2
-  minimatch@>=9.0.0 <11.0.1: 11.0.1
+  minimatch@>=9.0.0 <11.0.9: 11.0.9
   nanoid@<3.3.18: 3.3.18
   nanoid@>=4.0.0 <5.1.16: 5.1.16
   node-abi@>=4.0.0 <4.43.0: 4.43.0
@@ -100,7 +100,9 @@ overrides:
   shell-quote@<1.11.0: 1.11.0
   socket.io-parser@>=4.0.0 <4.2.7: 4.2.7
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
-  tar@<7.5.22: 7.5.22
+  '@daytonaio/sdk@0.214.0>tar': 8.0.4
+  app-builder-lib@26.18.0>tar: 8.0.4
+  node-gyp@12.4.0>tar: 8.0.4
   tmp@>=0.2.0 <0.2.7: 0.2.7
   undici@>=6.0.0 <6.29.1: 6.29.1
   undici@>=7.0.0 <7.30.1: 7.30.1
@@ -110,10 +112,12 @@ overrides:
 
 patchedDependencies:
   '@better-auth/sso@1.7.7': c949a8c9335b88b8d3ee50d693aaff8a687182f3d6b1d079e5182a8dde955883
+  '@daytonaio/sdk@0.214.0': c5470ea2e1dc98c9e66ed4dc947eee483fd3f39cb26c256026a3f737869530d1
   '@modelcontextprotocol/client@2.3.1': 276c86ab47f7056638d00fa9f29759a9d3a60ac21635ceebe41f513414797476
   '@modelcontextprotocol/sdk': 9b32612a84a84cbc1bfe77dde0164b4a76bf6d36b589254aec8128c7d6e91745
   '@opencode/codemode@2.2.5': 84cfd171f579185b038d336ecfce1070af05ec638feea5b59a95562537f755d1
   deepmerge@4.3.1: 63c2ec2d0750f4ca9572b366693782a43346fd0a9fce7173bbaa0653a193df14
+  node-gyp@12.4.0: 56a28571485efffb98c3db6edaa5e8f30fddb517cc106c5d29dc16135b0a2311
 
 importers:
 
@@ -409,7 +413,7 @@ importers:
         specifier: ^3.2.1
         version: 3.3.1
       minimatch:
-        specifier: ^11.0.8
+        specifier: 11.0.9
         version: 11.0.9
       node-pty:
         specifier: npm:@lydell/node-pty@1.2.0-beta.12
@@ -534,7 +538,7 @@ importers:
         specifier: ^3.2.1
         version: 3.3.1
       minimatch:
-        specifier: ^11.0.8
+        specifier: 11.0.9
         version: 11.0.9
       undici:
         specifier: 6.29.1
@@ -1475,7 +1479,7 @@ importers:
     devDependencies:
       '@daytonaio/sdk':
         specifier: ^0.214.0
-        version: 0.214.0
+        version: 0.214.0(patch_hash=c5470ea2e1dc98c9e66ed4dc947eee483fd3f39cb26c256026a3f737869530d1)
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3
@@ -2165,7 +2169,7 @@ importers:
     dependencies:
       '@daytonaio/sdk':
         specifier: ^0.214.0
-        version: 0.214.0
+        version: 0.214.0(patch_hash=c5470ea2e1dc98c9e66ed4dc947eee483fd3f39cb26c256026a3f737869530d1)
       '@openwork/sandbox':
         specifier: workspace:*
         version: link:../sandbox
@@ -3533,13 +3537,6 @@ packages:
 
   '@ioredis/commands@2.0.0':
     resolution: {integrity: sha512-vrx0AE/T0h7cRZwfo1M39Cr+ZhZrkf0V8mQN75wucKCxCLD9l/VX6no3gFvrLqD1IlG/1LtzWovqEw3t0Vr9zg==}
-
-  '@isaacs/fs-minipass@4.0.1':
-    resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
-    engines: {node: '>=18.0.0'}
-
-  '@isaacs/nonrecursive-glob-match@1.0.1':
-    resolution: {integrity: sha512-rNKPuTXBacPpn5+CP+S3/UI6uq/0jHZjPpaBLaRE3blpgX+E+ZUIrGfViPvUjUnQG6W1+3OTFUiVRCjTffs2+Q==}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -7163,10 +7160,6 @@ packages:
     resolution: {integrity: sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw==}
     engines: {node: '>= 20.19.0'}
 
-  chownr@3.0.0:
-    resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
-    engines: {node: '>=18'}
-
   chrome-trace-event@1.0.4:
     resolution: {integrity: sha512-rNjApaLzuwaOTjCiT8lSDdGN1APCiqkChLMJxJPWLunPAt5fy8xgU9/jNOchV84wfIxrA0lRQB7oCT8jrn/wrQ==}
     engines: {node: '>=6.0'}
@@ -9543,10 +9536,6 @@ packages:
     resolution: {integrity: sha512-m/M3rpLnaouw6QSoKzylfw6Z1dnOwRM48idnZ7kc5ivRqBXANFQ8XqKCyQ/V+xqQ9Rg1L99j4WkZGVU9uT4L2w==}
     engines: {node: '>=22.0.0'}
 
-  minimatch@11.0.1:
-    resolution: {integrity: sha512-t+Vn6DX4wPCxS23y03C0uhF7S1jpi1GfqPrnlEipCJaA2ykiNbMkVlDutZtmvLfRcUN6R8AYVlzTsQrT4RZoLQ==}
-    engines: {node: 18 || 20 || >=22}
-
   minimatch@11.0.9:
     resolution: {integrity: sha512-KCFkfyjqerNlSstjlhIGNXIKZGA/6O4V4RlhZ+Dsr621SPPw0mzlypE9D9ZOoPiVefHID+j7/XuMMlqfD/F60Q==}
     engines: {node: 20 || >=22}
@@ -9619,10 +9608,6 @@ packages:
   minipass@7.1.3:
     resolution: {integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==}
     engines: {node: '>=16 || 14 >=14.17'}
-
-  minizlib@3.1.0:
-    resolution: {integrity: sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==}
-    engines: {node: '>= 18'}
 
   mkdirp@0.5.6:
     resolution: {integrity: sha512-FP+p8RB8OWpF3YZBCrP5gtADmtXApB5AMLn+vdyA+PyxCjrCs00mjyUozssO33cwDeT3wNGdLxJ5M//YqtHAJw==}
@@ -11057,9 +11042,9 @@ packages:
     resolution: {integrity: sha512-NHFiWnAbMJxNNpBwiO7jJVGDuqMxT9/oV8v57RR+fgBQShkJil5inGD8/xWy0hjLyHQyX1tu27QANhlz3KBqCg==}
     engines: {node: '>=6'}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
-    engines: {node: '>=18'}
+  tar@8.0.4:
+    resolution: {integrity: sha512-efl2GHJOnqAV5jVrxbM8T3KrLyCAdcwtqF7tJOEJAe1S8rUJSkGrPu6nSZLJP6/KE7U2hDpMcktnKLx3iPwcZQ==}
+    engines: {node: '>=22'}
 
   temp-file@3.4.0:
     resolution: {integrity: sha512-C5tjlC/HCtVUOi3KWVokd4vHVViOmGjtLwIh4MuzPo/nMYTV/p1urt3RnMz2IWXDdKEGJH3k5+KPxtqRsUYGtg==}
@@ -11657,10 +11642,6 @@ packages:
 
   yallist@4.0.0:
     resolution: {integrity: sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A==}
-
-  yallist@5.0.0:
-    resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
-    engines: {node: '>=18'}
 
   yaml@2.9.0:
     resolution: {integrity: sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==}
@@ -12526,7 +12507,7 @@ snapshots:
       - debug
       - supports-color
 
-  '@daytonaio/sdk@0.214.0':
+  '@daytonaio/sdk@0.214.0(patch_hash=c5470ea2e1dc98c9e66ed4dc947eee483fd3f39cb26c256026a3f737869530d1)':
     dependencies:
       '@aws-sdk/client-s3': 3.1168.0
       '@aws-sdk/lib-storage': 3.1168.0(@aws-sdk/client-s3@3.1168.0)
@@ -12551,7 +12532,7 @@ snapshots:
       pathe: 2.0.3
       shell-quote: 1.11.0
       socket.io-client: 4.8.3
-      tar: 7.5.22
+      tar: 8.0.4
       tslib: 2.8.1
       ws: 8.23.0
     transitivePeerDependencies:
@@ -12645,7 +12626,7 @@ snapshots:
       debug: 4.4.3
       node-abi: 4.43.0
       node-api-version: 0.2.1
-      node-gyp: 12.4.0
+      node-gyp: 12.4.0(patch_hash=56a28571485efffb98c3db6edaa5e8f30fddb517cc106c5d29dc16135b0a2311)
       read-binary-file-arch: 1.0.6
     transitivePeerDependencies:
       - supports-color
@@ -12656,7 +12637,7 @@ snapshots:
       debug: 4.4.3
       node-abi: 4.43.0
       node-api-version: 0.2.1
-      node-gyp: 12.4.0
+      node-gyp: 12.4.0(patch_hash=56a28571485efffb98c3db6edaa5e8f30fddb517cc106c5d29dc16135b0a2311)
       read-binary-file-arch: 1.0.6
     transitivePeerDependencies:
       - supports-color
@@ -12668,7 +12649,7 @@ snapshots:
       debug: 4.4.3
       dir-compare: 4.2.0
       fs-extra: 11.4.0
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       plist: 3.1.0
     transitivePeerDependencies:
       - supports-color
@@ -12809,7 +12790,7 @@ snapshots:
     dependencies:
       '@eslint/object-schema': 3.0.5
       debug: 4.4.3
-      minimatch: 11.0.1
+      minimatch: 11.0.9
     transitivePeerDependencies:
       - supports-color
 
@@ -13150,12 +13131,6 @@ snapshots:
       '@types/node': 25.6.0
 
   '@ioredis/commands@2.0.0': {}
-
-  '@isaacs/fs-minipass@4.0.1':
-    dependencies:
-      minipass: 7.1.3
-
-  '@isaacs/nonrecursive-glob-match@1.0.1': {}
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
@@ -15732,7 +15707,7 @@ snapshots:
   '@ts-morph/common@0.27.0':
     dependencies:
       fast-glob: 3.3.3
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       path-browserify: 1.0.1
 
   '@turbo/darwin-64@2.10.7':
@@ -16142,7 +16117,7 @@ snapshots:
       '@typescript-eslint/types': 8.71.0
       '@typescript-eslint/visitor-keys': 8.71.0
       debug: 4.4.3
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       semver: 7.8.5
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.4.5)
@@ -16157,7 +16132,7 @@ snapshots:
       '@typescript-eslint/types': 8.71.2
       '@typescript-eslint/visitor-keys': 8.71.2
       debug: 4.4.3
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       semver: 7.8.5
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.4.5)
@@ -16545,13 +16520,13 @@ snapshots:
       js-yaml: 4.3.2
       json5: 2.2.3
       lazy-val: 1.0.5
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       pkijs: 3.4.0
       plist: 3.1.0
       proper-lockfile: 4.1.2
       resedit: 1.7.2
       semver: 7.7.4
-      tar: 7.5.22
+      tar: 8.0.4
       temp-file: 3.4.0
       tiny-async-pool: 1.3.0
       unzipper: 0.12.5
@@ -16989,8 +16964,6 @@ snapshots:
   chokidar@5.0.0:
     dependencies:
       readdirp: 5.1.1
-
-  chownr@3.0.0: {}
 
   chrome-trace-event@1.0.4: {}
 
@@ -18136,7 +18109,7 @@ snapshots:
       imurmurhash: 0.1.4
       is-glob: 4.0.3
       json-stable-stringify-without-jsonify: 1.0.1
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       natural-compare: 1.4.0
       optionator: 0.9.4
     optionalDependencies:
@@ -18656,7 +18629,7 @@ snapshots:
 
   glob@14.0.2:
     dependencies:
-      minimatch: 11.0.1
+      minimatch: 11.0.9
       minipass: 7.1.3
       path-scurry: 3.0.0
 
@@ -19563,11 +19536,6 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  minimatch@11.0.1:
-    dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.0.1
-      brace-expansion: 5.0.12
-
   minimatch@11.0.9:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
@@ -19593,10 +19561,6 @@ snapshots:
       postcss: 8.5.23
 
   minipass@7.1.3: {}
-
-  minizlib@3.1.0:
-    dependencies:
-      minipass: 7.1.3
 
   mkdirp@0.5.6:
     dependencies:
@@ -19900,7 +19864,7 @@ snapshots:
       detect-libc: 2.1.2
     optional: true
 
-  node-gyp@12.4.0:
+  node-gyp@12.4.0(patch_hash=56a28571485efffb98c3db6edaa5e8f30fddb517cc106c5d29dc16135b0a2311):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
@@ -19908,7 +19872,7 @@ snapshots:
       nopt: 9.0.0
       proc-log: 6.1.0
       semver: 7.8.5
-      tar: 7.5.22
+      tar: 8.0.4
       tinyglobby: 0.2.17
       undici: 6.29.1
       which: 6.0.1
@@ -21432,13 +21396,7 @@ snapshots:
 
   tapable@2.3.4: {}
 
-  tar@7.5.22:
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0
-      yallist: 5.0.0
+  tar@8.0.4: {}
 
   temp-file@3.4.0:
     dependencies:
@@ -22083,8 +22041,6 @@ snapshots:
   yallist@3.1.1: {}
 
   yallist@4.0.0: {}
-
-  yallist@5.0.0: {}
 
   yaml@2.9.0: {}
 

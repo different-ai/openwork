@@ -110,7 +110,7 @@ overrides:
   # Only 9.x/10.x share v11's named-export API. 3.x and 5.x export a bare
   # function (require("minimatch")(...)), so forcing them onto 11 breaks
   # eslint 8, @electron/asar and spectral; they have no patched release.
-  "minimatch@>=9.0.0 <11.0.1": 11.0.1
+  "minimatch@>=9.0.0 <11.0.9": 11.0.9
   "nanoid@<3.3.18": 3.3.18
   "nanoid@>=4.0.0 <5.1.16": 5.1.16
   # @electron/rebuild requires node-abi >= 4.43.0 to recognize Electron 45 (ABI 150).
@@ -126,7 +126,9 @@ overrides:
   "shell-quote@<1.11.0": 1.11.0
   "socket.io-parser@>=4.0.0 <4.2.7": 4.2.7
   "source-map-js@>=1.0.0 <1.2.2": 1.2.2
-  "tar@<7.5.22": 7.5.22
+  "@daytonaio/sdk@0.214.0>tar": 8.0.4
+  "app-builder-lib@26.18.0>tar": 8.0.4
+  "node-gyp@12.4.0>tar": 8.0.4
   "tmp@>=0.2.0 <0.2.7": 0.2.7
   "undici@>=6.0.0 <6.29.1": 6.29.1
   "undici@>=7.0.0 <7.30.1": 7.30.1
@@ -157,7 +159,9 @@ allowBuilds:
   unrs-resolver: false
 patchedDependencies:
   '@better-auth/sso@1.7.7': patches/@better-auth__sso@1.7.7.patch
+  '@daytonaio/sdk@0.214.0': patches/@daytonaio__sdk@0.214.0.patch
   '@modelcontextprotocol/client@2.3.1': patches/@modelcontextprotocol__client@2.3.1.patch
   '@modelcontextprotocol/sdk': patches/@modelcontextprotocol__sdk.patch
   '@opencode/codemode@2.2.5': patches/@opencode__codemode@2.2.5.patch
   deepmerge@4.3.1: patches/deepmerge@4.3.1.patch
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
