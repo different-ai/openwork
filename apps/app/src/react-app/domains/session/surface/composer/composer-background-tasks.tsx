@@ -13,12 +13,12 @@ import type { BackgroundShell } from "@/react-app/domains/session/status/backgro
 
 export type ComposerBackgroundTask = { id: string; label: string; startedAt: number; kind: Exclude<RunningJob["kind"], "subagent"> }
 
-export function composerBackgroundTasks(shells: readonly BackgroundShell[], jobs: readonly RunningJob[]): ComposerBackgroundTask[] {
+export function composerBackgroundTasks(shells: readonly BackgroundShell[], jobs: readonly RunningJob[], settledShellIds: readonly string[] = []): ComposerBackgroundTask[] {
   const tasks = new Map<string, ComposerBackgroundTask>(shells.map(shell => [
     shell.id, { id: shell.id, label: shell.command, startedAt: shell.startedAt, kind: "shell" },
   ]))
   for (const job of jobs) {
-    if (job.kind === "subagent") continue
+    if (job.kind === "subagent" || (job.kind === "shell" && settledShellIds.includes(job.shellId))) continue
     const id = job.kind === "shell" ? job.shellId : job.id
     tasks.set(id, { id, label: job.label, startedAt: job.startedAt, kind: job.kind })
   }

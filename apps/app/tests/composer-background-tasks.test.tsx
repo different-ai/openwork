@@ -20,7 +20,7 @@ afterAll(() => {
   GlobalRegistrator.unregister()
 })
 
-const { ComposerBackgroundTasks } = await import("../src/react-app/domains/session/surface/composer/composer-background-tasks")
+const { ComposerBackgroundTasks, composerBackgroundTasks } = await import("../src/react-app/domains/session/surface/composer/composer-background-tasks")
 
 function shell(id: string, command: string, startedAt: number) {
   return { id, kind: "shell" as const, label: command, startedAt }
@@ -107,4 +107,12 @@ test("Stop is unavailable without V2 support and disabled while reconnecting", a
   expect(calls).toEqual([])
   await act(async () => mounted?.root.render(createElement(ComposerBackgroundTasks, { tasks: [shell("sh_1", "sleep 120", Date.now())], syncDegraded: false })))
   expect(container.querySelector("[data-background-task-stop]")).toBeNull()
+})
+
+test("a delayed jobs list cannot bring a finished shell back into the composer", () => {
+  const oldJobs = [
+    { kind: "shell" as const, id: "job_report", shellId: "sh_report", label: "export report", startedAt: 10 },
+    { kind: "shell" as const, id: "job_images", shellId: "sh_images", label: "resize images", startedAt: 20 },
+  ]
+  expect(composerBackgroundTasks([], oldJobs, ["sh_report"]).map(task => task.id)).toEqual(["sh_images"])
 })

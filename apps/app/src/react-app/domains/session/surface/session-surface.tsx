@@ -2191,6 +2191,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     retry: false,
     staleTime: Infinity,
     refetchOnMount: "always",
+    refetchInterval: query => query.state.data?.length ? 10_000 : false,
   });
   const runningJobs = jobsQuery.data ?? NO_RUNNING_JOBS;
   const subagentTrackerParts = useComposerSubagentParts(visibleMessages, props.workspaceId, {
@@ -2209,7 +2210,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     subagentTrackerParentActive,
   );
   const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
-  const runningShells = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]?.running);
+  const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
+  const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
     state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
@@ -2222,7 +2224,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     settled: !composerBusy && !error && !props.activePermission && !props.activeQuestion && queuedItems.length === 0,
     model: sessionModel.selectedModel,
   });
-  const backgroundTasks = useMemo(() => composerBackgroundTasks(backgroundShells, runningJobs), [backgroundShells, runningJobs]);
+  const backgroundTasks = useMemo(() => composerBackgroundTasks(backgroundShells, runningJobs, shellBook?.settled), [backgroundShells, runningJobs, shellBook?.settled]);
   const backgroundTasksShown = backgroundTasks.length > 0 && !archived;
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
     && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
