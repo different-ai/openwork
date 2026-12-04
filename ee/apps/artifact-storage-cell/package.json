@@ -6,7 +6,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:celld": "bash scripts/celld-contract.sh",
     "preflight:celld": "bash scripts/celld-preflight.sh",
-    "deploy:celld": "bash scripts/celld-deploy.sh"
+    "deploy:celld": "bash scripts/celld-deploy.sh",
+    "dev:workerd": "bash scripts/workerd-dev.sh",
+    "test:workerd": "bash scripts/workerd-contract.sh",
+    "preflight:workerd": "bash scripts/workerd-preflight.sh",
+    "deploy:workerd": "bash scripts/workerd-deploy.sh",
+    "test:cell-move": "bash scripts/cell-move-check.sh"
   },
   "dependencies": {
     "zod": "^4.6.6"

@@ -141,6 +141,39 @@ Worker is first served from a throwaway bucket prefix and checked, and the
 run ends only when every node has adopted it. A push that leaves the bundle
 unchanged writes nothing.
 
+### Run the same backend on workerd
+
+celld remains the default host. To run workerd 1.20261202.1 locally, set
+`WORKERD_BIN` and run `pnpm dev:workerd` from `ee/apps/artifact-storage-cell`.
+Set Den's `DEN_ARTIFACT_STORAGE_CELL_URL` to `http://127.0.0.1:8787` and
+`DEN_ARTIFACT_STORAGE_CELL_TOKEN` to the token in `.workerd/storage-token`
+in that package. Keep `DEN_ARTIFACT_STORAGE_BACKEND=celld` on **both** hosts:
+it names the HTTP contract and is pinned in existing registry rows. The
+`DEN_ARTIFACT_STORAGE_CELLD_URL` and `DEN_ARTIFACT_STORAGE_CELLD_TOKEN` aliases
+still work; their values must match if both spellings are set.
+
+On a fleet, the URL points to the private app listener and the token matches
+`ARTIFACT_STORAGE_TOKEN`. `preflight:workerd` checks a throwaway bucket prefix;
+`deploy:workerd` publishes to `CELL_HOST_BUCKET`. Each node needs the same
+cluster key and bucket credentials. Roll nodes after publishing: running
+nodes keep their old version. Acknowledged writes wait for the bucket. After a
+crash, another node can take about 20 seconds to serve that database. The
+reported `sizeBytes` includes SQLite overhead that differs between hosts;
+Den's quota counts encoded row data, not file size.
+
+Changing the URL does not migrate data. Stop Den's writes and background
+deletes, inventory the `<organizationId>/<appId>` cells, dry-run
+`cell-transfer copy`, copy, and verify before switching the URL and token.
+Keep the old fleet fenced. To go back after writes, stop Den, refresh the
+inventory, back up both sides, then copy back with `--replace` and verify.
+`cell-transfer export` makes a per-cell backup; restore with `import --in` and
+check with `verify --in`. Transfer needs its own credential and accepts up to
+64 MiB of uncompressed export text per cell. There is no live dual-write or
+automatic migration. The [Worker runbook](../../../ee/apps/artifact-storage-cell/README.md#run-on-workerd)
+has the commands, settings, and oversized-cell procedure. `test:workerd` runs
+the Den contract and restart checks; `test:cell-move` checks both directions
+and an archive restore against the real hosts.
+
 ## Not yet proven
 
 - celld (v0.6.3) is verified on one `celld dev` node with its local object
