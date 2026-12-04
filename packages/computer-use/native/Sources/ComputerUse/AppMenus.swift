@@ -28,6 +28,10 @@ enum MenuRules {
     static let leadingMenus = 2
     static let maxDepth = 3
     static let maxEntries = 250
+    /// How long a session keeps an app's menu shortcuts before reading them again.
+    static let shortcutsAge: TimeInterval = 30
+    /// How long one read of them may take: long enough for a busy app's full menu bar.
+    static let shortcutsDeadline: TimeInterval = 2
     static let blockedMenus: Set<String> = ["Window"]
     static let blockedPrefixes = ["Quit", "Close", "Hide", "Minimize", "Services", "Copy", "Cut", "Paste", "Log Out"]
     /// Recent documents need file approval, including when the caller supplies a
