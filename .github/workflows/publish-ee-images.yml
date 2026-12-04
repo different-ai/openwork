@@ -163,11 +163,9 @@ jobs:
 
       - name: Package chart
         if: ${{ steps.inputs.outputs.affected == 'true' && needs.artifact-version.outputs.chart_version != '' }}
-        run: |
-          helm package packaging/helm/openwork-ee \
-            --version "${{ needs.artifact-version.outputs.chart_version }}" \
-            --app-version "${{ needs.artifact-version.outputs.chart_version }}" \
-            --destination dist/charts
+        env:
+          CHART_VERSION: ${{ needs.artifact-version.outputs.chart_version }}
+        run: bash packaging/helm/openwork-ee/package.sh "$CHART_VERSION" dist/charts
 
       - name: Log in to GHCR for Helm
         if: ${{ steps.inputs.outputs.affected == 'true' && needs.artifact-version.outputs.publish == 'true' && needs.artifact-version.outputs.chart_version != '' }}

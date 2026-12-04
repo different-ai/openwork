@@ -18,6 +18,81 @@ See [Gateway configuration and stable contracts](../../../ee/apps/gateway/README
 - optional Ingress for web and API hosts
 - pre-install/pre-upgrade migration Job scaffold
 
+## Plan OpenWork on Differently
+
+The chart includes [stack.yaml](stack.yaml) for the Differently CLI. It describes
+Den with MySQL 8.4, optional Redis (required by the two-replica `production`
+profile), and the optional `mail`, `gateway`, `runner`, `workbot` and `computers`
+parts. The published **0.18.75** chart supports the Den database/cache setup.
+Its schema rejects `workbotDifferently`, and its runner template lacks the
+Differently connection. Use a release containing this description and matching
+Den, Gateway, runner and Workbot images before enabling computers. The source
+chart's `0.2.0` and appVersion `0.1.0` are development metadata.
+
+**Check the chart offline.** Use Helm and a Differently CLI with `chart check`
+from the [Differently pre-release branch](https://github.com/different-ai/differently/tree/pre-release).
+From the OpenWork repository root:
+
+```sh
+differently chart check packaging/helm/openwork-ee
+```
+
+This renders each profile with Den alone and again with all parts, using sample
+inputs. To check a release, pull the pinned OCI chart with `helm pull --untar`
+and run the same check on the extracted directory. The release job stamps the
+chart and image versions and generates the feature schema. The stack description
+permits same-release configuration changes. A cross-version database upgrade
+needs separate migration verification.
+
+**Plan in two stages.** Start with the
+[Differently stack example](https://github.com/different-ai/differently/blob/pre-release/examples/stacks/openwork/differently.yaml).
+Set the release to `oci://ghcr.io/different-ai/charts/openwork-ee`, pin the
+matching version, and remove the example's external `description` override so
+the CLI reads the packaged file. Check the setup file locally with
+`differently diff --offline -f differently.yaml`. With a target configured,
+`differently diff -f differently.yaml` compares the plan to the installation.
+
+1. Select `gateway` with Den. Supply the web address, bootstrap admin email,
+   MySQL connection or provisioning choice, and registry access for the chart
+   and private images. For a remote Redis supply a TLS `rediss://` connection.
+   Route the Gateway's public HTTPS hostname to `openwork-inference:8791`.
+   Set up the OpenWork organization in Den, connect a model to Gateway and grant
+   the intended member access. Record its actual `gwm_…` alias and protocol
+   (`anthropic`, `openai` or `openai-responses`).
+2. Keep the release and namespace. Select `[gateway, runner, workbot, computers]`.
+   Supply `runnerModel`, `runnerModelProtocol` and the **OpenWork** organization ID
+   (`openworkOrganization`, an `org_…` from Den). Under `needs.sandboxes`, name
+   the **Differently** organization and project, an approved Workbot desktop
+   template and the HTTPS API URL reachable by the runner. The project key
+   needs `sandboxes:read`, `sandboxes:write` and `sandboxes:exec`. Its eligible
+   pool needs exec, files and a browser endpoint. Provide RWO storage for the
+   runner and HTTPS routing for the Workbot host using `workbot.ingress.*` in
+   a stack values file or an existing ingress.
+
+For a stack named `openwork`, Differently supplies these existing Secret names
+to Helm. Only references go into chart values.
+
+| Chart value | Secret | Contents |
+| --- | --- | --- |
+| `secret.existingSecret` | `openwork` | Den database/cache connections, bootstrap, auth and encryption keys, and selected mail/Gateway credentials |
+| `headlessRunner.secret.existingSecret` | `openwork-runner` | Runner API token, Den callback token and resume grant encryption key |
+| `workbot.secret.existingSecret` | `openwork-workbot` | Workbot session secret |
+| `headlessRunner.differently.apiKeySecret` | `openwork-computers` | `HEADLESS_DIFFERENTLY_API_KEY`, the non-operator project key read only by the runner |
+
+The computers part sets the deployment-wide `workbotDifferently` lock for a
+single-organization installation. For a multi-organization pilot, clear the
+lock in the last values file (`config.features.workbotDifferently: ""`) and
+enable the feature for the selected organization in Den Admin. The runner
+checks that organization's ID and the key's project before creating a computer.
+
+A live check needs the released images, a migrated database, working TLS
+routes, a granted member model and a healthy template pool. Run the runner's
+`check:differently` with its deployment environment, then sign in as the member,
+get a model reply in a fresh Workbot conversation and open its computer. Verify
+the placement in the intended Differently project. See the
+[companion guide](companions.md) and
+[Differently integration guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/openwork.md).
+
 ## Gateway Compatibility (Chart 0.2.0)
 
 `gateway: {}` is intentionally sparse, with **no canonical defaults** that could

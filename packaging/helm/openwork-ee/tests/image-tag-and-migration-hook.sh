@@ -58,7 +58,9 @@ assert_not_contains "$default_rendered" ':latest"'
 
 # 2. Published shape: `helm package --version X --app-version X` pins images to X.
 published_version="0.99.123"
-helm package "$chart_dir" --version "$published_version" --app-version "$published_version" --destination "$tmp_dir" > /dev/null
+bash "$chart_dir/package.sh" "$published_version" "$tmp_dir" > /dev/null
+tar -xzOf "$tmp_dir/openwork-ee-$published_version.tgz" openwork-ee/stack.yaml |
+  ruby -ryaml -e 'abort "unexpected stack upgrade floor" unless YAML.safe_load(STDIN.read).dig("update", "from") == ">=" + ARGV.fetch(0)' "$published_version"
 published_rendered="$tmp_dir/published.yaml"
 helm template openwork-ee "$tmp_dir/openwork-ee-$published_version.tgz" --set inference.enabled=true > "$published_rendered"
 assert_all_image_tags "$published_rendered" "$published_version"

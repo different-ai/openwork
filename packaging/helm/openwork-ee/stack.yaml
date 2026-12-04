@@ -1,0 +1,165 @@
+release: openwork
+
+secret:
+  value: secret.existingSecret
+  keys:
+    DATABASE_URL: {need: database}
+    DATABASE_REDIS_URL: {need: cache}
+    BETTER_AUTH_SECRET: {generate: 32-bytes, rotate: restart}
+    DEN_DB_ENCRYPTION_KEY: {generate: 32-bytes, rotate: never}
+    DEN_INITIAL_ADMIN_BOOTSTRAP_CODE: {generate: 16-bytes, rotate: never}
+    DEN_MAINTENANCE_TOKEN: {generate: 32-bytes, rotate: restart}
+
+ingress:
+  class: ingress.className
+  annotations: ingress.annotations
+  tls: ingress.tls
+
+pullSecrets:
+  value: imagePullSecrets
+
+needs:
+  database: {type: mysql, version: "8.4"}
+  cache: {type: redis, optional: true}
+
+inputs:
+  address:
+    description: Public hostname for Den Web.
+    example: openwork.example.com
+  adminEmail:
+    description: Email of the first OpenWork administrator and organization owner.
+    example: admin@example.com
+
+addresses:
+  web: {}
+  api: {subdomain: api}
+
+values:
+  secret.create: false
+  # Keep the Gateway Service address below stable across Helm release names.
+  fullnameOverride: openwork
+  config.public.webOrigin: {address: web}
+  config.public.authCallbackUrl: {address: web}
+  config.public.apiOrigin: {address: api}
+  config.public.bootstrapAdminEmails: {input: adminEmail}
+  config.tenancy.ownerEmails: {input: adminEmail}
+  ingress.enabled: true
+  ingress.web.host: {address: web, field: host}
+  ingress.api.host: {address: api, field: host}
+
+profiles:
+  evaluation: {}
+  small: {}
+  production:
+    needs: [cache]
+    values:
+      denApi.replicaCount: 2
+      denWeb.replicaCount: 2
+
+parts:
+  mail:
+    description: The mail server (SMTP) that sends sign-in and invitation email.
+    inputs:
+      mailHost:
+        description: The mail server's host name.
+        example: smtp.example.com
+      mailPort:
+        description: The mail server's port, usually 587, or 465 when it takes TLS from the first byte.
+        example: "587"
+      mailUser:
+        description: The user name OpenWork signs in to the mail server with.
+        example: openwork
+      mailFrom:
+        description: The address the email comes from.
+        example: openwork@example.com
+      mailSecure:
+        description: Say "true" when the server takes TLS from the first byte (port 465). Left out, the connection upgrades with STARTTLS.
+        example: "false"
+        optional: true
+    keys:
+      SMTP_HOST: {input: mailHost}
+      SMTP_PORT: {input: mailPort}
+      SMTP_USER: {input: mailUser}
+      EMAIL_FROM: {input: mailFrom}
+      SMTP_SECURE: {input: mailSecure}
+      SMTP_PASS: {description: The password of the mail server.}
+
+  gateway:
+    description: The model gateway. Route its public hostname to openwork-inference on port 8791.
+    addresses:
+      models: {subdomain: models}
+    values:
+      gateway.enabled: true
+      config.internal.gatewayProxyBaseUrl: http://openwork-inference:8791
+      config.public.gatewayPublicBaseUrl: {address: models}
+      gateway.admin.enabled: true
+      gateway.webhook.enabled: true
+    keys:
+      INFERENCE_ADMIN_TOKEN: {generate: 32-bytes, rotate: restart}
+      INFERENCE_WEBHOOK_SECRET: {generate: 32-bytes, rotate: restart}
+
+  runner:
+    description: The headless runner, which runs agents for members.
+    requires: [gateway]
+    inputs:
+      runnerModel:
+        description: Gateway wire alias (gwm_...) of a connected model the member can use.
+        example: gwm_01j0000000000000000000000a_01j0000000000000000000000b_01j0000000000000000000000c
+      runnerModelProtocol:
+        description: Protocol of the connected model (anthropic, openai or openai-responses).
+        example: anthropic
+    values:
+      headlessRunner.enabled: true
+      headlessRunner.persistence.enabled: true
+      headlessRunner.model.alias: {input: runnerModel}
+      headlessRunner.model.protocol: {input: runnerModelProtocol}
+    secrets:
+      runner:
+        value: headlessRunner.secret.existingSecret
+        keys:
+          HEADLESS_API_TOKEN: {generate: 32-bytes, rotate: restart}
+          HEADLESS_DEN_CALLBACK_TOKEN: {generate: 32-bytes, rotate: restart}
+          HEADLESS_GRANT_KEY: {generate: 32-bytes, rotate: never}
+
+  workbot:
+    description: The Workbot web service. Provide HTTPS routing for its public hostname.
+    requires: [runner]
+    addresses:
+      workbot: {subdomain: workbot}
+    values:
+      workbot.enabled: true
+      workbot.publicUrl: {address: workbot}
+    secrets:
+      workbot:
+        value: workbot.secret.existingSecret
+        keys:
+          WORKBOT_SESSION_SECRET: {generate: 32-bytes, rotate: restart}
+
+  computers:
+    description: Workbot computers for one OpenWork organization using a dedicated Differently project.
+    requires: [workbot]
+    needs:
+      sandboxes: {type: sandboxes}
+    inputs:
+      openworkOrganization:
+        description: The OpenWork organization ID (org_...) from Den Admin.
+        example: org_01j00000000000000000000000
+    values:
+      # Deployment-wide operator lock for a single-organization installation.
+      config.features.workbotDifferently: "true"
+      headlessRunner.differently.url: {need: sandboxes, field: url}
+      headlessRunner.differently.projectId: {need: sandboxes, field: project}
+      headlessRunner.differently.template: {need: sandboxes, field: template}
+      headlessRunner.differently.organizationId: {input: openworkOrganization}
+    secrets:
+      computers:
+        value: headlessRunner.differently.apiKeySecret
+        keys:
+          HEADLESS_DIFFERENTLY_API_KEY: {need: sandboxes, field: key}
+
+update:
+  # The release package stamps its own version here for same-version changes.
+  from: ">=0.2.0"
+  migration:
+    rolling: false
+    reversible: false
