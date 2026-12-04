@@ -320,6 +320,8 @@ jobs:
           pnpm --filter openwork-server build
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test macOS installer notarization and updater metadata
+        run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
       # The native quit-hook contract needs the lockfile-installed electron-updater.

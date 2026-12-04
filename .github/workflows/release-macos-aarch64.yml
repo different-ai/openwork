@@ -751,6 +751,10 @@ jobs:
             ${{ matrix.electron_args }} \
             --publish never
 
+      - name: Verify stapled macOS installer
+        if: matrix.os_type == 'macos'
+        run: bash scripts/release/verify-macos-dmg.sh apps/desktop/dist-electron
+
       - name: Package Electron (Linux)
         if: matrix.os_type == 'linux'
         run: |

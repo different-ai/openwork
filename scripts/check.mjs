@@ -23,8 +23,8 @@ export const CHECKS = [
   },
   {
     name: "desktop-packaging-order",
-    command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs"],
-    fix: "Build the embedded server's runtime dependencies before staging them for packaging.",
+    command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs", "apps/desktop/scripts/electron-notarize-dmg.test.mjs"],
+    fix: "Build runtime dependencies before staging them and refresh macOS updater metadata after DMG stapling.",
   },
   {
     name: "desktop-electron",
