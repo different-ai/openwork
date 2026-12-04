@@ -228,14 +228,19 @@ async function columnExists(executor: Executor, table: string, column: string) {
   return rows.length > 0
 }
 
-async function ensureManagedOpencodeConfigIndexes(executor: Executor) {
+function isDuplicateKeyName(error: unknown) {
+  return typeof error === "object" && error !== null &&
+    (("errno" in error && error.errno === 1061) || ("code" in error && error.code === "ER_DUP_KEYNAME"))
+}
+
+export async function ensureManagedOpencodeConfigIndexes(executor: Executor) {
   // 0235 originally ran separate index DDL. A retry can find either table
   // already present, in which case its guarded CREATE cannot add the index.
   for (const table of ["managed_opencode_config_assignment", "managed_opencode_config_delivery"]) {
     if (!(await tableExists(executor, table)) || !(await columnExists(executor, table, "config_id"))) continue
 
     const index = `${table}_config`
-    const rows = await executor.query(
+    const readIndex = () => executor.query(
       `SELECT non_unique AS non_unique, column_name AS column_name, sub_part AS sub_part,
               index_type AS index_type, collation AS direction, is_visible AS visible
        FROM information_schema.STATISTICS
@@ -243,8 +248,17 @@ async function ensureManagedOpencodeConfigIndexes(executor: Executor) {
        ORDER BY seq_in_index`,
       [table, index],
     )
+    let rows = await readIndex()
     if (rows.length === 0) {
-      await runDdl(executor, `CREATE INDEX ${quoteIdentifier(index)} ON ${quoteIdentifier(table)} (\`config_id\`)`)
+      try {
+        await runDdl(executor, `CREATE INDEX ${quoteIdentifier(index)} ON ${quoteIdentifier(table)} (\`config_id\`)`)
+      } catch (error) {
+        if (!isDuplicateKeyName(error)) throw error
+        rows = await readIndex()
+        if (rows.length === 0) throw error
+      }
+    }
+    if (rows.length === 0) {
       console.log(`[den-db] ${table}.config_id index created`)
       continue
     }

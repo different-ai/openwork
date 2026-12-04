@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -70,6 +70,13 @@ test("0235 retry through packaged bootstrap on disposable MySQL", { skip: !datab
   assert.ok(databaseUrl)
   const config = localConnectionConfig(databaseUrl)
   assert.match(config.database ?? "", /^exp_/)
+  // Bootstrap reads the packaged SQL; an old dist copy can otherwise make this test pass against stale code.
+  const sourceSql = new URL("../drizzle/0235_managed_opencode_config.sql", import.meta.url)
+  const packagedSql = new URL("../dist/drizzle/0235_managed_opencode_config.sql", import.meta.url)
+  assert.ok(
+    existsSync(packagedSql) && readFileSync(packagedSql).equals(readFileSync(sourceSql)),
+    "Packaged 0235 SQL is missing or differs from source; run pnpm --filter @openwork-ee/den-db build before this test.",
+  )
   const { migrations, journal } = loadUpgradePlan(fileURLToPath(new URL("../dist/drizzle", import.meta.url)))
   const index0235 = journal.entries.findIndex((entry) => entry.tag === "0235_managed_opencode_config")
   assert.equal(journal.entries[index0235 - 1]?.tag, "0234_personal_agent_slack_channel")
@@ -128,7 +135,7 @@ test("0235 retry through packaged bootstrap on disposable MySQL", { skip: !datab
 
   try {
     const [server] = await admin.query<mysql.RowDataPacket[]>("SELECT VERSION() AS version, @@version_compile_os AS os, @@lower_case_table_names AS case_mode")
-    assert.match(String(server[0]?.version), /^8\.4\./)
+    assert.match(String(server[0]?.version), /^8\.(0\.(1[6-9]|[2-9]\d)|4\.)/)
     assert.equal(Number(server[0]?.case_mode), 0)
     t.diagnostic(`MySQL ${server[0]?.version}; ${server[0]?.os}; expected ledger tip: ${expected.length} receipts, ${expected.at(-1)?.created_at}`)
 
