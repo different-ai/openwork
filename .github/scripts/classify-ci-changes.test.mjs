@@ -23,6 +23,22 @@ test("PRs run the Den API auth tests only when Den API inputs change", () => {
   assert.deepEqual(quick([{ filename: landing, previous_filename: backend, status: "renamed" }]), { den_quick: true });
 });
 
+test("migration changes select the required Den job, which lints against a shallow checkout base", () => {
+  for (const path of [
+    "ee/packages/den-db/drizzle/0252_example.sql",
+    "ee/packages/den-db/drizzle/meta/_journal.json",
+    "ee/packages/den-db/scripts/lint-migrations.ts",
+    "ee/packages/den-db/test/migration-hygiene-cli.test.ts",
+    ".github/workflows/quick-check.yml",
+  ]) assert.deepEqual(quick([modified(path)]), { den_quick: true }, path);
+  const den = job("den-quick", quickCheck);
+  assert.match(den, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);
+  assert.match(den, /git fetch --no-tags --depth=1 origin "\$BASE_SHA"\n +DEN_DB_MIGRATION_BASE="\$BASE_SHA" pnpm --filter @openwork-ee\/den-db migrations:lint/);
+  assert.match(den, /pnpm --filter @openwork-ee\/den-db exec tsx --test 'test\/migration-hygiene\*\.test\.ts'/);
+  const manual = readFileSync(new URL("../workflows/den-db-check.yml", import.meta.url), "utf8");
+  assert.match(triggers(manual), /\non:\n  workflow_dispatch:\n\n/);
+});
+
 test("the Den API auth tests follow every file they read", () => {
   const dir = new URL("../../ee/apps/den-api/test/api/", import.meta.url);
   const repo = new URL("../../", import.meta.url);
