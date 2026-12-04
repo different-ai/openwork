@@ -215,7 +215,10 @@ jobs:
       - name: Install celld
         run: |
           set -euo pipefail
-          curl -fsSL https://celld.dev/install.sh | sh
+          # Install the pinned release itself: celld.dev/install.sh now redirects to another site's home page.
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/denoland/celld/releases/download/${CELLD_VERSION}/celld-$(uname -m)-unknown-linux-gnu.gz" | gunzip > "$HOME/.local/bin/celld"
+          chmod +x "$HOME/.local/bin/celld"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/celld" --version
 

@@ -130,6 +130,11 @@ test("deployment scope gates retain repository, environment and authentication c
   const pin = /^      CELLD_VERSION: (v[0-9.]+)$/m;
   assert.ok(runner.match(pin)?.[1]);
   assert.equal(storage.match(pin)?.[1], runner.match(pin)[1]);
+  // Both deploys install that pinned release, never whatever an install script serves today.
+  for (const workflow of [runner, storage]) {
+    assert.match(workflow, /releases\/download\/\$\{CELLD_VERSION\}\/celld-/);
+    assert.doesNotMatch(workflow, /install\.sh \| sh/);
+  }
   // The fleet is written only by a bundle that differs from the live one and passed its preflight.
   for (const step of ["Preflight on a throwaway prefix", "Deploy to the fleet", "Wait for every node to adopt it"]) {
     assert.ok(storage.includes(`      - name: ${step}\n        id: `), step);
