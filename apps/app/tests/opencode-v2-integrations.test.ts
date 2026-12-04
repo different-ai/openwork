@@ -76,8 +76,8 @@ test("native credential discovery retains direct and mounted targets and scopes 
   const direct = createClientV2("http://localhost:4096", directory, { token: "selected-token" });
   expect(root.forProviderWorkspace(null)).toBeNull();
   expect(mounted.forProviderWorkspace("another")).toBeNull();
-  expect(mounted.forProviderWorkspace(null)).toBe(mounted.integration);
-  expect(direct.forProviderWorkspace(null)).toBe(direct.integration);
+  expect(mounted.forProviderWorkspace(null)?.client).toBe(mounted);
+  expect(direct.forProviderWorkspace(null)?.client).toBe(direct);
   expect(fetch).not.toHaveBeenCalled();
-  expect((await root.forProviderWorkspace("selected space")?.list())?.data).toHaveLength(1);
+  expect((await root.forProviderWorkspace("selected space")?.integration.list())?.data).toHaveLength(1);
 });

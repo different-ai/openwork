@@ -421,9 +421,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     workspaceId: (options.nativeWorkspaceId ? options.nativeWorkspaceId() : options.runtimeWorkspaceId())?.trim() || null,
   });
   const requireProviderIntegration = (client: ReturnType<typeof createClientV2>) => {
-    const integration = client.forProviderWorkspace(nativeTarget().workspaceId);
-    if (!integration) throw new Error("Choose a workspace to connect or disconnect a provider.");
-    return integration;
+    const target = client.forProviderWorkspace(nativeTarget().workspaceId);
+    if (!target) throw new Error("Choose a workspace to connect or disconnect a provider.");
+    return target.integration;
   };
   const nativeContext = () => {
     const target = nativeTarget();
@@ -1675,12 +1675,12 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     return merged;
   };
 
-  const loadProviderCatalog = async (client: Client) => {
+  const loadProviderCatalog = async (client: Client, baseUrl = options.providerBaseUrl()) => {
     try {
       const catalog = filterProviderList(
         await ensureProviderCatalogQuery(getReactQueryClient(), {
           client,
-          baseUrl: options.providerBaseUrl(),
+          baseUrl,
           directory: options.selectedWorkspaceRoot(),
         }),
         options.disabledProviders(),
@@ -1916,9 +1916,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     try {
       if (c) {
         if (isOpencodeV2Client(c)) {
-          const integration = c.forProviderWorkspace(nativeTarget().workspaceId);
-          if (integration) {
-            const [items] = await Promise.all([integration.list().then(unwrap), loadProviderCatalog(c)]);
+          const target = c.forProviderWorkspace(nativeTarget().workspaceId);
+          if (target) {
+            const [items] = await Promise.all([target.integration.list().then(unwrap), loadProviderCatalog(target.client, target.baseUrl)]);
             methods = buildProviderAuthMethods(integrationMethods(items, t("providers.api_key_label")), getProviderAuthProviders(), true);
           }
         } else {
@@ -2041,13 +2041,24 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     },
     isCurrent = () => !disposed,
   ) {
-    const c = options.client();
-    if (!c || !isCurrent()) return null;
+    const initialClient = options.client();
+    if (!initialClient || !isCurrent()) return null;
     const generation = ++providerRefreshGeneration;
     const baseUrl = options.providerBaseUrl();
     const directory = options.selectedWorkspaceRoot();
+    const workspaceId = nativeTarget().workspaceId;
+    const scopeClient = (client: Client) => isOpencodeV2Client(client)
+      ? client.forProviderWorkspace(workspaceId)
+      : { client, baseUrl };
+    const initialTarget = scopeClient(initialClient);
+    if (!initialTarget) return null;
+    const currentTarget = () => {
+      const active = options.client() ?? initialClient;
+      return active === initialClient ? initialTarget : scopeClient(active);
+    };
     const isRefreshCurrent = () => !disposed && isCurrent()
       && generation === providerRefreshGeneration
+      && workspaceId === nativeTarget().workspaceId
       && baseUrl === options.providerBaseUrl()
       && directory === options.selectedWorkspaceRoot();
     const force = Boolean(optionsArg?.dispose || optionsArg?.force || state.providerLoadState.error);
@@ -2096,23 +2107,25 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
 
         if (!reloaded) {
           try {
-            unwrap(await c.instance.dispose());
+            unwrap(await initialTarget.client.instance.dispose());
           } catch {
           }
         }
       }
 
       try {
-        await waitForHealthy(options.client() ?? c, { timeoutMs: 8000, pollMs: 250 });
+        const target = currentTarget();
+        if (target && isRefreshCurrent()) await waitForHealthy(target.client, { timeoutMs: 8000, pollMs: 250 });
       } catch {
       }
     }
 
     if (!isRefreshCurrent()) return null;
-    const activeClient = options.client() ?? c;
+    const target = currentTarget();
+    if (!target) return null;
     try {
       const disabledProviders = await readManagedDisabledProviders({
-        opencodeClient: activeClient,
+        opencodeClient: target.client,
         openworkClient: options.openworkServer.getSnapshot().openworkServerClient,
         workspaceId: options.runtimeWorkspaceId(),
         workspaceType: options.selectedWorkspaceDisplay().workspaceType,
@@ -2120,8 +2133,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       if (!isRefreshCurrent()) return null;
       const updated = filterProviderList(
         await ensureProviderListQuery(getReactQueryClient(), {
-          client: activeClient,
-          baseUrl,
+          client: target.client,
+          baseUrl: target.baseUrl,
           directory,
           force,
         }),

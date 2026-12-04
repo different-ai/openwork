@@ -165,6 +165,7 @@ test("disconnecting a saved key preserves an OpenAI model still available throug
     const request = input instanceof Request ? input : new Request(input, init);
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
+    if (path.startsWith("/opencode2/")) return Response.json({ code: "not_found" }, { status: 404 });
     if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.3", pid: 1 } });
     if (path.endsWith("/api/integration/openai/connections")) return new Response(null, { status: 204 });
     if (path.endsWith("/api/model")) return Response.json({ data: [{ providerID: "openai", id: "example" }] });
@@ -174,6 +175,8 @@ test("disconnecting a saved key preserves an OpenAI model still available throug
   try {
     expect(await store.disconnectProvider("openai")).toContain("still reports it as connected");
     expect(requests).toContain("DELETE /workspace/workspace/opencode2/api/integration/openai/connections");
+    expect(requests).toContain("GET /workspace/workspace/opencode2/api/model");
+    expect(requests.some(route => route.includes(" /opencode2/"))).toBe(false);
     expect(requests).not.toContain("POST /workspace/workspace/runtime-config/disabled-providers");
   } finally {
     store.dispose();

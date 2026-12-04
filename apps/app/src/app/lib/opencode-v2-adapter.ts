@@ -3367,13 +3367,15 @@ export function createClientV2(
       mutation(integrationRequest("DELETE", integrationPath(ref) + "/connections", undefined, options)),
   };
 
-  const forProviderWorkspace = (workspaceID: string | null): typeof integration | null => {
-    if (!isOpencodeV2BaseUrl(baseUrl)) return integration;
+  const providerTarget = { client: compatibilityClient, baseUrl, integration };
+  const forProviderWorkspace = (workspaceID: string | null): typeof providerTarget | null => {
+    if (!isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
     const mountedWorkspace = parseOpenworkWorkspaceIdFromUrl(baseUrl);
-    if (mountedWorkspace) return !workspaceID || workspaceID === mountedWorkspace ? integration : null;
+    if (mountedWorkspace) return !workspaceID || workspaceID === mountedWorkspace ? providerTarget : null;
     if (!workspaceID) return null;
     const mount = baseUrl.replace(/\/opencode2$/, "/workspace/" + encodeURIComponent(workspaceID) + "/opencode2");
-    return createClientV2(mount, directory, auth).integration;
+    const scoped = createClientV2(mount, directory, auth);
+    return { client: scoped, baseUrl: mount, integration: scoped.integration };
   };
 
   const client = Object.assign(compatibilityClient, {
