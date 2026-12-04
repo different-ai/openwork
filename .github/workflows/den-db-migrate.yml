@@ -254,6 +254,8 @@ jobs:
             run_with_ddl_retry pnpm --filter @openwork-ee/den-db db:baseline -- --yes $extra
           fi
 
+      # Use the same definition checks as Helm bootstrap for pending additive DDL.
+      # The workflow concurrency group serializes the Cloud migration writer.
       - name: Apply migrations
         if: >-
           (steps.pending.outputs.pending == 'true' || github.event_name == 'workflow_dispatch') &&

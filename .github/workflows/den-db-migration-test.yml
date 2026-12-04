@@ -57,6 +57,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, closed]
     paths:
       - "ee/packages/den-db/drizzle/**"
+      - "ee/packages/den-db/src/resumable-*.ts"
+      - "ee/packages/den-db/scripts/migrate-cloud.ts"
+      - "ee/packages/den-db/src/drizzle-db-credentials.ts"
+      - "ee/packages/den-db/package.json"
       - ".github/workflows/den-db-migration-test.yml"
       - "scripts/dry-run-branch-guard.sh"
       - "scripts/dry-run-branch-guard.test.sh"
