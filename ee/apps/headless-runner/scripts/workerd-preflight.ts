@@ -17,6 +17,8 @@ const root = await mkdtemp(join(tmpdir(), "runner-preflight-"))
 const bucket = `${process.env.CELL_HOST_BUCKET.replace(/\/$/, "")}/preflight-${crypto.randomUUID()}`
 const host = join(import.meta.dirname, "../node_modules/.bin/cell-host")
 const tsx = join(import.meta.dirname, "../node_modules/.bin/tsx")
+const { WORKERD_CLUSTER_KEY_FILE: _unused, ...inherited } = process.env
+const nodeEnv = { ...inherited, WORKERD_CLUSTER_KEY: crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "") }
 const controller = new AbortController()
 const abort = () => controller.abort()
 process.once("SIGTERM", abort)
@@ -39,7 +41,7 @@ async function address() {
 async function start(label: string) {
   const listen = await address()
   const cluster = await address()
-  node = spawn(host, ["node", "--service", config.name, "--bucket", bucket, "--listen", listen, "--cluster-addr", cluster, "--data-dir", join(root, label), "--outbound", values.outbound], { stdio: "inherit" })
+  node = spawn(host, ["node", "--service", config.name, "--bucket", bucket, "--listen", listen, "--cluster-addr", cluster, "--data-dir", join(root, label), "--outbound", values.outbound], { env: nodeEnv, stdio: "inherit" })
   await Promise.race([
     run(host, ["ready", "--cluster-addr", cluster, "--url", `http://${listen}`]),
     once(node, "exit").then(([code]) => { throw new Error(`preflight node exited (${code})`) }),
