@@ -93,6 +93,15 @@ export function consistentToken(token, neutral, legacy) {
     throw Error("Artifact service and Den must have the same storage bearer; check both Den token spellings")
   return token
 }
+export async function artifactFleetToken(token, readDenVariable) {
+  const workerd = await readDenVariable("DEN_ARTIFACT_STORAGE_WORKERD_TOKEN")
+  if (workerd) {
+    if (typeof token !== "string" || token.length < 24 || token !== workerd)
+      throw Error("Artifact service bearer does not match DEN_ARTIFACT_STORAGE_WORKERD_TOKEN")
+    return token
+  }
+  return consistentToken(token, await readDenVariable("DEN_ARTIFACT_STORAGE_CELL_TOKEN"), await readDenVariable("DEN_ARTIFACT_STORAGE_CELLD_TOKEN"))
+}
 async function maybe(client, key) {
   try {
     return await client.getJson(key)
@@ -125,11 +134,7 @@ async function main(command) {
       throw Error("Render service points at a different workerd bucket or app URL")
     if (fleet === "artifact") {
       const den = serviceId("DEN_RENDER_SERVICE_ID")
-      const token = consistentToken(
-        await variable(service, "ARTIFACT_STORAGE_TOKEN"),
-        await variable(den, "DEN_ARTIFACT_STORAGE_CELL_TOKEN"),
-        await variable(den, "DEN_ARTIFACT_STORAGE_CELLD_TOKEN"),
-      )
+      const token = await artifactFleetToken(await variable(service, "ARTIFACT_STORAGE_TOKEN"), (key) => variable(den, key))
       await writeFile(join(required("RUNNER_TEMP"), "storage-token"), token, { flag: "wx", mode: 0o600 })
     }
     return

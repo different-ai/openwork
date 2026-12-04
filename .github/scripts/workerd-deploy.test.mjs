@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { baseFor, selected, verifyRestart, consistentToken, pinnedBuild, checkServingLogs } from "./workerd-deploy.mjs"
+import { baseFor, selected, verifyRestart, consistentToken, artifactFleetToken, pinnedBuild, checkServingLogs } from "./workerd-deploy.mjs"
 import { fleetBucket, origin } from "./workerd-ops.mjs"
 const version = "a".repeat(64),
   commit = "b".repeat(40),
@@ -81,4 +81,26 @@ test("Render build and both Den token spellings must agree before publication", 
   assert.equal(consistentToken(token, undefined, token), token)
   assert.throws(() => consistentToken(token, token, token + "x"))
   assert.throws(() => consistentToken(token, null, null))
+})
+
+test("a dedicated workerd bearer must match even if the service matches Den's primary bearer", async () => {
+  const secondary = "secondary".repeat(3)
+  const primary = "primary".repeat(4)
+  const read = async (key) => {
+    assert.equal(key, "DEN_ARTIFACT_STORAGE_WORKERD_TOKEN")
+    return secondary
+  }
+  assert.equal(await artifactFleetToken(secondary, read), secondary)
+  await assert.rejects(artifactFleetToken(primary, read), /does not match DEN_ARTIFACT_STORAGE_WORKERD_TOKEN/u)
+  await assert.rejects(artifactFleetToken("short", async () => "short"))
+})
+
+test("without a dedicated bearer the workerd fleet still checks Den's primary token spellings", async () => {
+  const primary = "primary".repeat(4)
+  const read = (settings) => (key) => settings[key]
+  for (const key of ["DEN_ARTIFACT_STORAGE_CELL_TOKEN", "DEN_ARTIFACT_STORAGE_CELLD_TOKEN"]) {
+    assert.equal(await artifactFleetToken(primary, read({ [key]: primary })), primary)
+  }
+  await assert.rejects(artifactFleetToken(primary, read({})))
+  await assert.rejects(artifactFleetToken(primary, read({ DEN_ARTIFACT_STORAGE_CELL_TOKEN: primary, DEN_ARTIFACT_STORAGE_CELLD_TOKEN: "different" })))
 })

@@ -68,7 +68,7 @@ jobs:
         if: inputs.operation == 'publish'
         run: |
           node .github/scripts/workerd-deploy.mjs paths
-      - name: Check fleet identity, build pin and Den bearer
+      - name: Check fleet identity, build pin and Den's bearer for the workerd host
         env:
           RENDER_API_KEY: ${{ secrets.WORKERD_RENDER_API_KEY }}
           DEN_RENDER_SERVICE_ID: ${{ vars.WORKERD_DEN_SERVICE_ID }}
