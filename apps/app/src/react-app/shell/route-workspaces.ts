@@ -66,7 +66,14 @@ export async function createRouteSessionOnEngine(
   directory?: string,
   link?: SessionLink,
 ): Promise<{ session: Session; endpoint: ResolvedWorkspaceEndpoint }> {
-  const native = await routeSessionEndpoint(endpoint);
+  return createRouteSessionAtEndpoint(await routeSessionEndpoint(endpoint), directory, link);
+}
+
+export async function createRouteSessionAtEndpoint(
+  native: ResolvedWorkspaceEndpoint,
+  directory?: string,
+  link?: SessionLink,
+): Promise<{ session: Session; endpoint: ResolvedWorkspaceEndpoint }> {
   if (isOpencodeV2BaseUrl(native.opencodeBaseUrl)) {
     const client = createClientV2(native.opencodeBaseUrl, directory, { token: native.token });
     return { session: unwrap(await client.session.create({ directory, ...(link ? { link } : {}) })), endpoint: native };
