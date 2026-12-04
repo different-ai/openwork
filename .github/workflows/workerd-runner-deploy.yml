@@ -1,0 +1,170 @@
+# Publish the headless-runner bundle to its workerd fleet; publication alone is not a rollout.
+# Run verify only after restarting every node one at a time and checking each node's readiness.
+name: Publish or verify workerd headless-runner
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Publish a new version or verify a completed rolling restart
+        type: choice
+        options: [publish, verify]
+        required: true
+      rolled_version:
+        description: 'Verify only: digest whose nodes you individually restarted and checked'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: workerd-runner-deploy
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: workerd-production
+    timeout-minutes: 45
+    env:
+      FLEET: runner
+      WORKERD_VERSION: 1.20261202.1
+      CELL_HOST_BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
+      FLEET_URL: ${{ vars.WORKERD_RUNNER_URL }}
+      RENDER_SERVICE_ID: ${{ vars.WORKERD_RUNNER_SERVICE_ID }}
+      ROLLED_VERSION: ${{ inputs.rolled_version }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_ENDPOINT_URL: ${{ vars.WORKERD_AWS_ENDPOINT_URL }}
+      AWS_REGION: ${{ vars.WORKERD_AWS_REGION }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.22.1
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.4.0
+      - name: Install and check the pinned Linux x86-64 workerd
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          dir="$RUNNER_TEMP/workerd-bin"
+          mkdir -m 700 "$dir"
+          curl --proto '=https' -fsSL "https://github.com/cloudflare/workerd/releases/download/v${WORKERD_VERSION}/workerd-linux-64.gz" -o "$dir/workerd.gz"
+          # GitHub's release asset digest covers the gzip, not the executable inside it.
+          echo "a018d27096bb20770b3bef24dfd4d9e6d8cca3859390423b7353e4946af5c3e5  $dir/workerd.gz" | sha256sum -c -
+          gunzip -c "$dir/workerd.gz" > "$dir/workerd"
+          chmod 700 "$dir/workerd"
+          test "$("$dir/workerd" --version)" = 'workerd 2026-12-02'
+          echo "WORKERD_BIN=$dir/workerd" >> "$GITHUB_ENV"
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile --filter "@openwork-ee/headless-runner..."
+      - name: Build runner dependencies
+        run: |
+          pnpm --filter "@openwork-ee/headless-runner^..." --if-present run build
+      - name: Check the host and workflow tools
+        if: inputs.operation == 'publish'
+        run: |
+          pnpm --filter @openwork-ee/cell-host test
+          node --test .github/scripts/workerd-*.test.mjs
+      - name: Reserve the disposable preflight prefix
+        id: paths
+        if: inputs.operation == 'publish'
+        run: |
+          node .github/scripts/workerd-deploy.mjs paths
+      - name: Check fleet identity, build pin
+        env:
+          RENDER_API_KEY: ${{ secrets.WORKERD_RENDER_API_KEY }}
+        run: |
+          node .github/scripts/workerd-deploy.mjs service
+      - name: Check catalog against the last verified rollout
+        id: live
+        if: inputs.operation == 'publish'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          node .github/scripts/workerd-deploy.mjs base
+      - name: Check runner types and smoke boundaries
+        if: inputs.operation == 'publish'
+        run: |
+          pnpm --filter @openwork-ee/headless-runner typecheck
+          pnpm --filter @openwork-ee/headless-runner exec tsx --test scripts/model-responses.test.ts scripts/celld-smoke-result.test.ts scripts/route-failure.test.ts scripts/idle-upkeep.test.ts scripts/computer-fleet.test.ts scripts/cell-ids.test.ts scripts/mcp-list-changed.test.ts
+      - name: Check both runner versions on workerd
+        if: inputs.operation == 'publish' && steps.live.outputs.base != ''
+        env:
+          BASE: ${{ steps.live.outputs.base }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          cd ee/apps/headless-runner
+          pnpm exec tsx scripts/compat-check.ts --base FETCH_HEAD --runtime workerd | tee "$RUNNER_TEMP/compat.log"
+          if grep -E 'compatibility check skipped|^SKIP ' "$RUNNER_TEMP/compat.log" | grep -v "src/ and wrangler.jsonc are unchanged"; then exit 1; fi
+      - name: Bundle private runner settings
+        if: inputs.operation == 'publish'
+        env:
+          RUNNER_VARS: ${{ secrets.WORKERD_RUNNER_VARS }}
+          CELL_TRANSFER_TOKEN: ${{ secrets.WORKERD_RUNNER_TRANSFER_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # jq reads the JSON through stdin; never print settings or include values in arguments.
+          printf '%s' "$RUNNER_VARS" | jq -e 'select(type == "object" and all(.[]; type == "string")) | del(.CELL_TRANSFER_TOKEN) + (if env.CELL_TRANSFER_TOKEN == "" then {} else {CELL_TRANSFER_TOKEN: env.CELL_TRANSFER_TOKEN} end) + {HEADLESS_RUNNER_VERSION: env.GITHUB_SHA}' > "$RUNNER_TEMP/vars.json"
+          pnpm --filter @openwork-ee/headless-runner exec tsx scripts/celld-bundle.ts "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/vars.json" > /dev/null 2>&1 || { echo 'Runner settings or bundle invalid'; exit 1; }
+          test "$(stat -c %a "$RUNNER_TEMP/bundle/wrangler.json")" = 600
+      - name: Preflight against a disposable prefix
+        if: inputs.operation == 'publish'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          (
+            export WORKERD_CLUSTER_KEY
+            WORKERD_CLUSTER_KEY=$(openssl rand -hex 32)
+            CELL_HOST_BUCKET="$PREFLIGHT_BUCKET" pnpm --filter @openwork-ee/headless-runner worker:preflight:workerd "$RUNNER_TEMP/bundle"
+          ) > /dev/null 2>&1 || { echo "Preflight failed; see the private runbook"; exit 1; }
+      - name: Publish and stop for the manual rolling restart
+        if: inputs.operation == 'publish'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          pnpm --dir ee/apps/headless-runner exec cell-host deploy "$RUNNER_TEMP/bundle" --bucket "$CELL_HOST_BUCKET" --json > "$RUNNER_TEMP/publication.json"
+          node .github/scripts/workerd-deploy.mjs published
+      - name: Check the pending version and replacement leases
+        if: inputs.operation == 'verify'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_AWS_SECRET_ACCESS_KEY }}
+          RENDER_API_KEY: ${{ secrets.WORKERD_RENDER_API_KEY }}
+        run: |
+          node .github/scripts/workerd-deploy.mjs verify
+      - name: Smoke the public app after the roll
+        if: inputs.operation == 'verify'
+        env:
+          RUNNER_VARS: ${{ secrets.WORKERD_RUNNER_VARS }}
+        run: |
+          set -euo pipefail
+          export HEADLESS_API_TOKEN
+          HEADLESS_API_TOKEN=$(printf '%s' "$RUNNER_VARS" | jq -er '.HEADLESS_API_TOKEN')
+          SMOKE_BASE="$FLEET_URL" pnpm --dir ee/apps/headless-runner exec tsx scripts/celld-smoke.ts
+      - name: Record the verified source commit
+        if: inputs.operation == 'verify'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_AWS_SECRET_ACCESS_KEY }}
+          RENDER_API_KEY: ${{ secrets.WORKERD_RENDER_API_KEY }}
+        run: |
+          node .github/scripts/workerd-deploy.mjs finish
+      - name: Remove the disposable prefix
+        if: always() && steps.paths.outcome == 'success'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          aws s3 rm "${PREFLIGHT_BUCKET:?}/" --recursive --only-show-errors > /dev/null 2>&1
+      - name: Remove private files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/storage-token"

@@ -23,7 +23,7 @@ Runs a private, single-organization OpenWork control plane (Den) on AWS
 | Certificate | Your ACM ARN, or created and DNS-validated in a Route 53 zone |
 | Secrets | One Secrets Manager secret, injected as ECS `secrets` |
 | Logs | CloudWatch `/ecs/<name>/den-api` and `/ecs/<name>/den-web` |
-| Headless runner and Workbot (optional) | Managed Node runner (Service Connect, SQLite on EFS) or an existing celld/S3 fleet; diskless `workbot` at `chat.<domain_name>` (`headless_runner`, `workbot`) |
+| Headless runner and Workbot (optional) | Managed Node runner (Service Connect, SQLite on EFS) or an external cell fleet on celld or workerd; diskless `workbot` at `chat.<domain_name>` (`headless_runner`, `workbot`) |
 | OpenWork Web (optional) | `den-gateway` Fargate service at `web.<domain_name>`, sandboxes in your Daytona organization (`openwork_web_enabled = true`) |
 | AI Gateway (optional, off by default) | Separate `openwork-inference` service on 8791, private Cloud Map, HTTPS host rule (`ai_gateway_enabled`) |
 
@@ -504,9 +504,9 @@ with existing scoped authorization unchanged; it needs its own approved Update
 and application proof. No direct-model runtime change was implemented. Restore
 remains **NotRun**. See [the managed installer README](../../../managed-deployments/README.md).
 
-### Existing celld/S3 fleet
+### External cell fleet
 
-To use an already deployed celld fleet instead of the managed Node runner:
+To use an already deployed runner fleet on celld or workerd instead of the managed Node runner:
 
 ```hcl
   headless_runner = {
@@ -528,7 +528,8 @@ required except for a single-label private HTTP hostname such as
 (the module does not register an external fleet with Service Connect).
 
 The fleet itself, its private peer networking and its S3/R2 bucket are managed
-separately. Deploy the worker with `celld deploy`, using the same stable worker
+separately. This module starts no cell nodes. Publish with `celld deploy` or,
+on workerd, `cell-host deploy` followed by a rolling restart. Use the same worker
 and class names. Configure its model, MCP and computer settings there; this
 module's `headless_model_api_key` and `headless_computer` settings apply only to
 the managed Node runner. Cells require `HEADLESS_FILES=s3` (or `off`), with saved
@@ -536,7 +537,16 @@ file bytes separate from the fleet database objects. Never put bucket credential
 or fleet tokens in committed `.tfvars` files. See
 [`OWNER-CELLS.md`](../../../../ee/apps/headless-runner/OWNER-CELLS.md).
 
-**Required on Fargate and other temporary disks: set `CELLD_DURABILITY=bucket`
+For a workerd runner, configure Den's `DEN_HEADLESS_RUNNER_URL` and
+`DEN_HEADLESS_RUNNER_TOKEN` for the app listener. For the admin fleet view,
+set `DEN_HEADLESS_FLEET_HOST=workerd` and `DEN_HEADLESS_FLEET_STATE_HOST` to
+the private cluster listener addresses or discovery name (port 7000 unless
+overridden). Readiness does not report memory or resident cells. For a separate
+workerd artifact service keep `DEN_ARTIFACT_STORAGE_BACKEND=celld`, with
+`DEN_ARTIFACT_STORAGE_CELL_URL` and `DEN_ARTIFACT_STORAGE_CELL_TOKEN` for its
+app listener. See [Operating workerd fleets](../../../../docs/operations/workerd-fleets.md).
+
+**On celld with Fargate or other temporary disks: set `CELLD_DURABILITY=bucket`
 on every fleet node.** The default `fleet` mode can keep acknowledged writes
 only on node-local disks until they reach the bucket. If all nodes stop
 together and lose those disks, celld refuses to open affected cells until it can

@@ -1,0 +1,59 @@
+# Export and verify workerd cells; separately copy each live bucket prefix for disaster recovery.
+# Raw copies can race compaction. Neither job runs unless the repository opts in.
+name: Back up workerd fleets
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * *"
+permissions:
+  contents: read
+concurrency:
+  group: workerd-backup
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: vars.CELL_HOST_WORKERD == 'enabled'
+    environment: workerd-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        fleet: [runner, artifact]
+        layer: [logical, raw]
+    env:
+      FLEET: ${{ matrix.fleet }}
+      CELL_HOST_BUCKET: ${{ vars[format('WORKERD_{0}_BUCKET', matrix.fleet)] }}
+      FLEET_URL: ${{ vars[format('WORKERD_{0}_URL', matrix.fleet)] }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_ENDPOINT_URL: ${{ vars.WORKERD_AWS_ENDPOINT_URL }}
+      AWS_REGION: ${{ vars.WORKERD_AWS_REGION }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.22.1
+      - name: Export and verify logical cells
+        if: matrix.layer == 'logical'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_BACKUP_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_BACKUP_AWS_SECRET_ACCESS_KEY }}
+          BACKUP_BUCKET: ${{ vars.WORKERD_BACKUP_BUCKET }}
+          MAX_CELLS: ${{ vars.WORKERD_BACKUP_MAX_CELLS }}
+          CELL_TRANSFER_TOKEN: ${{ secrets[format('WORKERD_{0}_TRANSFER_TOKEN', matrix.fleet)] }}
+        run: |
+          node .github/scripts/workerd-backup.mjs logical
+      - name: Copy the live cluster prefix
+        if: matrix.layer == 'raw'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_BACKUP_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_BACKUP_AWS_SECRET_ACCESS_KEY }}
+          BACKUP_BUCKET: ${{ vars.WORKERD_BACKUP_BUCKET }}
+        run: |
+          node .github/scripts/workerd-backup.mjs raw
+      - name: Record the raw copy limit
+        if: always() && matrix.layer == 'raw'
+        run: |
+          echo 'The raw live copy can miss files during compaction. It is a disaster copy, not a consistent snapshot. Validate it with a restore drill.' >> "$GITHUB_STEP_SUMMARY"
