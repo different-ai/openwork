@@ -34,16 +34,36 @@ export const CLOUD_CODING_AGENT_TOOLS = [
 export const HARNESS_FEEDBACK_AGENT_TOOLS = [
   { name: "harness-feedback:issues", title: "List OpenWork harness issues", annotations: { readOnlyHint: true } },
   { name: "harness-feedback:issue", title: "Read an OpenWork harness issue", annotations: { readOnlyHint: true } },
+  { name: "harness-feedback:resolve", title: "Mark an OpenWork harness issue fixed", annotations: { readOnlyHint: false } },
+  { name: "harness-feedback:reopen", title: "Reopen an OpenWork harness issue", annotations: { readOnlyHint: false } },
 ] as const
+
+export const SUPPORT_TRIAGE_AGENT_TOOLS = [
+  { name: "support-triage:threads", title: "List triaged support threads", annotations: { readOnlyHint: true } },
+] as const
+
+export const SLACK_DM_AGENT_TOOLS = [
+  { name: "slack_send_as_bot", title: "Send you a Slack message", annotations: { readOnlyHint: false } },
+] as const
+
+export async function personalAgentSlackDmOffered(organizationId: string, userId?: string): Promise<boolean> {
+  const orgId = normalizeDenTypeId("organization", organizationId)
+  const options = userId ? { userId } : undefined
+  const [slackDm, personalAgents] = await Promise.all([
+    organizationFeatureEnabled(orgId, "agentSlackDm", options),
+    organizationFeatureEnabled(orgId, "personalAgents", options),
+  ])
+  return slackDm && personalAgents
+}
 
 export async function personalAgentCloudCodingOffered(organizationId: string, userId?: string): Promise<boolean> {
   const orgId = normalizeDenTypeId("organization", organizationId)
   const options = userId ? { userId } : undefined
-  const [cloudCoding, agentCloudCoding] = await Promise.all([
+  const [cloudCoding, personalAgents] = await Promise.all([
     organizationFeatureEnabled(orgId, "cloudCoding", options),
-    organizationFeatureEnabled(orgId, "agentCloudCoding", options),
+    organizationFeatureEnabled(orgId, "personalAgents", options),
   ])
-  return cloudCoding && agentCloudCoding
+  return cloudCoding && personalAgents
 }
 
 export async function personalAgentComputerOffered(_organizationId: string): Promise<boolean> {

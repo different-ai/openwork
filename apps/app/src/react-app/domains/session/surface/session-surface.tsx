@@ -24,7 +24,9 @@ import { sandboxCurrentStepText, sandboxEffectiveMode, sandboxPillView } from "@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
-import { captureAnalyticsEvent, takeTaskRunStart, featureAnalytics, taskRunQuality } from "@/app/lib/analytics";
+import { featureAnalytics } from "@/app/lib/analytics";
+import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "../sync/task-turn-analytics";
+import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, readPromptAdmission, unwrap } from "@/app/lib/opencode";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
@@ -109,18 +111,21 @@ import {
   messageHasVisibleAssistantOutput,
   resolveAdmissionOutcome,
 } from "./session-admission-outcome";
-import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, presentOpencodeSessionError, sessionErrorAnalyticsProperties, sessionErrorPresentationFromUIMessage, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error";
+import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, latestSessionErrorMessage, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error";
 import { createSessionErrorUIMessage } from "@/react-app/domains/session/sync/usechat-adapter";
 import { TaskRecovery } from "@/components/chat/task-recovery";
+import { createFailureScenarioEvalMessages, createLiveFailureEvalMessages, FAILURE_SCENARIOS, isFailureScenario, LIVE_FAILURE_STEPS } from "./failure-scenario-eval-messages";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
 import { isAutoModel } from "@/react-app/domains/models/model-catalog";
 import { modelRefKey } from "../models/model-collections-store";
 import { useLocal } from "@/react-app/kernel/local-provider";
-import { useGatewayUsage, useGatewayUsageErrorHandled } from "../../cloud/use-gateway-usage";
+import { useGatewayUsage } from "../../cloud/use-gateway-usage";
+import { SessionErrorCard, type SessionErrorCardError } from "./session-error-card";
+import { routeSessionRetry } from "./session-retry-routing";
 import { GatewayUsageApprovalNotice, GatewayUsageNotice } from "../../cloud/gateway-usage-panel";
-import { gatewayUsageCanSwitchProvider, gatewayUsageForProvider, gatewayUsageNoticeState, gatewayUsageRefreshKey, isGatewayUsageModel } from "../../cloud/gateway-usage-state";
+import { gatewayUsageCanSwitchProvider, gatewayUsageForProvider, gatewayUsageNoticeCoverage, gatewayUsageNoticeState, gatewayUsageRefreshKey, isGatewayUsageModel } from "../../cloud/gateway-usage-state";
 import { resolveAttachmentFileMetadata } from "@/react-app/domains/session/sync/attachment-file-part";
 import { deriveSessionRenderModel } from "@/react-app/domains/session/sync/transition-controller";
 import { clearQueuedSendContext, setQueuedSendContext } from "@/react-app/domains/session/sync/queued-send-context";
@@ -163,6 +168,10 @@ import { submitAfterDismissingSessionQuestions } from "@/react-app/domains/sessi
 import {
   claimComposerSessionDraftScope,
   composerDraftNeedsHydration,
+  composerSessionHasContent,
+  consumeFailedComposer,
+  failedComposerLocation,
+  restoreFailedComposer,
   getComposerAttachments,
   getComposerDraft,
   getComposerMentions,
@@ -179,6 +188,7 @@ import {
 } from "./composer-state-store";
 import { MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
+import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
@@ -224,7 +234,7 @@ import {
   hasComposerAutoSend,
 } from "./composer-auto-send";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
-import { buildConnectorToolIdentities } from "@/react-app/domains/connections/connector-tool-identity";
+import { buildConnectorToolIdentities } from "@/react-app/kernel/connector-tool-identity";
 
 const NO_WAITING_FOLLOW_UPS: readonly string[] = [];
 
@@ -278,13 +288,8 @@ as $5 and $10 stay plain text.`,
 
 const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
 
-type SessionError = {
-  message: string;
-  presentation?: OpencodeSessionErrorPresentation;
-  kind?: "model-not-found" | "generic";
-  failedModel?: { providerID: string; modelID: string };
-  suggestions?: Array<{ providerID: string; modelID: string }>;
-};
+type DirectSessionRetry = { kind: "draft"; draft: ComposerSessionState } | { kind: "resume"; prompt: string };
+type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
 
 function createMarkdownPrimitiveEvalMessages(sessionId: string, text?: string) {
   const userMessageId = `${sessionId}:eval-markdown-user`;
@@ -766,7 +771,7 @@ export type SessionSurfaceProps = {
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   archived?: boolean;
   onRestoreSession?: () => Promise<void>;
-  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null) => Promise<CloudMcpSubmissionResult>;
+  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin, onTurnStarted?: (turn: TrackedTaskTurn) => void) => Promise<CloudMcpSubmissionResult>;
   cloudMcpSubmissionState: CloudMcpSubmissionGateState;
   onOpenConnect: () => void;
   onDraftChange: (draft: ComposerDraft) => void;
@@ -987,7 +992,7 @@ function TodoPanel(props: { todos: TodoItem[] }) {
   );
 }
 
-function parseSessionError(thrown: unknown): SessionError {
+function parseSessionError(thrown: unknown, failedModel?: { providerID: string; modelID: string }): SessionError {
   const raw = thrown instanceof Error ? thrown.message : String(thrown);
   try {
     const parsed = JSON.parse(raw);
@@ -996,7 +1001,6 @@ function parseSessionError(thrown: unknown): SessionError {
       return {
         message: `Model ${providerID}/${modelID} is not available.`,
         kind: "model-not-found",
-        failedModel: { providerID, modelID },
         suggestions: Array.isArray(suggestions) ? suggestions : [],
       };
     }
@@ -1007,29 +1011,7 @@ function parseSessionError(thrown: unknown): SessionError {
   }
   let structured: unknown = thrown;
   try { structured = JSON.parse(raw); } catch { structured = thrown; }
-  return { message: raw || "Failed to send prompt.", presentation: presentOpencodeSessionError(structured) };
-}
-
-function SessionErrorCard({ error, developerMode, onDismiss, onChangeModel, onOpenModelPicker }: {
-  error: SessionError;
-  developerMode: boolean;
-  onDismiss: () => void;
-  onChangeModel?: (model: { providerID: string; modelID: string }) => void;
-  onOpenModelPicker?: () => void;
-}) {
-  const presentation = error.presentation ?? presentOpencodeSessionError(error.message);
-  return (
-    <TaskRecovery testId="session-error-card" title={presentation.title}
-      description={presentation.description} technicalDetails={developerMode ? presentation.technicalDetails : null}
-      actions={<>
-        {error.kind === "model-not-found" ? <>
-          {error.suggestions?.map((suggestion) => <Button key={`${suggestion.providerID}/${suggestion.modelID}`} variant="ghost" size="xs"
-            onClick={() => { onChangeModel?.(suggestion); onDismiss(); }}>Use {suggestion.providerID}/{suggestion.modelID}</Button>)}
-          <Button variant="ghost" size="xs" onClick={() => { onOpenModelPicker?.(); onDismiss(); }}>Change model</Button>
-        </> : null}
-        <Button variant="ghost" size="xs" aria-label="Dismiss error" onClick={onDismiss}>Dismiss</Button>
-      </>} />
-  );
+  return { message: raw || "Failed to send prompt.", presentation: presentOpencodeSessionError(structured, undefined, failedModel) };
 }
 
 function RevertedMessagesBanner(props: { hiddenCount: number; restoring: boolean; onRestore: () => void }) {
@@ -1107,16 +1089,6 @@ function draftWithEditedText(draft: ComposerDraft, text: string): ComposerDraft 
 function withoutRevertTarget(draft: ComposerDraft | null): ComposerDraft | null {
   if (!draft || !draft.revertMessageId) return draft;
   return { ...draft, revertMessageId: undefined };
-}
-
-function composerSessionHasContent(state: ComposerSessionState | undefined) {
-  return Boolean(state && (
-    state.draft
-    || state.attachments.length
-    || Object.keys(state.mentions).length
-    || state.pasteParts.length
-    || state.revertMessageId
-  ));
 }
 
 function hiddenMessageCount(snapshot: OpenworkSessionHistory, revertMessageId: string): number {
@@ -1738,15 +1710,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const gatewaySelected = !isAutoModel(sessionModel.selectedModel) && isGatewayUsageModel(sessionModel.selectedModel.providerID, props.gatewayProviderIds);
   const latestUsageMessage = renderedMessages.at(-1);
   const usageError = useMemo(() => {
-    for (let index = renderedMessages.length - 1; index >= 0; index--) {
-      const message = renderedMessages[index];
-      if (message.role === "user") return null;
-      const presentation = sessionErrorPresentationFromUIMessage(message);
-      if (presentation) return { message, presentation };
-    }
-    return null;
+    const message = latestSessionErrorMessage(renderedMessages);
+    return message ? { message, presentation: sessionErrorPresentationFromUIMessage(message) } : null;
   }, [renderedMessages]);
-  const latestUsageEvidence = usageError?.presentation.gatewayUsage ?? null;
+  const directRetry = error?.retry;
+  const retryDraftLocation = useComposerStateStore((state) => directRetry?.kind === "draft"
+    ? failedComposerLocation(state, props.sessionId, sessionOwner, directRetry.draft) : null);
+  const latestUsageEvidence = usageError?.presentation?.gatewayUsage ?? null;
   const gatewayUsage = useGatewayUsage(gatewaySelected, false, gatewayUsageRefreshKey({
     sessionOwner,
     providerId: sessionModel.selectedModel.providerID,
@@ -1762,13 +1732,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   );
   const gatewayCanSwitchProvider = gatewayUsageCanSwitchProvider(gatewayUsage.data, gatewayCloudProviderId, props.gatewayCloudProviderIds?.values());
   const gatewayNotice = gatewayUsageNoticeState({ gatewaySelected: gatewayUsage.active, status: gatewayScope?.status });
-  const hideGatewayError = useGatewayUsageErrorHandled({
-    scopeKey: gatewayUsage.scopeKey, sessionOwner, gatewaySelected: gatewayUsage.active, status: gatewayScope?.status,
-    errorKey: usageError?.message.id ?? null, evidence: latestUsageEvidence, rateLimited: usageError?.presentation.kind === "rate-limited" || usageError?.presentation.kind === "gateway-usage-limit",
-  });
-  const hideDirectGatewayError = useGatewayUsageErrorHandled({
-    scopeKey: gatewayUsage.scopeKey, sessionOwner, gatewaySelected: gatewayUsage.active, status: gatewayScope?.status,
-    errorKey: error?.message ?? null, evidence: error?.presentation?.gatewayUsage ?? null, rateLimited: error?.presentation?.kind === "rate-limited" || error?.presentation?.kind === "gateway-usage-limit",
+  const { owner: retryOwner, hideTranscriptError: hideGatewayError, hideDirectError: hideDirectGatewayError } = routeSessionRetry({
+    gatewayCovers: gatewayUsageNoticeCoverage(gatewayNotice, gatewayScope?.status), transcript: usageError,
+    direct: directRetry ? { presentation: error?.presentation, available: directRetry.kind === "resume" || retryDraftLocation !== null } : undefined,
   });
   const visibleMessages = useMemo(() => {
     if (!hideGatewayError) return renderedMessages;
@@ -1909,17 +1875,21 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       sideEffect: "mutation",
       disabled: !props.sessionId,
       args: [
-        { name: "kind", type: "string", description: "Optional disk-full or database-error fixture." },
+        { name: "kind", type: "string", description: "Optional disk-full, database-error, or gateway-usage-limit fixture." },
         { name: "surface", type: "string", description: "Optional banner instead of the transcript." },
       ],
       execute: (args) => {
         const kind = args && typeof args === "object" && "kind" in args ? args.kind : null;
         const error = kind === "disk-full" || kind === "database-error"
           ? { name: "SqlError", data: { message: `effect/sql/SqlError: Failed to execute statement\n    at runLoop (/$bunfs/root/chunk.js:25:2045)${kind === "disk-full" ? "\nCaused by: ENOSPC: no space left on device, write" : ""}` } }
-          : SESSION_ERROR_EVAL_PAYLOAD;
+          : kind === "gateway-usage-limit"
+            ? { name: "APIError", data: { message: "You have reached your AI Gateway usage limit.", statusCode: 429 } }
+            : SESSION_ERROR_EVAL_PAYLOAD;
         if (args && typeof args === "object" && "surface" in args && args.surface === "banner") {
           setEvalMarkdownMessages([]);
-          setError({ message: error.data.message });
+          setError(kind === "gateway-usage-limit"
+            ? { message: error.data.message, presentation: presentOpencodeSessionError(error), retry: { kind: "resume", prompt: interruptedTaskRecoveryPrompt } }
+            : { message: error.data.message });
         } else {
           setError(null);
           setEvalMarkdownMessages(createSessionErrorEvalMessages(props.sessionId, error));
@@ -1929,6 +1899,32 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
   }, [props.sessionId, setError]);
   useControlAction(props.isControlTarget ? seedSessionErrorControlAction : null);
+  const seedFailureScenarioControlAction = useMemo<OpenworkControlAction | null>(() => {
+    if (!import.meta.env.DEV) return null;
+
+    return {
+      id: "eval.failure_scenario.seed",
+      label: "Seed a failed or recovered turn",
+      description: "Dev-only eval hook that renders failed steps and session errors through the live transcript path.",
+      sideEffect: "mutation",
+      disabled: !props.sessionId,
+      args: [
+        { name: "scenario", type: "string", description: FAILURE_SCENARIOS.join(", ") },
+        { name: "step", type: "number", description: `For live: 1-${LIVE_FAILURE_STEPS} while running, higher once finished.` },
+      ],
+      execute: (args) => {
+        const scenario = args && typeof args === "object" && "scenario" in args ? args.scenario : null;
+        if (!isFailureScenario(scenario)) throw new Error(`Unsupported scenario: ${String(scenario)}`);
+        setError(null);
+        const step = args && typeof args === "object" && "step" in args && typeof args.step === "number" ? args.step : null;
+        const live = scenario === "live" && step !== null ? createLiveFailureEvalMessages(props.sessionId, step) : null;
+        setEvalMarkdownMessages(live?.messages ?? createFailureScenarioEvalMessages(props.sessionId, scenario));
+        useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, live?.running ? { type: "busy" } : { type: "idle" });
+        return { ok: true, scenario };
+      },
+    };
+  }, [props.sessionId, props.workspaceId, setError]);
+  useControlAction(props.isControlTarget ? seedFailureScenarioControlAction : null);
   const seedSessionLifecycleControlAction = useMemo<OpenworkControlAction | null>(() => {
     if (!import.meta.env.DEV) return null;
 
@@ -2200,11 +2196,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
   const runningShells = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]?.running);
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
-  const inlineSuggestions = useDesktopFeature("composerInlineSuggestions");
-  const followUpDeliveryEnabled = useDesktopFeature("followUpDelivery");
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
-    (followUpDeliveryEnabled ? state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] : undefined) ?? NO_WAITING_FOLLOW_UPS);
-  const questionInThreadEnabled = useDesktopFeature("questionInThread");
+    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const dismissThreadQuestionBeforeSendRef = useRef(false);
   const followUpSuggestion = useFollowUpSuggestion({
     enabled: !archived && !snapshot?.session.parentID,
@@ -2217,6 +2210,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const backgroundTasksShown = backgroundShells.length > 0 && !archived;
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
     && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
+  const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
+  const portableReplyCopy = useMemo(
+    () => createPortableReplyCopyAdapter({
+      enabled: portableReplyCopyEnabled,
+      onPortableCopy: () => markFeatureUsed("assistantProseClipboard"),
+    }),
+    [portableReplyCopyEnabled],
+  );
 
   useEffect(() => {
     if (!hasFullHistory || admissionOutcome !== "unresolved") {
@@ -2320,8 +2321,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
   }, [mentions, pasteParts, props.sessionId]);
 
-  const handleComposerDraftChange = useCallback((value: string) => {
+  const handleComposerDraftChange = useCallback((value: string, options?: { preserveAttachments?: boolean }) => {
     setComposerDraft(props.sessionId, value);
+    if (options?.preserveAttachments) return;
     const idsInDraft = new Set(
       [...value.matchAll(/\[attachment ([^\]]+)\]/g)].map((match) => match[1]).filter((id): id is string => Boolean(id)),
     );
@@ -2356,7 +2358,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextDraft: ComposerDraft,
     itemId: string,
     onPrepared?: (text?: string) => void,
-    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean } = {},
+    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
     const messageId = nextDraft.messageId ?? createPromptMessageID();
@@ -2371,6 +2373,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     const generation = getQueuedSendGeneration(props.sessionId);
     const submissionId = Symbol();
+    let replacement: ReturnType<typeof taskTurns.intent> | undefined;
+    let turn: TrackedTaskTurn | undefined;
+    const origin = nextDraft.revertMessageId ? "edit_resend" : options.steer ? "steer" : options.consumeQueuedItem ? "queue" : "composer";
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
@@ -2398,7 +2403,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const submit = async () => {
         if (getQueuedSendGeneration(props.sessionId) !== generation) return { outcome: "cancelled" as const, reason: "context_changed" as const };
-        return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent);
+        return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent,
+          origin, (tracked) => { turn = tracked; });
       };
       const directory = props.workspaceRoot.trim() || undefined;
       const submitWithoutInterrupt = () => submitAfterInterruption(props.opencodeBaseUrl, props.sessionId, submit, messageId);
@@ -2406,12 +2412,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? submitWithoutInterrupt()
         : submitImmediateSessionTurn<CloudMcpSubmissionResult>(props.opencodeBaseUrl, interruptionClient, props.sessionId,
           sendMessages, submit, { directory, messageID: messageId });
+      if (options.steer) replacement = taskTurns.intent(taskTurnScope(props.opencodeBaseUrl, props.sessionId), "superseded");
       const result = options.dismissQuestions
         ? await submitAfterDismissingSessionQuestions({ client: interruptionClient, workspaceId: props.workspaceId, sessionId: props.sessionId, directory }, () => {
           if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
           if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) throw new Error("This conversation is being archived.");
         }, submitWithoutInterrupt, submitNormally)
         : await submitNormally();
+      if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
+      if (result.outcome === "cancelled") turn?.cancel();
+      if (result.outcome === "blocked") turn?.reject(result.issue);
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
       }
@@ -2430,6 +2440,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } catch (nextError) {
       const disposition = sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force");
       if (disposition.kind === "deferred" && getQueuedSendGeneration(props.sessionId) === generation) {
+        turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
         if (activeSessionOwnerRef.current === sessionOwner) {
           setSandboxSendNotice({ owner: sessionOwner, message: disposition.note });
@@ -2451,6 +2462,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       const wall = autoAccessWallFromError(nextError, sessionModel.selectedModel);
       if (wall && !isPromptAdmissionUnknown(nextError)) {
+        turn?.reject(nextError);
         await rememberRejection(wall);
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: "blocked", at: Date.now() });
         window.dispatchEvent(new Event(autoAccessRefreshEvent));
@@ -2468,15 +2480,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         return { outcome: "unknown" };
       }
       if (getQueuedSendGeneration(props.sessionId) !== generation) {
+        turn?.cancel();
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: "cancelled", at: Date.now() });
         return { outcome: "cancelled", reason: "context_changed" };
       }
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
-      const parsed = parseSessionError(nextError);
-      captureAnalyticsEvent("task_send_failed", sessionErrorAnalyticsProperties(
-        parsed.kind === "model-not-found" ? "model-unavailable" : (parsed.presentation ?? presentOpencodeSessionError(nextError)).kind,
-        { providerId: sessionModel.selectedModel.providerID, modelId: sessionModel.selectedModel.modelID },
-      ));
+      const parsed = parseSessionError(nextError, sessionModel.selectedModel);
+      parsed.retry = options.captureRetry?.(parsed);
+      turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
+        draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,
+        textLength: (nextDraft.resolvedText ?? nextDraft.text).trim().length });
+      turn.reject(nextError, parsed.kind === "model-not-found" ? "model-unavailable" : parsed.presentation?.kind, sessionModel.selectedModel);
       setError(parsed);
       useSessionActivityStore.getState().setError(props.workspaceId, props.sessionId, parsed.message);
       if (activeSessionOwnerRef.current === sessionOwner) {
@@ -2484,6 +2498,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       throw nextError;
     } finally {
+      replacement?.clear();
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
@@ -2510,12 +2525,19 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return true;
   }, [clearComposer, opencodeClient, props.sessionId, sideQuestionsEnabled]);
 
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false) => {
-    if (!sourceComposer && askSideQuestionFromComposer()) return;
+  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState) => {
+    if (!sourceComposer && !retry && askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
     const generation = getQueuedSendGeneration(props.sessionId);
-    const composerCheckpoint = useComposerStateStore.getState().sessions[props.sessionId];
+    const composerState = useComposerStateStore.getState();
+    const composerCheckpoint = composerState.sessions[props.sessionId];
+    if (retry) {
+      if (activeSessionOwnerRef.current !== sessionOwner || getComposerSessionDraftScope(props.sessionId) !== persistedDraftKey) return;
+      const location = failedComposerLocation(composerState, props.sessionId, sessionOwner, retry);
+      if (!location) return;
+      sourceComposer = location === "failedDrafts" ? retry : undefined;
+    }
     const submittedComposer = sourceComposer ?? composerCheckpoint;
     const originalDraft = submittedComposer?.draft ?? draft;
     const sourceAttachments = submittedComposer?.attachments ?? attachments;
@@ -2533,6 +2555,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
     if (!claimQueuedSend(props.sessionId, nextDraft.messageId, true)) return;
+    if (retry && !consumeFailedComposer(props.sessionId, sessionOwner, retry)) {
+      dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId: nextDraft.messageId });
+      return;
+    }
     for (const attachment of sentAttachments) {
       if (attachment.kind === "image" && !attachment.previewUrl) attachment.previewUrl = URL.createObjectURL(attachment.file);
     }
@@ -2570,24 +2596,20 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         [sessionOwner]: (state.pendingMessages[sessionOwner] ?? []).filter((item) => item.draft !== nextDraft),
       },
     }));
-    const restore = () => {
+    let restored = false;
+    const restore = (): DirectSessionRetry | undefined => {
+      if (restored) return;
+      restored = true;
       removePending();
       if (getQueuedSendGeneration(props.sessionId) !== generation) return;
-      const state = useComposerStateStore.getState();
-      if (!composerSessionHasContent(clearedComposer) && state.sessions[props.sessionId] === clearedComposer
-        && getComposerSessionDraftScope(props.sessionId) === persistedDraftKey) {
-        useComposerStateStore.setState({ sessions: { ...state.sessions, [props.sessionId]: savedComposer } });
-        props.onDraftChange(nextDraft);
-      } else {
-        useComposerStateStore.setState({ failedDrafts: {
-          ...state.failedDrafts,
-          [sessionOwner]: [...(state.failedDrafts[sessionOwner] ?? []), savedComposer],
-        } });
-      }
+      const location = restoreFailedComposer({ sessionId: props.sessionId, owner: sessionOwner, draft: savedComposer,
+        cleared: clearedComposer, scope: persistedDraftKey });
+      if (location === "composer") props.onDraftChange(nextDraft);
+      return { kind: "draft", draft: savedComposer };
     };
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
-      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions });
+      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, captureRetry: restore });
       if ((result.outcome === "sent" || result.outcome === "accepted")
         && !isDesktopRuntime() && window.matchMedia("(max-width: 1023px)").matches
         && focusedComposer instanceof HTMLElement
@@ -2694,6 +2716,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     await handleSend(undefined, true);
   }, [autoSending, handleQueue, handleSend, props.sessionId, sessionOwner]);
 
+  const reorderQueuedItems = useCallback((ids: string[]) => {
+    reorderQueuedDrafts(props.sessionId, ids);
+  }, [props.sessionId, reorderQueuedDrafts]);
+
   const removeQueuedDraft = useCallback((id: string) => {
     const target = queuedItems.find((item) => item.id === id);
     removeQueuedDraftFromStore(props.sessionId, id);
@@ -2726,7 +2752,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (!claimQueuedSend(props.sessionId, item.id, true)) return;
     cloudQueueBlockedRef.current = false;
     try {
-      const result = await sendDraft(target, item.id, undefined, { consumeQueuedItem: true, agent: steer.agent, dismissQuestions: true });
+      const result = await sendDraft(target, item.id, undefined, { consumeQueuedItem: true, agent: steer.agent, dismissQuestions: true, steer: true });
       if (result.outcome === "blocked" || result.outcome === "cancelled" || result.outcome === "unknown") {
         return;
       }
@@ -2779,8 +2805,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId],
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
     restoreStoppedQueue(childSessionId);
-    await interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
-      { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) });
+    await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
+      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
+        { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
 
   const handleAbort = useCallback(async () => {
@@ -2799,15 +2826,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       } }));
       consumeComposerAutoSend(props.sessionId);
       const stopClient = createSessionInterruptionClient(props.opencodeBaseUrl, opencodeClient, props.workspaceRoot, props.openworkToken);
-      taskRunQuality.stopping(props.sessionId, true);
-      await interruptSessionTurn(props.opencodeBaseUrl, stopClient, props.sessionId,
-        props.workspaceRoot.trim() || undefined, {
-          admissionUnknown: phase.kind === "admission_unknown",
-          admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
-          onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
-        });
-      takeTaskRunStart(props.sessionId);
-      captureAnalyticsEvent("task_run_stopped", taskRunQuality.finish(props.sessionId));
+      await withTaskTurnInterruption(props.opencodeBaseUrl, props.sessionId, "stopped", () =>
+        interruptSessionTurn(props.opencodeBaseUrl, stopClient, props.sessionId,
+          props.workspaceRoot.trim() || undefined, {
+            admissionUnknown: phase.kind === "admission_unknown",
+            admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
+            onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
+          }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
         await openingHistory.refreshFullSnapshot({ desktopTransport: "main" });
       } else {
@@ -2818,7 +2843,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       setError({ message: error instanceof Error ? error.message : t("session.stop_failed") });
       return false;
     } finally {
-      taskRunQuality.stopping(props.sessionId, false);
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
     }
@@ -2829,7 +2853,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (phase.kind !== "admission_unknown") return;
     try {
       const admission = await readPromptAdmission(opencodeClient, props.sessionId, phase.messageID);
+      const scope = taskTurnScope(props.opencodeBaseUrl, props.sessionId);
       if (admission === "accepted") {
+        taskTurns.user(scope, phase.messageID);
         getComposerQueuedDrafts(useComposerStateStore.getState(), props.sessionId)
           .find((item) => item.id === phase.itemId)?.draft.attachments.forEach(revokeAttachmentPreview);
         useComposerStateStore.getState().removeQueuedDraft(props.sessionId, phase.itemId);
@@ -2840,6 +2866,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         useSessionActivityStore.getState().clearError(props.workspaceId, props.sessionId);
         if (notify) toast.success("Message acceptance confirmed. Nothing was resent.");
       } else if (admission === "absent") {
+        taskTurns.notAdmitted(scope, phase.messageID);
         dispatchQueuedDrain(props.sessionId, { type: "admission_rejected", itemId: phase.itemId, messageID: phase.messageID });
         const state = useComposerStateStore.getState();
         const pending = (state.pendingMessages[sessionOwner] ?? []).find((item) => item.draft.messageId === phase.messageID);
@@ -2856,7 +2883,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } catch {
       if (notify) toast.error("Could not check acceptance. The message has not been resent; check again when connected.");
     }
-  }, [opencodeClient, props.sessionId, props.workspaceId, sessionOwner, setError]);
+  }, [opencodeClient, props.opencodeBaseUrl, props.sessionId, props.workspaceId, sessionOwner, setError]);
 
   const handleDismissError = useCallback(() => {
     setError(null);
@@ -2937,7 +2964,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const generation = getQueuedSendGeneration(props.sessionId);
     void (async () => {
       try {
-        const result = await sendDraft(nextDraft, nextItem.id, undefined, { consumeQueuedItem: true, agent: nextItem.steer?.agent, dismissQuestions: Boolean(nextItem.steer) });
+        const result = await sendDraft(nextDraft, nextItem.id, undefined, { consumeQueuedItem: true, agent: nextItem.steer?.agent, dismissQuestions: Boolean(nextItem.steer), steer: Boolean(nextItem.steer) });
         if (getQueuedSendGeneration(props.sessionId) !== generation) {
           nextDraft.attachments.forEach(revokeAttachmentPreview);
           return;
@@ -3433,7 +3460,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           parts: [{ type: "text", text: recoveryPrompt }],
           attachments: [],
           text: recoveryPrompt,
-        }, messageID);
+        }, messageID, undefined, {
+          captureRetry: (failure) => failure.presentation?.recoveryPrompt === null ? undefined : { kind: "resume", prompt: recoveryPrompt },
+        });
       } catch {
       } finally {
         setResuming(false);
@@ -3443,6 +3472,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const handleResumeUnknownOutcome = useCallback(() => {
     void handleResumeInterrupted(interruptedTaskRecoveryPrompt);
   }, [handleResumeInterrupted]);
+  const recoveryWritable = !archived && archiveStateKnown && !archiveHeld;
+  const canRetryFailedTurn = recoveryWritable && status === "ready" && !chatStreaming && !resuming
+    && queuedDrainState.phase.kind !== "admission_unknown";
+  const retryDirect = canRetryFailedTurn && (retryOwner === "direct" || retryOwner === "gateway-direct") && directRetry
+    ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry.draft); }
+      : () => { void handleResumeInterrupted(directRetry.prompt); }
+    : undefined;
+  const gatewayPrompt = usageError?.presentation?.recoveryPrompt;
+  const retryGatewayError = retryOwner === "gateway-direct" ? retryDirect
+    : canRetryFailedTurn && retryOwner === "gateway-transcript" && gatewayPrompt ? () => { void handleResumeInterrupted(gatewayPrompt); } : undefined;
 
   const runCommandGuardRef = useRef(createSingleFlight());
   const handleRunCommand = useCallback((command: string) => {
@@ -3610,9 +3649,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       },
     };
   }, [props.sessionId, sessionOwner, props.activeQuestion, props.respondQuestion, baseRenderedMessages, props.isControlTarget, props.draftScope, archived, archiveStateKnown, archiveHeld]);
-  const composerQuestion = composerQuestionForConnectionDecision(props.activeQuestion, nativeConnectionRequest);
-  const threadQuestion = questionInThreadEnabled ? composerQuestion : null;
-  const dockedQuestion = questionInThreadEnabled ? null : composerQuestion;
+  const threadQuestion = composerQuestionForConnectionDecision(props.activeQuestion, nativeConnectionRequest);
   dismissThreadQuestionBeforeSendRef.current = threadQuestion?.sessionID === props.sessionId;
   const threadQuestionCard = threadQuestion ? (
     <div data-composer-interaction="question" className="mx-auto w-full max-w-3xl px-2 md:px-10">
@@ -3798,6 +3835,18 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }), [props.sessionId, renderedMessages, hasFullHistory, openingHistory.pages.ready, openingHistory.pages.hasNewer]);
   useControlAction(props.isControlTarget ? sessionReadTranscriptControlAction : null);
 
+  const directErrorCard = error && !hideDirectGatewayError ? <SessionErrorCard
+    developerMode={props.developerMode}
+    error={error}
+    onDismiss={handleDismissError}
+    onRetry={retryDirect}
+    retryLabel={directRetry?.kind === "resume" ? "Retry task" : "Retry sending"}
+    onChangeModel={handleModelChange}
+    onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
+    dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}
+  /> : null;
+  const showDirectErrorAboveTranscript = Boolean(directErrorCard && (snapshot?.messages.length || renderedMessages.length));
+
   return (
     <DevProfiler id="SessionSurface">
     <MarkdownTableExpand>
@@ -3853,15 +3902,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 onRestore={handleRestoreRevertedSession}
               />
             ) : null}
-            {error && !hideDirectGatewayError && snapshot && snapshot.messages.length > 0 ? (
-              <SessionErrorCard
-                developerMode={props.developerMode}
-                error={error}
-                onDismiss={handleDismissError}
-                onChangeModel={handleModelChange}
-                onOpenModelPicker={handleOpenModelPicker}
-              />
-            ) : null}
+            {showDirectErrorAboveTranscript ? directErrorCard : null}
             {parentID && delegatedBrief ? (
               <Collapsible key={props.sessionId} defaultOpen={false} className="px-2 py-2 text-sm text-muted-foreground" data-child-brief>
                 <CollapsibleTrigger className="cursor-pointer hover:text-foreground">Original task</CollapsibleTrigger>
@@ -3874,14 +3915,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
               <div className="px-6 py-12">
                 <AssistantWaitingCard label={getSessionActivityStatusLabel(effectiveActivityStatus)} />
               </div>
-            ) : renderedMessages.length === 0 && snapshot && snapshot.messages.length === 0 && error && !hideDirectGatewayError ? (
-              <SessionErrorCard
-                developerMode={props.developerMode}
-                error={error}
-                onDismiss={handleDismissError}
-                onChangeModel={handleModelChange}
-                onOpenModelPicker={handleOpenModelPicker}
-              />
+            ) : renderedMessages.length === 0 && snapshot?.messages.length === 0 && directErrorCard ? (
+              directErrorCard
             ) : props.chatPane === "secondary" && snapshot && renderedMessages.length === 0 ? (
               null
             ) : (
@@ -3908,6 +3943,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       client={props.client}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}
                       readOnly={archived || !archiveStateKnown || archiveHeld}
+                      portableReplyCopy={portableReplyCopy}
                       waitingFollowUpIds={waitingFollowUpIds}
                       workspaceId={props.workspaceId}
                       sessionId={props.sessionId}
@@ -3929,7 +3965,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
                       onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
-                      onResumeInterrupted={archived ? undefined : handleResumeInterrupted}
+                      onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
                       onOpenLibraryDetail={props.onOpenLibraryDetail}
                       onMcpReconnect={handleMcpReconnect}
@@ -3948,7 +3984,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
-                          sessionErrorHandled={hideGatewayError}
+                          sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}
                           activityStatus={effectiveActivityStatus}
                           retryStatus={liveStatus.type === "retry" ? liveStatus : null}
@@ -3994,7 +4030,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
         <GatewayUsageApprovalNotice />
         {gatewayNotice && gatewayScope ? <GatewayUsageNotice key={`${gatewayUsage.scopeKey}:${sessionOwner}:${gatewayCloudProviderId ?? ""}`} state={gatewayNotice} status={gatewayScope.status} stale={gatewayUsage.query.isError}
-          providerName={gatewayScope.providerName} canSwitchProvider={gatewayCanSwitchProvider} sessionId={props.sessionId} messageSaved={hideGatewayError || hideDirectGatewayError} /> : null}
+          providerName={gatewayScope.providerName} canSwitchProvider={gatewayCanSwitchProvider} sessionId={recoveryWritable ? props.sessionId : undefined}
+          messageSaved={hideGatewayError || hideDirectGatewayError} onRetry={retryGatewayError} /> : null}
         {(props.providerConnectedCount ?? 0) === 0 ? (
           <button
             type="button"
@@ -4032,12 +4069,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             <button type="button" disabled={Boolean(draft || attachments.length)} className="font-medium disabled:opacity-50" onClick={() => {
               const state = useComposerStateStore.getState();
               if (getComposerDraft(state, props.sessionId) || getComposerAttachments(state, props.sessionId).length) return;
-              const failedDrafts = { ...state.failedDrafts };
-              failedDrafts[sessionOwner] = (failedDrafts[sessionOwner] ?? []).slice(1);
-              useComposerStateStore.setState({
-                sessions: { ...state.sessions, [props.sessionId]: failedDraft },
-                failedDrafts,
-              });
+              if (consumeFailedComposer(props.sessionId, sessionOwner, failedDraft) !== "failedDrafts") return;
+              useComposerStateStore.setState({ sessions: { ...state.sessions, [props.sessionId]: failedDraft } });
             }}>Restore unsent message</button>
           </div>
         ) : null}
@@ -4048,7 +4081,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
         <ReactSessionComposer
-          inlineSuggestions={inlineSuggestions}
+          inlineSuggestions={true}
           sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
           runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion)} />}
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
@@ -4064,7 +4097,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         stopping={stopping}
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
-        followUpChords={followUpDeliveryEnabled}
         submissionPreparing={preparingCloudTools || sending || autoSending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
@@ -4128,16 +4160,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         pastedText={pasteParts}
         onExpandPastedText={handleExpandPastedText}
         onRemovePastedText={handleRemovePastedText}
-          compactTopSpacing={Boolean(dockedQuestion || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown)}
+          compactTopSpacing={Boolean((props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown)}
           topAccessory={
-            (approvalsEnabled && !archived) || dockedQuestion || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown ? (
+            (approvalsEnabled && !archived) || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown ? (
               <div>
                 {queuedItems.length > 0 ? (
                   <QueuedMessagesPanel
                     items={queuedItems}
                     onRemove={removeQueuedDraft}
-                    onSendNow={(id) => void sendQueuedDraftNow(id)}
-                    onReorder={(ids) => reorderQueuedDrafts(props.sessionId, ids)}
+                    onSendNow={sendQueuedDraftNow}
+                    onReorder={reorderQueuedItems}
                     onEdit={editQueuedDraft}
                     sending={sendingQueued}
                     sendingId={sendingQueuedId}
@@ -4168,24 +4200,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onStop={snapshotEngine === "v2" ? handleStopBackgroundTask : undefined}
                   />
                 ) : null}
-                {dockedQuestion ? (
-                  <div data-composer-interaction="question">
-                  <QuestionPanel
-                    key={dockedQuestion.id}
-                    questions={dockedQuestion.questions}
-                    busy={props.questionReplyBusy ?? false}
-                    collapsible
-                    requestId={dockedQuestion.id}
-                    shortcutActive={props.isControlTarget}
-                    onReply={(answers) => Promise.resolve(props.respondQuestion?.(dockedQuestion.id, answers)).catch(() => {})}
-                    onDismiss={props.respondQuestion ? () => {
-                      if (dockedQuestion) {
-                        void Promise.resolve(props.respondQuestion?.(dockedQuestion.id, null)).catch(() => {});
-                      }
-                    } : undefined}
-                  />
-                  </div>
-                ) : (props.todos ?? []).some((todo) => todo.content.trim()) ? (
+                {(props.todos ?? []).some((todo) => todo.content.trim()) ? (
                   <TodoPanel todos={props.todos ?? []} />
                 ) : null}
                 {computerRequest ? <ComputerRequestPanel sessionId={props.sessionId} request={computerRequest} /> : null}

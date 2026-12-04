@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql }
 import { SupportTriageSettingsTable as Settings, SupportTriageThreadTable as Threads } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
-import type { PlainThreadSummary } from "./plain.js"
+import { plainThreadLink, type PlainThreadSummary } from "./plain.js"
 
 const LEASE_MS = 90_000
 export const MAX_ATTEMPTS = 3
@@ -44,7 +44,7 @@ export async function claimTriageThreads(workspaceId: string, revision: string, 
   })
 }
 
-type Progress = Partial<Pick<Thread, "category" | "judgmentDetail" | "labelApplied" | "dispositionApplied" | "slackState" | "status" | "nextAttemptAt" | "leaseOwner" | "leaseExpiresAt" | "linearIssueId" | "linearIssueUrl">>
+type Progress = Partial<Pick<Thread, "category" | "judgmentDetail" | "labelApplied" | "dispositionApplied" | "status" | "nextAttemptAt" | "leaseOwner" | "leaseExpiresAt">>
 
 export async function updateTriageThread(row: ClaimedTriageThread, progress: Progress, now: Date) {
   return db.transaction(async (tx) => {
@@ -61,9 +61,11 @@ export async function listTriageThreads({ category, limit, offset }: { category?
   const [rows, [total]] = await Promise.all([
     db.$primary.select({ id: Threads.id, plainThreadId: Threads.plainThreadId, workspaceId: Threads.workspaceId, title: Threads.title,
       preview: Threads.preview, category: Threads.category, status: Threads.status, createdAt: Threads.createdAt, attempts: Threads.attempts,
-      linearIssueUrl: Threads.linearIssueUrl,
     }).from(Threads).where(filter).orderBy(desc(Threads.createdAt), desc(Threads.id)).limit(limit).offset(offset),
     db.$primary.select({ value: count() }).from(Threads).where(filter),
   ])
-  return { threads: rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() })), total: total?.value ?? 0 }
+  return {
+    threads: rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString(), plainLink: plainThreadLink(row.workspaceId, row.plainThreadId) })),
+    total: total?.value ?? 0,
+  }
 }

@@ -46,6 +46,7 @@ import {
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { createEngineRoutingPoller } from "./engine-routing-poller";
 import { createRouteArchiveReconciler, withArchiveTime } from "./route-session-archive";
+import { routeSessionUpdate } from "./route-session-update";
 import {
   commitRouteWorkspaceSelection,
   createRouteRefreshLifecycle,
@@ -109,16 +110,6 @@ type ModernRouteSessionResolution =
 
 const ROUTE_REFRESH_STEP_TIMEOUT_MS = 15_000;
 const ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS = 750;
-
-function runtimeSessionTimes(value: unknown): { created?: number; updated?: number; archived?: number } {
-  if (!value || typeof value !== "object") return {};
-  const times: { created?: number; updated?: number; archived?: number } = {};
-  for (const key of ["created", "updated", "archived"] as const) {
-    const time: unknown = Reflect.get(value, key);
-    if (typeof time === "number") times[key] = time;
-  }
-  return times;
-}
 
 function withRouteRefreshTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -867,11 +858,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           callbacks.onSessionDeleted(update.sessionId);
           return;
         }
-        const times = runtimeSessionTimes(info.time);
-        const apply = (session: RouteSession) => {
-          const next = { ...session, ...info, time: { ...session.time, ...times }, id: update.sessionId };
-          return times.archived === undefined ? next : archiveChanges.current.reconcile(workspaceId, next, { eventUpdated: times.updated });
-        };
+        const apply = routeSessionUpdate(workspaceId, update.sessionId, info, archiveChanges.current);
         const changes = runtimeSessionChangesRef.current.get(workspaceId);
         const previousChange = changes?.get(update.sessionId);
         changes?.set(update.sessionId, (session) => {

@@ -23,6 +23,8 @@ export type SessionNumberShortcutCandidate = {
 
 type SessionNumberShortcutEvent = {
   key: string;
+  code?: string;
+  location?: number;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
@@ -37,6 +39,8 @@ type SessionNumberShortcutIntent =
 type SessionNumberShortcutIntentOptions = {
   ownerActive: boolean;
   cancelled: boolean;
+  ignoreRightControl?: boolean;
+  ignoreRightMeta?: boolean;
 };
 
 export type SessionNumberShortcutTransition =
@@ -129,11 +133,29 @@ export function hasSessionNumberShortcutOwner(documentRoot: Document) {
   );
 }
 
+export function isRightControlEvent(
+  event: Pick<SessionNumberShortcutEvent, "key" | "code" | "location">,
+): boolean {
+  return event.code === "ControlRight" || (!event.code && event.key === "Control" && event.location === 2);
+}
+
+export function isRightMetaEvent(
+  event: Pick<SessionNumberShortcutEvent, "key" | "code" | "location">,
+): boolean {
+  return event.code === "MetaRight" || (!event.code && event.key === "Meta" && event.location === 2);
+}
+
 export function getSessionNumberShortcutIntent(
   event: SessionNumberShortcutEvent,
   os: SessionNumberShortcutOs,
   options: SessionNumberShortcutIntentOptions,
 ): SessionNumberShortcutIntent {
+  if (os !== "macos" && options.ignoreRightControl && event.key === "Control" && isRightControlEvent(event)) {
+    return { type: "ignore" };
+  }
+  if (os === "macos" && options.ignoreRightMeta && event.key === "Meta" && isRightMetaEvent(event)) {
+    return { type: "ignore" };
+  }
   const modifierKey = os === "macos" ? "Meta" : "Control";
   const modifierPressed = isSessionNumberModifierPressed(event, os);
   const oppositeModifierPressed = os === "macos" ? event.ctrlKey : event.metaKey;

@@ -22,6 +22,7 @@ import { workbotTelemetryReporter } from "./workbot-telemetry.js"
 import type { Store } from "./store.js"
 import { grantVault } from "./resume-grants.js"
 import { SelfResume } from "./self-resume.js"
+import { denSiteLoginsClient } from "./site-logins.js"
 import { SessionStorage } from "./storage/index.js"
 import { readToolFile } from "./tool-files.js"
 import type { SessionComputer } from "./types.js"
@@ -179,6 +180,7 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     errors,
     workbotTelemetry: workbotTelemetryReporter(config),
     resume,
+    siteLogins: denSiteLoginsClient(config.selfResume),
     storage,
     ...(cellsHost.memory ? { memory: cellsHost.memory } : {}),
     ...(stepHost ? { stepAlarm: stepHost.stepAlarm, wake: stepHost.wake } : {}),

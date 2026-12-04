@@ -8,7 +8,7 @@ import { GatewayWriteError, writeGatewayGrant, writeGatewayModels, type GatewayM
 import { liteLlmModelSetKey } from "./litellm.js"
 import { getModelsDevCatalogProviders, type ModelsDevProvider } from "./models-dev.js"
 import { ensureGroup, loadProviderForUpdate, memberEligible, SIGN_IN_GROUP_KEY, upsertKeyRow } from "./litellm-sync.js"
-import { TRUEFOUNDRY_TOKEN_NAME_PREFIX, TrueFoundryError, createTrueFoundryClient, isOpenWorkTrueFoundryToken, normalizeTrueFoundryEndpoints, trueFoundryCatalogModels, trueFoundryProviderTag, trueFoundryTokenName, type TrueFoundryClient, type TrueFoundryEndpoints, type TrueFoundryModel } from "./truefoundry.js"
+import { TRUEFOUNDRY_TOKEN_NAME_PREFIX, TrueFoundryError, createTrueFoundryClient, isOpenWorkTrueFoundryToken, normalizeTrueFoundryEndpoints, planTrueFoundryCatalog as loadTrueFoundryCatalog, trueFoundryProviderTag, trueFoundryTokenName, type TrueFoundryClient, type TrueFoundryEndpoints, type TrueFoundryModel } from "./truefoundry.js"
 import { servedTrueFoundryModel } from "./truefoundry-models.js"
 import { readTrueFoundrySettings, selectTrueFoundryModels, trueFoundryUpstreamModels, type TrueFoundrySettings } from "./truefoundry-settings.js"
 export { readTrueFoundrySettings, trueFoundryCatalogProvider, trueFoundryStatus, type TrueFoundrySettings } from "./truefoundry-settings.js"
@@ -82,14 +82,8 @@ function groupName(modelIds: string[]) {
   return modelIds.length === 1 ? `TrueFoundry · ${modelIds[0]}`.slice(0, 255) : `TrueFoundry · ${modelIds.length} models`
 }
 
-export async function planTrueFoundryCatalog(client: Pick<TrueFoundryClient, "requireAdmin" | "listModels">, adminKey: string, loadCatalog: () => Promise<readonly ModelsDevProvider[]> = getModelsDevCatalogProviders, previous: readonly TrueFoundryModel[] = []): Promise<TrueFoundryModel[]> {
-  await client.requireAdmin(adminKey)
-  const ids = await client.listModels(adminKey)
-  if (!ids.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
-  const catalog = await loadCatalog().catch((): readonly ModelsDevProvider[] => [])
-  const models = trueFoundryCatalogModels(ids.slice(0, 500), catalog)
-  if (catalog.length) return models
-  return models.map((model) => previous.find((entry) => entry.id === model.id) ?? model)
+export async function planTrueFoundryCatalog(client: TrueFoundryClient, adminKey: string, loadCatalog: () => Promise<readonly ModelsDevProvider[]> = getModelsDevCatalogProviders, previous: readonly TrueFoundryModel[] = []): Promise<TrueFoundryModel[]> {
+  return loadTrueFoundryCatalog(client, adminKey, loadCatalog, previous)
 }
 
 export type TrueFoundryCatalogPlan = { setId: GatewaySet["id"]; adminCredential: { id: Credential["id"]; secret: string }; catalog: TrueFoundryModel[] }

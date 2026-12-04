@@ -71,15 +71,16 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       cachedOrganizationFeatureContext(organizationId, principal.userId),
       harnessFeedbackAvailable(principal),
     ])
-    const cloudCodingOn = Boolean(organizationFeatures.cloudCoding && organizationFeatures.agentCloudCoding)
+    const cloudCodingOn = Boolean(organizationFeatures.cloudCoding && organizationFeatures.personalAgents)
     const cloudCodingCaller = cloudCodingOn ? await resolveCloudCodingCaller(principal, raw.headers) : null
     const sourceKinds: CapabilitySourceKind[] = [
       ...AGENT_CHAT_SOURCES,
       ...(organizationFeatures.conversationMentions ? ["remoteSession" as const] : []),
       ...(cloudCodingOn ? ["cloudCoding" as const] : []),
+      ...(organizationFeatures.personalAgents && organizationFeatures.agentSlackDm ? ["slackSendAsBot" as const] : []),
     ]
     const auditPrincipal = mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) })
-    const artifactsEnabled = Boolean(organizationFeatures.agentChatArtifacts && env.appMcpServersEnabled)
+    const artifactsEnabled = Boolean(organizationFeatures.personalAgents && env.appMcpServersEnabled)
     const capabilityContext = createCapabilityRegistryContext({
       app: internalApp,
       env: c.env,

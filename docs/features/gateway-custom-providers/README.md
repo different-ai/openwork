@@ -3,7 +3,7 @@
 > **GA:** Available without a feature flag. The former rollout key is retired.
 > The flag-off screenshot below is a historical comparison.
 
-Retired rollout key: `gatewayCustomProviders` · Deployments: cloud and self-hosted · Status: generally available (no flag) · Author: [@OmarMcAdam](https://github.com/OmarMcAdam)
+Retired rollout key: `gatewayCustomProviders` · Deployments: cloud and self-hosted · Status: generally available (no flag) · Author: team@openworklabs.com
 
 ## What changes
 

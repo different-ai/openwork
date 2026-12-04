@@ -161,6 +161,7 @@ const sharedChangeErrors = {
 
 export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.post(`${base}/shared`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "createOrganizationSharedComputer",
     summary: "Create a shared cloud computer",
     description: "Records a named cloud computer that belongs to the organization rather than to a member. The name is lowercase letters, digits and hyphens, up to 48 characters, and is unique in the organization; asking for a name that exists answers exists and changes nothing. No machine is started and no member can open a shared computer yet: this stores the computer so it can be granted. With Computer sizes on, `size` records small, medium or large; a size this deployment has not set up is refused with 409 size_unavailable. Requires Shared computer grants and computers.create with a recent sign-in.",
@@ -176,14 +177,10 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const body = c.req.valid("json")
-    const sizesEnabled = await organizationFeatureEnabled(context.organization.id, "computerSizes")
-    if (body.size && !sizesEnabled) {
-      return c.json({ error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }, 404)
-    }
     const outcome = await createSharedCloudComputer({
       organizationId: context.organization.id,
       name: body.name,
-      ...(sizesEnabled ? { size: body.size ?? null } : {}),
+      size: body.size ?? null,
     })
     if (!outcome.ok) {
       if (outcome.reason === "size_unavailable") {
@@ -200,6 +197,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ result: outcome.result, computer: outcome.computer })
   })
   app.get(`${base}/shared`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "listOrganizationSharedComputers",
     summary: "List shared cloud computers",
     description: "The shared cloud computers that belong to the organization, each with how many current members and agents, and how many teams, it is granted to. Members' own computers are never listed here. Requires Shared computer grants and computers.view.",
@@ -210,11 +208,12 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     return c.json({
       computers: await listSharedCloudComputers(context.organization.id, {
-        includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+        includeSize: true,
       }),
     })
   })
   app.get(`${base}/shared/granted`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "listGrantedOrganizationSharedComputers",
     summary: "List the shared computers granted to you",
     description: "The shared cloud computers the caller is granted, by the same check that decides access. A grant that was revoked, or one on a computer that is not shared, is not listed. Requires Shared computer grants.",
@@ -230,6 +229,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ computers: await listGrantedSharedCloudComputers(context.organization.id, context.currentMember.id) })
   })
   app.get(`${base}/shared/:computerId/grants`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "listOrganizationSharedComputerGrants",
     summary: "List who a shared computer is granted to",
     description: "The current members and agents a shared computer is granted to, and the teams it is granted to, with who granted each and when. Someone who has left the organization and an archived agent are not listed, because their grant ended with them. Requires Shared computer grants and computers.view.",
@@ -245,7 +245,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const outcome = await listSharedCloudComputerGrants({
       organizationId: context.organization.id,
       computerId: c.req.valid("param").computerId,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -254,6 +254,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ computer: outcome.computer, grants: outcome.grants, teams: outcome.teams })
   })
   app.post(`${base}/shared/:computerId/grants`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "grantOrganizationSharedComputer",
     summary: "Grant a shared computer to a member or an agent",
     description: "Grants one shared cloud computer to one current member (`memberId`) or one active agent (`agentId`) of the organization. Only a shared computer that belongs to the organization can be granted: a member's own computer is refused with 409 not_shared. A person who has not accepted their invitation is refused with 409 member_not_joined. Granting twice answers exists. A team is granted with the team-grants route. Requires Shared computer grants and computers.create with a recent sign-in.",
@@ -271,7 +272,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       computerId: c.req.valid("param").computerId,
       target: c.req.valid("json"),
       actorMemberId: context.currentMember.id,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -281,6 +282,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ result: outcome.result, computer: outcome.computer, grant: outcome.grant })
   })
   app.delete(`${base}/shared/:computerId/grants/:memberId`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "revokeOrganizationSharedComputerGrant",
     summary: "Revoke a shared computer from a member or an agent",
     description: "Ends one member's or agent's own grant on a shared cloud computer. A member who is also in a granted team keeps access through that team. Revoking a grant that is not there answers not_granted. Requires Shared computer grants and computers.create with a recent sign-in.",
@@ -298,7 +300,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       organizationId: context.organization.id,
       computerId: params.computerId,
       memberId: params.memberId,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -308,6 +310,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ result: outcome.result, computer: outcome.computer, memberId: outcome.memberId })
   })
   app.post(`${base}/shared/:computerId/team-grants`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "grantOrganizationSharedComputerToTeam",
     summary: "Grant a shared computer to a team",
     description: "Grants one shared cloud computer to one team of the organization. Everyone who is in the team passes the access check for as long as they are in it: someone who joins later is covered, and someone who leaves the team or the organization is not. Only a shared computer that belongs to the organization can be granted: a member's own computer is refused with 409 not_shared. Granting twice answers exists. Requires Shared computer grants and computers.create with a recent sign-in.",
@@ -326,7 +329,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       computerId: c.req.valid("param").computerId,
       teamId: c.req.valid("json").teamId,
       actorMemberId: context.currentMember.id,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -336,6 +339,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ result: outcome.result, computer: outcome.computer, grant: outcome.grant })
   })
   app.delete(`${base}/shared/:computerId/team-grants/:teamId`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "revokeOrganizationSharedComputerTeamGrant",
     summary: "Revoke a shared computer from a team",
     description: "Ends one team's grant on a shared cloud computer. The next access check for its members finds no team grant; a member who was also granted the computer directly keeps that grant. Revoking a grant that is not there answers not_granted. Requires Shared computer grants and computers.create with a recent sign-in.",
@@ -353,7 +357,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       organizationId: context.organization.id,
       computerId: params.computerId,
       teamId: params.teamId,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: true,
     })
     if (!outcome.ok) {
       const refusal = sharedRefusals[outcome.reason]
@@ -363,6 +367,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return c.json({ result: outcome.result, computer: outcome.computer, teamId: outcome.teamId })
   })
   app.post(base, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "setUpOrganizationComputers",
     summary: "Set up cloud computers for members",
     description: `Creates the cloud computer of each listed member who has none, so it is ready before they first use it. Takes up to ${MAX_COMPUTER_SETUP_MEMBERS} members of the current organization and answers one result per member: created, exists, skipped (the member has no OpenWork Web; this never turns it on), not_joined (invited, and has not accepted yet) or not_found. A member keeps exactly one cloud computer, so repeating the call is safe. With Computer sizes on, \`size\` chooses small, medium or large for the computers this call creates; a computer that already exists is reported as exists with the size it has and is never resized, and a size this deployment has not set up is refused with 409 size_unavailable before anything is created.`,
@@ -379,14 +384,10 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const body = c.req.valid("json")
-    const sizesEnabled = await organizationFeatureEnabled(context.organization.id, "computerSizes")
-    if (body.size && !sizesEnabled) {
-      return c.json({ error: "feature_disabled", feature: "computerSizes", message: "Computer sizes are not turned on for this organization." }, 404)
-    }
     const outcome = await setUpMemberCloudComputers({
       organizationId: context.organization.id,
       memberIds: body.memberIds,
-      ...(sizesEnabled ? { size: body.size ?? null } : {}),
+      size: body.size ?? null,
     })
     if (!outcome.ok) {
       if (outcome.reason === "size_unavailable") {
@@ -418,21 +419,27 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
       page: query.page ? Number(query.page) : 1,
       instancePage: query.instancePage ? Number(query.instancePage) : 1,
       instanceDestination: query.instanceDestination, instanceStatus: query.instanceStatus, instanceProvider: query.instanceProvider,
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: context.features.computerGrants === true || context.features.adminComputerSetup === true,
     }, { canDisconnect: await hasPermission(c, "computers.disconnect") }))
   })
   app.get(`${base}/sizes`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "listOrganizationComputerSizes",
     summary: "List cloud computer sizes",
-    description: "The sizes a cloud computer can be created with, and for each whether this deployment has set it up. A size that is not available is refused at creation. The cpu, memory and disk numbers are given only where the deployment states them; a size that is defined by a prepared image reports them as null. Requires Computer sizes and computers.view.",
+    description: "The sizes a cloud computer can be created with, and for each whether this deployment has set it up. A size that is not available is refused at creation. The cpu, memory and disk numbers are given only where the deployment states them; a size that is defined by a prepared image reports them as null. Requires Shared computer grants or Admin computer setup and computers.view.",
     responses: {
       200: jsonResponse("Sizes returned.", computerSizesResponseSchema),
       401: jsonResponse("Sign in required.", unauthorizedSchema),
       403: jsonResponse("View team computers permission required.", forbiddenSchema),
-      404: jsonResponse("Computer sizes is off.", notFoundSchema),
+      404: jsonResponse("Cloud computer provisioning is off.", notFoundSchema),
     },
-  }), orgMemberRoute(), requireFeature("computerSizes", "Computer sizes are not turned on for this organization."), requireOrgPermission("computers.view"), async (c) => {
+  }), orgMemberRoute(), requireOrgPermission("computers.view"), async (c) => {
     c.header("Cache-Control", "no-store")
+    const context = c.get("organizationContext")
+    if (!context) return c.json({ error: "organization_not_found" }, 404)
+    if (context.features.computerGrants !== true && context.features.adminComputerSetup !== true) {
+      return c.json({ error: "feature_disabled", feature: "adminComputerSetup", message: "Cloud computer setup is not turned on for this organization." }, 404)
+    }
     const machines = cloudComputerSizeMachines()
     return c.json({
       sizes: COMPUTER_SIZES.map((size) => {
@@ -457,11 +464,12 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     const context = c.get("organizationContext")
     if (!context) return c.json({ error: "organization_not_found" }, 404)
     const detail = await readOrganizationComputerInstance(context.organization.id, c.req.valid("param").instanceId, {
-      includeSize: await organizationFeatureEnabled(context.organization.id, "computerSizes"),
+      includeSize: context.features.computerGrants === true || context.features.adminComputerSetup === true,
     })
     return detail ? c.json(detail) : c.json({ error: "not_found", message: "Instance not found." }, 404)
   })
   app.post(`${base}/instances/:instanceId/stop`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "stopOrganizationCloudComputer",
     summary: "Stop a member's cloud computer",
     description: "Stops a cloud computer of the current organization that is running. Its files are saved first, and it starts again by itself the next time its owner, or work sent to it, needs it. Answers stopped, or already_stopped when it was not running, so repeating the call is safe. A computer that is still starting answers 409 computer_starting, one that failed to start 409 computer_not_running, and one in the middle of work 409 computer_busy. Desktops and other registered instances answer 404. Requires adminComputerStop and computers.disconnect with a recent sign-in. Grants no access to the computer.",
@@ -499,6 +507,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     return detail ? c.json(detail) : c.json({ error: "not_found", message: "Computer not found." }, 404)
   })
   app.post(`${base}/:deviceId/disconnect`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "disconnectOrganizationComputer",
     summary: "Disconnect a member's computer",
     description: "Disconnects a current member's signed-in desktop from the organization. Den stops accepting that install as the member's computer at once: it gets no runner credential, takes no remote tasks, shares no sessions and its reports are refused with 403 computer_disconnected; work that was going through it is failed. Where Den knows the sign-in the desktop uses and it is not the one making this request, that sign-in is ended too (`signedOut`), so OpenWork there is signed out. The computer stays in the team list as disconnected; signing in on it again connects it again. Repeating the call changes nothing. A computer that never signs in, or whose owner is no longer a member (it is already refused; remove it instead), answers 409 not_disconnectable. Requires Devices and computers.disconnect with a recent sign-in. Grants no access to the computer.",
@@ -525,6 +534,7 @@ export function registerOrgComputerRoutes<T extends { Variables: OrgRouteVariabl
     }
   })
   app.delete(`${base}/:deviceId`, describeRoute({
+    "x-mcp": false,
     tags: ["Devices"], operationId: "removeOrganizationComputer",
     summary: "Remove a computer from the team list",
     description: "Takes a computer off the team list when its `canRemove` is true: its owner is no longer a member, it is disconnected, it was registered by hand, or it is a desktop nobody has heard from for 30 days. A connected desktop of a current member answers 409 disconnect_first, because it would report itself back. Nothing is stopped or deleted at a provider, and a disconnected desktop stays disconnected. Requires Devices and computers.disconnect with a recent sign-in.",

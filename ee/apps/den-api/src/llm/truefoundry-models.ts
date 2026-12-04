@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import type { ModelsDevModel, ModelsDevProvider } from "./models-dev.js"
 
@@ -87,6 +88,23 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
   if (!match) return { id, name: id, tool_call: true, modalities: { input: ["text"], output: ["text"] } }
   const facts = Object.fromEntries([...COPIED_FACTS, ...PRICE_FACTS].flatMap((key) => match.model.config[key] === undefined ? [] : [[key, match.model.config[key]]]))
   return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, id, name: match.model.name }
+}
+
+export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
+  const base = trueFoundryModelConfig(id, null)
+  const matches = targets.map((target) => {
+    const { model } = splitTrueFoundryModelId(target)
+    return providers.flatMap((provider) =>
+      provider.models.filter((entry) => entry.id === model).map((entry) => entry.config),
+    )
+  })
+  const configs = matches.flat()
+  const first = matches.every((group) => group.length > 0) ? configs[0] : undefined
+  const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
+    const value = first?.[key]
+    return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
+  }))
+  return { ...base, ...common, tool_call: !configs.some((config) => config.tool_call === false) }
 }
 
 export function servedTrueFoundryModel<T extends { config: JsonRecord }>(model: T, trackUsageCosts: boolean): T {

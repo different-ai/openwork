@@ -5,12 +5,10 @@ import { desktopBridge } from "@/app/lib/desktop"
 import { useComputerSessionHistoryStore } from "@/components/chat/computer-session-history-store"
 import { showsLiveComputerView } from "@/lib/computer-session-history"
 import { useSessionFloatingSlot } from "../panel/floating-slot"
-import { createComputerFollow } from "./computer-follow"
 import { ComputerPanel } from "./computer-panel"
 import { useComputerRequest } from "./computer-store"
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
-const followComputer = createComputerFollow((sessionId, watching) => desktopBridge.computerFollow(sessionId, watching))
 
 export function ComputerControl({ sessionId }: { sessionId: string }) {
   const slot = useSessionFloatingSlot()
@@ -33,15 +31,6 @@ export function ComputerControl({ sessionId }: { sessionId: string }) {
     finally { reading.current = false }
   }
   useEffect(() => () => { generation.current++ }, [])
-  useEffect(() => {
-    const update = () => followComputer(sessionId, document.visibilityState === "visible")
-    update()
-    document.addEventListener("visibilitychange", update)
-    return () => {
-      document.removeEventListener("visibilitychange", update)
-      followComputer(sessionId, false)
-    }
-  }, [sessionId])
   const readLatest = useEffectEvent(refresh)
   const working = Boolean(snapshot?.session || snapshot?.cleanupPending)
   const watching = useComputerSessionHistoryStore(state => Boolean(state.watching[sessionId]))

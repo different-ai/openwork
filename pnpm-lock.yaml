@@ -87,6 +87,7 @@ overrides:
   minimatch@>=9.0.0 <11.0.1: 11.0.1
   nanoid@<3.3.18: 3.3.18
   nanoid@>=4.0.0 <5.1.16: 5.1.16
+  node-abi@>=4.0.0 <4.43.0: 4.43.0
   postcss@<8.5.23: 8.5.23
   postcss-selector-parser@<7.1.6: 7.1.6
   protobufjs@<7.6.5: 7.6.5
@@ -110,7 +111,7 @@ patchedDependencies:
   '@better-auth/sso@1.7.7': c949a8c9335b88b8d3ee50d693aaff8a687182f3d6b1d079e5182a8dde955883
   '@modelcontextprotocol/client@2.3.1': 276c86ab47f7056638d00fa9f29759a9d3a60ac21635ceebe41f513414797476
   '@modelcontextprotocol/sdk': 9b32612a84a84cbc1bfe77dde0164b4a76bf6d36b589254aec8128c7d6e91745
-  '@opencode/codemode@2.2.5': 5b5016ae6cd77dd5dc814ef12966b224b0c9460cbfedee30b6358e6e2123679c
+  '@opencode/codemode@2.2.5': 84cfd171f579185b038d336ecfce1070af05ec638feea5b59a95562537f755d1
   deepmerge@4.3.1: 63c2ec2d0750f4ca9572b366693782a43346fd0a9fce7173bbaa0653a193df14
 
 importers:
@@ -429,8 +430,8 @@ importers:
         specifier: ^4.2.0
         version: 4.2.0
       electron:
-        specifier: ^43.8.12
-        version: 43.8.12
+        specifier: ^45.5.0
+        version: 45.5.0
       electron-builder:
         specifier: ^26.18.0
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)
@@ -1737,7 +1738,7 @@ importers:
     dependencies:
       '@opencode/codemode':
         specifier: 2.2.5
-        version: 2.2.5(patch_hash=5b5016ae6cd77dd5dc814ef12966b224b0c9460cbfedee30b6358e6e2123679c)
+        version: 2.2.5(patch_hash=84cfd171f579185b038d336ecfce1070af05ec638feea5b59a95562537f755d1)
       acorn:
         specifier: 8.16.0
         version: 8.16.0
@@ -7897,8 +7898,8 @@ packages:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
     engines: {node: '>=8.0.0'}
 
-  electron@43.8.12:
-    resolution: {integrity: sha512-j/yQT+d31UqY0MwEy1AZDBCd7DNyPyAK1P4z2y5L4yDJUktvauL0KskC786Vsil/20zTmqVhpWm7taPK6pL0Ww==}
+  electron@45.5.0:
+    resolution: {integrity: sha512-rBQ0Czu1Qrtrs6Fygq7Qtfcgkhpt79SylMkaFb1AhtXItdxh0Wq3ERQoPfBYECYf+FxptAiXKCZ7p+H/39CWIA==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -9768,8 +9769,8 @@ packages:
     resolution: {integrity: sha512-1ZOI8J+1PKKGceo/5CT5GfQOG6H8I2BencSK06YarZ2wXwH37BSSUWldqJmMJYA5JfqDqffxDXynt6f11AyKcA==}
     engines: {node: ^12.20 || >=14.13}
 
-  node-abi@4.33.0:
-    resolution: {integrity: sha512-vLBWCKb+7LWsX+TbfzWOkw0W81m377tyx3hOweBTjO43CXZnRGS1/JPWs20fr0PgZyDXk6ROYrylsEycK8raDA==}
+  node-abi@4.43.0:
+    resolution: {integrity: sha512-sey5XPoGJ2VBCcwtHhvwSbMMkYvXyvZkn+FjHsoFij3bcWjJRN4+3Zt7GsZOkgZ8J0maJFCWsYtralZDJVQncg==}
     engines: {node: '>=22.12.0'}
 
   node-addon-api@8.9.2:
@@ -12597,7 +12598,7 @@ snapshots:
     dependencies:
       debug: 4.4.3
       env-paths: 3.0.0
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       progress: 2.0.3
       semver: 7.8.5
       sumchecker: 3.0.1
@@ -12629,7 +12630,7 @@ snapshots:
     dependencies:
       '@malept/cross-spawn-promise': 2.0.0
       debug: 4.4.3
-      node-abi: 4.33.0
+      node-abi: 4.43.0
       node-api-version: 0.2.1
       node-gyp: 12.4.0
       read-binary-file-arch: 1.0.6
@@ -12640,7 +12641,7 @@ snapshots:
     dependencies:
       '@malept/cross-spawn-promise': 2.0.0
       debug: 4.4.3
-      node-abi: 4.33.0
+      node-abi: 4.43.0
       node-api-version: 0.2.1
       node-gyp: 12.4.0
       read-binary-file-arch: 1.0.6
@@ -13622,7 +13623,7 @@ snapshots:
     dependencies:
       cross-spawn: 7.0.6
 
-  '@opencode/codemode@2.2.5(patch_hash=5b5016ae6cd77dd5dc814ef12966b224b0c9460cbfedee30b6358e6e2123679c)':
+  '@opencode/codemode@2.2.5(patch_hash=84cfd171f579185b038d336ecfce1070af05ec638feea5b59a95562537f755d1)':
     dependencies:
       acorn: 8.15.0
       effect: 4.0.6
@@ -17661,7 +17662,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  electron@43.8.12:
+  electron@45.5.0:
     dependencies:
       '@electron-internal/extract-zip': 1.0.5
       '@electron/get': 5.1.0
@@ -18486,7 +18487,7 @@ snapshots:
 
   fs-extra@11.3.1:
     dependencies:
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       jsonfile: 6.2.1
       universalify: 2.0.1
 
@@ -18498,7 +18499,7 @@ snapshots:
 
   fs-extra@11.4.0:
     dependencies:
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       jsonfile: 6.2.1
       universalify: 2.0.1
 
@@ -18517,14 +18518,14 @@ snapshots:
 
   fs-extra@8.1.0:
     dependencies:
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       jsonfile: 4.0.0
       universalify: 0.1.2
 
   fs-extra@9.1.0:
     dependencies:
       at-least-node: 1.0.0
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       jsonfile: 6.2.1
       universalify: 2.0.1
 
@@ -19191,7 +19192,7 @@ snapshots:
 
   jsonfile@4.0.0:
     optionalDependencies:
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
 
   jsonfile@6.2.1:
     dependencies:
@@ -19823,7 +19824,7 @@ snapshots:
       jsonpath-plus: 10.4.0
       lodash.topath: 4.5.2
 
-  node-abi@4.33.0:
+  node-abi@4.43.0:
     dependencies:
       semver: 7.8.5
 

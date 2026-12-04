@@ -1,10 +1,8 @@
 import { PERSONAL_AGENT_NAME_MAX_LENGTH, type PersonalAgentDetail, type PersonalAgentRole } from "@openwork/types/den/personal-agents";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Pencil } from "lucide-react";
 import { useRef } from "react";
 import { toast } from "sonner";
 
-import type { MenuAction } from "@/components/ui/action-menu-model";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -17,20 +15,6 @@ import { agentListKey, agentsQueryRoot } from "./use-agents";
 
 export function canRenameAgent(role: PersonalAgentRole): boolean {
   return role === "owner" || role === "manager";
-}
-
-export function agentRowMenuActions(role: PersonalAgentRole, onRename: () => void): MenuAction[] {
-  const allowed = canRenameAgent(role);
-  return [{
-    type: "item",
-    id: "rename-agent",
-    label: t("agents.rename"),
-    icon: <Pencil className="size-4" />,
-    disabled: !allowed,
-    disabledReason: allowed ? undefined : t("agents.rename_locked"),
-    dataAttributes: { "data-agent-rename": true },
-    onSelect: onRename,
-  }];
 }
 
 type RenameInput = { runtime: AgentsRuntime; agentId: string; name: string };

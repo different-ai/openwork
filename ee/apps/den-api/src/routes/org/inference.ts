@@ -4,7 +4,7 @@ import { z } from "zod"
 import { ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
 import { assertOrganizationManagedModelsAllowed, updateOrganizationMetadata } from "../../organization-metadata.js"
 import { allowFreeInferenceOffer, getInferenceStatus, setInferenceEnabled, getMemberInferenceAccess, issueMemberFreeInferenceCredential, getFreeInferenceProviderSummary } from "../../inference.js"
-import { INFERENCE_ACCESS_REASONS, freeInferenceProviderSummarySchema, withFreeInferenceDefaultPinned, freeInferenceDefaultPinned } from "@openwork/types/den/inference"
+import { INFERENCE_ACCESS_REASONS, freeAccessReasonDetailSchema, freeInferenceProviderSummarySchema, withFreeInferenceDefaultPinned, freeInferenceDefaultPinned } from "@openwork/types/den/inference"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { env } from "../../env.js"
 import { isBillingProductConfigured, organizationHasActiveInferenceSubscription } from "../../stripe-billing.js"
@@ -53,14 +53,14 @@ const managedModelsPolicyErrorSchema = z.object({
 const freeAccessSchema = z.object({
   access: z.object({ kind: z.enum(["free", "paid", "exhausted", "unavailable"]), modelID: z.string().nullable(),
     weeklyLimitUsd: z.number().nullable(), usedUsd: z.number().nullable(),
-    remainingUsd: z.number().nullable(), resetsAt: z.string().datetime().nullable(), reason: z.enum(INFERENCE_ACCESS_REASONS).nullable(),
+    remainingUsd: z.number().nullable(), resetsAt: z.string().datetime().nullable(), reason: z.enum(INFERENCE_ACCESS_REASONS).nullable(), reasonDetail: freeAccessReasonDetailSchema,
     defaultPinned: z.boolean().optional().describe("Organization-managed Auto pin for this membership. False removes only the organization pin; model access and personal pins are unchanged. Pins never grant access."), canUpgrade: z.literal(false), catalog: z.array(z.object({ modelID: z.string(), displayName: z.string(), providerName: z.string(),
       summary: z.string(), recommended: z.boolean(), rank: z.number(), capabilities: z.array(z.string()) })).optional() }),
 }).meta({ ref: "InferenceAccessResponse" })
 const freeCredentialSchema = z.object({ credential: z.object({ apiKey: z.string(), baseURL: z.string(), statusURL: z.string(), modelID: z.string() }) })
 
 export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
-  app.get("/v1/inference/free/provider", describeRoute({ tags: ["Inference"], summary: "Get organization Free provider summary",
+  app.get("/v1/inference/free/provider", describeRoute({ "x-mcp": false, tags: ["Inference"], summary: "Get organization Free provider summary",
     description: "Requires the View OpenWork Models settings permission. Returns the organization's Auto pin policy, joined-member allowance counts and recorded free usage attributed to this organization. Allowances are person-wide; usage totals exclude other organizations, anonymous devices and paid inference. No individual balances or identities are returned.",
     responses: { 200: jsonResponse("Free provider summary returned.", z.object({ provider: freeInferenceProviderSummarySchema })),
       401: jsonResponse("Authentication required.", unauthorizedSchema), 403: jsonResponse("The caller lacks the View OpenWork Models settings permission.", forbiddenSchema),
@@ -70,7 +70,7 @@ export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariab
     try { return c.json({ provider: await getFreeInferenceProviderSummary(c.get("organizationContext").organization.id) }) }
     catch { return c.json({ error: "free_provider_summary_unavailable" }, 503) }
   })
-  app.patch("/v1/inference/free/pins", describeRoute({ tags: ["Inference"], summary: "Set the organization Auto pin",
+  app.patch("/v1/inference/free/pins", describeRoute({ "x-mcp": false, tags: ["Inference"], summary: "Set the organization Auto pin",
     description: "Requires the Manage OpenWork Models permission and a recent sign-in. Changes only defaultPinned. Unpinning changes picker curation, not free model availability or personal pins. The atomic metadata update preserves DPA, offerAllowed and all unrelated organization configuration.",
     responses: { 200: jsonResponse("Auto pin saved.", z.object({ defaultPinned: z.boolean() })),
       400: jsonResponse("Provide only defaultPinned.", invalidRequestSchema), 401: jsonResponse("Authentication required.", unauthorizedSchema),
@@ -87,7 +87,7 @@ export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariab
       throw error
     }
   })
-  app.get("/v1/inference/access", describeRoute({ tags: ["Inference"], summary: "Get my free Auto allowance",
+  app.get("/v1/inference/access", describeRoute({ "x-mcp": false, tags: ["Inference"], summary: "Get my free Auto allowance",
     description: "Returns the authenticated joined member's person-wide weekly Auto allowance without credentials.",
     responses: { 200: jsonResponse("Auto allowance returned.", freeAccessSchema),
       401: jsonResponse("Authentication required.", unauthorizedSchema), 403: jsonResponse("Active membership required.", forbiddenSchema) },
@@ -101,13 +101,13 @@ export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariab
     return c.json({ access })
   })
   const FREE_REFUSAL_MESSAGES = {
-    free_not_offered: "Your organization has turned off Auto.",
+    free_not_offered: "OpenWork Free is unavailable for your account in this organization.",
     not_eligible: "Auto isn't available for this account.",
   } as const
-  app.post("/v1/inference/free/credential", describeRoute({ tags: ["Inference"], summary: "Get my free Auto credential",
-    description: "Issues or reuses the member's OpenWork Models key for free Auto, within the member's weekly allowance. Organizations with an OpenWork Models subscription get it too; Auto is never billed to them. A refusal names its reason: free_not_offered (the organization turned the free starter model off) or not_eligible.",
+  app.post("/v1/inference/free/credential", describeRoute({ "x-mcp": false, tags: ["Inference"], summary: "Get my free Auto credential",
+    description: "Issues or reuses the member's OpenWork Models key for free Auto, within the member's weekly allowance. Organizations with an OpenWork Models subscription get it too; Auto is never billed to them. A refusal names its reason: free_not_offered or not_eligible. A closed or expired sandbox also returns the reason free_sandbox_ended.",
     responses: { 200: jsonResponse("Member Auto credential returned.", freeCredentialSchema),
-      401: jsonResponse("Authentication required.", unauthorizedSchema), 403: jsonResponse("Auto access denied.", forbiddenSchema),
+      401: jsonResponse("Authentication required.", unauthorizedSchema), 403: jsonResponse("Auto access denied.", z.union([forbiddenSchema, managedModelsPolicyErrorSchema, z.object({ error: z.enum(["free_not_offered", "not_eligible"]), reason: z.literal("free_sandbox_ended").optional(), message: z.string() })])),
       503: jsonResponse("Auto unavailable.", z.object({ error: z.string() })) },
   }), orgMemberRoute(), async (c) => {
     const context = c.get("organizationContext")
@@ -123,6 +123,7 @@ export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariab
         return c.json({ credential })
       }
       if (result.refusal === "free_disabled") return c.json({ error: "free_disabled" }, 503)
+      if (result.refusal === "free_sandbox_ended") return c.json({ error: "free_not_offered", reason: result.refusal, message: "This sandbox has ended. A platform admin can reopen it." }, 403)
       return c.json({ error: result.refusal, message: FREE_REFUSAL_MESSAGES[result.refusal] }, 403)
     } catch (error) {
       if (error instanceof ManagedModelsPolicyError) return c.json({ error: error.code, message: error.message }, error.status)
@@ -133,6 +134,7 @@ export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/inference",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference"],
       summary: "Get inference settings",
       description: "Returns OpenWork Models enablement and limit context for the active organization.",
@@ -158,6 +160,7 @@ export function registerOrgInferenceRoutes<T extends { Variables: OrgRouteVariab
   app.patch(
     "/v1/inference",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference"],
       summary: "Update inference settings",
       description: "Enables or disables OpenWork Models for the active organization.",

@@ -24,9 +24,13 @@ const report = z.object({
 });
 const group = z.object({
   id: z.string(), organizationId: z.string(), title: z.string(), categoryLabel: z.string().nullish(), theme: z.string().nullish(), themeLabel: z.string().nullish(), surface, tool: z.string().nullable(),
-  linearIssueIdentifier: z.string().nullish(), linearIssueUrl: z.url({ protocol: /^https?:$/ }).nullish(),
-  reportCount: z.number(), firstSeenAt: z.iso.datetime(), lastSeenAt: z.iso.datetime(), notifyState: z.enum(["pending", "delivered", "failed"]),
+  reportCount: z.number(), firstSeenAt: z.iso.datetime(), lastSeenAt: z.iso.datetime(),
+  state: z.enum(["open", "watching", "resolved", "came_back"]).catch("open"),
+  resolution: z.object({ effectiveAt: z.iso.datetime(), pullRequest: z.number().nullable(), reportsSinceFix: z.number() }).nullish(),
 });
+const issueStates: Record<z.infer<typeof group>["state"], { label: string; tone: "neutral" | "info" | "success" | "danger" } | null> = {
+  open: null, watching: { label: "Fix out, watching", tone: "info" }, resolved: { label: "Resolved", tone: "success" }, came_back: { label: "Came back after fix", tone: "danger" },
+};
 const inbox = z.object({
   summary: z.object({ groups: z.number(), reports: z.number(), ungrouped: z.number(), pending: z.number() }),
   groups: z.array(group), themes: z.array(z.object({ theme: z.string(), label: z.string(), count: z.number() })).default([]), ungroupedReports: z.array(report),
@@ -40,9 +44,6 @@ const surfaces: Record<z.infer<typeof surface>, string> = {
 };
 const states: Record<z.infer<typeof report>["state"], string> = {
   pending: "Awaiting classification", classified: "Classified", rejected: "Not a harness issue", needs_review: "Needs review",
-};
-const notifications: Record<z.infer<typeof group>["notifyState"], string> = {
-  pending: "Waiting to send", delivered: "Sent to Slack", failed: "Couldn’t send",
 };
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -101,69 +102,35 @@ function DisclosureRow({ summary, children, initiallyOpen = false }: { summary: 
   );
 }
 
-function GroupRow({ item, revision, selected, refresh, refreshing }: { item: z.infer<typeof group>; revision: number; selected: boolean; refresh: () => void; refreshing: boolean }) {
+function GroupRow({ item, revision, selected }: { item: z.infer<typeof group>; revision: number; selected: boolean }) {
   const path = `${PATH}/${encodeURIComponent(item.organizationId)}/${encodeURIComponent(item.id)}`;
-  const [confirm, setConfirm] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string>();
-  const { notifyState } = item;
-
-  async function retry() {
-    setError(undefined);
-    setSending(true);
-    try {
-      const result = await sendAdmin(`${path}/retry`, "POST");
-      if (!result.ok) {
-        setError(result.message);
-        return;
-      }
-      setConfirm(false);
-      refresh();
-    } catch {
-      setError("Couldn’t check whether the retry was queued. Refresh the list before trying again.");
-      setConfirm(false);
-    } finally {
-      setSending(false);
-    }
-  }
-
   return (
     <div className="border-t border-gray-100">
-      <div className="flex flex-wrap items-start justify-between gap-x-3 [&>details]:min-w-0 [&>details]:flex-1">
-        <DisclosureRow initiallyOpen={selected} summary={<>
-          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="min-w-0 break-words text-sm font-medium">{item.title}</span>
-            {item.themeLabel ? <DenBadge>{item.themeLabel}</DenBadge> : null}
-            {item.categoryLabel ? <DenBadge>{item.categoryLabel}</DenBadge> : null}
-          </span>
-          <span className="shrink-0 text-sm text-gray-600">{formatCount(item.reportCount)} {item.reportCount === 1 ? "report" : "reports"}</span>
-          <DenBadge tone={notifyState === "failed" ? "warning" : "neutral"}>{notifyState === "delivered" && item.linearIssueIdentifier ? "Sent to Linear" : notifications[notifyState]}</DenBadge>
-        </>}>
-          {(open) => open ? <>
-            <div className="ml-6 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600">
-              <Organization id={item.organizationId} />
-              <span>{surfaces[item.surface]}</span>
-              {item.tool ? <code className="break-all">{item.tool}</code> : null}
-              <span>First seen <DateTime value={item.firstSeenAt} /></span>
-              <span>Last seen <DateTime value={item.lastSeenAt} /></span>
-            </div>
-            <div className="ml-6 mt-3"><ReportDetails path={path} revision={revision} groupCount={item.reportCount} /></div>
-          </> : null}
-        </DisclosureRow>
-        {item.linearIssueUrl && item.linearIssueIdentifier ? <a className="mt-3 shrink-0 text-sm underline underline-offset-2"
-          href={item.linearIssueUrl} target="_blank" rel="noreferrer" aria-label={`Open ${item.linearIssueIdentifier} in Linear`}>{item.linearIssueIdentifier}</a> : null}
-        {notifyState === "failed" && !confirm ? <DenButton className="my-1.5" size="sm" variant="secondary" disabled={refreshing} onClick={() => setConfirm(true)}>Retry notification</DenButton> : null}
-      </div>
-      {notifyState === "failed" && confirm ? (
-        <div className="ml-6 space-y-2 pb-3 text-sm" role="group" aria-label="Confirm notification retry">
-          <p>Retry sending this issue to its configured destination? If a previous Slack post went through, retrying it could create a duplicate.</p>
-          <div className="flex flex-wrap gap-2">
-            <DenButton size="sm" variant="secondary" loading={sending} onClick={() => void retry()}>Retry notification</DenButton>
-            <DenButton size="sm" variant="ghost" disabled={sending} onClick={() => setConfirm(false)}>Cancel</DenButton>
+      <DisclosureRow initiallyOpen={selected} summary={<>
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 break-words text-sm font-medium">{item.title}</span>
+          {item.themeLabel ? <DenBadge>{item.themeLabel}</DenBadge> : null}
+          {item.categoryLabel ? <DenBadge>{item.categoryLabel}</DenBadge> : null}
+          {issueStates[item.state] ? <DenBadge tone={issueStates[item.state]?.tone}>{issueStates[item.state]?.label}</DenBadge> : null}
+        </span>
+        <span className="shrink-0 text-sm text-gray-600">{formatCount(item.reportCount)} {item.reportCount === 1 ? "report" : "reports"}</span>
+      </>}>
+        {(open) => open ? <>
+          <div className="ml-6 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600">
+            <Organization id={item.organizationId} />
+            <span>{surfaces[item.surface]}</span>
+            {item.tool ? <code className="break-all">{item.tool}</code> : null}
+            <span>First seen <DateTime value={item.firstSeenAt} /></span>
+            <span>Last seen <DateTime value={item.lastSeenAt} /></span>
+            {item.resolution ? <span>
+              Fixed{item.resolution.pullRequest ? <> by <a className="underline underline-offset-2" target="_blank" rel="noreferrer"
+                href={`https://github.com/different-ai/openwork/pull/${item.resolution.pullRequest}`}>#{item.resolution.pullRequest}</a></> : null}, live <DateTime value={item.resolution.effectiveAt} />
+              {item.resolution.reportsSinceFix ? `, ${formatCount(item.resolution.reportsSinceFix)} ${item.resolution.reportsSinceFix === 1 ? "report" : "reports"} since` : null}
+            </span> : null}
           </div>
-        </div>
-      ) : null}
-      {error ? <DenNotice message={error} /> : null}
+          <div className="ml-6 mt-3"><ReportDetails path={path} revision={revision} groupCount={item.reportCount} /></div>
+        </> : null}
+      </DisclosureRow>
     </div>
   );
 }
@@ -246,7 +213,7 @@ export function HarnessFeedbackPage({ selectedGroup }: { selectedGroup?: string 
                   </DenSelect>
                 </div>
                 {result.status === "ready" && issueCount > issues.length ? <p className="mb-3 text-sm text-muted-foreground">Showing {formatCount(issues.length)} of {formatCount(issueCount)} issues.</p> : null}
-                {issues.length ? issues.map((item) => <GroupRow key={`${item.id}:${item.id === selectedGroup}`} item={item} revision={revision} selected={item.id === selectedGroup} refresh={refresh} refreshing={result.status === "loading"} />)
+                {issues.length ? issues.map((item) => <GroupRow key={`${item.id}:${item.id === selectedGroup}`} item={item} revision={revision} selected={item.id === selectedGroup} />)
                   : result.status === "loading" ? <div role="status" aria-label="Loading issues" className="h-12 animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
                   : <p className="text-sm text-muted-foreground">{theme ? "No issues in this theme." : "No issues yet."}</p>}
               </DenCard>

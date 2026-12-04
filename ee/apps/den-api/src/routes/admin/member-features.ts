@@ -44,6 +44,7 @@ async function memberStates(organizationId: string, memberId: string, userId: st
 
 export function registerAdminMemberFeatureRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
   app.get(path, describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Get an organization member's feature overrides",
     description: "Returns effective features for one active organization member. override is the member's setting (null inherits); everyone is the inherited organization value. Deployment restrictions, kill switches and operator locks still win.",
     responses: { 200: jsonResponse("Member feature settings returned.", responseSchema), ...errors },
@@ -58,6 +59,7 @@ export function registerAdminMemberFeatureRoutes<T extends { Variables: AuthCont
   })
 
   app.put(path, describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Set an organization member's feature overrides",
     description: "Sets true/false for one member or clears an override with null to inherit the organization setting. Only platform administrators can write. Membership and organization are revalidated under a transaction lock; pending and removed members cannot receive overrides.",
     responses: { 200: jsonResponse("Member feature settings saved.", responseSchema), ...errors },

@@ -1,7 +1,7 @@
 import type { Client } from "../types";
 import type { Message, Part } from "@opencode-ai/sdk/v2/client";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, PromptAdmissionUnknownError, unwrap } from "./opencode";
-import { isOpencodeV2BaseUrl } from "./opencode-v2-adapter";
+import { isOpencodeV2BaseUrl, isOpencodeV2Client } from "./opencode-v2-adapter";
 import { engineDirectory } from "./session-ownership";
 
 export function createSessionInterruptionClient(baseUrl: string, client: Client, directory?: string, token?: string): Client {
@@ -294,6 +294,31 @@ async function stopForegroundTree(
 }
 
 async function withdrawRequests(client: Client, sessions: ReadonlySet<string>, directory: string | undefined, options: { signal: AbortSignal }) {
+  if (isOpencodeV2Client(client)) {
+    const ids = [...sessions];
+    for (let index = 0; index < ids.length; index += 4) {
+      if (options.signal.aborted) return;
+      await Promise.all(ids.slice(index, index + 4).map(sessionID => Promise.allSettled([
+        (async () => {
+          const questions = unwrap(await client.listSessionQuestions({ sessionID }, options));
+          for (const { id: requestID } of questions) {
+            if (options.signal.aborted) return;
+            await client.rejectSessionQuestion({ sessionID, requestID }, options).catch(() => {});
+          }
+        })(),
+        (async () => {
+          const result = await client.v2.session.permission.list({ sessionID }, options);
+          if (result.error && result.response?.status === 404) return;
+          for (const { id: requestID } of unwrap(result).data) {
+            if (options.signal.aborted) return;
+            await client.v2.session.permission.reply({ sessionID, requestID, reply: "reject" }, options).catch(() => {});
+          }
+        })(),
+      ])));
+    }
+    return;
+  }
+
   try {
     const questions = unwrap(await client.question.list({ directory }, options));
     for (const question of questions) {

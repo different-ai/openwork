@@ -516,6 +516,7 @@ function disabledFeatureMessage(label: string): string {
 
 function describeMutation(operationId: string, summary: string, description: string, responseSchema: z.ZodType) {
   return describeRoute({
+    "x-mcp": true,
     operationId,
     tags: ["Capability Sources"],
     summary,
@@ -634,6 +635,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/mail-attachments/:messageId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List an Outlook message's attachments as the calling member",
       description: "Lists one Outlook message's attachments with their name, type, size and kind. Only file attachments have bytes: pass one's id to the mail-attachment capability to download it. Read-only.",
@@ -657,6 +659,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/mail-attachment/:messageId/:attachmentId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Download an Outlook attachment's bytes as the calling member",
       description: "Downloads one file attachment from an Outlook message as base64, up to 10 MiB, using the attachment id from the mail-attachments capability. Decode contentBase64 locally to reconstruct the file, e.g. a PDF or spreadsheet. Attached Outlook items, cloud links and larger files return contentUnavailableReason instead.",
@@ -681,6 +684,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.post(
     "/v1/direct-uploads/microsoft-365/mail-drafts",
     describeRoute({
+      "x-mcp": false,
       tags: ["Direct uploads"],
       security: [{ mcpAccessToken: [] }],
       summary: "Create an Outlook draft or reply draft with direct multipart workspace attachments",
@@ -849,6 +853,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/mail-messages",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List or search Outlook mail as the calling member",
       description: `Reads recent Outlook messages from the calling member's connected Microsoft 365 account. This capability is delegated and read-only. ${pagingDescription}`,
@@ -890,6 +895,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/mail-message/:messageId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Read an Outlook message as the calling member",
       description: "Reads one Outlook message and requests its body as plain text, using the calling member's delegated Microsoft 365 connection.",
@@ -926,6 +932,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/calendar-events",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List Microsoft 365 calendar events as the calling member",
       description: `Lists the calling member's Outlook calendar events in a requested time range. This capability is delegated and read-only. ${pagingDescription}`,
@@ -969,6 +976,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/calendar-events/:eventId/transcript",
     describeRoute({
+      "x-mcp": true,
       operationId: "readMicrosoft365CalendarEventTranscript",
       tags: ["Capability Sources"],
       summary: "Read the Teams meeting transcript for a Microsoft 365 calendar event",
@@ -981,13 +989,11 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
         ])),
         401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
         403: jsonResponse("The connection is blocked by organization policy.", z.object({ error: z.literal("policy_blocked"), message: z.string() })),
-        404: jsonResponse("Teams meeting transcripts are turned off for this organization.", z.object({ error: z.literal("feature_disabled"), feature: z.literal("teamsMeetingTranscripts") })),
         409: jsonResponse("The calling member has not connected their Microsoft account or is missing permission.", needsConnectionSchema),
         502: jsonResponse("Microsoft Graph could not supply a transcript. retryable: false means a tenant policy blocks access or the transcript list is incomplete.", upstreamErrorSchema),
       },
     }),
     orgMemberRouteMiddleware,
-    requireFeature("teamsMeetingTranscripts"),
     paramValidator(calendarEventParamSchema),
     queryValidator(calendarEventTranscriptQuerySchema),
     async (c) => {
@@ -1010,6 +1016,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/drive-files",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Search OneDrive and SharePoint files as the calling member",
       description: `Searches file names and content across every OneDrive and SharePoint library the member can open (including files shared with them and Teams files) when the connection has the all-files permission; otherwise only the member's own OneDrive, as scope reports. Results carry driveId and id for reading, pulling or saving. Read-only. ${pagingDescription}`,
@@ -1055,6 +1062,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/drive-file/:itemId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Read a OneDrive or SharePoint text or binary file as the calling member",
       description: "Returns metadata and content using strict-UTF-8 content sniffing: text is returned regardless of MIME type, while binary files are returned as standard base64 up to 10 MiB. Folders and oversized files return metadata with an explicit contentUnavailableReason. Pass driveId for files outside the member's own OneDrive.",
@@ -1093,6 +1101,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.post(
     "/v1/capabilities/microsoft-365/mail-drafts",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Create an Outlook draft as the calling member",
       description: "Creates a draft in the calling member's mailbox. It never sends the message. Microsoft requires delegated Mail.ReadWrite for draft creation.",
@@ -1130,6 +1139,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.post(
     "/v1/capabilities/microsoft-365/calendar-events",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Create an Outlook calendar event as the calling member",
       description: "Creates an event in the calling member's default calendar. Adding attendees sends Microsoft calendar invitations, so it requires confirmNotifications: true. isOnlineMeeting: true makes it a Teams meeting; check event.onlineMeetingUrl for the join link.",
@@ -1166,6 +1176,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.put(
     "/v1/capabilities/microsoft-365/drive-files",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Create or replace a OneDrive text file as the calling member",
       description: "Creates or replaces a bounded UTF-8 text file at a path in the calling member's OneDrive, or in another drive such as a SharePoint library with driveId. For Office, PDF or other binary files, use an upload session.",
@@ -1202,6 +1213,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/teams-chats",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List Microsoft Teams chats as the calling member",
       description: `Lists the calling member's Microsoft Teams chats using delegated Chat.Read permission. ${pagingDescription}`,
@@ -1240,6 +1252,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/capabilities/microsoft-365/teams-chats/:chatId/messages",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List messages in a Microsoft Teams chat as the calling member",
       description: `Reads recent messages from one Teams chat using delegated Chat.Read permission. ${pagingDescription}`,
@@ -1279,6 +1292,7 @@ export function registerMicrosoft365Routes<T extends { Variables: OrgRouteVariab
   app.post(
     "/v1/capabilities/microsoft-365/teams-chats/:chatId/messages",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Send a message to an existing Microsoft Teams chat as the calling member",
       description: "Sends one message to an existing Teams chat after explicit user confirmation (confirmSend: true). The operation cannot create a new chat.",

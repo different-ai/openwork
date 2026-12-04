@@ -18,7 +18,7 @@ type ParityRow = {
 const rows: ParityRow[] = [
   { capability: "Chat on your files and tools", cowork: "check" },
   { capability: "Claude models (Sonnet, Opus, Haiku)", cowork: "check" },
-  { capability: "GPT-5, Gemini, Mistral, and local models", cowork: "none" },
+  { capability: "GPT-5, Gemini, Mistral, and 50+ providers", cowork: "none" },
   { capability: "Scheduled tasks", cowork: "check", badge: "alpha" },
   {
     capability: "Dispatch: assign tasks from your phone",

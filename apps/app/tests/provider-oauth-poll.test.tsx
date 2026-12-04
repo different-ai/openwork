@@ -26,7 +26,7 @@ afterAll(async () => {
   if (ownedDom) await GlobalRegistrator.unregister();
 });
 
-async function mountPollingModal(enabled: boolean) {
+async function mountPollingModal() {
   const ticks = new Map<number, () => void>();
   let nextTimer = -1;
   const setInterval = window.setInterval.bind(window);
@@ -53,7 +53,7 @@ async function mountPollingModal(enabled: boolean) {
     onSelect: async () => ({ methodIndex: 0, authorization: { method: "code", url: "", instructions: "Enter a code." } }),
     onSubmitApiKey: async () => {},
     onSubmitOAuth: async () => ({ connected: false }),
-    onRefreshProviders, onClose, providerOauthPollSingleFlight: enabled,
+    onRefreshProviders, onClose,
   };
   host = document.createElement("div");
   document.body.append(host);
@@ -71,7 +71,7 @@ async function mountPollingModal(enabled: boolean) {
 }
 
 test("OAuth connection checks skip ticks during a slow refresh and retry after it settles", async () => {
-  const modal = await mountPollingModal(true);
+  const modal = await mountPollingModal();
   expect(modal.onRefreshProviders).toHaveBeenCalledTimes(1);
   await modal.tick();
   await modal.tick();
@@ -86,15 +86,6 @@ test("OAuth connection checks skip ticks during a slow refresh and retry after i
   const callsAfterClose = modal.onRefreshProviders.mock.calls.length;
   await modal.tick();
   expect(modal.onRefreshProviders).toHaveBeenCalledTimes(callsAfterClose);
-  await modal.settle();
-});
-
-test("the off flag retains the legacy refresh cadence", async () => {
-  const modal = await mountPollingModal(false);
-  expect(modal.onRefreshProviders).toHaveBeenCalledTimes(1);
-  await modal.tick();
-  expect(modal.onRefreshProviders).toHaveBeenCalledTimes(2);
-  await modal.settle();
   await modal.settle();
 });
 

@@ -191,12 +191,26 @@ export function engineListsModel(provider: OpencodeV2ProviderSpec, model: Openco
 
 const OPENAI_COMPATIBLE_PACKAGE = "@opencode/ai/providers/openai-compatible";
 
+const THINKING_BLOCK_BINDING_PACKAGES = new Set([
+  "@opencode/ai/providers/anthropic",
+  "@opencode/ai/providers/google-vertex/messages",
+  "@opencode/ai/providers/amazon-bedrock",
+]);
+
 export function modelCompatibility(config: Record<string, unknown>, modelId: string, providerPackage: string): Record<string, unknown> | undefined {
-  const declared = isRecord(config.compatibility) ? config.compatibility : undefined;
-  if (declared?.cacheFormat !== undefined || providerPackage !== OPENAI_COMPATIBLE_PACKAGE) return declared;
-  const upstreamId = typeof config.id === "string" ? config.id : modelId;
-  if (!/claude|anthropic/i.test(upstreamId) && !/claude|anthropic/i.test(modelId)) return declared;
-  return { ...declared, cacheFormat: "anthropic" };
+  const declared = isRecord(config.compatibility) && !Array.isArray(config.compatibility) ? config.compatibility : undefined;
+  const canonicalId = typeof config.canonical_model_id === "string" && config.canonical_model_id.trim()
+    ? config.canonical_model_id.trim() : undefined;
+  const upstreamId = canonicalId ?? (typeof config.id === "string" ? config.id : modelId);
+  const cacheModelId = typeof config.id === "string" ? config.id : modelId;
+  if (providerPackage === OPENAI_COMPATIBLE_PACKAGE && declared?.cacheFormat === undefined
+    && (/claude|anthropic/i.test(cacheModelId) || /claude|anthropic/i.test(modelId))) {
+    return { ...declared, cacheFormat: "anthropic" };
+  }
+  if (declared?.supportsThinkingBlockBinding !== undefined || !THINKING_BLOCK_BINDING_PACKAGES.has(providerPackage)) return declared;
+  const version = /(?:^|[./])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(upstreamId.toLowerCase())?.groups;
+  if (!version || !(Number(version.major) > 5 || (Number(version.major) === 5 && Number(version.minor ?? 0) >= 1))) return declared;
+  return { ...declared, supportsThinkingBlockBinding: true };
 }
 
 function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
@@ -334,6 +348,7 @@ export function renderOpencodeV2Config(input: {
   const { $schema: _schema, providers: managedProviders, plugins: _plugins, permissions: _permissions, skills: _skills, ...managedRest } = managed;
   const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION];
   const permissions: EngineV2PermissionRule[] = [
+    ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),
     ...managedPermissions,
     ...agentPermissionEngineV2Rules(input.agentPermissionRules ?? []),
@@ -352,6 +367,13 @@ export function renderOpencodeV2Config(input: {
     ...(skillFolders.length ? { skills: skillFolders } : {}),
   };
 }
+
+export const ENGINE_FEATURES_OPENWORK_REPLACES: EngineV2PermissionRule[] = [
+  { action: "automation*", resource: "*", effect: "deny" },
+  { action: "generate_*", resource: "*", effect: "deny" },
+  { action: "skill", resource: "opencode", effect: "deny" },
+  { action: "skill", resource: "report", effect: "deny" },
+];
 
 const ENGINE_INHERITED_ENV = [
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP",

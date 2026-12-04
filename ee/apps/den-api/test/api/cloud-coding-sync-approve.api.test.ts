@@ -79,7 +79,6 @@ async function connectGithub(call: typeof asDana, githubId: number, installation
 
 expectStatus(await den.setFeature(org.orgId, "cloudCoding", true), 200)
 expectStatus(await den.setFeature(org.orgId, "personalAgents", true), 200)
-expectStatus(await den.setFeature(org.orgId, "agentConnectorChanges", true), 200)
 await connectGithub(asDana, 11, 501)
 
 const repo = await findCloudCodingRepository({ organizationId, fullName })
@@ -134,24 +133,7 @@ async function stagedRowsFor(approvalId: string) {
     .where(eq(StagedChanges.approvalId, normalizeDenTypeId("cloudCodingPushApproval", approvalId)))
 }
 
-test("flag off: approval stays legacy (no staged blob, Allow once sets approved without pushing)", async () => {
-  expectStatus(await den.setFeature(org.orgId, "cloudCodingSyncApprove", false), 200)
-  const { token } = await startGatewayTask("Legacy approval flow")
-  const approval = await requestPush(token, "fix/legacy-flow", "export const ok = 1\n", "Legacy flow")
-
-  assert.equal((await stagedRowsFor(approval.id)).length, 0)
-  assert.equal(approval.agentId, agent.id)
-  assert.equal(approval.agentName, "Harness Maintainer")
-
-  const decided = cloudCodingPushApprovalSchema.parse(
-    expectStatus(await asDana("POST", `${approvalsRoot}/${approval.id}/decision`, { decision: "allow_once" }), 200),
-  )
-  assert.equal(decided.status, "approved")
-  assert.equal(decided.pullRequest, null)
-})
-
-test("flag on: Allow once synchronously pushes and opens PR hours after VM exits, then deletes staged blob", async () => {
-  expectStatus(await den.setFeature(org.orgId, "cloudCodingSyncApprove", true), 200)
+test("Allow once synchronously pushes and opens PR hours after VM exits, then deletes staged blob", async () => {
   const { taskId, token } = await startGatewayTask("Async routine fix")
   const approval = await requestPush(token, "fix/sync-approve-pr", "export const ok = 2\n", "Fix async routine push")
 
@@ -190,8 +172,7 @@ test("flag on: Allow once synchronously pushes and opens PR hours after VM exits
   assert.ok(!filtered.approvals.some((entry) => entry.id === nonAgentApproval.id))
 })
 
-test("flag on: deny and supersede immediately delete staged change blobs", async () => {
-  expectStatus(await den.setFeature(org.orgId, "cloudCodingSyncApprove", true), 200)
+test("deny and supersede immediately delete staged change blobs", async () => {
   const { token } = await startGatewayTask("Deny and supersede cleanup")
 
   const first = await requestPush(token, "fix/first-try", "export const v = 1\n", "First try")
@@ -223,11 +204,12 @@ test("built-in connectors Computer and Cloud coding work via /personal-agents/:i
   )
   assert.deepEqual(addComputerAgain, { changed: false, connectionId: "computer", name: "Computer", enabled: true })
 
-  // Cloud coding is refused while agentCloudCoding is off
+  // Cloud coding is refused while cloudCoding is off
+  expectStatus(await den.setFeature(org.orgId, "cloudCoding", false), 200)
   expectStatus(await DenCall("POST", `/v1/personal-agents/${agent.id}/connectors`, { name: "Cloud coding" }), 404)
 
-  // Turn on agentCloudCoding: Dana (linked GitHub) can add Cloud coding by name or id
-  expectStatus(await den.setFeature(org.orgId, "agentCloudCoding", true), 200)
+  // Turn on cloudCoding: Dana (linked GitHub) can add Cloud coding by name or id
+  expectStatus(await den.setFeature(org.orgId, "cloudCoding", true), 200)
   const addCloudCoding = personalAgentConnectorChangeSchema.parse(
     expectStatus(await asDana("POST", `/v1/personal-agents/${agent.id}/connectors`, { name: "Cloud coding" }), 200),
   )

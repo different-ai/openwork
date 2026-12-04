@@ -290,13 +290,10 @@ async function resolveMcpAppServer(input: {
     if (error instanceof McpAppError) return { ok: false, reason: "not_found", organizationId }
     throw error
   }
-  if (input.requireSite && !definition.site && !organizationFeatures.artifactShareLinks) {
-    return { ok: false, reason: "not_found", organizationId }
-  }
   const server = createMcpAppServer({
     definition,
     scopes: principal.scopes,
-    parallelResolve: organizationFeatures.artifactFastOpen,
+    parallelResolve: true,
     ...(definition.storage ? {
       storage: bindMcpAppStorage({
         organizationId,

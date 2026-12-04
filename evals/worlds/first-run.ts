@@ -86,6 +86,24 @@ export async function appSmokeWorld(seed: Seed) {
         return tools.json();
       }, { awaitPromise: true, timeoutMs: 60_000 });
     },
+    async packagedPopoutWindows() {
+      return evalIn(app, () => {
+        const probePopout = (name: string) => {
+          const popup = window.open("about:blank", name, "popup,width=480,height=320");
+          if (!popup) return { opened: false, scriptable: false };
+          try {
+            popup.document.title = `probe:${name}`;
+            return { opened: true, scriptable: popup.document.title === `probe:${name}` };
+          } finally {
+            if (!popup.closed) popup.close();
+          }
+        };
+        return {
+          floatingBrowser: probePopout("openwork-floating-smoke"),
+          computerWatch: probePopout("openwork-computer-view-999"),
+        };
+      });
+    },
     async [Symbol.asyncDispose]() { await app[Symbol.asyncDispose](); },
   };
 }

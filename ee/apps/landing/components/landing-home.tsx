@@ -78,11 +78,7 @@ export function LandingHome(props: Props) {
                 <span className="block">Without vendor lock-in.</span>
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
-                The open-source{" "}
-                <Link href="/alternatives/claude-cowork" className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-current">
-                  Claude Cowork alternative
-                </Link>
-                , and an alternative to Codex. Run any model on any infrastructure.
+                The open-source Claude Cowork alternative, and an alternative to Codex. Run any model on any infrastructure.
               </p>
 
               {emailsLink ? <DownloadLinkEmailForm phone className="mt-8" /> : null}
@@ -146,7 +142,7 @@ export function LandingHome(props: Props) {
               <LpParityTable />
             </div>
             <div className="mt-6">
-              <LpArrowLink href="/alternatives/claude-cowork">Claude Cowork alternative: the full comparison</LpArrowLink>
+              <LpArrowLink href="/alternatives/claude-cowork">Compare Claude Cowork alternatives</LpArrowLink>
             </div>
           </section>
 

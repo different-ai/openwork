@@ -361,6 +361,8 @@ export const sendPersonalAgentChatMessageSchema = z.object({
   clientMessageId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).transform((value) => value.toLowerCase()),
   message: z.string().trim().min(1).max(16_000),
   references: conversationReferencesSchema.optional(),
+  handBack: z.boolean().optional()
+    .describe("True when the person had control of the agent's browser or computer: the agent gets it back before this turn starts."),
 }).strict()
 export type SendPersonalAgentChatMessage = z.infer<typeof sendPersonalAgentChatMessageSchema>
 
@@ -422,10 +424,28 @@ export const personalAgentDesktopActivitySchema = z.object({
 })
 export type PersonalAgentDesktopActivity = z.infer<typeof personalAgentDesktopActivitySchema>
 
+const fileOriginsByRuntime = { electron: "file://", browser: "null" } as const
+
+function isDesktopViewerOrigin(value: string) {
+  if (Object.values(fileOriginsByRuntime).some((origin) => origin === value)) return true
+  try {
+    const parsed = new URL(value)
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.origin === value
+  } catch {
+    return false
+  }
+}
+
+/** The Origin a viewer's stream connection sends: an http(s) origin, or the file origin of a Desktop app page. */
+export const desktopViewerOriginSchema = z.string().max(2048).refine(isDesktopViewerOrigin, "must be an http(s) origin, \"file://\" or \"null\"")
+
 export const personalAgentDesktopViewerRequestSchema = z.object({
   view: personalAgentDesktopViewSchema,
   control: z.boolean().default(false),
   wake: z.boolean().default(false),
+  takeover: z.boolean().optional()
+    .describe("True on the first control request after the person takes control: the agent's running turn stops. Renewals leave it out."),
+  origin: desktopViewerOriginSchema.optional(),
 }).strict()
 export type PersonalAgentDesktopViewerRequest = z.infer<typeof personalAgentDesktopViewerRequestSchema>
 

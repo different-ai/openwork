@@ -5,8 +5,7 @@ import { db } from "../db.js"
 import { env } from "../env.js"
 import { parseGrantedOAuthScopes } from "./oauth-credentials.js"
 import { createGuardedFetch, createRealmSafeFetch } from "./url-guard.js"
-import { parseStoredExternalMcpRequestHeaders, type ExternalMcpRequestHeader, withExternalMcpRequestHeaders } from "./external-mcp-request-headers.js"
-import { resolveMcpConnectionOrgSecretHeaders } from "../secrets/service.js"
+import { parseStoredExternalMcpRequestHeaders, withExternalMcpRequestHeaders } from "./external-mcp-request-headers.js"
 import {
   type OAuthClientProvider,
   UnauthorizedError,
@@ -154,7 +153,6 @@ export async function runExternalMcpRequestWithinDeadline<T>(input: {
 
 export type ExternalMcpMemberContext = {
   orgMembershipId: DenTypeId<"member">
-  agentId?: DenTypeId<"personalAgent"> | null
 }
 
 export class ExternalMcpOAuthProvider implements OAuthClientProvider {
@@ -415,7 +413,6 @@ function buildTransport(
   diagnosticReferenceId?: string,
   lifecycleDeadline?: ExternalMcpLifecycleDeadline,
   toolCallInspector?: ExternalMcpToolCallInspector,
-  extraSecretHeaders: ExternalMcpRequestHeader[] = [],
 ) {
   if (connection.kind !== "external_mcp") {
     throw new Error("Native provider connectors do not expose an MCP server.")
@@ -430,7 +427,7 @@ function buildTransport(
   const guardedFetch = withExternalMcpRequestHeaders(
     env.allowPrivateMcpUrls ? createRealmSafeFetch() : createGuardedFetch(),
     connection.url,
-    [...parseStoredExternalMcpRequestHeaders(connection.requestHeaders), ...extraSecretHeaders],
+    parseStoredExternalMcpRequestHeaders(connection.requestHeaders),
   )
   const lifecycleFetch = lifecycleDeadline
     ? bindExternalMcpFetchToLifecycle(guardedFetch, lifecycleDeadline, diagnostic)
@@ -924,12 +921,6 @@ async function runExternalMcpToolCall(
   if (input.connection.kind !== "external_mcp") {
     throw new Error("Native provider connectors do not expose MCP tools.")
   }
-  const secretHeaders = await resolveMcpConnectionOrgSecretHeaders({
-    organizationId: input.connection.organizationId,
-    connectionId: input.connection.id,
-    memberId: input.member?.orgMembershipId,
-    agentId: input.member?.agentId,
-  })
   const client = buildClient()
   const deadline = createExternalMcpLifecycleDeadline(EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS)
   const { transport, diagnostic } = buildTransport(
@@ -940,7 +931,6 @@ async function runExternalMcpToolCall(
     input.diagnosticReferenceId,
     deadline,
     toolCallInspector,
-    secretHeaders,
   )
   let operationError: unknown
   try {

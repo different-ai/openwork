@@ -10,7 +10,7 @@ import { mergeReplyMetadata, replyModelFromInfo } from "./reply-model";
 import { providerCredentialScope, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
-import { captureAnalyticsEvent, takeTaskRunStart, taskRunQuality, observeFeatureTool, captureOnboardingEvent } from "@/app/lib/analytics";
+import { observeFeatureTool, captureOnboardingEvent } from "@/app/lib/analytics";
 import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
 import { noteActivationRunCompleted } from "../../cloud/activation/use-activation";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
@@ -31,8 +31,9 @@ import {
 import {
   describeOpencodeSessionError,
   presentOpencodeSessionError,
-  sessionErrorAnalyticsProperties,
+  taskRunErrorAnalytics,
 } from "./session-error";
+import { observeTaskTurnSnapshot, observeTaskTurnTool, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
 import {
   parseDynamicToolUIPart,
   parseStructuredOutputUIPart,
@@ -546,10 +547,14 @@ function partHasVisibleAssistantOutput(part: Part) {
   return partType === "tool" || partType === "file" || partType === "agent";
 }
 
-function observeAnalyticsOutput(workspaceId: string, sessionId: string, messageId: string) {
-  const role = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[sessionId]?.messageRoles[messageId];
-  if (role !== "assistant") return;
-  if (taskRunQuality.output(sessionId)) captureOnboardingEvent("onboarding_reply_received");
+function observedModel(value: unknown) {
+  const providerId = gatewayUsageProviderId(value);
+  const modelId = gatewayUsageModelId(value);
+  return providerId && modelId ? { providerId, modelId } : undefined;
+}
+
+function observeAnalyticsOutput(baseUrl: string, sessionId: string, messageId: string, text: boolean) {
+  if (taskTurns.output(taskTurnScope(baseUrl, sessionId), messageId, text)) captureOnboardingEvent("onboarding_reply_received");
 }
 
 function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: string) {
@@ -1136,6 +1141,11 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   }
 
   if (event.type === FOLLOW_UP_WAITING_EVENT || event.type === FOLLOW_UP_SETTLED_EVENT) {
+    const sessionId = sessionIdFromProperties(event.properties);
+    const messageId = sessionTurnMessageId(event.properties);
+    if (sessionId && messageId && event.type === FOLLOW_UP_SETTLED_EVENT) {
+      taskTurns.delivered(taskTurnScope(entry.input.baseUrl, sessionId), messageId);
+    }
     applyFollowUpDeliveryEvent(workspaceId, event);
     return;
   }
@@ -1156,6 +1166,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     if (event.type === "session.execution.started") {
       entry.nativeTerminalSessions.delete(sessionId);
       applySessionRunStatus(entry, workspaceId, sessionId, { type: "busy" });
+      taskTurns.running(taskTurnScope(entry.input.baseUrl, sessionId), observedModel(event.properties), sessionTurnMessageId(event.properties));
       const usageRun = entry.gatewayUsageRuns.get(sessionId);
       if (usageRun) {
         usageRun.providerId = gatewayUsageProviderId(event.properties);
@@ -1172,12 +1183,13 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       void reconcileSessionPermissions(entry, sessionId);
     } else if (event.type === "session.execution.succeeded") {
       entry.nativeTerminalSessions.add(sessionId);
-      applySessionRunStatus(entry, workspaceId, sessionId, idleStatus, { completed: true, terminalEvent: true });
+      applySessionRunStatus(entry, workspaceId, sessionId, idleStatus, { completed: true, terminalEvent: true, messageId: sessionTurnMessageId(event.properties) });
     } else if (event.type === "session.execution.interrupted") {
       const props = event.properties;
       const reason = props && typeof props === "object" && "reason" in props ? props.reason : undefined;
       if (reason === "user") {
         entry.nativeTerminalSessions.add(sessionId);
+        taskTurns.interrupted(taskTurnScope(entry.input.baseUrl, sessionId), sessionTurnMessageId(props));
         applySessionRunStatus(entry, workspaceId, sessionId, idleStatus, { completed: false, terminalEvent: true });
       } else {
         clearSessionRetry(entry, workspaceId, sessionId);
@@ -1270,7 +1282,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       const sessionError = sessionErrorFromProperties(event.properties);
       const credentialRun = entry.gatewayUsageRuns.get(sessionId);
       const failedModel = credentialRun && !credentialRun.completed && !credentialRun.failed && credentialRun.providerId && credentialRun.modelId
-        ? credentialRun : taskRunQuality.model(sessionId);
+        ? credentialRun : taskTurns.model(taskTurnScope(entry.input.baseUrl, sessionId));
       const errorPresentation = presentOpencodeSessionError(sessionError, undefined, {
         providerID: failedModel?.providerId, modelID: failedModel?.modelId,
       });
@@ -1282,18 +1294,11 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       }
       if (errorPresentation.gatewayUsage) void queryClient.invalidateQueries({ queryKey: gatewayUsageQueryPrefix });
       const errorText = describeOpencodeSessionError(sessionError);
-      const runStartedAt = takeTaskRunStart(sessionId);
-      if (runStartedAt !== null) {
-        captureAnalyticsEvent("task_run_errored", {
-          ...sessionErrorAnalyticsProperties(errorPresentation.kind, {
-            providerId: credentialRun?.providerId ?? taskRunQuality.model(sessionId)?.providerId,
-            modelId: credentialRun?.modelId ?? taskRunQuality.model(sessionId)?.modelId,
-          }),
-          ...taskRunQuality.finish(sessionId),
-          duration_ms: Date.now() - runStartedAt,
+      const terminal = taskTurns.fail(taskTurnScope(entry.input.baseUrl, sessionId),
+        (model, routeModel) => taskRunErrorAnalytics(sessionError, errorPresentation, model, routeModel), {
+          messageId: sessionTurnMessageId(event.properties), aborted: errorPresentation.kind === "aborted",
         });
-        trackTaskFailed(sessionId, Date.now() - runStartedAt);
-      }
+      if (terminal?.outcome === "errored") trackTaskFailed(sessionId, terminal.duration);
       notifyDesktopEvent({ type: "task.failed", sessionId, errorText });
       useSessionActivityStore.getState().setError(workspaceId, sessionId, errorText);
       stopTrackingLiveSession(entry, sessionId);
@@ -1346,7 +1351,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const permission = event.properties as PermissionRequest;
     if (!permission?.id || !permission.sessionID) return;
     if (queryClient.getQueryData<string[]>(settledPermissionsKey(workspaceId, permission.sessionID))?.includes(permission.id)) return;
-    taskRunQuality.permission(permission.sessionID, permission.id);
+    taskTurns.permission(taskTurnScope(entry.input.baseUrl, permission.sessionID), permission.id);
     notifyDesktopEvent({
       type: "permission.asked",
       sessionId: permission.sessionID,
@@ -1369,7 +1374,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const permission = event.properties as PermissionV2Request;
     if (!permission?.id || !permission.sessionID) return;
     if (queryClient.getQueryData<string[]>(settledPermissionsKey(workspaceId, permission.sessionID))?.includes(permission.id)) return;
-    taskRunQuality.permission(permission.sessionID, permission.id);
+    taskTurns.permission(taskTurnScope(entry.input.baseUrl, permission.sessionID), permission.id);
     notifyDesktopEvent({
       type: "permission.asked",
       sessionId: permission.sessionID,
@@ -1432,6 +1437,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     if (!info?.id || !info.sessionID || (info.role !== "user" && info.role !== "assistant" && info.role !== "system")) {
       return;
     }
+    const scope = taskTurnScope(entry.input.baseUrl, info.sessionID);
+    if (info.role === "user") taskTurns.user(scope, info.id);
+    if (info.role === "assistant") taskTurns.assistant(scope, info.id, info.parentID, observedModel(info));
     const usageRun = entry.gatewayUsageRuns.get(info.sessionID);
     if (usageRun && info.role === "assistant") {
       usageRun.providerId = gatewayUsageProviderId(info) ?? usageRun.providerId;
@@ -1501,6 +1509,8 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   if (event.type === "message.removed") {
     const props = (event.properties ?? {}) as { sessionID?: string; messageID?: string };
     if (!props.sessionID || !props.messageID) return;
+    const scope = taskTurnScope(entry.input.baseUrl, props.sessionID);
+    if (taskTurns.hasMessage(scope, props.messageID)) taskTurns.interrupted(scope, props.messageID);
     if (!isTrackedSession(entry, props.sessionID)) return;
     cancelMessageReconciles(entry, props.sessionID);
     const fullKey = snapshotKey(workspaceId, props.sessionID);
@@ -1529,9 +1539,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { part?: Part };
     const part = props.part;
     if (!part?.sessionID || !part.messageID) return;
-    if (part.type === "tool") taskRunQuality.tool(part.sessionID, part.callID);
+    if (part.type === "tool") observeTaskTurnTool(taskTurnScope(entry.input.baseUrl, part.sessionID), part);
     if (partHasVisibleAssistantOutput(part)) {
-      observeAnalyticsOutput(workspaceId, part.sessionID, part.messageID);
+      observeAnalyticsOutput(entry.input.baseUrl, part.sessionID, part.messageID, part.type === "text");
       clearSessionRetry(entry, workspaceId, part.sessionID);
       useSessionActivityStore.getState().markAssistantOutput(workspaceId, part.sessionID, part.messageID);
     }
@@ -1583,7 +1593,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       delta?: string;
     };
     if (!props.sessionID || !props.messageID || !props.partID || typeof props.delta !== "string" || !props.delta) return;
-    observeAnalyticsOutput(workspaceId, props.sessionID, props.messageID);
+    observeAnalyticsOutput(entry.input.baseUrl, props.sessionID, props.messageID, props.field === "text" && Boolean(props.delta.trim()));
     const activity = useSessionActivityStore.getState();
     if (activity.recordsByWorkspaceId[workspaceId]?.[props.sessionID]?.runActive) {
       clearSessionRetry(entry, workspaceId, props.sessionID);
@@ -1734,6 +1744,7 @@ function applySessionRunStatus(
     source?: SessionStatusSource;
     terminalEvent?: boolean;
     completed?: boolean;
+    messageId?: string;
   } = {},
 ) {
   const snapshotStartedAt = options.snapshotStartedAt;
@@ -1769,6 +1780,7 @@ function applySessionRunStatus(
   }
   const observedAt = perfNow();
   if (live) {
+    if (!v2 && !wasTrackedLive) taskTurns.running(taskTurnScope(entry.input.baseUrl, sessionId));
     trackLiveSession(entry, sessionId, status, options.source ?? "stream");
   } else {
     entry.liveSessionIds.delete(sessionId);
@@ -1778,19 +1790,15 @@ function applySessionRunStatus(
   const tracked = isTrackedSession(entry, sessionId);
   if (tracked || v2) getReactQueryClient().setQueryData(statusKey(workspaceId, sessionId), status);
   if (!live) {
-    const runStartedAt = taskRunQuality.isStopping(sessionId) || !(options.completed ?? !v2)
-      ? null : takeTaskRunStart(sessionId);
-    if (runStartedAt !== null && (options.completed ?? !v2)) {
-      captureAnalyticsEvent("task_run_completed", {
-        ...taskRunQuality.finish(sessionId, true),
-        duration_ms: Date.now() - runStartedAt,
-      });
-      trackTaskCompleted(sessionId, Date.now() - runStartedAt);
-      noteActivationRunCompleted(sessionId, Date.now() - runStartedAt);
+    const terminal = (options.completed ?? !v2) && (wasLive || options.terminalEvent)
+      ? taskTurns.complete(taskTurnScope(entry.input.baseUrl, sessionId), options.messageId) : null;
+    if (terminal) {
+      trackTaskCompleted(sessionId, terminal.duration);
+      noteActivationRunCompleted(sessionId, terminal.duration);
       notifyDesktopEvent({ type: "task.completed", sessionId });
       entry.titleRecovery?.observe(sessionId);
     }
-    const shouldRecordTerminal = wasLive || runStartedAt !== null;
+    const shouldRecordTerminal = wasLive || terminal !== null;
     const shouldConvergeTerminal = shouldRecordTerminal || options.terminalEvent === true;
     if (shouldConvergeTerminal && (options.completed ?? !v2)) {
       const usageRun = entry.gatewayUsageRuns.get(sessionId) ?? newGatewayUsageRun(`${workspaceId}:${sessionId}:terminal:${entry.nativeSequenceBySession.get(sessionId)?.sequence ?? "unknown"}`);
@@ -2302,6 +2310,9 @@ export function seedSessionState(
   let incoming = projected;
   for (const entry of syncs.values()) {
     if (entry.input.workspaceId !== workspaceId) continue;
+    if (!options.preview && (!options.engine || syncEngine(entry.input.baseUrl) === options.engine)) {
+      observeTaskTurnSnapshot(entry.input.baseUrl, snapshot);
+    }
     flushSessionDeltas(entry, workspaceId, snapshot.session.id);
     if (entry.pendingDeltas.size === 0) continue;
     for (let messageIndex = 0; messageIndex < incoming.length; messageIndex += 1) {

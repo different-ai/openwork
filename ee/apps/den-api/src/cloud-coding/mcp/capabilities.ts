@@ -235,7 +235,7 @@ async function finishTask(scope: Scope, taskId: string, capture: AuditChangeCapt
 
 async function available(ctx: CapabilityRegistryContext) {
   if (!ctx.cloudCodingCaller || !ctx.member) return false
-  if (ctx.agentExecution && !await organizationFeatureEnabled(ctx.organizationId, "agentCloudCoding", { userId: ctx.principal.userId })) {
+  if (ctx.agentExecution && !await organizationFeatureEnabled(ctx.organizationId, "personalAgents", { userId: ctx.principal.userId })) {
     return false
   }
   return organizationFeatureEnabled(ctx.organizationId, "cloudCoding", { userId: ctx.principal.userId })

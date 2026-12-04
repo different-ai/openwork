@@ -764,6 +764,14 @@
       "development": "./src/browser-demonstration.ts",
       "default": "./dist/browser-demonstration.js"
     },
+    "./den/notifications": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/notifications.d.ts",
+        "default": "./src/den/notifications.ts"
+      },
+      "development": "./src/den/notifications.ts",
+      "default": "./src/den/notifications.ts"
+    },
     "./den/cloud-coding": {
       "types": {
         "openwork-build": "./dist/types/src/den/cloud-coding.d.ts",

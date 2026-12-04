@@ -220,6 +220,122 @@ export const sovereigntySetups = {
   ]
 };
 
+export type SovereignRolloutStep = {
+  weeks: string;
+  title: string;
+  steps: string[];
+  owner: string;
+  proof: string;
+  links: { label: string; href: string }[];
+};
+
+export const sovereignRollout: SovereignRolloutStep[] = [
+  {
+    weeks: "Weeks 1–2",
+    title: "Pick the setup before the tool",
+    steps: [
+      "Decide where the control plane and gateway run. If you are working to a sovereignty level, that is your own Kubernetes cluster in the EU.",
+      "Decide where the models run: an EU region of a large cloud, or open-weight models you serve behind an OpenAI-compatible endpoint.",
+      "Use the eight-objective checklist to see what each choice answers and what stays open."
+    ],
+    owner: "Security architecture",
+    proof: "A one-page decision record with the setup and its open gaps",
+    links: [
+      { label: "Deploy to your cloud", href: "/docs/self-host/deploy-to-your-cloud/overview" },
+      { label: "Amazon Bedrock", href: "/docs/ai-gateway/amazon-bedrock" },
+      { label: "Add a custom LLM", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" }
+    ]
+  },
+  {
+    weeks: "Weeks 2–4",
+    title: "Install it inside your network",
+    steps: [
+      "Install the control plane and gateway from the Helm chart, with pinned versions.",
+      "Mirror the chart and images into your own registry.",
+      "Trust your own certificate authority and proxy.",
+      "Give your network team the published list of outbound hosts, and decide which to mirror or block."
+    ],
+    owner: "Platform team",
+    proof: "A running install and an approved list of outbound hosts",
+    links: [
+      { label: "Self-host", href: "/docs/start-here/self-host" },
+      { label: "Private network deployment", href: "/docs/start-here/private-network-deployment" },
+      { label: "Certificates and proxies", href: "/docs/start-here/certificate-trust-and-proxies" },
+      { label: "Outbound network access", href: "/docs/start-here/outbound-network-access" },
+      { label: "Air-gapped deployment", href: "/docs/start-here/air-gapped-deployment" }
+    ]
+  },
+  {
+    weeks: "Weeks 3–5",
+    title: "Connect sign-in and set the rules",
+    steps: [
+      "Sign people in through your identity provider, so your own multi-factor and access rules apply.",
+      "Create members and teams automatically with SCIM.",
+      "Set desktop policies for what the app may do, per team."
+    ],
+    owner: "Identity and IT",
+    proof: "A tested sign-in and a provisioned test team",
+    links: [
+      { label: "Microsoft Entra sign-in", href: "/docs/cloud/sso-microsoft-entra" },
+      { label: "Okta sign-in", href: "/docs/cloud/sso-okta" },
+      { label: "OIDC sign-in", href: "/docs/cloud/sso-oidc" },
+      { label: "SCIM with Entra", href: "/docs/cloud/scim-microsoft-entra" },
+      { label: "Desktop policies", href: "/docs/cloud/share-with-your-team/desktop-policies" }
+    ]
+  },
+  {
+    weeks: "Weeks 4–6",
+    title: "Approve models and set limits",
+    steps: [
+      "Add the models you approved to the AI Gateway and choose who can use each one.",
+      "Set spending limits per person or team.",
+      "Turn on audit history and send it to your SIEM. Recording needs Enterprise or a self-hosted entitlement.",
+      "Send logs and metrics to your own tools through OpenTelemetry."
+    ],
+    owner: "AI platform",
+    proof: "An audit export arriving in your SIEM",
+    links: [
+      { label: "AI Gateway", href: "/docs/ai-gateway/overview" },
+      { label: "Limits", href: "/docs/ai-gateway/limits" },
+      { label: "Audit logs", href: "/docs/cloud/audit-logs" },
+      { label: "Export audit history", href: "/docs/cloud/export-audit-logs" }
+    ]
+  },
+  {
+    weeks: "Weeks 6–9",
+    title: "Pilot with one non-technical team",
+    steps: [
+      "Pick a team with real work to do, such as finance closing a quarter.",
+      "Serve installers from inside your network and choose which desktop version they get.",
+      "Check their connections to models and tools from the diagnostics page.",
+      "Write down which tasks worked, which connections they needed, and which hosts were contacted."
+    ],
+    owner: "The team's lead, with IT",
+    proof: "A short pilot report",
+    links: [
+      { label: "Enterprise desktop deployment", href: "/docs/start-here/enterprise-desktop-deployment" },
+      { label: "Installer delivery", href: "/docs/start-here/installer-delivery" },
+      { label: "Diagnostics", href: "/docs/self-host/diagnostics" },
+      { label: "Network diagnostics", href: "/docs/start-here/network-diagnostics" }
+    ]
+  },
+  {
+    weeks: "Weeks 9–12",
+    title: "Assess, then widen",
+    steps: [
+      "Fill in your own assessment of the eight objectives, with your assessor.",
+      "For each open gap on this page, record whether you accept it or how you cover it.",
+      "Roll out to the next teams with the same exported configuration."
+    ],
+    owner: "Security and compliance",
+    proof: "Your assessment and a register of open gaps",
+    links: [
+      { label: "Export and import configuration", href: "/docs/self-host/export-import-configuration" },
+      { label: "Declarative configuration", href: "/docs/self-host/declarative-configuration" }
+    ]
+  }
+];
+
 export const sovereignAiFaq = [
   {
     question: "Which sovereignty level is OpenWork?",

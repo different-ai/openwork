@@ -140,6 +140,9 @@ function failure(error: unknown): { status: 400 | 403 | 404 | 409; body: { error
   if (error.message === "automation_saved_script_forbidden") {
     return { status: 403, body: { error: error.message, message: "The Automation owner does not have access to this Workflow." } }
   }
+  if (error.message === "automation_not_active") {
+    return { status: 409, body: { error: error.message, message: "This Automation is no longer available to run. Refresh it and try again." } }
+  }
   if (error.message === "automation_owner_inactive") {
     return { status: 409, body: { error: error.message, message: "The Automation owner is no longer an active organization member." } }
   }

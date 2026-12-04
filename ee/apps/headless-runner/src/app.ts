@@ -11,6 +11,7 @@ import { SavedFileLimitError, type SavedFiles } from "./saved-files.js"
 import { formatBytes } from "./tool-files.js"
 import { z } from "zod"
 import { demonstrationCommandSchema } from "@openwork/types/browser-demonstration"
+import { desktopViewerOriginSchema } from "@openwork/types/den/personal-agents"
 import { FILE_LIMITS, isMemoryPath, normalizePath } from "./files.js"
 import { localMemory, MemoryUnavailableError, type MemoryResolver } from "./memory.js"
 import type { Runner } from "./runner.js"
@@ -221,7 +222,7 @@ export function createApp(input: {
         return c.json(await input.computer.browserDemonstration(session.id, body.data))
       }
       if (c.req.param("operation") === "viewer" && input.computer?.desktopViewer) {
-        const body = z.object({ view: z.enum(["browser", "computer"]), control: z.boolean(), origin: z.string().url().max(2048) }).strict().safeParse(raw)
+        const body = z.object({ view: z.enum(["browser", "computer"]), control: z.boolean(), origin: desktopViewerOriginSchema }).strict().safeParse(raw)
         if (!body.success) return c.json({ error: "invalid_request" }, 400)
         if (!allows(body.data.view)) return c.json({ error: "desktop_view_disabled" }, 403)
         const viewer = await input.computer.desktopViewer(session.id, body.data)

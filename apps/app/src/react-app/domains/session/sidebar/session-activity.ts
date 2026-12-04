@@ -4,13 +4,25 @@ const ACTIVITY_CLOCK_MS = 5 * 60 * 1000;
 
 type SessionTimes = {
   id: string;
-  time?: { created?: number | null; updated?: number | null; archived?: number | null };
+  time?: {
+    created?: number | null;
+    updated?: number | null;
+    busy?: number | null;
+    idle?: number | null;
+    archived?: number | null;
+  };
 };
 
 const toMs = (raw: number) => raw > 0 && raw < 1_000_000_000_000 ? raw * 1000 : raw;
+const turnTimeMs = (raw: number | null | undefined) =>
+  typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? toMs(raw) : 0;
 
 export function sessionActivityAt(session: SessionTimes): number {
-  return toMs(session.time?.updated ?? session.time?.created ?? 0);
+  const { time } = session;
+  const busy = turnTimeMs(time?.busy);
+  const idle = turnTimeMs(time?.idle);
+  if (busy > 0 || idle > 0) return Math.max(toMs(time?.created ?? 0), busy, idle);
+  return toMs(time?.updated ?? time?.created ?? 0);
 }
 
 export function sessionLastActivityAt(session: SessionTimes, workedAt: number | undefined): number {

@@ -49,17 +49,21 @@ test("a new person's first conversation records coarse launch and run quality wi
       within: 120_000, label: "the first run completes with analytics",
       until: events => events.some(event => event.name === "analytics.task_run_completed"),
     });
-    expect(events.filter(event => event.name === "analytics.task_message_sent")).toHaveLength(1);
-    expect(events.filter(event => event.name === "analytics.task_run_completed")).toHaveLength(1);
+    const lifecycle = events.filter(event => ["analytics.task_message_sent", "analytics.task_message_accepted", "analytics.task_run_completed"].includes(event.name));
+    expect(lifecycle.map(event => event.name)).toEqual(["analytics.task_message_sent", "analytics.task_message_accepted", "analytics.task_run_completed"]);
+    const submitted = properties(lifecycle[0]?.data);
+    expect(submitted).toMatchObject({ turn_id: expect.any(String), origin: "composer" });
+    expect(properties(lifecycle[1]?.data)).toMatchObject({ turn_id: submitted.turn_id, origin: "composer" });
     expect(events.some(event => event.name === "analytics.onboarding_composer_submitted")).toBe(true);
     expect(events.some(event => event.name === "analytics.onboarding_model_resolved")).toBe(true);
     expect(events.some(event => event.name === "analytics.onboarding_reply_received")).toBe(true);
     const completed = properties(events.find(event => event.name === "analytics.task_run_completed")?.data);
-    expect(completed).toMatchObject({ is_first_run_on_install: true, tool_call_count: 0, permission_prompt_count: 0, signed_in: false });
+    expect(completed).toMatchObject({ turn_id: submitted.turn_id, origin: "composer", is_first_run_on_install: true,
+      tool_call_count: 0, permission_prompt_count: 0, signed_in: false });
     expect(completed.duration_ms).toBeGreaterThanOrEqual(0);
     expect(completed.time_to_first_output_ms).toBeGreaterThanOrEqual(0);
     expect(JSON.stringify(events)).not.toContain("Say hello");
-    evidence.recordAssertionEvidence("First-run quality is recorded without private content", `1 sent and 1 completed event; duration ${completed.duration_ms} ms; first output ${completed.time_to_first_output_ms} ms; tools 0; prompts 0; first run true; message content absent`, completed.is_first_run_on_install === true && !JSON.stringify(events).includes("Say hello"));
+    evidence.recordAssertionEvidence("First-run quality is recorded without private content", `1 submitted, 1 accepted and 1 completed event with the same turn ID; duration ${completed.duration_ms} ms; first output ${completed.time_to_first_output_ms} ms; tools 0; prompts 0; first run true; message content absent`, completed.is_first_run_on_install === true && !JSON.stringify(events).includes("Say hello"));
     await user.screenshot();
   });
 });

@@ -48,7 +48,9 @@ People do nothing. Their OpenWork apps hold one AI Gateway key, never a TrueFoun
 | Personal access token owned by the user | That person's key, created and stored by OpenWork |
 | Teams, budgets and rate limits | Enforced by TrueFoundry |
 
-Embedding, image and audio models are skipped. TrueFoundry lists model IDs only, such as `openai/gpt-5.5`, so OpenWork looks each one up in its model catalog to get its name, capabilities, reasoning efforts and context limits. It searches the providers the first part of the ID points at first (`openai`, `azure-prod`, `my-claude`), then the major model vendors and OpenRouter, then every other provider. A model it can't match keeps its ID as its name and works without known limits. By default prices aren't used: TrueFoundry tracks spend. Turn on **Track usage costs in OpenWork** on the provider to price each person's requests at the model's public price, where it has one, so they count towards their OpenWork usage limits and usage tracking.
+Embedding, image and audio models are skipped. TrueFoundry's model list doesn't include context limits or reasoning options. For direct models, OpenWork looks up the model ID (such as `openai/gpt-5.5`) in its model catalog to get its name, capabilities, reasoning efforts and context limits. It searches the providers the first part of the ID points at first (`openai`, `azure-prod`, `my-claude`), then the major model vendors and OpenRouter, then every other provider. A model it can't match keeps its ID as its name and works without known limits. By default prices aren't used: TrueFoundry tracks spend. Turn on **Track usage costs in OpenWork** on the provider to price each person's requests at the model's public price, where it has one, so they count towards their OpenWork usage limits and usage tracking.
+
+For virtual models identified by TrueFoundry, OpenWork keeps the exact alias in the picker and in requests. When the alias's routing configuration is available, OpenWork uses only model capabilities and limits it can match across every target. If it can't read or match the targets, the alias is still selectable, with no inferred limits or reasoning options. OpenWork doesn't infer a virtual model's price from its routing configuration.
 
 ## Set it up
 
@@ -77,6 +79,7 @@ This is everything OpenWork does with the admin key. Tenant Admin covers every p
 | --- | --- | --- | --- |
 | Check the key can manage users | `POST /api/svc/v1/users/register` with `dryRun: true` (changes nothing) | Adding the provider, replacing the key | Add users |
 | List the chat models | `GET <gateway>/models` | Adding the provider, every sync | Access to every model people should get |
+| Read virtual model routing configurations | `GET /api/svc/v1/provider-integrations?type=model` | When the gateway lists virtual models | Read model integrations (optional; aliases still work without it) |
 | Find a person by email | `GET /api/svc/v1/users?query=<email>` | Creating a person's key | Read users |
 | Add a missing person | `POST /api/svc/v1/users/register` (member role, no invite email) | Only when **Create missing users in TrueFoundry** is on | Add users |
 | Create a person's key | `POST /api/svc/v1/personal-access-tokens/for-user` | Creating a person's key | Tenant Admin, from a virtual account |

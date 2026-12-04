@@ -1,6 +1,7 @@
 import { personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
-import { recordConnectorCall, toolCallFailed } from "../capability-usage.js"
+import { observeConnectorCall } from "../capability-usage.js"
+import { connectorResultFailure, connectorToolResultFailure, markConnectorFailure } from "../observability/connector-outcome.js"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
@@ -1269,7 +1270,7 @@ async function prepareExternalCapability(input: {
 
   if (hold?.reason === "issuer_review") {
     const message = hold.message
-    return {
+    return markConnectorFailure<ExternalCapabilityFailure>({
       ok: false,
       error: "needs_connection",
       message,
@@ -1280,7 +1281,7 @@ async function prepareExternalCapability(input: {
         message,
         actionOwner: "organization_admin",
       }),
-    }
+    }, "policy_block")
   }
 
   if (input.toolName === "*") {
@@ -1416,6 +1417,16 @@ export async function executeExternalCapability(input: {
   toolPermissionsEnabled?: boolean
   usageSource: CapabilityUsageSource
 }): Promise<ExternalCapabilityExecuteResult> {
+  return observeConnectorCall({
+    organizationId: input.organizationId,
+    orgMembershipId: input.member?.orgMembershipId,
+    connectionId: input.connectionId,
+    toolName: input.toolName,
+    source: input.usageSource,
+  }, "external", () => executeExternalConnector(input), (result) => result.ok ? connectorToolResultFailure(result.result) : connectorResultFailure(result))
+}
+
+async function executeExternalConnector(input: Parameters<typeof executeExternalCapability>[0]): Promise<ExternalCapabilityExecuteResult> {
   const prepared = await prepareExternalCapability(input)
   if (!prepared.ok) return prepared
   const { connection, member, catalogKey } = prepared
@@ -1568,15 +1579,6 @@ export async function executeExternalCapability(input: {
       })
     }
     const { tool, schemaWarnings } = checked
-    if (input.member) {
-      recordConnectorCall(providerCall, {
-        organizationId: connection.organizationId,
-        orgMembershipId: input.member.orgMembershipId,
-        connectionId: connection.id,
-        source: input.usageSource,
-      }, toolCallFailed)
-    }
-
     const validation = validateExternalMcpToolArguments(tool.inputSchema, input.args)
     if (!validation.ok && validation.error === "invalid_arguments") {
       schemaWarnings.push({
@@ -1650,7 +1652,7 @@ export async function executeExternalCapability(input: {
           ...(schemaGuidance ? { schemaGuidance } : {}),
         }
       }
-      return {
+      const result: ExternalCapabilityFailure = {
         ok: false,
         error: diagnostic.phase === "PROVIDER_EXECUTION" || diagnostic.phase === "PROVIDER_AUTHORIZATION"
           ? "provider_error"
@@ -1672,6 +1674,8 @@ export async function executeExternalCapability(input: {
             }
           : {}),
       }
+      return diagnostic.code === "MCP_REQUEST_TIMEOUT" || diagnostic.code === "MCP_LIFECYCLE_DEADLINE"
+        ? markConnectorFailure(result, "timeout") : result
     }
     if (authErrorCode) {
       return {

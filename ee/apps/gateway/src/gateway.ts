@@ -1,3 +1,4 @@
+import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
@@ -66,6 +67,7 @@ export type GatewayDependencies = {
   insertRequestLog: InsertRequestLog
   updateRequestLog?: RequestLogRecorderDependencies["updateRequestLog"]
   reporter: InferenceReporter
+  sponsoredTrialEnded?: (organizationId: string, credentialSetId: string) => Promise<boolean>
   loadGatewayProvider: LoadGatewayProvider
   loadGatewayAccess: LoadGatewayAccess
   loadMemberGatewayAccess: LoadMemberGatewayAccess
@@ -629,13 +631,14 @@ function relayStreamResponse(
   const parser = createStreamUsageParser(protocol, contentType)
   const decoder = new TextDecoder()
   let responseBytes = 0
-  const finish = (outcome: GatewayRequestOutcome) => {
+  const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {
     try {
       if (parser) recordUsage(recorder, parser.result(), isJsonContentType(contentType) ? "json" : "stream", parser.complete?.() ?? false)
     } catch {}
     void recorder.finish({
       status: upstream.status,
       outcome,
+      errorCode,
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes,
     })
@@ -657,7 +660,7 @@ function relayStreamResponse(
       if (outcome === "client_aborted") gatewayLog.debug("inference response cancelled", {
         component: "relay", request_id: headers.get("x-openwork-request-id") ?? undefined, http_status_code: upstream.status,
       })
-      finish(outcome)
+      finish(outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
   }, lifetime, plaintextEventStream ? { sseKeepaliveMs, leadingHeartbeatEmitted } : undefined)
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
@@ -827,13 +830,18 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId)) })
     }
     const resolved = resolveUpstream(provider, catalog, rest, target?.search ?? requestUrl.search)
+    const attribution = requestOutcome(c.req.raw)
+    if (!("error" in resolved)) {
+      attribution.routeFamily = resolved.family
+      attribution.protocol = resolved.protocol
+    }
     let selection: GatewayGrantSelection | null = null
     const headerModel = c.req.header(GATEWAY_REQUEST_MODEL_HEADER)
     const modelHint = parseGatewayModelAlias(headerModel) ? headerModel ?? null : null
     let gatewayUsage: import("@openwork-ee/den-db/gateway-usage-limits").GatewayUsageSnapshot | undefined
     let requestPricing: PricingCatalog | undefined
     let spendTracking = true
-    const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now })
+    const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now, request: c.req.raw })
     const startRecorder = (state: {
       protocol: GatewayRequestProtocol
       url: URL | null
@@ -1171,6 +1179,20 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         })
       }
 
+      attribution.upstreamStatus = upstream.status
+      if ((upstream.status === 401 || upstream.status === 403) && selection.row.credentialSet.credential_mode === "org"
+        && await input.sponsoredTrialEnded?.(identity.organizationId, selection.row.credentialSet.id).catch(() => false)) {
+        const code = "sandbox_trial_ended"
+        const response = gatewayError(403, code, "This sandbox trial has ended. Ask a platform admin to reopen it to use this model.", {
+          source: "openwork_gateway", provider_id: provider.id,
+        })
+        response.headers.set("x-openwork-request-id", openworkRequestId)
+        void recorder.finish({ status: 403, outcome: "rejected", errorCode: code, upstreamRequestId: upstreamRequestId(upstream.headers) })
+        lifetime.dispose()
+        await upstream.body?.cancel().catch(() => {})
+        return response
+      }
+
       if ((resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") && (upstream.status === 401 || upstream.status === 403)) {
         const errorCode = upstream.status === 401 ? "provider_authentication_failed" : "provider_permission_denied"
         const message = upstream.status === 401
@@ -1281,6 +1303,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       headers: { "x-openwork-request-id": openworkRequestId },
       onCommit() {
         committedEarly = true
+        attribution.committedStatus = 200
         console.info("[gateway] Committed stream before upstream headers", {
           openworkRequestId,
           organizationId: identity.organizationId,
@@ -1289,6 +1312,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         })
       },
       onCancel: () => lifetime.abort(),
+      onFailure() { attribution.outcome ??= "upstream_error" },
     })
   }
 

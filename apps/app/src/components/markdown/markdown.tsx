@@ -54,7 +54,10 @@ export function MarkdownTableExpand({ children }: { children: ReactNode }) {
   return <MarkdownTableExpandContext.Provider value={true}>{children}</MarkdownTableExpandContext.Provider>;
 }
 
+export type RenderedMarkdownListener = (root: HTMLElement, source: string) => void | (() => void);
+
 type MarkdownBlockInnerProps = {
+  onRenderedMarkdown?: RenderedMarkdownListener;
   className?: string;
   text: string;
   streaming?: boolean;
@@ -68,8 +71,8 @@ type MarkdownBlockInnerProps = {
 >;
 
 type RenderedMarkdown =
-  | { kind: "document"; html: string }
-  | { kind: "blocks"; blocks: MarkdownBlockHtml[] };
+  | { kind: "document"; html: string; source: string }
+  | { kind: "blocks"; blocks: MarkdownBlockHtml[]; source: string };
 
 function MarkdownBlockInner({
   className,
@@ -79,6 +82,7 @@ function MarkdownBlockInner({
   highlightQuery,
   githubReferences = false,
   onRunCommand,
+  onRenderedMarkdown,
   ...props
 }: MarkdownBlockInnerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -173,11 +177,21 @@ function MarkdownBlockInner({
   }, []);
 
   const candidate = useMemo<RenderedMarkdown>(() => {
-    if (!streaming && highlightedHtml?.text === text && highlightedHtml.resolveReference === resolveReference) return { kind: "document", html: highlightedHtml.html };
-    if (streamedBlocks) return { kind: "blocks", blocks: streamedBlocks };
-    return { kind: "document", html: syncHtml };
+    if (!streaming && highlightedHtml?.text === text && highlightedHtml.resolveReference === resolveReference) return { kind: "document", html: highlightedHtml.html, source: text };
+    if (streamedBlocks) return { kind: "blocks", blocks: streamedBlocks, source: text };
+    return { kind: "document", html: syncHtml, source: text };
   }, [highlightedHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
   const rendered = useSelectionStableValue(rootRef, candidate);
+  const renderedSource = onRenderedMarkdown ? rendered.source : null;
+  const setRootRef = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    if (!node || !onRenderedMarkdown || renderedSource === null) return;
+    const cleanup = onRenderedMarkdown(node, renderedSource);
+    return () => {
+      cleanup?.();
+      if (rootRef.current === node) rootRef.current = null;
+    };
+  }, [renderedSource, onRenderedMarkdown]);
   const stableInnerHtml = useMemo(
     () => ({ __html: rendered.kind === "document" ? rendered.html : "" }),
     [rendered],
@@ -547,7 +561,7 @@ function MarkdownBlockInner({
   return (
     <>
       {rendered.kind === "blocks" ? (
-        <div key="blocks" ref={rootRef} className={rootClassName} {...props}>
+        <div key="blocks" ref={setRootRef} className={rootClassName} {...props}>
           {rendered.blocks.map((block, index) => (
             block.__html ? <div key={index} dangerouslySetInnerHTML={block} /> : null
           ))}
@@ -555,7 +569,7 @@ function MarkdownBlockInner({
       ) : (
         <div
           key="document"
-          ref={rootRef}
+          ref={setRootRef}
           className={rootClassName}
           dangerouslySetInnerHTML={stableInnerHtml}
           {...props}
@@ -584,7 +598,7 @@ function MarkdownBlockInner({
               text={expandedTableMarkdown}
               sessionReferences={sessionReferences}
               githubReferences={githubReferences}
-              className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:my-0 [&_[data-openwork-table-scroll]]:overflow-visible"
+              className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:mt-0 [&_[data-openwork-table]]:mb-0 [&_[data-openwork-table-scroll]]:overflow-visible"
             />
           ) : null}
         </DialogContent>

@@ -332,6 +332,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/workspace",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [],
       summary: "Create a provisional workspace for agent-first setup",
@@ -590,6 +591,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/claims/accept",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Claim a provisional workspace",
@@ -709,6 +711,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/workspace/:bootstrapId/claim",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Create a claim code for a provisional workspace",
@@ -736,6 +739,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.get(
     "/v1/bootstrap/workspace/:bootstrapId/claim",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Read the claim state of a provisional workspace",

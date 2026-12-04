@@ -136,7 +136,7 @@ export async function requestGatewayPush(gateway: Gateway, input: CloudCodingPus
   const now = Date.now()
   const commitTime = Math.floor(now / 1000)
   const commit = await plan(git, change, planned)
-  const syncApproveEnabled = await organizationFeatureEnabled(gateway.scope.organizationId, "cloudCodingSyncApprove", { userId: gateway.member.userId })
+  const syncApproveEnabled = await organizationFeatureEnabled(gateway.scope.organizationId, "cloudCoding", { userId: gateway.member.userId })
   const row = await db.transaction(async tx => {
     const [task] = await tx.select().from(Tasks).where(eq(Tasks.id, gateway.task.id)).limit(1).for("update")
     if (!task || !["running", "awaiting_approval", "pushed"].includes(task.status) || !task.tokenExpiresAt || task.tokenExpiresAt <= new Date() || task.tokenHash !== gateway.task.tokenHash) throw closed()
@@ -434,12 +434,12 @@ export async function decideAndSyncCloudCodingApproval(
 
   try {
     const member = await requireGatewayMember(task)
-    if (!await organizationFeatureEnabled(scope.organizationId, "cloudCodingSyncApprove", { userId: member.userId })) {
+    if (!await organizationFeatureEnabled(scope.organizationId, "cloudCoding", { userId: member.userId })) {
       return decided
     }
     const staged = await readStagedCloudCodingChange(decided.id)
     if (!staged) return decided
-    markFeaturesUsed({ organizationId: scope.organizationId, memberId: scope.memberId, keys: ["cloudCodingSyncApprove"] })
+    markFeaturesUsed({ organizationId: scope.organizationId, memberId: scope.memberId, keys: ["cloudCoding"] })
     const gateway = await prepareGatewayTask(task, member, { skipTurnCheck: true })
     await pushGatewayCommit(gateway, decided, staged, capture, { forApprovedDecision: true })
     await openGatewayPullRequest(gateway, decided.id, capture, { forApprovedDecision: true })

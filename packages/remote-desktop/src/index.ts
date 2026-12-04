@@ -36,6 +36,10 @@ export {
   RemoteBrowserCard,
   RemoteDesktopScreen,
   connectRemoteDesktopViewer,
+  type RemoteBrowserChrome,
+  type RemoteBrowserChromeTab,
+  type RemoteDesktopScreenChrome,
   type RemoteDesktopScreenRenderSlot,
+  type RemoteDesktopScreenState,
   type RemoteDesktopViewerEvents,
 } from "./viewer";

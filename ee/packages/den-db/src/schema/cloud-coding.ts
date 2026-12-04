@@ -196,7 +196,7 @@ export const CloudCodingPushApprovalTable = mysqlTable(
 
 /**
  * Short-lived encrypted staging blob for one pending push approval when
- * `cloudCodingSyncApprove` is enabled. Stores the gzip-compressed change set
+ * `cloudCoding` is enabled. Stores the gzip-compressed change set
  * encrypted at rest so clicking Allow once can commit and open the PR
  * synchronously without waking a cloud computer. Deleted immediately on push,
  * denial, superseding approval, or expiry.

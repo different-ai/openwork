@@ -21,6 +21,7 @@ export const LEGACY_ACTION_BRIDGE: Readonly<Record<LegacyOrganizationAuditAction
   "organization.scim.connection_deleted": "scim_connection.deleted",
   "organization.scim.reconciliation_run": "scim_connection.reconciled",
   "organization.scim.group_mapping_updated": "scim_group_mapping.updated",
+  "organization.scim.member_claimed": "member.scim_claimed",
   "organization.sso.connection_registered": "sso_connection.registered",
   "organization.sso.connection_enabled": "sso_connection.enabled",
   "organization.sso.connection_disabled": "sso_connection.disabled",

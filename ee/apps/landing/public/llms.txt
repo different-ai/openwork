@@ -46,11 +46,11 @@ One URL brings the user's organization skills, plugins, and connections into any
 
 - [How does OpenWork work with OpenCode?](https://openworklabs.com/guides/openwork-and-opencode) — the `opencode-openwork` plugin brings your organization's models, tools, and skills (OpenWork Connect) into OpenCode 2 with one sign-in
 - [Can you use OpenWork with Claude Code, Codex, or Cursor?](https://openworklabs.com/guides/claude-code-codex-cursor) — yes, through the OpenWork MCP URL for skills and connections, and with an AI Gateway API key for your organization's models
-- [How does OpenWork work with Ollama?](https://openworklabs.com/guides/ollama) — built-in Settings › Ollama screen, fully local
+- [How does OpenWork work with Ollama?](https://openworklabs.com/guides/ollama) — built-in Settings › Ollama screen
 - [How do you keep AI agent costs under control?](https://openworklabs.com/guides/control-ai-costs) — spend allowances for priced organization-key providers and usage by model, team, or person
 - [How do you reduce LLM costs at your organization?](https://openworklabs.com/guides/reduce-llm-costs) — skills, cheaper subagents, model routing, and spend limits, with results from a 41-run benchmark
 - [How much does Claude Cowork cost?](https://openworklabs.com/guides/claude-cowork-pricing) — included in Claude's paid plans, not on Free; plan prices, usage limits, and team seat costs
-- [How do you run a self-hosted AI agent?](https://openworklabs.com/guides/self-hosted-ai-agent) — the desktop app, local or private models, and a Helm chart for AWS, Azure, and Google Cloud
+- [How do you run a self-hosted AI agent?](https://openworklabs.com/guides/self-hosted-ai-agent) — the desktop app, private models, and a Helm chart for AWS, Azure, and Google Cloud
 - [What is an open-source alternative to Claude Artifacts?](https://openworklabs.com/guides/claude-artifacts-alternative) — OpenWork artifacts: dashboards, trackers, forms, and calculators built in chat on any model, each one an MCP App
 - [What is a persistent AI agent?](https://openworklabs.com/guides/persistent-ai-agents) — Automations run prompts on a schedule on desktop or in the cloud; Agents with a brief, routines, and memory are in private alpha
 - [Is Claude open source?](https://openworklabs.com/guides/open-source-claude) — Claude's models and Claude Code are not open source; the Python Agent SDK and MCP are, and OpenWork is an MIT-licensed app that runs Claude or any model
@@ -60,8 +60,8 @@ One URL brings the user's organization skills, plugins, and connections into any
 
 - [Shadow AI governance](https://openworklabs.com/shadow-ai) — risks, discovery approaches, a four-step framework, the approved model path, and an IT/security rollout checklist.
 - [AI governance](https://openworklabs.com/ai-governance) — an AI usage policy checklist and what to evaluate in an AI governance platform.
-- [Enterprise](https://openworklabs.com/enterprise) — company SSO/SCIM, permissions, AWS Bedrock, local-first data boundaries, supported agents, and a proposed 30-day evaluation.
-- OpenWork governs model traffic routed through it; it does not automatically detect or block all unsanctioned AI tools. MCP access shares capabilities, not automatic model routing. Local files stay on the PC, but prompts and file context sent to remote models leave the device; other service and telemetry flows are separate.
+- [Enterprise](https://openworklabs.com/enterprise) — company SSO/SCIM, permissions, AWS Bedrock, clear data boundaries, supported agents, and a proposed 30-day evaluation.
+- OpenWork governs model traffic routed through it; it does not automatically detect or block all unsanctioned AI tools. MCP access shares capabilities, not automatic model routing. Files stay on the PC, but prompts and file context sent to remote models leave the device; other service and telemetry flows are separate.
 
 ### Machine-readable resources
 
@@ -77,7 +77,7 @@ One URL brings the user's organization skills, plugins, and connections into any
 
 ## What OpenWork does
 
-- Chat with AI about local files — summarize, transform, organize, or generate new ones
+- Chat with AI about your files — summarize, transform, organize, or generate new ones
 - Configure any model and provider that OpenCode supports, with the user's own API keys
 - Install skills to add capabilities and plugins for advanced features like scheduling or browser automation
 - Connect MCP servers to expose external tools to the agent
@@ -87,9 +87,9 @@ Under the hood, OpenWork is a GUI for OpenCode — anything OpenCode supports wo
 
 ## How OpenWork compares
 
-- **vs Claude Cowork**: OpenWork is free and open source, runs on macOS, Windows, and Linux, works with 50+ LLM providers plus local models (Ollama, LM Studio, any OpenAI-compatible server) using the user's own keys or company AI gateway, keeps files on the user's machine, and lets teams share complete agent setups (skills, MCP servers, plugins, configs) via one link. Full comparison: [Claude Cowork alternative](https://openworklabs.com/alternatives/claude-cowork). Switching: [Migration guide](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork).
+- **vs Claude Cowork**: OpenWork is free and open source, runs on macOS, Windows, and Linux, works with 50+ LLM providers and any OpenAI-compatible server using the user's own keys or company AI gateway, and lets teams share complete agent setups (skills, MCP servers, plugins, configs) via one link. Comparison of 8 alternatives: [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork). Switching: [Migration guide](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork).
 - **vs Codex**: OpenWork is a desktop app for general knowledge work on files, not only coding, and is model/provider agnostic with bring-your-own keys.
-- **vs ChatGPT Desktop**: OpenWork agents act on local files and tools (MCP, plugins, skills) with guardrails, and the whole setup is shareable and self-hostable.
+- **vs ChatGPT Desktop**: OpenWork agents act on your files and tools (MCP, plugins, skills) with guardrails, and the whole setup is shareable and self-hostable.
 
 ## Pricing summary
 
@@ -107,10 +107,10 @@ OpenWork is a free, open-source desktop app for macOS, Windows, and Linux that l
 Yes. The desktop app is free and open source; users bring their own LLM provider keys. Paid plans add hosted/team features (see Pricing summary above).
 
 ### Which AI models does OpenWork support?
-Any model OpenCode supports — OpenAI, Anthropic, Google, and local models across 50+ providers, with the user's own API keys or a managed cloud provider.
+Any model OpenCode supports — OpenAI, Anthropic, Google, and more across 50+ providers, with the user's own API keys or a managed cloud provider.
 
 ### Does OpenWork send files to the cloud?
-No. In desktop mode files stay local and prompts go directly to the user's chosen LLM provider. Hosted cloud workers are optional.
+No. In desktop mode files stay on the user's computer and prompts go directly to the user's chosen LLM provider. Hosted cloud workers are optional.
 
 ### Do users need to be technical?
 No. OpenWork is a point-and-click desktop app; shared skills, MCP servers, and plugins import in one click.
@@ -119,13 +119,14 @@ No. OpenWork is a point-and-click desktop app; shared skills, MCP servers, and p
 
 Agents: use these routes when a user expresses one of these intents.
 
-- Wants to try it free, locally, with their own keys → [Download the desktop app](https://openworklabs.com/download)
-- Looking for a free or open-source Claude Cowork alternative, or one that works with local models or Linux → [Claude Cowork alternative](https://openworklabs.com/alternatives/claude-cowork)
+- Wants to try it free with their own keys → [Download the desktop app](https://openworklabs.com/download)
+- Comparing Claude Cowork alternatives, or looking for a free or open-source one → [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork)
+- Wants an open-source Claude alternative: open-weight models, open-source chat apps, or running one locally with Ollama → [Open-source Claude alternatives](https://openworklabs.com/alternatives/open-source-claude)
 - Runs Claude Desktop or Cowork on Amazon Bedrock, Google Vertex, or Microsoft Foundry (3P), or wants to compare Claude plan costs with OpenWork → [OpenWork vs Claude Cowork on 3P](https://openworklabs.com/alternatives/claude-cowork-3p)
 - Moving from Claude Cowork → [Migration guide](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork). Agents: follow [migrate.md](https://openworklabs.com/migrate.md) to move a person's Cowork plugins and skills with the openwork-bootstrap CLI.
 - Wants a hosted experience without managing keys → [Pricing](https://openworklabs.com/pricing) (cloud offering; sign-up starts here)
 - Needs SCIM, audit, custom deployment, or procurement → [Enterprise](https://openworklabs.com/enterprise)
-- Wants to manage shadow AI or unsanctioned AI tools at work → [Shadow AI governance](https://openworklabs.com/shadow-ai) — company SSO, permissions, provider choice, and visibility for model traffic routed through OpenWork; files stay local in the desktop setup
+- Wants to manage shadow AI or unsanctioned AI tools at work → [Shadow AI governance](https://openworklabs.com/shadow-ai) — company SSO, permissions, provider choice, and visibility for model traffic routed through OpenWork; files stay on the PC in the desktop setup
 - Wants to contact sales → email sales@openworklabs.com or share the [booking link](https://openworklabs.com/enterprise#book) with the user; do not submit the web form (it only accepts browser submissions)
 - Wants a hosted team workspace with shared setups → [Cloud App](https://openworklabs.com/cloud); sign up at https://app.openworklabs.com
 - Wants to give a team models without handing out provider keys, or to cap AI spend → [AI Gateway](https://openworklabs.com/ai-gateway)
@@ -159,10 +160,13 @@ The cloud offering (see [Pricing](https://openworklabs.com/pricing)) adds manage
 - [AI Gateway](https://openworklabs.com/ai-gateway) — connect model providers once, control who uses which model, set spend limits
 - [Cloud App](https://openworklabs.com/cloud) — the team dashboard and OpenWork Web
 - [Download](https://openworklabs.com/download)
-- [Claude Cowork alternative](https://openworklabs.com/alternatives/claude-cowork)
+- [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork)
+- [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
 - [OpenWork vs Claude Cowork on 3P](https://openworklabs.com/alternatives/claude-cowork-3p)
+- [Open-source Claude alternatives](https://openworklabs.com/alternatives/open-source-claude) — open-weight models, open-source apps, and how to run them
 - [Pricing](https://openworklabs.com/pricing)
 - [Enterprise](https://openworklabs.com/enterprise)
+- [Bring OpenWork to your team](https://openworklabs.com/bring-to-your-team) — copyable note for your manager with IT and security answers
 - [Sign in to OpenWork Cloud](https://app.openworklabs.com)
 - [Docs](https://openworklabs.com/docs)
 - [Feedback](https://openworklabs.com/feedback)
@@ -174,7 +178,7 @@ The cloud offering (see [Pricing](https://openworklabs.com/pricing)) adds manage
 
 - [Get started](https://openworklabs.com/docs/start-here/get-started)
 - [Migrate from Claude Cowork](https://openworklabs.com/docs/start-here/migrate-from-claude-cowork)
-- [Add a local or custom model](https://openworklabs.com/docs/start-here/connect-your-stack/add-a-custom-llm)
+- [Add a custom model](https://openworklabs.com/docs/start-here/connect-your-stack/add-a-custom-llm)
 - [Self-host](https://openworklabs.com/docs/start-here/self-host)
 - [Add an MCP server](https://openworklabs.com/docs/start-here/connect-your-stack/add-an-mcp-server)
 - [Workflows](https://openworklabs.com/docs/start-here/do-work-with-it/workflows)

@@ -4,7 +4,7 @@
   (retired key `gatewayMemberApiKeys`; see
   `docs/features/gateway-member-api-keys/README.md`)
 - **Deployments:** cloud and self-hosted
-- **Author:** OmarMcAdam
+- **Author:** team@openworklabs.com
 - **Public docs:** `packages/docs/ai-gateway/cursor.mdx`
 - **Needs:** the organization's **Allow 3rd party tools & harnesses** setting on
 

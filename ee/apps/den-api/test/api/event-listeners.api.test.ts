@@ -303,9 +303,10 @@ test("an owner's event-only routine starts once from a matching signed delivery 
   assert.equal(agent.status, 201, summary(agent))
   const path = `/v1/personal-agents/${field(agent.body, "agent", "id")}`
   const routine = { name: "Review request", instructions: "Summarize the review request.", schedule: { kind: "event" } }
+  assert.equal((await den.setFeature(orgId, "eventListeners", false)).status, 200)
   const off = await asDana("POST", `${path}/routines`, routine)
   assert.equal(off.status, 404, summary(off))
-  assert.equal((await den.setFeature(orgId, "eventOnlyAgentRoutines", true)).status, 200)
+  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
   const created = await asDana("POST", `${path}/routines`, routine)
   assert.equal(created.status, 201, summary(created))
   const { automation, revision } = automationDetailSchema.parse(created.body)
@@ -347,7 +348,7 @@ test("an owner's event-only routine starts once from a matching signed delivery 
   assert.equal(delivery?.status, "delivered")
   assert.deepEqual((await runs()).map((row) => row.id), [delivery?.run_id])
   assert.equal((await send("review", "disabled")).status, 202)
-  assert.equal((await den.setFeature(orgId, "eventOnlyAgentRoutines", false)).status, 200)
+  assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
   await drain()
   assert.equal((await runs()).length, 1)
   assert.ok((await deliveries(id)).some((row) => row.status === "skipped" && !row.run_id))

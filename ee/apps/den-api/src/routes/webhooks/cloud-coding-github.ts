@@ -24,7 +24,7 @@ const pull = installation.extend({ repository: identity, pull_request: z.object(
 const response = z.union([z.object({ ignored: z.literal(true) }), z.object({ ok: z.literal(true) })])
 
 export function registerCloudCodingGithubWebhook<T extends Env>(app: Hono<T>) {
-  app.post("/v1/webhooks/cloud-coding/github", describeRoute({ tags: ["Webhooks"], security: [], summary: "Receive Cloud coding GitHub events", description: "Verifies the GitHub App signature and updates the connection, repository list, or pull requests for the affected organization.", responses: {
+  app.post("/v1/webhooks/cloud-coding/github", describeRoute({ "x-mcp": false, tags: ["Webhooks"], security: [], summary: "Receive Cloud coding GitHub events", description: "Verifies the GitHub App signature and updates the connection, repository list, or pull requests for the affected organization.", responses: {
     200: jsonResponse("GitHub event acknowledged.", response), 401: emptyResponse("Invalid signature."), 503: emptyResponse("GitHub is unavailable."),
   } }), signedWebhookRoute, async c => {
     c.header("Cache-Control", "no-store")

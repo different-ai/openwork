@@ -3,6 +3,7 @@ import { Cause, Effect } from "effect"
 import type { DataValue, Diagnostic } from "./codemode.js"
 import type { Definition } from "./tool.js"
 import { ToolError } from "./tool-error.js"
+import { ToolRuntime } from "./tool-runtime.js"
 
 /** OpenWork tools by namespace, as a program calls them: `tools.<namespace>.<name>`. */
 export type Tools = Record<string, Record<string, Definition>>
@@ -16,6 +17,8 @@ export type Limits = { timeoutMs: number; maxToolCalls: number; maxOutputBytes: 
 function engineTool(definition: Definition): EngineTool.Tool {
   return EngineTool.make({
     description: definition.description,
+    ...(definition.metadata !== undefined ? { metadata: definition.metadata } : {}),
+    ...(definition.unavailableReason !== undefined ? { unavailableReason: definition.unavailableReason } : {}),
     input: definition.input,
     output: definition.output ?? {},
     execute: (input) => Effect.catchCause(definition.run(input), (cause) => {
@@ -55,9 +58,14 @@ export function execute(input: {
   bindings?: Readonly<Record<string, DataValue>>
   limits: Limits
 }): Effect.Effect<Result> {
+  ToolRuntime.assertValidTools(input.tools)
+  const tools = {
+    ...input.tools,
+    $codemode: { search: ToolRuntime.makeSearchTool(ToolRuntime.searchIndex(input.tools)) },
+  }
   return Engine.execute({
     code: input.code,
-    tools: engineTools(input.tools),
+    tools: engineTools(tools),
     ...(input.bindings ? { bindings: input.bindings } : {}),
     limits: input.limits,
   }).pipe(Effect.map((result): Result => {

@@ -34,6 +34,12 @@ export type SessionAgentIdentity = {
   name: string;
 };
 
+export type SessionSidePaneExtension = {
+  sessionIds: ReadonlySet<string>;
+  Pane: ComponentType<{ sessionId: string; titlebar: boolean; onClose: () => void }>;
+  close: (sessionId: string) => void;
+};
+
 export type SessionExtensions = {
   SidebarSection: ComponentType;
   HeaderTitle: ComponentType<SessionHeaderTitleProps>;
@@ -46,6 +52,7 @@ export type SessionExtensions = {
   mentionableAgents?: readonly SessionMentionableAgent[];
   sessionAgents?: ReadonlyMap<string, SessionAgentIdentity>;
   Panel: ComponentType<{ sessionId: string | null; compact?: boolean; framed?: boolean; titlebar?: boolean }>;
+  sidePane?: SessionSidePaneExtension;
   proposalCards: boolean;
   ownedSessionIds: ReadonlySet<string>;
   hiddenSidebarSessionIds: ReadonlySet<string>;

@@ -69,6 +69,7 @@ import {
   isBetterAuthSignOutRequest,
 } from "./request-matchers.js"
 import { registerScimAuthRoutes } from "./scim.js"
+import { authAttemptEndpoint, observeAuthAttempt } from "./attempt-outcome.js"
 
 const logger = appLogger.child({ component: "auth" })
 
@@ -834,14 +835,16 @@ async function handleAuthRequest(c: Context) {
     if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
       await failOrganizationSsoTestIntent(ssoCallbackAuthorization.intentId, "authentication")
     }
-    const requestId = c.get("requestId")
-    logger.error("better auth handler failed", {
-      auth_session_source: "better_auth_handler",
-      http_method: authRequest.method,
-      http_path: new URL(authRequest.url).pathname,
-      request_id: typeof requestId === "string" ? requestId : undefined,
-      error,
-    })
+    if (!authAttemptEndpoint(authRequest.method, normalizedPath(authRequest))) {
+      const requestId = c.get("requestId")
+      logger.error("better auth handler failed", {
+        auth_session_source: "better_auth_handler",
+        http_method: authRequest.method,
+        http_path: new URL(authRequest.url).pathname,
+        request_id: typeof requestId === "string" ? requestId : undefined,
+        error,
+      })
+    }
     throw error
   }
   if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
@@ -873,11 +876,15 @@ async function handleAuthRequest(c: Context) {
 }
 
 export function registerAuthRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
+  app.use("/api/auth/*", observeAuthAttempt)
+  app.use("/v1/auth/login-options", observeAuthAttempt)
+  app.use("/v1/orgs/sso/resolve", observeAuthAttempt)
   registerScimAuthRoutes(app)
   registerRawRoleRefusalRoutes(app)
   app.use("/api/auth/sso/saml2/callback/*", samlResponsePolicyMiddleware)
   app.use("/api/auth/sso/saml2/sp/acs/*", samlResponsePolicyMiddleware)
   const oauthAuthorizationServerMetadataRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OAuth authorization server metadata",
@@ -885,6 +892,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("Authorization server metadata (RFC 8414).", emptyObjectSchema) },
   })
   const openIdConfigurationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OpenID Connect discovery document",
@@ -892,6 +900,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("OpenID Connect discovery document.", emptyObjectSchema) },
   })
   const dynamicClientRegistrationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Register an OAuth client dynamically",
@@ -913,6 +922,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/api/auth/oauth2/authorize",
     describeRoute({
+      "x-mcp": false,
       tags: ["OAuth"],
       security: [],
       summary: "Start an OAuth authorization request",
@@ -936,6 +946,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/bootstrap/status",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Check initial administrator bootstrap availability",
@@ -954,6 +965,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.post(
     "/v1/auth/bootstrap/verify",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Verify an initial administrator setup code",
@@ -994,6 +1006,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/sso-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "List an organization's SSO sign-in options",
@@ -1028,6 +1041,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/login-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Resolve deterministic login option",

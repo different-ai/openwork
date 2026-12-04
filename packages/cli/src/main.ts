@@ -9,6 +9,7 @@ import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
 import * as opencodeConfig from "./commands/opencode-config.ts"
 import * as listeners from "./commands/listeners.ts"
+import * as notify from "./commands/notify.ts"
 import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
@@ -23,7 +24,7 @@ import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type Command = { usage: string; summary: string; run(context: Context): Promise<void> }
+type Command = { usage: string; summary: string; run(context: Context): Promise<void | number> }
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
@@ -85,6 +86,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> (--event-only | --at <HH:MM> [--on <days>] [--timezone <zone>])", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
+    secrets: { usage: "agents secrets add|remove|list <id-or-name> [<secret-name>]", summary: "Give an agent a secret to use on its own, take it away, or list what it has. The agent never sees the value", run: secrets.forAgent },
     budget: { usage: "agents budget <id-or-name> <usd-per-month|none>", summary: "Cap what an agent may spend each month", run: agents.setBudget },
     limit: { usage: "agents limit [<agents-per-member>|none]", summary: "Show or set how many agents each member may have", run: agents.limit },
     pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },
@@ -146,6 +148,10 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     unassign: { usage: `policies unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
     remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove }
   },
+  notify: {
+    me: { usage: "notify me <message> [--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]", summary: "Send yourself a notification: your OpenWork list, and with --urgent or --via a desktop banner, Slack DM or email", run: notify.me },
+    list: { usage: "notify list", summary: "List your recent notifications and where each was delivered", run: notify.list },
+  },
   listeners: {
     create: { usage: "listeners create <name> --on webhook:<stripe|github|custom>/<event> --run agent:<id-or-name>|automation:<id> [--filter <condition>]", summary: "Run one of your agents or Cloud Automations once for each signed event a service sends", run: listeners.create },
     list: { usage: "listeners list", summary: "List your listeners, what each waits for and what it runs", run: listeners.list },
@@ -155,15 +161,18 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     remove: { usage: "listeners remove <id-or-name> [--force]", summary: "Remove a listener; its address stops accepting events", run: listeners.remove },
   },
   secrets: {
-    list: { usage: "secrets list", summary: "List write-only organization secrets, their locked targets and blind-use access", run: secrets.list },
-    show: { usage: "secrets show <id-or-name>", summary: "Show a secret's locked type, target, boundary, blind-use principals and rules", run: secrets.show },
-    add: { usage: `secrets add <name> --type <mcp-header|http-header|ssh-key|cli-env> --file <path> [--connector <id-or-name>] [--host <hostname>] [--command <binary>] [--boundary <cloud-only|desktop-allowed>] [--header <name>] [--prefix <text>] [--env-var <NAME>] [--rule <allow|ask|block>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>]`, summary: "Store a write-only secret locked to a type, target and execution boundary", run: secrets.add },
-    rotate: { usage: "secrets rotate <id-or-name> --file <path>", summary: "Replace a secret's stored value without changing its locked target", run: secrets.rotate },
-    remove: { usage: "secrets remove <id-or-name> [--force]", summary: "Delete a secret and all of its blind-use permissions", run: secrets.remove },
-    allow: { usage: `secrets allow <id-or-name> ${AUDIENCE_USAGE} | secrets allow <id-or-name> --agent <id-or-name>`, summary: "Allow blind use of a secret without letting anyone view or download it", run: secrets.allow },
-    revoke: { usage: `secrets revoke <id-or-name> ${AUDIENCE_USAGE} [--force] | secrets revoke <id-or-name> --agent <id-or-name> [--force]`, summary: "End blind use of a secret for everyone, teams, people or an agent", run: secrets.revoke },
-    rules: { usage: "secrets rules <id-or-name> (--rule <allow|ask|block> | --reset) (--everyone | --team <id-or-name> | --members <email> | --agent <id-or-name>)", summary: "Set or clear an Allow, Ask or Block rule on a secret", run: secrets.rules },
-    "sign-ssh": { usage: "secrets sign-ssh <id-or-name> --host <hostname> --challenge <base64> [--agent <id-or-name>] [--approval <once|always>]", summary: "Sign one SSH challenge in Cloud without downloading the private key", run: secrets.signSsh },
+    list: { usage: "secrets list", summary: "List the organization's secrets: what each is for, who can use it and when it was last used", run: secrets.list },
+    show: { usage: "secrets show <id-or-name>", summary: "Show one secret: what it is for, who can use it, its approval rules and recent activity", run: secrets.show },
+    set: { usage: `secrets set <name> (--api <host> [--header <name>] [--prefix <text>] | --login <host> --username <name> | --program <binary> --env <NAME>) [--file <path>] [--rule <always|ask|never>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>]`, summary: "Store an API key, a website login or a program's key, or replace the value of one you have. You type or pipe the value; it is never shown again", run: secrets.set },
+    remove: { usage: "secrets remove <id-or-name> [--force]", summary: "Delete a secret and everyone's access to it", run: secrets.remove },
+    allow: { usage: `secrets allow <id-or-name> ${AUDIENCE_USAGE} | secrets allow <id-or-name> --agent <id-or-name>`, summary: "Let everyone, teams, people or an agent use a secret without seeing it", run: secrets.allow },
+    revoke: { usage: `secrets revoke <id-or-name> ${AUDIENCE_USAGE} [--force] | secrets revoke <id-or-name> --agent <id-or-name> [--force]`, summary: "Stop everyone, teams, people or an agent from using a secret", run: secrets.revoke },
+    rules: { usage: "secrets rules <id-or-name> (--rule <always|ask|never> | --reset) (--everyone | --team <id-or-name> | --members <email> | --agent <id-or-name>)", summary: "Decide for the organization whether a secret is used always, after asking, or never", run: secrets.rules },
+    activity: { usage: "secrets activity [<id-or-name>] [--members <email>] [--mine] [--limit <n>]", summary: "See who used which secret, for what, and how it ended", run: secrets.activity },
+    mine: { usage: "secrets mine", summary: "List the secrets shared with you and when you are asked before one is used", run: secrets.mine },
+    "my-rule": { usage: "secrets my-rule <name> (--rule <always|ask|never> | --reset)", summary: "Choose for yourself whether a secret is used always, after asking, or never", run: secrets.myRule },
+    request: { usage: 'secrets request <name> <METHOD> <https-url> [--data <text> | --file <path>] [--header "Name: value"]', summary: "Send a request with an API key that stays in OpenWork Cloud; the response is shown with the key replaced", run: secrets.request },
+    run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -229,7 +238,7 @@ const TEXT_OPTIONS = [
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
-  "host", "connector", "command", "boundary", "header", "prefix", "env-var", "rule", "challenge", "approval",
+  "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -257,6 +266,8 @@ function parse(argv: string[]) {
         lock: { type: "boolean" },
         unlock: { type: "boolean" },
         pending: { type: "boolean" },
+        mine: { type: "boolean" },
+        urgent: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -367,19 +378,23 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       lock: values.lock === true,
       unlock: values.unlock === true,
       pending: values.pending === true,
-      host: textOption(values, "host"),
-      connector: textOption(values, "connector"),
-      command: textOption(values, "command"),
-      boundary: textOption(values, "boundary"),
+      mine: values.mine === true,
+      api: textOption(values, "api"),
+      login: textOption(values, "login"),
+      program: textOption(values, "program"),
+      env: textOption(values, "env"),
+      username: textOption(values, "username"),
+      data: textOption(values, "data"),
+      urgent: values.urgent === true,
       header: textOption(values, "header"),
       prefix: textOption(values, "prefix"),
-      envVar: textOption(values, "env-var"),
       rule: textOption(values, "rule"),
-      challenge: textOption(values, "challenge"),
-      approval: textOption(values, "approval"),
+      link: textOption(values, "link"),
+      via: textOption(values, "via"),
+      key: textOption(values, "key"),
     }
-    await command.run({ io, flags, json, args })
-    return 0
+    const exitCode = await command.run({ io, flags, json, args })
+    return typeof exitCode === "number" ? exitCode : 0
   } catch (error) {
     report(io, json, error)
     return 1

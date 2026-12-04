@@ -241,34 +241,33 @@ export async function readAdminReviewInbox(input: z.infer<typeof reviewInboxInpu
       }
       return attention.slice(0, input.limit)
     }),
-    safeTable({ pending: 0, needsReview: 0, failedNotifyGroups: 0 }, async () => {
+    safeTable({ pending: 0, needsReview: 0, cameBackAfterFix: 0 }, async () => {
       const orgFilter = targetOrgId ? [targetOrgId] : harnessOrgIds
-      if (orgFilter.length === 0) return { pending: 0, needsReview: 0, failedNotifyGroups: 0 }
+      if (orgFilter.length === 0) return { pending: 0, needsReview: 0, cameBackAfterFix: 0 }
       const [[reportsRow], [groupsRow]] = await Promise.all([
         db.select({
           pending: count(sql`case when ${HarnessFeedbackReportTable.state} = 'pending' then 1 end`),
           needsReview: count(sql`case when ${HarnessFeedbackReportTable.state} = 'needs_review' then 1 end`),
         }).from(HarnessFeedbackReportTable).where(inArray(HarnessFeedbackReportTable.organizationId, orgFilter)),
-        db.select({
-          failedNotifyGroups: count(sql`case when ${HarnessFeedbackGroupTable.notifyState} = 'failed' then 1 end`),
-        }).from(HarnessFeedbackGroupTable).where(inArray(HarnessFeedbackGroupTable.organizationId, orgFilter)),
+        db.select({ cameBackAfterFix: count(sql`case when ${HarnessFeedbackGroupTable.cameBackAt} is not null then 1 end`) })
+          .from(HarnessFeedbackGroupTable).where(inArray(HarnessFeedbackGroupTable.organizationId, orgFilter)),
       ])
       return {
         pending: reportsRow?.pending ?? 0,
         needsReview: reportsRow?.needsReview ?? 0,
-        failedNotifyGroups: groupsRow?.failedNotifyGroups ?? 0,
+        cameBackAfterFix: groupsRow?.cameBackAfterFix ?? 0,
       }
     }),
-    safeTable({ pending: 0, needsReview: 0, failedDelivery: 0 }, async () => {
+    safeTable({ pending: 0, needsReview: 0, failed: 0 }, async () => {
       const [row] = await db.select({
         pending: count(sql`case when ${SupportTriageThreadTable.status} in ('pending', 'processing') then 1 end`),
         needsReview: count(sql`case when ${SupportTriageThreadTable.category} = 'needs_review' then 1 end`),
-        failedDelivery: count(sql`case when ${SupportTriageThreadTable.status} = 'failed' or ${SupportTriageThreadTable.slackState} = 'failed' then 1 end`),
+        failed: count(sql`case when ${SupportTriageThreadTable.status} = 'failed' then 1 end`),
       }).from(SupportTriageThreadTable)
       return {
         pending: row?.pending ?? 0,
         needsReview: row?.needsReview ?? 0,
-        failedDelivery: row?.failedDelivery ?? 0,
+        failed: row?.failed ?? 0,
       }
     }),
   ])
@@ -282,7 +281,7 @@ export async function readAdminReviewInbox(input: z.infer<typeof reviewInboxInpu
       attentionAgents: pausedOrCappedAgents.length,
       harnessNeedsReview: harnessBacklog.needsReview,
       harnessPendingClassification: harnessBacklog.pending,
-      harnessFailedNotifications: harnessBacklog.failedNotifyGroups,
+      harnessCameBackAfterFix: harnessBacklog.cameBackAfterFix,
       supportTriageNeedsReview: supportBacklog.needsReview,
     },
     pendingPushApprovals: pendingApprovals,
@@ -384,8 +383,6 @@ export async function readAdminHarnessIssues(input: z.infer<typeof harnessIssues
         selectedGroup = {
           groupId: selectedGroupId,
           organizationId: ownerOrg,
-          linearIssueIdentifier: detail.linearIssueIdentifier,
-          linearIssueUrl: detail.linearIssueUrl,
           reports: detail.reports,
         }
       }

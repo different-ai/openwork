@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { FEATURE_KEYS } from "@openwork/features"
 import { MICROSOFT_365_FEATURES } from "@openwork/types/den/microsoft-365"
 import { MicrosoftGraphClient, MicrosoftGraphPageTokenError, type MicrosoftGraphPageTokens } from "../src/capability-sources/microsoft-graph.js"
 import { microsoftGraphResources } from "../src/routes/org/microsoft-graph-resources.js"
@@ -41,7 +40,6 @@ test("registry paths, operations, audits, parameters and permissions agree", () 
     const names = Object.keys(row.params).sort()
     assert.deepEqual(Array.from(row.graph.path.matchAll(/\{(\w+)\}/g), (match) => match[1]).sort(), names)
     assert.deepEqual(Array.from(row.route.matchAll(/:(\w+)/g), (match) => match[1]).sort(), names)
-    assert.ok(FEATURE_KEYS.includes(row.flag))
     if (row.permission !== "connection") {
       assert.ok(row.permission.label)
       for (const feature of row.permission.features) assert.ok(MICROSOFT_365_FEATURES.includes(feature))
