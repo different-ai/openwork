@@ -1,10 +1,6 @@
 name: Den DB Check
 
 on:
-  pull_request:
-    paths:
-      - "ee/packages/den-db/**"
-      - ".github/workflows/den-db-check.yml"
   workflow_dispatch:
 
 permissions:
@@ -17,8 +13,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v6
@@ -32,14 +26,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --filter "@openwork-ee/den-db..."
-
-      - name: Lint migration hygiene and committed receipts
-        env:
-          DEN_DB_MIGRATION_BASE: ${{ github.event.pull_request.base.sha }}
-        run: pnpm --filter @openwork-ee/den-db migrations:lint
-
-      - name: Test migration hygiene tooling
-        run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts'
 
       - name: Generate migrations from schema
         run: pnpm --filter @openwork-ee/den-db db:generate

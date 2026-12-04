@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { inspectMigration } from "../src/migration-hygiene.ts"
 
@@ -82,6 +83,62 @@ test("flags indexes on new tables but does not hoist them across dependent or un
   }
 })
 
+for (const [migration, indexes, alters] of [
+  ["0233_cloud_computer_grant", ["cloud_computer_grant_organization_member"], [
+    "ALTER TABLE `worker` ADD `shared_name` varchar(64);",
+    "ALTER TABLE `worker` ADD CONSTRAINT `worker_org_shared_name` UNIQUE(`org_id`,`shared_name`);",
+  ]],
+  ["0247_org_secret_logins_and_use", ["org_secret_use_secret", "org_secret_use_member"], [
+    "ALTER TABLE `org_secret` MODIFY COLUMN `secret_type` enum('mcp_header','http_header','ssh_key','cli_env','web_login') NOT NULL;",
+    "ALTER TABLE `org_secret` ADD `login_username` varchar(255);",
+  ]],
+] as const) {
+  test(`hoists indexes across the unrelated ALTER TABLE packets in ${migration}`, () => {
+    const source = readFileSync(new URL(`../drizzle/${migration}.sql`, import.meta.url), "utf8")
+    const { sql } = inspectMigration(source)
+    const [create, ...remaining] = sql.split(marker).map((packet) => packet.trim())
+    assert.match(create, /^CREATE TABLE IF NOT EXISTS/)
+    for (const index of indexes) assert.ok(create.includes(`INDEX \`${index}\` (`), index)
+    assert.deepEqual(remaining, alters)
+    assert.deepEqual(inspectMigration(sql), { sql, issues: [] })
+  })
+}
+
+test("does not hoist across ALTER TABLE packets that reference the indexed table", () => {
+  const create = "CREATE TABLE IF NOT EXISTS `t` (`id` int);"
+  const index = "CREATE INDEX `idx` ON `t` (`id`);"
+  for (const alter of [
+    "ALTER TABLE `T` ADD `extra` int;",
+    "ALTER TABLE `other` RENAME TO `T`;",
+    "ALTER TABLE `other` ADD CONSTRAINT `fk` FOREIGN KEY (`id`) REFERENCES `T` (`id`);",
+  ]) {
+    const source = packets(create, alter, index)
+    const { sql, issues } = inspectMigration(source)
+    assert.equal(sql, source)
+    assert.equal(issues.length, 1)
+    assert.match(issues[0], /Cannot hoist across statement 2: ALTER TABLE/)
+    assert.ok(issues[0].includes(alter.split(" ").slice(0, 5).join(" ")))
+  }
+})
+
+test("leaves FULLTEXT indexes separate for manual review", () => {
+  const create = "CREATE TABLE IF NOT EXISTS `t` (`body` text);"
+  const sql = packets(create, "CREATE FULLTEXT INDEX `idx` ON `t` (`body`);")
+  const result = inspectMigration(sql)
+  assert.equal(result.sql, sql)
+  assert.equal(result.issues.length, 1)
+  assert.match(result.issues[0], /index syntax cannot be rewritten safely/)
+})
+
+test("guards CREATE TABLE with table options without inlining its index", () => {
+  const create = "CREATE TABLE `t` (`id` int) ENGINE=InnoDB;"
+  const index = "CREATE INDEX `idx` ON `t` (`id`);"
+  const { sql, issues } = inspectMigration(packets(create, index))
+  assert.equal(sql, packets(create.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"), index))
+  assert.equal(issues.length, 2)
+  assert.match(issues[1], /standalone CREATE INDEX/)
+})
+
 test("coalesces long adjacent ADD runs per table, including existing multi-ADDs and column comments", () => {
   const clauses = [
     "ADD `theme` varchar(24)",
@@ -103,6 +160,16 @@ test("coalesces long adjacent ADD runs per table, including existing multi-ADDs 
   assert.equal(result.sql, expected)
   assert.equal(result.issues.filter((issue) => /atomic ALTER TABLE/.test(issue)).length, 2)
   assert.deepEqual(inspectMigration(expected), { sql: expected, issues: [] })
+})
+
+test("does not parse unquoted constraint keywords as column names", () => {
+  const left = "ALTER TABLE `t` ADD `a` int;"
+  for (const word of "INDEX KEY UNIQUE PRIMARY CONSTRAINT FOREIGN FULLTEXT SPATIAL CHECK".split(" ")) {
+    const sql = packets(left, `ALTER TABLE \`t\` ADD ${word} int;`)
+    assert.deepEqual(inspectMigration(sql), { sql, issues: [] }, word)
+  }
+  const quoted = packets(left, "ALTER TABLE `t` ADD `index` int;")
+  assert.equal(inspectMigration(quoted).sql, "ALTER TABLE `t` ADD `a` int,\n\tADD `index` int;")
 })
 
 test("does not coalesce across other tables, dependent DDL/DML, or unsafe ADD clauses", () => {

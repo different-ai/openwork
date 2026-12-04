@@ -78,6 +78,7 @@ function parseIndex(sql: string, tokens: Token[]): CreateIndex | undefined {
 const columnTypes = new Set(("BIGINT BINARY BIT BLOB BOOLEAN CHAR DATE DATETIME DECIMAL DOUBLE ENUM FLOAT INT INTEGER JSON " +
   "LONGBLOB LONGTEXT MEDIUMBLOB MEDIUMINT MEDIUMTEXT NUMERIC REAL SET SMALLINT TEXT TIME TIMESTAMP TINYBLOB TINYINT TINYTEXT VARBINARY VARCHAR YEAR").split(" "))
 const columnWords = new Set("NOT NULL DEFAULT TRUE FALSE UNSIGNED ZEROFILL CURRENT_TIMESTAMP ON UPDATE COMMENT COLLATE CHARACTER SET PRECISION".split(" "))
+const constraintWords = new Set("INDEX KEY UNIQUE PRIMARY CONSTRAINT FOREIGN FULLTEXT SPATIAL CHECK".split(" "))
 
 function parseAdd(sql: string, tokens: Token[]): AddColumns | undefined {
   if (word(tokens[0]) !== "ALTER" || word(tokens[1]) !== "TABLE") return
@@ -88,7 +89,9 @@ function parseAdd(sql: string, tokens: Token[]): AddColumns | undefined {
   while (i < tokens.length) {
     if (word(tokens[i++]) !== "ADD") return
     if (word(tokens[i]) === "COLUMN") i++
-    const column = identifier(tokens[i++])?.toLowerCase()
+    const name = tokens[i++]
+    if (constraintWords.has(word(name) ?? "")) return
+    const column = identifier(name)?.toLowerCase()
     if (!column || columns.includes(column) || !columnTypes.has(word(tokens[i++]) ?? "")) return
     columns.push(column)
     while (i < tokens.length && tokens[i].text !== ",") {
@@ -109,6 +112,17 @@ function parseAdd(sql: string, tokens: Token[]): AddColumns | undefined {
   if (sql.slice(tokens[0].end, tokens[1].start).trim() || sql.slice(tokens[1].end, tokens[2].start).trim() ||
       sql.slice(tokens[2].end, start).trim() || !/^\s*;?\s*$/.test(sql.slice(end))) return
   return { table, columns, start, end }
+}
+
+function canHoistAcross(packet: Packet, table: string) {
+  if (packet.index?.inline !== undefined || packet.create?.close !== undefined || !packet.sql.trim()) return true
+  const { tokens } = packet
+  const target = identifier(tokens[2])
+  if (word(tokens[0]) !== "ALTER" || word(tokens[1]) !== "TABLE" || !target || !tokens[3] || tokens[3].text === ".") return false
+  return !tokens.slice(2).some((token) => {
+    const name = identifier(token) ?? (/^".*"$/s.test(token.text) ? token.text.slice(1, -1).replaceAll('""', '"') : undefined)
+    return name?.toLowerCase() === table || token.text === ";" || token.text.startsWith("/*!")
+  })
 }
 
 export function inspectMigration(source: string): { sql: string; issues: string[] } {
@@ -132,12 +146,21 @@ export function inspectMigration(source: string): { sql: string; issues: string[
     if (!index) continue
     const targets = tables.get(index.table)
     if (!targets) continue
-    issues.push(`Move standalone CREATE INDEX on new table ${index.table} into its CREATE TABLE.`)
+    const message = `Move standalone CREATE INDEX on new table ${index.table} into its CREATE TABLE.`
     const target = targets[0]
-    if (targets.length !== 1 || target.create.close === undefined || target.position >= position || index.inline === undefined) continue
-    const canHoistAcross = (between: Packet) => between.index?.inline !== undefined || between.create?.close !== undefined ||
-      (between.add && between.add.table.toLowerCase() !== index.table.toLowerCase()) || !between.sql.trim()
-    if (!packets.slice(target.position + 1, position).every(canHoistAcross)) continue
+    if (targets.length !== 1 || target.create.close === undefined || target.position >= position || index.inline === undefined) {
+      issues.push(`${message} Its CREATE TABLE or index syntax cannot be rewritten safely by the normalizer.`)
+      continue
+    }
+    const table = index.table.toLowerCase()
+    const blockers = packets.slice(target.position + 1, position)
+    const offset = blockers.findIndex((between) => !canHoistAcross(between, table))
+    if (offset !== -1) {
+      const statement = blockers[offset].tokens.map((token) => token.text).join(" ").slice(0, 160)
+      issues.push(`${message} Cannot hoist across statement ${target.position + offset + 2}: ${statement || blockers[offset].sql.trim().slice(0, 160)}`)
+      continue
+    }
+    issues.push(message)
     target.indexes.push(index.inline)
     packet.removed = true
   }

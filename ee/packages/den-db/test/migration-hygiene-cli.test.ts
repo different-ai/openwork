@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test, { type TestContext } from "node:test"
@@ -22,15 +22,15 @@ function fixture(t: TestContext) {
     copyFileSync(new URL(`../${file}`, import.meta.url), path(file))
   }
   symlinkSync(fileURLToPath(new URL("../node_modules", import.meta.url)), path("node_modules"), "junction")
-  function run(script: string, args: string[] = [], env = process.env) {
-    const result = spawnSync(process.execPath, ["--import", "tsx", `scripts/${script}.ts`, ...args], { cwd, env, encoding: "utf8" })
+  function run(script: string, args: string[] = [], env = process.env, workingDirectory = cwd, packageDirectory = cwd) {
+    const result = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), join(packageDirectory, `scripts/${script}.ts`), ...args], { cwd: workingDirectory, env, encoding: "utf8" })
     if (result.error) throw result.error
     return { status: result.status, output: result.stdout + result.stderr }
   }
   function git(...args: string[]) {
     return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { cwd: root, encoding: "utf8" }).trim()
   }
-  return { write, read: (file: string) => readFileSync(path(file), "utf8"), path, git, run }
+  return { root, cwd, write, read: (file: string) => readFileSync(path(file), "utf8"), path, git, run }
 }
 
 const marker = "--> statement-breakpoint\n"
@@ -40,17 +40,16 @@ test("lint checks Git's exact historical bytes and only applies hygiene rules to
   const tag = "0251_historical"
   const sql = "CREATE TABLE `old` (`id` int);\r\n"
   const when = 1796345137787
-  const postCutoff = { idx: 252, tag: "0252_added", when: when + 1 }
+  const onBase = { idx: 252, tag: "0252_on_base", when: when + 1 }
   const historical = { idx: 251, tag, when }
   const journal = (...entries: { tag: string; when: number; idx: number }[]) => write("drizzle/meta/_journal.json", JSON.stringify({ entries }))
   const allow = (at: number, hash: string) => write("scripts/superseded-migrations.ts", `export const supersededMigrationHashes = { ${at}: [${JSON.stringify(hash)}] }`)
   const oldFile = `drizzle/${tag}.sql`
-  const candidate = `drizzle/${postCutoff.tag}.sql`
+  const candidate = `drizzle/${onBase.tag}.sql`
   const clean = "CREATE TABLE IF NOT EXISTS `new` (`id` int, INDEX `idx` (`id`));"
   write(oldFile, sql)
-  // Simulate an already-added post-cutoff migration on the base branch.
-  write(candidate, clean)
-  journal(historical, postCutoff)
+  write(candidate, clean.replace(" IF NOT EXISTS", ""))
+  journal(historical, onBase)
   allow(when, "0".repeat(64))
   git("init", "-q")
   git("config", "core.autocrlf", "false")
@@ -61,11 +60,22 @@ test("lint checks Git's exact historical bytes and only applies hygiene rules to
   const lint = () => run("lint-migrations", [], { ...process.env, DEN_DB_MIGRATION_BASE: "" })
   const hash = createHash("sha256").update(sql).digest("hex")
 
-  await t.test("grandfathers unmodified migrations through 0251", () => {
+  await t.test("does not apply new SQL hygiene rules to any migration on the base", () => {
     const result = lint()
     assert.equal(result.status, 0, result.output)
   })
-  await t.test("lints an added migration even when its index is below the cutoff", () => {
+  await t.test("ignores a tracked mode-only change with identical SQL bytes", () => {
+    git("config", "core.fileMode", "true")
+    chmodSync(path(oldFile), 0o755)
+    try {
+      assert.match(git("diff", "--summary", base), /mode change 100644 => 100755/)
+      const result = lint()
+      assert.equal(result.status, 0, result.output)
+    } finally {
+      chmodSync(path(oldFile), 0o644)
+    }
+  })
+  await t.test("lints an untracked SQL file regardless of its numeric prefix", () => {
     const added = "drizzle/0250_untracked.sql"
     write(added, "CREATE TABLE `new` (`id` int);")
     const result = lint()
@@ -75,7 +85,7 @@ test("lint checks Git's exact historical bytes and only applies hygiene rules to
   })
   await t.test("lints all three hygiene rules against an explicit PR base", () => {
     const tag = "0253_new"
-    journal(historical, postCutoff, { tag, idx: 253, when: when + 2 })
+    journal(historical, onBase, { tag, idx: 253, when: when + 2 })
     const file = `drizzle/${tag}.sql`
     write(file, [
       "CREATE TABLE `newer` (`id` int);",
@@ -111,16 +121,31 @@ test("lint checks Git's exact historical bytes and only applies hygiene rules to
     const result = lint()
     assert.equal(result.status, 0, result.output)
   })
-  await t.test("continues to lint post-cutoff migrations already on the base", () => {
-    write(candidate, clean.replace(" IF NOT EXISTS", ""))
+  await t.test("checks only the prior receipt for edits to migrations already on the base", () => {
+    const original = clean.replace(" IF NOT EXISTS", "")
+    write(candidate, "-- schema-equivalent edit\n" + original)
     const result = lint()
     assert.equal(result.status, 1, result.output)
-    assert.match(result.output, /0252_added\.sql.*IF NOT EXISTS/)
-    assert.match(result.output, /0252_added\.sql.*prior SHA-256/)
-    write(candidate, clean)
+    assert.doesNotMatch(result.output, /0252_on_base\.sql.*IF NOT EXISTS/)
+    assert.match(result.output, /0252_on_base\.sql.*prior SHA-256/)
+    write(candidate, original)
+  })
+  await t.test("rejects equal or decreasing journal timestamps and gaps in new indexes", () => {
+    const first = { idx: 253, tag: "0253_new", when: onBase.when }
+    const second = { idx: 255, tag: "0255_skipped_idx", when: onBase.when + 4 }
+    const third = { idx: 255, tag: "0255_regressed_when", when: onBase.when + 3 }
+    for (const entry of [second, third]) write(`drizzle/${entry.tag}.sql`, "SELECT 1;")
+    journal(historical, onBase, first, second, third)
+    const result = lint()
+    assert.equal(result.status, 1, result.output)
+    assert.match(result.output, /0253_new\.sql.*timestamp.*strictly greater/)
+    assert.match(result.output, /0255_skipped_idx\.sql.*expected idx 254, got 255/)
+    assert.match(result.output, new RegExp(`0255_regressed_when\\.sql.*timestamp.*strictly greater than ${second.when}`))
+    for (const entry of [second, third]) rmSync(path(`drizzle/${entry.tag}.sql`))
+    journal(historical, onBase, { ...first, when: onBase.when + 1 })
   })
   await t.test("rejects a changed journal timestamp and removal of committed SQL", () => {
-    journal({ ...historical, when: when + 3 }, postCutoff, { idx: 253, tag: "0253_new", when: when + 2 })
+    journal({ ...historical, when: when + 3 }, onBase, { idx: 253, tag: "0253_new", when: when + 2 })
     rmSync(path(oldFile))
     const result = lint()
     assert.equal(result.status, 1, result.output)
@@ -131,16 +156,47 @@ test("lint checks Git's exact historical bytes and only applies hygiene rules to
     const result = run("lint-migrations", [], { ...process.env, DEN_DB_MIGRATION_BASE: "missing-base" })
     assert.equal(result.status, 1, result.output)
     assert.match(result.output, /Cannot find the migration comparison base.*missing-base/)
+    assert.equal(result.output.trim().split("\n").length, 1)
   })
 })
 
+test("lints against a directly fetched base SHA in a depth-one checkout without a merge base", (t) => {
+  const { root, write, git, run } = fixture(t)
+  write("scripts/superseded-migrations.ts", "export const supersededMigrationHashes = {}")
+  const first = { idx: 1, tag: "0001_base", when: 1 }
+  const next = { idx: 2, tag: "0002_new", when: 2 }
+  write("drizzle/0001_base.sql", "CREATE TABLE `old` (`id` int);")
+  write("drizzle/meta/_journal.json", JSON.stringify({ entries: [first] }))
+  git("init", "-q")
+  git("add", "ee/packages/den-db/package.json", "ee/packages/den-db/scripts", "ee/packages/den-db/src", "ee/packages/den-db/drizzle")
+  git("commit", "-qm", "baseline")
+  const base = git("rev-parse", "HEAD")
+  write("drizzle/0002_new.sql", "CREATE TABLE `fresh` (`id` int);")
+  write("drizzle/meta/_journal.json", JSON.stringify({ entries: [first, next] }))
+  git("add", "ee/packages/den-db/drizzle")
+  git("commit", "-qm", "PR merge checkout")
+  git("clone", "-q", "--no-local", "--depth=1", root, "shallow")
+  git("-C", "shallow", "fetch", "-q", "--no-tags", "--depth=1", "origin", base)
+  assert.equal(git("-C", "shallow", "rev-parse", "--is-shallow-repository"), "true")
+  assert.throws(() => git("-C", "shallow", "merge-base", "HEAD", base), { status: 1 })
+  const cwd = join(root, "shallow/ee/packages/den-db")
+  const lint = () => run("lint-migrations", [], { ...process.env, DEN_DB_MIGRATION_BASE: base }, cwd, cwd)
+  const result = lint()
+  assert.equal(result.status, 1, result.output)
+  assert.match(result.output, /0002_new\.sql.*IF NOT EXISTS/)
+  assert.doesNotMatch(result.output, /Cannot find the migration comparison base|0001_base\.sql/)
+  writeFileSync(join(cwd, "drizzle/0002_new.sql"), "CREATE TABLE IF NOT EXISTS `fresh` (`id` int);")
+  const patched = lint()
+  assert.equal(patched.status, 0, patched.output)
+})
+
 test("db:generate normalizes real Drizzle output, but never rewrites existing SQL on change or no-op", (t) => {
-  const { write, read, path, run } = fixture(t)
+  const { root, write, read, path, run } = fixture(t)
   write("drizzle.config.ts", 'import { defineConfig } from "drizzle-kit"; export default defineConfig({ dialect: "mysql", schema: "./schema.ts", out: "./drizzle" })')
   const imports = 'import { mysqlTable, int, index } from "drizzle-orm/mysql-core";'
   write("schema.ts", `${imports}\nexport const existing = mysqlTable("existing", { id: int("id") })`)
   mkdirSync(path("drizzle"))
-  const baseline = run("generate-migrations", ["--name", "baseline"])
+  const baseline = run("generate-migrations", ["--name", "baseline"], process.env, root)
   assert.equal(baseline.status, 0, baseline.output)
   const oldFile = "drizzle/0000_baseline.sql"
   assert.match(read(oldFile), /CREATE TABLE IF NOT EXISTS `existing`/)

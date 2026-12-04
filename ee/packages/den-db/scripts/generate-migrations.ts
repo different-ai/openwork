@@ -6,7 +6,8 @@ import { inspectMigration } from "../src/migration-hygiene.ts"
 
 const args = process.argv.slice(2)
 if (args.some((arg) => /^--(?:config|out)(?:=|$)/.test(arg))) {
-  throw new Error("db:generate uses the package's drizzle.config.ts and drizzle output directory.")
+  console.error("db:generate uses the package's drizzle.config.ts and drizzle output directory.")
+  process.exit(1)
 }
 
 const folder = fileURLToPath(new URL("../drizzle/", import.meta.url))
@@ -14,8 +15,11 @@ const before = new Set(readdirSync(folder))
 const result = spawnSync(process.execPath, [
   "--conditions=development", "--import", "tsx", "./node_modules/drizzle-kit/bin.cjs",
   "generate", "--config", "drizzle.config.ts", ...args,
-], { stdio: "inherit" })
-if (result.error) throw result.error
+], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit" })
+if (result.error) {
+  console.error(`Cannot start Drizzle migration generation: ${result.error.message}`)
+  process.exit(1)
+}
 if (result.status !== 0) process.exit(result.status ?? 1)
 
 for (const entry of readdirSync(folder, { withFileTypes: true })) {

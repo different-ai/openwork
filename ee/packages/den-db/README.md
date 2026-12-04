@@ -53,7 +53,8 @@ handles schema and receipts only.
 ## Development commands
 
 - Generate SQL after a schema edit with `pnpm --dir ee/packages/den-db db:generate`. This normalizes only files created by that invocation: it guards table creation, inlines indexes on new tables when safe, and combines consecutive independent column adds to the same table. It does not edit existing SQL or rewrite statements at runtime.
-- Run `pnpm --dir ee/packages/den-db migrations:lint` to check hand-written or already-generated SQL. It compares against the merge base with `origin/dev` (fetch first, or set `DEN_DB_MIGRATION_BASE` to a different target ref). All new files and migrations after `0251` must follow the hygiene rules. If generation leaves a standalone index on a new table because moving it might change semantics, restructure the SQL manually and review dependencies. These checks reduce partial-apply windows; they do not make an entire migration retryable.
+- Run `pnpm --dir ee/packages/den-db migrations:lint` to check SQL added since the merge base with `origin/dev`. To compare directly against a fetched commit instead, set `DEN_DB_MIGRATION_BASE` to its SHA or ref. Append new journal entries with consecutive indexes and strictly increasing timestamps so upgrades apply every new migration.
+- Hygiene linting targets standard Drizzle statement packets, not hand-written SQL with schema-qualified table names. If normalization leaves a standalone index on a new table, review the dependencies and restructure the SQL manually. `CREATE TABLE IF NOT EXISTS` does not detect schema drift on pre-existing tables. These checks reduce partial-apply windows; they do not make a migration fully retryable.
 - Prefer a new migration over editing a committed one. For a schema-equivalent correction to committed SQL, keep the original journal tag, index and timestamp, and register the prior SQL body's SHA-256 under that timestamp in `scripts/superseded-migrations.ts`. This preserves compatibility with recorded Helm and local upgrade receipts; it does not repair a partially applied schema.
 - Apply the guarded local upgrade directly with `pnpm --dir ee/packages/den-db db:migrate:local` and a loopback `DATABASE_URL`.
 - Use `pnpm --dir ee/packages/den-db db:push` only on a disposable development database. Direct schema pushes do not record the migration history used by upgrades.
@@ -163,11 +164,12 @@ preconditions above. See [0097 notes](drizzle/0097_gateway_access_matrix.md).
 
 ## Automated migrations (CI)
 
-Two GitHub Actions workflows keep schema and database in sync:
-
-- `.github/workflows/den-db-check.yml`: On PRs touching this package, it lints
-  migrations and checks compatibility with prior receipts, then runs `db:generate`
-  and fails if the schema changed without a committed migration.
+- `.github/workflows/quick-check.yml`: The Den quick check lints migrations and
+  checks compatibility with prior receipts on relevant PRs and dev pushes with
+  a base commit. It also tests the migration hygiene tooling.
+- `.github/workflows/den-db-check.yml`: Run this manually to check schema and
+  migration sync. It runs `db:generate` and fails if the schema changed without
+  a committed migration.
 - `.github/workflows/den-db-migrate.yml` — applies migrations to the
   production PlanetScale database when migration files land on `dev`
   (and via manual `workflow_dispatch`).
