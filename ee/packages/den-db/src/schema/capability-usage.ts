@@ -41,6 +41,8 @@ export const CapabilityUsageEventTable = mysqlTable("capability_usage_event", {
   connection_id: varchar("connection_id", { length: 64 }),
   source: varchar("source", { length: 32 }).$type<CapabilityUsageSource>().notNull().default("agent"),
   outcome: varchar("outcome", { length: 32 }).$type<CapabilityUsageOutcome>(),
+  tool_name: varchar("tool_name", { length: 128 }),
+  failure_reason: varchar("failure_reason", { length: 32 }),
   created_at: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
 }, (table) => [
   index("capability_usage_created").on(table.created_at),

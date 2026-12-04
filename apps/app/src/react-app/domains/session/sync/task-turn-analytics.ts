@@ -1,7 +1,7 @@
 import { captureAnalyticsEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
 import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
-import { createTaskTurnTracker, type TaskTurnOrigin } from "@openwork/product-analytics";
+import { createTaskTurnTracker, toolCallOutcomes, type TaskTurnOrigin } from "@openwork/product-analytics";
 import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
 import { presentOpencodeSessionError, taskRunErrorAnalytics, type OpencodeSessionErrorKind } from "./session-error";
 
@@ -14,6 +14,11 @@ export const taskTurns = createTaskTurnTracker({
 
 export function taskTurnScope(baseUrl: string, sessionId: string) {
   return JSON.stringify([baseUrl.replace(/\/+$/, ""), sessionId]);
+}
+
+export function observeTaskTurnTool(scope: string, part: Parameters<typeof toolCallOutcomes>[0] & { callID: string }) {
+  taskTurns.tool(scope, part.messageID, part.callID);
+  for (const outcome of toolCallOutcomes(part)) taskTurns.toolResult(scope, part.messageID, outcome);
 }
 
 export function sessionTurnMessageId(value: unknown) {
@@ -35,7 +40,7 @@ export function observeTaskTurnSnapshot(baseUrl: string, snapshot: Pick<Openwork
     const { providerID: providerId, modelID: modelId } = info;
     taskTurns.assistant(scope, info.id, info.parentID, providerId && modelId ? { providerId, modelId } : undefined);
     for (const part of parts) {
-      if (part.type === "tool") taskTurns.tool(scope, info.id, part.callID);
+      if (part.type === "tool") observeTaskTurnTool(scope, part);
       const text = part.type === "text" && !part.synthetic && !part.ignored && Boolean(part.text.trim());
       const visible = text || part.type === "tool" || part.type === "file" || part.type === "agent"
         || (part.type === "reasoning" && Boolean(part.text.trim()));

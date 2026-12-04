@@ -68,6 +68,8 @@ export type ConnectorUse = {
   connectionId: string
   ok: boolean
   source: CapabilityUsageSource
+  toolName?: string | null
+  failureReason?: ConnectorFailure | null
 }
 
 export function recordConnectorUse(use: ConnectorUse): void {
@@ -110,7 +112,7 @@ export async function observeConnectorCall<T>(
     const outcome = { ...dimensions, ...connectorFields(failure) }
     countOutcome("openwork.den.connector.outcomes", outcome)
     connectorLog.info("connector completed", { ...outcome, attempt_id })
-    if (use.orgMembershipId) recordConnectorUse({ ...use, orgMembershipId: use.orgMembershipId, ok: failure === null })
+    if (use.orgMembershipId) recordConnectorUse({ ...use, orgMembershipId: use.orgMembershipId, ok: failure === null, failureReason: failure })
   }
 }
 
@@ -123,6 +125,8 @@ async function writeConnectorUse(use: ConnectorUse): Promise<void> {
     connection_id: use.connectionId.slice(0, 64),
     source: use.source,
     outcome: use.ok ? "ok" : "error",
+    tool_name: use.toolName?.slice(0, 128) ?? null,
+    failure_reason: use.ok ? null : use.failureReason ?? null,
   })
 }
 
