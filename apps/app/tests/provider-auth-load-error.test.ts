@@ -5,9 +5,8 @@ import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { createProviderAuthStore } from "../src/react-app/domains/connections/provider-auth/store";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 
-// #6283: when the engine cannot list provider sign-in methods (for example a
-// custom provider in opencode.json without npm or baseURL), Connect must show
-// that error instead of doing nothing.
+// When the V2 engine cannot list integration sign-in methods, Connect must
+// show that error instead of leaving the dialog without actionable methods.
 
 beforeEach(() => {
   GlobalRegistrator.register({ url: "http://localhost:5173/" });
@@ -25,9 +24,9 @@ function mockEngine(authFails: boolean) {
     const request = input instanceof Request ? input : new Request(input, init);
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
-    if (path.endsWith("/provider/auth")) {
+    if (path.endsWith("/api/integration")) {
       if (authFails) return Response.json({ name: "UnknownError", data: { message: engineError } }, { status: 500 });
-      return Response.json({ anthropic: [{ type: "api", label: "API key" }] });
+      return Response.json({ data: [{ id: "anthropic", methods: [{ type: "key", label: "API key" }] }] });
     }
     return Response.json({});
   });
@@ -59,7 +58,7 @@ test("Connect opens the dialog with the engine error when sign-in methods fail t
   try {
     await store.openProviderAuthModal({ returnFocusTarget: "composer" });
     const snapshot = store.getSnapshot();
-    expect(engine.requests.some((request) => request.endsWith("/provider/auth"))).toBe(true);
+    expect(engine.requests.some((request) => request.endsWith("/api/integration"))).toBe(true);
     expect(snapshot.providerAuthModalOpen).toBe(true);
     expect(snapshot.providerAuthBusy).toBe(false);
     expect(snapshot.providerAuthMethods).toEqual({});
@@ -97,6 +96,34 @@ test("Connect still opens the dialog with sign-in methods when they load", async
   } finally {
     store.dispose();
     engine.restore();
+  }
+});
+
+test("web runtime keeps device consent and ChatGPT sign-in but hides loopback-only methods", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/api/integration")) {
+      return Response.json({ data: [{ id: "openai", name: "OpenAI", methods: [
+        { type: "key", label: "API key" },
+        { id: "chatgpt-token-sharing", type: "oauth", label: "Sign in with ChatGPT" },
+        { id: "chatgpt-browser", type: "oauth", label: "Codex browser (legacy)" },
+        { id: "chatgpt-headless", type: "oauth", label: "Codex device code (legacy)" },
+      ], connections: [] }] });
+    }
+    return Response.json({});
+  });
+  const store = createStore();
+  try {
+    await store.openProviderAuthModal();
+    expect(store.getSnapshot().providerAuthMethods.openai.map((method) => method.label)).toEqual([
+      "API key",
+      "Sign in with ChatGPT",
+      "Codex device code (legacy)",
+    ]);
+  } finally {
+    store.dispose();
+    fetchSpy.mockRestore();
   }
 });
 

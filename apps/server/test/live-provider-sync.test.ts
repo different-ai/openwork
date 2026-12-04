@@ -148,6 +148,78 @@ for (const live of [false, true]) test(`cloud sync ${live ? "v2 suppresses Gatew
   }
 });
 
+test("inference provider connection requests are sequential", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openwork-provider-sync-sequential-"));
+  const previous = process.env.OPENWORK_RUNTIME_DB;
+  process.env.OPENWORK_RUNTIME_DB = join(dir, "runtime.sqlite");
+  const typeId = "0".repeat(26);
+  const providers = ["ipr_first", "ipr_second"].map((id) => {
+    const envName = `${id.toUpperCase()}_API_KEY`;
+    const modelId = `gwm_${typeId}_${typeId}_${typeId}`;
+    return {
+      id,
+      providerId: "openai-compatible",
+      name: id,
+      credentialStatus: "ready",
+      providerConfig: {
+        npm: "@ai-sdk/openai-compatible",
+        env: [envName],
+        options: { baseURL: `https://gateway.example.invalid/api/v1/providers/${id}` },
+      },
+      models: [{
+        id: modelId,
+        name: "Model",
+        config: { id: modelId },
+        upstreamModelId: "upstream-model",
+        modelGroupId: `gmg_${typeId}`,
+        modelGroupName: "Model group",
+        credentialSetId: `gcs_${typeId}`,
+        credentialSetName: "Credential set",
+      }],
+    };
+  });
+  let activeConnections = 0;
+  let maxActiveConnections = 0;
+  const connectionOrder: string[] = [];
+  const sync = new CloudProviderSync({
+    config: config(dir),
+    env: new EnvService({ path: join(dir, "env.json") }),
+    reloadEngine: async () => ({ action: "updated_live" }),
+    fetchImpl: Object.assign(async (input: string | URL | Request) => {
+      const path = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url).pathname;
+      if (path.endsWith("/llm-providers")) return Response.json({ llmProviders: [] });
+      if (path.endsWith("/inference-providers")) return Response.json({ inferenceProviders: providers });
+      const provider = providers.find(({ id }) => path.endsWith(`/inference-providers/${id}/connect`));
+      if (!provider) return new Response(null, { status: 404 });
+
+      activeConnections++;
+      maxActiveConnections = Math.max(maxActiveConnections, activeConnections);
+      connectionOrder.push(provider.id);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const apiKey = `ow_gw_${provider.id}`;
+        return Response.json({
+          inferenceProvider: { ...provider, apiKey, apiKeys: { [provider.providerConfig.env[0]]: apiKey } },
+        });
+      } finally {
+        activeConnections--;
+      }
+    }, { preconnect: fetch.preconnect }),
+  });
+  try {
+    await sync.setSession(session);
+    assert.notEqual((await sync.run("test")).status, "failed");
+    assert.equal(maxActiveConnections, 1);
+    assert.deepEqual(connectionOrder, ["ipr_first", "ipr_second"]);
+    assert.equal(sync.status().providers.length, 2);
+  } finally {
+    sync.stop();
+    if (previous === undefined) delete process.env.OPENWORK_RUNTIME_DB;
+    else process.env.OPENWORK_RUNTIME_DB = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("managed v2 owns Gateway inventory before sign-in hydration; v1 retains its own writer", async () => {
   const dir = await mkdtemp(join(tmpdir(), "openwork-live-owner-"));
   const previousDatabase = process.env.OPENCODE_DB;

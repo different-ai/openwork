@@ -42,6 +42,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
 import { Button } from "@/components/ui/button";
+import { extractOAuthRedirectCode } from "./oauth-redirect-code";
 import { ProviderIcon } from "../../../design-system/provider-icon";
 import { OrganizationMark, ProviderSectionLabel, ProviderStatus, ProviderTile } from "../../settings/pages/provider-rows";
 import { autoProviderSubtitle } from "../../models/model-catalog";
@@ -102,6 +103,7 @@ export type ProviderAuthModalProps = {
     providerId: string,
     methodIndex: number,
     code?: string,
+    attemptID?: string,
   ) => Promise<{ connected: boolean; pending?: boolean; message?: string }>;
   onRefreshProviders?: () => Promise<unknown>;
   openWorkModelsState?: "included" | "off" | "unavailable";
@@ -222,7 +224,8 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
           }
           if (!isOpenAiProvider(id, provider?.name)) return true;
           if (method.type !== "oauth") return true;
-          return !isOpenAiHeadlessMethod(method);
+          if (isDesktopRuntime()) return !isOpenAiHeadlessMethod(method);
+          return /sign in with chatgpt|device code/i.test(method.label);
         });
         if (entryMethods.length === 0) return [];
         return [{
@@ -276,7 +279,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   const oauthInstructions = oauthSession?.authorization.instructions?.trim() ?? "";
   const isOpenAiHeadlessSession = Boolean(
-    oauthSession && oauthSession.providerId === "openai" && oauthSession.methodLabel.toLowerCase().includes("headless"),
+    oauthSession
+    && oauthSession.providerId === "openai"
+    && /headless|device/.test(oauthSession.methodLabel.toLowerCase()),
   );
   const shouldStartOauthAutoPolling =
     props.open &&
@@ -503,11 +508,11 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     }, 2000);
   };
 
-  const submitOauth = async (providerId: string, methodIndex: number, code?: string) => {
+  const submitOauth = async (providerId: string, methodIndex: number, code?: string, attemptID?: string) => {
     const trimmedCode = code?.trim();
     setLocalError(null);
     try {
-      return await props.onSubmitOAuth(providerId, methodIndex, trimmedCode || undefined);
+      return await props.onSubmitOAuth(providerId, methodIndex, trimmedCode || undefined, attemptID);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to complete OAuth";
       setLocalError(message);
@@ -520,7 +525,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     if (!session || oauthAutoBusy) return;
     setOauthAutoBusy(true);
     try {
-      const result = await submitOauth(session.providerId, session.methodIndex);
+      const result = await submitOauth(session.providerId, session.methodIndex, undefined, session.attemptID);
       if (result?.connected) {
         stopOauthAutoPolling();
       }
@@ -568,10 +573,12 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         methodIndex: started.methodIndex,
         methodLabel: selectedMethod.label,
         authorization: started.authorization,
+        attemptID: started.attemptID,
+        paste: started.paste,
       };
       setOauthSession(nextSession);
 
-      if (started.authorization.method === "code") {
+      if (started.authorization.method === "code" || started.paste) {
         await openOauthUrl(started.authorization.url);
         setView("oauth-code");
         return;
@@ -679,11 +686,21 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
     const trimmed = oauthCodeInput.trim();
     if (!trimmed) {
-      setLocalError("Authorization code is required.");
+      setLocalError(oauthSession.paste ? "Redirect URL is required." : "Authorization code is required.");
       return;
     }
 
-    await submitOauth(selectedEntry.id, oauthSession.methodIndex, trimmed);
+    if (oauthSession.paste) {
+      const result = extractOAuthRedirectCode(oauthSession.authorization.url, trimmed);
+      if (!result.ok) {
+        setLocalError(result.error);
+        return;
+      }
+      await submitOauth(oauthSession.providerId, oauthSession.methodIndex, result.code, oauthSession.attemptID);
+      return;
+    }
+
+    await submitOauth(oauthSession.providerId, oauthSession.methodIndex, trimmed, oauthSession.attemptID);
   };
 
   const handleBack = () => {
@@ -1074,14 +1091,20 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <div className="text-sm font-medium text-gray-12">{selectedEntry.name}</div>
-                      <div className="text-xs text-gray-10 mt-1">Finish OAuth by pasting the authorization code.</div>
+                      <div className="text-xs text-gray-10 mt-1">
+                        {oauthSession.paste
+                          ? "Finish OAuth by pasting the redirect URL."
+                          : "Finish OAuth by pasting the authorization code."}
+                      </div>
                     </div>
                     <Button variant="outline" onClick={handleBack} disabled={actionDisabled}>
                       Back
                     </Button>
                   </div>
                   <div className="text-xs text-gray-9">
-                    Complete sign-in in your browser, then paste the code here.
+                    {oauthSession.paste
+                      ? "Complete sign-in in your browser, then paste the redirect URL here."
+                      : "Complete sign-in in your browser, then paste the code here."}
                   </div>
                   {oauthInstructions ? (
                     <div className="rounded-lg border border-gray-6/60 bg-gray-1/60 px-3 py-2 text-[11px] text-gray-9 font-mono break-all">
@@ -1092,7 +1115,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     className="text-base lg:text-sm"
                     label="Authorization code"
                     type="text"
-                    placeholder="Paste code"
+                    placeholder={oauthSession.paste ? "Paste redirect URL" : "Paste code"}
                     value={oauthCodeInput}
                     onChange={(event) => {
                       setOauthCodeInput(event.currentTarget.value);
