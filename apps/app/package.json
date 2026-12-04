@@ -65,7 +65,7 @@
     "ai": "^6.0.146",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "fuzzysort": "^3.1.0",
     "gemoji": "^8.1.0",
     "jsonc-parser": "^3.2.1",

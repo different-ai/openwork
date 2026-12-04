@@ -9,6 +9,7 @@ overrides:
   postcss-selector-parser@<7.1.6: 7.1.6
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
   vite@>=6.0.0 <6.4.5: 6.4.5
+  ws@>=8.0.0 <8.23.1: 8.23.1
   zod@<4.6.6: 4.6.7
 
 importers:
@@ -165,9 +166,6 @@ importers:
       '@openwork/evidence-provider':
         specifier: link:../../../packages/evidence-provider
         version: link:../../../packages/evidence-provider
-      '@openwork/world-freestyle':
-        specifier: link:../../../packages/world-freestyle
-        version: link:../../../packages/world-freestyle
       '@openwork/hosts':
         specifier: workspace:*
         version: link:../hosts
@@ -177,6 +175,9 @@ importers:
       '@openwork/world':
         specifier: link:../../../packages/world
         version: link:../../../packages/world
+      '@openwork/world-freestyle':
+        specifier: link:../../../packages/world-freestyle
+        version: link:../../../packages/world-freestyle
       mysql2:
         specifier: ^3.11.3
         version: 3.23.2(@types/node@26.1.2)
@@ -225,12 +226,12 @@ importers:
       '@openwork/evidence-provider':
         specifier: link:../../../packages/evidence-provider
         version: link:../../../packages/evidence-provider
-      '@openwork/world-freestyle':
-        specifier: link:../../../packages/world-freestyle
-        version: link:../../../packages/world-freestyle
       '@openwork/timeline':
         specifier: workspace:*
         version: link:../timeline
+      '@openwork/world-freestyle':
+        specifier: link:../../../packages/world-freestyle
+        version: link:../../../packages/world-freestyle
 
   packages/testkit:
     dependencies:
@@ -1998,8 +1999,8 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2384,7 +2385,7 @@ snapshots:
       react-dom: 19.2.8(react@19.2.8)
       remotion: 4.0.520(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       source-map: 0.8.0
-      ws: 8.21.0
+      ws: 8.23.1
     optionalDependencies:
       '@remotion/compositor-darwin-arm64': 4.0.520
       '@remotion/compositor-darwin-x64': 4.0.520
@@ -3585,7 +3586,7 @@ snapshots:
       siginfo: 2.0.0
       stackback: 0.0.2
 
-  ws@8.21.0: {}
+  ws@8.23.1: {}
 
   xml-crypto@6.1.2:
     dependencies:

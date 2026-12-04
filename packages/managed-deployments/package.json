@@ -48,6 +48,6 @@
   "dependencies": {
     "zod": "^4.6.6",
     "jose": "6.2.8",
-    "fast-xml-parser": "5.12.0"
+    "fast-xml-parser": "5.12.1"
   }
 }
