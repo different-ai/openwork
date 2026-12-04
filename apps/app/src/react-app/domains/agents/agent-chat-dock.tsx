@@ -13,6 +13,7 @@ export type AgentChatDockProps = {
   sessionId: string;
   name: string;
   draft: string;
+  focusRequest?: number;
   onDraftChange: (draft: string) => void;
   onSend: () => void | Promise<void>;
   disabled: boolean;
@@ -26,7 +27,7 @@ export type AgentChatDockProps = {
 
 const MESSAGE_LIMIT = 16_000;
 
-export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
+export function AgentChatDock({ sessionId, name, draft, focusRequest, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
   const TextComposer = useContext(TextComposerSlot);
   const tooLong = draft.trim().length > MESSAGE_LIMIT;
   return (
@@ -35,6 +36,7 @@ export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, d
       {TextComposer && <TextComposer
         label={t("agents.placeholder_message", { name })}
         draft={draft}
+        focusRequest={focusRequest}
         onDraftChange={onDraftChange}
         onSend={onSend}
         disabled={disabled || tooLong}

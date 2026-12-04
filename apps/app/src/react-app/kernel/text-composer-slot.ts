@@ -29,6 +29,7 @@ export type TextComposerConversationMentions = {
 export type TextComposerProps = {
   label: string;
   draft: string;
+  focusRequest?: number;
   onDraftChange: (draft: string) => void;
   onSend: () => void | Promise<void>;
   disabled: boolean;
