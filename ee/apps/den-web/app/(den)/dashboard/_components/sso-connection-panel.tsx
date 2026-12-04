@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Copy, LoaderCircle, RefreshCw, Shield, Trash2, X } from "lucide-react";
+import { CheckCircle2, LoaderCircle, RefreshCw, Shield, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
 import { DenSecretInput } from "../../_components/ui/secret-input";
@@ -8,6 +8,7 @@ import { DenNotice } from "../../_components/ui/notice";
 import { getRequestError, isReauthRequiredError, requestJson } from "../../_lib/den-flow";
 import { getOrgAccessFlags, parseOrgSsoPayload, type DenOrgSsoConnection } from "../../_lib/den-org";
 import { parseSsoDomainChallenge, parseSsoDomainVerificationFailure, type SsoDomainChallenge, type SsoDomainVerificationFailure } from "../../_lib/sso-domain-verification";
+import { SsoSetupUrls } from "./sso-setup-urls";
 import { SsoDomainVerification } from "./sso-domain-verification";
 import { issuerProblemFromSave, manualIssuerProblem, OidcIssuerField, parseOidcIssuerCheck, type OidcIssuerCheck } from "./sso-oidc-issuer-field";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -754,22 +755,7 @@ export function SsoConnectionPanel({
                   </div>
                 )}
 
-                <div data-testid="sso-provider-setup" className="space-y-4">
-                  {[
-                    ["Sign-in URL", connection.signInUrl, "signin"],
-                    ["Redirect URL", connection.redirectUrl, "redirect"],
-                    ["ACS URL", connection.acsUrl, "acs"],
-                    ["Metadata URL", connection.metadataUrl, "metadata"],
-                  ].map(([label, value, key]) => (
-                    <div key={key as string} className="rounded-[20px] border border-gray-200 bg-gray-50 p-4">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <p className="text-[13px] font-semibold uppercase tracking-[0.12em] text-gray-500">{label as string}</p>
-                        <DenButton variant="secondary" icon={Copy} onClick={() => void copyValue((value as string | null) ?? null, key as string)} disabled={!value}>{copiedValue === key ? "Copied" : "Copy"}</DenButton>
-                      </div>
-                      <code className="block break-all text-[13px] leading-6 text-gray-700">{(value as string | null) ?? "Not applicable"}</code>
-                    </div>
-                  ))}
-                </div>
+                <SsoSetupUrls connection={connection} copiedKey={copiedValue} onCopy={copyValue} />
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <div className="rounded-[20px] border border-gray-200 bg-gray-50 p-4 text-[14px] text-gray-700">
