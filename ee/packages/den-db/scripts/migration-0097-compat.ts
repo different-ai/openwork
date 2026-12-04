@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator"
 import type { Executor } from "../src/schema-repairs.ts"
+import { runResumableMigrations } from "../src/resumable-migrate.ts"
 import {
   assertMatrixEnvironment, assertMatrixSchema, assertNoPartialMatrix, loadMatrixSnapshot, matrixRecovery,
   MatrixSafetyError, matrixSnapshotShape, matrixSources, matrixTargets, rejectMatrix,
@@ -80,10 +81,10 @@ async function assertNoVisibleActiveSessions(executor: Executor) {
 export async function migrateWith0097Compatibility(
   executor: Executor,
   migrationsFolder: string,
-  regularMigrate: (folder: string) => Promise<void>,
-  log: (message: string) => void = console.log,
-  options: { writersStoppedFor0097?: boolean } = {},
+  options: { writersStoppedFor0097?: boolean; log?: (message: string) => void } = {},
 ) {
+  const log = options.log ?? console.log
+  const regularMigrate = (folder: string) => runResumableMigrations(executor, folder, log)
   const plan = loadUpgradePlan(migrationsFolder)
   const prefix = await upgradeHistoryPrefix(executor, plan)
   if (prefix >= 97) {
