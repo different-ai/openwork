@@ -79,7 +79,7 @@ export function useRunningSubagentIds(workspaceId: string, childSessionIds: read
   }, [runningByRecord, runningByEngineStatus, childSessionIds])
 }
 
-export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, workspaceId: string, syncDegraded: boolean) {
+export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, workspaceId: string, syncDegraded: boolean, jobStartedAt?: number) {
   const childSessionId = taskChildSessionId(part)
   const child = useSessionActivityStore((state) => (
     childSessionId
@@ -91,10 +91,10 @@ export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, w
   )
   const permissionPending = (child?.waitingPermissionIds.length ?? 0) > 0
   const questionPending = (child?.waitingQuestionIds.length ?? 0) > 0
-  const childRunning = subagentChildRunning(child?.runActive, childStatus)
+  const childRunning = jobStartedAt !== undefined || subagentChildRunning(child?.runActive, childStatus)
   const inFlight = isToolPartInFlight(part) || childRunning
   const isFailed = part.state === "output-error"
-  const startedAt = childRunning && child && child.runStartedAt > 0 ? child.runStartedAt : getToolCallStartedAt(part)
+  const startedAt = childRunning && child && child.runStartedAt > 0 ? child.runStartedAt : jobStartedAt ?? getToolCallStartedAt(part)
   const lastProgressAt = child?.lastProgressAt || startedAt || 0
   const noNewActivity = hasNoNewActivity({
     active: inFlight, lastProgressAt, now: Date.now(),

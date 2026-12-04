@@ -49,6 +49,9 @@ import {
   backgroundShellNoticeLabel,
   readBackgroundShellCompletion,
   readEngineShell,
+  readRunningJob,
+  SESSION_JOB_UPDATED,
+  type RunningJob,
   type BackgroundShellNotice,
   type EngineShell,
 } from "./background-shell-tasks";
@@ -1599,6 +1602,11 @@ export function translateV2Event(
   if (!type) return null;
   const properties = eventProperties(value);
   const sessionID = readSessionID(properties);
+
+  if (type === SESSION_JOB_UPDATED) {
+    const owner = readString(readRecord(properties, "info"), "sessionID");
+    return owner ? [{ type, properties: { sessionID: owner } }] : null;
+  }
 
   if (type === "session.shell.started" || type === "session.shell.ended") {
     return sessionID && readRecord(readRecord(properties, "shell"), "metadata")?.background !== true
@@ -3280,6 +3288,22 @@ export function createClientV2(
   Object.assign(compatibilityClient.mcp, adapter.mcp);
   Object.assign(compatibilityClient.event, adapter.event);
   v2Clients.add(compatibilityClient);
+  const listRunningJobs = async (sessionId: string, options?: RequestOptions): Promise<FieldsResult<RunningJob[]>> => {
+    const query = new URLSearchParams({ sessionID: sessionId, status: "running" });
+    if (directory) query.set("location[directory]", directory);
+    const result = await request("GET", `/api/experimental/job?${query}`, undefined, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2JobListResponse" } });
+    return successfulResult(result, responseItems(result.payload).flatMap(item => readRunningJob(item, sessionId) ?? []));
+  };
+
+  const cancelRunningJob = async (sessionId: string, jobId: string): Promise<FieldsResult<void>> => {
+    const current = await listRunningJobs(sessionId);
+    if (current.data === undefined) return current;
+    if (!current.data.some(job => job.id === jobId)) throw new Error("This job is no longer running in this conversation.");
+    return mutation(request("POST", `/api/experimental/job/${encodeURIComponent(jobId)}/cancel${locationQuery}`));
+  };
+
   const listRunningShells = async (options?: RequestOptions): Promise<FieldsResult<EngineShell[]>> => {
     const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";
     const result = await request("GET", `/api/shell${query}`, undefined, options?.signal);
@@ -3380,6 +3404,8 @@ export function createClientV2(
 
   const client = Object.assign(compatibilityClient, {
     integration, forProviderWorkspace,
+    listRunningJobs,
+    cancelRunningJob,
     listRunningShells,
     removeBackgroundShell,
     generateWithSmallModel,

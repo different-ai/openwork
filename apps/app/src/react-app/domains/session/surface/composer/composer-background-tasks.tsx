@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { ChevronRight } from "lucide-react"
 
+import type { RunningJob } from "@/app/lib/background-shell-tasks"
 import { commandPreview } from "@/components/chat/background-tasks"
 import { Button } from "@/components/ui/button"
 import { t } from "@/i18n"
@@ -10,15 +11,29 @@ import { formatElapsedSeconds } from "@/lib/tool-call-duration"
 import { cn } from "@/lib/utils"
 import type { BackgroundShell } from "@/react-app/domains/session/status/background-shell-store"
 
+export type ComposerBackgroundTask = { id: string; label: string; startedAt: number; kind: Exclude<RunningJob["kind"], "subagent"> }
+
+export function composerBackgroundTasks(shells: readonly BackgroundShell[], jobs: readonly RunningJob[]): ComposerBackgroundTask[] {
+  const tasks = new Map<string, ComposerBackgroundTask>(shells.map(shell => [
+    shell.id, { id: shell.id, label: shell.command, startedAt: shell.startedAt, kind: "shell" },
+  ]))
+  for (const job of jobs) {
+    if (job.kind === "subagent") continue
+    const id = job.kind === "shell" ? job.shellId : job.id
+    tasks.set(id, { id, label: job.label, startedAt: job.startedAt, kind: job.kind })
+  }
+  return [...tasks.values()].sort((left, right) => left.startedAt - right.startedAt || left.id.localeCompare(right.id))
+}
+
 type ComposerBackgroundTasksProps = {
-  shells: readonly BackgroundShell[]
+  tasks: readonly ComposerBackgroundTask[]
   syncDegraded: boolean
   belowAgents?: boolean
-  onStop?: (shellID: string) => Promise<void>
+  onStop?: (taskId: string) => Promise<void>
 }
 
 export function ComposerBackgroundTasks(props: ComposerBackgroundTasksProps) {
-  const count = props.shells.length
+  const count = props.tasks.length
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   const expanded = manualExpanded ?? count <= 3
   const [now, setNow] = useState(() => Date.now())
@@ -55,8 +70,8 @@ export function ComposerBackgroundTasks(props: ComposerBackgroundTasksProps) {
         />
       </button>
       <div hidden={!expanded} className="max-h-44 overflow-y-auto pt-0.5 pb-2">
-        {props.shells.map((shell) => (
-          <BackgroundTaskRow key={shell.id} shell={shell} now={now} syncDegraded={props.syncDegraded} onStop={props.onStop} />
+        {props.tasks.map((task) => (
+          <BackgroundTaskRow key={task.id} task={task} now={now} syncDegraded={props.syncDegraded} onStop={props.onStop} />
         ))}
       </div>
       <div aria-hidden="true" className={cn("mx-4 h-px bg-dls-border", !expanded && "mt-1.5")} />
@@ -64,8 +79,8 @@ export function ComposerBackgroundTasks(props: ComposerBackgroundTasksProps) {
   )
 }
 
-function BackgroundTaskRow(props: { shell: BackgroundShell; now: number; syncDegraded: boolean; onStop?: (shellID: string) => Promise<void> }) {
-  const { shell, onStop } = props
+function BackgroundTaskRow(props: { task: ComposerBackgroundTask; now: number; syncDegraded: boolean; onStop?: (taskId: string) => Promise<void> }) {
+  const { task, onStop } = props
   const [stopping, setStopping] = useState(false)
   const [stopFailed, setStopFailed] = useState(false)
   const stop = async () => {
@@ -73,27 +88,29 @@ function BackgroundTaskRow(props: { shell: BackgroundShell; now: number; syncDeg
     setStopFailed(false)
     setStopping(true)
     try {
-      await onStop(shell.id)
+      await onStop(task.id)
     } catch {
       setStopFailed(true)
     } finally {
       setStopping(false)
     }
   }
-  const command = commandPreview(shell.command) || t("session.background_tasks_label")
-  const elapsed = shell.startedAt > 0 ? formatElapsedSeconds(Math.max(0, Math.floor((props.now - shell.startedAt) / 1_000))) : null
+  const isCommand = task.kind === "shell"
+  const Label = isCommand ? "code" : "span"
+  const command = commandPreview(task.label) || t("session.background_tasks_label")
+  const elapsed = task.startedAt > 0 ? formatElapsedSeconds(Math.max(0, Math.floor((props.now - task.startedAt) / 1_000))) : null
   return (
     <div
-      data-background-task={shell.id}
+      data-background-task={task.id}
       className="group/row mx-2 flex h-9 min-w-0 items-center gap-3 rounded-lg px-2 text-[13px] transition-colors hover:bg-gray-2 focus-within:bg-gray-2"
     >
-      <code
+      <Label
         data-background-task-command=""
-        title={shell.command}
-        className="min-w-0 flex-1 truncate font-mono text-xs text-gray-11"
+        title={task.label}
+        className={cn("min-w-0 flex-1 truncate text-xs text-gray-11", isCommand && "font-mono")}
       >
         {command}
-      </code>
+      </Label>
       <span
         data-background-task-status=""
         role={stopFailed ? "alert" : undefined}
@@ -114,7 +131,7 @@ function BackgroundTaskRow(props: { shell: BackgroundShell; now: number; syncDeg
             size="xs"
             data-background-task-stop=""
             aria-label={t("session.background_task_stop", { command })}
-            title={props.syncDegraded ? t("session.subagent_tracker_reconnecting") : t("session.background_task_stop_hint")}
+            title={props.syncDegraded ? t("session.subagent_tracker_reconnecting") : isCommand ? t("session.background_task_stop_hint") : t("text_activity.stop")}
             disabled={stopping || props.syncDegraded}
             className={cn("text-gray-11 hover:text-gray-12", !stopFailed && !stopping && "opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100")}
             onClick={() => void stop()}

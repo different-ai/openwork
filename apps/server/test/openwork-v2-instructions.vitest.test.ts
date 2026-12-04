@@ -55,3 +55,12 @@ test("the engine's opening line names OpenWork, and an agent's own prompt is lef
   expect(custom[0]?.text).toBe("You are a reviewer.");
   expect(() => nameOpenWork(undefined)).not.toThrow();
 });
+
+test("delegation and thread routing preserve the requested kind of work", () => {
+  for (const connected of [false, true]) {
+    const instructions = buildOpenWorkV2Instructions(connected);
+    expect(instructions).toContain("For a requested local thread");
+    expect(instructions).toContain("workspace instructions or an applicable skill call for delegation");
+    if (connected) expect(instructions).toContain("remote-session tools for work requested on another computer or in the cloud");
+  }
+});

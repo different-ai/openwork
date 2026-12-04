@@ -140,7 +140,7 @@ test("a long chat discovers remote tasks from send and multi-call scripts withou
     },
   ]
 
-  const tasks = conversationRemoteTasks(messages, now)
+  const tasks = conversationRemoteTasks(messages)
   expect(tasks.current.map((task) => task.start.key)).toEqual(["command:rsc_long_chat"])
   expect(tasks.current[0]?.start.title).toBe("Task")
   expect(tasks.current[0]?.start.sessionId).toBe("ses_remote")
@@ -168,7 +168,7 @@ test("a long chat discovers remote tasks from send and multi-call scripts withou
   ]
   const statusActivities = remoteThreadActivitiesFromToolPart(statusOnly[1]!.parts[0] as never)
   expect(statusActivities.map((activity) => activity.start.key)).toEqual(["command:rsc_good"])
-  expect(conversationRemoteTasks(statusOnly, now).earlier).toEqual([])
+  expect(conversationRemoteTasks(statusOnly).earlier).toEqual([])
 })
 
 test("merging remote thread starts keeps a longer prompt over a truncated cached one", () => {
@@ -287,4 +287,46 @@ test("a fresh draft store reopens a remote follow-up for the same member only an
   expect(remoteTailIsStale({ status: settledEntry.status, activeSince: 1_000, tailUpdatedAt: 1_500 }, { messageCount: 4 })).toBe(true)
   expect(remoteTailIsStale({ status: settledEntry.status, activeSince: 3_000, tailUpdatedAt: 2_000 }, { messageCount: 4 })).toBe(true)
   useRemoteThreadStore.getState().clearAll()
+})
+
+test("opening a conversation checks all its earlier remote starts, including an overnight task", () => {
+  const starts: UIMessage["parts"] = Array.from({ length: 12 }, (_, i) => ({
+    type: "dynamic-tool", toolName: "openwork-cloud_execute_capability", toolCallId: `start_${i}`,
+    state: "output-available", input: { name: "remote-session:create", body: { target: "desktop", prompt: "Review" } },
+    output: { commandId: `rsc_${i}`, target: "desktop" },
+    callProviderMetadata: { openwork: { toolStartedAt: i === 0 ? Date.now() - 8 * 3_600_000 : Date.now() } },
+  }))
+  const tasks = conversationRemoteTasks([
+    { id: "u", role: "user", parts: [] },
+    { id: "a", role: "assistant", parts: starts },
+    { id: "next", role: "user", parts: [] },
+  ])
+  expect(tasks.earlier.map(task => task.start.key).sort()).toEqual(starts.map((_, i) => `command:rsc_${i}`).sort())
+})
+
+test("live sync only falls back to a status read for watched tasks missing from its snapshot", () => {
+  const now = 100_000
+  const bound = { ...makeEntry({ id: "bound" }), streamCovered: true }
+  const cloud = makeEntry({ id: "cloud" })
+  cloud.start = { ...cloud.start, key: "cloud:cloud", target: "cloud", ref: { sessionId: "cloud" } }
+  const closed = makeEntry({ id: "closed", viewers: 0, lastViewedAt: now })
+  const threads = Object.fromEntries([bound, cloud, closed].map(entry => [entry.start.key, entry]))
+  expect(selectRemoteThreadKeysToCheck(threads, "org_a", now, true)).toEqual(["cloud:cloud"])
+})
+
+test("a stale first batch still gives older remote tasks a turn", () => {
+  const entries = Array.from({ length: 12 }, (_, index) => makeEntry({ id: String(index), firstSeenAt: 1000 + index }))
+  const state = useRemoteThreadStore.getState()
+  const stops = entries.map(entry => state.watch(entry.start, { organizationId: "org_stale_batch", startedAt: entry.firstSeenAt }))
+  try {
+    const pick = () => selectRemoteThreadKeysToCheck(useRemoteThreadStore.getState().threads, "org_stale_batch", 3000)
+    const first = pick()
+    expect(first).toHaveLength(10)
+    state.apply({ threads: first.map(key => ({ ref: key.slice("command:".length), version: "v1", changed: false, stale: true })), retryAfterMs: 1000 }, first, 2500)
+    const unqueried = entries.filter(entry => !first.includes(entry.start.key)).map(entry => entry.start.key)
+    expect(pick().slice(0, 2).sort()).toEqual(unqueried.sort())
+    expect(useRemoteThreadStore.getState().threads[first[0]!]!.checkedAt).toBeNull()
+  } finally {
+    for (const stop of stops) stop()
+  }
 })

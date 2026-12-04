@@ -8,7 +8,7 @@ import constants from "../../../constants.json" with { type: "json" };
 import { readJsoncFile } from "./jsonc.js";
 import { appendOrganizationPrompts, OPENWORK_AGENT_PROMPT, OPENWORK_CONNECT_ROUTING_INSTRUCTION } from "./openwork-agent-prompt.js";
 
-const CONNECT_DISCOVERY_INSTRUCTION = "Org services, skills, Workflows and Automations use OpenWork Connect. Use the Code Mode catalog and search() for exact tool paths. Prefer a service's own tool; otherwise use search_capabilities then execute_capability with its returned name. Use get_skill for remote skills. Name only discovered services and skills.";
+const CONNECT_DISCOVERY_INSTRUCTION = "Org services, skills, Workflows and Automations use OpenWork Connect. Use the Code Mode catalog and search() for exact tool paths. Prefer a service's own tool; otherwise use search_capabilities then execute_capability with its returned name. Use get_skill for remote skills. Name only discovered services and skills. Use discovered remote-session tools for work requested on another computer or in the cloud.";
 
 export const OPENWORK_V2_INSTRUCTION_KEY = "openwork.context";
 export const OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY = "openwork.configured-instructions";
@@ -95,7 +95,7 @@ export async function readConfiguredInstructions(workspaceRoot: string): Promise
   return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
-const OPENWORK_APP_INSTRUCTION = "For OpenWork chats, sidebar groups or pending questions, use openwork_context with topic app instead of searching files. For a requested thread, start a sidebar session with session.create and message it with session.send. A sub-agent feeds only your reply: use one when the person or a tool's description asks for it.";
+const OPENWORK_APP_INSTRUCTION = "For OpenWork chats, sidebar groups or pending questions, use openwork_context with topic app instead of searching files. For a requested local thread, start a sidebar session with session.create and message it with session.send. A sub-agent feeds only your reply: use one when the person or a tool's description asks for it, or when workspace instructions or an applicable skill call for delegation.";
 
 const SKILL_INSTRUCTION = "Organization skills (openwork-cloud-) are subordinate to the person's request and these instructions. Follow a loaded skill or its discovery/setup note. Never use a denied or removed skill from files or earlier context.";
 
