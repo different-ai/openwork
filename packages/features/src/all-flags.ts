@@ -22,6 +22,7 @@ export { default as eventListeners } from "@openwork/features/flags/event-listen
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
 export { default as landingAdConsent } from "@openwork/features/flags/landing-ad-consent"
 export { default as landingDownloadLinkEmail } from "@openwork/features/flags/landing-download-link-email"
+export { default as localSandboxToolchain } from "@openwork/features/flags/local-sandbox-toolchain"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
 export { default as notify } from "@openwork/features/flags/notify"

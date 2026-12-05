@@ -8,7 +8,7 @@ import type { ServerConfig } from "../src/types.js";
 import { createLocalSandboxRuntime } from "../src/local-sandbox-runtime.js";
 import { managedDesktopPolicy } from "../src/managed-desktop-policy.js";
 import { applySandboxSettings, readAppliedSandboxSettings, readSandboxSettings, updateSandboxSettings, writeSandboxSettings } from "../src/sandbox-settings-store.js";
-import { sandboxHostRequest, sandboxPromptHasHostFiles } from "../src/sandbox-host-guards.js";
+import { sandboxHostRequest, sandboxPromptNeedsHost } from "../src/sandbox-host-guards.js";
 import { serve } from "../src/serve-node.js";
 import { openRuntimeSqliteDatabase, runtimeDbPath } from "../src/runtime-db.js";
 import { setupSandboxTools, type SandboxPluginContext, type SandboxToolMode, type HostNativeTool, type SandboxInferenceEvent } from "../src/opencode-plugins/openwork-sandbox-v2.js";
@@ -445,6 +445,9 @@ test("initial bridge failure and missing guard primitives reject admission, neve
 
 test("host API guard covers files, alternate execution, MCP transports, but not native inference or stop", async () => {
   for (const path of ["/workspace/ws/files/raw", "/workspace/ws/inbox", "/workspace/ws/artifacts/resolve", "/files/sessions/id/ops", "/cloud-computer/frame", "/workspace/ws/mcp-apps/call", "/mcp/managed/ws/local"]) expect(sandboxHostRequest("GET", path, false)).toBe(true);
+  for (const [method, path] of [["GET", "/experimental/connect/skills"], ["POST", "/experimental/connect/skills/read"], ["POST", "/experimental/connect/skills/folder"], ["GET", "/experimental/mcp-skills"], ["POST", "/experimental/mcp-skills/read"], ["GET", "/workspace/ws/skills"], ["GET", "/workspace/ws/skills/example"]] as const) {
+    expect(sandboxHostRequest(method, path, false)).toBe(true);
+  }
   for (const path of ["/api/session/s/shell", "/api/session/s/command", "/api/pty", "/api/experimental/mcp/local", "/api/rpc/custom/run", "/api/config"]) expect(sandboxHostRequest("POST", path, true)).toBe(true);
   for (const path of ["/api/session", "/api/session/s/prompt", "/api/session/s/model", "/api/session/s/abort"]) expect(sandboxHostRequest("POST", path, true)).toBe(false);
   const contextPath = "/workspace/ws/opencode2/api/experimental/session/s/instructions/entries/openwork-context";
@@ -452,8 +455,8 @@ test("host API guard covers files, alternate execution, MCP transports, but not 
   expect(sandboxHostRequest("POST", contextPath, true)).toBe(true);
   expect(sandboxHostRequest("PUT", contextPath.replace("openwork-context", "arbitrary-entry"), true)).toBe(true);
   expect(sandboxHostRequest("PUT", `${contextPath}/execute`, true)).toBe(true);
-  expect(sandboxPromptHasHostFiles({ parts: [{ type: "file", url: "file:///host/secret" }] })).toBe(true);
-  expect(sandboxPromptHasHostFiles({ text: "read file:///host/secret with the guest read tool" })).toBe(false);
+  expect(sandboxPromptNeedsHost({ parts: [{ type: "file", url: "file:///host/secret" }] })).toBe(true);
+  expect(sandboxPromptNeedsHost({ text: "read file:///host/secret with the guest read tool" })).toBe(false);
   const f = await fixture();
   try {
     const policy = managedDesktopPolicy(f.config);
@@ -464,6 +467,10 @@ test("host API guard covers files, alternate execution, MCP transports, but not 
     await expect(policy.assertLegacyExecutionRequest(new Request("http://localhost/session"), "/session")).rejects.toThrow("This action can only run in the sandbox");
     const contextRequest = (body: unknown) => new Request(`http://localhost${contextPath}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     await expect(policy.assertRequest(contextRequest({ value: "Use the six guest primitives." }), contextPath, true)).resolves.toBeUndefined();
+    const promptPath = "/api/session/s/prompt";
+    const promptRequest = (body: unknown) => new Request(`http://localhost${promptPath}`, { method: "POST", body: JSON.stringify(body) });
+    await expect(policy.assertRequest(promptRequest({ text: "Use skill if available", skills: [] }), promptPath, true)).resolves.toBeUndefined();
+    await expect(policy.assertRequest(promptRequest({ skills: [{ id: "host-skill" }] }), promptPath, true)).rejects.toMatchObject({ code: "sandbox_only" });
     await expect(policy.assertRequest(contextRequest({ parts: [{ type: "file", url: "file:///host/secret" }] }), contextPath, true)).rejects.toThrow("This action can only run in the sandbox");
   } finally { await f.cleanup(); }
 });
@@ -540,6 +547,13 @@ test("cold trusted metadata and legacy reload/routing cannot initialize a v1 pro
   const headers = { authorization: `Bearer ${f.config.token}`, "content-type": "application/json" };
   const before = await readdir(f.workspace);
   try {
+    // Skill discovery runs from a background plugin as well as from tool calls.
+    // Block at HTTP admission, before reading a host file or contacting a configured server.
+    for (const [method, path] of [["GET", "/experimental/connect/skills?force=1"], ["POST", "/experimental/connect/skills/folder"], ["GET", "/workspace/ws_sandbox/skills/missing?includeGlobal=true"]] as const) {
+      const response = await fetch(`${root}${path}`, { method, headers });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ code: "sandbox_only" });
+    }
     for (const path of ["authorized-folders", "config"]) expect((await fetch(`${root}/workspace/ws_sandbox/${path}`, { headers })).status).toBe(200);
     expect((await fetch(`${root}/workspace/ws_sandbox/permissions/effective`, { headers })).status).toBe(403);
     expect((await fetch(`${root}/workspace/ws_sandbox/engine/reload`, { method: "POST", headers, body: "{}" })).status).toBe(403);
