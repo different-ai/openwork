@@ -1,4 +1,4 @@
-import { EmailSendError, emailSubjects, renderEmailHtml, sendEmail as sendSharedEmail, type EmailTemplate, type SendEmailInput } from "@openwork/email"
+import { EmailSendError, emailSubjects, sendEmail as sendSharedEmail, type EmailTemplate, type SendEmailInput } from "@openwork/email/transport"
 import { env } from "../../env.js"
 import { appLogger } from "../../observability/logger.js"
 
@@ -70,6 +70,7 @@ export async function sendEmail<Template extends EmailTemplate>(
   })
 
   if (env.devMode && to) {
+    const { renderEmailHtml } = await import("@openwork/email")
     recordDevEmail({
       template: input.template,
       to,

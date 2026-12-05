@@ -5,6 +5,7 @@ export default defineConfig({
   dts: false,
   entry: {
     index: "src/index.ts",
+    transport: "src/transport.ts",
     "templates/index": "src/templates/index.ts",
   },
   format: ["esm"],

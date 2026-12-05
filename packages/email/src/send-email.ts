@@ -1,7 +1,6 @@
-import { render } from "@react-email/render"
 import nodemailer from "nodemailer"
-import { Resend } from "resend"
-import { emailReplyTo, emailSubjects, type EmailTemplate, type EmailTemplateProps, renderEmailTemplate } from "./templates/index.js"
+import { emailReplyTo, emailSubjects } from "./template-metadata.js"
+import type { EmailTemplate, EmailTemplateProps } from "./templates/index.js"
 
 export type EmailProvider = "dev" | "resend" | "nodemailer"
 
@@ -100,11 +99,8 @@ export async function sendEmail<Template extends EmailTemplate>(input: SendEmail
     return
   }
 
-  const component = renderEmailTemplate(input.template, input.props)
-  const [html, text] = await Promise.all([
-    render(component),
-    render(component, { plainText: true }),
-  ])
+  const { renderEmailBodies } = await import("./render-email.js")
+  const [html, text] = await renderEmailBodies(input.template, input.props)
 
   if (provider === "resend") {
     await sendViaResend({ to, subject, replyTo, html, text, headers: input.headers, template: input.template, config: input.config })
@@ -148,6 +144,7 @@ async function sendViaResend(input: {
   }
 
   try {
+    const { Resend } = await import("resend")
     const resend = new Resend(apiKey)
     const result = await withinSendTimeout(resend.emails.send({
       from,
