@@ -56,6 +56,33 @@ const needsConnection: Body = {
     { type: "buttons", buttons: [{ text: "Reconnect in OpenWork", open: "connections" }] },
   ],
 };
+const WEEKS = ["Nov 2", "Nov 9", "Nov 16", "Nov 23"];
+const usersChart = { type: "chart", kind: "line", title: "Weekly active users", categories: WEEKS, series: [{ name: "Users", values: [1180, 1240, 1315, 1402] }], xLabel: "Week starting", yLabel: "Active users" };
+const spendChart = { type: "chart", kind: "pie", title: "Spend by model", segments: [{ label: "Atlas Large", value: 620 }, { label: "Atlas Fast", value: 255 }, { label: "Embeddings", value: 125 }] };
+const usageReport: Body = {
+  target: "me",
+  text: "Usage this month: active users are up 19% in four weeks, and Atlas Large is 62% of spend.",
+  components: [{ type: "header", text: "Usage this month" }, usersChart, spendChart, { type: "context", text: "From the product database and the billing export" }],
+};
+const HALF_YEAR = Array.from({ length: 26 }, (_, index) => `Week ${index + 1}`);
+const longTrend: Body = {
+  target: "me",
+  text: "New accounts by week for the last half year.",
+  components: [
+    { type: "chart", kind: "line", title: "New accounts by week", categories: HALF_YEAR, series: [{ name: "Accounts", values: HALF_YEAR.map((_, index) => 300 + index * 7) }] },
+    { type: "context", text: "Twenty-six weeks, from the product database" },
+  ],
+};
+const threeCharts: Body = {
+  target: "me",
+  text: "Sessions, messages and files by week.",
+  components: [
+    { type: "chart", kind: "bar", title: "Sessions", categories: WEEKS, series: [{ name: "Sessions", values: [3120, 3340, 3515, 3760] }] },
+    { type: "chart", kind: "area", title: "Messages", categories: WEEKS, series: [{ name: "Messages", values: [18200, 19450, 20100, 22300] }] },
+    { type: "chart", kind: "line", title: "Files", categories: WEEKS, series: [{ name: "Files", values: [640, 702, 688, 751] }] },
+    { type: "context", text: "Three charts asked for, from the product database" },
+  ],
+};
 const unsafe: Body = {
   target: "me",
   text: "Chart for the review, cc <@U0SOMEONE>.",
@@ -66,7 +93,7 @@ const unsafe: Body = {
   ],
 };
 
-test("a member's agent sends a status table, a meeting follow-up and an Automation result to Slack as real components", async ({ world, user, probe, step, evidence }) => {
+test("a member's agent sends a status table, a meeting follow-up, charts and an Automation result to Slack as real components", async ({ world, user, probe, step, evidence }) => {
   const alex = user.on(world.alexBrowser), riley = user.on(world.rileyBrowser);
   const alexSlack = probe.on(world.alexBrowser);
   const dom = async (selector: string) => (await alexSlack.dom(selector)).elements.length;
@@ -145,6 +172,40 @@ test("a member's agent sends a status table, a meeting follow-up and an Automati
     await alex.screenshot();
   });
 
+  await step("after: a trend arrives as a line chart and a share of a whole as a pie", async () => {
+    const sent = await send(usageReport);
+    await shown("From the product database and the billing export");
+    const counts = { charts: await dom("figure.bk-chart"), line: await dom('figure.bk-chart[data-chart="line"] polyline'), points: await dom('figure.bk-chart[data-chart="line"] circle'), slices: await dom('figure.bk-chart[data-chart="pie"] path') };
+    const ok = sent.sent === true && counts.charts === 2 && counts.line === 1 && counts.points === 4 && counts.slices === 3;
+    evidence.recordAssertionEvidence("The sample Slack accepted two data visualization blocks and drew a four-point line and a three-slice pie", `input: ${input(usageReport)} -> sent=${String(sent.sent)}; ${JSON.stringify(counts)}`, ok);
+    expect(ok).toBe(true);
+    await alex.screenshot();
+  });
+
+  await step("then a chart with more points than Slack draws arrives as a table with every number, not as a refused message", async () => {
+    const before = { charts: await dom("figure.bk-chart"), tables: await dom(".bk-table"), rows: await dom(".bk-table tbody tr") };
+    const sent = await send(longTrend);
+    await shown("Twenty-six weeks, from the product database");
+    const after = { charts: await dom("figure.bk-chart"), tables: await dom(".bk-table"), rows: await dom(".bk-table tbody tr") };
+    const text = await alexSlack.text();
+    const ok = sent.sent === true && after.charts === before.charts && after.tables === before.tables + 1 && after.rows === before.rows + 26 && text.includes("Week 26") && text.includes("475");
+    evidence.recordAssertionEvidence("Twenty-six points is past Slack's twenty, so OpenWork sent the same numbers as a 26-row table", `input: ${input(longTrend)} -> sent=${String(sent.sent)}; before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`, ok);
+    expect(ok).toBe(true);
+    await alex.screenshot();
+  });
+
+  await step("then of three charts in one message Slack draws two and the third arrives as a table", async () => {
+    const before = { charts: await dom("figure.bk-chart"), tables: await dom(".bk-table"), rows: await dom(".bk-table tbody tr") };
+    const sent = await send(threeCharts);
+    await shown("Three charts asked for, from the product database");
+    const after = { charts: await dom("figure.bk-chart"), bar: await dom('figure.bk-chart[data-chart="bar"]'), area: await dom('figure.bk-chart[data-chart="area"]'), tables: await dom(".bk-table"), rows: await dom(".bk-table tbody tr") };
+    const text = await alexSlack.text();
+    const ok = sent.sent === true && after.charts === before.charts + 2 && after.bar === 1 && after.area === 1 && after.tables === before.tables + 1 && after.rows === before.rows + 4 && text.includes("751");
+    evidence.recordAssertionEvidence("Slack allows two charts a message: Sessions and Messages are drawn, Files is a four-row table", `input: ${input(threeCharts)} -> sent=${String(sent.sent)}; before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`, ok);
+    expect(ok).toBe(true);
+    await alex.screenshot();
+  });
+
   await step("then a broadcast, a mention and an image from another site never reach Slack as the agent wrote them", async () => {
     const sent = await send(unsafe);
     await shown("Signups by week");
@@ -158,10 +219,12 @@ test("a member's agent sends a status table, a meeting follow-up and an Automati
   await step("then raw Block Kit and buttons nothing would answer are refused, and nothing is posted", async () => {
     const before = await dom("#messages > .message");
     const raw = await send({ target: "me", text: "Raw blocks", components: [{ type: "section", text: { type: "mrkdwn", text: "<!channel> raw Block Kit" } }] });
+    const rawChart = await send({ target: "me", text: "Raw chart", components: [{ type: "data_visualization", title: "Raw", chart: { type: "pie", segments: [{ label: "A", value: 1 }] } }] });
+    const lopsided = await send({ target: "me", text: "Lopsided chart", components: [{ type: "chart", kind: "line", title: "Users", categories: WEEKS, series: [{ name: "Users", values: [1180, 1240] }] }] });
     const choices = await send({ target: "me", text: "The reply to Dana is drafted.", components: [{ type: "choices", prompt: "Send it?", options: ["Send it", "Don't send"] }] });
     const after = await dom("#messages > .message");
-    const ok = raw.error === "invalid_capability_arguments" && choices.error === "choices_unavailable" && before === after;
-    evidence.recordAssertionEvidence("Only OpenWork's own vocabulary is accepted, and choices need the assistant that answers them", `raw Block Kit -> ${String(raw.error)}; choices with no assistant running -> ${String(choices.error)} ("${String(choices.message)}"); messages ${before} -> ${after}`, ok);
+    const ok = raw.error === "invalid_capability_arguments" && rawChart.error === "invalid_capability_arguments" && lopsided.error === "invalid_capability_arguments" && choices.error === "choices_unavailable" && before === after;
+    evidence.recordAssertionEvidence("Only OpenWork's own vocabulary is accepted, a chart needs one value for every category, and choices need the assistant that answers them", `raw Block Kit -> ${String(raw.error)}; raw data_visualization -> ${String(rawChart.error)}; a series with two values for four categories -> ${String(lopsided.error)}; choices with no assistant running -> ${String(choices.error)} ("${String(choices.message)}"); messages ${before} -> ${after}`, ok);
     expect(ok).toBe(true);
   });
 
