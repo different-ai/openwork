@@ -824,3 +824,48 @@ test("a clipped control explains how to recover without replaying input", async 
   assert.match(receipt.error, /reload|unsaved/i);
   assert.equal(input.value, "");
 });
+
+function uploadLabel(page, input, name = "Choose document") {
+  const label = page.element("label", {}, { text: name, control: input });
+  // Real labels use a different DOM interface than generic elements.
+  Object.setPrototypeOf(label, vm.runInContext("HTMLLabelElement.prototype", page.context));
+  return label;
+}
+
+test("styled file labels are observed as upload buttons without duplicating ordinary labels", async () => {
+  const { page, observe } = world();
+  const file = page.input("Document", "file");
+  uploadLabel(page, file);
+  uploadLabel(page, page.input("Name", "text"), "Your name");
+  const result = await observe();
+  assert.ok(result.elements.some(item => item.name === "Choose document" && item.role === "button" && item.type === "file"));
+  assert.ok(!result.elements.some(item => item.name === "Your name"));
+});
+
+test("styled upload labels inherit disabled state and reject a changed input", async () => {
+  const { page, observe, request } = world();
+  const file = page.input("Document", "file", { disabled: true });
+  const label = uploadLabel(page, file);
+  let observation = await observe();
+  const ref = observation.elements.find(item => item.name === "Choose document")?.ref;
+  assert.ok(ref);
+  let receipt = await request("act", { observationId: observation.observationId, actions: [{ type: "click", ref }] });
+  assert.equal(receipt.failure?.code ?? receipt.code, "element_disabled");
+  file.disabled = false;
+  observation = await observe();
+  label.control = page.input("Replacement", "file");
+  receipt = await request("act", { observationId: observation.observationId, actions: [{ type: "click", ref }] });
+  assert.equal(receipt.failure?.code ?? receipt.code, "stale_element");
+});
+
+test("styled upload labels still reject an obscuring overlay", async () => {
+  const { page, observe, request } = world();
+  const label = uploadLabel(page, page.input("Document", "file"));
+  const observation = await observe();
+  const ref = observation.elements.find(item => item.name === "Choose document")?.ref;
+  assert.ok(ref);
+  const overlay = page.element("div", {}, { text: "Overlay" });
+  overlay.getBoundingClientRect = () => label.getBoundingClientRect();
+  const receipt = await request("act", { observationId: observation.observationId, actions: [{ type: "click", ref }] });
+  assert.equal(receipt.failure?.code ?? receipt.code, "element_obscured");
+});
