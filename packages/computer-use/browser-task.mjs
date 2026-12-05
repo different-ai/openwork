@@ -1022,7 +1022,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     // This page script is isolated from the site's own tools, so the host's count says whether to look for them.
     const siteTools = tab.webMcpToolCount > 0 ? { siteTools: tab.webMcpToolCount } : {};
     if (mode === "interactive") {
-      const { hasPaymentField, hasCredentialField: _credential, viewport: _viewport, scroll: _scroll, ...compact } = page;
+      const { hasPaymentField, hasCredentialField: _credential, scroll: _scroll, ...compact } = page;
       return { ok: true, tabId: tab.tabId, observationId: id, url: safeUrl(url), trust: TRUST, ...compact, ...siteTools, ...secretState, ...(hasPaymentField ? { payment: "take_over" } : {}), ...(image ? { image } : {}) };
     }
     const { hasCredentialField: _credential, ...full } = page;
@@ -1671,6 +1671,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
             if (!code) throw error;
             const message = code === "unverifiable_focus" ? "Keyboard input requires a directly focused observed page control. Pass the control's ref or click it first."
               : code === "use_attach" ? "Upload controls take files through attach with the control's ref."
+              : code === "element_outside_viewport" ? "The control is outside the current viewport after scrolling. Ask the person to choose page size Desktop in the browser panel menu. If reloading will not lose unsaved work, browser_navigate with the current URL and pageSize: desktop can also change the layout; observe again afterward. Nothing was dispatched for this step."
               : "The observed control is no longer ready. Observe again before choosing an action.";
             if (!batch) fail(code, message);
             failure = { index, type: action.type, ...(action.ref ? { ref: action.ref } : {}), code, error: message };

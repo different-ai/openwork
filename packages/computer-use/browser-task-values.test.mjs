@@ -799,3 +799,28 @@ test("a note that throws changes nothing about the fill", async () => {
   const receipt = await act([fromCommand("e1", READ_PASSWORD)]);
   assert.deepEqual([receipt.ok, typed()], [true, [PASSWORD]]);
 });
+
+
+test("interactive observations retain viewport dimensions for narrow panels", async () => {
+  const w = world();
+  w.page.context.innerWidth = 300;
+  w.page.context.innerHeight = 600;
+  w.page.input("Title", "text");
+  const observation = await w.observe();
+  assert.deepEqual(observation.viewport, { width: 300, height: 600 });
+});
+
+test("a clipped control explains how to recover without replaying input", async () => {
+  const w = world();
+  w.page.context.innerWidth = 300;
+  const input = w.page.input("Title", "text");
+  input.getBoundingClientRect = () => ({ x: 290, y: 20, width: 100, height: 24, left: 290, top: 20, right: 390, bottom: 44 });
+  const observation = await w.observe();
+  const receipt = await w.request("act", { observationId: observation.observationId,
+    actions: [{ type: "fill", ref: observation.elements[0].ref, text: "A title" }] });
+  assert.deepEqual([receipt.ok, receipt.code, receipt.dispatched], [false, "element_outside_viewport", false]);
+  assert.match(receipt.error, /page size.*Desktop/i);
+  assert.match(receipt.error, /browser_navigate.*pageSize.*desktop/);
+  assert.match(receipt.error, /reload|unsaved/i);
+  assert.equal(input.value, "");
+});
