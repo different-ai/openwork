@@ -325,7 +325,7 @@ variable "headless_runner" {
     through Den's /mcp/agent. Runs as one task with its SQLite database on EFS
     (one mount target per service subnet, so service_subnet_ids must be in
     different availability zones). Set external_url to use an already deployed
-    celld/S3 fleet instead; this module then creates no Node runner or EFS.
+    cell fleet on celld or workerd instead; this module then creates no Node runner or EFS.
     Configure that fleet's model, computer and file storage separately.
   EOT
   type = object({

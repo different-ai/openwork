@@ -2,7 +2,6 @@ import {
   RUNNER_FLEET_HISTORY_BUCKET_MINUTES,
   RUNNER_FLEET_HISTORY_HOURS,
   type AdminRunnerFleet,
-  type AdminRunnerFleetHistory,
   type RunnerFleetHistoryBucket,
   type RunnerFleetHistoryRange,
 } from "@openwork/types/den/admin-runner-fleet"
@@ -10,16 +9,19 @@ import {
 export const BUCKET_MS = 10 * 60_000
 const HOUR_MS = 60 * 60_000
 const MAX_NODES_PER_HOUR = 128
+export const HISTORY_METRIC = { celld: "runner_fleet_history", workerd: "runner_fleet_workerd_history" } as const
 
-export type StoredBucket = {
+type Down = 0 | 1
+type CelldBucket = {
   u: number
   r: number | null
   c: number
   o: number | null
   w: number
-  x: 0 | 1
-  d: 0 | 1
+  x: Down
+  d: Down
 }
+export type StoredBucket = CelldBucket | { d: Down }
 export type StoredHour = { v: 1; nodes: Record<string, Record<string, StoredBucket>> }
 
 export const emptyHour = (): StoredHour => ({ v: 1, nodes: {} })
@@ -31,10 +33,12 @@ const higher = (a: number | null, b: number | null) => (a === null ? b : b === n
 
 function mergeBucket(a: StoredBucket | undefined, b: StoredBucket): StoredBucket {
   if (!a) return b
-  return { u: Math.max(a.u, b.u), r: higher(a.r, b.r), c: Math.max(a.c, b.c), o: higher(a.o, b.o), w: Math.max(a.w, b.w), x: a.x || b.x ? 1 : 0, d: a.d || b.d ? 1 : 0 }
+  const d = a.d || b.d
+  if (!("u" in a) || !("u" in b)) return { d }
+  return { u: Math.max(a.u, b.u), r: higher(a.r, b.r), c: Math.max(a.c, b.c), o: higher(a.o, b.o), w: Math.max(a.w, b.w), x: a.x || b.x, d }
 }
 
-export function storedHour(value: unknown): StoredHour {
+export function storedHour(value: unknown, host: AdminRunnerFleet["host"] = "celld"): StoredHour {
   const parsed = typeof value === "string" ? safeJson(value) : value
   if (typeof parsed !== "object" || parsed === null || !("nodes" in parsed) || typeof parsed.nodes !== "object" || parsed.nodes === null) return emptyHour()
   const hour = emptyHour()
@@ -43,8 +47,11 @@ export function storedHour(value: unknown): StoredHour {
     for (const [index, bucket] of Object.entries(buckets as Record<string, unknown>)) {
       if (!/^[0-5]$/.test(index) || typeof bucket !== "object" || bucket === null) continue
       const { u, r, c, o, w, x, d } = bucket as Record<string, unknown>
-      if (typeof u !== "number" || typeof c !== "number") continue
-      ;(hour.nodes[id] ??= {})[index] = { u, r: typeof r === "number" ? r : null, c, o: typeof o === "number" ? o : null, w: typeof w === "number" ? w : 0, x: x === 1 ? 1 : 0, d: d === 1 ? 1 : 0 }
+      if (host === "workerd") {
+        if (!("u" in bucket) && (d === 0 || d === 1)) (hour.nodes[id] ??= {})[index] = { d }
+      } else if (typeof u === "number" && typeof c === "number") {
+        (hour.nodes[id] ??= {})[index] = { u, r: typeof r === "number" ? r : null, c, o: typeof o === "number" ? o : null, w: typeof w === "number" ? w : 0, x: x === 1 ? 1 : 0, d: d === 1 ? 1 : 0 }
+      }
     }
   }
   return hour
@@ -62,10 +69,11 @@ export function foldFleet(hour: StoredHour, fleet: AdminRunnerFleet, atMs: numbe
   const index = bucketIndex(atMs)
   const next: StoredHour = { v: 1, nodes: { ...hour.nodes } }
   for (const node of fleet.nodes) {
-    const reading: StoredBucket = {
+    const d = node.state === "unreachable" ? 1 : 0
+    const reading: StoredBucket = "memory" in node ? {
       u: node.memory.usedBytes, r: node.memory.ratio, c: node.cells.resident, o: node.cells.owned, w: node.cells.waitingForRoom,
-      x: node.state === "closed" ? 1 : 0, d: node.state === "unreachable" ? 1 : 0,
-    }
+      x: node.state === "closed" ? 1 : 0, d,
+    } : { d }
     next.nodes[node.id] = { ...next.nodes[node.id], [index]: mergeBucket(next.nodes[node.id]?.[index], reading) }
   }
   const ids = Object.keys(next.nodes)
@@ -73,40 +81,31 @@ export function foldFleet(hour: StoredHour, fleet: AdminRunnerFleet, atMs: numbe
   return next
 }
 
-export function mergeHours(a: StoredHour, b: StoredHour): StoredHour {
-  const merged: StoredHour = { v: 1, nodes: { ...a.nodes } }
-  for (const [id, buckets] of Object.entries(b.nodes)) {
-    const mine = { ...merged.nodes[id] }
-    for (const [index, bucket] of Object.entries(buckets)) mine[index] = mergeBucket(mine[index], bucket)
-    merged.nodes[id] = mine
-  }
-  return merged
-}
-
-const toBucket = (at: number, stored: StoredBucket): RunnerFleetHistoryBucket => ({
-  at, usedBytes: stored.u, ratio: stored.r, resident: stored.c, owned: stored.o, waitingForRoom: stored.w, closed: stored.x === 1, unreachable: stored.d === 1,
-})
-
 export function historyHourKeys(range: RunnerFleetHistoryRange, nowMs: number): { from: string; to: string } {
   return { from: hourKey(nowMs - (RUNNER_FLEET_HISTORY_HOURS[range] - 1) * HOUR_MS), to: hourKey(nowMs) }
 }
 
-export function historyFromHours(rows: ReadonlyArray<{ hour: string; payload: unknown }>, range: RunnerFleetHistoryRange, nowMs: number): AdminRunnerFleetHistory {
+type Rows = ReadonlyArray<{ hour: string; payload: unknown }>
+function readHours<B extends { at: number }>(rows: Rows, range: RunnerFleetHistoryRange, nowMs: number, host: AdminRunnerFleet["host"], toBucket: (at: number, bucket: StoredBucket) => B | null) {
   const keys = historyHourKeys(range, nowMs)
   const hourly = RUNNER_FLEET_HISTORY_BUCKET_MINUTES[range] === 60
-  const nodes = new Map<string, RunnerFleetHistoryBucket[]>()
+  const nodes = new Map<string, B[]>()
   for (const row of [...rows].sort((a, b) => a.hour.localeCompare(b.hour))) {
     if (row.hour < keys.from || row.hour > keys.to) continue
     const start = hourStart(row.hour)
     if (!Number.isFinite(start)) continue
-    for (const [id, buckets] of Object.entries(storedHour(row.payload).nodes)) {
+    for (const [id, buckets] of Object.entries(storedHour(row.payload, host).nodes)) {
       const list = nodes.get(id) ?? []
       const entries = Object.entries(buckets).sort(([a], [b]) => Number(a) - Number(b))
       if (hourly) {
         const worst = entries.reduce<StoredBucket | undefined>((sum, [, bucket]) => mergeBucket(sum, bucket), undefined)
-        if (worst) list.push(toBucket(start, worst))
+        const bucket = worst && toBucket(start, worst)
+        if (bucket) list.push(bucket)
       } else {
-        for (const [index, bucket] of entries) list.push(toBucket(start + Number(index) * BUCKET_MS, bucket))
+        for (const [index, stored] of entries) {
+          const bucket = toBucket(start + Number(index) * BUCKET_MS, stored)
+          if (bucket) list.push(bucket)
+        }
       }
       nodes.set(id, list)
     }
@@ -118,4 +117,24 @@ export function historyFromHours(rows: ReadonlyArray<{ hour: string; payload: un
     to: new Date(nowMs).toISOString(),
     nodes: [...nodes].map(([id, buckets]) => ({ id, buckets })).sort((a, b) => (b.buckets.at(-1)?.at ?? 0) - (a.buckets.at(-1)?.at ?? 0) || a.id.localeCompare(b.id)).slice(0, 512),
   }
+}
+
+export function historyFromHours(rows: Rows, range: RunnerFleetHistoryRange, nowMs: number) {
+  return readHours<RunnerFleetHistoryBucket>(rows, range, nowMs, "celld", (at, s) => "u" in s ? {
+    at, usedBytes: s.u, ratio: s.r, resident: s.c, owned: s.o, waitingForRoom: s.w, closed: s.x === 1, unreachable: s.d === 1,
+  } : null)
+}
+
+export function workerdHistoryFromHours(rows: Rows, range: RunnerFleetHistoryRange, nowMs: number) {
+  return { host: "workerd" as const, ...readHours(rows, range, nowMs, "workerd", (at, s) => ({ at, unreachable: s.d === 1 })) }
+}
+
+export function mergeHours(a: StoredHour, b: StoredHour): StoredHour {
+  const merged: StoredHour = { v: 1, nodes: { ...a.nodes } }
+  for (const [id, buckets] of Object.entries(b.nodes)) {
+    const mine = { ...merged.nodes[id] }
+    for (const [index, bucket] of Object.entries(buckets)) mine[index] = mergeBucket(mine[index], bucket)
+    merged.nodes[id] = mine
+  }
+  return merged
 }

@@ -1,8 +1,11 @@
+import { cellTransfer } from "@openwork-ee/cell-host/transfer"
 import { DurableObject } from "cloudflare:workers"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 
-type Env = { ARTIFACT_STORAGE_TOKEN?: string; ARTIFACT_DATABASE: CellNamespace }
+type Env = { ARTIFACT_STORAGE_TOKEN?: string; CELL_TRANSFER_TOKEN?: string; ARTIFACT_DATABASE: CellNamespace }
+
+const MAX_TRANSFER_BYTES = 64 * 1024 * 1024
 
 const DEN_ID = /^[a-z]{2,12}_[0-9a-z]{26}$/u
 const MAX_BODY_BYTES = 1024 * 1024
@@ -57,6 +60,10 @@ async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | 
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (env.CELL_TRANSFER_TOKEN && env.CELL_TRANSFER_TOKEN.length >= 32) {
+      const transfer = cellTransfer.route(request, { token: env.CELL_TRANSFER_TOKEN, namespace: env.ARTIFACT_DATABASE })
+      if (transfer) return transfer
+    }
     const pathname = new URL(request.url).pathname
     if (request.method === "GET" && pathname === "/health") return Response.json({ ok: true })
     const token = env.ARTIFACT_STORAGE_TOKEN
@@ -90,6 +97,13 @@ export class ArtifactDatabase extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    if (cellTransfer.isCellRequest(request)) {
+      return cellTransfer.handle(request, this.ctx, {
+        token: this.env.CELL_TRANSFER_TOKEN,
+        maxBytes: MAX_TRANSFER_BYTES,
+        afterImport: () => { this.appliedVersion = -1 },
+      })
+    }
     const storage = this.ctx.storage
     if (request.method === "DELETE") {
       return this.ctx.blockConcurrencyWhile(async () => {
@@ -132,10 +146,13 @@ export class ArtifactDatabase extends DurableObject<Env> {
       const input = parsed.data
       const changes = storage.transactionSync(() => {
         this.applySchema(input.schema)
+        let previous = storage.sql.exec("SELECT total_changes() AS total").toArray()[0].total
         const counts = input.statements.map(({ sql, params }) => {
-          const cursor = storage.sql.exec(sql, ...(params ?? []))
-          Array.from(cursor)
-          return cursor.rowsWritten
+          storage.sql.exec(sql, ...(params ?? [])).toArray()
+          const [{ total, direct }] = storage.sql.exec("SELECT total_changes() AS total, changes() AS direct").toArray()
+          const directRowsChanged = total === previous ? 0 : direct
+          previous = total
+          return directRowsChanged
         })
         if (storage.kv.get(WRITTEN) !== true) storage.kv.put(WRITTEN, true)
         return counts

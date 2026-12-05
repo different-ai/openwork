@@ -12,7 +12,7 @@ const REQUEST_TIMEOUT_MS = 15_000
 const queryResult = z.object({ rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).max(2_000) })
 const writeResult = z.object({ changes: z.array(z.int().nonnegative()), sizeBytes: z.int().nonnegative() })
 
-export function createCelldStorageBackend(input: { url: string; token: string; schema: McpAppStorageSchema; fetch?: typeof fetch }): McpAppStorageBackend {
+export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; url: string; token: string; schema: McpAppStorageSchema; fetch?: typeof fetch }): McpAppStorageBackend {
   const fetchRequest = input.fetch ?? fetch
   const base = input.url.replace(/\/+$/u, "")
 
@@ -34,12 +34,12 @@ export function createCelldStorageBackend(input: { url: string; token: string; s
       })
       return await parse(response)
     } catch {
-      throw new McpAppStorageBackendError(`The celld artifact database ${action} failed.`)
+      throw new McpAppStorageBackendError(`The artifact database ${action} failed.`)
     }
   }
 
   const backend: McpAppStorageBackend = {
-    kind: "celld",
+    kind: input.kind ?? "celld",
     async query(ref, statement) {
       return request(ref, "query", { method: "POST", body: JSON.stringify({ schema: input.schema, statement }) }, async (response) => {
         if (response.status !== 200) throw new Error("Unexpected status")
@@ -59,7 +59,7 @@ export function createCelldStorageBackend(input: { url: string; token: string; s
       try {
         return await rebuildSqliteFile((statement) => backend.query(ref, statement))
       } catch {
-        throw new McpAppStorageBackendError("The celld artifact database export failed.")
+        throw new McpAppStorageBackendError("The artifact database export failed.")
       }
     },
     async delete(ref) {

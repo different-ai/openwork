@@ -79,6 +79,9 @@ test("the fleet takes the worst thing any node reports, fullest node first", () 
   assert.deepEqual(fleet.nodes.map((node) => node.id), ["10.0.0.2", "10.0.0.1"])
   assert.deepEqual(fleet.totals, { nodes: 2, reachable: 2, closed: 1, residentCells: 6, ownedCells: 4200, waitingForRoom: 0, usedBytes: (3540 + 820) * MB })
   assert.equal(adminRunnerFleetSchema.safeParse(fleet).success, true)
+  const { host, ...legacy } = fleet
+  assert.equal(host, "celld")
+  assert.deepEqual(adminRunnerFleetSchema.parse(legacy), fleet)
   assert.equal(fleetFromNodes([open, { ...open, id: "10.0.0.3" }], new Date(), null).status, "healthy")
   assert.equal(fleetFromNodes([open], new Date(), null).status, "warning")
   assert.equal(fleetFromNodes([], new Date(), "dns_failed").status, "unreachable")
@@ -86,7 +89,7 @@ test("the fleet takes the worst thing any node reports, fullest node first", () 
 
 test("every node behind the configured name is asked for its state, and only for its state", async () => {
   const asked: string[] = []
-  const fleet = await readRunnerFleet({ targets: [{ host: "runner-discovery", port: 8081 }], nodeMemoryBytes: LIMIT }, {
+  const fleet = await readRunnerFleet({ host: "celld", targets: [{ host: "runner-discovery", port: 8081 }], nodeMemoryBytes: LIMIT }, {
     resolve: async (host) => (host === "runner-discovery" ? ["10.0.0.2", "10.0.0.1", "10.0.0.3", "10.0.0.4"] : []),
     now: () => new Date("2026-11-17T15:30:00.000Z"),
     fetch: (async (url: string | URL | Request, init?: RequestInit) => {
@@ -100,15 +103,15 @@ test("every node behind the configured name is asked for its state, and only for
   assert.deepEqual(asked.sort(), ["http://10.0.0.1:8081/state", "http://10.0.0.2:8081/state", "http://10.0.0.3:8081/state", "http://10.0.0.4:8081/state"])
   assert.deepEqual(fleet.nodes.map((node) => [node.id, node.state, node.error]), [["10.0.0.1", "open", null], ["10.0.0.2", "open", null], ["10.0.0.3", "unreachable", "timeout"], ["10.0.0.4", "unreachable", "http_503"]])
   assert.equal(fleet.status, "warning")
-  const none = await readRunnerFleet({ targets: [{ host: "gone", port: 8081 }], nodeMemoryBytes: null }, { resolve: async () => { throw new Error("ENOTFOUND") }, now: () => new Date(), fetch })
+  const none = await readRunnerFleet({ host: "celld", targets: [{ host: "gone", port: 8081 }], nodeMemoryBytes: null }, { resolve: async () => { throw new Error("ENOTFOUND") }, now: () => new Date(), fetch })
   assert.deepEqual({ status: none.status, error: none.discoveryError }, { status: "unreachable", error: "dns_failed" })
 })
 
 test("the setting names hosts and ports and nothing else", () => {
   assert.equal(runnerFleetConfig({}), null)
-  assert.deepEqual(runnerFleetConfig({ DEN_HEADLESS_FLEET_STATE_HOST: "headless-cells-discovery" }), { targets: [{ host: "headless-cells-discovery", port: 8081 }], nodeMemoryBytes: null })
+  assert.deepEqual(runnerFleetConfig({ DEN_HEADLESS_FLEET_STATE_HOST: "headless-cells-discovery" }), { host: "celld", targets: [{ host: "headless-cells-discovery", port: 8081 }], nodeMemoryBytes: null })
   assert.deepEqual(runnerFleetConfig({ DEN_HEADLESS_FLEET_STATE_HOST: " a.internal:9000, 127.0.0.1 ", DEN_HEADLESS_FLEET_STATE_PORT: "8082", DEN_HEADLESS_FLEET_NODE_MEMORY_MB: "4096" }),
-    { targets: [{ host: "a.internal", port: 9000 }, { host: "127.0.0.1", port: 8082 }], nodeMemoryBytes: LIMIT })
+    { host: "celld", targets: [{ host: "a.internal", port: 9000 }, { host: "127.0.0.1", port: 8082 }], nodeMemoryBytes: LIMIT })
   for (const host of ["http://runner", "runner/state", "user@runner", "runner:80:90", "runner:99999", "runner:port", "-runner", "run ner"]) {
     assert.equal(runnerFleetConfig({ DEN_HEADLESS_FLEET_STATE_HOST: host }), null, host)
   }
