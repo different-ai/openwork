@@ -18,7 +18,7 @@ import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABIL
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, resolveSandboxRequirement, type AgentPermissionAction, type AgentPermissionRule } from "@openwork/types/den/agent-permissions-runtime";
 import { readSandboxSettings, readAppliedSandboxSettings, readSandboxRequirement, sandboxSettingsRevision, writeSandboxRequirement, type SandboxSettings } from "./sandbox-settings-store.js";
 import { readActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
-import { sandboxHostRequest, sandboxPromptHasHostFiles } from "./sandbox-host-guards.js";
+import { sandboxHostRequest, sandboxPromptNeedsHost } from "./sandbox-host-guards.js";
 
 export function agentPermissionRulesForActions(rules: readonly AgentPermissionRule[], actions: readonly AgentPermissionAction[]): AgentPermissionRule[] {
   return rules.filter((rule) => actions.includes(rule.action));
@@ -77,7 +77,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
 }
 
 export const SANDBOX_FRESHNESS_MS = 60_000;
-type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
+type SandboxAccess = { enabled: boolean; localSandboxToolchain?: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
   effectiveUseSandbox: boolean;
@@ -301,7 +301,7 @@ class ManagedDesktopPolicy {
     }
     if (engine && !["GET", "HEAD", "OPTIONS"].includes(request.method) && /\/session(?:\/|$)/.test(path) && request.body) {
       const value: unknown = await request.clone().json().catch(() => null);
-      if (sandboxPromptHasHostFiles(value)) await this.assertHostExecution();
+      if (sandboxPromptNeedsHost(value)) await this.assertHostExecution();
     }
     if (!DESKTOP_POLICY_ENFORCEMENT_ENABLED) return this.assertProviderUse(request, path, engine);
     const generation = this.generation;
@@ -542,8 +542,10 @@ class ManagedDesktopPolicy {
     try {
       let scope: string;
       let verifiedAt: number;
+      let developerTools = false;
       if (session) {
-        await this.readSandboxDesktopConfig(session, generation);
+        const policy = await this.readSandboxDesktopConfig(session, generation);
+        developerTools = policy.localSandboxToolchain === true;
         this.identityChanged(generation);
         verifiedAt = this.sandboxDesktopSentAt;
         scope = sessionKey(session);
@@ -552,7 +554,7 @@ class ManagedDesktopPolicy {
         scope = `signed-out:${await this.signedOutDenOrigin()}`;
         this.identityChanged(generation);
       }
-      const access = { ...this.sandboxAuthority(), enabled: !this.sandboxRulesRestrictive, scope };
+      const access = { ...this.sandboxAuthority(), enabled: !this.sandboxRulesRestrictive, scope, ...(developerTools && !this.sandboxRulesRestrictive ? { localSandboxToolchain: true } : {}) };
       this.sandboxVerification = "verified";
       this.sandboxRetryDelayMs = 0;
       this.sandboxRetryAt = 0;

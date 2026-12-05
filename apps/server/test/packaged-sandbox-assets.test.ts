@@ -45,6 +45,34 @@ test("a fresh home imports the bundled pinned image before guest creation withou
   assert.equal(loads(), 1);
 });
 
+test("the developer profile requires its own packaged image and imports the pinned manifest", async (t) => {
+  const { root, directory, sdk, loads } = await fixture(t);
+  const prepare = () => prepareSandboxGuestImage(sdk, root, "arm64", undefined, "developer");
+  await assert.rejects(prepare(), /developer\.oci\.tar/);
+  const archive = Buffer.from("developer OCI fixture");
+  const pin = sandboxImagePin("arm64", "developer");
+  assert.notEqual(pin.reference, sandboxImagePin("arm64").reference);
+  await writeFile(join(directory, "developer.oci.tar"), archive);
+  const metadata = { ...pin, arch: "arm64", archiveSha256: `sha256:${createHash("sha256").update(archive).digest("hex")}` };
+  await writeFile(join(directory, "developer-manifest.json"), JSON.stringify({ ...metadata, ...sandboxImagePin("arm64") }));
+  await assert.rejects(prepare(), /pinned platform image/);
+  assert.equal(loads(), 0);
+  await writeFile(join(directory, "developer-manifest.json"), JSON.stringify(metadata));
+  let imported = false;
+  sdk.Image.get = async reference => {
+    assert.equal(reference, pin.reference);
+    if (!imported) throw Object.assign(new Error("missing"), { code: "imageNotFound" });
+    return { manifestDigest: pin.manifestDigest };
+  };
+  sdk.Image.load = async (path, { tag }) => {
+    assert.equal(path, join(directory, "developer.oci.tar"));
+    assert.equal(tag, pin.reference);
+    imported = true;
+  };
+  assert.equal(await prepare(), pin.reference);
+  assert.equal(imported, true);
+});
+
 test("a missing packaged archive fails closed even with a warm image cache", async (t) => {
   const { root, directory, sdk, loads } = await fixture(t);
   await prepareSandboxGuestImage(sdk, root, "arm64");

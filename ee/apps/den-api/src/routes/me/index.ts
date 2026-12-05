@@ -657,6 +657,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         liveProviderSync: true,
         nativeAffordanceCodeMode: true,
         opencodeV2Only: features.opencodeV2Only,
+        ...(features.localSandboxToolchain ? { localSandboxToolchain: true } : {}),
         localProviderMirror: true,
         removeOpencodeZen: true,
         agentPermissions,
