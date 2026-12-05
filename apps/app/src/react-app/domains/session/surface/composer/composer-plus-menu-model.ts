@@ -72,6 +72,7 @@ export type PlusMenuInput = {
   commands: SlashCommandOption[];
   files: string[];
   recentIds: string[];
+  sections?: readonly PlusMenuSection[];
 };
 
 const QUERY_GROUP_LIMIT = 5;
@@ -153,7 +154,7 @@ function sectionCount(input: PlusMenuInput, section: PlusMenuSection): number {
 function browseGroup(input: PlusMenuInput): PlusMenuGroup {
   return {
     id: "browse",
-    items: PLUS_MENU_SECTIONS.map((section) => ({
+    items: (input.sections ?? PLUS_MENU_SECTIONS).map((section) => ({
       kind: "section",
       id: `section:${section}`,
       label: "",
