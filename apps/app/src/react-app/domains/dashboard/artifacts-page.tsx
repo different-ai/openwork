@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Blocks, ChevronRight, MessageSquare, Pin, PinOff, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
+import { ArrowLeft, Blocks, ChevronRight, MessageSquare, Pin, PinOff, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -17,10 +17,30 @@ import { useArtifactSurfaceActive } from "./retained-artifact-surface";
 import { pruneDashboardTiles, removeDashboardTileCache } from "./dashboard-tile-cache";
 import { artifactRows, groupArtifacts, readArtifactSelection, rememberArtifactSelection, selectedArtifact, type ArtifactRow } from "./artifacts-workspace";
 
+import type { ArtifactConversationState } from "./artifact-conversation";
+import { ArtifactCreateButton, ArtifactCreateNotice, artifactCreatePresentation } from "./artifact-create-controls";
+
+export type NewArtifactAction = {
+  create: CreateDashboardApp;
+  blocker: string | null;
+  state: ArtifactConversationState;
+  targetKey?: string | null;
+  clearObsoleteFailure?: () => void;
+};
+
+type ArtifactView = {
+  active: boolean;
+  targetKey: string | null | undefined;
+  blocker: string | null;
+  clearFailure?: () => void;
+  clearFailureAtBlock?: () => void;
+};
+
 const CREATE_ARTIFACT_PROMPT = "Create and save one live artifact that fetches fresh data with each viewer’s own connections whenever opened or refreshed. My artifact should ";
 
-export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTarget, active: routeActive = true }: {
+export function ArtifactsPage({ onCreateApp, newArtifact, fallbackEndpoints, headerActionsTarget, active: routeActive = true }: {
   onCreateApp: CreateDashboardApp;
+  newArtifact?: NewArtifactAction;
   active?: boolean;
   fallbackEndpoints?: DashboardLaunchEndpoint[];
   headerActionsTarget?: HTMLElement | null;
@@ -31,14 +51,24 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   const saved = useSavedApps();
   const cache = useQueryClient();
   const scope = built.cacheScopeKey;
-  const wasActive = useRef(active);
+  const artifactView = useRef<ArtifactView | null>(null);
+  const targetKey = newArtifact?.targetKey;
+  const blocker = newArtifact?.blocker ?? null;
+  const clearFailure = newArtifact?.clearObsoleteFailure;
   useEffect(() => {
-    if (active && !wasActive.current) {
+    const previous = artifactView.current;
+    const sameTarget = previous && targetKey && previous.targetKey === targetKey;
+    const clearFailureAtBlock = sameTarget && blocker
+      ? previous.blocker ? previous.clearFailureAtBlock : previous.clearFailure
+      : undefined;
+    artifactView.current = { active, targetKey, blocker, clearFailure, clearFailureAtBlock };
+    if (previous?.active && !active) previous.clearFailure?.();
+    if (sameTarget && previous.blocker && !blocker) previous.clearFailureAtBlock?.();
+    if (active && previous && !previous.active) {
       void cache.invalidateQueries({ queryKey: ["built-dashboard-apps", ...built.scope] });
       void cache.invalidateQueries({ queryKey: ["saved-apps", ...saved.scope] });
     }
-    wasActive.current = active;
-  }, [active, scope, cache]);
+  }, [active, scope, cache, targetKey, blocker, clearFailure]);
   const [selection, setSelection] = useState(() => ({ scope, id: readArtifactSelection(scope) }));
   const [showDetail, setShowDetail] = useState(true);
   const [search, setSearch] = useState("");
@@ -60,7 +90,14 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   useEffect(() => {
     if (built.ready) pruneDashboardTiles(built.cacheScopeKey, new Set(rows.map((row) => row.id)));
   }, [built.ready, built.cacheScopeKey, rows]);
-  const create = useMutation({ mutationFn: () => onCreateApp(CREATE_ARTIFACT_PROMPT) });
+  const legacyCreate = useMutation({ mutationFn: () => onCreateApp(CREATE_ARTIFACT_PROMPT), retry: false });
+  const createPresentation = artifactCreatePresentation(newArtifact?.state ?? "idle", newArtifact?.blocker ?? null,
+    !built.identityVerified || (!newArtifact && legacyCreate.isPending));
+  const createArtifact = () => {
+    if (createPresentation.disabled) return;
+    if (newArtifact) void newArtifact.create(CREATE_ARTIFACT_PROMPT).catch(() => undefined);
+    else legacyCreate.mutate();
+  };
   const discuss = useMutation({ mutationFn: ({ appId, title }: { appId: string; title: string }) => onCreateApp(
     `Work with the existing artifact “${title}” (artifact ID: ${appId}). Open this artifact; do not create a copy. If I request a change and have edit access, use read_app and update_app with this same artifact ID. My request is `,
   ) });
@@ -79,13 +116,14 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
       requestAnimationFrame(() => detailPane.current?.focus({ preventScroll: true }));
     }
   };
-  const controls = <Button size="sm" disabled={create.isPending || !built.identityVerified} onClick={() => create.mutate()}><Plus className="size-4" />New artifact</Button>;
+  const controls = <ArtifactCreateButton presentation={createPresentation} placement="header" onClick={createArtifact} />;
   const loading = built.identityVerified && built.query.isPending;
   const matching = groups.some((group) => group.rows.length > 0);
   return <div className="flex h-full min-h-0 flex-col" data-artifacts-workspace>
     {headerActionsTarget ? createPortal(controls, headerActionsTarget) : headerActionsTarget === undefined ? <div className="mb-5 flex justify-end">{controls}</div> : null}
     {discuss.isError ? <p role="alert" className="m-5 text-sm text-destructive">Could not open a conversation. Try Open in chat again.</p> : null}
-    {create.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not open a conversation. Try New artifact again.</p> : null}
+    <ArtifactCreateNotice presentation={createPresentation} />
+    {!newArtifact && legacyCreate.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not open a conversation. Try New artifact again.</p> : null}
     {built.query.isError || saved.query.isError ? <div className="mb-4 flex items-center gap-3"><p role="alert" className="text-sm">Some artifacts could not be loaded.</p><Button size="sm" variant="outline" onClick={() => { void built.query.refetch(); void saved.query.refetch(); }}>Try again</Button></div> : null}
     {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not update this pin. Try again.</p> : null}
     <div className="flex min-h-0 min-w-0 flex-1">
@@ -102,7 +140,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
             </li>)}
           </ul>
         </section> : null)}
-        {!loading && !matching ? <div className="py-12 text-center"><p className="text-sm text-muted-foreground">{rows.length ? "No artifacts match your search." : "No artifacts yet."}</p>{!rows.length ? <Button variant="ghost" size="sm" className="mt-3" disabled={create.isPending} onClick={() => create.mutate()}>Create an artifact</Button> : null}</div> : null}
+        {!loading && !matching ? <div className="py-12 text-center"><p className="text-sm text-muted-foreground">{rows.length ? "No artifacts match your search." : "No artifacts yet."}</p>{!rows.length ? <ArtifactCreateButton presentation={createPresentation} placement="empty" onClick={createArtifact} /> : null}</div> : null}
       </section>
       {selected ? <section ref={detailPane} tabIndex={-1} aria-label={`${selected.title} detail`} className={`min-h-0 min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:outline-ring ${showDetail ? "flex" : "hidden md:flex"}`}>
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-5 py-3">

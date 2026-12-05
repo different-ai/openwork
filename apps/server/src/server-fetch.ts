@@ -1,3 +1,5 @@
+import { SESSION_CREATE_ADMISSION_HEADER } from "./errors.js";
+
 type ExternalFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,6 +44,13 @@ export function loopbackFetch(
 
 export function transferResponseBody(response: Response): ReadableStream<Uint8Array> | null {
   return response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>()) ?? null;
+}
+
+export function sanitizeForwardedSessionCreateAdmission(response: Response) {
+  if (!response.headers.has(SESSION_CREATE_ADMISSION_HEADER)) return response;
+  const headers = new Headers(response.headers);
+  headers.delete(SESSION_CREATE_ADMISSION_HEADER);
+  return new Response(transferResponseBody(response), { status: response.status, statusText: response.statusText, headers });
 }
 
 export type RuntimeDiagnosticRuntimeFamily = "electron-node" | "node" | "bun" | "unknown";

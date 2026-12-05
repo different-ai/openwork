@@ -91,6 +91,9 @@ import {
   describeWorkspaceCreateError,
   createRouteSession,
   createRouteSessionOnEngine,
+  createRouteSessionAtEndpoint,
+  RouteSessionCreateNotAdmitted,
+  routeSessionEndpoint,
   deleteRouteSession,
   folderNameFromPath,
   getSessionStatus,
@@ -140,6 +143,11 @@ import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/s
 import { isRemoteSessionRouteId, remoteSessionRouteId } from "@/lib/remote-session-route";
 import { AppsPage } from "@/react-app/domains/apps/apps-page";
 import { DashboardPage } from "@/react-app/domains/dashboard/dashboard-page";
+import {
+  artifactConversationReadyEndpoint, artifactConversationTargetKey, artifactConversationTargetsOpenRoute,
+  checkArtifactConversationEngine, createArtifactConversation,
+  isSelectedArtifactConversation, sameArtifactConversationConnection, type ArtifactConversationState,
+} from "@/react-app/domains/dashboard/artifact-conversation";
 import { useDashboardDeploymentAvailability } from "@/react-app/domains/dashboard/dashboard-availability";
 import { useAutomationDeploymentEnabled } from "@/react-app/domains/automations/automation-availability";
 import { automationsStateChangedEvent } from "@/react-app/domains/automations/automation-events";
@@ -620,6 +628,7 @@ export function SessionRoute() {
     routeNotFoundMessage,
     endpointForWorkspace,
     endpointForSessionWorkspace,
+    refreshEngineRouting,
     refreshRouteState,
     reloadWorkspaceSessions,
     previewSessionArchive,
@@ -819,12 +828,20 @@ export function SessionRoute() {
     };
   }, []);
 
+  const [artifactRevision, setArtifactRevision] = useState(0);
+  const confirmArtifactRouteRef = useRef<(() => void) | null>(null);
+  const artifactSelectedSession = (sessionsByWorkspaceId[selectedWorkspaceId] ?? []).find((session) => session.id === selectedSessionId);
+  const artifactFocusRoute = useRef<{ workspaceId: string; sessionId: string | null } | null>(null);
   useEffect(() => {
+    confirmArtifactRouteRef.current?.();
+    if (artifactFocusRoute.current?.workspaceId === selectedWorkspaceId && artifactFocusRoute.current.sessionId === selectedSessionId) return;
+    artifactFocusRoute.current = { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId };
     setPaletteAccessibleTargets([]);
     if (selectedSessionId && !window.matchMedia("(pointer: coarse)").matches) {
       useComposerStateStore.setState({ pendingFocusSessionId: selectedSessionId });
     }
-  }, [selectedSessionId, selectedWorkspaceId]);
+  }, [selectedSessionId, selectedWorkspaceId, routeWorkspaceId, sessionDraftScope, retainedArtifactsScope, artifactSelectedSession,
+    opencodeBaseUrl, selectedWorkspaceServerToken, sessionReferenceInventories, artifactRevision]);
 
   const activeReloadBlockingSessions = useMemo(
     () =>
@@ -2654,6 +2671,7 @@ export function SessionRoute() {
     if (availableModel?.providerID && availableModel.modelID) useSessionModelStore.getState().setModel(sessionId, availableModel, variant);
   }, [local.prefs.defaultModel, local.prefs.modelVariant, modelProfileId, observedAutoStatus, autoChecking, orgConfiguredDefaultModel]);
 
+  const taskCreateErrorOwner = useRef<{ workspaceId: string; endpoint: ResolvedWorkspaceEndpoint; scope: string | null; message: string } | null>(null);
   const handleCreateTaskInWorkspaceWithOpenMode = useCallback(async (
     workspaceId: string,
     openAs: "primary" | "split",
@@ -2752,6 +2770,7 @@ export function SessionRoute() {
         return null;
       }
       const message = describeTaskCreateError(error);
+      taskCreateErrorOwner.current = { workspaceId, endpoint, scope: retainedArtifactsScope, message };
       setRouteError(message);
       setErrorsByWorkspaceId((current) => ({ ...current, [workspaceId]: message }));
       const failure = describeTaskCreateFailure(error, attempts);
@@ -2787,7 +2806,7 @@ export function SessionRoute() {
       }
       return null;
     }
-  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
+  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retainedArtifactsScope, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
 
   const handleCreateTaskInWorkspace = useCallback((workspaceId: string) => {
     openNewSessionDraft({ workspaceId }, navigate);
@@ -3927,6 +3946,130 @@ export function SessionRoute() {
     focusPromptSoon();
   };
 
+  const [artifactConversation] = useState(() => createArtifactConversation<Awaited<ReturnType<typeof createRouteSessionAtEndpoint>> & { workspacePath: string | undefined }>());
+  const refreshArtifactConversation = () => setArtifactRevision((revision) => revision + 1);
+  const artifactInputs = {
+    selectedWorkspaceId, routeWorkspaceId, selectedSessionId, sessionDraftScope, retainedArtifactsScope, loading, retryingWorkspaceIds,
+    endpointForWorkspace, endpointForSessionWorkspace, selectedWorkspaceEndpoint, opencodeBaseUrl,
+    clientReady: Boolean(opencodeClient), hasWorkspaceError: Boolean(selectedWorkspaceError),
+  };
+  const artifactInputsRef = useRef(artifactInputs);
+  artifactInputsRef.current = artifactInputs;
+  const artifactTarget = () => {
+    const current = artifactInputsRef.current;
+    const workspace = workspacesRef.current.find((item) => item.id === current.selectedWorkspaceId);
+    const endpoint = workspace ? current.endpointForWorkspace(workspace) : null;
+    const resolved = workspace ? current.endpointForSessionWorkspace(workspace) : null;
+    const rendered = current.selectedWorkspaceEndpoint && { ...current.selectedWorkspaceEndpoint, opencodeBaseUrl: current.opencodeBaseUrl };
+    const sessionEndpoint = artifactConversationReadyEndpoint(resolved, rendered, current.clientReady, current.hasWorkspaceError);
+    const key = current.retainedArtifactsScope && workspace ? artifactConversationTargetKey(current.retainedArtifactsScope, workspace.id) : null;
+    const pending = key ? artifactConversation.pendingFor(key) : undefined;
+    const workspacePath = workspace?.path?.trim() || undefined;
+    const blocker = taskCreateBlocker({
+      agentChat: false,
+      hasWorkspace: Boolean(workspace),
+      hasEndpointToken: Boolean(endpoint?.token),
+      refreshingWorkspaces: current.loading,
+      loadingSessionList: current.retryingWorkspaceIds.includes(current.selectedWorkspaceId),
+    });
+    return {
+      workspace, workspacePath, endpoint, sessionEndpoint, scope: current.sessionDraftScope, key,
+      blocker: blocker === "loading" ? "Loading workspace…" : blocker === "missing_workspace" ? "Select a workspace to create an artifact."
+        : blocker === "disconnected" || !endpoint ? "Workspace is disconnected. Reconnect to open a conversation."
+        : !current.sessionDraftScope || !key ? "Verifying your account before opening a conversation…"
+        : !sessionEndpoint ? "Loading workspace…"
+        : pending && (pending.workspacePath !== workspacePath || !sameArtifactConversationConnection(pending.endpoint, sessionEndpoint))
+          ? "Open the existing conversation from the sidebar, or return to its original workspace connection." : null,
+    };
+  };
+  const startArtifactConversation = async (prompt: string) => {
+    const target = artifactTarget();
+    const { workspace, workspacePath, endpoint, scope, key } = target;
+    if (!workspace || !endpoint || !scope || !key || target.blocker) return;
+    const previousTaskError = taskCreateErrorOwner.current;
+    const hasDraftConflict = (sessionId: string, starter: string) => {
+      const existing = getSessionDraft(scope, workspace.id, sessionId);
+      return !!existing && (existing.text !== starter || existing.mode !== "prompt" || Boolean(existing.queued?.length));
+    };
+    let preparedEndpoint: typeof endpoint | undefined;
+    await artifactConversation.start({
+      targetKey: key, blocker: target.blocker, prompt,
+      isCurrent: (created) => {
+        const current = artifactTarget();
+        const routed = created?.endpoint ?? preparedEndpoint;
+        if (!routed || current.key !== key || current.blocker || current.workspacePath !== workspacePath
+          || !sameArtifactConversationConnection(endpoint, current.endpoint)) return false;
+        if (created) {
+          const selection = artifactInputsRef.current;
+          return created.workspacePath === workspacePath
+            && sameArtifactConversationConnection(routed, current.sessionEndpoint)
+            && !artifactConversationTargetsOpenRoute({ ...selection, workspaceId: workspace.id, sessionId: created.session.id });
+        }
+        return checkArtifactConversationEngine(routed, current.sessionEndpoint, refreshEngineRouting);
+      },
+      onStateChange: refreshArtifactConversation,
+      notAdmitted: (error) => error instanceof RouteSessionCreateNotAdmitted,
+      prepare: async () => {
+        const routed = await routeSessionEndpoint(endpoint);
+        preparedEndpoint = routed;
+        return async () => {
+          const created = await createRouteSessionAtEndpoint(routed, workspacePath, undefined, { reportAdmissionRejection: true });
+          if (!created.session?.id) throw new Error("No conversation ID returned.");
+          return { ...created, workspacePath };
+        };
+      },
+      onCreated: () => captureAnalyticsEvent("task_created", { source: "new_task", workspace_type: workspace.workspaceType ?? "unknown" }),
+      hasDraftConflict: ({ session }, starter) => hasDraftConflict(session.id, starter),
+      saveDraft: ({ session }, starter) => hasDraftConflict(session.id, starter) ? "conflict"
+        : saveSessionDraft(scope, workspace.id, session.id, { text: starter, mode: "prompt" }).status,
+      open: ({ session, endpoint: sessionEndpoint }) => {
+        if (previousTaskError && taskCreateErrorOwner.current === previousTaskError
+          && previousTaskError.workspaceId === workspace.id && previousTaskError.scope === artifactInputsRef.current.retainedArtifactsScope
+          && sameArtifactConversationConnection(previousTaskError.endpoint, endpoint) && isTransientStartupError(previousTaskError.message)) {
+          setErrorsByWorkspaceId((current) => current[workspace.id] === previousTaskError.message
+            ? { ...current, [workspace.id]: null } : current);
+        }
+        seedCreatedSessionSnapshot(workspace.id, session);
+        applyWorkspaceDefaultToSession(session.id, sessionEndpoint);
+        useSessionAgentStore.getState().setAgent(session.id, newTaskAgent);
+        useComposerStateStore.setState({ pendingFocusSessionId: session.id });
+        rememberPendingCreatedSession(workspace.id, session.id);
+        setSessionsByWorkspaceId((current) => {
+          const next = { ...current, [workspace.id]: mergeWorkspaceRouteSession(current[workspace.id] ?? [], session) };
+          sessionsByWorkspaceIdRef.current = next;
+          return next;
+        });
+        setLegacySelectedWorkspaceId(workspace.id);
+        writeActiveWorkspaceId(workspace.id);
+        writeLastSessionFor(workspace.id, session.id);
+        navigateToWorkspaceSession(workspace.id, session.id);
+        toast.dismiss(taskCreateUnavailableToastId(workspace.id));
+        focusPromptSoon();
+        void refreshCloudProviderSync("new_chat");
+        void reloadWorkspaceSessions(workspace.id);
+      },
+    });
+  };
+  const selectedArtifactTarget = artifactTarget();
+  confirmArtifactRouteRef.current = () => {
+    const { key, workspace, workspacePath, sessionEndpoint } = artifactTarget();
+    if (!key || !workspace || !artifactSelectedSession) return;
+    if (artifactConversation.confirmOpened(key, (created) => created.workspacePath === workspacePath
+      && isSelectedArtifactConversation({
+        created, endpoint: sessionEndpoint, workspaceId: workspace.id, routeWorkspaceId,
+        selectedSession: artifactSelectedSession,
+        verified: isSessionReferenceCurrent({ workspaceId: workspace.id, sessionId: artifactSelectedSession.id }),
+      }))) refreshArtifactConversation();
+  };
+  const resetArtifactFailure = selectedArtifactTarget.key ? artifactConversation.failureResetFor(selectedArtifactTarget.key) : undefined;
+  const newArtifact = {
+    create: startArtifactConversation,
+    targetKey: selectedArtifactTarget.key,
+    blocker: selectedArtifactTarget.blocker,
+    state: selectedArtifactTarget.key ? artifactConversation.stateFor(selectedArtifactTarget.key) : "idle" satisfies ArtifactConversationState,
+    clearObsoleteFailure: resetArtifactFailure && (() => { if (resetArtifactFailure()) refreshArtifactConversation(); }),
+  };
+
   const composerImpressionRef = useOnboardingStep("composer", !effectiveLoading && !selectedSessionId && !activityRouteActive && !cloudWorkspaceMainContentTakeover);
 
   return (
@@ -4087,6 +4230,7 @@ export function SessionRoute() {
             active={dashboardRouteActive && !appsRouteActive}
             fallbackEndpoints={dashboardFallbackEndpoints}
             onCreateApp={startAppConversation}
+            newArtifact={newArtifact}
             headerActionsTarget={dashboardRouteActive && !appsRouteActive ? dashboardHeaderActionsTarget : null}
             onSignIn={() => handleOpenSettings("/settings/cloud-account")}
           />
@@ -4134,6 +4278,7 @@ export function SessionRoute() {
           <DashboardPage
             fallbackEndpoints={dashboardFallbackEndpoints}
             onCreateApp={startAppConversation}
+            newArtifact={newArtifact}
             headerActionsTarget={dashboardHeaderActionsTarget}
             onSignIn={() => handleOpenSettings("/settings/cloud-account")}
           />

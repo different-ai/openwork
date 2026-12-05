@@ -14,10 +14,11 @@ import { dashboardTileCacheScopeKey } from "./dashboard-tile-cache";
 import type { DashboardLaunchEndpoint } from "./mcp-app-tile";
 import type { CreateDashboardApp } from "./dashboard-apps";
 import { useSavedApps } from "../apps/use-apps";
-import { ArtifactsPage } from "./artifacts-page";
+import { ArtifactsPage, type NewArtifactAction } from "./artifacts-page";
 
-export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTarget, onSignIn, active = true }: {
+export function DashboardPage({ fallbackEndpoints, onCreateApp, newArtifact, headerActionsTarget, onSignIn, active = true }: {
   onCreateApp: CreateDashboardApp;
+  newArtifact?: NewArtifactAction;
   active?: boolean;
   onSignIn?: () => void;
   headerActionsTarget?: HTMLElement | null;
@@ -58,7 +59,7 @@ export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTar
       data-dashboard-cache-scope={cacheScopeKey}
     >
       {openworkServerClient ? <McpAppWarmSandbox client={openworkServerClient} /> : null}
-      <ArtifactsPage key={cacheScopeKey} active={active} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} headerActionsTarget={headerActionsTarget} />
+      <ArtifactsPage key={cacheScopeKey} active={active} onCreateApp={onCreateApp} newArtifact={newArtifact} fallbackEndpoints={fallbackEndpoints} headerActionsTarget={headerActionsTarget} />
     </div>
   );
 }
