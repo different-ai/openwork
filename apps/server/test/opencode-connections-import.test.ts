@@ -272,3 +272,51 @@ describe("the connection list after importing", () => {
     }
   });
 });
+
+describe("the Library connection list with the mcp.servers layout", () => {
+  test("lists each server under mcp.servers by its real name, not a connector named servers", async () => {
+    const root = await configDir({
+      "opencode.jsonc": JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        mcp: {
+          servers: {
+            my_server: {
+              type: "remote",
+              url: "https://mcp.example.com/mcp",
+              oauth: false,
+              headers: { Authorization: SECRET_HEADER },
+            },
+          },
+        },
+      }),
+    });
+    const globalDir = await configDir({});
+    const previous = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = globalDir;
+    try {
+      const items = await listMcpFromRuntimeSnapshot(root, { mcp: {} });
+      expect(items.map((item) => [item.name, item.source])).toEqual([["my_server", "config.project"]]);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = previous;
+    }
+  });
+
+  test("a server genuinely named servers is still listed once as servers", async () => {
+    const root = await configDir({
+      "opencode.jsonc": JSON.stringify({
+        mcp: { servers: { type: "local", command: ["servers-mcp"] } },
+      }),
+    });
+    const globalDir = await configDir({});
+    const previous = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = globalDir;
+    try {
+      const items = await listMcpFromRuntimeSnapshot(root, { mcp: {} });
+      expect(items.map((item) => [item.name, item.source])).toEqual([["servers", "config.project"]]);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = previous;
+    }
+  });
+});
