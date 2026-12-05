@@ -230,6 +230,13 @@ export const EXTERNAL_MCP_PRESETS_EXPANDED: readonly ExternalMcpPreset[] = [
     authType: "oauth",
   },
   {
+    presetId: "logbrew",
+    displayName: "LogBrew",
+    description: "Investigate errors, logs, slow traces, and product analytics. Sign in with your LogBrew account.",
+    url: "https://logbrew.co/mcp",
+    authType: "oauth",
+  },
+  {
     presetId: "lucid",
     displayName: "Lucid",
     description: "Open and update Lucidchart and Lucidspark documents. Sign in with your Lucid account.",
