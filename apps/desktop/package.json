@@ -54,7 +54,7 @@
     "electron-updater": "^6.3.9",
     "htmlparser2": "8.0.2",
     "jsonc-parser": "^3.2.1",
-    "minimatch": "^11.0.8",
+    "minimatch": "^11.0.10",
     "node-pty": "npm:@lydell/node-pty@1.2.0-beta.12",
     "undici": "6.29.1",
     "yaml": "^2.9.0",
