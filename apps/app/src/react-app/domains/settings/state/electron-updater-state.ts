@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
+import type { UpdatePolicyReadError } from "@openwork/types/desktop-ipc";
 import type { UpdateAttempt, UpdateCheckResult, UpdateTrigger } from "@openwork/product-analytics";
 import type { DenDesktopConfig } from "../../../../app/lib/den";
 import {
@@ -65,7 +66,7 @@ type UseElectronUpdaterStateOptions = {
 
 export type ElectronUpdaterEnvState = {
   appVersion: string | null;
-  updateEnv: { supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
+  updateEnv: { deferredInstall?: UpdatePolicyReadError | "interrupted"; policyReadError?: UpdatePolicyReadError; supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
 };
 
 export const ELECTRON_UPDATER_UNSUPPORTED_REASON = "Electron updater bridge is unavailable.";
@@ -100,8 +101,8 @@ export function resolveCheckedUpdateState(input: {
 
 type ElectronUpdaterEnvAction =
   | { type: "app-version"; appVersion: string | null }
-  | { type: "channel-state"; appVersion: string | null; managed: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason: string | null }
-  | { type: "policy-blocked"; pending: boolean; policySource?: "device" | "den" | null }
+  | { type: "channel-state"; appVersion: string | null; managed: boolean; deferredInstall?: UpdatePolicyReadError | "interrupted"; policyReadError?: UpdatePolicyReadError; pending?: boolean; policySource?: "device" | "den" | null; reason: string | null }
+  | { type: "policy-blocked"; pending: boolean; policyReadError?: UpdatePolicyReadError; policySource?: "device" | "den" | null }
   | { type: "unsupported"; reason: string };
 
 function electronUpdaterEnvReducer(
@@ -112,22 +113,23 @@ function electronUpdaterEnvReducer(
     case "app-version":
       return { ...state, appVersion: action.appVersion };
     case "channel-state":
-      if (action.managed || action.pending) {
+      if (action.managed || action.pending || action.policyReadError) {
         return {
           appVersion: action.appVersion,
-          updateEnv: { supported: false, managed: action.managed, pending: action.pending, policySource: action.policySource, reason: action.reason },
+          updateEnv: { supported: false, managed: action.managed, policyReadError: action.policyReadError, pending: action.pending, policySource: action.policySource, reason: action.reason },
         };
       }
       return {
         appVersion: action.appVersion,
-        updateEnv: state.updateEnv?.managed || state.updateEnv?.pending ? null : state.updateEnv,
+        updateEnv: action.deferredInstall ? { deferredInstall: action.deferredInstall }
+          : state.updateEnv?.managed || state.updateEnv?.pending || state.updateEnv?.policyReadError ? null : state.updateEnv,
       };
     case "policy-blocked":
       return {
         ...state,
-        updateEnv: { ...state.updateEnv, supported: false, managed: !action.pending, pending: action.pending,
+        updateEnv: { ...state.updateEnv, supported: false, managed: !action.pending && !action.policyReadError, policyReadError: action.policyReadError, pending: action.pending,
           policySource: action.policySource ?? state.updateEnv?.policySource,
-          reason: action.pending ? null : t("settings.updates_managed_by_it") },
+          reason: action.pending || action.policyReadError ? null : t("settings.updates_managed_by_it") },
       };
     case "unsupported":
       return {
@@ -215,13 +217,22 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
   const desktopConfigRef = useRef(desktopConfig);
   desktopConfigRef.current = desktopConfig;
   const updatesManagedRef = useRef(false);
-  updatesManagedRef.current = updateEnv?.managed === true || updateEnv?.pending === true;
+  updatesManagedRef.current = updateEnv?.managed === true || updateEnv?.pending === true || Boolean(updateEnv?.policyReadError);
+  const policyReadFailedRef = useRef(false);
+  const retryPolicyRef = useRef<(() => void) | null>(null);
   const policyReleaseChannel = resolveDesktopUpdateChannel(
     releaseChannel,
     desktopConfig,
   );
 
-  const applyManagedUpdates = useCallback((policy?: { pending?: boolean; reason?: string | null; policySource?: "device" | "den" | null }) => {
+  const applyManagedUpdates = useCallback((policy?: { policyReadError?: UpdatePolicyReadError; pending?: boolean; reason?: string | null; policySource?: "device" | "den" | null }) => {
+    if (policy?.policyReadError) {
+      policyReadFailedRef.current = true;
+      if (policy.policyReadError === "timeout") retryPolicyRef.current?.();
+      if (updateStatusRef.current?.state !== "ready") setUpdateStatus(null);
+      dispatchEnvState({ type: "policy-blocked", policyReadError: policy.policyReadError, pending: false, policySource: null });
+      return;
+    }
     stagedUpdateRevisionRef.current += 1;
     checkRequestRef.current += 1;
     readyCheckInFlightRef.current = null;
@@ -285,46 +296,31 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       return;
     }
     let cancelled = false;
-    const refreshChannel = () => void bridge
-      .getChannel?.()
-      .then(async (state) => {
-        if (cancelled) return;
-        if (state.managed || state.pending) {
-          dispatchEnvState({
-            type: "channel-state",
-            appVersion: state.currentVersion ?? null,
-            managed: state.managed === true,
-            pending: state.pending,
-            policySource: state.policySource,
-            reason: state.managed ? t("settings.updates_managed_by_it") : null,
-          });
-          stagedUpdateRevisionRef.current += 1;
-          checkRequestRef.current += 1;
-          readyCheckInFlightRef.current = null;
-          readyCheckCooldownRef.current = 0;
-          availableReleaseChannelRef.current = null;
-          downloadedReleaseChannelRef.current = null;
-          updateStatusRef.current = null;
-          setUpdateStatus(null);
-          return;
-        }
-        dispatchEnvState({
-          type: "channel-state",
-          appVersion: state.currentVersion ?? null,
-          managed: false,
-          reason: null,
-        });
-        if (state.channel && state.channel !== policyReleaseChannel && bridge.setChannel) {
-          const nextState = await bridge.setChannel(policyReleaseChannel);
+    let retryTimer: number | undefined;
+    let retryUsed = false;
+    let inFlight = false;
+    const refreshChannel = () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      void bridge
+        .getChannel?.()
+        .then(async (state) => {
           if (cancelled) return;
-          if (nextState.managed || nextState.pending) {
+          updateAnalytics.observePolicyRead(state);
+          if (state.policyReadError) {
+            dispatchEnvState({ type: "app-version", appVersion: state.currentVersion ?? null });
+            applyManagedUpdates(state);
+            return;
+          }
+          retryUsed = false;
+          if (state.managed || state.pending) {
             dispatchEnvState({
               type: "channel-state",
-              appVersion: nextState.currentVersion ?? null,
-              managed: nextState.managed === true,
-              pending: nextState.pending,
-              policySource: nextState.policySource,
-              reason: nextState.managed ? t("settings.updates_managed_by_it") : null,
+              appVersion: state.currentVersion ?? null,
+              managed: state.managed === true,
+              pending: state.pending,
+              policySource: state.policySource,
+              reason: state.managed ? t("settings.updates_managed_by_it") : null,
             });
             stagedUpdateRevisionRef.current += 1;
             checkRequestRef.current += 1;
@@ -336,24 +332,73 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
             setUpdateStatus(null);
             return;
           }
-          dispatchEnvState({ type: "app-version", appVersion: nextState.currentVersion ?? null });
-          if (nextState.channel && nextState.channel !== policyReleaseChannel) {
-            onReleaseChannelChange(nextState.channel);
+          if (policyReadFailedRef.current) {
+            policyReadFailedRef.current = false;
+            autoCheckKeyRef.current = null;
+            if (state.stagedVersion && state.channel === policyReleaseChannel) {
+              downloadedReleaseChannelRef.current = state.channel;
+              setUpdateStatus({ state: "ready", version: state.stagedVersion });
+            } else {
+              downloadedReleaseChannelRef.current = null;
+              setUpdateStatus(null);
+            }
           }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON });
-        }
-      });
+          dispatchEnvState({
+            type: "channel-state",
+            appVersion: state.currentVersion ?? null,
+            managed: false,
+            deferredInstall: state.deferredInstall,
+            reason: null,
+          });
+          if (state.channel && state.channel !== policyReleaseChannel && bridge.setChannel) {
+            const nextState = await bridge.setChannel(policyReleaseChannel);
+            if (cancelled) return;
+            if (nextState.policyReadError) { applyManagedUpdates(nextState); return; }
+            if (nextState.managed || nextState.pending) {
+              dispatchEnvState({
+                type: "channel-state",
+                appVersion: nextState.currentVersion ?? null,
+                managed: nextState.managed === true,
+                pending: nextState.pending,
+                policySource: nextState.policySource,
+                reason: nextState.managed ? t("settings.updates_managed_by_it") : null,
+              });
+              stagedUpdateRevisionRef.current += 1;
+              checkRequestRef.current += 1;
+              readyCheckInFlightRef.current = null;
+              readyCheckCooldownRef.current = 0;
+              availableReleaseChannelRef.current = null;
+              downloadedReleaseChannelRef.current = null;
+              updateStatusRef.current = null;
+              setUpdateStatus(null);
+              return;
+            }
+            dispatchEnvState({ type: "app-version", appVersion: nextState.currentVersion ?? null });
+            if (nextState.channel && nextState.channel !== policyReleaseChannel) {
+              onReleaseChannelChange(nextState.channel);
+            }
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON });
+          }
+        }).finally(() => { inFlight = false; });
+    };
+    retryPolicyRef.current = () => {
+      if (retryUsed || cancelled) return;
+      retryUsed = true;
+      retryTimer = window.setTimeout(refreshChannel, 1_000);
+    };
     refreshChannel();
     const timer = window.setInterval(refreshChannel, 30_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      window.clearTimeout(retryTimer);
+      retryPolicyRef.current = null;
     };
-  }, [desktopConfig?.desktopUpdatePolicy?.mode, onReleaseChannelChange, policyReleaseChannel]);
+  }, [applyManagedUpdates, desktopConfig?.desktopUpdatePolicy?.mode, onReleaseChannelChange, policyReleaseChannel]);
 
   const downloadUpdate = useCallback(async (channelOverride?: ReleaseChannel, trigger: UpdateTrigger = "manual", offeredVersion?: string | null) => {
     if (updatesManagedRef.current) return;
@@ -447,7 +492,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       if (result?.ok) updateAnalytics.staged(appVersion, attempt, result, downloadTarget);
       else updateAnalytics.failed(appVersion, "download", attempt, result);
       if (!isCurrentReleaseChannel()) return;
-      if (result?.managed || result?.pending || result?.reason === "managed" || result?.reason === "policy-pending") {
+      if (result?.policyReadError || result?.managed || result?.pending || result?.reason === "managed" || result?.reason === "policy-pending") {
         applyManagedUpdates(result);
         return;
       }
@@ -556,7 +601,11 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       if (manual && activeReleaseChannel === "stable") {
         const channelState = await bridge.getChannel?.();
         if (!isCurrentRequest()) return;
-        if (channelState?.managed || channelState?.pending) {
+        if (channelState?.policyReadError || channelState?.managed || channelState?.pending) {
+          if (channelState.policyReadError) {
+            reported = true;
+            updateAnalytics.checkFailed(currentVersion, attempt, channelState);
+          }
           applyManagedUpdates(channelState);
           return;
         }
@@ -610,8 +659,12 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         }
         return;
       }
-      if (result.managed || result.pending || result.reason === "managed" || result.reason === "policy-pending") {
+      if (result.policyReadError || result.managed || result.pending || result.reason === "managed" || result.reason === "policy-pending") {
         dispatchEnvState({ type: "app-version", appVersion: result.currentVersion ?? appVersion });
+        if (result.policyReadError) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, result, { target: targetVersion });
+        }
         applyManagedUpdates(result);
         return;
       }
@@ -641,7 +694,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           result = await bridge.check(checkedReleaseChannel, targetVersion);
           if (!isCurrentRequest()) return;
           currentVersion = result.currentVersion ?? currentVersion;
-          if (result.managed || result.pending || result.reason === "managed" || result.reason === "policy-pending") {
+          if (result.policyReadError || result.managed || result.pending || result.reason === "managed" || result.reason === "policy-pending") {
             dispatchEnvState({ type: "app-version", appVersion: result.currentVersion ?? appVersion });
             applyManagedUpdates(result);
             return;
@@ -736,7 +789,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     isCurrentRequest: () => boolean,
     attempt: UpdateAttempt,
   ): Promise<
-    | { policy: { pending?: boolean; reason?: string; policySource?: "device" | "den" | null } }
+    | { policy: { policyReadError?: UpdatePolicyReadError; pending?: boolean; reason?: string; policySource?: "device" | "den" | null } }
     | { lost: true }
     | { lost: false; newest: boolean; candidate?: NonNullable<Exclude<SettingsUpdateStatus, null>["candidate"]> }
     | null
@@ -755,7 +808,13 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       if (channel === "stable") {
         const channelState = await bridge.getChannel?.();
         if (!isCurrentRequest()) return null;
-        if (channelState?.managed || channelState?.pending) return { policy: channelState };
+        if (channelState?.policyReadError || channelState?.managed || channelState?.pending) {
+          if (channelState.policyReadError) {
+            reported = true;
+            updateAnalytics.checkFailed(currentVersion, attempt, channelState);
+          }
+          return { policy: channelState };
+        }
         currentVersion = channelState?.currentVersion ?? appVersion;
         if (!currentVersion) {
           reported = true;
@@ -774,7 +833,13 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const result = await bridge.check(channel, targetVersion, { preserveStaged: true });
       if (!isCurrentRequest()) return null;
       currentVersion = result.currentVersion ?? currentVersion;
-      if (result.managed || result.pending || result.reason === "managed" || result.reason === "policy-pending") return { policy: result };
+      if (result.policyReadError || result.managed || result.pending || result.reason === "managed" || result.reason === "policy-pending") {
+        if (result.policyReadError) {
+          reported = true;
+          updateAnalytics.checkFailed(currentVersion, attempt, result, { target: targetVersion });
+        }
+        return { policy: result };
+      }
       const lost = !stagedVersion || result.stagedVersion !== stagedVersion;
       if (result.reason || lost) {
         reported = true;
@@ -997,7 +1062,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
   const updateCheckRequestedAt = useUpdateCheckRequestStore((state) => state.requestedAt);
   useEffect(() => {
     if (updateCheckRequestedAt == null) return;
-    if (updateEnv?.managed || updateEnv?.pending) {
+    if (updateEnv?.managed || updateEnv?.pending || updateEnv?.policyReadError) {
       useUpdateCheckRequestStore.getState().clearUpdateCheckRequest();
       return;
     }
@@ -1063,7 +1128,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const result = await bridge.installAndRestart();
       if (!result?.ok) updateAnalytics.failed(appVersion, "install", attempt, result);
       if (!isCurrentReleaseChannel()) return;
-      if (result?.managed || result?.pending || result?.reason === "managed" || result?.reason === "policy-pending") {
+      if (result?.policyReadError || result?.managed || result?.pending || result?.reason === "managed" || result?.reason === "policy-pending") {
         applyManagedUpdates(result);
         return;
       }
@@ -1126,7 +1191,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         if (!bridge?.setChannel) return;
         const state = await bridge.setChannel(allowedReleaseChannel);
         if (releaseChannelRequestRef.current !== requestId) return;
-        if (state.managed || state.pending) {
+        if (state.policyReadError || state.managed || state.pending) {
           applyManagedUpdates(state);
           return;
         }

@@ -75,7 +75,7 @@ export function DesktopUpdateButton() {
   const status = updater?.updateStatus;
   const restarting = updater?.restartPending;
   const downloading = restarting && status?.state === "downloading";
-  if (!updater || updater.updateEnv?.managed || updater.updateEnv?.pending || (!downloading && status?.state !== "ready")) return null;
+  if (!updater || updater.updateEnv?.managed || updater.updateEnv?.pending || updater.updateEnv?.policyReadError || (!downloading && status?.state !== "ready")) return null;
   const progress = downloading && status.totalBytes && status.totalBytes > 0
     ? Math.max(0, Math.min(100, Math.round(100 * (status.downloadedBytes ?? 0) / status.totalBytes)))
     : null;
