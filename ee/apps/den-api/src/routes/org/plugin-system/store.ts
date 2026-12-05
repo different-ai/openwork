@@ -65,6 +65,7 @@ import {
 } from "./github-discovery.js"
 import { planConnectorImportedResourceCleanup, uniqueIds } from "./connector-cleanup.js"
 import { assignDefaultExternalKey, setExternalKey, type KeyedItem } from "./external-keys.js"
+import { isDuplicateEntry } from "../declarative.js"
 import {
   DEFAULT_OPENWORK_MARKETPLACE_DESCRIPTION,
   DEFAULT_OPENWORK_MARKETPLACE_LOGO_URL,
@@ -7521,6 +7522,50 @@ async function ensureDiscoveryMarketplace(input: { context: PluginArchActorConte
   })
 }
 
+async function findDiscoveryMappingRow(input: {
+  connectorTargetId: ConnectorTargetId
+  objectType: ConnectorMappingRow["objectType"]
+  selector: string
+}) {
+  // Match the connector_mapping_target_selector_object_type unique index exactly.
+  const rows = await withPrimaryReads(() => db
+    .select()
+    .from(ConnectorMappingTable)
+    .where(and(
+      eq(ConnectorMappingTable.connectorTargetId, input.connectorTargetId),
+      eq(ConnectorMappingTable.objectType, input.objectType),
+      eq(ConnectorMappingTable.selector, input.selector),
+    ))
+    .limit(1))
+  return rows[0] ?? null
+}
+
+async function reuseDiscoveryMapping(input: {
+  context: PluginArchActorContext
+  existing: ConnectorMappingRow
+  pluginId: PluginId
+}) {
+  const { existing } = input
+  if (existing.pluginId === input.pluginId && existing.mappingKind === "path" && existing.autoAddToPlugin) {
+    return serializeConnectorMapping(existing)
+  }
+  await ensureEditablePlugin(input.context, input.pluginId)
+  const updatedAt = new Date()
+  await db.update(ConnectorMappingTable).set({
+    autoAddToPlugin: true,
+    mappingKind: "path",
+    pluginId: input.pluginId,
+    updatedAt,
+  }).where(eq(ConnectorMappingTable.id, existing.id))
+  return serializeConnectorMapping({
+    ...existing,
+    autoAddToPlugin: true,
+    mappingKind: "path",
+    pluginId: input.pluginId,
+    updatedAt,
+  })
+}
+
 async function ensureDiscoveryMapping(input: {
   connectorTargetId: ConnectorTargetId
   context: PluginArchActorContext
@@ -7528,34 +7573,32 @@ async function ensureDiscoveryMapping(input: {
   pluginId: PluginId
   selector: string
 }) {
-  const existing = await db
-    .select()
-    .from(ConnectorMappingTable)
-    .where(and(
-      eq(ConnectorMappingTable.connectorTargetId, input.connectorTargetId),
-      eq(ConnectorMappingTable.mappingKind, "path"),
-      eq(ConnectorMappingTable.objectType, input.objectType),
-      eq(ConnectorMappingTable.pluginId, input.pluginId),
-      eq(ConnectorMappingTable.selector, input.selector),
-    ))
-    .limit(1)
-
-  if (existing[0]) {
-    return serializeConnectorMapping(existing[0])
+  const selector = input.selector.trim()
+  const lookup = { connectorTargetId: input.connectorTargetId, objectType: input.objectType, selector }
+  const existing = await findDiscoveryMappingRow(lookup)
+  if (existing) {
+    return reuseDiscoveryMapping({ context: input.context, existing, pluginId: input.pluginId })
   }
 
-  return createConnectorMapping({
-    autoAddToPlugin: true,
-    config: {
-      discoverySourceKind: input.objectType,
-    },
-    connectorTargetId: input.connectorTargetId,
-    context: input.context,
-    mappingKind: "path",
-    objectType: input.objectType,
-    pluginId: input.pluginId,
-    selector: input.selector,
-  })
+  try {
+    return await createConnectorMapping({
+      autoAddToPlugin: true,
+      config: {
+        discoverySourceKind: input.objectType,
+      },
+      connectorTargetId: input.connectorTargetId,
+      context: input.context,
+      mappingKind: "path",
+      objectType: input.objectType,
+      pluginId: input.pluginId,
+      selector,
+    })
+  } catch (error) {
+    if (!isDuplicateEntry(error)) throw error
+    const concurrent = await findDiscoveryMappingRow(lookup)
+    if (!concurrent) throw error
+    return reuseDiscoveryMapping({ context: input.context, existing: concurrent, pluginId: input.pluginId })
+  }
 }
 
 export async function createGithubConnectorAccount(input: { context: PluginArchActorContext; installationId: number }) {
