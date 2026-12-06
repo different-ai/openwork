@@ -28,6 +28,7 @@
     "test:scoped-model-access": "tsx --test scripts/scoped-model-access.test.ts scripts/scoped-model-pin.test.ts scripts/owner-fenced-read.test.ts",
     "test:steps": "tsx --test scripts/steps.test.ts scripts/steps-scoped-model.test.ts",
     "test:checkpoints": "tsx --test scripts/checkpoints.test.ts",
+    "test:trace": "tsx --test scripts/trace-journal.test.ts scripts/trace-model-observer.test.ts scripts/trace-route.test.ts scripts/trace-runner.test.ts scripts/trace-summary.test.ts scripts/trace-trajectory.test.ts scripts/trace-replay.test.ts",
     "test:event-socket": "tsx --conditions=development --test scripts/event-socket.test.ts",
     "test:session-cells": "tsx --test scripts/session-cells.test.ts",
     "test:saved-files": "tsx --test scripts/saved-file-reading.test.ts"
