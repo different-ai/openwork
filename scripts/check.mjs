@@ -82,6 +82,11 @@ export const CHECKS = [
     fix: "Fix the secret isolation, approval or redaction regression above before enabling browser secret handles or private values.",
   },
   {
+    name: "computer-focus-recovery",
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--conditions=development", "--test", "test/computer-focus-recovery.test.ts"],
+    fix: "Keep desktop focus recovery bounded and preserve interrupted-input safety in real tool descriptions and results.",
+  },
+  {
     name: "computer-local-diagnostics",
     command: ["node", "--conditions=development", "--test", "apps/desktop/electron/computer-local-diagnostics.test.mjs"],
     fix: "Fix the computer-use log regression above; never let a helper line that is not a declared event reach the file.",
@@ -138,6 +143,11 @@ export const CHECKS = [
     command: ["pnpm", "--dir", "evals", "lint:specs"],
     requires: "evals/node_modules",
     fix: "Follow the rule named above; `write-a-spec` explains the spec layers.",
+  },
+  {
+    name: "repository-policy",
+    command: ["node", "--test", "scripts/check.test.mjs"],
+    fix: "Remove tracked generated contracts or competing lockfiles, and pin packageManager to an exact pnpm version.",
   },
 ];
 

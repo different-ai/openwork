@@ -43,9 +43,11 @@ test("computer_open defaults to control and offers the narrower modes only when 
   expect(description).toContain("never ask them to watch or step away");
   // The person answers in the chat; the turn does not end on a request to reply.
   expect(description).toContain("ask them in this chat with the question tool");
-  // The person's own input pauses a step; it is never a reason to hand the task back.
+  // Brief input pauses are normal; persistent focus failures need a bounded handoff.
   expect(description).toContain("only pause a step until they are idle");
-  expect(description).toContain("never a reason to stop or ask them");
+  expect(description).not.toContain("never a reason to stop or ask them");
+  expect(description).toContain("at most two fresh observations");
+  expect(description).toContain("one specific handoff");
 });
 
 test("a task across apps is split into app agents that pass files by path", async () => {
