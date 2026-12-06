@@ -332,6 +332,10 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       </div>
       <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText} focusRequest={starterSelection}
         onSend={submit} disabled={disabled} sending={false}
+        onStop={running ? async () => {
+          await runtime.client.stopPersonalAgentThread(runtime.organizationId, agentId);
+          await queryClient.invalidateQueries({ queryKey });
+        } : undefined}
         onApprovalAllowed={continueAfterApproval}
         conversationMentions={conversationMentions}
         notice={<>
