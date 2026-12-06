@@ -2,7 +2,7 @@ import { inferenceBearerKey } from "@openwork-ee/utils/inference-bearer-key"
 import { createMiddleware } from "hono/factory"
 import type { findActiveInferenceKey as findActiveInferenceKeyFn } from "../keys.js"
 import type { GatewayContext } from "./gateway-auth.js"
-import { buildRequestId } from "../relay.js"
+import { requestOutcome } from "../request-outcome.js"
 
 export type InferenceKeyRow = NonNullable<Awaited<ReturnType<typeof findActiveInferenceKeyFn>>>
 
@@ -32,7 +32,6 @@ export function readOpenWorkKey(request: Request) {
     return value === null ? [] : [value.trim()]
   })
   if (auth !== null) candidates.push(/^Bearer\s+(\S+)$/i.exec(auth)?.[1] ?? "")
-  // Google SDK query auth carries the OpenWork key, never an upstream key.
   candidates.push(...new URL(request.url).searchParams.getAll("key"))
   if (candidates.some((value) => !value || /[\s,]/.test(value)) || new Set(candidates).size > 1) {
     throw new Error("ambiguous_api_key")
@@ -48,7 +47,7 @@ export function readInferenceBearerKey(request: Request) {
 
 export function inferenceAuth(dependencies: InferenceAuthDependencies) {
   return createMiddleware<InferenceAuthEnv>(async (c, next) => {
-    const requestId = buildRequestId()
+    const requestId = requestOutcome(c.req.raw).id
     c.set("openworkRequestId", requestId)
     c.header("x-openwork-request-id", requestId)
     let bearerKey

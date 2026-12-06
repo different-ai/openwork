@@ -1,0 +1,101 @@
+// A popped-out browser is a real window of the app that stays in view: the
+// person moves, resizes, minimizes and full-screens it like any other, and it
+// stays above other windows, so bringing OpenWork forward never buries it. The
+// renderer opens an empty same-origin window by name and draws the tabs and
+// toolbar into it; the browser panel moves the live page in below them. This
+// module decides which window.open requests get that treatment, and applies the
+// same local about:blank portal lockdown for the computer watch pop-out window.
+
+export const FLOATING_VIEW_PREFIX = "openwork-floating-";
+// Must match COMPUTER_POPOUT_PREFIX in the app's computer-popout.ts.
+export const COMPUTER_POPOUT_NAME = /^openwork-computer-view-\d+$/;
+
+function localPortalPopoutWebPreferences(extra = {}) {
+  return {
+    // No preload: the window has no bridge of its own; the opener owns it.
+    // Match the unsandboxed opener solely for allowlisted about:blank React
+    // portal pop-outs (Electron 45 isolates sandbox-mismatched window.open
+    // children and returns null). Navigation, redirects, and nested popups stay
+    // denied; remote content never loads in this document.
+    preload: undefined,
+    sandbox: false,
+    contextIsolation: true,
+    nodeIntegration: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    ...extra,
+  };
+}
+
+/**
+ * BrowserWindow options for a popped-out browser, or null when the request is
+ * not one. Only an empty page under the reserved name qualifies: the renderer
+ * draws its toolbar itself, so no page ever loads in the window's own document.
+ * @returns {import("electron").BrowserWindowConstructorOptions | null}
+ */
+export function floatingViewWindowOptions({ url, frameName, dark = false, platform = process.platform }) {
+  if (url !== "about:blank" || typeof frameName !== "string" || !frameName.startsWith(FLOATING_VIEW_PREFIX)) return null;
+  return {
+    show: false,
+    // The tab strip sits in the title bar, with the same controls as the app window.
+    ...(platform === "darwin"
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 18 } }
+      : { titleBarStyle: "hidden", titleBarOverlay: { height: 40 } }),
+    minWidth: 480,
+    minHeight: 320,
+    // The app's --background, so the window never flashes before styles arrive.
+    backgroundColor: dark ? "#111113" : "#fcfcfd",
+    webPreferences: localPortalPopoutWebPreferences({
+      backgroundThrottling: false,
+    }),
+  };
+}
+
+/**
+ * BrowserWindow options for the popped-out computer watch view, or null when
+ * the request is not one. Only an empty page under the reserved name qualifies.
+ * @returns {import("electron").BrowserWindowConstructorOptions | null}
+ */
+export function computerPopoutWindowOptions({ url, frameName }) {
+  if (url !== "about:blank" || typeof frameName !== "string" || !COMPUTER_POPOUT_NAME.test(frameName)) return null;
+  return {
+    title: "Computer",
+    frame: false,
+    alwaysOnTop: true,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    minWidth: 280,
+    minHeight: 200,
+    webPreferences: localPortalPopoutWebPreferences(),
+  };
+}
+
+function lockDownLocalPopoutWebContents(webContents) {
+  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.on("will-navigate", (event) => event.preventDefault());
+  webContents.on("will-frame-navigate", (event) => event.preventDefault());
+  webContents.on("will-redirect", (event) => event.preventDefault());
+}
+
+/**
+ * Shows a new window above other apps and on every Space, without taking focus:
+ * reopening one with its conversation must not steal the keyboard.
+ */
+export function attachFloatingViewWindow(child) {
+  child.setAlwaysOnTop(true, "floating");
+  // Without skipTransformProcessType, Electron hides the app's Dock icon to float over full screen.
+  child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  lockDownLocalPopoutWebContents(child.webContents);
+  child.showInactive();
+}
+
+/**
+ * Configures the popped-out computer watch window so it stays above other apps
+ * and never navigates or spawns child windows.
+ */
+export function attachComputerPopoutWindow(child) {
+  child.setAlwaysOnTop(true, "floating");
+  lockDownLocalPopoutWebContents(child.webContents);
+}

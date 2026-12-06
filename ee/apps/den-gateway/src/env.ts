@@ -8,6 +8,7 @@ const EnvSchema = z.object({
   DEN_GATEWAY_VERSION: z.string().optional(),
   RENDER_GIT_COMMIT: z.string().optional(),
   DEN_GATEWAY_WEB_ROOT: z.string().optional(),
+  DEN_GATEWAY_DEN_WEB_URL: z.string().optional(),
   DEN_GATEWAY_RESOLVE_TTL_MS: z.string().optional(),
   DEN_GATEWAY_UPSTREAM_CONNECT_TIMEOUT_MS: z.string().optional(),
   DEN_GATEWAY_LOG_REQUESTS: z.string().optional(),
@@ -20,7 +21,6 @@ function optionalString(value: string | undefined) {
   return trimmed ? trimmed : undefined
 }
 
-// GH Actions builds pass DEN_GATEWAY_VERSION; Render repo builds rely on RENDER_GIT_COMMIT.
 export function resolveGatewayBuildVersion(input: { denGatewayVersion?: string; renderGitCommit?: string }): string | undefined {
   return optionalString(input.denGatewayVersion) ?? optionalString(input.renderGitCommit)
 }
@@ -56,6 +56,11 @@ function normalizeHttpBaseUrl(envName: string, value: string) {
   return value.replace(/\/+$/, "")
 }
 
+function optionalHttpBaseUrl(envName: string, value: string | undefined) {
+  const trimmed = optionalString(value)
+  return trimmed ? normalizeHttpBaseUrl(envName, trimmed) : undefined
+}
+
 function parseBoolean(value: string | undefined, fallback: boolean) {
   const normalized = value?.trim().toLowerCase()
   if (!normalized) {
@@ -79,6 +84,7 @@ export const env = {
     renderGitCommit: parsed.RENDER_GIT_COMMIT,
   }),
   webRoot: optionalString(parsed.DEN_GATEWAY_WEB_ROOT),
+  denWebUrl: optionalHttpBaseUrl("DEN_GATEWAY_DEN_WEB_URL", parsed.DEN_GATEWAY_DEN_WEB_URL),
   resolveTtlMs: parsePositiveInteger("DEN_GATEWAY_RESOLVE_TTL_MS", parsed.DEN_GATEWAY_RESOLVE_TTL_MS, 15_000),
   upstreamConnectTimeoutMs: parsePositiveInteger(
     "DEN_GATEWAY_UPSTREAM_CONNECT_TIMEOUT_MS",

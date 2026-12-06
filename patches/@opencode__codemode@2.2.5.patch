@@ -1,0 +1,247 @@
+diff --git a/dist/interpreter/objects.js b/dist/interpreter/objects.js
+index 702a490bb177561d76fc3e9fff2758be3489ef44..c3c643d3db8cb5701dfaaf8ed762d1c06e8fbd1e 100644
+--- a/dist/interpreter/objects.js
++++ b/dist/interpreter/objects.js
+@@ -260,7 +260,8 @@ export class RegExpObj extends Wrapper {
+     regex;
+     constructor(proto, pattern, flags) {
+         super(proto);
+-        this.regex = new RegExp(pattern, flags);
++        // OpenWork: a host may install a RegExp subclass, for example one that limits match time.
++        this.regex = new (globalThis.__openworkCodemodeRegExp ?? RegExp)(pattern, flags);
+     }
+     toString() {
+         return `/${this.regex.source}/${this.regex.flags}`;
+diff --git a/dist/stdlib/date.js b/dist/stdlib/date.js
+index 4503d552de17f58d0ee4b21a68e20ab9c6a560d2..5e978f0b0e8e03cfc3ca62f6cbbcb78c936992fd 100644
+--- a/dist/stdlib/date.js
++++ b/dist/stdlib/date.js
+@@ -1,7 +1,8 @@
++import { Slice } from "../interpreter/runner.js";
+ import { constructor, methods, prototypeFrom, receiver } from "../interpreter/native.js";
+-import { rangeError } from "../interpreter/model.js";
+-import { DateObj, Obj, coerceToNumber, coerceToString } from "../interpreter/objects.js";
+-import { toPrimitive, toPrimitiveNumber } from "../interpreter/callback.js";
++import { rangeError, typeError } from "../interpreter/model.js";
++import { DateObj, Obj, get, coerceToNumber, coerceToString } from "../interpreter/objects.js";
++import { toPrimitive, toPrimitiveNumber, toPrimitiveString } from "../interpreter/callback.js";
+ function* constructDate(ctx, args, proto) {
+     if (args.length === 0)
+         return new DateObj(proto, Date.now());
+@@ -109,7 +110,47 @@ export const dateGlobal = (ctx) => {
+         ...["toLocaleString", "toLocaleDateString", "toLocaleTimeString"].map((name) => [
+             name,
+             0,
+-            (thisValue) => new Date(self(thisValue, name).time)[name]("en-US", { timeZone: "UTC" }),
++            function* (thisValue, args) {
++                const hosted = new Date(self(thisValue, name).time);
++                if (Number.isNaN(hosted.getTime())) return "Invalid Date";
++                // Copy only locale inputs; interpreter objects must never reach native Intl.
++                let locales = args[0];
++                if (locales instanceof Obj) {
++                    const length = yield* toPrimitiveNumber(ctx, get(locales, "length"));
++                    const items = [];
++                    for (let index = 0; index < Math.min(Math.max(Math.floor(length) || 0, 0), Number.MAX_SAFE_INTEGER); index++) {
++                        if (ctx.runner.tick()) yield Slice;
++                        const item = get(locales, String(index));
++                        if (item !== undefined) items.push(yield* toPrimitiveString(ctx, item));
++                    }
++                    locales = items;
++                }
++                if (locales === undefined) locales = "en-US";
++                if (locales !== null && typeof locales === "object" && !Array.isArray(locales))
++                    throw typeError("Invalid locales.");
++                const options = Object.create(null);
++                const supplied = args[1];
++                if (supplied === null) throw typeError("Cannot convert null to options.");
++                const strings = ["localeMatcher", "calendar", "numberingSystem", "hourCycle", "timeZone", "weekday", "era", "year", "month", "day", "dayPeriod", "hour", "minute", "second", "timeZoneName", "formatMatcher", "dateStyle", "timeStyle"];
++                if (supplied instanceof Obj) {
++                    for (const key of strings) {
++                        const value = get(supplied, key);
++                        if (value !== undefined) options[key] = yield* toPrimitiveString(ctx, value);
++                    }
++                    const hour12 = get(supplied, "hour12");
++                    if (hour12 !== undefined) options.hour12 = Boolean(hour12);
++                    const digits = get(supplied, "fractionalSecondDigits");
++                    if (digits !== undefined) options.fractionalSecondDigits = yield* toPrimitiveNumber(ctx, digits);
++                }
++                if (options.timeZone === undefined) options.timeZone = "UTC";
++                try {
++                    return hosted[name](locales, options);
++                } catch (error) {
++                    if (error instanceof RangeError) throw rangeError(error.message);
++                    if (error instanceof TypeError) throw typeError(error.message);
++                    throw error;
++                }
++            },
+         ]),
+         ...getters.map((name) => [name, 0, (thisValue) => new Date(self(thisValue, name).time)[name]()]),
+         ...setters.map(([name, length]) => [
+diff --git a/dist/stdlib/regexp.js b/dist/stdlib/regexp.js
+index 4caa44f962e5bcd6d84788a86b2fdd8d1c925779..a17e5a294bf37d0a176edc52982f88b1c4bb008b 100644
+--- a/dist/stdlib/regexp.js
++++ b/dist/stdlib/regexp.js
+@@ -19,7 +19,7 @@ export const toHostRegex = (arg, method, extraFlags = "") => {
+     // Anything else is a pattern string, as `new RegExp(arg)` would read it: undefined is the empty pattern.
+     const source = arg === undefined ? "" : coerceToString(arg);
+     try {
+-        return new RegExp(source, extraFlags);
++        return new (globalThis.__openworkCodemodeRegExp ?? RegExp)(source, extraFlags);
+     }
+     catch (error) {
+         throw syntaxError(`String.${method} received the string ${JSON.stringify(source)}, which is not a valid regular expression pattern (${regexFailureReason(error)}). ${escapeRegexHint}`);
+diff --git a/dist/codemode.d.ts b/dist/codemode.d.ts
+index b5343ce75b7ac420f604b1c5c38ec22b5177c64e..91b39bbeec2674d4af4d5d8ae61f4ac9b45f7500 100644
+--- a/dist/codemode.d.ts
++++ b/dist/codemode.d.ts
+@@ -55,11 +55,11 @@ export declare const Input: Schema.Struct<{
+     readonly code: Schema.String;
+ }>;
+ export type Input = typeof Input.Type;
+-export declare const DiagnosticKind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
++export declare const DiagnosticKind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "ToolUnavailable", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
+ /** Stable categories produced by program, schema, tool, limit, and truncation diagnostics. */
+ export type DiagnosticKind = typeof DiagnosticKind.Type;
+ export declare const Diagnostic: Schema.Struct<{
+-    readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
++    readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "ToolUnavailable", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
+     readonly message: Schema.String;
+     readonly location: Schema.optionalKey<Schema.Struct<{
+         readonly line: Schema.Number;
+@@ -73,7 +73,7 @@ export declare const Success: Schema.Struct<{
+     readonly ok: Schema.Literal<true>;
+     readonly value: Schema.Codec<Schema.Json, Schema.Json, never, never>;
+     readonly warnings: Schema.optionalKey<Schema.$Array<Schema.Struct<{
+-        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
++        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "ToolUnavailable", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
+         readonly message: Schema.String;
+         readonly location: Schema.optionalKey<Schema.Struct<{
+             readonly line: Schema.Number;
+@@ -92,7 +92,7 @@ export type Success = typeof Success.Type;
+ export declare const Failure: Schema.Struct<{
+     readonly ok: Schema.Literal<false>;
+     readonly error: Schema.Struct<{
+-        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
++        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "ToolUnavailable", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
+         readonly message: Schema.String;
+         readonly location: Schema.optionalKey<Schema.Struct<{
+             readonly line: Schema.Number;
+@@ -113,7 +113,7 @@ export declare const Result: Schema.Union<readonly [Schema.Struct<{
+     readonly ok: Schema.Literal<true>;
+     readonly value: Schema.Codec<Schema.Json, Schema.Json, never, never>;
+     readonly warnings: Schema.optionalKey<Schema.$Array<Schema.Struct<{
+-        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
++        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "ToolUnavailable", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
+         readonly message: Schema.String;
+         readonly location: Schema.optionalKey<Schema.Struct<{
+             readonly line: Schema.Number;
+@@ -129,7 +129,7 @@ export declare const Result: Schema.Union<readonly [Schema.Struct<{
+ }>, Schema.Struct<{
+     readonly ok: Schema.Literal<false>;
+     readonly error: Schema.Struct<{
+-        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
++        readonly kind: Schema.Literals<readonly ["ParseError", "UnsupportedSyntax", "UnknownTool", "ToolUnavailable", "InvalidToolInput", "InvalidToolOutput", "InvalidDataValue", "ToolCallLimitExceeded", "TimeoutExceeded", "ToolFailure", "ExecutionFailure", "Truncated"]>;
+         readonly message: Schema.String;
+         readonly location: Schema.optionalKey<Schema.Struct<{
+             readonly line: Schema.Number;
+diff --git a/dist/codemode.js b/dist/codemode.js
+index ae6b6df32d8aebe94c145f983012d29bc2c2e16d..a9199816913eb793dcece40cca479f3066ce1e08 100644
+--- a/dist/codemode.js
++++ b/dist/codemode.js
+@@ -14,6 +14,7 @@ export const DiagnosticKind = Schema.Literals([
+     "ParseError",
+     "UnsupportedSyntax",
+     "UnknownTool",
++    "ToolUnavailable",
+     "InvalidToolInput",
+     "InvalidToolOutput",
+     "InvalidDataValue",
+diff --git a/dist/tool-runtime.d.ts b/dist/tool-runtime.d.ts
+index f36ae18a3857cca51e2c1e53a6b4e8e81cdef442..4173281ea8ae07e0470b7e747aa973e6189adf73 100644
+--- a/dist/tool-runtime.d.ts
++++ b/dist/tool-runtime.d.ts
+@@ -47,6 +47,7 @@ export type ToolDescription = {
+     readonly path: string;
+     readonly description: string;
+     readonly signature: string;
++    readonly metadata?: Readonly<Record<string, Json>>;
+ };
+ export declare const toolExpression: (path: string) => string;
+ export declare class ToolReference {
+@@ -74,9 +75,9 @@ export type SearchEntry = {
+ export declare const searchSignature: string;
+ export declare const prepare: <R>(tools: Tools<R>) => Prepared<R>;
+ export declare class ToolRuntimeError extends Error {
+-    readonly kind: Extract<DiagnosticKind, "UnknownTool" | "InvalidToolInput" | "InvalidToolOutput" | "ToolCallLimitExceeded">;
++    readonly kind: Extract<DiagnosticKind, "UnknownTool" | "ToolUnavailable" | "InvalidToolInput" | "InvalidToolOutput" | "ToolCallLimitExceeded">;
+     readonly suggestions: ReadonlyArray<string>;
+-    constructor(kind: Extract<DiagnosticKind, "UnknownTool" | "InvalidToolInput" | "InvalidToolOutput" | "ToolCallLimitExceeded">, message: string, suggestions?: ReadonlyArray<string>);
++    constructor(kind: Extract<DiagnosticKind, "UnknownTool" | "ToolUnavailable" | "InvalidToolInput" | "InvalidToolOutput" | "ToolCallLimitExceeded">, message: string, suggestions?: ReadonlyArray<string>);
+ }
+ /** The tool bridge of one execution. Arguments arrive and results leave as JSON; program values never enter. */
+ export type ToolRuntime<R = never> = {
+diff --git a/dist/tool-runtime.js b/dist/tool-runtime.js
+index b7b6491f4c9edbb27be7bfdedbe67d73337745ae..c81f49d3bac670770b9fbeff1d856f69f20d34bc 100644
+--- a/dist/tool-runtime.js
++++ b/dist/tool-runtime.js
+@@ -30,6 +30,7 @@ const SearchItem = Schema.Struct({
+     path: Schema.String,
+     description: Schema.String,
+     signature: Schema.String,
++    metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+ });
+ const SearchOutput = Schema.Struct({
+     items: Schema.Array(SearchItem),
+@@ -85,6 +86,7 @@ const describeTool = (visible) => {
+     return {
+         path: visible.path,
+         description: visible.tool.description,
++        ...(visible.tool.metadata !== undefined ? { metadata: visible.tool.metadata } : {}),
+         get signature() {
+             // Search ranks paths and descriptions first; only returned matches need their schemas rendered.
+             // Joining the final fragments avoids retaining the rendering's intermediate string ropes in JSC.
+@@ -222,6 +224,9 @@ const resolve = (root, path, index) => {
+     if (node.tool === undefined) {
+         throw new ToolRuntimeError("UnknownTool", `Tool '${segments.join(".")}' is not callable.`);
+     }
++    if (node.tool.unavailableReason !== undefined) {
++        throw new ToolRuntimeError("ToolUnavailable", node.tool.unavailableReason);
++    }
+     return node.tool;
+ };
+ export class ToolRuntimeError extends Error {
+diff --git a/dist/tool.d.ts b/dist/tool.d.ts
+index 8a7bf11ed3a874e852b4f5e29e807eb2a4d29e0e..2a8202497cd05e507aefb0bfaa049e39c919c4e2 100644
+--- a/dist/tool.d.ts
++++ b/dist/tool.d.ts
+@@ -42,6 +42,8 @@ export type SchemaType = Schema.Decoder<unknown> | JsonSchema;
+ export type Tool<R = never> = {
+     readonly _tag: "CodeModeTool";
+     readonly description: string;
++    readonly metadata?: Readonly<Record<string, Schema.Json>>;
++    readonly unavailableReason?: string;
+     readonly input: SchemaType;
+     readonly output: SchemaType | undefined;
+     readonly execute: (input: unknown) => Effect.Effect<unknown, unknown, R>;
+@@ -51,6 +53,8 @@ type ResultType<S> = S extends undefined ? void : S extends Schema.Decoder<unkno
+ /** Options for declaring one CodeMode tool. */
+ export type Options<I extends SchemaType, O extends SchemaType | undefined, R = never> = {
+     readonly description: string;
++    readonly metadata?: Readonly<Record<string, Schema.Json>>;
++    readonly unavailableReason?: string;
+     readonly input: I;
+     readonly output?: O;
+     readonly execute: (input: InputType<I>) => Effect.Effect<ResultType<O>, unknown, R>;
+diff --git a/dist/tool.js b/dist/tool.js
+index 28df5dc0aa5903a2a531c99dfcc0707f2edc543e..f23478249ddba7727695eb003f30f8c86b18d66c 100644
+--- a/dist/tool.js
++++ b/dist/tool.js
+@@ -10,6 +10,8 @@ export const isTool = (value) => value !== undefined && Object.hasOwn(value, "_t
+ export const make = (options) => ({
+     _tag: "CodeModeTool",
+     description: options.description,
++    ...(options.metadata !== undefined ? { metadata: options.metadata } : {}),
++    ...(options.unavailableReason !== undefined ? { unavailableReason: options.unavailableReason } : {}),
+     input: options.input,
+     output: options.output,
+     execute: (input) => options.execute(input),

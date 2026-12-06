@@ -1,13 +1,25 @@
+import type { CloudCodingTaskOrigin } from "../cloud-coding/tasks.js"
 import { Tool, toolError } from "@openwork/codemode"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
+import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
 import { Effect } from "effect"
-import type { Hono } from "hono"
 import { z } from "zod"
-import { memberFacingMcpConnectionsEnabled } from "../capability-sources/external-mcp-rollout.js"
+import { connectionActionAppSchemaVersion } from "@openwork/types/connection-action-app"
+import { organizationFeatureEnabled, type FeatureMap } from "../features.js"
+import { markFeaturesUsed } from "../feature-usage.js"
+import { AuditUnavailableError, auditUnavailableToolResult, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus, type McpAuditPrincipal } from "../audit/mcp-service-audit.js"
+import type { AuditServiceActionName } from "../audit/service-actions.js"
+import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
-import type { McpPrincipal } from "./auth.js"
-import type { McpToolOperation } from "./catalog.js"
+import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
+import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents } from "./catalog-availability.js"
+import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
+import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
+import { isLimitedAgentRun, LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "./workbot-turn-limits.js"
+import type { InternalApp, McpToolOperation } from "./catalog.js"
 import {
   executeAdminCapability,
   listAvailableAdminCapabilities,
@@ -25,6 +37,7 @@ import {
   buildNativeProviderToolTree,
   isCredentialBoundNativeOperation,
   type BuiltCodemodeTools,
+  type RequiredCapability,
 } from "./codemode-tools.js"
 import {
   codemodeScriptPath,
@@ -34,6 +47,7 @@ import {
 import {
   connectedConnectionActionPayload,
   connectionActionPayloadFromStatus,
+  connectionActionPayloadSchema,
   connectionActionAppMeta,
   connectionActionTextFallback,
 } from "./connection-action.js"
@@ -44,6 +58,7 @@ import {
   parseExternalCapabilityName,
   probeExternalConnectionStatus,
   searchExternalCapabilities,
+  unavailableExternalCapabilityStatus,
   type ExternalCapabilityExecuteResult,
   type McpMemberIdentity,
 } from "./external-capabilities.js"
@@ -55,6 +70,7 @@ import {
   searchMarketplaceCapabilities,
   type MarketplaceCapabilityExecuteResult,
   type MarketplaceCapabilityObjectType,
+  type MarketplaceWorkflowAudit,
 } from "./marketplace-capabilities.js"
 import {
   connectionStatusMatch,
@@ -65,11 +81,19 @@ import {
 import {
   executeRemoteSessionCapability,
   parseRemoteSessionCapabilityName,
-  remoteSessionCapabilitiesEnabled,
   searchRemoteSessionCapabilities,
   type RemoteSessionAction,
 } from "./remote-session-capabilities.js"
+import { followRemoteSession } from "./remote-session-events.js"
+import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
+import {
+  AGENT_SLACK_DM_ONLY_MESSAGE,
+  executeSlackSendAsBot,
+  isSlackSendAsBotCapabilityName,
+  searchSlackSendAsBotCapability,
+} from "./slack-send-as-bot.js"
+import { headlessRunTokenId } from "./headless-run-token.js"
 import {
   compareCapabilityMatches,
   EXECUTE_CAPABILITY_TOOL_NAME,
@@ -80,9 +104,14 @@ import {
   type SearchCapabilityType,
 } from "./search.js"
 import { externalToolContent } from "./tool-content.js"
+import { capabilityCallInput } from "./capability-tool.js"
+import { computerSource } from "./computer-capabilities.js"
+import { harnessFeedbackSource, type HarnessFeedbackAction } from "./harness-feedback-capabilities.js"
 
-export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "admin"] as const
+export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "cloudCoding", "harnessFeedback", "admin"] as const
 export type CapabilitySourceKind = (typeof CAPABILITY_SOURCE_KINDS)[number]
+
+const SCRIPT_SOURCE_KINDS: readonly CapabilitySourceKind[] = CAPABILITY_SOURCE_KINDS.filter((kind) => kind !== "admin")
 
 export type ParsedCapability =
   | { kind: "catalog"; name: string }
@@ -91,6 +120,10 @@ export type ParsedCapability =
   | { kind: "marketplace"; name: string; configObjectId: string; pluginId: string }
   | { kind: "builtinSkill"; name: string }
   | { kind: "remoteSession"; name: string; action: RemoteSessionAction }
+  | { kind: "computers"; name: string }
+  | { kind: "slackSendAsBot"; name: string }
+  | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" | "finish" }
+  | { kind: "harnessFeedback"; name: string; action: HarnessFeedbackAction }
   | { kind: "admin"; name: string; toolName: string }
 
 export type ExecuteCapabilityToolResult = {
@@ -103,43 +136,64 @@ export type ExecuteCapabilityToolResult = {
 export type CapabilityExecuteInput = {
   name: string
   schemaDigest?: string
+  requireSchemaMatch?: boolean
+  requireReadOnly?: boolean
+  refuseDestructive?: boolean
+  arguments?: unknown
   path?: unknown
   query?: unknown
   body?: unknown
 }
 
 export type CapabilityRegistryContext = {
-  app: Hono
+  app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
   principal: McpPrincipal
   organizationId: DenTypeId<"organization">
   member: McpMemberIdentity | null
+  cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  externalMcpConnectionsEnabled: boolean
-  remoteSessionsEnabled: boolean
+  managedDeploymentsEnabled: boolean
+  artifactStorageEnabled?: boolean
+  toolPermissionsEnabled?: boolean
+  slackRichMessagesEnabled?: boolean
+  conversationMentionsEnabled?: boolean
+  agentCloudCodingEnabled?: boolean
+  agentSlackDmEnabled?: boolean
+  limitedAgentRun: boolean
+  agentExecution: boolean
+  agentToolFilter: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
+  sourceKinds?: readonly CapabilitySourceKind[]
+  remoteSessionAnswersAllowed: boolean
+  remoteSessionAttachAllowed: boolean
   resolvePlatformAdmin: () => Promise<boolean>
   resolveNamespaceContext: () => Promise<CodemodeConnectionNamespaceContext>
+  audit: McpAuditPrincipal | null
+  usageSource: CapabilityUsageSource
 }
 
 export type CapabilityRegistryContextInput = {
-  app: Hono
+  app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
   principal: McpPrincipal
   organizationId: DenTypeId<"organization">
   member: McpMemberIdentity | null
+  cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationMetadata: Parameters<typeof memberFacingMcpConnectionsEnabled>[0]
-  mcpConnectionsGatingEnabled: boolean
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
+  organizationToolPermissions?: boolean
+  audit?: McpAuditPrincipal | null
+  usageSource: CapabilityUsageSource
+  sourceKinds?: readonly CapabilitySourceKind[]
 }
 
+const everyTool = () => true
+
 export function createCapabilityRegistryContext(input: CapabilityRegistryContextInput): CapabilityRegistryContext {
-  const externalMcpConnectionsEnabled = memberFacingMcpConnectionsEnabled(input.organizationMetadata, {
-    gatingEnabled: input.mcpConnectionsGatingEnabled,
-  })
   let platformAdmin: Promise<boolean> | undefined
   const resolvePlatformAdmin = () => {
     platformAdmin ??= isPlatformAdminUserId(input.principal.userId)
@@ -150,37 +204,101 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     namespaceContext ??= resolveCodemodeConnectionNamespaceContext({
       organizationId: input.organizationId,
       member: input.member,
-      includeExternalMcp: externalMcpConnectionsEnabled,
     })
     return namespaceContext
+  }
+  const agentExecution = personalAgentExecution(input.principal.scopes) !== undefined
+  let agentAccess: ReturnType<typeof personalAgentConnectorAccess> | undefined
+  const agentToolFilter = async (connectionId: string) => {
+    if (!agentExecution) return everyTool
+    if (!input.member) return null
+    agentAccess ??= personalAgentConnectorAccess({ scopes: input.principal.scopes, organizationId: input.organizationId, memberId: input.member.orgMembershipId })
+    const access = await agentAccess
+    return access ? personalAgentConnectionToolFilter(access, connectionId) : null
   }
   return {
     app: input.app,
     env: input.env,
-    catalog: input.catalog,
+    catalog: filterOrgSecrets(
+      filterPersonalAgents(
+        filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
+        input.organizationFeatures.personalAgents,
+      ),
+      input.organizationFeatures.orgSecrets,
+    ),
     principal: input.principal,
     organizationId: input.organizationId,
     member: input.member,
+    cloudCodingCaller: input.cloudCodingCaller ?? null,
     redirectUriBase: input.redirectUriBase,
     generatedArtifactViewsEnabled: input.generatedArtifactViewsEnabled,
-    externalMcpConnectionsEnabled,
-    remoteSessionsEnabled: remoteSessionCapabilitiesEnabled(input.organizationMetadata),
+    managedDeploymentsEnabled: input.organizationFeatures.managedDeployments === true,
+    artifactStorageEnabled: input.organizationFeatures.artifactStorage === true,
+    toolPermissionsEnabled: input.organizationToolPermissions,
+    slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
+    conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
+    agentCloudCodingEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.cloudCoding),
+    agentSlackDmEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.agentSlackDm),
+    limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
+    agentExecution,
+    agentToolFilter,
+    ...(input.sourceKinds ? { sourceKinds: input.sourceKinds } : {}),
+    remoteSessionAnswersAllowed: input.usageSource === "agent",
+    remoteSessionAttachAllowed: input.usageSource === "agent",
     resolvePlatformAdmin,
     resolveNamespaceContext,
+    audit: input.audit ?? null,
+    usageSource: input.usageSource,
   }
 }
 
-export function catalogOperationAvailableToCapabilities(
-  context: Pick<CapabilityRegistryContext, "generatedArtifactViewsEnabled">,
-  operation: Pick<McpToolOperation, "method" | "path">,
-) {
-  // Standalone URL-App operations are deferred and never enter the generic
-  // capability gateway, even if their retained storage routes are reworked.
-  if (operation.path.startsWith("/v1/remote-mcp-apps")) return false
-  if (context.generatedArtifactViewsEnabled) return true
-  return operation.path !== "/v1/workflows/{configObjectId}/views"
-    && !operation.path.startsWith("/v1/artifact-views/")
+export function withUsageSource<T extends Pick<CapabilityRegistryContext, "usageSource">>(ctx: T, usageSource: CapabilityUsageSource): T {
+  return ctx.usageSource === usageSource ? ctx : { ...ctx, usageSource }
 }
+
+export function workflowUsageContext<T extends Pick<CapabilityRegistryContext, "usageSource">>(ctx: T): T {
+  return ctx.usageSource === "agent" ? withUsageSource(ctx, "workflow") : ctx
+}
+
+export function workflowExecutionAuditStatus(result: { ok: true } | { ok: false; error: string }): number | null {
+  if (result.ok) return null
+  if (result.error === "invalid_arguments" || result.error === "invalid_result") return 400
+  if (result.error === "capability_unavailable" || result.error === "unsupported") return 424
+  return 502
+}
+
+export function workflowExecutionAudit(ctx: Pick<CapabilityRegistryContext, "audit">): MarketplaceWorkflowAudit | undefined {
+  const principal = ctx.audit
+  if (!principal) return undefined
+  return (configObjectId, run) => runMcpServiceAction("workflow.execute", principal, serviceAuditResourceId(configObjectId), run, {
+    result: workflowExecutionAuditStatus, error: serviceErrorStatus,
+  })
+}
+
+export function slackSendAsBotAvailable(ctx: Pick<CapabilityRegistryContext, "member" | "principal" | "agentExecution" | "agentSlackDmEnabled">): boolean {
+  if (ctx.agentExecution && ctx.agentSlackDmEnabled !== true) return false
+  return ctx.member !== null && ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)
+}
+
+const SLACK_DM_AGENT_TOOL = SLACK_DM_AGENT_TOOLS[0]
+
+function slackSendAsBotTarget(body: unknown): unknown {
+  const normalized = normalizeToolBody(body)
+  return typeof normalized === "object" && normalized !== null && !Array.isArray(normalized) && "target" in normalized ? normalized.target : undefined
+}
+
+const remoteSessionAuditActions: Partial<Record<RemoteSessionAction, AuditServiceActionName>> = {
+  create: "remote_session.create", send: "remote_session.send", stop: "remote_session.stop", answer: "remote_session.answer",
+  attach: "remote_session.attach",
+}
+
+function remoteSessionResourceId(body: unknown): string | null {
+  const normalized = normalizeToolBody(body)
+  if (typeof normalized !== "object" || normalized === null || Array.isArray(normalized) || !("sessionId" in normalized)) return null
+  return serviceAuditResourceId(normalized.sessionId)
+}
+
+export { catalogOperationAvailableToCapabilities }
 
 type CapabilitySearchContext = CapabilityRegistryContext & {
   sourceFilter: ReturnType<typeof searchCapabilitySourceFilter>
@@ -204,7 +322,7 @@ export type CapabilitySource = {
   kind: CapabilitySourceKind
   parseName: (name: string) => ParsedCapability | null
   search: (ctx: CapabilitySearchContext, query: string, limit: number) => Promise<CapabilityMatch[]>
-  enumerate: (ctx: CapabilityRegistryContext) => Promise<CapabilityLeaf[]> | CapabilitySourceExclusion
+  enumerate: (ctx: CapabilityRegistryContext, required?: readonly RequiredCapability[]) => Promise<CapabilityLeaf[]> | CapabilitySourceExclusion
   execute: (ctx: CapabilityRegistryContext, parsed: ParsedCapability, input: CapabilityExecuteInput) => Promise<ExecuteCapabilityToolResult>
 }
 
@@ -212,15 +330,15 @@ function textContent(text: string): { text: string; type: "text" }[] {
   return [{ type: "text", text }]
 }
 
-function unknownCapabilityText(name: string): string {
-  return JSON.stringify({
+function capabilityErrorResult(payload: Record<string, unknown>): ExecuteCapabilityToolResult {
+  return { isError: true, content: textContent(JSON.stringify(payload)), structuredContent: payload }
+}
+
+export function unknownCapabilityResult(name: string): ExecuteCapabilityToolResult {
+  return capabilityErrorResult({
     error: "unknown_capability",
     message: `No capability named "${name}". Call search_capabilities to find a valid name.`,
   })
-}
-
-function unknownCapabilityResult(name: string): ExecuteCapabilityToolResult {
-  return { isError: true, content: textContent(unknownCapabilityText(name)) }
 }
 
 const externalMcpProviderErrorOutputSchema = z.object({
@@ -231,6 +349,7 @@ const externalMcpProviderErrorOutputSchema = z.object({
 
 const externalCapabilityErrorPayloadSchema = z.object({
   error: z.string(),
+  reason: z.string().optional(),
   message: z.string(),
   requiredScope: z.enum(["mcp:read", "mcp:write"]).optional(),
   referenceId: z.string().optional(),
@@ -261,6 +380,7 @@ export function externalCapabilityErrorToolResult(
     : undefined
   const payload = externalCapabilityErrorPayloadSchema.parse({
     error: result.error,
+    ...(result.reason ? { reason: result.reason } : {}),
     message: result.message,
     ...(result.requiredScope ? { requiredScope: result.requiredScope } : {}),
     ...(result.referenceId === undefined ? {} : { referenceId: result.referenceId }),
@@ -277,12 +397,7 @@ export function externalCapabilityErrorToolResult(
       ? { connectionCard: `Execute "${statusCapability}" once to show the member an actionable connection card, then relay the action in text.` }
       : {}),
   })
-  if (!result.connectionStatus) {
-    return {
-      isError: true,
-      content: textContent(JSON.stringify(payload)),
-    }
-  }
+  if (!result.connectionStatus) return capabilityErrorResult(payload)
   return {
     isError: true,
     content: textContent(JSON.stringify(payload)),
@@ -317,7 +432,6 @@ export function externalCapabilitySuccessToolResult(
     ...(isRecord(result.result) && typeof result.result.isError === "boolean" ? { isError: result.result.isError } : {}),
     content: [
       ...content,
-      // Only the advisory is model-visible; never serialize provider _meta.
       ...(result.schemaGuidance ? textContent(JSON.stringify({ "openwork/schemaGuidance": result.schemaGuidance })) : []),
     ],
     ...(providerStructuredContent ? { structuredContent: providerStructuredContent } : {}),
@@ -328,11 +442,7 @@ export function externalCapabilitySuccessToolResult(
 function marketplaceCapabilityErrorToolResult(
   result: Exclude<MarketplaceCapabilityExecuteResult, { ok: true }>,
 ): ExecuteCapabilityToolResult {
-  const payload = Object.fromEntries(Object.entries(result).filter(([key]) => key !== "ok"))
-  return {
-    isError: true,
-    content: textContent(JSON.stringify(payload)),
-  }
+  return capabilityErrorResult(Object.fromEntries(Object.entries(result).filter(([key]) => key !== "ok")))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -409,15 +519,18 @@ async function executeMarketplaceSource(
   input: CapabilityExecuteInput,
 ): Promise<MarketplaceCapabilityExecuteResult> {
   return executeMarketplaceCapability({
-    buildTools: () => buildCapabilityToolTree(ctx),
+    buildTools: (required) => buildCapabilityToolTree(workflowUsageContext(ctx), required),
     organizationId: ctx.organizationId,
     member: ctx.member,
     pluginId: parsed.pluginId,
     configObjectId: parsed.configObjectId,
     body: input.body,
     validateScriptOutput: true,
-    enabled: ctx.externalMcpConnectionsEnabled,
     redirectUriBase: ctx.redirectUriBase,
+    auditWorkflowExecution: workflowExecutionAudit(ctx),
+    readOnly: ctx.agentExecution,
+    usageSource: ctx.usageSource,
+    describeUnavailable: (missing) => liveArtifactConnectionFailure(ctx, missing),
   })
 }
 
@@ -425,31 +538,43 @@ function parsedForKind<K extends CapabilitySourceKind>(parsed: ParsedCapability,
   return parsed.kind === kind
 }
 
+function askFirstAvailability(ctx: CapabilityRegistryContext): CapabilityRegistryContext {
+  return ctx.agentExecution && ctx.limitedAgentRun ? { ...ctx, limitedAgentRun: false } : ctx
+}
+
+export function openWorkOperations(ctx: CapabilityRegistryContext): readonly McpToolOperation[] {
+  const availability = askFirstAvailability(ctx)
+  return ctx.catalog.filter((operation) => !isCredentialBoundNativeOperation(operation) && catalogOperationAvailableToCapabilities(availability, operation))
+}
+
+async function openWorkOperationFilter(ctx: CapabilityRegistryContext): Promise<(operation: McpToolOperation) => boolean> {
+  const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+  return (operation) => (ctx.agentExecution && decidedBySecretGrant(operation)) || Boolean(visible?.(operation.name))
+}
+
 const catalogSource: CapabilitySource = {
   kind: "catalog",
-  parseName: (name) => name.includes(":") ? null : { kind: "catalog", name },
+  parseName: (name) => name.includes(":") || isSlackSendAsBotCapabilityName(name) ? null : { kind: "catalog", name },
   search: async (ctx, query, limit) => {
     if (!ctx.sourceFilter.api) return []
+    const visible = await openWorkOperationFilter(ctx)
     return searchCapabilities(
-      ctx.catalog.filter((operation) => (
-        !isCredentialBoundNativeOperation(operation)
-        && catalogOperationAvailableToCapabilities(ctx, operation)
-      )),
+      openWorkOperations(ctx).filter((operation) => visible(operation) && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
       query,
       limit,
     ).map((match) => ({ ...match, scriptPath: codemodeScriptPath("den", match.name) }))
   },
-  enumerate: (ctx) => Promise.resolve(leavesFromBuilt(buildDenCatalogToolTree({
-    ...ctx,
-    catalog: ctx.catalog.filter((operation) => catalogOperationAvailableToCapabilities(ctx, operation)),
-  }))),
+  enumerate: async (ctx) => {
+    const visible = await openWorkOperationFilter(ctx)
+    const catalog = ctx.catalog.filter((operation) =>
+      catalogOperationAvailableToCapabilities(ctx, operation)
+      && visible(operation)
+      && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation)))
+    return catalog.length ? leavesFromBuilt(buildDenCatalogToolTree({ ...ctx, catalog })) : []
+  },
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "catalog")) return unknownCapabilityResult(input.name)
-    const operation = ctx.catalog.find((candidate) => (
-      candidate.name === parsed.name
-      && !isCredentialBoundNativeOperation(candidate)
-      && catalogOperationAvailableToCapabilities(ctx, candidate)
-    ))
+    const operation = openWorkOperations(ctx).find((candidate) => candidate.name === parsed.name)
     if (!operation) return unknownCapabilityResult(input.name)
     const path = normalizeToolRecord(input.path)
     const body = normalizeToolBody(input.body)
@@ -463,8 +588,14 @@ const catalogSource: CapabilitySource = {
         query: normalizeToolRecord(input.query),
         body,
       },
+      includePayload: true,
     })
-    return result
+    const reply = { isError: result.isError, content: result.content }
+    const status = result.isError && isRecord(result.payload) ? result.payload.connectionStatus : undefined
+    const card = isRecord(status) ? connectionActionPayloadSchema.safeParse({ ...status, schemaVersion: connectionActionAppSchemaVersion }) : null
+    return card?.success
+      ? { ...reply, structuredContent: card.data, _meta: connectionActionAppMeta(card.data.connectionId) }
+      : reply
   },
 }
 
@@ -483,12 +614,20 @@ const nativeSource: CapabilitySource = {
       catalog: ctx.catalog,
       limit,
       namespaceContext: await ctx.resolveNamespaceContext(),
+      scopes: ctx.principal.scopes,
+      ...(ctx.agentExecution ? { agentToolFilter: ctx.agentToolFilter } : {}),
     })
   },
-  enumerate: async (ctx) => leavesFromBuilt(await buildNativeProviderToolTree({
-    ...ctx,
-    namespaceContext: await ctx.resolveNamespaceContext(),
-  })),
+  enumerate: async (ctx) => {
+    const leaves = leavesFromBuilt(await buildNativeProviderToolTree({ ...ctx, namespaceContext: await ctx.resolveNamespaceContext() }))
+    if (!ctx.agentExecution) return leaves
+    const visible = await Promise.all(leaves.map(async (leaf) => {
+      const parsed = parseNativeCapabilityName(leaf.capabilityName)
+      const filter = parsed && await ctx.agentToolFilter(parsed.connectionId)
+      return Boolean(parsed && filter && filter(parsed.toolName))
+    }))
+    return leaves.filter((_, index) => visible[index])
+  },
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "native")) return unknownCapabilityResult(input.name)
     const result = await executeNativeCapability({
@@ -502,6 +641,7 @@ const nativeSource: CapabilitySource = {
       path: input.path,
       query: input.query,
       body: input.body,
+      usageSource: ctx.usageSource,
     })
     return result ?? unknownCapabilityResult(input.name)
   },
@@ -514,7 +654,7 @@ const externalMcpSource: CapabilitySource = {
     return parsed ? { kind: "externalMcp", name, ...parsed } : null
   },
   search: async (ctx, query, limit) => {
-    if (!ctx.sourceFilter.mcp || !ctx.externalMcpConnectionsEnabled) return []
+    if (!ctx.sourceFilter.mcp) return []
     return searchExternalCapabilities({
       organizationId: ctx.organizationId,
       member: ctx.member,
@@ -523,40 +663,30 @@ const externalMcpSource: CapabilitySource = {
       limit,
       namespaceContext: await ctx.resolveNamespaceContext(),
       reportCoverage: (coverage) => ctx.reportExternalCoverage(externalMcpSearchCoverageHint(coverage)),
+      scopes: ctx.principal.scopes,
     })
   },
-  enumerate: async (ctx) => {
-    if (!ctx.externalMcpConnectionsEnabled) return []
+  enumerate: async (ctx, required) => {
     return leavesFromBuilt(await buildExternalMcpToolTree({
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
       redirectUriBase: ctx.redirectUriBase,
       namespaceContext: await ctx.resolveNamespaceContext(),
+      required,
+      usageSource: ctx.usageSource,
     }))
   },
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "externalMcp")) return unknownCapabilityResult(input.name)
-    if (!ctx.externalMcpConnectionsEnabled) {
-      return {
-        isError: true,
-        content: textContent(JSON.stringify({
-          error: "unknown_capability",
-          message: "No external MCP connection capabilities are available for this organization.",
-        })),
-      }
-    }
     if (parsed.toolName === "*") {
-      // A connection_status match: probing is the capability. Report the live
-      // state as a successful result carrying the first-party connection
-      // card, so compatible hosts render the exact human action inline.
       const probe = await probeExternalConnectionStatus({
         organizationId: ctx.organizationId,
         member: ctx.member,
         connectionId: parsed.connectionId,
       })
       if (!probe.ok) {
-        return { isError: true, content: textContent(JSON.stringify({ error: probe.error, message: probe.message })) }
+        return capabilityErrorResult({ error: probe.error, message: probe.message })
       }
       const payload = probe.connected
         ? connectedConnectionActionPayload({ connectionId: probe.connection.id, connectionName: probe.connection.name })
@@ -573,9 +703,14 @@ const externalMcpSource: CapabilitySource = {
       scopes: ctx.principal.scopes,
       connectionId: parsed.connectionId,
       toolName: parsed.toolName,
+      toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       args: normalizeToolBody(input.body),
       schemaDigest: input.schemaDigest,
+      ...(input.requireSchemaMatch ? { requireSchemaMatch: true } : {}),
+      ...(input.requireReadOnly ? { requireReadOnly: true } : {}),
+      ...(input.refuseDestructive ? { refuseDestructive: true } : {}),
       redirectUriBase: ctx.redirectUriBase,
+      usageSource: ctx.usageSource,
     })
     return result.ok
       ? externalCapabilitySuccessToolResult(result)
@@ -590,25 +725,22 @@ const marketplaceSource: CapabilitySource = {
     return parsed ? { kind: "marketplace", name, ...parsed } : null
   },
   search: async (ctx, query, limit) => {
-    if (!ctx.sourceFilter.marketplace || !ctx.externalMcpConnectionsEnabled) return []
+    if (!ctx.sourceFilter.marketplace) return []
     const matches = await searchMarketplaceCapabilities({
       organizationId: ctx.organizationId,
       member: ctx.member,
       objectTypes: ctx.marketplaceObjectTypes,
       query,
       limit,
-      enabled: ctx.externalMcpConnectionsEnabled,
     })
     return matches.map((match) => match.kind !== "workflow"
       ? { ...match, scriptPath: codemodeScriptPath("marketplace", match.name) }
       : match)
   },
   enumerate: async (ctx) => {
-    if (!ctx.externalMcpConnectionsEnabled) return []
     const references = await listAccessibleMarketplaceCapabilityReferences({
       organizationId: ctx.organizationId,
       member: ctx.member,
-      enabled: ctx.externalMcpConnectionsEnabled,
     })
     const uniqueReferences = new Map(references
       .filter((reference) => reference.objectType !== "workflow")
@@ -668,11 +800,11 @@ const builtinSkillSource: CapabilitySource = {
     description: skill.description,
     readOnly: true,
     authority: "den",
-    run: async () => executeBuiltinSkillCapability(skill.capability)?.content ?? "",
+    run: async () => (await executeBuiltinSkillCapability(skill.capability, ctx.organizationId, { storage: ctx.artifactStorageEnabled === true }))?.content ?? "",
   }))),
-  execute: async (_ctx, parsed, input) => {
+  execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "builtinSkill")) return unknownCapabilityResult(input.name)
-    const result = executeBuiltinSkillCapability(parsed.name)
+    const result = await executeBuiltinSkillCapability(parsed.name, ctx.organizationId, { storage: ctx.artifactStorageEnabled === true })
     return result
       ? { content: textContent(JSON.stringify(result, null, 2)) }
       : unknownCapabilityResult(input.name)
@@ -686,40 +818,130 @@ const remoteSessionSource: CapabilitySource = {
     return action ? { kind: "remoteSession", name, action } : null
   },
   search: async (ctx, query, limit) => {
-    if (!ctx.sourceFilter.api || !ctx.member || !ctx.remoteSessionsEnabled) return []
-    return searchRemoteSessionCapabilities(query, limit)
+    if (!ctx.sourceFilter.api || !ctx.member) return []
+    if (ctx.agentExecution) {
+      if (!ctx.conversationMentionsEnabled) return []
+      const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+      if (!visible) return []
+      const execution = personalAgentExecution(ctx.principal.scopes)
+      const attachAllowed = ctx.remoteSessionAttachAllowed && execution?.kind === "chat"
+      return searchRemoteSessionCapabilities(query, limit, { answer: false, attach: attachAllowed })
+        .filter((match) => {
+          const action = parseRemoteSessionCapabilityName(match.name)
+          return action !== null
+            && personalAgentRemoteSessionToolForExecution({ action, execution, conversationMentionsEnabled: ctx.conversationMentionsEnabled === true }) !== null
+            && visible(match.name)
+        })
+    }
+    return searchRemoteSessionCapabilities(query, limit, { answer: ctx.remoteSessionAnswersAllowed, attach: ctx.remoteSessionAttachAllowed })
   },
-  // Deliberately absent from the confined-script tool tree in v1: remote
-  // sessions are long-lived side effects that agents should drive through
-  // explicit execute_capability calls, not batched scripts.
   enumerate: () => Promise.resolve([]),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "remoteSession")) return unknownCapabilityResult(input.name)
-    if (!ctx.remoteSessionsEnabled) {
-      return {
-        isError: true,
-        content: textContent(JSON.stringify({
-          error: "unknown_capability",
-          message: "Remote session capabilities are not available for this organization.",
-        })),
-      }
-    }
+    if (parsed.action === "answer" && !ctx.remoteSessionAnswersAllowed) return unknownCapabilityResult(input.name)
+    if (parsed.action === "attach" && !ctx.remoteSessionAttachAllowed) return unknownCapabilityResult(input.name)
     if (!ctx.member) {
-      return {
-        isError: true,
-        content: textContent(JSON.stringify({
-          error: "membership_required",
-          message: "Remote sessions require an active organization membership.",
-        })),
-      }
+      return capabilityErrorResult({
+        error: "membership_required",
+        message: "Remote sessions require an active organization membership.",
+      })
     }
-    return executeRemoteSessionCapability({
-      action: parsed.action,
+    if (ctx.agentExecution) {
+      const execution = personalAgentExecution(ctx.principal.scopes)
+      const tool = personalAgentRemoteSessionToolForExecution({
+        action: parsed.action,
+        execution,
+        conversationMentionsEnabled: ctx.conversationMentionsEnabled === true,
+      })
+      if (!tool) {
+        return capabilityErrorResult({ error: "policy_blocked", message: LIMITED_AGENT_RUN_MESSAGE })
+      }
+      const refusal = await toolPermissionRefusal({
+        scopes: ctx.principal.scopes,
+        connection: { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, organizationId: ctx.organizationId },
+        tool,
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
+      })
+      if (refusal) return capabilityErrorResult(refusal)
+    } else if (ctx.limitedAgentRun) {
+      return capabilityErrorResult({ error: "policy_blocked", message: LIMITED_AGENT_RUN_MESSAGE })
+    }
+    const run = async () => {
+      const hostedThread = (parsed.action === "create" || parsed.action === "attach" || parsed.action === "send" || parsed.action === "answer")
+        ? await eventThreadForPrincipal(ctx.principal).catch(() => null)
+        : null
+      return followRemoteSession({
+        principal: ctx.principal,
+        organizationId: ctx.organizationId,
+        action: parsed.action,
+        result: await executeRemoteSessionCapability({
+          action: parsed.action,
+          organizationId: ctx.organizationId,
+          userId: ctx.principal.userId,
+          hasWriteScope: ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE),
+          body: input.body,
+          headlessRunTokenId: headlessRunTokenId(ctx.principal.payload),
+          ...(hostedThread ? { originSessionId: hostedThread.sessionId } : {}),
+        }),
+      })
+    }
+    const auditAction = remoteSessionAuditActions[parsed.action]
+    if (!auditAction || !ctx.audit) return run()
+    try {
+      return await runMcpServiceAction(auditAction, ctx.audit, remoteSessionResourceId(input.body), run, { result: toolResultStatus })
+    } catch (error) {
+      if (error instanceof AuditUnavailableError) return auditUnavailableToolResult()
+      throw error
+    }
+  },
+}
+
+const slackSendAsBotSource: CapabilitySource = {
+  kind: "slackSendAsBot",
+  parseName: (name) => isSlackSendAsBotCapabilityName(name) ? { kind: "slackSendAsBot", name } : null,
+  search: async (ctx, query) => {
+    if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || !slackSendAsBotAvailable(ctx)) return []
+    if (ctx.agentExecution) {
+      const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+      if (!visible?.(SLACK_DM_AGENT_TOOL.name)) return []
+    }
+    return searchSlackSendAsBotCapability(query, { rich: ctx.slackRichMessagesEnabled === true })
+  },
+  enumerate: () => Promise.resolve([]),
+  execute: async (ctx, parsed, input) => {
+    if (!parsedForKind(parsed, "slackSendAsBot")) return unknownCapabilityResult(input.name)
+    if (ctx.agentExecution) {
+      if (!slackSendAsBotAvailable(ctx) || !ctx.member) return unknownCapabilityResult(input.name)
+      if (slackSendAsBotTarget(input.body) !== "me") {
+        return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+      }
+      const refusal = await toolPermissionRefusal({
+        scopes: ctx.principal.scopes,
+        connection: { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, organizationId: ctx.organizationId },
+        tool: SLACK_DM_AGENT_TOOL,
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
+      })
+      if (refusal) return capabilityErrorResult(refusal)
+    }
+    const run = () => executeSlackSendAsBot({
       organizationId: ctx.organizationId,
       userId: ctx.principal.userId,
+      memberId: ctx.member?.orgMembershipId ?? null,
       hasWriteScope: ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE),
+      richEnabled: ctx.slackRichMessagesEnabled === true,
       body: input.body,
     })
+    if (!ctx.audit) return run()
+    try {
+      return await runMcpServiceAction("slack_assistant.bot_message.send", ctx.audit, null, run, { result: toolResultStatus })
+    } catch (error) {
+      if (error instanceof AuditUnavailableError) return auditUnavailableToolResult()
+      throw error
+    }
   },
 }
 
@@ -731,8 +953,7 @@ const adminSource: CapabilitySource = {
   },
   search: async (ctx, query, limit) => {
     if (!ctx.sourceFilter.admin) return []
-    const matches = await searchAvailableAdminCapabilities(await ctx.resolvePlatformAdmin(), query, limit)
-    return matches.map((match) => ({ ...match, scriptPath: codemodeScriptPath("admin", parseAdminCapabilityName(match.name) ?? match.name) }))
+    return searchAvailableAdminCapabilities(await ctx.resolvePlatformAdmin(), query, limit)
   },
   enumerate: async (ctx) => {
     const matches = await listAvailableAdminCapabilities(await ctx.resolvePlatformAdmin())
@@ -760,7 +981,8 @@ const adminSource: CapabilitySource = {
     if (!parsedForKind(parsed, "admin") || !(await ctx.resolvePlatformAdmin())) {
       return unknownCapabilityResult(input.name)
     }
-    return (await executeAdminCapability(parsed.name, input.body)) ?? unknownCapabilityResult(input.name)
+    const admin = { userId: ctx.principal.userId, credentialId: mcpPrincipalCredentialId(ctx.principal), scopes: ctx.principal.scopes }
+    return (await executeAdminCapability(parsed.name, input.body, admin)) ?? unknownCapabilityResult(input.name)
   },
 }
 
@@ -771,14 +993,27 @@ export const CAPABILITY_SOURCES: Record<CapabilitySourceKind, CapabilitySource> 
   marketplace: marketplaceSource,
   builtinSkill: builtinSkillSource,
   remoteSession: remoteSessionSource,
+  computers: computerSource,
+  slackSendAsBot: slackSendAsBotSource,
+  cloudCoding: cloudCodingSource,
+  harnessFeedback: harnessFeedbackSource,
   admin: adminSource,
+}
+
+function offeredKinds(ctx: Pick<CapabilityRegistryContext, "sourceKinds">, kinds: readonly CapabilitySourceKind[]): readonly CapabilitySourceKind[] {
+  const offered = ctx.sourceKinds
+  return offered ? kinds.filter((kind) => offered.includes(kind)) : kinds
 }
 
 export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, CapabilitySource>) {
   return {
     search: async (
       ctx: CapabilityRegistryContext,
-      input: { query: string; limit: number; type?: SearchCapabilityType },
+      input: {
+        query: string
+        limit: number
+        type?: SearchCapabilityType
+      },
     ): Promise<{ matches: CapabilityMatch[]; externalCoverageHint?: string }> => {
       let externalCoverageHint: string | undefined
       const sourceFilter = searchCapabilitySourceFilter(input.type)
@@ -790,10 +1025,9 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
           externalCoverageHint = hint
         },
       }
-      const sourceMatches = await Promise.all(CAPABILITY_SOURCE_KINDS.map((kind) => (
+      const matches = (await Promise.all(offeredKinds(ctx, CAPABILITY_SOURCE_KINDS).map((kind) => (
         sources[kind].search(searchContext, input.query, input.limit)
-      )))
-      const matches = sourceMatches.flat()
+      )))).flat()
         .sort(compareCapabilityMatches)
         .slice(0, input.limit)
       return {
@@ -805,19 +1039,32 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
       ctx: CapabilityRegistryContext,
       input: CapabilityExecuteInput,
     ): Promise<ExecuteCapabilityToolResult> => {
-      for (const kind of CAPABILITY_SOURCE_KINDS) {
+      for (const kind of offeredKinds(ctx, CAPABILITY_SOURCE_KINDS)) {
         const source = sources[kind]
         const parsed = source.parseName(input.name)
-        if (parsed) return source.execute(ctx, parsed, input)
+        if (!parsed) continue
+        if (parsed.kind === "computers" && (!ctx.member || !await organizationFeatureEnabled(ctx.organizationId, "computers", { userId: ctx.principal.userId }))) {
+          return unknownCapabilityResult(input.name)
+        }
+        const refusal = await personalAgentRunDispatchRefusal(ctx.principal.scopes, ctx.organizationId)
+        if (refusal) return capabilityErrorResult(refusal)
+        if (ctx.agentExecution && capabilityHasNoApprovalPath(parsed, ctx)) {
+          return capabilityErrorResult(personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE))
+        }
+        const call = capabilityCallInput(
+          input.arguments === undefined ? input : { ...input, arguments: normalizeToolBody(input.arguments) },
+          HTTP_ARGUMENT_KINDS.has(kind),
+        )
+        return call.ok ? source.execute(ctx, parsed, call.input) : capabilityErrorResult(call.error)
       }
       return unknownCapabilityResult(input.name)
     },
-    buildToolTree: async (ctx: CapabilityRegistryContext): Promise<BuiltCodemodeTools> => {
-      const enumerated = await Promise.all(CAPABILITY_SOURCE_KINDS.map(async (kind) => {
-        const result = await sources[kind].enumerate(ctx)
+    buildToolTree: async (ctx: CapabilityRegistryContext, required?: readonly RequiredCapability[]): Promise<BuiltCodemodeTools> => {
+      const enumerated = await Promise.all(offeredKinds(ctx, SCRIPT_SOURCE_KINDS).map(async (kind) => {
+        const result = await sources[kind].enumerate(ctx, required)
         return "excluded" in result ? [] : result
       }))
-      const leaves = enumerated.flat()
+      const leaves = enumerated.flat().filter((leaf) => !ctx.agentExecution || !leaf.capabilityName.startsWith("admin:"))
       const namespaceTools = new Map<string, Map<string, Tool.Definition>>()
       for (const leaf of leaves) {
         const tools = namespaceTools.get(leaf.namespace) ?? new Map<string, Tool.Definition>()
@@ -837,12 +1084,33 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
   }
 }
 
+function capabilityHasNoApprovalPath(parsed: ParsedCapability, ctx: Pick<CapabilityRegistryContext, "agentCloudCodingEnabled" | "agentSlackDmEnabled">): boolean {
+  if (parsed.kind === "admin") return true
+  if (parsed.kind === "slackSendAsBot") return ctx.agentSlackDmEnabled !== true
+  if (parsed.kind === "computers") return parsed.name !== "computers:list"
+  if (parsed.kind === "cloudCoding") return ctx.agentCloudCodingEnabled === true ? false : parsed.action === "start"
+  return parsed.kind === "remoteSession" && !["read", "list", "targets", "status", "attach"].includes(parsed.action)
+}
+
+const HTTP_ARGUMENT_KINDS: ReadonlySet<CapabilitySourceKind> = new Set(["catalog", "native"])
+
 export const CAPABILITY_REGISTRY = createCapabilityRegistry(CAPABILITY_SOURCES)
 export const searchCapabilityRegistry = CAPABILITY_REGISTRY.search
 export const executeCapability = CAPABILITY_REGISTRY.execute
 export const buildCapabilityToolTree = CAPABILITY_REGISTRY.buildToolTree
 
 export async function liveArtifactConnectionFailure(
+  context: CapabilityRegistryContext,
+  missing: readonly { capabilityName: string }[],
+) {
+  const status = await nativeConnectionFailure(context, missing) ?? await externalConnectionFailure(context, missing)
+  return status ? {
+    connectionStatus: status,
+    connectionCard: connectionActionPayloadFromStatus(status),
+  } : null
+}
+
+async function nativeConnectionFailure(
   context: CapabilityRegistryContext,
   missing: readonly { capabilityName: string }[],
 ) {
@@ -853,10 +1121,24 @@ export async function liveArtifactConnectionFailure(
   if (!ids.size) return null
   const namespace = await context.resolveNamespaceContext()
   const connection = namespace.nativeProviderEntries.find((entry) => ids.has(entry.id) && !entry.connectedForMe)
-  if (!connection) return null
-  const status = connectionStatusMatch(connection, 1).connectionStatus
-  return status ? {
-    connectionStatus: status,
-    connectionCard: connectionActionPayloadFromStatus(status),
-  } : null
+  return connection ? connectionStatusMatch(connection, 1).connectionStatus ?? null : null
+}
+
+async function externalConnectionFailure(
+  context: CapabilityRegistryContext,
+  missing: readonly { capabilityName: string }[],
+) {
+  for (const entry of missing) {
+    const parsed = parseExternalCapabilityName(entry.capabilityName)
+    if (!parsed) continue
+    const status = await unavailableExternalCapabilityStatus({
+      organizationId: context.organizationId,
+      member: context.member,
+      connectionId: parsed.connectionId,
+      toolName: parsed.toolName,
+      redirectUriBase: context.redirectUriBase,
+    })
+    if (status) return status
+  }
+  return null
 }

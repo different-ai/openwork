@@ -1,12 +1,11 @@
 import type { ModelPrice } from "./model-prices";
 
-/** Date the Anthropic plan facts below were checked against Anthropic's public pages. */
-export const anthropicPricingCheckedAt = "2026-09-25";
+export const anthropicPricingCheckedAt = "2026-11-27";
 
 export const pricingSources = [
+  { label: "Claude plans", href: "https://claude.com/pricing" },
   { label: "Claude Team plan", href: "https://support.claude.com/en/articles/9266767-what-is-the-team-plan" },
   { label: "Claude Enterprise pricing", href: "https://claude.com/pricing/enterprise" },
-  { label: "Claude Desktop on third-party platforms", href: "https://claude.com/docs/third-party/claude-desktop/overview" },
   { label: "OpenWork pricing", href: "/pricing" },
   { label: "Model prices from models.dev", href: "https://models.dev" }
 ];
@@ -16,11 +15,8 @@ export type UsageProfileId = "light" | "typical" | "heavy";
 export const usageProfileIds: UsageProfileId[] = ["light", "typical", "heavy"];
 
 export type Usage = {
-  /** Million input tokens per active user per month, cached and uncached. */
   inputMillions: number;
-  /** Million output tokens per active user per month. */
   outputMillions: number;
-  /** Share of input tokens billed at the cache-read price, 0–1. */
   cacheReadShare: number;
 };
 
@@ -31,6 +27,9 @@ export const usageProfiles: Record<UsageProfileId, { label: string; usage: Usage
 };
 
 export const planPrices = {
+  claudePro: { monthly: 20, annual: 17, annualUpFront: 200 },
+  claudeMax: 100,
+  claudeUltra: 200,
   claudeTeamStandard: { monthly: 25, annual: 20 },
   claudeTeamPremium: { monthly: 125, annual: 100 },
   claudeTeamMinSeats: 2,
@@ -43,17 +42,25 @@ export const planPrices = {
   openworkEnterpriseVolumeAbove: 250
 };
 
-/**
- * OpenWork Enterprise volume pricing used in the calculator, graduated like tax brackets: each tier's price applies
- * only to the seats inside that tier. The public pricing page says "volume pricing above 250 users".
- */
 export const openworkEnterpriseVolumeTiers: { upTo: number; price: number }[] = [
   { upTo: 250, price: 20 },
   { upTo: 1000, price: 16 },
   { upTo: Number.POSITIVE_INFINITY, price: 13 }
 ];
 
-/** Monthly OpenWork Enterprise seat cost for a number of seats, with graduated volume tiers. */
+export function describeEnterpriseVolumeTiers(): string {
+  const count = new Intl.NumberFormat("en-US");
+  let previous = 0;
+  const parts = openworkEnterpriseVolumeTiers.map((tier, index) => {
+    const from = previous + 1;
+    previous = tier.upTo;
+    if (index === 0) return `$${tier.price} a person a month for the first ${count.format(tier.upTo)}`;
+    if (!Number.isFinite(tier.upTo)) return `$${tier.price} above`;
+    return `$${tier.price} for seats ${count.format(from)}–${count.format(tier.upTo)}`;
+  });
+  return parts.join(", ");
+}
+
 export function openworkEnterpriseSeatsMonthly(seats: number): number {
   let remaining = Math.max(0, Math.round(seats));
   let previous = 0;
@@ -73,7 +80,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Monthly token cost for one active user on one model, in USD. */
 export function tokenCostPerUser(model: ModelPrice, usage: Usage): number {
   const input = Math.max(0, usage.inputMillions);
   const output = Math.max(0, usage.outputMillions);
@@ -82,23 +88,41 @@ export function tokenCostPerUser(model: ModelPrice, usage: Usage): number {
   return input * ((1 - cacheShare) * model.input + cacheShare * cacheRead) + output * model.output;
 }
 
-/** True when a usage profile is heavy enough that Claude Team seat limits are likely to be reached. */
 export function likelyExceedsTeamLimits(usage: Usage): boolean {
   const typical = usageProfiles.typical.usage;
   return usage.inputMillions >= typical.inputMillions || usage.outputMillions >= typical.outputMillions;
 }
 
-/**
- * True when Claude Team should be priced on Premium seats. Anthropic positions Premium seats for heavy and agentic
- * use, and typical agentic use already reaches Standard seat limits, so Typical and Heavy use Premium; Light stays on
- * Standard.
- */
 export function needsPremiumSeat(usage: Usage): boolean {
   return likelyExceedsTeamLimits(usage);
 }
 
-/** "team" compares plans without SSO and admin controls; "enterprise" compares plans with them. */
 export type Tier = "team" | "enterprise";
+
+export const mixShares = [0, 0.5, 0.7, 0.9] as const;
+
+export type MixShare = (typeof mixShares)[number];
+
+export const defaultMixShare: MixShare = 0.7;
+
+export type ModelMix = {
+  openModel: ModelPrice;
+  openShare: number;
+};
+
+export function blendedTokenCostPerUser(claudeModel: ModelPrice, mix: ModelMix, usage: Usage): number {
+  const share = clamp(mix.openShare, 0, 1);
+  return share * tokenCostPerUser(mix.openModel, usage) + (1 - share) * tokenCostPerUser(claudeModel, usage);
+}
+
+export function mixLabel(claudeModel: ModelPrice, mix: ModelMix): string {
+  const open = Math.round(clamp(mix.openShare, 0, 1) * 100);
+  return `${open}% ${mix.openModel.label}, ${100 - open}% ${claudeModel.label}`;
+}
+
+export function perPersonMonthly(series: CostSeries, users: number): number {
+  return Math.round(series.monthly / Math.max(1, Math.round(users)));
+}
 
 export type SeriesId = "claude-team" | "claude-enterprise" | "claude-3p" | "openwork-team" | "openwork-enterprise";
 
@@ -109,11 +133,9 @@ export type CostSeries = {
   modelLabel: string;
   seatsBilled: number;
   seatsMonthly: number;
-  /** Token spend billed at API rates. Zero when usage is included in the seat. */
   tokensMonthly: number;
   tokensIncluded: boolean;
   monthly: number;
-  /** Cumulative spend at the end of each month; index 0 is today (0). */
   points: number[];
   total: number;
 };
@@ -122,10 +144,8 @@ export type CumulativeInputs = {
   users: number;
   usage: Usage;
   tier: Tier;
-  /** Claude model used by both the Claude plan and OpenWork, so the comparison is like for like. */
   model: ModelPrice;
-  /** Optional open model to price on OpenWork as an extra line. */
-  openModel?: ModelPrice | null;
+  mix?: ModelMix | null;
   months: number;
 };
 
@@ -134,15 +154,12 @@ export type CumulativeCosts = {
   months: number;
   claude: CostSeries;
   openwork: CostSeries;
-  openModel: CostSeries | null;
+  mix: CostSeries | null;
   claude3p: CostSeries;
-  /** True when SSO is not needed but the team is too big for Claude Team, so Claude Enterprise is compared. */
   claudeTeamUnavailable: boolean;
   claudeTeamSeat: "standard" | "premium" | null;
-  /** Claude total minus OpenWork total over `months`, same model. Negative when OpenWork costs more. */
   savings: number;
-  /** Claude total minus OpenWork-on-open-model total over `months`. */
-  openModelSavings: number | null;
+  mixSavings: number | null;
 };
 
 function series(
@@ -197,7 +214,7 @@ export function cumulativeCosts(inputs: CumulativeInputs): CumulativeCosts {
   }
 
   const openworkSeats =
-    inputs.tier === "team" ? Math.max(0, users - planPrices.openworkFreeSeats) : users;
+    inputs.tier === "team" ? (users > planPrices.openworkFreeSeats ? users : 0) : users;
   const openworkSeatsMonthly =
     inputs.tier === "team"
       ? openworkSeats * planPrices.openworkTeamSeat
@@ -211,12 +228,13 @@ export function cumulativeCosts(inputs: CumulativeInputs): CumulativeCosts {
     tokensIncluded: false
   };
   const openwork = series({ ...openworkBase, modelLabel: inputs.model.label, tokensMonthly: tokens }, months);
-  const openModel = inputs.openModel
+  const mixInput = inputs.mix && inputs.mix.openShare > 0 ? inputs.mix : null;
+  const mix = mixInput
     ? series(
         {
           ...openworkBase,
-          modelLabel: inputs.openModel.label,
-          tokensMonthly: tokenCostPerUser(inputs.openModel, inputs.usage) * users
+          modelLabel: mixLabel(inputs.model, mixInput),
+          tokensMonthly: blendedTokenCostPerUser(inputs.model, mixInput, inputs.usage) * users
         },
         months
       )
@@ -241,11 +259,11 @@ export function cumulativeCosts(inputs: CumulativeInputs): CumulativeCosts {
     months,
     claude,
     openwork,
-    openModel,
+    mix,
     claude3p,
     claudeTeamUnavailable,
     claudeTeamSeat: useClaudeTeam ? (premium ? "premium" : "standard") : null,
     savings: claude.total - openwork.total,
-    openModelSavings: openModel ? claude.total - openModel.total : null
+    mixSavings: mix ? claude.total - mix.total : null
   };
 }

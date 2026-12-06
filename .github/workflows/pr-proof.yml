@@ -1,15 +1,27 @@
 name: PR change proof
 
+# Author evidence, not a merge gate: PRs do not run it. Run it by hand on a PR's
+# head branch to get its changed specs' records as artifacts and publish eligible
+# evidence through the trusted default-branch Evidence review workflow:
+#   gh workflow run pr-proof.yml --ref <branch> -f pr=<number>
+# Manual runs use the secret-free lanes only (changed specs and packaged
+# specs); the core journeys run on every dev push and nightly (core-journeys.yml),
+# and changed specs run nightly in "Nightly regression".
 on:
-  pull_request:
-    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number (dispatch on that PR's head branch)
+        required: true
+        type: string
 
+cache-mode: read
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: pr-change-proof-${{ github.event.pull_request.number }}
+  group: pr-change-proof-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -17,13 +29,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
+      head: ${{ steps.select.outputs.head }}
       internalContributor: ${{ steps.select.outputs.internalContributor }}
+      coreMatrix: ${{ steps.select.outputs.coreMatrix }}
+      coreSelected: ${{ steps.select.outputs.coreSelected }}
       matrix: ${{ steps.select.outputs.matrix }}
       selected: ${{ steps.select.outputs.selected }}
-      liveMatrix: ${{ steps.select.outputs.liveMatrix }}
-      liveSelected: ${{ steps.select.outputs.liveSelected }}
-      daytonaMatrix: ${{ steps.select.outputs.daytonaMatrix }}
-      daytonaSelected: ${{ steps.select.outputs.daytonaSelected }}
       checkpointMatrix: ${{ steps.select.outputs.checkpointMatrix }}
       checkpointSelected: ${{ steps.select.outputs.checkpointSelected }}
       packagedMatrix: ${{ steps.select.outputs.packagedMatrix }}
@@ -31,15 +42,103 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.1
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF_PR: ${{ inputs.pr }}
+        run: node .github/scripts/pr-proof-controller.mjs
+
+  # Core journeys: the app, Den, gateway and model run in a Freestyle world built
+  # from this commit. The runner installs only the test tools and drives it.
+  # The end-state checkpoint is the PR's preview.
+  core:
+    name: Core journey
+    needs: select
+    if: >-
+      needs.select.outputs.coreSelected == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id &&
+      github.event.pull_request.head.repo.fork == false &&
+      github.event.pull_request.base.repo.fork == false &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
+    environment:
+      name: >-
+        ${{ github.event.repository.owner.type == 'Organization' &&
+            github.event.pull_request.user.type == 'User' &&
+            contains(fromJSON('["MEMBER", "OWNER"]'), github.event.pull_request.author_association) &&
+            needs.select.outputs.internalContributor == 'true' &&
+            'pr-internal-specs' || 'pr-slow-specs' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Sandbox provider for evidence worlds: a repository variable, Freestyle when unset.
+      OPENWORK_EVIDENCE_PROVIDER: ${{ vars.OPENWORK_EVIDENCE_PROVIDER || 'freestyle' }}
+      # Disposable Core PR worlds skip template saves; dev warm-up is unchanged.
+      OPENWORK_DAYTONA_EPHEMERAL_WORLD: '1'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.coreMatrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24
-      - id: select
+          node-version: 24.22.1
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.4.0
+      - id: store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore the pnpm store
+        uses: actions/cache@v5
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-core-${{ hashFiles('pnpm-lock.yaml', 'evals/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-pnpm-core-
+      - name: Install only the test tools
+        run: |
+          pnpm --filter @openwork/world-freestyle... --filter @openwork/evidence-daytona... --filter @openwork/review... --filter @openwork/world... --filter @openwork/types... --filter @openwork/sdk... install --frozen-lockfile --ignore-scripts --prefer-offline
+          pnpm --dir evals install --frozen-lockfile --ignore-scripts --prefer-offline
+      - name: Prepare this commit's evidence world
+        timeout-minutes: 35
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/pr-proof-controller.mjs
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+          OPENWORK_EVIDENCE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          OPENWORK_PREVIEW_GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-evidence-web.ts
+      - name: Run the core journey and save its end state as the preview
+        timeout-minutes: 15
+        env:
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+          OPENWORK_EVIDENCE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          OPENWORK_PREVIEW_GITHUB_TOKEN: ${{ github.token }}
+          PROOF_SPEC: ${{ matrix.spec }}
+        run: node evals/bin/evals.mjs "${PROOF_SPEC#evals/}" --local --engine v1 --surface web --checkpoints
+      - name: Save testkit and Vitest records
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr-proof-${{ github.run_attempt }}-${{ matrix.key }}
+          path: |
+            evals/results/test-runs/
+            evals/results/.testkit/cli-run-*.json
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
 
   proof:
     needs: select
@@ -50,29 +149,33 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 12
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.select.outputs.head }}
           persist-credentials: false
       - uses: ./.github/actions/setup-tests
       - uses: ./.github/actions/setup-browser
         with:
           oauth-handoff: "true"
-      - name: Build local Den dependencies and the review app
-        shell: bash
+      # Electron 43 installs its executable lazily rather than in postinstall.
+      # Keep that download outside the native world's CDP startup deadline.
+      - name: Install and verify the locked Electron runtime
+        timeout-minutes: 5
         run: |
-          pnpm --filter @openwork/types build
-          pnpm --filter @openwork-ee/den-db build
-          pnpm --filter @openwork/email build
-          pnpm --filter @openwork/review-app build
-          pnpm dev:den:mysql
+          pnpm --filter @openwork/desktop exec install-electron
+          pnpm --filter @openwork/desktop exec node -e 'const fs = require("node:fs"); const binary = require("electron"); fs.accessSync(binary, fs.constants.X_OK); console.log("Electron executable is ready")'
+      - name: Build local Den dependencies
+        uses: ./.github/actions/den-deps
       - name: Run the selected changed spec on the PR head
         timeout-minutes: 20
         env:
           PROOF_SPEC: ${{ matrix.spec }}
+          # Review worlds build production output on first use; other worlds
+          # need no review app. No shared build output or credentials involved.
+          OPENWORK_EVAL_BUILD_REVIEW_APP: "1"
           # CI runners cannot use Chromium's SUID sandbox (the pnpm-store helper
           # is not root-owned). The testkit's container mode launches Electron
           # with --no-sandbox, as it already does on Daytona.
@@ -80,9 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(id -u)" -ne 0
-          if [ "$PROOF_SPEC" = 'evals/specs/opencode-v2-session-home.e2e.test.ts' ]; then
-            xvfb-run -a node evals/bin/evals.mjs "${PROOF_SPEC#evals/}" --local --engine v2 --surface web
-          elif node evals/scripts/run-parity-proof.mjs --supports "$PROOF_SPEC"; then
+          if node evals/scripts/run-parity-proof.mjs --supports "$PROOF_SPEC"; then
             xvfb-run -a node evals/scripts/run-parity-proof.mjs "$PROOF_SPEC"
           else
             xvfb-run -a node evals/bin/evals.mjs "${PROOF_SPEC#evals/}" --local
@@ -99,13 +200,13 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Packaged specs need a packaged desktop binary. Build the same Linux
-  # artifacts as the packaged smoke gate and run only the changed journey.
+  # Packaged specs need a packaged desktop binary. Build the same artifacts as
+  # the packaged smoke gate for the spec's platform and run only that journey.
   packaged-proof:
     needs: select
     if: needs.select.outputs.packagedSelected == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 30
+    runs-on: ${{ matrix.os == 'macos' && 'blacksmith-12vcpu-macos-15' || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ matrix.os == 'macos' && 45 || 30 }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -113,7 +214,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.select.outputs.head }}
           persist-credentials: false
       - name: Cache Electron and pinned sidecars
         uses: actions/cache@v5
@@ -121,6 +222,8 @@ jobs:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
             apps/desktop/resources/sidecars
           key: ${{ runner.os }}-${{ runner.arch }}-desktop-smoke-${{ hashFiles('constants.json', 'pnpm-lock.yaml', 'apps/desktop/scripts/prepare-sidecar.mjs') }}
       - uses: ./.github/actions/setup-tests
@@ -129,97 +232,20 @@ jobs:
           rm -rf packages/types/dist
           pnpm --filter openwork-server build
       - name: Run the selected packaged spec against the packaged desktop
-        timeout-minutes: 20
+        timeout-minutes: ${{ matrix.os == 'macos' && 30 || 20 }}
         env:
           PROOF_JOURNEY: ${{ matrix.journey }}
+          PROOF_OS: ${{ matrix.os }}
           OPENWORK_PACKAGED_SMOKE_DIR: ${{ runner.temp }}/openwork-packaged-smoke
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          # Same Chromium SUID-sandbox constraint as the proof job above.
-          OPENWORK_EVAL_CONTAINER_ELECTRON: "1"
         run: |
           set -euo pipefail
           test "$(id -u)" -ne 0
-          node apps/desktop/scripts/packaged-smoke.mjs --server-built --journey "$PROOF_JOURNEY"
-      - name: Save selected native testkit and Vitest records
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: pr-proof-${{ github.run_attempt }}-${{ matrix.key }}
-          path: |
-            evals/results/test-runs/
-            evals/results/.testkit/cli-run-*.json
-          include-hidden-files: true
-          retention-days: 7
-          if-no-files-found: error
-
-  live-proof:
-    needs: select
-    if: >-
-      needs.select.outputs.liveSelected == 'true' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.head.repo.id == github.event.repository.id &&
-      github.event.pull_request.base.repo.id == github.event.repository.id &&
-      github.event.pull_request.head.repo.fork == false &&
-      github.event.pull_request.base.repo.fork == false &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.actor != 'dependabot[bot]' &&
-      github.triggering_actor != 'dependabot[bot]'
-    # Check GitHub's event identity as well as the fresh API result from select.
-    # A PR-controlled selector cannot exempt an outside collaborator.
-    environment:
-      name: >-
-        ${{ github.event.repository.owner.type == 'Organization' &&
-            github.event.pull_request.user.type == 'User' &&
-            contains(fromJSON('["MEMBER", "OWNER"]'), github.event.pull_request.author_association) &&
-            needs.select.outputs.internalContributor == 'true' &&
-            'pr-internal-specs' || 'pr-slow-specs' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix: ${{ fromJSON(needs.select.outputs.liveMatrix) }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/setup-tests
-      - uses: ./.github/actions/setup-browser
-        with:
-          oauth-handoff: "true"
-      - name: Build local app dependencies without live credentials
-        run: |
-          pnpm --filter @openwork/types build
-          pnpm --filter @openwork-ee/den-db build
-          pnpm --filter @openwork/email build
-          pnpm --filter @openwork/review-app build
-          pnpm dev:den:mysql
-      - name: Run the whole selected live spec with real inference
-        timeout-minutes: 45
-        env:
-          PROOF_SPEC: ${{ matrix.spec }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENWORK_EVAL_LIVE_OPENAI: "1"
-          OPENWORK_EVAL_OPENAI_MODEL: gpt-5.4
-        run: |
-          set -euo pipefail
-          test "$(id -u)" -ne 0
-          if [ "$PROOF_SPEC" != 'evals/specs/live-stream-continuity.e2e.test.ts' ] && [ "$PROOF_SPEC" != 'evals/specs/engine-live-chat.e2e.test.ts' ]; then
-            printf '%s\n' '::error::Unsupported live proof selection. Add an explicit reviewed live-spec policy before running another file.' >&2
-            exit 1
-          fi
-          if [[ -z "${OPENAI_API_KEY//[[:space:]]/}" ]]; then
-            printf '%s\n' '::error::OPENAI_API_KEY is required for selected live proof. Configure repository/environment access; this proof cannot be skipped.' >&2
-            exit 1
-          fi
-          if [ "$PROOF_SPEC" = 'evals/specs/engine-live-chat.e2e.test.ts' ]; then
-            OPENWORK_LIVE_PROVIDER=OpenAI OPENWORK_LIVE_KEY_ENV=OPENAI_API_KEY \
-              OPENWORK_LIVE_MODELS=gpt-5.4,gpt-4.1-mini OPENWORK_EVAL_CONTAINER_ELECTRON=1 \
-              xvfb-run -a node evals/scripts/run-parity-proof.mjs "$PROOF_SPEC"
+          if [ "$PROOF_OS" = macos ]; then
+            node apps/desktop/scripts/packaged-smoke-macos.mjs --server-built --journey "$PROOF_JOURNEY"
           else
-            xvfb-run -a node evals/bin/evals.mjs "${PROOF_SPEC#evals/}" --local --engine v1 --surface web
+            # Same Chromium SUID-sandbox constraint as the proof job above.
+            OPENWORK_EVAL_CONTAINER_ELECTRON=1 node apps/desktop/scripts/packaged-smoke.mjs --server-built --journey "$PROOF_JOURNEY"
           fi
       - name: Save selected native testkit and Vitest records
         if: always()
@@ -229,6 +255,8 @@ jobs:
           path: |
             evals/results/test-runs/
             evals/results/.testkit/cli-run-*.json
+            ${{ runner.temp }}/openwork-packaged-smoke/timing.json
+            ${{ runner.temp }}/openwork-packaged-smoke/logs/**
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
@@ -258,6 +286,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      # Sandbox provider for evidence worlds: a repository variable, Freestyle when unset.
+      OPENWORK_EVIDENCE_PROVIDER: ${{ vars.OPENWORK_EVIDENCE_PROVIDER || 'freestyle' }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -275,6 +306,7 @@ jobs:
         timeout-minutes: 35
         env:
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
           OPENWORK_EVIDENCE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
           OPENWORK_PREVIEW_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/prepare-evidence-web.ts
@@ -286,79 +318,11 @@ jobs:
         timeout-minutes: 20
         env:
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
           OPENWORK_EVIDENCE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
           OPENWORK_PREVIEW_GITHUB_TOKEN: ${{ github.token }}
           PROOF_SPEC: ${{ matrix.spec }}
         run: xvfb-run -a node evals/bin/evals.mjs "${PROOF_SPEC#evals/}" --local --engine v1 --surface web --checkpoints
-      - name: Save selected native testkit and Vitest records
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: pr-proof-${{ github.run_attempt }}-${{ matrix.key }}
-          path: |
-            evals/results/test-runs/
-            evals/results/.testkit/cli-run-*.json
-          include-hidden-files: true
-          retention-days: 7
-          if-no-files-found: error
-
-  windows-proof:
-    needs: select
-    if: >-
-      needs.select.outputs.daytonaSelected == 'true' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.head.repo.id == github.event.repository.id &&
-      github.event.pull_request.base.repo.id == github.event.repository.id &&
-      github.event.pull_request.head.repo.fork == false &&
-      github.event.pull_request.base.repo.fork == false &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.actor != 'dependabot[bot]' &&
-      github.triggering_actor != 'dependabot[bot]'
-    # Check GitHub's event identity as well as the fresh API result from select.
-    # A PR-controlled selector cannot exempt an outside collaborator.
-    environment:
-      name: >-
-        ${{ github.event.repository.owner.type == 'Organization' &&
-            github.event.pull_request.user.type == 'User' &&
-            contains(fromJSON('["MEMBER", "OWNER"]'), github.event.pull_request.author_association) &&
-            needs.select.outputs.internalContributor == 'true' &&
-            'pr-internal-specs' || 'pr-slow-specs' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix: ${{ fromJSON(needs.select.outputs.daytonaMatrix) }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/setup-tests
-      - name: Install reviewed Daytona CLI
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
-          DAYTONA_CLI_TAG: v0.216.1
-          DAYTONA_CLI_SHA256: 8ee3a1f8bd5ef307b906cbb48a6888673a3a2221854e11f2cbbf9785e7fc2385
-        run: |
-          set -euo pipefail
-          test -n "${DAYTONA_API_KEY//[[:space:]]/}"
-          gh release download "$DAYTONA_CLI_TAG" --repo daytona/clients --pattern daytona-linux-amd64 --output /tmp/daytona --clobber
-          echo "$DAYTONA_CLI_SHA256  /tmp/daytona" | sha256sum -c -
-          sudo install -m 0755 /tmp/daytona /usr/local/bin/daytona
-          daytona login --api-key "$DAYTONA_API_KEY"
-      - name: Prove the published Windows desktop on the PR head
-        timeout-minutes: 40
-        env:
-          PROOF_SPEC: ${{ matrix.spec }}
-          OPENWORK_EVAL_REF: ${{ github.event.pull_request.head.sha }}
-          OPENWORK_EVAL_MODEL: big-pickle
-        run: |
-          set -euo pipefail
-          test "$PROOF_SPEC" = 'evals/specs/windows-published-preview.e2e.test.ts'
-          pnpm evals:e2e windows-published-preview --daytona --strict-ref
       - name: Save selected native testkit and Vitest records
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1,13 +1,17 @@
 import { relations, sql } from "drizzle-orm"
-import { bigint, index, int, json, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { bigint, boolean, index, int, json, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import type {
   AutomationAction,
   AutomationDesktopRunnerCapability,
   AutomationError,
   AutomationNeedsAttentionReason,
   AutomationRunEventType,
+  AutomationRunTriggerContext,
   AutomationSchedule,
   AutomationUsage,
+  DesktopRunnerInventory,
+  RemoteSessionAccessMode,
+  RunnerReportedSession,
 } from "@openwork/types/automations"
 import { compatJsonColumn, denTypeIdColumn, encryptedColumn, encryptedMediumTextColumn, timestamps } from "../columns"
 
@@ -38,12 +42,35 @@ export const AutomationTable = mysqlTable(
     needs_attention_reason: compatJsonColumn<AutomationNeedsAttentionReason | null>("needs_attention_reason"),
     latest_successful_run_id: denTypeIdColumn("automationRun", "latest_successful_run_id"),
     latest_successful_result: encryptedJsonColumn<unknown>("latest_successful_result"),
+    agent_id: denTypeIdColumn("personalAgent", "agent_id"),
     archived_at: timestamp("archived_at", { fsp: 3 }),
     ...timestamps,
   },
   (table) => [
     index("automation_org_owner_state").on(table.organization_id, table.owner_member_id, table.state),
     index("automation_due").on(table.state, table.next_due_at),
+    index("automation_agent").on(table.agent_id),
+  ],
+)
+
+export const AutomationShareTable = mysqlTable(
+  "automation_share",
+  {
+    id: denTypeIdColumn("automationShare", "id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    automation_id: denTypeIdColumn("automation", "automation_id").notNull(),
+    org_membership_id: denTypeIdColumn("member", "org_membership_id"),
+    team_id: denTypeIdColumn("team", "team_id"),
+    org_wide: boolean("org_wide").notNull().default(false),
+    created_by_org_membership_id: denTypeIdColumn("member", "created_by_org_membership_id").notNull(),
+    created_at: timestamp("created_at", { fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
+  },
+  (table) => [
+    index("automation_share_automation").on(table.automation_id),
+    index("automation_share_org_member").on(table.organization_id, table.org_membership_id),
+    index("automation_share_org_team").on(table.organization_id, table.team_id),
+    uniqueIndex("automation_share_member").on(table.automation_id, table.org_membership_id),
+    uniqueIndex("automation_share_team").on(table.automation_id, table.team_id),
   ],
 )
 
@@ -54,16 +81,16 @@ export const AutomationRevisionTable = mysqlTable(
     automation_id: denTypeIdColumn("automation", "automation_id").notNull(),
     version: int("version").notNull(),
     instructions: encryptedMediumTextColumn("instructions").notNull(),
-    schedule_kind: mysqlEnum("schedule_kind", ["once", "daily", "weekly"]).notNull(),
+    schedule_kind: mysqlEnum("schedule_kind", ["once", "daily", "weekly", "interval", "calendar", "event"]).notNull(),
     schedule_config: compatJsonColumn<AutomationSchedule>("schedule_config").notNull(),
-    timezone: varchar("timezone", { length: 120 }).notNull(),
+    timezone: varchar("timezone", { length: 120 }),
     provider_id: varchar("provider_id", { length: 160 }).notNull(),
     model_id: varchar("model_id", { length: 240 }).notNull(),
     model_variant: varchar("model_variant", { length: 60 }),
     action: encryptedJsonColumn<AutomationAction>("action"),
     execution_target: mysqlEnum("execution_target", ["desktop", "cloud"]).notNull().default("desktop"),
-    /** Pinned target workspace; null keeps the legacy run-time active-workspace fallback. */
     workspace_id: varchar("workspace_id", { length: 240 }),
+    agent_revision_id: denTypeIdColumn("personalAgentRevision", "agent_revision_id"),
     maximum_runtime_ms: int("maximum_runtime_ms").notNull(),
     digest: varchar("digest", { length: 128 }).notNull(),
     created_at: timestamp("created_at", { fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
@@ -86,6 +113,13 @@ export const AutomationRunnerTable = mysqlTable(
     platform: mysqlEnum("platform", ["darwin", "win32", "linux"]).notNull(),
     concurrency: int("concurrency").notNull(),
     last_seen_at: timestamp("last_seen_at", { fsp: 3 }).notNull(),
+    inventory: compatJsonColumn<DesktopRunnerInventory>("inventory"),
+    inventory_updated_at: timestamp("inventory_updated_at", { fsp: 3 }),
+    session_access: varchar("session_access", { length: 16 }).$type<RemoteSessionAccessMode>(),
+    sessions: compatJsonColumn<RunnerReportedSession[]>("sessions"),
+    sessions_updated_at: timestamp("sessions_updated_at", { fsp: 3 }),
+    install_id: varchar("install_id", { length: 160 }),
+    auth_session_id: denTypeIdColumn("session", "auth_session_id"),
     ...timestamps,
   },
   (table) => [
@@ -123,10 +157,12 @@ export const AutomationRunTable = mysqlTable(
     result_summary: text("result_summary"),
     codemode_receipt_id: denTypeIdColumn("workflowRun", "codemode_receipt_id"),
     validated_result: encryptedJsonColumn<unknown>("validated_result"),
+    trigger_context: encryptedJsonColumn<AutomationRunTriggerContext>("trigger_context"),
     usage: compatJsonColumn<AutomationUsage>("usage").notNull(),
     cancel_requested_at: timestamp("cancel_requested_at", { fsp: 3 }),
     mcp_token_hash: varchar("mcp_token_hash", { length: 128 }),
     mcp_token_expires_at: timestamp("mcp_token_expires_at", { fsp: 3 }),
+    acting_member_id: denTypeIdColumn("member", "acting_member_id"),
     ...timestamps,
   },
   (table) => [

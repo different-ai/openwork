@@ -23,6 +23,8 @@ export type SessionNumberShortcutCandidate = {
 
 type SessionNumberShortcutEvent = {
   key: string;
+  code?: string;
+  location?: number;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
@@ -37,6 +39,8 @@ type SessionNumberShortcutIntent =
 type SessionNumberShortcutIntentOptions = {
   ownerActive: boolean;
   cancelled: boolean;
+  ignoreRightControl?: boolean;
+  ignoreRightMeta?: boolean;
 };
 
 export type SessionNumberShortcutTransition =
@@ -129,11 +133,29 @@ export function hasSessionNumberShortcutOwner(documentRoot: Document) {
   );
 }
 
+export function isRightControlEvent(
+  event: Pick<SessionNumberShortcutEvent, "key" | "code" | "location">,
+): boolean {
+  return event.code === "ControlRight" || (!event.code && event.key === "Control" && event.location === 2);
+}
+
+export function isRightMetaEvent(
+  event: Pick<SessionNumberShortcutEvent, "key" | "code" | "location">,
+): boolean {
+  return event.code === "MetaRight" || (!event.code && event.key === "Meta" && event.location === 2);
+}
+
 export function getSessionNumberShortcutIntent(
   event: SessionNumberShortcutEvent,
   os: SessionNumberShortcutOs,
   options: SessionNumberShortcutIntentOptions,
 ): SessionNumberShortcutIntent {
+  if (os !== "macos" && options.ignoreRightControl && event.key === "Control" && isRightControlEvent(event)) {
+    return { type: "ignore" };
+  }
+  if (os === "macos" && options.ignoreRightMeta && event.key === "Meta" && isRightMetaEvent(event)) {
+    return { type: "ignore" };
+  }
   const modifierKey = os === "macos" ? "Meta" : "Control";
   const modifierPressed = isSessionNumberModifierPressed(event, os);
   const oppositeModifierPressed = os === "macos" ? event.ctrlKey : event.metaKey;
@@ -163,6 +185,56 @@ export function isSessionNumberModifierPressed(
   os: SessionNumberShortcutOs,
 ) {
   return os === "macos" ? event.metaKey : event.ctrlKey;
+}
+
+export const SESSION_NUMBER_HINT_REVEAL_DELAY_MS = 300;
+export const SESSION_NUMBER_HINT_FADE_IN_MS = 1000;
+
+type SessionNumberHintTimers = {
+  set: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
+  clear: (handle: ReturnType<typeof setTimeout>) => void;
+};
+
+const defaultSessionNumberHintTimers: SessionNumberHintTimers = {
+  set: (callback, delayMs) => setTimeout(callback, delayMs),
+  clear: (handle) => clearTimeout(handle),
+};
+
+export type SessionNumberHintReveal = {
+  hold: () => void;
+  release: () => void;
+  isVisible: () => boolean;
+};
+
+export function createSessionNumberHintReveal(options: {
+  onChange: (visible: boolean) => void;
+  delayMs?: number;
+  timers?: SessionNumberHintTimers;
+}): SessionNumberHintReveal {
+  const delayMs = options.delayMs ?? SESSION_NUMBER_HINT_REVEAL_DELAY_MS;
+  const timers = options.timers ?? defaultSessionNumberHintTimers;
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  let visible = false;
+  return {
+    hold() {
+      if (visible || pending !== null) return;
+      pending = timers.set(() => {
+        pending = null;
+        visible = true;
+        options.onChange(true);
+      }, delayMs);
+    },
+    release() {
+      if (pending !== null) {
+        timers.clear(pending);
+        pending = null;
+      }
+      if (!visible) return;
+      visible = false;
+      options.onChange(false);
+    },
+    isVisible: () => visible,
+  };
 }
 
 export function nextSessionNumberModifierHeld(

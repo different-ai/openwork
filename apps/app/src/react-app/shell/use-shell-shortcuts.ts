@@ -1,11 +1,13 @@
-// Shell panel open-state (command palette, session search, terminal) plus the
-// global keyboard shortcuts that toggle them. Extracted verbatim from
-// session-route.tsx.
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { actionKeys, useActionShortcutsStore } from "../kernel/app-actions";
 import { usePlatform } from "../kernel/platform";
 import {
+  createSessionNumberHintReveal,
   getSessionNumberShortcutIntent,
   hasSessionNumberShortcutOwner,
+  isRightControlEvent,
+  isRightMetaEvent,
   isSessionNumberModifierKey,
   isSessionNumberModifierPressed,
   nextSessionNumberModifierHeld,
@@ -22,23 +24,28 @@ import {
   type ThinkingModeShortcutDirection,
 } from "./thinking-mode-shortcut";
 import { isFavoriteModelShortcut } from "./favorite-model-shortcut";
+import { isCycleModelSourceShortcut } from "@/react-app/domains/models/model-catalog";
 import { isFastModeShortcut } from "./fast-mode-shortcut";
+import { isNewSessionShortcut } from "./new-session-shortcut";
+import { isArchiveSessionShortcut } from "./archive-session-shortcut";
+
+const NO_SESSION_NUMBER_TARGETS: readonly SessionNumberShortcutTarget[] = [];
 
 export type UseShellShortcutsInput = {
-  canCreateTask: boolean;
-  workspaceId: string;
-  onCreateTask: (workspaceId: string) => void | Promise<void>;
+  onCreateNewSession: () => void;
   onNextSessionTab?: () => void;
   onPrevSessionTab?: () => void;
   onCycleThinkingMode?: (direction: ThinkingModeShortcutDirection) => void;
   onCycleFavoriteModel?: () => void;
+  onCycleModelSource?: () => void;
   onToggleFastMode?: () => void;
+  onToggleArchiveSession?: () => void;
 };
 
 export function useCommandPaletteShortcut(enabled = true) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const handleCommandPaletteShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!enabled) return;
+    if (!enabled || event.defaultPrevented) return;
     const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
     const mod = isMac ? event.metaKey : event.ctrlKey;
     if (!mod || event.shiftKey || event.altKey || event.key?.toLowerCase() !== "k") return;
@@ -58,9 +65,7 @@ export function useCommandPaletteShortcut(enabled = true) {
 export function useShellShortcuts(input: UseShellShortcutsInput) {
   const platform = usePlatform();
   const {
-    canCreateTask,
-    workspaceId,
-    onCreateTask,
+    onCreateNewSession,
     onNextSessionTab,
     onPrevSessionTab,
     onCycleThinkingMode,
@@ -74,6 +79,10 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
   const [sessionNumberTargets, setSessionNumberTargets] = useState<SessionNumberShortcutTarget[]>([]);
   const sessionNumberCancelledRef = useRef(false);
   const sessionNumberModifierHeldRef = useRef(false);
+  const [sessionNumberHintsVisible, setSessionNumberHintsVisible] = useState(false);
+  const [sessionNumberHintReveal] = useState(() => createSessionNumberHintReveal({
+    onChange: setSessionNumberHintsVisible,
+  }));
   const sessionNumberOs: SessionNumberShortcutOs = resolveSessionNumberShortcutOs(
     platform.os,
     typeof navigator === "undefined" ? "" : navigator.platform,
@@ -82,6 +91,10 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     platform.os,
     typeof navigator === "undefined" ? "" : navigator.platform,
   );
+  const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
+  const dictationHoldKeys = useActionShortcutsStore((state) => actionKeys(state, "dictation.hold"));
+  const ignoreRightControl = sessionNumberOs !== "macos" && pushToTalkEnabled && dictationHoldKeys === "Hold:ControlRight";
+  const ignoreRightMeta = sessionNumberOs === "macos" && pushToTalkEnabled && dictationHoldKeys === "Hold:MetaRight";
 
   const clearSessionNumberShortcuts = useEffectEvent((
     cancelUntilRelease: boolean,
@@ -91,6 +104,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const modifierHeld = nextSessionNumberModifierHeld(transition);
     sessionNumberModifierHeldRef.current = modifierHeld;
     setSessionNumberModifierHeld(modifierHeld);
+    sessionNumberHintReveal.release();
     setSessionNumberTargets((current) => current.length === 0 ? current : []);
   });
 
@@ -102,26 +116,20 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const targets = readVisibleSessionNumberShortcutTargets(document);
     sessionNumberModifierHeldRef.current = true;
     setSessionNumberModifierHeld(true);
+    sessionNumberHintReveal.hold();
     setSessionNumberTargets((current) => (
       sameSessionNumberShortcutTargets(current, targets) ? current : targets
     ));
     return targets;
   });
 
-  // Global shortcuts:
-  //   Cmd/Ctrl+N        -> new task in selected workspace
-  //   Cmd/Ctrl+K        -> toggle command palette
-  //   Cmd/Ctrl+J        -> toggle terminal panel (matches VS Code)
-  //   Cmd/Ctrl+F        -> find in current conversation (handled by session surface)
-  //   Cmd/Ctrl+Shift+F  -> search every session (titles + messages)
-  //   Cmd/Ctrl+T        -> next session tab
-  //   Cmd/Ctrl+Shift+T  -> previous session tab
-  //   Ctrl+T / Ctrl+Shift+T (macOS) -> next / previous thinking mode
-  //   Ctrl+Alt+T / Ctrl+Alt+Shift+T (Windows/Linux) -> next / previous thinking mode
-  //   Ctrl+Shift+M      -> next favorite model
-  //   Ctrl+Shift+F (macOS) / Ctrl+Alt+F (Windows/Linux) -> toggle Fast
-  //   Cmd/Ctrl+1–9      -> matching visible sidebar session
   const handleGlobalShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
+    if (isCycleModelSourceShortcut(event)) {
+      event.preventDefault();
+      if (!event.repeat) input.onCycleModelSource?.();
+      return;
+    }
     if (isFavoriteModelShortcut(event)) {
       event.preventDefault();
       if (!event.repeat) onCycleFavoriteModel?.();
@@ -130,6 +138,11 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     if (isFastModeShortcut(event, thinkingModeShortcutOs)) {
       event.preventDefault();
       if (!event.repeat) onToggleFastMode?.();
+      return;
+    }
+    if (isArchiveSessionShortcut(event, sessionNumberOs)) {
+      event.preventDefault();
+      if (!event.repeat) input.onToggleArchiveSession?.();
       return;
     }
     const thinkingModeDirection = getThinkingModeShortcutDirection(event, thinkingModeShortcutOs);
@@ -153,21 +166,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     }
     if (event.shiftKey || event.altKey) return;
 
-    const target = event.target as HTMLElement | null;
-    const inEditable =
-      !!target &&
-      (target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.isContentEditable);
-
     const key = event.key?.toLowerCase();
-    if (key === "n" && !inEditable) {
-      event.preventDefault();
-      if (canCreateTask && workspaceId) {
-        void onCreateTask(workspaceId);
-      }
-      return;
-    }
     if (key === "j" && platform.capabilities.terminal) {
       event.preventDefault();
       setTerminalOpen((value) => !value);
@@ -180,7 +179,16 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     }
   });
 
+  const handleNewSessionKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
+    if (!isNewSessionShortcut(event, sessionNumberOs)) return;
+    if (hasSessionNumberShortcutOwner(document)) return;
+    event.preventDefault();
+    if (!event.repeat) onCreateNewSession();
+  });
+
   const handleSessionNumberKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
     if (
       sessionNumberModifierHeldRef.current &&
       !isSessionNumberModifierPressed(event, sessionNumberOs)
@@ -190,8 +198,11 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const intent = getSessionNumberShortcutIntent(event, sessionNumberOs, {
       ownerActive: hasSessionNumberShortcutOwner(document),
       cancelled: sessionNumberCancelledRef.current,
+      ignoreRightControl,
+      ignoreRightMeta,
     });
     if (intent.type === "ignore") {
+      if ((ignoreRightControl && isRightControlEvent(event)) || (ignoreRightMeta && isRightMetaEvent(event))) return;
       if (isSessionNumberModifierKey(event.key, sessionNumberOs)) {
         clearSessionNumberShortcuts(true, "owner-change");
       }
@@ -212,6 +223,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
 
   const handleSessionNumberKeyUp = useEffectEvent((event: KeyboardEvent) => {
     if (!isSessionNumberModifierKey(event.key, sessionNumberOs)) return;
+    if ((ignoreRightControl && isRightControlEvent(event)) || (ignoreRightMeta && isRightMetaEvent(event))) return;
     clearSessionNumberShortcuts(false, "modifier-up");
   });
 
@@ -228,6 +240,12 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const handler = (event: KeyboardEvent) => handleGlobalShortcut(event);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
+  }, []);
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => handleNewSessionKeyDown(event);
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
   }, []);
 
   useEffect(() => {
@@ -256,8 +274,6 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
       }
     });
 
-    // Capture first so text fields and open select/menu popovers cannot consume
-    // the global session jump before the shell sees it.
     window.addEventListener("keydown", keyDown, true);
     window.addEventListener("keyup", keyUp);
     window.addEventListener("mousemove", mouseMove, { passive: true });
@@ -275,9 +291,10 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
       document.removeEventListener("visibilitychange", visibilityChange);
       document.removeEventListener("focusin", focusIn);
       sessionNumberModifierHeldRef.current = false;
+      sessionNumberHintReveal.release();
       observer.disconnect();
     };
-  }, []);
+  }, [sessionNumberHintReveal]);
 
   return {
     commandPaletteOpen,
@@ -289,7 +306,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     sessionNumberShortcuts: {
       modifierHeld: sessionNumberModifierHeld,
       os: sessionNumberOs,
-      targets: sessionNumberTargets,
+      targets: sessionNumberHintsVisible ? sessionNumberTargets : NO_SESSION_NUMBER_TARGETS,
     },
   };
 }

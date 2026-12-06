@@ -1,25 +1,19 @@
+import { personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
+import { observeConnectorCall } from "../capability-usage.js"
+import { connectorExceptionFailure, connectorToolResultFailure, markConnectorFailure, type ConnectorFailure } from "../observability/connector-outcome.js"
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server"
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
-import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListResourcesRequestSchema,
-  ListResourceTemplatesRequestSchema,
-  ListToolsRequestSchema,
-  McpError,
-  ReadResourceRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js"
-import { StreamableHTTPTransport } from "@hono/mcp"
-import { eq } from "@openwork-ee/den-db/drizzle"
-import { OrganizationTable } from "@openwork-ee/den-db/schema"
+import { AsyncLocalStorage } from "node:async_hooks"
+import { createMcpHandler, ProtocolError, ProtocolErrorCode, Server, type Tool } from "@modelcontextprotocol/server"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Context, Hono } from "hono"
 import type { RequestIdVariables } from "hono/request-id"
 import {
   getExternalMcpConnection,
+  externalMcpConnectionReadyForMember,
   memberCanUseExternalMcpConnection,
   type ExternalMcpConnectionRow,
 } from "../capability-sources/external-mcp-connections.js"
+import { usesMemberApiKey } from "../capability-sources/member-api-key.js"
 import {
   callExternalMcpToolRaw,
   describeExternalMcpServer,
@@ -29,17 +23,28 @@ import {
   readExternalMcpResource,
 } from "../capability-sources/external-mcp-client-runtime.js"
 import { externalMcpDiagnosticForResponse } from "../capability-sources/external-mcp-diagnostics.js"
-import { memberFacingMcpConnectionsEnabled } from "../capability-sources/external-mcp-rollout.js"
 import { evaluateToolPolicy } from "../capability-sources/external-mcp-tool-policy.js"
-import { db } from "../db.js"
+import { cache } from "../cache.js"
 import { env } from "../env.js"
 import { tokenRoute } from "../middleware/index.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
-import { getMcpResourceContext, verifyMcpRequest } from "./auth.js"
-import { externalMcpAppResourceUri, resolveMcpMemberIdentity } from "./external-capabilities.js"
+import { handleMcpAppServerRequest, isMcpAppServerId } from "./app-server.js"
+import { appSiteResponse, wantsAppSite } from "./app-site.js"
+import { getMcpResourceContext, verifyMcpRequest, type McpPrincipal } from "./auth.js"
+import {
+  externalMcpAppResourceUri,
+  externalMcpConnectionHold,
+  mcpMemberForToken,
+  resolveMcpMemberIdentity,
+} from "./external-capabilities.js"
+import { connectionsWithheld, personalAgentRunId, toolsWithheld } from "./workbot-turn-limits.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { externalMcpToolSchemaDigest } from "./external-mcp-tool-arguments.js"
+import { InventoryEventBus, type InventoryRevision } from "./inventory-event-bus.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
 import { EXECUTE_CAPABILITY_TOOL_NAME, scoreText, SEARCH_CAPABILITIES_TOOL_NAME, tokenize } from "./search.js"
+import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
+import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 
 function toolArguments(value: unknown): Record<string, unknown> {
@@ -55,6 +60,8 @@ type ExternalMcpProxyOperation = ExternalMcpResourceOperation & {
   connection: ExternalMcpConnectionRow
   member: NonNullable<ExternalMcpResourceOperation["member"]>
   diagnosticReferenceId: string
+  actingMemberId?: NonNullable<ExternalMcpResourceOperation["member"]>["orgMembershipId"]
+  actingTeamIds?: readonly string[]
 }
 
 type ExternalMcpProxyDescriptor = Awaited<ReturnType<typeof describeExternalMcpServer>>
@@ -75,6 +82,8 @@ const externalMcpProxyRuntime: ExternalMcpProxyRuntime = {
   listTools: listExternalMcpTools,
   readResource: readExternalMcpResource,
 }
+
+export const EXTERNAL_CONNECTION_TOOLS_TTL_MS = 60_000
 
 const PROXY_GATEWAY_TOOL_NAMES = new Set([SEARCH_CAPABILITIES_TOOL_NAME, EXECUTE_CAPABILITY_TOOL_NAME])
 
@@ -111,15 +120,25 @@ const boundedGatewayTools: ExternalMcpProxyTool[] = [
   },
 ]
 
-const appGatewayTools: ExternalMcpProxyTool[] = boundedGatewayTools.map((tool) => ({
-  ...tool,
-  _meta: { ui: { visibility: ["app"] } },
-}))
+function objectSchema(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value) || (value.type !== undefined && value.type !== "object")) return undefined
+  return { ...value, type: "object" }
+}
 
-/**
- * A provider tool the model may see on a directly exposed connection. Tools
- * that declare an app-only UI visibility stay private to the App host.
- */
+function listableTools(tools: readonly ExternalMcpProxyTool[]): Tool[] {
+  return tools.flatMap((tool) => {
+    const inputSchema = objectSchema(tool.inputSchema)
+    if (!inputSchema) return []
+    const { outputSchema: listedOutputSchema, ...rest } = tool
+    const outputSchema = objectSchema(listedOutputSchema)
+    return [{
+      ...rest,
+      inputSchema: inputSchema as Tool["inputSchema"],
+      ...(outputSchema ? { outputSchema: outputSchema as Tool["outputSchema"] } : {}),
+    }]
+  })
+}
+
 function toolVisibleToModel(tool: ExternalMcpProxyTool): boolean {
   const meta = isRecord(tool._meta) ? tool._meta : {}
   const ui = isRecord(meta.ui) ? meta.ui : {}
@@ -161,38 +180,48 @@ export function createExternalConnectionProxyServer(input: {
   scopes: ReadonlySet<string>
   runtime?: ExternalMcpProxyRuntime
   appHostClient?: boolean
-  /**
-   * Whether the organization currently allows member-facing MCP connections.
-   * Direct exposure is fail-closed: the provider catalog is served only when
-   * the caller explicitly confirms the organization flag is on.
-   */
   directExposureEnabled?: boolean
 }) {
   const { connection } = input.operation
   const runtime = input.runtime ?? externalMcpProxyRuntime
-  const callTool = (tool: ExternalMcpProxyTool, args: Record<string, unknown>) => {
+  const appGatewayTools = boundedGatewayTools.map((tool) => ({
+    ...tool,
+    _meta: { ui: { visibility: ["app"] } },
+  }))
+  const callTool = async (tool: ExternalMcpProxyTool, args: Record<string, unknown>) => {
     const requiredScope = DEN_MCP_WRITE_SCOPE
     if (!input.scopes.has(requiredScope)) {
-      return {
+      return markConnectorFailure({
         isError: true,
         content: [{ type: "text" as const, text: JSON.stringify({
           error: "insufficient_mcp_scope",
           requiredScope,
           message: `${tool.name} requires the ${requiredScope} scope.`,
         }) }],
-      }
+      }, "policy_block")
     }
+    const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool, actingMemberId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId, teamIds: input.operation.actingTeamIds })
+    if (refusal) return markConnectorFailure({ isError: true, content: [{ type: "text" as const, text: JSON.stringify(refusal) }] }, "policy_block")
     return runtime.callTool({ ...input.operation, toolName: tool.name, args })
   }
-  // An administrator opted this connection into direct exposure: ordinary MCP
-  // clients receive the provider's own catalog instead of the bounded
-  // search/execute pair. The App host keeps its private app-only surface.
   const directClient = connection.exposeDirectly
     && input.directExposureEnabled === true
     && input.appHostClient !== true
   const downstreamUi = input.descriptor.capabilities.extensions?.[EXTENSION_ID]
-  const listProviderTools = async () => {
-    if (!input.descriptor.capabilities.tools) return []
+  const withheldTools = toolsWithheld(input.scopes)?.get(connection.id)
+  const agentRun = personalAgentRunId(input.scopes) !== undefined
+  const withheldConnection = connectionsWithheld(input.scopes)?.has(connection.id)
+  let connectorAccess: ReturnType<typeof personalAgentConnectorAccess> | undefined
+  const readConnectorAccess = () => connectorAccess ??= personalAgentConnectorAccess({
+    scopes: input.scopes, organizationId: connection.organizationId, memberId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId,
+  })
+  const listProviderTools = async (calling = false) => {
+    const access = await readConnectorAccess()
+    const state = access?.state(connection.id)
+    const once = state === "off" ? await access?.tools(connection.id) : undefined
+    if (state === "blocked" || (state === "off" && !once?.size)) return []
+    const useLiveRules = calling && agentRun
+    if (!input.descriptor.capabilities.tools || (!useLiveRules && withheldConnection)) return []
     return (await runtime.listTools(
       connection,
       input.operation.redirectUri,
@@ -201,28 +230,37 @@ export function createExternalConnectionProxyServer(input: {
     )).filter((tool) => (
       !PROXY_GATEWAY_TOOL_NAMES.has(tool.name)
       && !evaluateToolPolicy(connection.toolPolicy, tool.name).blocked
+      && !access?.toolBlocked(connection.id, tool.name)
+      && (state !== "off" || once?.has(tool.name))
+      && ((calling && agentRun) || !withheldTools?.has(tool.name))
     ))
   }
-  const listDirectTools = async () => (await listProviderTools()).filter(toolVisibleToModel)
-  const listAppTools = async () => (
-    await listProviderTools()
+  const listDirectTools = async (calling = false) => (await listProviderTools(calling)).filter(toolVisibleToModel)
+  const listAppTools = async (calling = false) => (
+    await listProviderTools(calling)
   ).flatMap((tool) => {
     const appTool = appOnlyProxyTool(tool)
     return appTool ? [appTool] : []
   })
-  const appResourceUris = async () => new Set(
-    (await (input.appHostClient ? listAppTools() : listDirectTools()))
-      .map((tool) => externalMcpAppResourceUri(tool)).filter((uri) => uri !== null),
-  )
-  const server = new McpServer(input.descriptor.serverInfo ?? {
+  const appResourceUris = async () => {
+    const access = await readConnectorAccess()
+    if (access && access.state(connection.id) !== "on") return new Set<string>()
+    return new Set((await (input.appHostClient ? listAppTools() : listDirectTools()))
+      .map((tool) => externalMcpAppResourceUri(tool)).filter((uri) => uri !== null))
+  }
+  const listsChange = input.appHostClient === true || directClient
+  const server = new Server(input.descriptor.serverInfo ?? {
     name: connection.name,
     version: "1.0.0",
   }, {
     capabilities: {
-      ...(input.descriptor.capabilities.tools ? { tools: { listChanged: false } } : {}),
-      ...(input.descriptor.capabilities.resources ? { resources: { listChanged: false, subscribe: false } } : {}),
+      ...(input.descriptor.capabilities.tools ? { tools: { listChanged: listsChange } } : {}),
+      ...(input.descriptor.capabilities.resources ? { resources: { listChanged: listsChange, subscribe: false } } : {}),
       ...(downstreamUi ? { extensions: { [EXTENSION_ID]: downstreamUi } } : {}),
     },
+    ...(listsChange && input.descriptor.capabilities.tools
+      ? { cacheHints: { "tools/list": { ttlMs: EXTERNAL_CONNECTION_TOOLS_TTL_MS, cacheScope: "private" as const } } }
+      : {}),
     instructions: input.appHostClient
       ? "This member-authorized OpenWork Connect endpoint privately exposes app-visible tools and their bound MCP App resources for this connection. Omitted UI visibility defaults to model and app; tools are projected here as app-only. Ordinary clients retain their configured direct or search_capabilities/execute_capability surface."
       : directClient
@@ -231,89 +269,110 @@ export function createExternalConnectionProxyServer(input: {
   })
 
   if (input.descriptor.capabilities.tools) {
-    server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: input.appHostClient
+    server.setRequestHandler("tools/list", async () => ({
+      tools: listableTools(input.appHostClient
         ? [...appGatewayTools, ...await listAppTools()]
         : directClient
           ? await listDirectTools()
-          : boundedGatewayTools,
+          : boundedGatewayTools),
     }))
-    server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      const args = toolArguments(request.params.arguments)
-      if (directClient) {
-        const tool = (await listDirectTools()).find((tool) => tool.name === request.params.name)
+    server.setRequestHandler("tools/call", async (request) => {
+      let blocked = false
+      const execute = async () => {
+        const args = toolArguments(request.params.arguments)
+        if (directClient) {
+          const tool = (await listDirectTools(true)).find((tool) => tool.name === request.params.name)
+          if (!tool) {
+            blocked = true
+            throw new ProtocolError(ProtocolErrorCode.InvalidRequest, `Tool ${request.params.name} is not available on ${connection.name}.`)
+          }
+          return callTool(tool, args)
+        }
+        if (request.params.name === SEARCH_CAPABILITIES_TOOL_NAME) {
+          const query = typeof args.query === "string" ? args.query.trim() : ""
+          if (!query) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "search_capabilities requires a non-empty query.")
+          const requestedLimit = typeof args.limit === "number" && Number.isInteger(args.limit) ? args.limit : 5
+          const limit = Math.max(1, Math.min(20, requestedLimit))
+          const queryTokens = tokenize(query)
+          const matches = (await listProviderTools()).flatMap((tool) => {
+            const summary = tool.description ?? tool.title ?? tool.name
+            const score = scoreText(tokenize(tool.name), tokenize(summary), queryTokens)
+            if (score <= 0) return []
+            const resourceUri = input.appHostClient ? externalMcpAppResourceUri(tool) : null
+            return [{
+              score,
+              match: {
+                name: tool.name,
+                method: "MCP",
+                path: connection.name,
+                score,
+                summary,
+                pathParams: [],
+                queryParams: [],
+                hasBody: true,
+                argumentsSchema: tool.inputSchema,
+                schemaDigest: externalMcpToolSchemaDigest(tool.inputSchema),
+                invocation: { argumentsField: "body" },
+                ...(resourceUri ? { kind: "mcp_app", mcpApp: { resourceUri } } : {}),
+              },
+            }]
+          }).sort((left, right) => (right.score - left.score) || left.match.name.localeCompare(right.match.name)).slice(0, limit)
+            .map(({ match }) => match)
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify({ matches }) }],
+            structuredContent: { matches },
+          }
+        }
+        if (request.params.name === EXECUTE_CAPABILITY_TOOL_NAME) {
+          const toolName = typeof args.name === "string" ? args.name.trim() : ""
+          const tool = (await listProviderTools(true)).find((candidate) => candidate.name === toolName)
+          if (!tool) {
+            blocked = true
+            throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "The capability is unavailable. Call search_capabilities again.")
+          }
+          return callTool(tool, toolArguments(args.arguments ?? args.body))
+        }
+        if (!input.appHostClient) {
+          blocked = true
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidRequest,
+            `Direct provider tool ${request.params.name} is unavailable. Use search_capabilities and execute_capability.`,
+          )
+        }
+        const tool = (await listAppTools(true)).find((tool) => tool.name === request.params.name)
         if (!tool) {
-          throw new McpError(ErrorCode.InvalidRequest, `Tool ${request.params.name} is not available on ${connection.name}.`)
+          blocked = true
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidRequest,
+            `Tool ${request.params.name} is not available on the MCP Apps endpoint. Use search_capabilities and execute_capability.`,
+          )
         }
         return callTool(tool, args)
       }
-      if (request.params.name === SEARCH_CAPABILITIES_TOOL_NAME) {
-        const query = typeof args.query === "string" ? args.query.trim() : ""
-        if (!query) throw new McpError(ErrorCode.InvalidParams, "search_capabilities requires a non-empty query.")
-        const requestedLimit = typeof args.limit === "number" && Number.isInteger(args.limit) ? args.limit : 5
-        const limit = Math.max(1, Math.min(20, requestedLimit))
-        const queryTokens = tokenize(query)
-        const matches = (await listProviderTools()).flatMap((tool) => {
-          const summary = tool.description ?? tool.title ?? tool.name
-          const score = scoreText(tokenize(tool.name), tokenize(summary), queryTokens)
-          if (score <= 0) return []
-          const resourceUri = input.appHostClient ? externalMcpAppResourceUri(tool) : null
-          return [{
-            name: tool.name,
-            method: "MCP",
-            path: connection.name,
-            score,
-            summary,
-            pathParams: [],
-            queryParams: [],
-            hasBody: true,
-            argumentsSchema: tool.inputSchema,
-            schemaDigest: externalMcpToolSchemaDigest(tool.inputSchema),
-            invocation: { argumentsField: "body" },
-            ...(resourceUri ? { kind: "mcp_app", mcpApp: { resourceUri } } : {}),
-          }]
-        }).sort((left, right) => (right.score - left.score) || left.name.localeCompare(right.name)).slice(0, limit)
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify({ matches }) }],
-          structuredContent: { matches },
-        }
-      }
-      if (request.params.name === EXECUTE_CAPABILITY_TOOL_NAME) {
-        const toolName = typeof args.name === "string" ? args.name.trim() : ""
-        const tool = (await listProviderTools()).find((candidate) => candidate.name === toolName)
-        if (!tool) throw new McpError(ErrorCode.InvalidRequest, "The capability is unavailable. Call search_capabilities again.")
-        return callTool(tool, toolArguments(args.body))
-      }
-      if (!input.appHostClient) {
-        throw new McpError(
-          ErrorCode.InvalidRequest,
-          `Direct provider tool ${request.params.name} is unavailable. Use search_capabilities and execute_capability.`,
-        )
-      }
-      const tool = (await listAppTools()).find((tool) => tool.name === request.params.name)
-      if (!tool) {
-        throw new McpError(
-          ErrorCode.InvalidRequest,
-          `Tool ${request.params.name} is not available on the MCP Apps endpoint. Use search_capabilities and execute_capability.`,
-        )
-      }
-      return callTool(tool, args)
+      if (!directClient && request.params.name === SEARCH_CAPABILITIES_TOOL_NAME) return execute()
+      return observeConnectorCall({
+        organizationId: connection.organizationId,
+        orgMembershipId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId,
+        connectionId: connection.id,
+        toolName: request.params.name,
+        source: input.appHostClient === true ? "app" : "agent",
+      }, "proxy", execute, connectorToolResultFailure, (error) => blocked ? "policy_block" : connectorExceptionFailure(error))
     })
   }
 
   if (input.descriptor.capabilities.resources) {
-    server.server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    server.setRequestHandler("resources/list", async () => {
       if (!input.appHostClient && !directClient) return { resources: [] }
       const allowedUris = await appResourceUris()
       return { resources: (await runtime.listResources(input.operation)).filter((resource) => allowedUris.has(resource.uri)) }
     })
-    server.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))
-    server.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    server.setRequestHandler("resources/templates/list", async () => ({ resourceTemplates: [] }))
+    server.setRequestHandler("resources/read", async (request) => {
       if (!input.appHostClient && !directClient) {
-        throw new McpError(ErrorCode.InvalidRequest, "Provider MCP App resources require direct exposure or the OpenWork App host.")
+        throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "Provider MCP App resources require direct exposure or the OpenWork App host.")
       }
       if (!(await appResourceUris()).has(request.params.uri)) {
-        throw new McpError(ErrorCode.InvalidRequest, "The resource is not bound to an available MCP App tool.")
+        throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "The resource is not bound to an available MCP App tool.")
       }
       return runtime.readResource({ ...input.operation, uri: request.params.uri })
     })
@@ -322,18 +381,15 @@ export function createExternalConnectionProxyServer(input: {
   return server
 }
 
-async function jsonRpcRequestId(request: Request): Promise<string | number | null> {
+async function jsonRpcRequestField(request: Request, field: "id" | "method"): Promise<string | number | null> {
   try {
     const value: unknown = await request.clone().json()
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      const id = (value as { id?: unknown }).id
-      if (typeof id === "string" || typeof id === "number") return id
-    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return null
+    const fieldValue = field === "id" && "id" in value ? value.id : field === "method" && "method" in value ? value.method : null
+    return typeof fieldValue === "string" || typeof fieldValue === "number" ? fieldValue : null
   } catch {
-    // Preflight owns invalid JSON. A downstream failure without a readable id
-    // still uses the protocol-defined null error id.
+    return null
   }
-  return null
 }
 
 export async function externalMcpProxyProtocolErrorResponse(
@@ -351,9 +407,9 @@ export async function externalMcpProxyProtocolErrorResponse(
   })
   return new Response(JSON.stringify({
     jsonrpc: "2.0",
-    id: await jsonRpcRequestId(request),
+    id: await jsonRpcRequestField(request, "id"),
     error: {
-      code: ErrorCode.InternalError,
+      code: ProtocolErrorCode.InternalError,
       message: "The connected MCP server is not ready.",
       data: {
         error: "mcp_connection_unavailable",
@@ -371,17 +427,48 @@ export async function externalMcpProxyProtocolErrorResponse(
   })
 }
 
+export function createExternalConnectionProxyHandler(input: { revision: InventoryRevision; pollMs?: number }) {
+  const bus = new InventoryEventBus({
+    revision: input.revision,
+    pollMs: input.pollMs,
+    events: [{ kind: "tools_list_changed" }, { kind: "resources_list_changed" }],
+    onerror: (error) => console.error("external_mcp_proxy_change_listener_failed", { error }),
+  })
+  const requestServer = new AsyncLocalStorage<Server>()
+  const handler = createMcpHandler(() => {
+    const server = requestServer.getStore()
+    if (!server) throw new Error("External connection proxy request was not prepared.")
+    return server
+  }, {
+    legacy: "stateless",
+    onerror: (error) => console.error("external_mcp_proxy_transport_error", { error }),
+    bus,
+  })
+  return {
+    fetch: (organizationId: string, request: Request, server: Server) =>
+      bus.run(organizationId, () => requestServer.run(server, () => handler.fetch(request))),
+    close: async () => {
+      bus.close()
+      await handler.close()
+    },
+  }
+}
+
+type ExternalConnectionProxyHandler = ReturnType<typeof createExternalConnectionProxyHandler>
+let defaultProxyHandler: ExternalConnectionProxyHandler | undefined
+
 type ExternalMcpProxyRequestDependencies = {
   describe: typeof describeExternalMcpServer
-  serve: (server: McpServer, context: Context) => Promise<Response | undefined>
+  serve: (server: Server, context: Context, organizationId: string) => Promise<Response | undefined>
 }
 
 const externalMcpProxyRequestDependencies: ExternalMcpProxyRequestDependencies = {
   describe: describeExternalMcpServer,
-  serve: async (server, context) => {
-    const transport = new StreamableHTTPTransport()
-    await server.connect(transport)
-    return transport.handleRequest(context)
+  serve: (server, context, organizationId) => {
+    defaultProxyHandler ??= createExternalConnectionProxyHandler({
+      revision: (id) => cache.inventory.revision(normalizeDenTypeId("organization", id)),
+    })
+    return defaultProxyHandler.fetch(organizationId, context.req.raw, server)
   },
 }
 
@@ -408,7 +495,7 @@ export async function handleExternalConnectionProxyRequest(input: {
       appHostClient: input.appHostClient === true,
       directExposureEnabled: input.directExposureEnabled === true,
     })
-    const response = await dependencies.serve(server, input.context)
+    const response = await dependencies.serve(server, input.context, input.operation.connection.organizationId)
     return response ?? new Response(null, { status: 204 })
   } catch (error) {
     return externalMcpProxyProtocolErrorResponse(
@@ -419,25 +506,38 @@ export async function handleExternalConnectionProxyRequest(input: {
   }
 }
 
-/**
- * Exposes one member-authorized connection to Desktop's private App host. An
- * ordinary client receives only a bounded search/execute compatibility surface
- * unless an administrator marked the connection `exposeDirectly`, in which case
- * it is served as a standard MCP server whose tool catalog is filtered by the
- * organization's tool policy. Grants are re-checked on every request.
- */
+export type ExternalConnectionProxyRouteDeps = {
+  verify: (request: Request, requestId: string) => Promise<McpPrincipal | Response>
+  member: typeof resolveMcpMemberIdentity
+  connection: typeof getExternalMcpConnection
+  granted: typeof memberCanUseExternalMcpConnection
+  memberKeyReady: typeof externalMcpConnectionReadyForMember
+  proxy: typeof handleExternalConnectionProxyRequest
+}
+
+export const EXTERNAL_CONNECTION_PROXY_ROUTE_DEPS: ExternalConnectionProxyRouteDeps = {
+  verify: (request, requestId) => verifyMcpRequest(request.headers, getMcpResourceContext(request, "agent", requestId)),
+  member: resolveMcpMemberIdentity,
+  connection: getExternalMcpConnection,
+  granted: memberCanUseExternalMcpConnection,
+  memberKeyReady: externalMcpConnectionReadyForMember,
+  proxy: handleExternalConnectionProxyRequest,
+}
+
 export function registerExternalConnectionProxyRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(
   app: Hono<T>,
+  deps: ExternalConnectionProxyRouteDeps = EXTERNAL_CONNECTION_PROXY_ROUTE_DEPS,
 ) {
   const path = "/mcp/agent/connections/:connectionId"
 
   app.all(path, tokenRoute, async (c) => {
     const requestIdValue = c.get("requestId")
     const requestId = typeof requestIdValue === "string" ? requestIdValue : "unknown"
-    const principal = await verifyMcpRequest(
-      c.req.raw.headers,
-      getMcpResourceContext(c.req.raw, "agent", requestId),
-    )
+    if (wantsAppSite(c.req.raw) && isMcpAppServerId(c.req.param("connectionId"))) {
+      const page = await appSiteResponse({ appIdOrName: c.req.param("connectionId"), publicOnly: false })
+      if (page) return page
+    }
+    const principal = await deps.verify(c.req.raw, requestId)
     if (principal instanceof Response) return principal
 
     const preflightResponse = await preflightMcpJsonRpcRequest(c.req.raw, requestId)
@@ -447,43 +547,70 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
       return new Response(null, { status: 405, headers: { allow: "POST" } })
     }
 
+    const requestedId = c.req.param("connectionId")
+    if (isMcpAppServerId(requestedId)) {
+      if (personalAgentRunId(principal.scopes) !== undefined) return c.json(personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE), 403)
+      return handleMcpAppServerRequest({ app: app as unknown as Hono, context: c, principal, appId: requestedId })
+    }
+
     const organizationId = normalizeDenTypeId("organization", principal.organizationId)
+    const denied = async (response: Response, reason: ConnectorFailure, orgMembershipId?: Parameters<typeof observeConnectorCall>[0]["orgMembershipId"]) => {
+      if (await jsonRpcRequestField(c.req.raw, "method") !== "tools/call") return response
+      return observeConnectorCall({ organizationId, connectionId: requestedId, orgMembershipId,
+        source: principal.scopes.has(DEN_MCP_APP_HOST_SCOPE) ? "app" : "agent" }, "proxy", async () => response, () => reason)
+    }
+    const unavailable = (message?: string) => c.json({ error: "connection_not_available", ...(message ? { message } : {}) }, 403)
 
     let connectionId
     try {
-      connectionId = normalizeDenTypeId("externalMcpConnection", c.req.param("connectionId"))
+      connectionId = normalizeDenTypeId("externalMcpConnection", requestedId)
     } catch {
-      throw new McpError(ErrorCode.InvalidRequest, "The MCP connection id is invalid.")
+      return denied(unavailable(), "policy_block")
     }
-    const member = await resolveMcpMemberIdentity({
+    const resolvedMember = await deps.member({
       userId: principal.userId,
       organizationId,
     })
-    if (!member) throw new McpError(ErrorCode.InvalidRequest, "The MCP connection is not available.")
+    if (!resolvedMember) return denied(unavailable(), "policy_block")
+    const member = mcpMemberForToken(resolvedMember, principal.scopes)
+    const runRefusal = await personalAgentRunDispatchRefusal(principal.scopes, organizationId)
+    if (runRefusal) return denied(c.json(runRefusal, 403), "policy_block", member.orgMembershipId)
 
-    const connection = await getExternalMcpConnection({ organizationId, connectionId })
-    const allowed = connection && await memberCanUseExternalMcpConnection({
+    const connection = await deps.connection({ organizationId, connectionId })
+    const granted = connection && await deps.granted({
       connectionId,
       orgMembershipId: member.orgMembershipId,
       teamIds: member.teamIds,
     })
-    if (!connection || !allowed) throw new McpError(ErrorCode.InvalidRequest, "The MCP connection is not available.")
+    if (!connection || !granted) return denied(unavailable(), "policy_block", connection ? member.orgMembershipId : undefined)
+    const access = await personalAgentConnectorAccess({ scopes: principal.scopes, organizationId, memberId: member.orgMembershipId })
+    const state = access?.state(connection.id)
+    if (state === "blocked" || (state === "off" && !(await access?.tools(connection.id))?.size)) {
+      return denied(c.json(personalAgentPolicyRefusal("This connector is off for this agent."), 403), "policy_block", member.orgMembershipId)
+    }
+    const useLiveAgentRules = member.personalAgentScopes && await jsonRpcRequestField(c.req.raw, "method") === "tools/call"
+    const hold = externalMcpConnectionHold(connection, useLiveAgentRules ? {} : member)
+    if (hold) return denied(unavailable(hold.message), hold.reason === "issuer_review" ? "policy_block" : "needs_reauthorization", member.orgMembershipId)
+    const credentialMemberId = await personalAgentCredentialMember({ scopes: principal.scopes, connection, actingMemberId: member.orgMembershipId })
+    if (usesMemberApiKey(connection)
+      && !await deps.memberKeyReady(connection, credentialMemberId)) {
+      return denied(unavailable("Connect your personal API key in Your Connections."), "needs_reauthorization", member.orgMembershipId)
+    }
 
-    // The direct provider catalog is a member-facing MCP surface, so it obeys
-    // the same organization flag as the member-facing connection list.
     const directExposureEnabled = connection.exposeDirectly
-      && await memberFacingMcpConnectionsEnabledForOrganization(organizationId)
 
     const redirectUriBase = resolvePublicOrigin(c.req.raw, env.apiPublicUrl)
     const redirectUri = `${redirectUriBase}/v1/mcp-connections/${encodeURIComponent(connection.id)}/connect/callback`
-    const downstreamMember = { orgMembershipId: member.orgMembershipId }
+    const downstreamMember = { orgMembershipId: credentialMemberId }
     const operation = {
       connection,
       redirectUri,
       member: downstreamMember,
+      actingMemberId: member.orgMembershipId,
+      actingTeamIds: member.teamIds,
       diagnosticReferenceId: requestId,
     }
-    return handleExternalConnectionProxyRequest({
+    return deps.proxy({
       context: c,
       operation,
       scopes: principal.scopes,
@@ -491,17 +618,6 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
       directExposureEnabled,
     })
   })
-}
-
-async function memberFacingMcpConnectionsEnabledForOrganization(
-  organizationId: ExternalMcpConnectionRow["organizationId"],
-): Promise<boolean> {
-  const rows = await db
-    .select({ metadata: OrganizationTable.metadata })
-    .from(OrganizationTable)
-    .where(eq(OrganizationTable.id, organizationId))
-    .limit(1)
-  return memberFacingMcpConnectionsEnabled(rows[0]?.metadata, { gatingEnabled: env.mcpConnectionsGatingEnabled })
 }
 
 export const STANDARD_MCP_APP_EXTENSION = {

@@ -2,12 +2,22 @@ import type { Hono } from "hono"
 import { describeRoute, resolver } from "hono-openapi"
 import { z } from "zod"
 import { deleteOrganizationScimConnection, getOrganizationScimConnection, getOrganizationScimHealth, getScimBaseUrl, reconcileOrganizationScimDrift, rotateOrganizationScimToken } from "../../scim.js"
+import { scimTeamLinkCandidates, ScimAdminTeamRequiresAdmin, ScimTeamLinkConflict, type ScimTeamLink } from "../../scim-team-links.js"
 import { setScimGroupMappingMode } from "../../scim-groups.js"
+import { db } from "../../db.js"
 import { hasEnabledOrganizationSsoConnection } from "../../sso.js"
-import { ORGANIZATION_AUDIT_ACTIONS, recordOrganizationAuditEvent } from "../../audit-events.js"
-import { jsonValidator, orgMemberRoute } from "../../middleware/index.js"
+import { ORGANIZATION_AUDIT_ACTIONS } from "../../audit-events.js"
+import { appendDomainChangesAfterCommit, finishLegacyAuditAction } from "../../audit/domain/legacy.js"
+import { scimReconciledEvent, scimTokenRotatedEvent } from "../../audit/domain/scim.js"
+import { auditChangeCapture, type AuditChangeCapture } from "../../audit/request-capture.js"
+import { jsonValidator, orgPermissionRoute } from "../../middleware/index.js"
+import { checkEntitlement } from "../../entitlements.js"
+import { denTypeIdSchema, enterprisePlanRequiredSchema } from "../../openapi.js"
 import type { OrgRouteVariables } from "./shared.js"
-import { ensureScimManager, ensureScimReader, orgAccessFailureStatus } from "./shared.js"
+import { getFreshPrivilegedSessionRequiredResponse, hasFreshPrivilegedSession, permissionDeniedResponse, permissionFailureHeaders } from "./shared.js"
+import { requiresAdminError } from "../../agent-error-envelope.js"
+import { ADMIN_GRANT_REQUIRES_ADMIN_MESSAGE } from "../../permissions/role-assignment.js"
+import { PermissionRevokedError } from "../../permissions/in-transaction.js"
 
 const invalidRequestSchema = z.object({
   error: z.literal("invalid_request"),
@@ -36,11 +46,14 @@ const ssoRequiredSchema = z.object({
   message: z.string(),
 }).meta({ ref: "ScimSsoRequiredError" })
 
+const teamLinkSchema = z.object({ groupId: denTypeIdSchema("scimGroup"), teamId: denTypeIdSchema("team") })
+
 const scimConnectionSchema = z.object({
   id: z.string(),
   providerId: z.string(),
   organizationId: z.string(),
   groupMappingMode: z.enum(["metadata_only", "create_teams"]),
+  linkableTeams: z.array(teamLinkSchema.extend({ name: z.string(), grantsOrganizationAdmin: z.boolean() })).optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 }).meta({ ref: "OrganizationScimConnection" })
@@ -76,6 +89,7 @@ const scimReconciliationResponseSchema = z.object({
 }).meta({ ref: "OrganizationScimReconciliationResponse" })
 
 const updateScimSettingsSchema = z.object({
+  teamLinks: z.array(teamLinkSchema).optional().describe("Empty, matching teams explicitly selected for linking when group synchronization is enabled."),
   groupMappingMode: z.enum(["metadata_only", "create_teams"]),
 })
 
@@ -101,10 +115,38 @@ function serializeHealth(health: Awaited<ReturnType<typeof getOrganizationScimHe
   }
 }
 
+type ScimConnection = NonNullable<Awaited<ReturnType<typeof getOrganizationScimConnection>>>
+type ScimOrganizationPayload = NonNullable<OrgRouteVariables["organizationContext"]>
+
+export async function updateScimGroupMappingMode(input: {
+  payload: ScimOrganizationPayload
+  connection: ScimConnection
+  mode: "metadata_only" | "create_teams"
+  teamLinks?: ScimTeamLink[]
+  capture: AuditChangeCapture | null
+}): Promise<{ ok: true } | { ok: false; permission: PermissionRevokedError["key"] }> {
+  const { payload, capture } = input
+  let auditEventIds: string[]
+  try {
+    auditEventIds = await setScimGroupMappingMode({ provider: input.connection, mode: input.mode, teamLinks: input.teamLinks, actorMemberId: payload.currentMember.id }, capture)
+  } catch (error) {
+    if (!(error instanceof PermissionRevokedError)) throw error
+    return { ok: false, permission: error.key }
+  }
+  await finishLegacyAuditAction(capture, {
+    organizationId: payload.organization.id,
+    actorUserId: payload.currentMember.userId,
+    action: ORGANIZATION_AUDIT_ACTIONS.scimGroupMappingUpdated,
+    payload: { groupMappingMode: input.mode },
+  }, auditEventIds)
+  return { ok: true }
+}
+
 export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.get(
     "/v1/scim",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Get organization SCIM connection",
       description: "Returns the SCIM provisioning base URL, group-to-team mapping mode, and current connector metadata for the selected organization.",
@@ -135,7 +177,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
           },
         },
         403: {
-          description: "Only workspace owners and admins can read SCIM.",
+          description: "The caller needs the View SCIM provisioning permission.",
           content: {
             "application/json": {
               schema: resolver(forbiddenSchema),
@@ -152,13 +194,8 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
         },
       },
     }),
-    orgMemberRoute(),
+    orgPermissionRoute("scim.view"),
     async (c) => {
-      const access = ensureScimReader(c)
-      if (!access.ok) {
-        return c.json(access.response, orgAccessFailureStatus(access.response))
-      }
-
       const payload = c.get("organizationContext")
       const [connection, health, ssoReady] = await Promise.all([
         getOrganizationScimConnection(payload.organization.id),
@@ -169,7 +206,11 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
       return c.json({
         baseUrl: getScimBaseUrl(),
         ssoReady,
-        connection: connection ? serializeConnection(connection) : null,
+        connection: connection ? {
+          ...serializeConnection(connection),
+          linkableTeams: c.get("memberPermissions")?.has("scim.manage") && c.get("memberPermissions")?.has("teams.manage")
+            ? await scimTeamLinkCandidates(connection) : [],
+        } : null,
         health: serializeHealth(health),
       })
     },
@@ -178,6 +219,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/scim/token",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Create or rotate an organization SCIM token",
       description: "Creates the organization SCIM provisioning connector if needed and returns a freshly rotated bearer token.",
@@ -209,10 +251,18 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
           },
         },
         403: {
-          description: "Only workspace owners and super-admins can manage SCIM.",
+          description: "The caller needs the Manage SCIM provisioning permission and a recent sign-in.",
           content: {
             "application/json": {
               schema: resolver(forbiddenSchema),
+            },
+          },
+        },
+        402: {
+          description: "SCIM provisioning requires an Enterprise plan.",
+          content: {
+            "application/json": {
+              schema: resolver(enterprisePlanRequiredSchema),
             },
           },
         },
@@ -234,14 +284,13 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
         },
       },
     }),
-    orgMemberRoute(),
+    orgPermissionRoute("scim.manage"),
     async (c) => {
-      const access = ensureScimManager(c)
-      if (!access.ok) {
-        return c.json(access.response, orgAccessFailureStatus(access.response))
-      }
-
       const payload = c.get("organizationContext")
+      const entitlement = checkEntitlement(payload.organization.metadata, "scim")
+      if (!entitlement.ok) {
+        return c.json(entitlement.response, entitlement.status)
+      }
       const ssoReady = await hasEnabledOrganizationSsoConnection(payload.organization.id)
       if (!ssoReady) {
         return c.json({
@@ -254,9 +303,13 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
         organizationId: payload.organization.id,
         headers: c.req.raw.headers,
       })
+      const capture = auditChangeCapture(c)
+      const auditEventIds = await appendDomainChangesAfterCommit(capture, "scim_connection.token_rotated", async () => [
+        scimTokenRotatedEvent(payload.organization.id, rotated.previous, rotated.connection),
+      ])
       const health = await getOrganizationScimHealth(payload.organization.id)
 
-      await recordOrganizationAuditEvent({
+      await finishLegacyAuditAction(capture, {
         organizationId: payload.organization.id,
         actorUserId: payload.currentMember.userId,
         action: ORGANIZATION_AUDIT_ACTIONS.scimTokenRotated,
@@ -264,7 +317,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
           scimProviderId: rotated.connection.id,
           providerId: rotated.connection.providerId,
         },
-      })
+      }, auditEventIds)
 
       return c.json({
         baseUrl: getScimBaseUrl(),
@@ -279,6 +332,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/scim",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Update organization SCIM settings",
       description: "Controls whether provisioned SCIM Groups remain metadata or create and manage organization teams.",
@@ -289,18 +343,17 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
           content: { "application/json": { schema: resolver(scimConnectionResponseSchema) } },
         },
         401: { description: "Unauthorized" },
-        403: { description: "Only workspace owners and super-admins can manage SCIM." },
+        403: { description: "The caller needs the Manage SCIM provisioning permission and a recent sign-in." },
         404: { description: "SCIM connection not found" },
+        409: {
+          description: "The selected teams are no longer eligible to link.",
+          content: { "application/json": { schema: resolver(z.object({ error: z.literal("team_link_conflict"), message: z.string() })) } },
+        },
       },
     }),
-    orgMemberRoute(),
+    orgPermissionRoute("scim.manage"),
     jsonValidator(updateScimSettingsSchema),
     async (c) => {
-      const access = ensureScimManager(c)
-      if (!access.ok) {
-        return c.json(access.response, orgAccessFailureStatus(access.response))
-      }
-
       const payload = c.get("organizationContext")
       const connection = await getOrganizationScimConnection(payload.organization.id)
       if (!connection) {
@@ -308,16 +361,24 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
       }
 
       const input = c.req.valid("json")
-      await setScimGroupMappingMode({ provider: connection, mode: input.groupMappingMode })
-      await recordOrganizationAuditEvent({
-        organizationId: payload.organization.id,
-        actorUserId: payload.currentMember.userId,
-        action: ORGANIZATION_AUDIT_ACTIONS.scimGroupMappingUpdated,
-        payload: { groupMappingMode: input.groupMappingMode },
-      })
+      if (input.teamLinks?.length && (c.get("apiKey") || !hasFreshPrivilegedSession({ session: c.get("session") }))) {
+        return c.json(getFreshPrivilegedSessionRequiredResponse(), 403)
+      }
+      let mappingUpdated
+      try {
+        mappingUpdated = await updateScimGroupMappingMode({ payload, connection, mode: input.groupMappingMode, teamLinks: input.teamLinks, capture: auditChangeCapture(c) })
+      } catch (error) {
+        if (error instanceof ScimAdminTeamRequiresAdmin) return c.json({ error: "forbidden", ...requiresAdminError(ADMIN_GRANT_REQUIRES_ADMIN_MESSAGE) }, 403)
+        if (error instanceof ScimTeamLinkConflict) return c.json({ error: "team_link_conflict", message: error.message }, 409)
+        throw error
+      }
+      if (!mappingUpdated.ok) {
+        const denied = permissionDeniedResponse(mappingUpdated.permission)
+        return c.json(denied, 403, permissionFailureHeaders(denied))
+      }
 
       const [updated, health, ssoReady] = await Promise.all([
-        getOrganizationScimConnection(payload.organization.id),
+        getOrganizationScimConnection(payload.organization.id, db.$primary),
         getOrganizationScimHealth(payload.organization.id),
         hasEnabledOrganizationSsoConnection(payload.organization.id),
       ])
@@ -336,6 +397,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/scim/reconcile",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Run organization SCIM drift reconciliation",
       description: "Checks local SCIM-managed identities for inconsistent organization membership or provider-account state and records unresolved drift for retry or manual review.",
@@ -358,7 +420,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
           },
         },
         403: {
-          description: "Only workspace owners and super-admins can manage SCIM.",
+          description: "The caller needs the Manage SCIM provisioning permission and a recent sign-in.",
           content: {
             "application/json": {
               schema: resolver(forbiddenSchema),
@@ -375,21 +437,20 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
         },
       },
     }),
-    orgMemberRoute(),
+    orgPermissionRoute("scim.manage"),
     async (c) => {
-      const access = ensureScimManager(c)
-      if (!access.ok) {
-        return c.json(access.response, orgAccessFailureStatus(access.response))
-      }
-
       const payload = c.get("organizationContext")
       const result = await reconcileOrganizationScimDrift(payload.organization.id)
-      await recordOrganizationAuditEvent({
+      const capture = auditChangeCapture(c)
+      const auditEventIds = await appendDomainChangesAfterCommit(capture, "scim_connection.reconciled", async () => [
+        capture ? scimReconciledEvent(capture, await getOrganizationScimConnection(payload.organization.id), result) : null,
+      ])
+      await finishLegacyAuditAction(capture, {
         organizationId: payload.organization.id,
         actorUserId: payload.currentMember.userId,
         action: ORGANIZATION_AUDIT_ACTIONS.scimReconciliationRun,
         payload: result,
-      })
+      }, auditEventIds)
       return c.json(result)
     },
   )
@@ -397,6 +458,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/scim",
     describeRoute({
+      "x-mcp": false,
       tags: ["SCIM"],
       summary: "Delete an organization SCIM connection",
       description: "Deletes the organization SCIM connection and invalidates the current bearer token.",
@@ -422,7 +484,7 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
           },
         },
         403: {
-          description: "Only workspace owners and super-admins can manage SCIM.",
+          description: "The caller needs the Manage SCIM provisioning permission and a recent sign-in.",
           content: {
             "application/json": {
               schema: resolver(forbiddenSchema),
@@ -439,21 +501,24 @@ export function registerOrgScimRoutes<T extends { Variables: OrgRouteVariables }
         },
       },
     }),
-    orgMemberRoute(),
+    orgPermissionRoute("scim.manage"),
     async (c) => {
-      const access = ensureScimManager(c)
-      if (!access.ok) {
-        return c.json(access.response, orgAccessFailureStatus(access.response))
-      }
-
       const payload = c.get("organizationContext")
-      const deleted = await deleteOrganizationScimConnection(payload.organization.id)
+      const capture = auditChangeCapture(c)
+      let deleted: Awaited<ReturnType<typeof deleteOrganizationScimConnection>>
+      try {
+        deleted = await deleteOrganizationScimConnection(payload.organization.id, capture, payload.currentMember.id)
+      } catch (error) {
+        if (!(error instanceof PermissionRevokedError)) throw error
+        const denied = permissionDeniedResponse(error.key)
+        return c.json(denied, 403, permissionFailureHeaders(denied))
+      }
       if (deleted) {
-        await recordOrganizationAuditEvent({
+        await finishLegacyAuditAction(capture, {
           organizationId: payload.organization.id,
           actorUserId: payload.currentMember.userId,
           action: ORGANIZATION_AUDIT_ACTIONS.scimConnectionDeleted,
-        })
+        }, deleted.auditEventIds)
       }
       return c.body(null, 204)
     },

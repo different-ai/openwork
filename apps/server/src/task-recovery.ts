@@ -4,6 +4,9 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 export const RECOVERY_INTERVAL_MS = 2_000;
 export const RECOVERY_CONCURRENCY = 2;
+export const RECOVERY_FAILURES_BEFORE_BACKOFF = 3;
+const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
+const OBSERVING_WINDOW_MS = 30_000;
 const MAX_TASKS = 1_000;
 const recordSchema = z.object({
   workspaceId: z.string(), directory: z.string(), sessionId: z.string(),
@@ -20,11 +23,13 @@ const store = createWorkspaceKvStore<RecoveryRecord[]>({
 });
 const RECOVERY_PROMPT = "Continue the interrupted task from the current state. First inspect the conversation and workspace to verify which actions already completed. Preserve completed work, do not repeat side effects, and finish only what remains. Stop and ask if an earlier action's outcome cannot be verified.";
 
-/** One desktop server owns this journal; no transcript, prompt, or credentials are persisted. */
 export async function createTaskRecovery(
   config: ServerConfig,
   request: (request: Request) => Promise<Response>,
   beforeResume: () => Promise<void> = async () => {},
+  options: {
+    engineAvailable?: (engine: Engine) => boolean;
+  } = {},
 ) {
   const records = new Map<string, RecoveryRecord>();
   const startup = new Set<string>();
@@ -32,6 +37,7 @@ export async function createTaskRecovery(
   const ownedRequests = new WeakMap<Request, RecoveryRecord>();
   const admissions = new Map<string, Promise<unknown>>();
   const observingSince = new Map<string, number>();
+  const failures = new Map<string, { count: number; retryAt: number }>();
   const key = (record: Pick<RecoveryRecord, "workspaceId" | "engine" | "sessionId">) =>
     JSON.stringify([record.workspaceId, record.engine, record.sessionId]);
   for (const record of await store.get(config, "desktop") ?? []) {
@@ -53,7 +59,18 @@ export async function createTaskRecovery(
   const current = (record: RecoveryRecord) => !stopped && records.get(key(record)) === record;
   const remove = (record: RecoveryRecord) => {
     records.delete(key(record)); startup.delete(key(record)); recovered.delete(key(record));
-    observingSince.delete(key(record));
+    observingSince.delete(key(record)); failures.delete(key(record));
+  };
+  const observationFailed = async (record: RecoveryRecord) => {
+    const recordKey = key(record);
+    const count = (failures.get(recordKey)?.count ?? 0) + 1;
+    if (count >= RECOVERY_FAILURES_BEFORE_BACKOFF && record.phase === "observing" && !startup.has(recordKey)
+      && Date.now() - (observingSince.get(recordKey) ?? 0) > OBSERVING_WINDOW_MS && current(record)) {
+      remove(record); await persist(); return;
+    }
+    const delay = count < RECOVERY_FAILURES_BEFORE_BACKOFF ? 0
+      : Math.min(RECOVERY_MAX_BACKOFF_MS, RECOVERY_INTERVAL_MS * 2 ** (count - RECOVERY_FAILURES_BEFORE_BACKOFF + 1));
+    failures.set(recordKey, { count, retryAt: Date.now() + delay });
   };
   const call = async (record: RecoveryRecord, path: string, body?: unknown) => {
     const mount = `/workspace/${encodeURIComponent(record.workspaceId)}/${record.engine === "v2" ? "opencode2/api" : "opencode"}`;
@@ -87,7 +104,7 @@ export async function createTaskRecovery(
       call(record, sessionPath), call(record, v2 ? "/session/active" : "/session/status"),
       call(record, `${sessionPath}/${v2 ? "context" : "message?limit=100"}`),
       call(record, v2 ? `${sessionPath}/permission` : "/permission"),
-      call(record, v2 ? "/form/request" : "/question"),
+      call(record, v2 ? `${sessionPath}/form` : "/question"),
       v2 ? [] : call(record, `/api${sessionPath}/permission`),
     ]);
     if (!isRecord(session) || !isRecord(statuses) || !Array.isArray(messages)
@@ -105,8 +122,6 @@ export async function createTaskRecovery(
       .reverse().find((message) => message[v2 ? "type" : "role"] === "assistant");
     const status = statuses[record.sessionId];
     const active = isRecord(status) && ["busy", "retry", "running"].includes(String(status.type));
-    // A delegated task can be waiting on a child permission while the root
-    // remains busy. Do not resume its parent independently of that child.
     const delegated = messages.some((message: unknown) => {
       if (!isRecord(message)) return false;
       const item = v2 ? message : message.info;
@@ -120,8 +135,6 @@ export async function createTaskRecovery(
     const archived = isRecord(info.time) && typeof info.time.archived === "number" && info.time.archived > 0;
     const completed = assistant && isRecord(assistant.time) && typeof assistant.time.completed === "number";
     const aborted = assistant && isRecord(assistant.error) && assistant.error.name === "MessageAbortedError";
-    // Idle alone is not proof of interruption. Require the same unfinished turn,
-    // or an abort produced after our own graceful-shutdown checkpoint.
     const unfinished = assistant && (!assistant.error && (!completed || assistant.finish === "tool-calls")
       || record.shutdown && aborted) || record.shutdown && info.outcome === "interrupted";
     const terminal = archived || info.outcome === "succeeded" || info.outcome === "failed"
@@ -137,10 +150,14 @@ export async function createTaskRecovery(
       if (current(record)) { remove(record); await persist(); }
       return;
     }
-    // Wait for restored sign-in/policy before claiming work. The actual send
-    // still traverses the authenticated policy-enforcing proxy.
     if (startup.has(key(record))) await beforeResume();
-    const snapshot = await observe(record);
+    let snapshot: Awaited<ReturnType<typeof observe>>;
+    try { snapshot = await observe(record); }
+    catch (error) {
+      await observationFailed(record);
+      throw error;
+    }
+    failures.delete(key(record));
     if (!current(record)) return;
     const pending = startup.has(key(record));
     if (record.phase === "claimed" && (snapshot.active || admissions.has(key(record)))) return;
@@ -149,7 +166,6 @@ export async function createTaskRecovery(
       remove(record); await persist(); return;
     }
     if (snapshot.active || snapshot.blocked) {
-      // An engine which recovered its own run is observed, never re-prompted.
       startup.delete(key(record));
       if (pending) recovered.add(key(record));
       record.phase = snapshot.blocked ? "blocked" : "running";
@@ -163,8 +179,6 @@ export async function createTaskRecovery(
     }
     if (!snapshot.unfinished || !record.userId) { remove(record); await persist(); return; }
     if (recovered.size >= RECOVERY_CONCURRENCY || snapshot.activeCount >= RECOVERY_CONCURRENCY || Date.now() < nextLaunch) return;
-    // Claim durably before admission. A lost acknowledgement is never retried,
-    // including across another process restart.
     record.phase = "claimed";
     startup.delete(key(record));
     recovered.add(key(record));
@@ -189,13 +203,15 @@ export async function createTaskRecovery(
   const tick = () => {
     if (stopped) return Promise.resolve();
     if (ticking) return ticking;
-    const batch = [...records.values()];
-    // Bound background reads as well as starts; rotate so a large backlog is fair.
+    const now = Date.now();
+    const batch = [...records.values()].filter((record) => {
+      if (options.engineAvailable && !options.engineAvailable(record.engine)) return false;
+      const failure = failures.get(key(record));
+      return !failure || failure.retryAt <= now;
+    });
     const selected = batch.length ? [batch[cursor % batch.length], batch[(cursor + 1) % batch.length]] : [];
     cursor += RECOVERY_CONCURRENCY;
     ticking = Promise.all([...new Set(selected)].map((record) => check(record).catch(() => {
-      // Unavailable or ambiguous state never grants permission to send. A claimed
-      // send retains its slot until a later observation establishes its outcome.
     }))).then(() => {}).finally(() => { ticking = undefined; });
     return ticking;
   };
@@ -223,8 +239,6 @@ export async function createTaskRecovery(
         finally { if (admissions.get(admissionKey) === operation) admissions.delete(admissionKey); }
       };
       if (owned) return serializedSend();
-      // Permission replies may let a tracked blocked turn continue. All other
-      // manual mutations invalidate recovery before the engine sees them.
       if (/^\/(permission|form)\//.test(suffix)) return serializedSend();
       const record: RecoveryRecord = { workspaceId: workspace.id, directory: workspace.path, engine, sessionId,
         phase: "observing", userId: null, shutdown: false };
@@ -244,12 +258,8 @@ export async function createTaskRecovery(
     async stop() {
       if (stopped) return writes;
       clearInterval(timer);
-      // Freeze before engines are killed, so their shutdown idle/error cannot
-      // erase intent. In-flight observations are discarded by current().
       stopped = true;
       const candidates = [...records.values()].filter((record) => record.phase !== "claimed" && !startup.has(key(record)));
-      // An unprocessed or unavailable final snapshot is not eligible. Checkpoint
-      // at most two sessions at once, within one bounded shutdown window.
       for (const record of candidates) { record.phase = "blocked"; record.shutdown = false; }
       await persist();
       const deadline = Date.now() + 10_000;
@@ -264,7 +274,7 @@ export async function createTaskRecovery(
               && snapshot.userId && (record.userId === null || snapshot.userId === record.userId)) {
               record.phase = "running"; record.shutdown = true; record.userId = snapshot.userId;
             }
-          } catch { /* Leave unverified work excluded. */ }
+          } catch {}
         }
       }));
       await persist();

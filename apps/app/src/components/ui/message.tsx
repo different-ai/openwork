@@ -4,7 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { MarkdownBlock } from "@/components/markdown/markdown"
+import { MarkdownBlock, type RenderedMarkdownListener } from "@/components/markdown/markdown"
 import { cn } from "@/lib/utils"
 
 const messageContentClassName =
@@ -52,6 +52,9 @@ export type MessageContentProps = {
   isStreaming?: boolean
   sessionReferences?: boolean
   highlightQuery?: string
+  githubReferences?: boolean
+  onRunCommand?: (command: string) => void
+  onRenderedMarkdown?: RenderedMarkdownListener
   className?: string
 } & React.ComponentProps<"div">
 
@@ -62,6 +65,9 @@ const MessageContent = ({
   isStreaming,
   sessionReferences,
   highlightQuery,
+  githubReferences,
+  onRunCommand,
+  onRenderedMarkdown,
   ...props
 }: MessageContentProps) => {
   if (markdown) {
@@ -72,6 +78,9 @@ const MessageContent = ({
         streaming={isStreaming}
         sessionReferences={sessionReferences}
         highlightQuery={highlightQuery}
+        githubReferences={githubReferences}
+        onRunCommand={onRunCommand}
+        onRenderedMarkdown={onRenderedMarkdown}
         {...props}
       />
     )

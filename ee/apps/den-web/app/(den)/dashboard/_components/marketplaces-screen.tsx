@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { Cable, Loader2, Plus, Search } from "lucide-react";
+import { Cable, Loader2, LockKeyhole, Plus, Search } from "lucide-react";
 import { DenInput } from "../../_components/ui/input";
 import { buttonVariants, DenButton } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
-import { getMarketplaceRoute, getOrgAccessFlags, getPluginSourcesRoute } from "../../_lib/den-org";
+import { getMarketplaceRoute, getOrgAccessFlags, getPluginSourcesRoute, permissionLockReason } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { useHasAnyIntegration } from "./integration-data";
 import {
@@ -23,14 +23,15 @@ import { AdvancedPageTemplate } from "./advanced-page-template";
 export function MarketplacesScreen() {
   const { orgContext, orgSlug } = useOrgDashboard();
   const router = useRouter();
-  const { data: marketplaces = [], isLoading, error } = useMarketplaces();
+  const { data: marketplacesData, isLoading, error } = useMarketplaces();
+  const marketplaces = marketplacesData ?? [];
   const { hasAny: hasAnyIntegration, isLoading: integrationsLoading } = useHasAnyIntegration();
   const [query, setQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const access = getOrgAccessFlags(
     orgContext?.currentMember.role ?? "member",
     orgContext?.currentMember.isOwner ?? false,
-    orgContext?.roles ?? [],
+    orgContext?.currentMember.permissions,
   );
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -41,13 +42,21 @@ export function MarketplacesScreen() {
         )
       : marketplaces;
 
-    // The API returns newest first, which buries a stocked catalogue under an
-    // empty one somebody just created. Lead with the marketplaces that have
-    // something in them.
     return [...matches].sort(
       (a, b) => b.pluginCount - a.pluginCount || a.name.localeCompare(b.name),
     );
   }, [marketplaces, normalizedQuery]);
+
+  const createDialog = access.canManageMarketplaces ? (
+    <CreateMarketplaceDialog
+      open={createOpen}
+      onClose={() => setCreateOpen(false)}
+      onCreated={(marketplace) => {
+        setCreateOpen(false);
+        router.push(getMarketplaceRoute(orgSlug, marketplace.id));
+      }}
+    />
+  ) : null;
 
   return (
     <AdvancedPageTemplate tab="collections">
@@ -61,11 +70,17 @@ export function MarketplacesScreen() {
             placeholder="Search collections..."
           />
         </div>
-        {access.isAdmin ? (
+        {access.canManageMarketplaces ? (
           <DenButton icon={Plus} onClick={() => setCreateOpen(true)}>
             New collection
           </DenButton>
-        ) : null}
+        ) : (
+          <span title={permissionLockReason("marketplaces.manage")}>
+            <DenButton icon={LockKeyhole} variant="secondary" disabled aria-label={`New collection. ${permissionLockReason("marketplaces.manage")}`}>
+              New collection
+            </DenButton>
+          </span>
+        )}
       </div>
 
       {error ? (
@@ -118,16 +133,7 @@ export function MarketplacesScreen() {
           ))}
         </DenCatalogList>
       )}
-      {access.isAdmin ? (
-        <CreateMarketplaceDialog
-          open={createOpen}
-          onClose={() => setCreateOpen(false)}
-          onCreated={(marketplace) => {
-            setCreateOpen(false);
-            router.push(getMarketplaceRoute(orgSlug, marketplace.id));
-          }}
-        />
-      ) : null}
+      {createDialog}
     </AdvancedPageTemplate>
   );
 }
@@ -159,7 +165,6 @@ function CreateMarketplaceDialog({
       setDescription("");
       onCreated(created);
     } catch {
-      // The mutation error is rendered in the dialog.
     }
   }
 

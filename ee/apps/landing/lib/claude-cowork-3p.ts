@@ -7,7 +7,6 @@ export const CLAUDE_COWORK_3P_URL = `https://openworklabs.com${CLAUDE_COWORK_3P_
 
 export const claudeCowork3pHeading = "OpenWork vs Claude Cowork on 3P";
 
-/** Hero sub-line. Keep it under 20 words. */
 export const claudeCowork3pAnswer =
   "Keep Bedrock, Vertex, or Foundry. Add any model, and share skills and MCP servers with every teammate.";
 
@@ -45,21 +44,16 @@ export const claudeCowork3pFaq: FaqEntry[] = [
     answer: "Yes, plus any OpenAI-compatible gateway. Your existing cloud commitments keep applying."
   },
   {
-    question: "Is OpenWork cheaper than Claude Desktop on 3P?",
-    answer:
-      "Not on seats: 3P has none, and OpenWork Enterprise is $20 per user. Savings come from routing work to lower-cost models, so check the calculator with your numbers."
-  },
-  {
     question: "How do we share skills and MCP servers?",
     answer: "Admins publish them once in OpenWork Cloud and assign them to teams. Each person signs in to MCP connections as themselves."
   },
   {
     question: "Can we self-host OpenWork?",
-    answer: "Yes, with Helm or Docker Compose. Enterprise costs the same cloud or self-hosted."
+    answer: "Yes, with Helm on Kubernetes, Docker Compose for evaluation, or beta Terraform modules for AWS, Google Cloud, and Azure. Enterprise costs the same cloud or self-hosted."
   },
   {
     question: "Does OpenWork have a mobile app?",
-    answer: "Not yet; it is on the public roadmap. OpenWork runs on macOS, Windows, Linux, and in the browser."
+    answer: "Not yet; it is on the public roadmap. OpenWork runs on macOS, Windows, Linux, and in the browser, and your team can start work from Slack today."
   }
 ];
 
@@ -75,10 +69,6 @@ ${capabilityMarkdown()}
 
 ${threePCards.map((card) => `- ${card.title}: [${card.link.label}](https://openworklabs.com${card.link.href})`).join("\n")}
 
-## Cost
-
-The page includes a calculator comparing Claude Team, Claude Enterprise, Claude Desktop on 3P, and OpenWork plans for your team size, usage, and models, using list API prices from models.dev.
-
 ## FAQ
 
 ${claudeCowork3pFaq.map((entry) => `### ${entry.question}\n${entry.answer}`).join("\n\n")}
@@ -87,5 +77,5 @@ ${claudeCowork3pFaq.map((entry) => `### ${entry.question}\n${entry.answer}`).joi
 
 - [Talk to us about Enterprise](https://openworklabs.com/enterprise#book)
 - [Download OpenWork](https://openworklabs.com/download)
-- [Claude Cowork alternative overview](https://openworklabs.com/alternatives/claude-cowork)
+- [Compare Claude Cowork alternatives](https://openworklabs.com/alternatives/claude-cowork)
 `;

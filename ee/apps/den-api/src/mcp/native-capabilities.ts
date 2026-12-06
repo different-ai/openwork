@@ -1,6 +1,10 @@
+import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
+import { observeConnectorCall } from "../capability-usage.js"
+import { markConnectorFailure } from "../observability/connector-outcome.js"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
-import type { Hono } from "hono"
 import { listNativeProviderUsableEntries, nativeProviderConnectionPolicyError, type NativeProviderConnectionEntry } from "../capability-sources/native-provider-connections.js"
+import { nativeCapabilityPathPrefix } from "../capability-sources/provider-registry.js"
+import { AGENT_SOURCE_BLOCKED_MESSAGE, agentMayUseNative, agentReadAllowlist } from "./agent-read-sources.js"
 import type { McpPrincipal } from "./auth.js"
 import type { AgentToolContentPart } from "./tool-content.js"
 import {
@@ -10,6 +14,7 @@ import {
   hasJsonRequestBody,
   pathParameterNamesFromTemplate,
   type McpToolOperation,
+  type InternalApp,
 } from "./catalog.js"
 import { buildExternalConnectionStatus, type ExternalCapabilityMatch, type McpMemberIdentity } from "./external-capabilities.js"
 import { invokeMcpOperation, normalizeToolBody, normalizeToolRecord } from "./invoke.js"
@@ -63,7 +68,7 @@ function operationScore(connection: NativeProviderConnectionEntry, operation: Mc
 }
 
 export function nativeOperations(catalog: readonly McpToolOperation[], nativeProviderKey: string): McpToolOperation[] {
-  const pathPrefix = `/v1/capabilities/${nativeProviderKey}/`
+  const pathPrefix = nativeCapabilityPathPrefix(nativeProviderKey)
   return catalog.filter((operation) => operation.path.startsWith(pathPrefix))
 }
 
@@ -125,7 +130,10 @@ export async function searchNativeCapabilities(input: {
   catalog: readonly McpToolOperation[]
   limit: number
   namespaceContext?: CodemodeConnectionNamespaceContext
+  scopes?: ReadonlySet<string>
+  agentToolFilter?: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
 }): Promise<NativeCapabilityMatch[]> {
+  const agent = input.scopes ? agentReadAllowlist(input.scopes) : null
   if (!input.member) return []
   const namespaceContext = input.namespaceContext ?? await resolveCodemodeConnectionNamespaceContext({
     organizationId: input.organizationId,
@@ -136,10 +144,15 @@ export async function searchNativeCapabilities(input: {
     orgMembershipId: input.member.orgMembershipId,
     teamIds: input.member.teamIds,
   })
+  const catalog = input.catalog
   const queryTokens = tokenize(input.query)
   const matches: NativeCapabilityMatch[] = []
   for (const connection of connections) {
-    const operations = nativeOperations(input.catalog, connection.nativeProviderKey)
+    const visible = input.agentToolFilter ? await input.agentToolFilter(connection.id) : null
+    if (input.agentToolFilter && (!visible || !connection.connectedForMe)) continue
+    const operations = nativeOperations(catalog, connection.nativeProviderKey)
+      .filter((operation) => (!agent || agentMayUseNative(agent, connection.id, operation)) && (!visible || visible(operation.name)))
+    if (agent && (!operations.length || !connection.connectedForMe)) continue
     if (!connection.connectedForMe) {
       const score = Math.max(0, ...operations.map((operation) => operationScore(connection, operation, queryTokens)))
       if (score > 0) matches.push(connectionStatusMatch(connection, score))
@@ -182,12 +195,11 @@ async function resolveNativeCapability(input: {
 type NativeCapabilityToolResult = {
   isError?: boolean
   content: AgentToolContentPart[]
-  /** Untruncated route payload; set only when the caller passes includePayload (Code Mode). */
   payload?: unknown
 }
 
 export async function executeNativeCapability(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   name: string
   organizationId: DenTypeId<"organization">
@@ -198,9 +210,20 @@ export async function executeNativeCapability(input: {
   query?: unknown
   body?: unknown
   includePayload?: boolean
+  usageSource: CapabilityUsageSource
 }): Promise<NativeCapabilityToolResult | null> {
   const parsed = parseNativeCapabilityName(input.name)
   if (!parsed) return null
+  return observeConnectorCall({
+    organizationId: input.organizationId,
+    orgMembershipId: input.member?.orgMembershipId,
+    connectionId: parsed.connectionId,
+    toolName: parsed.toolName,
+    source: input.usageSource,
+  }, "native", () => executeNativeConnector(input, parsed))
+}
+
+async function executeNativeConnector(input: Parameters<typeof executeNativeCapability>[0], parsed: NonNullable<ReturnType<typeof parseNativeCapabilityName>>): Promise<NativeCapabilityToolResult> {
   const resolved = await resolveNativeCapability({
     organizationId: input.organizationId,
     member: input.member,
@@ -211,7 +234,7 @@ export async function executeNativeCapability(input: {
   if (!resolved) {
     const policyError = await nativeProviderConnectionPolicyError(input.organizationId)
     if (policyError) {
-      return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: policyError.kind, message: policyError.message }) }] }
+      return markConnectorFailure({ isError: true, content: [{ type: "text", text: JSON.stringify({ error: policyError.kind, message: policyError.message }) }] }, "policy_block")
     }
     return {
       isError: true,
@@ -224,12 +247,17 @@ export async function executeNativeCapability(input: {
       }],
     }
   }
+  const agent = agentReadAllowlist(input.principal.scopes)
+  if (agent && !agentMayUseNative(agent, resolved.connection.id, resolved.operation)) {
+    return markConnectorFailure({ isError: true, content: [{ type: "text", text: JSON.stringify({ error: "policy_blocked", message: AGENT_SOURCE_BLOCKED_MESSAGE }) }] }, "policy_block")
+  }
   return invokeMcpOperation({
     app: input.app,
     env: input.env,
     operation: resolved.operation,
     principal: input.principal,
     nativeConnectionId: resolved.connection.id,
+    nativeConnectionName: resolved.connection.name,
     includePayload: input.includePayload,
     toolInput: {
       path: normalizeToolRecord(input.path),

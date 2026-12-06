@@ -1,14 +1,21 @@
 /** @jsxImportSource react */
-import { afterAll, afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { act, useEffect } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
+import { workspaceSessionRoute } from "../src/react-app/shell/workspace-routes";
 
 import type { ResolvedWorkspaceEndpoint } from "../src/app/lib/workspace-endpoint";
 import type { ArchiveSessionOptions, ArchiveSessionOutcome } from "../src/react-app/domains/session/sidebar/use-session-archive";
 import type { RouteSession, RouteWorkspace } from "../src/react-app/shell/route-workspaces";
 import type { OpenworkControlAPI, OpenworkControlAction } from "../src/react-app/shell/control/control-provider";
+
+mock.module("../src/react-app/domains/cloud/desktop-config-provider", () => ({
+  useCheckDesktopRestriction: () => () => false,
+  useDesktopRestriction: () => false,
+}));
+mock.module("../src/react-app/domains/cloud/den-auth-provider", () => ({ useDenAuth: () => ({ isSignedIn: false }) }));
 
 // The archive hook talks to a real (fake) engine over HTTP; happy-dom's fetch
 // polyfill cannot parse Bun.serve responses, so keep the runtime's fetch.
@@ -43,6 +50,7 @@ const { createClient } = await import("../src/app/lib/opencode");
 const { sessionWorkHeld } = await import("../src/app/lib/opencode-interruption");
 const { useSessionControlActions } = await import("../src/react-app/domains/session/control/session-control-actions");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
+const { useSessionActivityStore } = await import("../src/react-app/domains/session/status/session-activity-store");
 const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -183,7 +191,7 @@ describe("control bridge contract: channel and structured codes", () => {
   });
 });
 
-describe("archiving a working session: the warning goes back through the request's channel", () => {
+describe("session.archive", () => {
   const directory = "/tmp/archive-contract";
   type Engine = { baseUrl: string; busy: Set<string>; children: Record<string, string[]>; requests: string[]; respond: (request: Request) => Response };
 
@@ -224,9 +232,11 @@ describe("archiving a working session: the warning goes back through the request
     return { id, slug: id, projectID: "prj", directory, title, version: "1", time: { created: 1, updated } };
   }
 
-  async function mountArchive(engine: Engine, sessions: RouteSession[], hooks: {
+  async function mountArchive(engine: Pick<Engine, "baseUrl">, sessions: RouteSession[], hooks: {
     reloadWorkspaceSessions?: () => Promise<unknown>;
     onArchivedChange?: (workspaceId: string, sessionId: string, archived: boolean) => void;
+    otherOwner?: { engine: Engine; sessions: RouteSession[] };
+    selectedSessionId?: string;
   } = {}) {
     const workspace: RouteWorkspace = {
       id: "ws", name: "Client A / Production", displayNameResolved: "Client A / Production", path: directory, preset: "starter", workspaceType: "local",
@@ -235,7 +245,6 @@ describe("archiving a working session: the warning goes back through the request
       baseUrl: engine.baseUrl,
       token: "",
       workspaceId: "ws",
-      isRemote: false,
       client: createOpenworkServerClient({ baseUrl: engine.baseUrl }),
       mountedBaseUrl: engine.baseUrl,
       opencodeBaseUrl: engine.baseUrl,
@@ -244,34 +253,54 @@ describe("archiving a working session: the warning goes back through the request
     document.body.append(host);
     const root = createRoot(host);
     let archiveSession: ((sessionId: string, archived: boolean, options?: ArchiveSessionOptions) => Promise<ArchiveSessionOutcome>) | null = null;
+    let archiveInWorkspace: ReturnType<typeof useSessionArchive>["archiveSessionInWorkspace"] = async () => ({ kind: "cancelled" });
+    let rendered = { pathname: "", archived: false };
+    let navigateTo = (_sessionId: string) => {};
     function Harness() {
+      const { pathname } = useLocation();
+      const navigate = useNavigate();
+      const selectedSessionId = pathname.split("/")[4] ?? null;
+      const [preview, setPreview] = useState<boolean | null>(null);
+      const [confirmed, setConfirmed] = useState(false);
+      rendered = { pathname, archived: preview ?? confirmed };
+      navigateTo = id => navigate(workspaceSessionRoute("ws", id));
       const archive = useSessionArchive({
-        workspaces: [workspace],
-        sessionsByWorkspaceId: { ws: sessions },
-        endpointForWorkspace: () => endpoint,
+        workspaces: hooks.otherOwner ? [workspace, { ...workspace, id: "other", name: "Other workspace" }] : [workspace],
+        sessionsByWorkspaceId: { ws: sessions, ...(hooks.otherOwner ? { other: hooks.otherOwner.sessions } : {}) },
+        endpointForSessionWorkspace: (owner) => owner.id === "other" && hooks.otherOwner
+          ? { ...endpoint, workspaceId: "other", opencodeBaseUrl: hooks.otherOwner.engine.baseUrl } : endpoint,
         selectedWorkspaceId: "ws",
-        selectedSessionId: null,
+        selectedSessionId,
         draftScope: null,
-        navigateToWorkspaceSession: () => undefined,
+        navigateToWorkspaceSession: (workspaceId, id, options) => navigate(workspaceSessionRoute(workspaceId, id), options),
         reloadWorkspaceSessions: hooks.reloadWorkspaceSessions ?? (async () => undefined),
-        onArchivedChange: hooks.onArchivedChange ?? (() => undefined),
+        previewArchivedChange: (_workspaceId, _sessionId, archived) => {
+          if (hooks.selectedSessionId) setPreview(archived);
+          return () => { if (hooks.selectedSessionId) setPreview(null); };
+        },
+        onArchivedChange: (workspaceId, sessionId, archived) => {
+          if (hooks.selectedSessionId) setConfirmed(archived);
+          hooks.onArchivedChange?.(workspaceId, sessionId, archived);
+        },
       });
       useSessionControlActions({
         workspaces: [workspace], sessionsByWorkspaceId: { ws: sessions }, selectedWorkspaceId: "ws",
         selectedWorkspaceRoot: directory, selectedSessionId: null, canCreateTask: false,
         openworkClient: endpoint.client, opencodeClient: createClient(engine.baseUrl),
         endpointForWorkspace: () => endpoint, navigateToSession: () => {}, navigateToSessionRoot: () => {},
-        createTaskInWorkspace: () => null, openModelPicker: () => {}, refreshRouteState: () => {},
+        createTaskInWorkspace: () => null, openModelPicker: () => {}, refreshRouteState: () => {}, reloadWorkspaceSessions: async () => {},
         archiveSession: archive.archiveSession,
       });
-      useEffect(() => { archiveSession = archive.archiveSession; });
+      useEffect(() => { archiveSession = archive.archiveSession; archiveInWorkspace = archive.archiveSessionInWorkspace; });
       return archive.archiveDialog;
     }
-    await act(async () => root.render(<MemoryRouter><OpenworkControlProvider><Harness /></OpenworkControlProvider></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter initialEntries={[workspaceSessionRoute("ws", hooks.selectedSessionId)]}>
+      <OpenworkControlProvider><Harness /></OpenworkControlProvider>
+    </MemoryRouter>));
     const unmount = async () => { await act(async () => root.unmount()); host.remove(); };
     cleanups.push(unmount);
     if (!archiveSession) throw new Error("archive hook did not mount");
-    return Object.assign(archiveSession, { unmount });
+    return Object.assign(archiveSession, { unmount, inWorkspace: archiveInWorkspace, rendered: () => rendered, navigateTo: (id: string) => navigateTo(id) });
   }
 
   function stubFetch(engine: Engine, intercept: (request: Request, requests: Request[]) => Response | Promise<Response> | undefined = () => undefined) {
@@ -496,6 +525,66 @@ describe("archiving a working session: the warning goes back through the request
     expect(requests.filter(request => request.method === "PATCH")).toHaveLength(1);
   });
 
+  test("an idle selection leaves the active list and route before verification, PATCH, or refresh", async () => {
+    const engine = startEngine();
+    const id = "ses_target";
+    const preflight = Promise.withResolvers<Response>();
+    const patch = Promise.withResolvers<Response>();
+    const refresh = Promise.withResolvers<void>();
+    const archive = await mountArchive(engine, [session(id, "Archive target", 1)], {
+      selectedSessionId: id,
+      reloadWorkspaceSessions: () => refresh.promise,
+    });
+    const requests = stubFetch(engine, request => request.method === "PATCH" ? patch.promise
+      : new URL(request.url).pathname.endsWith("/message") ? preflight.promise.then(() => NativeResponse.json([])) : undefined);
+    let outcome: ArchiveSessionOutcome | undefined;
+    await act(async () => { void archive.inWorkspace("ws", id, true).then(value => { outcome = value; }); });
+    expect(archive.rendered()).toEqual({ archived: true, pathname: workspaceSessionRoute("ws") });
+    expect(requests.some(request => request.method === "PATCH")).toBe(false);
+    preflight.resolve(NativeResponse.json([]));
+    await until(() => requests.some(request => request.method === "PATCH"), "PATCH dispatch");
+    expect(outcome).toBeUndefined();
+    expect(archive.rendered().archived).toBe(true);
+    patch.resolve(NativeResponse.json(session(id, "Archive target", 2)));
+    await until(() => outcome?.kind === "done", "success before refresh");
+    expect(archive.rendered()).toEqual({ archived: true, pathname: workspaceSessionRoute("ws") });
+    refresh.resolve();
+  });
+
+  test("a locally known working selection stays open while the stop requirement is verified", async () => {
+    const engine = startEngine();
+    const id = "ses_target";
+    engine.busy.add(id);
+    const activity = useSessionActivityStore.getState();
+    activity.setRunStatus("ws", id, { type: "busy" });
+    cleanups.push(() => activity.removeSession("ws", id));
+    const preflight = Promise.withResolvers<Response>();
+    const archive = await mountArchive(engine, [session(id, "Archive target", 1)], { selectedSessionId: id });
+    const requests = stubFetch(engine, request => new URL(request.url).pathname.endsWith("/message") ? preflight.promise : undefined);
+    await act(async () => { void archive.inWorkspace("ws", id, true); });
+    expect(archive.rendered()).toEqual({ archived: false, pathname: workspaceSessionRoute("ws", id) });
+    preflight.resolve(NativeResponse.json([]));
+    await until(() => dialog() !== null, "Stop and archive confirmation");
+    expect(archive.rendered()).toEqual({ archived: false, pathname: workspaceSessionRoute("ws", id) });
+    expect(requests.some(request => request.method === "PATCH")).toBe(false);
+  });
+
+  test.each([false, true])("PATCH failure restores the row without hijacking later navigation (%s)", async (leave) => {
+    const engine = startEngine();
+    const id = "ses_target";
+    const patch = Promise.withResolvers<Response>();
+    const archive = await mountArchive(engine, [session(id, "Archive target", 1)], { selectedSessionId: id });
+    const requests = stubFetch(engine, request => request.method === "PATCH" ? patch.promise : undefined);
+    let outcome: ArchiveSessionOutcome | undefined;
+    await act(async () => { void archive.inWorkspace("ws", id, true).then(value => { outcome = value; }); });
+    await until(() => requests.some(request => request.method === "PATCH"), "PATCH dispatch");
+    expect(archive.rendered()).toEqual({ archived: true, pathname: workspaceSessionRoute("ws") });
+    if (leave) await act(async () => archive.navigateTo("ses_elsewhere"));
+    patch.resolve(NativeResponse.json({ message: "Engine unavailable for archive" }, { status: 503 }));
+    await until(() => outcome?.kind === "archive_outcome_unknown", "archive failure");
+    expect(archive.rendered()).toEqual({ archived: false, pathname: workspaceSessionRoute("ws", leave ? "ses_elsewhere" : id) });
+  });
+
   test.each(["cache", "reload"])("a known successful PATCH reconciles locally even when %s never settles", async (stage) => {
     const engine = startEngine();
     const reload = Promise.withResolvers<void>();
@@ -573,6 +662,38 @@ describe("archiving a working session: the warning goes back through the request
     expect(result).toMatchObject({ ok: false, code: stage === "patch" ? "archive_outcome_unknown" : "verification_failed" });
   });
 
+  test.each([true, false])("explicit human owner and Undo never pick the first workspace with the same session id (archive=%s)", async (archived) => {
+    const first = startEngine();
+    const owner = startEngine();
+    const changes: { workspaceId: string; sessionId: string; archived: boolean }[] = [];
+    const originalPins = useSessionManagementStore.getState().pinnedIds;
+    useSessionManagementStore.setState({ pinnedIds: ["same"] });
+    cleanups.push(() => useSessionManagementStore.setState({ pinnedIds: originalPins }));
+    const undo = spyOn(toast, "undo").mockImplementation(() => "");
+    cleanups.push(() => undo.mockRestore());
+    const archive = await mountArchive(first, [session("same", "Wrong owner", 1)], {
+      otherOwner: { engine: owner, sessions: [session("same", "Captured owner", 2)] },
+      onArchivedChange: (workspaceId, sessionId, archived) => { changes.push({ workspaceId, sessionId, archived }); },
+    });
+    let result: ArchiveSessionOutcome | undefined;
+    void archive.inWorkspace("other", "same", archived).then(value => { result = value; });
+    await until(() => result !== undefined, "explicit-owner archive/restore");
+    expect(result).toEqual({ kind: "done" });
+    expect(first.requests).toEqual([]);
+    expect(changes).toEqual([{ workspaceId: "other", sessionId: "same", archived }]);
+    expect(useSessionManagementStore.getState().pinnedIds).toEqual(["same"]);
+    if (archived) expect(undo.mock.calls[0]?.[0]).toMatchObject({ props: { title: expect.stringContaining("Captured owner") } });
+    const undoAction = undo.mock.calls[0]?.[1].undo.onClick;
+    if (!undoAction) throw new Error("Archive did not offer Undo");
+    await act(async () => { undoAction(); });
+    await until(() => changes.length === 2, "Undo restores the captured owner");
+    expect(changes[1]).toEqual({ workspaceId: "other", sessionId: "same", archived: !archived });
+    expect(first.requests).toEqual([]);
+    expect(await archive.inWorkspace("missing", "same", true)).toMatchObject({ kind: "verification_failed" });
+    expect(await archive.inWorkspace("", "same", true)).toMatchObject({ kind: "verification_failed" });
+    expect(first.requests).toEqual([]);
+  });
+
   test("the person's own archive of a working session keeps a simple confirmation: title, one question, two buttons", async () => {
     const engine = startEngine();
     engine.busy.add("ses_target");
@@ -596,5 +717,102 @@ describe("archiving a working session: the warning goes back through the request
     await until(() => outcome !== null, "cancel to resolve");
     expect(outcome).toEqual({ kind: "cancelled" });
     expect(engine.requests.some((path) => path.endsWith("/abort"))).toBe(false);
+  });
+
+  describe("session.archive on OpenCode v2", () => {
+    const sessionID = "ses_v2_target";
+    const childID = "ses_v2_child";
+    const messageID = "msg_v2_user";
+    const path = `/api/session/${sessionID}`;
+
+    async function setup(input: { permission?: boolean; question?: boolean; orphaned?: boolean; terminalReply?: boolean } = {}) {
+      const requests: { method: string; url: URL }[] = [];
+      const root = { id: sessionID, title: "V2 archive target", location: { directory }, time: { created: 1, updated: 2 } };
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+        const url = new URL(request.url);
+        url.pathname = url.pathname.replace(/^\/opencode2/, "");
+        requests.push({ method: request.method, url });
+        const pathname = url.pathname;
+        if (pathname === "/api/info") return NativeResponse.json({ version: "2.4.3" });
+        if (pathname === path && request.method === "PATCH") {
+          const body = await request.json() as { archived: boolean };
+          return NativeResponse.json({ ...root, time: { ...root.time, archived: body.archived ? 3 : undefined } });
+        }
+        if (pathname === path) return NativeResponse.json(root);
+        if (pathname === "/api/session" && url.searchParams.has("parentID")) {
+          return NativeResponse.json(url.searchParams.get("parentID") === sessionID
+            ? [{ ...root, id: childID, parentID: sessionID }] : []);
+        }
+        if (pathname === "/api/session/active") return NativeResponse.json({});
+        if (pathname === `/api/session/${childID}/permission`) return new NativeResponse(null, { status: 404 });
+        if (pathname === path + "/permission") return NativeResponse.json(input.permission
+          ? [{ id: "perm_waiting", sessionID, action: "read", resources: ["file.txt"] }] : []);
+        if (pathname === `/api/session/${childID}/form`) return NativeResponse.json([]);
+        if (pathname === path + "/form") return NativeResponse.json(input.question ? [{
+          id: "form_waiting", sessionID,
+          fields: [{ type: "string", key: "answer", title: "Proceed?" }],
+          metadata: { kind: "question", tool: { id: "call_question", messageID: "msg_v2_assistant" } },
+        }] : []);
+        if (pathname.endsWith("/message")) {
+          const data = pathname === path + "/message" && (input.orphaned || input.terminalReply) ? [
+            { id: "msg_v2_assistant", type: "assistant", time: { created: 2, completed: 3 }, finish: "stop",
+              content: input.orphaned ? [{ type: "tool", name: "question", id: "call_question",
+                state: { status: "completed", input: {}, result: "answered" } }] : [] },
+            { id: messageID, type: "user", time: { created: 1 }, content: [] },
+          ] : [];
+          return NativeResponse.json({ data, cursor: data.length ? { next: "older-page" } : {} });
+        }
+        return NativeResponse.json({ message: `Unexpected ${request.method} ${pathname}` }, { status: 404 });
+      } });
+      cleanups.push(() => server.stop(true));
+      const archive = await mountArchive({ baseUrl: `http://127.0.0.1:${server.port}/opencode2` }, [session(sessionID, root.title, 2)]);
+      return {
+        requests,
+        async archive() {
+          let outcome: ArchiveSessionOutcome | undefined;
+          await act(async () => { outcome = await archive(sessionID, true, { refuseWorking: true }); });
+          expect(requests.filter(({ method, url }) => method === "GET" && (url.pathname === "/api/form"
+            || (url.pathname === "/api/session" && !url.searchParams.has("parentID"))))).toEqual([]);
+          return outcome;
+        },
+        messageQueries: () => requests.filter(({ url }) => url.pathname.endsWith("/message"))
+          .map(({ url }) => [url.pathname, url.searchParams.get("limit"), url.searchParams.get("cursor")]),
+      };
+    }
+
+    test("archives an idle session tree with no global reads or transcript reads", async () => {
+      const engine = await setup();
+      expect(await engine.archive()).toEqual({ kind: "done" });
+      expect(engine.requests.filter(({ url }) => url.pathname === `/api/session/${childID}/permission`)).toHaveLength(2);
+      expect(engine.requests.filter(({ url }) => url.pathname === `/api/session/${childID}/form`)).toHaveLength(2);
+      expect(engine.requests.filter(({ method, url }) => method === "PATCH" && url.pathname === path)).toHaveLength(1);
+      expect(engine.messageQueries()).toEqual([]);
+    });
+
+    test("a per-session permission blocks archive without reading messages", async () => {
+      const engine = await setup({ permission: true });
+      expect(await engine.archive()).toMatchObject({ kind: "target_working", sessionId: sessionID });
+      expect(engine.messageQueries()).toEqual([]);
+      expect(engine.requests.some(({ method }) => method === "PATCH")).toBe(false);
+    });
+
+    test.each([false, true])("checks questions against one bounded page per preflight (orphaned: %s)", async orphaned => {
+      const engine = await setup({ question: true, orphaned });
+      expect(await engine.archive()).toMatchObject({ kind: orphaned ? "done" : "target_working" });
+      const query = [path + "/message", "200", null];
+      expect(engine.messageQueries()).toEqual(orphaned ? [query, query] : [query]);
+    });
+
+    test("a bounded terminal reply reconciles a queued admission awaiting observation", async () => {
+      const { dispatchQueuedDrain, getQueuedDrainState } = await import("../src/react-app/domains/session/surface/queued-drain-machine");
+      const engine = await setup({ terminalReply: true });
+      dispatchQueuedDrain(sessionID, { type: "send_started", itemId: "queued-item" });
+      dispatchQueuedDrain(sessionID, { type: "send_result", itemId: "queued-item", outcome: "accepted", at: Date.now(), deferredMessageID: messageID });
+      cleanups.push(() => { dispatchQueuedDrain(sessionID, { type: "stop_confirmed" }); });
+      expect(getQueuedDrainState(sessionID).phase).toMatchObject({ kind: "awaiting_observation", messageID });
+      expect(await engine.archive()).toEqual({ kind: "done" });
+      expect(getQueuedDrainState(sessionID).phase).toEqual({ kind: "ready" });
+      expect(engine.messageQueries()).toEqual([[path + "/message", "200", null]]);
+    });
   });
 });

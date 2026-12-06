@@ -1,9 +1,7 @@
 import { useMemo } from "react";
 
 import {
-  isRemoteWorkspace,
   resolveWorkspaceEndpoint,
-  workspaceServerId,
   type LocalServerHandle,
   type ResolvedWorkspaceEndpoint,
 } from "@/app/lib/workspace-endpoint";
@@ -29,18 +27,6 @@ function normalizeLocalServer(localServer: LocalServerHandle): NormalizedLocalSe
   };
 }
 
-function remoteBaseUrl(workspace: NonNullable<WorkspaceServerClientWorkspace>): string {
-  return trim(workspace.baseUrl) || trim(workspace.openworkHostUrl);
-}
-
-function remoteToken(workspace: NonNullable<WorkspaceServerClientWorkspace>): string {
-  return (
-    trim(workspace.openworkToken) ||
-    trim(workspace.openworkClientToken) ||
-    trim(workspace.openworkHostToken)
-  );
-}
-
 function cacheKey(parts: string[]): string {
   return parts.join("\u001f");
 }
@@ -51,15 +37,6 @@ export function createWorkspaceServerClientCacheKey(
 ): string {
   if (!workspace) return "workspace:none";
 
-  if (isRemoteWorkspace(workspace)) {
-    return cacheKey([
-      "workspace:remote",
-      workspaceServerId(workspace),
-      remoteBaseUrl(workspace),
-      remoteToken(workspace),
-    ]);
-  }
-
   const normalizedLocalServer = normalizeLocalServer(localServer);
   return cacheKey([
     "workspace:local",
@@ -69,13 +46,6 @@ export function createWorkspaceServerClientCacheKey(
   ]);
 }
 
-/**
- * Workspace-scoped OpenWork server client resolver.
- *
- * The returned endpoint includes the correctly mounted workspace URLs and a
- * memoized OpenWork server client. The cache is intentionally per resolver so
- * React routes/stores do not share mutable clients across workspace contexts.
- */
 export function createWorkspaceServerClientResolver(
   localServer: LocalServerHandle,
 ): WorkspaceServerClientResolver {
@@ -95,7 +65,6 @@ export function createWorkspaceServerClientResolver(
   };
 }
 
-/** Keep a route's client identities stable across equivalent connection refreshes. */
 export function createWorkspaceServerClientResolverState(localServer: LocalServerHandle) {
   let current = normalizeLocalServer(localServer);
   let resolver = createWorkspaceServerClientResolver(current);
@@ -125,8 +94,6 @@ export function useWorkspaceServerClient(
     token: localToken,
   });
 
-  // `workspaceKey` intentionally includes only fields that change endpoint
-  // behavior; remote workspaces do not churn when the local server reconnects.
   return useMemo(
     () => createWorkspaceServerClientResolver({ baseUrl: localBaseUrl, token: localToken })(workspace),
     [workspaceKey],

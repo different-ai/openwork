@@ -1,18 +1,44 @@
 import { useMemo } from "react";
 import type { UIMessage } from "ai";
-import type { ComposerAttachment } from "../../../../app/types";
+import type { ComposerAttachment, ComposerPart } from "../../../../app/types";
 import { resolveAttachmentFileMetadata } from "../sync/attachment-file-part";
 import type { ComposerSessionState } from "./composer-state-store";
 import { resolvePastedTextPlaceholders } from "./composer/pasted-text";
+import { composerPillFromPart, composerPillText } from "./composer/composer-pills";
 
-export function pendingMessageParts(text: string, attachments: ComposerAttachment[], serverParts: UIMessage["parts"] = []) {
+export function pendingDraftTextParts(parts: readonly ComposerPart[]): UIMessage["parts"] | undefined {
+  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent" || part.type === "paste" || part.type === "agent" || part.type === "file");
+  if (!hasChip) return undefined;
+  return parts.flatMap<UIMessage["parts"][number]>((part) => {
+    switch (part.type) {
+      case "skill":
+      case "connect-skill":
+      case "connector":
+      case "computer":
+      case "session":
+      case "personal-agent": {
+        const pill = composerPillFromPart(part);
+        return [{ type: "text", text: composerPillText(pill), state: "done", providerMetadata: { opencode: { composerPill: pill } } }];
+      }
+      case "text":
+        return part.text ? [{ type: "text", text: part.text, state: "done" }] : [];
+      case "paste":
+        return part.text ? [{ type: "text", text: part.text, state: "done", providerMetadata: { opencode: { pastedText: true } } }] : [];
+      case "agent":
+        return [{ type: "text", text: `@${part.name}`, state: "done", providerMetadata: { opencode: { agentMention: part.name } } }];
+      case "file":
+        return [{ type: "text", text: `@${part.path}`, state: "done", providerMetadata: { opencode: { fileMention: part.path } } }];
+    }
+  });
+}
+
+export function pendingMessageParts(text: string, attachments: ComposerAttachment[], serverParts: UIMessage["parts"] = [], textParts?: UIMessage["parts"]) {
   const parts = [...serverParts];
-  if (text && !parts.some((part) => part.type === "text" && part.text)) parts.unshift({ type: "text", text });
+  if (text && !parts.some((part) => part.type === "text" && part.text)) parts.unshift(...(textParts ?? [{ type: "text", text }]));
   const matched = new Set<number>();
   let attachmentsReady = true;
   for (const attachment of attachments) {
     const filename = resolveAttachmentFileMetadata(attachment.file).filename;
-    // Compression can change an image's extension, but never its submitted bytes here.
     const compressedFilename = attachment.kind === "image"
       ? resolveAttachmentFileMetadata({ name: `${attachment.file.name.replace(/\.[^.]+$/, "") || "image"}.jpg`, type: "image/jpeg" }).filename
       : filename;
@@ -43,8 +69,6 @@ export function useDisplayedMessages(input: {
   autoSendComposer?: DisplayComposer;
 }) {
   const { messages, extraMessages, sessionId } = input;
-  // Ordinary composer edits are not transcript inputs. A captured autosend
-  // likewise stays independent of the next draft being typed.
   const composer = input.autoSending ? input.autoSendComposer ?? input.composer : undefined;
   const draft = composer?.draft;
   const attachments = composer?.attachments;

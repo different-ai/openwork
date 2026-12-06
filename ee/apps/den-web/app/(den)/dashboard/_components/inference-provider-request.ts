@@ -1,16 +1,27 @@
-/**
- * Pure helpers for the Den "Gateway providers" screens: response parsing,
- * request-body builders and label mapping. Kept free of React and fetch so
- * the request shapes can be unit-tested against den-api's
- * `inference-providers.ts` schemas.
- */
-
+import { isSupportedGatewayNpm, MICROSOFT_FOUNDRY_PROVIDER_ID } from "@openwork-ee/gateway-catalog";
+import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod, gatewayModelConfigurationError } from "@openwork/types/den/inference";
 import type {
+  GatewayAwsSsoSettings,
+  GatewayMemberSignInMethod,
   InferenceProviderCredentialKind,
   InferenceProviderCredentialMode,
   InferenceProviderStatus,
 } from "@openwork/types/den/inference";
-import type { GatewayAccessGrant, GatewayCredentialSet, GatewayModelGroup, GatewayAuthorizationRequest, GatewayUsableModel } from "@openwork/types/den/gateway";
+import type {
+  GatewayAccessGrant,
+  GatewayAccessGrantWrite,
+  GatewayAuthorizationRequest,
+  GatewayCredentialSet,
+  GatewayCredentialSetWrite,
+  GatewayLiteLlmStatus,
+  GatewayModelGroup,
+  GatewayModelGroupPatch,
+  GatewayModelGroupWrite,
+  GatewayTrueFoundryStatus,
+  GatewayUsableModel,
+} from "@openwork/types/den/gateway";
+import { gatewayCustomProviderStatusSchema, type GatewayCustomProviderStatus } from "@openwork/types/den/gateway-custom-providers";
+import { GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS } from "@openwork/types/den/gateway-litellm-sign-in";
 import { z } from "zod";
 
 export type InferenceCredentialStatus = "ready" | "member_auth_required" | "org_credential_missing";
@@ -34,7 +45,6 @@ export type DenInferenceProvider = {
   status: InferenceProviderStatus;
   updatedAt: string | null;
   providerConfig: Record<string, unknown>;
-  /** Empty follows the catalog; null means an older response omitted the policy. */
   modelIds: string[] | null;
   catalogWarning: string | null;
   settings: Record<string, string>;
@@ -42,7 +52,6 @@ export type DenInferenceProvider = {
   credentialStatus: InferenceCredentialStatus;
   access: { allMembers: boolean; memberIds: string[]; teamIds: string[] } | null;
   credentials: DenInferenceProviderCredential[] | null;
-  /** Org-owned Google OAuth client used in member mode (manage view only). */
   oauthClientId: string | null;
   hasOauthClientSecret: boolean;
   oauthCallbackUrl: string | null;
@@ -50,6 +59,9 @@ export type DenInferenceProvider = {
   credentialSets: GatewayCredentialSet[] | null;
   accessGrants: GatewayAccessGrant[] | null;
   authorizationRequests: GatewayAuthorizationRequest[];
+  litellm: GatewayLiteLlmStatus | null;
+  truefoundry: GatewayTrueFoundryStatus | null;
+  custom: GatewayCustomProviderStatus | null;
 };
 
 export type DenInferenceProviderDetails = DenInferenceProvider & {
@@ -69,6 +81,8 @@ const credentialSetSchema: z.ZodType<GatewayCredentialSet> = z.object({
   status: resourceStatusSchema, configured: z.boolean(),
   credentialStatus: z.enum(["ready", "member_auth_required", "org_credential_missing"]),
   oauthClientId: z.string().nullable().optional(), hasOauthClientSecret: z.boolean().optional(),
+  oauthTenantId: z.string().nullable().optional(),
+  awsSso: z.object({ startUrl: z.string(), region: z.string(), accountId: z.string(), roleName: z.string() }).nullable().optional(),
   createdAt: z.string().optional(),
   createdBy: z.object({ id: z.string(), name: z.string().nullable(), email: z.string().nullable() }).nullable().optional(),
 });
@@ -80,28 +94,41 @@ const accessGrantSchema: z.ZodType<GatewayAccessGrant> = z.object({
     z.object({ type: z.literal("member"), memberId: z.string() }),
   ]),
 });
+const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
+  mode: z.enum(["org", "member"]),
+  keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable().catch(null),
+  issueStrategy: z.enum(["per_team", "mirror"]).nullable().catch(null),
+  mirrorFallback: z.enum(["per_team", "error"]).nullable().catch(null),
+  issuedMemberCount: z.number().catch(0),
+  attentionCount: z.number().catch(0),
+  attention: z.array(z.object({ memberId: z.string(), name: z.string().nullable(), email: z.string().nullable(), reason: z.enum(["not_in_litellm", "no_key_to_mirror", "no_models", "error"]) })).catch([]),
+  baseUrl: z.string().nullable(), spendTracking: z.boolean(), hasSyncKey: z.boolean(),
+  lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(),
+  modelCount: z.number(), teamCount: z.number(), connectedMemberCount: z.number(),
+  entraScope: z.string().optional().catch(undefined),
+  oidcIssuer: z.string().optional().catch(undefined),
+  oidcScope: z.string().optional().catch(undefined),
+  signInCheck: z.object({
+    at: z.string(), memberId: z.string(), memberName: z.string().nullable(),
+    outcome: z.enum(GATEWAY_LITELLM_SIGN_IN_OUTCOMES), step: z.enum(GATEWAY_LITELLM_SIGN_IN_STEPS).nullable(),
+    code: z.string().nullable(), httpStatus: z.number().nullable(),
+  }).nullable().optional().catch(null),
+});
+const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
+  controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),
+  createMissingUsers: z.boolean().catch(false), trackUsageCosts: z.boolean().catch(false), hasAdminKey: z.boolean(),
+  lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(),
+  modelCount: z.number(),
+  availableModels: z.array(z.object({ id: z.string(), name: z.string() })).catch([]),
+  selectedModelIds: z.array(z.string()).nullable().catch(null),
+  activeMemberCount: z.number().catch(0), createdUserCount: z.number().catch(0), attentionCount: z.number().catch(0),
+  attention: z.array(z.object({ memberId: z.string(), name: z.string().nullable(), email: z.string().nullable(), reason: z.enum(["not_in_truefoundry", "user_inactive", "token_limit", "no_models", "error"]), message: z.string().nullable() })).catch([]),
+});
 const authorizationRequestSchema: z.ZodType<GatewayAuthorizationRequest> = z.object({
   credentialSetId: z.string(), name: z.string(), authUrl: z.string(),
 });
 
-/** models.dev `npm` packages the gateway can proxy; mirrors den-api. */
-export const SUPPORTED_GATEWAY_NPM_PACKAGES = [
-  "@ai-sdk/anthropic",
-  "@ai-sdk/openai",
-  "@ai-sdk/mistral",
-  "@ai-sdk/azure",
-  "@ai-sdk/openai-compatible",
-  "@openrouter/ai-sdk-provider",
-  "@ai-sdk/google",
-  "@ai-sdk/google-vertex",
-  "@ai-sdk/google-vertex/anthropic",
-  "@ai-sdk/amazon-bedrock",
-  "@ai-sdk/amazon-bedrock/mantle",
-] as const;
-
-export function isSupportedGatewayNpm(npm: string | null): boolean {
-  return npm !== null && SUPPORTED_GATEWAY_NPM_PACKAGES.some((entry) => entry === npm);
-}
+export { isSupportedGatewayNpm };
 
 export function isGoogleVertexNpm(npm: string | null): boolean {
   return npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic";
@@ -115,24 +142,26 @@ export function isAzureNpm(npm: string | null): boolean {
   return npm === "@ai-sdk/azure";
 }
 
-/** Amazon Bedrock and Amazon Bedrock (OpenAI) share the region setting and AWS keys. */
 export function isAmazonBedrockNpm(npm: string | null): boolean {
   return npm === "@ai-sdk/amazon-bedrock" || npm === "@ai-sdk/amazon-bedrock/mantle";
 }
 
-/** SDKs only reachable through AI Gateway; Bring your own keys hides them. */
-export function isGatewayOnlyNpm(npm: string | null): boolean {
-  return npm === "@ai-sdk/amazon-bedrock/mantle";
+export { MICROSOFT_FOUNDRY_PROVIDER_ID };
+
+export function isMicrosoftFoundryProvider(providerId: string | null): boolean {
+  return providerId === MICROSOFT_FOUNDRY_PROVIDER_ID;
 }
 
-/** Mirrors `isAwsRegion` in @openwork-ee/utils/inference-egress. */
+export function isGatewayOnlyNpm(npm: string | null, providerId: string | null = null): boolean {
+  return npm === "@ai-sdk/amazon-bedrock/mantle" || isMicrosoftFoundryProvider(providerId);
+}
+
 export function isAwsRegion(value: string): boolean {
   return value.length <= 32 && /^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/.test(value);
 }
 
 export type AwsKeysInput = { accessKeyId: string; secretAccessKey: string; sessionToken: string };
 
-/** Blank keys keep what is stored; a partial set is rejected rather than silently dropped. */
 export function getAwsKeysError(keys: AwsKeysInput): string | null {
   const accessKeyId = keys.accessKeyId.trim();
   const secretAccessKey = keys.secretAccessKey.trim();
@@ -142,20 +171,54 @@ export function getAwsKeysError(keys: AwsKeysInput): string | null {
   return null;
 }
 
-/** Providers den-api allows in credentialMode "member" (`unsupported_credential_mode` otherwise). */
-export const MEMBER_MODE_PROVIDER_IDS = ["google-vertex", "google-vertex-anthropic"] as const;
-
-export function supportsMemberCredentialMode(providerId: string): boolean {
-  return MEMBER_MODE_PROVIDER_IDS.some((entry) => entry === providerId);
+export function getMemberSignInMethod(providerId: string): GatewayMemberSignInMethod | null {
+  return gatewayMemberSignInMethod(providerId);
 }
 
-/** Redirect URI the org's Google OAuth client must allow; mirrors den-api's callback route. */
+export function supportsMemberCredentialMode(providerId: string): boolean {
+  return getMemberSignInMethod(providerId) !== null;
+}
+
+export function getMemberSignInBrand(method: GatewayMemberSignInMethod): string {
+  return method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : method === "oidc" ? "Company SSO" : "AWS";
+}
+
+export const MEMBER_SIGN_IN_DOC_URLS: Record<GatewayMemberSignInMethod, string> = {
+  google: "https://openworklabs.com/docs/ai-gateway/google-agent-platform",
+  aws_sso: "https://openworklabs.com/docs/ai-gateway/amazon-bedrock",
+  microsoft: "https://openworklabs.com/docs/ai-gateway/microsoft-foundry",
+  oidc: "https://openworklabs.com/docs/ai-gateway/litellm-company-sso",
+};
+
+export type AwsSsoInput = GatewayAwsSsoSettings;
+export const EMPTY_AWS_SSO: AwsSsoInput = { startUrl: "", region: "", accountId: "", roleName: "" };
+
+export function getAwsSsoError(input: AwsSsoInput): string | null {
+  let url: URL | null = null;
+  try { url = new URL(input.startUrl.trim()); } catch { url = null; }
+  if (!url || url.protocol !== "https:" || url.search || url.hash || !/\.(?:awsapps\.com|app\.aws)$/i.test(url.hostname)) {
+    return "Enter the AWS access portal URL, for example https://d-xxxxxxxxxx.awsapps.com/start.";
+  }
+  if (!isAwsRegion(input.region.trim())) return "Enter the IAM Identity Center region, for example us-east-1.";
+  if (!/^\d{12}$/.test(input.accountId.trim())) return "Enter the 12-digit AWS account ID where Bedrock is enabled.";
+  if (!/^[\w+=,.@-]{1,32}$/.test(input.roleName.trim())) return "Enter the permission set name, for example BedrockInference.";
+  return null;
+}
+
+export function trimAwsSso(input: AwsSsoInput): AwsSsoInput {
+  return { startUrl: input.startUrl.trim(), region: input.region.trim(), accountId: input.accountId.trim(), roleName: input.roleName.trim() };
+}
+
+export function isMicrosoftTenantId(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());
+}
+
 export function getOauthCallbackPath() {
   return "/v1/inference-providers/oauth/callback";
 }
 
-/** Settings den-api requires for a given provider SDK (`invalid_settings` otherwise). */
-export function getRequiredSettingKeys(npm: string | null): string[] {
+export function getRequiredSettingKeys(npm: string | null, providerId: string | null = null): string[] {
+  if (isMicrosoftFoundryProvider(providerId)) return ["resourceName"];
   if (isGoogleVertexNpm(npm)) return ["project", "location"];
   if (isAzureNpm(npm)) return ["resourceName"];
   if (isAmazonBedrockNpm(npm)) return ["region"];
@@ -200,7 +263,7 @@ function asCredentialStatus(value: unknown): InferenceCredentialStatus {
 
 function asCredentialKind(value: unknown): InferenceProviderCredentialKind | null {
   return value === "api_key" || value === "api_key_map" || value === "aws_keys" || value === "gcp_service_account"
-    || value === "oauth_google" || value === "oauth_azure"
+    || value === "oauth_google" || value === "oauth_azure" || value === "aws_sso"
     ? value
     : null;
 }
@@ -221,6 +284,12 @@ function asCredential(value: unknown): DenInferenceProviderCredential | null {
     status,
     expiresAt: asString(value.expiresAt),
   };
+}
+
+function readCustomStatus(value: unknown): GatewayCustomProviderStatus | null {
+  if (value === undefined || value === null) return null;
+  const parsed = gatewayCustomProviderStatusSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 export function asInferenceProvider(value: unknown): DenInferenceProvider | null {
@@ -282,6 +351,9 @@ export function asInferenceProvider(value: unknown): DenInferenceProvider | null
     credentialSets: value.credentialSets === undefined ? null : z.array(credentialSetSchema).parse(value.credentialSets),
     accessGrants: value.accessGrants === undefined ? null : z.array(accessGrantSchema).parse(value.accessGrants),
     authorizationRequests: value.authorizationRequests === undefined ? [] : z.array(authorizationRequestSchema).parse(value.authorizationRequests),
+    litellm: value.litellm === undefined ? null : liteLlmStatusSchema.parse(value.litellm),
+    truefoundry: value.truefoundry === undefined ? null : trueFoundryStatusSchema.parse(value.truefoundry),
+    custom: readCustomStatus(value.custom),
   };
 }
 
@@ -292,8 +364,8 @@ export function readInferenceProviderFromPayload(payload: unknown): DenInference
 export function readInferenceProviderDetails(payload: unknown, catalogPayload: unknown): DenInferenceProviderDetails | null {
   const provider = readInferenceProviderFromPayload(payload);
   if (!provider?.modelGroups || !provider.credentialSets || !provider.accessGrants) return null;
-  const catalog = z.object({ models: z.array(z.object({ id: z.string(), name: z.string(), config: z.record(z.string(), z.unknown()) })) }).parse(catalogPayload);
-  return { ...provider, catalogModels: catalog.models, modelGroups: provider.modelGroups, credentialSets: provider.credentialSets, accessGrants: provider.accessGrants };
+  const catalog = z.object({ catalogWarning: z.string().optional(), models: z.array(z.object({ id: z.string(), name: z.string(), config: z.record(z.string(), z.unknown()) })) }).parse(catalogPayload);
+  return { ...provider, catalogWarning: provider.catalogWarning ?? catalog.catalogWarning ?? null, catalogModels: catalog.models, modelGroups: provider.modelGroups, credentialSets: provider.credentialSets, accessGrants: provider.accessGrants };
 }
 
 export function readInferenceProvidersFromPayload(payload: unknown): DenInferenceProvider[] {
@@ -301,8 +373,6 @@ export function readInferenceProvidersFromPayload(payload: unknown): DenInferenc
     ? payload.inferenceProviders.map(asInferenceProvider).filter((entry): entry is DenInferenceProvider => entry !== null)
     : [];
 }
-
-// --- Labels ---
 
 export function getCredentialModeLabel(mode: InferenceProviderCredentialMode) {
   return mode === "member" ? "Each member signs in" : "Organization key";
@@ -333,7 +403,9 @@ export function getCredentialKindLabel(kind: InferenceProviderCredentialKind) {
     case "oauth_google":
       return "Google OAuth";
     case "oauth_azure":
-      return "Azure OAuth";
+      return "Microsoft sign-in";
+    case "aws_sso":
+      return "AWS sign-in";
   }
 }
 
@@ -350,7 +422,6 @@ export type GatewayAudienceNames = {
   memberName: (memberId: string) => string | undefined;
 };
 
-/** One line for a list row: who this provider is shared with. */
 export function describeGatewayAccess(
   provider: Pick<DenInferenceProvider, "accessGrants">,
   names: GatewayAudienceNames,
@@ -377,7 +448,28 @@ export function accessFromGrants(grants: GatewayAccessGrant[] | null | undefined
   };
 }
 
-// --- Request bodies ---
+export function filterSupportedGatewayCatalogModels<T extends { config: Record<string, unknown> }>(
+  providerConfig: Record<string, unknown>,
+  models: readonly T[],
+): T[] {
+  return models.filter((model) => gatewayModelConfigurationError(providerConfig, [model.config]) === null);
+}
+
+export type GatewayResourceWrite =
+  | { resource: "model-groups"; body: GatewayModelGroupWrite | GatewayModelGroupPatch }
+  | { resource: "credential-sets"; body: GatewayCredentialSetWrite }
+  | { resource: "access-grants"; body: GatewayAccessGrantWrite };
+
+const savedResourceKeys = {
+  "model-groups": "modelGroup",
+  "credential-sets": "credentialSet",
+  "access-grants": "accessGrant",
+};
+
+export function readSavedGatewayResourceId(resource: GatewayResourceWrite["resource"], payload: unknown): string | null {
+  const saved = isRecord(payload) ? payload[savedResourceKeys[resource]] : null;
+  return isRecord(saved) ? asString(saved.id) : null;
+}
 
 export type InferenceProviderFormInput = {
   name: string;
@@ -385,24 +477,18 @@ export type InferenceProviderFormInput = {
   modelIds: string[];
   credentialMode: InferenceProviderCredentialMode;
   status: InferenceProviderStatus;
-  /** Required-setting values keyed by setting name; blank entries are dropped. */
   settings: Record<string, string>;
   previousSettings?: Record<string, string>;
-  /** Env var names the provider reads (from the catalog config). */
   envNames: string[];
-  /** Single API key when the provider reads one env var. */
   apiKey: string;
-  /** Per-env values when the provider reads several env vars. */
   apiKeyValues: Record<string, string>;
-  /** Pasted Google service-account JSON (Vertex org mode). */
   serviceAccountJson: string;
-  /** AWS access keys (Amazon Bedrock only); blank keeps the stored keys. */
   awsKeys?: AwsKeysInput;
-  /** Amazon Bedrock only: copy another Bedrock provider's saved keys server-side instead of entering keys. */
   reuseCredentialFrom?: string | null;
-  /** Org-owned Google OAuth client (member mode). Blank secret keeps the stored one. */
   oauthClientId: string;
   oauthClientSecret: string;
+  oauthTenantId?: string;
+  awsSso?: AwsSsoInput;
   access: { allMembers: boolean; memberIds: string[]; teamIds: string[] };
 };
 
@@ -418,10 +504,20 @@ export type InferenceProviderRequestBody = {
   reuseCredentialFrom?: string;
   oauthClientId?: string;
   oauthClientSecret?: string;
+  oauthTenantId?: string;
+  awsSso?: AwsSsoInput;
   allMembers: boolean;
   memberIds: string[];
   teamIds: string[];
 };
+
+export function bedrockGuardrailPatch(settings: Record<string, string>, previous: Record<string, string>, enabled: boolean): { guardrailIdentifier: string; guardrailVersion: string } | undefined {
+  if (!enabled) return undefined;
+  const guardrailIdentifier = (settings.guardrailIdentifier ?? "").trim();
+  const guardrailVersion = (settings.guardrailVersion ?? "").trim();
+  if (guardrailIdentifier === (previous.guardrailIdentifier ?? "") && guardrailVersion === (previous.guardrailVersion ?? "")) return undefined;
+  return { guardrailIdentifier, guardrailVersion };
+}
 
 function trimmedSettings(settings: Record<string, string>) {
   return Object.fromEntries(
@@ -432,14 +528,6 @@ function trimmedSettings(settings: Record<string, string>) {
   );
 }
 
-/**
- * Builds the POST/PATCH body for `/v1/inference-providers`. The credential is
- * only included when the admin typed one (blank = keep what is stored), and
- * never in member mode, where each member authorizes their own account through
- * the org's Google OAuth client (`oauthClientId` always sent, `oauthClientSecret`
- * only when typed so a blank keeps the stored secret).
- * `apiKeys` is used for multi-env providers exactly like the BYOK editor.
- */
 export function buildInferenceProviderRequestBody(input: InferenceProviderFormInput): InferenceProviderRequestBody {
   const body: InferenceProviderRequestBody = {
     name: input.name.trim(),
@@ -457,11 +545,17 @@ export function buildInferenceProviderRequestBody(input: InferenceProviderFormIn
   }
 
   if (input.credentialMode === "member") {
+    const method = gatewayMemberSignInMethod(input.providerId);
+    if (method === "aws_sso") {
+      if (input.awsSso) body.awsSso = trimAwsSso(input.awsSso);
+      return body;
+    }
     body.oauthClientId = input.oauthClientId.trim();
     const oauthClientSecret = input.oauthClientSecret.trim();
     if (oauthClientSecret) {
       body.oauthClientSecret = oauthClientSecret;
     }
+    if (method === "microsoft" && input.oauthTenantId !== undefined) body.oauthTenantId = input.oauthTenantId.trim().toLowerCase();
     return body;
   }
 
@@ -503,10 +597,83 @@ export function buildInferenceProviderRequestBody(input: InferenceProviderFormIn
   return body;
 }
 
-/**
- * Client-side check mirroring den-api's `invalid_settings` / `unsupported_provider` /
- * `unsupported_credential_mode` / `oauth_client_required` rules.
- */
+type MatrixSyncInput = {
+  provider: Pick<DenInferenceProviderDetails, "id" | "modelGroups" | "credentialSets" | "accessGrants">;
+  allowAllModels: boolean;
+  modelIds: string[];
+  credentialMode: InferenceProviderCredentialMode;
+  credentialBody: Pick<InferenceProviderRequestBody, "credential" | "apiKeys" | "oauthClientId" | "oauthClientSecret" | "oauthTenantId" | "awsSso">;
+  access: InferenceProviderFormInput["access"];
+  saveResource: (id: string | null, input: GatewayResourceWrite) => Promise<string>;
+  deleteResource: (resource: "access-grants", id: string) => Promise<void>;
+};
+
+export async function syncInferenceProviderMatrix({
+  provider, allowAllModels, modelIds, credentialMode, credentialBody, access, saveResource, deleteResource,
+}: MatrixSyncInput): Promise<void> {
+  type Audience = GatewayAccessGrantWrite["audience"];
+  const desired: Audience[] = [
+    ...[...new Set(access.teamIds)].map((teamId): Audience => ({ type: "team", teamId })),
+    ...[...new Set(access.memberIds)].map((memberId): Audience => ({ type: "member", memberId })),
+  ];
+  if (access.allMembers) desired.unshift({ type: "organization" });
+
+  const existingGroup = provider.modelGroups[0] ?? null;
+  let groupId = existingGroup?.id ?? null;
+  if (allowAllModels || modelIds.length > 0) {
+    const groupDetails: Pick<GatewayModelGroupWrite, "name" | "description" | "status"> = {
+      name: existingGroup?.name ?? "All Allowed Models",
+      description: existingGroup?.description ?? null,
+      status: "active",
+    };
+    const body: GatewayModelGroupWrite = allowAllModels
+      ? { ...groupDetails, allModels: true }
+      : { ...groupDetails, modelIds: [...new Set(modelIds)] };
+    groupId = await saveResource(groupId, { resource: "model-groups", body });
+  }
+  if (!groupId && desired.length > 0) {
+    throw new Error("Could not save the provider's model group before granting access.");
+  }
+
+  const existingSet = provider.credentialSets[0] ?? null;
+  let setId = existingSet?.id ?? null;
+  const { credential, apiKeys, oauthClientId, oauthClientSecret, oauthTenantId, awsSso } = credentialBody;
+  const hasCredentialWrite = Boolean(credential || apiKeys || credentialMode === "member" || (existingSet && existingSet.credentialMode !== credentialMode));
+  if (hasCredentialWrite) {
+    const body: GatewayCredentialSetWrite = {
+      name: existingSet?.name ?? "Default credentials",
+      credentialMode,
+      status: "active",
+      ...(credential ? { credential } : {}),
+      ...(apiKeys ? { apiKeys } : {}),
+      ...(oauthClientId !== undefined ? { oauthClientId } : {}),
+      ...(oauthClientSecret !== undefined ? { oauthClientSecret } : {}),
+      ...(oauthTenantId !== undefined ? { oauthTenantId } : {}),
+      ...(awsSso !== undefined ? { awsSso } : {}),
+    };
+    setId = await saveResource(setId, { resource: "credential-sets", body });
+  }
+  if (!setId) {
+    if (desired.length > 0) throw new Error("Paste a key or configure sign-in before sharing these models.");
+    return;
+  }
+  if (!groupId) return;
+
+  const key = (audience: Audience) => audience.type === "organization" ? "organization"
+    : audience.type === "team" ? `team:${audience.teamId}` : `member:${audience.memberId}`;
+  const existing = provider.accessGrants.filter((grant) => grant.modelGroupId === groupId && grant.credentialSetId === setId);
+  const desiredKeys = new Set(desired.map(key));
+  const existingKeys = new Set(existing.map((grant) => key(grant.audience)));
+  for (const grant of existing) {
+    if (!desiredKeys.has(key(grant.audience))) await deleteResource("access-grants", grant.id);
+  }
+  for (const audience of desired) {
+    if (!existingKeys.has(key(audience))) {
+      await saveResource(null, { resource: "access-grants", body: { audience, modelGroupId: groupId, credentialSetId: setId } });
+    }
+  }
+}
+
 export function validateInferenceProviderForm(input: {
   npm: string | null;
   name: string;
@@ -517,9 +684,10 @@ export function validateInferenceProviderForm(input: {
   credentialMode: InferenceProviderCredentialMode;
   oauthClientId: string;
   oauthClientSecret: string;
-  /** True when den-api already stores a secret, so a blank field keeps it. */
   hasOauthClientSecret: boolean;
   awsKeys?: AwsKeysInput;
+  oauthTenantId?: string;
+  awsSso?: AwsSsoInput;
 }): string | null {
   if (!input.providerId) return "Select a provider.";
   if (!isSupportedGatewayNpm(input.npm)) {
@@ -527,22 +695,35 @@ export function validateInferenceProviderForm(input: {
   }
   if (!input.name.trim()) return "Give the provider a name.";
   if (input.modelIds.length === 0) return "Select at least one model.";
-  for (const key of getRequiredSettingKeys(input.npm)) {
+  for (const key of getRequiredSettingKeys(input.npm, input.providerId)) {
     if (!(input.settings[key] ?? "").trim()) {
-      return `${getSettingLabel(key)} is required for this provider.`;
+      return `${getSettingLabel(key, input.providerId)} is required for this provider.`;
     }
   }
   if (isAmazonBedrockNpm(input.npm) && !isAwsRegion((input.settings.region ?? "").trim())) {
     return "Enter an AWS region code such as us-east-1.";
   }
+  const guardrailError = bedrockGuardrailSettingsError(input.providerId, trimmedSettings(input.settings));
+  if (guardrailError) return guardrailError;
   const awsKeysError = input.awsKeys ? getAwsKeysError(input.awsKeys) : null;
   if (awsKeysError) return awsKeysError;
   if (input.credentialMode === "member") {
-    if (!supportsMemberCredentialMode(input.providerId)) {
-      return "Each member signs in is only available for Google Vertex providers.";
+    const method = getMemberSignInMethod(input.providerId);
+    if (!method) {
+      return "Each member signs in isn't available for this provider.";
     }
-    if (!input.oauthClientId.trim() || (!input.oauthClientSecret.trim() && !input.hasOauthClientSecret)) {
-      return "Each member signs in requires your Google OAuth client ID and client secret.";
+    if (method === "aws_sso") {
+      const error = getAwsSsoError(input.awsSso ?? EMPTY_AWS_SSO);
+      if (error) return error;
+    } else {
+      if (method === "microsoft" && !isMicrosoftTenantId(input.oauthTenantId ?? "")) {
+        return "Enter the Microsoft Entra directory (tenant) ID.";
+      }
+      if (!input.oauthClientId.trim() || (!input.oauthClientSecret.trim() && !input.hasOauthClientSecret)) {
+        return method === "microsoft"
+          ? "Each member signs in requires your Entra application (client) ID and client secret."
+          : "Each member signs in requires your Google OAuth client ID and client secret.";
+      }
     }
   }
   const json = input.serviceAccountJson.trim();
@@ -559,10 +740,6 @@ export function validateInferenceProviderForm(input: {
   return null;
 }
 
-/**
- * Other Amazon Bedrock providers whose saved organization keys a new Bedrock
- * provider may reuse. den-api makes the final check and copies the keys itself.
- */
 export function getReusableAwsKeyProviders(
   providers: Pick<DenInferenceProvider, "id" | "name" | "status" | "credentialMode" | "credentialStatus" | "providerConfig">[],
 ): Array<{ id: string; name: string }> {
@@ -572,7 +749,8 @@ export function getReusableAwsKeyProviders(
     .map((provider) => ({ id: provider.id, name: provider.name }));
 }
 
-export function getSettingLabel(key: string) {
+export function getSettingLabel(key: string, providerId: string | null = null) {
+  if (key === "resourceName" && isMicrosoftFoundryProvider(providerId)) return "Foundry resource name";
   switch (key) {
     case "project":
       return "Google Cloud project";

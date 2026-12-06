@@ -18,7 +18,7 @@ type ParityRow = {
 const rows: ParityRow[] = [
   { capability: "Chat on your files and tools", cowork: "check" },
   { capability: "Claude models (Sonnet, Opus, Haiku)", cowork: "check" },
-  { capability: "GPT-5, Gemini, Mistral, and local models", cowork: "none" },
+  { capability: "GPT-5, Gemini, Mistral, and 50+ providers", cowork: "none" },
   { capability: "Scheduled tasks", cowork: "check", badge: "alpha" },
   {
     capability: "Dispatch: assign tasks from your phone",
@@ -106,7 +106,7 @@ function Capability({ row }: { row: ParityRow }) {
   );
 }
 
-export function LpParityTable() {
+export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?: boolean } = {}) {
   return (
     <div>
       <div className="md:hidden">
@@ -172,17 +172,19 @@ export function LpParityTable() {
 
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-5 text-[13px] text-[var(--lp-faint)] md:px-5">
-        <span>
-          Migrating from Cowork? Your SKILL.md files and MCP servers work as-is.
-        </span>
-        <a
-          href="/docs/start-here/migrate-from-claude-cowork"
-          className="text-[var(--lp-ink)] underline decoration-1 underline-offset-4"
-        >
-          See the migration guide
-        </a>
-      </div>
+      {showMigrationLink ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-5 text-[13px] text-[var(--lp-faint)] md:px-5">
+          <span>
+            Migrating from Cowork? One prompt moves your plugins and skills.
+          </span>
+          <a
+            href="/docs/start-here/migrate-from-claude-cowork"
+            className="text-[var(--lp-ink)] underline decoration-1 underline-offset-4"
+          >
+            See the migration guide
+          </a>
+        </div>
+      ) : null}
     </div>
   );
 }

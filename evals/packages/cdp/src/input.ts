@@ -2,7 +2,7 @@ import { callFunctionOnSurface, evaluateOnSurface } from "./surface.ts";
 import type { Surface } from "./surface.ts";
 import type { CdpClient } from "./cdp.ts";
 
-export type TargetRole = "button" | "link" | "textbox" | "checkbox" | "switch" | "menuitem" | "tab" | "option" | "separator" | "combobox" | "listbox" | "alert" | "heading" | "progressbar" | "radio";
+export type TargetRole = "button" | "link" | "textbox" | "checkbox" | "switch" | "menuitem" | "tab" | "option" | "separator" | "combobox" | "listbox" | "alert" | "heading" | "progressbar" | "radio" | "dialog" | "status";
 export type TargetMatcher = string | RegExp;
 
 export type Target = string | {
@@ -12,7 +12,7 @@ export type Target = string | {
   placeholder?: string;
   testId?: string;
   nth?: number;
-  mcpApp?: { resourceUri: string; index?: number };
+  mcpApp?: { resourceUri: string; index?: number } | { frameTitle: string; index?: number };
 };
 
 export interface Point {
@@ -35,28 +35,60 @@ export interface Located {
   covering: { tag: string; text: string; role: string } | null;
 }
 
-/** Read-only DOM geometry and focus; deliberately excludes input values and attributes. */
+/** Read-only DOM geometry, focus and fixed layout styles; excludes input values and attributes. */
 export async function readDom(surface: Surface, selector: string) {
   const snapshot = await callFunctionOnSurface(surface, (selector) => ({
     viewportWidth: document.documentElement.clientWidth,
     documentWidth: document.documentElement.scrollWidth,
     elements: Array.from(document.querySelectorAll(selector), (element) => {
       const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
       return {
         tag: element.tagName.toLowerCase(),
         text: element.textContent?.trim() ?? "",
         focused: element === document.activeElement,
         rect: { left, right, top, bottom, width, height },
+        style: {
+          colorScheme: style.colorScheme,
+          borderTopWidth: style.borderTopWidth,
+          borderBottomWidth: style.borderBottomWidth,
+          borderTopLeftRadius: style.borderTopLeftRadius,
+        },
       };
     }),
   }), [selector]);
   if (!snapshot || !Number.isFinite(snapshot.viewportWidth) || !Number.isFinite(snapshot.documentWidth)
     || !Array.isArray(snapshot.elements) || !snapshot.elements.every((element) => element
       && typeof element.tag === "string" && typeof element.text === "string" && typeof element.focused === "boolean"
+      && element.style && [element.style.colorScheme, element.style.borderTopWidth, element.style.borderBottomWidth, element.style.borderTopLeftRadius].every(value => typeof value === "string")
       && element.rect && [element.rect.left, element.rect.right, element.rect.top, element.rect.bottom, element.rect.width, element.rect.height].every(Number.isFinite))) {
     throw new Error("DOM inspection returned an invalid snapshot.");
   }
   return snapshot;
+}
+
+/** Browser-native file selection. Uses the real file input/change path without opening an OS picker or evaluating app state. */
+export async function attachFiles(surface: Surface, selector: string, files: string[]): Promise<void> {
+  const documentSnapshot = await surface.client.send("DOM.getDocument", { depth: 0 });
+  const root = isRecord(documentSnapshot) && isRecord(documentSnapshot.root) ? numberField(documentSnapshot.root, "nodeId") : null;
+  if (!root) throw new Error("The file picker document is unavailable");
+  const result = await surface.client.send("DOM.querySelectorAll", { nodeId: root, selector });
+  const nodes = isRecord(result) && Array.isArray(result.nodeIds) ? result.nodeIds : [];
+  if (nodes.length !== 1 || typeof nodes[0] !== "number") throw new Error(`Expected one file input for ${selector}; found ${nodes.length}`);
+  const unavailable = await callFunctionOnSurface(surface, (selector) => {
+    const input = document.querySelector(selector);
+    if (!(input instanceof HTMLInputElement) || input.type !== "file" || !input.isConnected) return "not an available file input";
+    // :disabled includes inherited fieldset disabling (and respects the first-legend exception).
+    if (input.matches(":disabled") || input.closest('[aria-disabled="true"], [inert]')) return "disabled";
+    // A file input itself is intentionally hidden by most pickers; an unavailable parent surface is not.
+    for (let parent = input.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (parent.getAttribute("aria-hidden") === "true" || style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return "unavailable parent surface";
+    }
+    return null;
+  }, [selector]);
+  if (unavailable !== null) throw new Error(`File input unavailable: ${unavailable}`);
+  await surface.client.send("DOM.setFileInputFiles", { nodeId: nodes[0], files });
 }
 
 interface SerializedMatcher {
@@ -124,6 +156,8 @@ const KEY_CODES: Readonly<Record<string, { code: string; virtualKeyCode: number 
   PageDown: { code: "PageDown", virtualKeyCode: 34 },
   Space: { code: "Space", virtualKeyCode: 32 },
 };
+
+export type ClickModifier = "Alt" | "Control" | "Meta" | "Shift";
 
 const MODIFIERS: Readonly<Record<string, number>> = {
   Alt: 1,
@@ -224,16 +258,18 @@ async function nodeRect(client: CdpClient, nodeId: unknown): Promise<Located["re
 type FrameBoundary = { client: CdpClient; node: Record<string, unknown> };
 
 async function locateMcpApp(surface: Surface, target: Exclude<Target, string>): Promise<Located> {
-  if (!target.mcpApp || !["button", "heading"].includes(target.role ?? "")) {
-    throw new Error("MCP App targets require an explicit button or heading role.");
+  const app = target.mcpApp;
+  if (!app || !["button", "heading", "textbox", "status"].includes(target.role ?? "")) {
+    throw new Error("MCP App targets require an explicit button, heading, textbox or status role.");
   }
   await surface.client.send("DOM.enable");
   const document = await surface.client.send("DOM.getDocument", { depth: -1, pierce: true });
   if (!isRecord(document) || !isRecord(document.root) || document.root.nodeName !== "#document") throw new Error("MCP App DOM document was not readable.");
-  const roots = domNodes(document.root)
-    .filter(node => domAttribute(node, "data-mcp-app-resource") === target.mcpApp?.resourceUri);
-  const root = roots.at(target.mcpApp.index ?? 0);
-  if (!root) throw new TargetNotFoundError(`MCP App ${target.mcpApp.resourceUri} is not mounted.`);
+  const roots = domNodes(document.root).filter(node => "resourceUri" in app
+    ? domAttribute(node, "data-mcp-app-resource") === app.resourceUri
+    : node.nodeName === "IFRAME" && domAttribute(node, "title") === app.frameTitle);
+  const root = roots.at(app.index ?? 0);
+  if (!root) throw new TargetNotFoundError(`MCP App ${"resourceUri" in app ? app.resourceUri : app.frameTitle} is not mounted.`);
   const text = (node: Record<string, unknown>) => domNodes(node)
     .filter(child => child.nodeName === "#text").map(child => child.nodeValue).join("").trim();
   const matches = (matcher: TargetMatcher | undefined, value: string) => matcher === undefined
@@ -243,8 +279,11 @@ async function locateMcpApp(surface: Surface, target: Exclude<Target, string>): 
   const candidates: { node: Record<string, unknown>; client: CdpClient; boundaries: FrameBoundary[]; ancestors: FrameBoundary[] }[] = [];
   const visit = async (value: unknown, client: CdpClient, boundaries: FrameBoundary[], insideFrame: boolean, ancestors: FrameBoundary[] = []): Promise<void> => {
     if (!isRecord(value)) return;
-    const role = domAttribute(value, "role") ?? (value.nodeName === "BUTTON" ? "button" : /^H[1-6]$/.test(String(value.nodeName)) ? "heading" : "");
-    if (insideFrame && role === target.role && matches(target.label, domAttribute(value, "aria-label") ?? text(value)) && matches(target.text, text(value))) {
+    const textbox = value.nodeName === "TEXTAREA" || (value.nodeName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(domAttribute(value, "type") ?? "text"));
+    const role = domAttribute(value, "role") ?? (value.nodeName === "BUTTON" ? "button" : /^H[1-6]$/.test(String(value.nodeName)) ? "heading" : textbox ? "textbox" : "");
+    const labelled = textbox ? ancestors.findLast(ancestor => ancestor.node.nodeName === "LABEL") : undefined;
+    const name = domAttribute(value, "aria-label") ?? (labelled ? text(labelled.node) : text(value));
+    if (insideFrame && role === target.role && matches(target.label, name) && matches(target.text, text(value))) {
       candidates.push({ node: value, client, boundaries, ancestors });
     }
     const parents = String(value.nodeName).startsWith("#") ? ancestors : [...ancestors, { client, node: value }];
@@ -338,6 +377,7 @@ export async function locate(surface: Surface, target: Target): Promise<Located>
       if (explicit) return explicit;
       const tag = element.tagName.toLowerCase();
       if (tag === "button") return "button";
+      if (tag === "dialog") return "dialog";
       if (tag === "select") return element instanceof HTMLSelectElement && (element.multiple || element.size > 1) ? "listbox" : "combobox";
       if (/^h[1-6]$/.test(tag)) return "heading";
       if (tag === "a" && element.hasAttribute("href")) return "link";
@@ -382,7 +422,7 @@ export async function locate(surface: Surface, target: Target): Promise<Located>
         ? 'h1, h2, h3, h4, h5, h6, [role="heading"]'
         : target.text && !target.role && !target.label && !target.placeholder && !target.testId
           ? 'body *'
-          : 'button, a[href], input, textarea, select, [role="combobox"], [role="listbox"], [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="tab"], [role="option"], [role="separator"], [role="alert"], [role="progressbar"], [role="radio"], [data-testid]';
+          : 'button, a[href], input, textarea, select, [role="combobox"], [role="listbox"], [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="tab"], [role="option"], [role="separator"], [role="alert"], [role="status"], [role="progressbar"], [role="radio"], [role="dialog"], dialog, [data-testid]';
     const candidates = [...document.querySelectorAll<HTMLElement>(selector)].filter((element: Element) => {
       if (target.role && implicitRole(element) !== target.role) return false;
       if (target.placeholder !== undefined && (element.getAttribute("placeholder") ?? element.getAttribute("aria-placeholder")) !== target.placeholder) return false;
@@ -410,7 +450,11 @@ export async function locate(surface: Surface, target: Target): Promise<Located>
         matches = starts.length === 1 ? starts : [];
       }
     }
-    const element = matches[target.nth];
+    // Retained conversations leave hidden controls in DOM order. A person's
+    // target is the rendered control; a hidden earlier composer must not steal
+    // clicks or draft verification from the selected conversation.
+    const visibleMatches = matches.filter(rendered);
+    const element = visibleMatches[target.nth] ?? (visibleMatches.length === 0 ? matches[target.nth] : undefined);
     if (!element) {
       // Miss diagnostics: every rendered element of the requested role (or every rendered
       // button/link for role-less targets), so a miss shows the page's real controls rather
@@ -528,13 +572,22 @@ export async function locate(surface: Surface, target: Target): Promise<Located>
 export async function clickAt(
   surface: Surface,
   point: Point,
-  options: { button?: "left" | "right" | "middle"; clickCount?: number } = {},
+  options: { button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: readonly ClickModifier[] } = {},
 ): Promise<void> {
   const button = options.button ?? "left";
   const clickCount = options.clickCount ?? 1;
+  // Held keys ride on the mouse events themselves, as Shift-click or Cmd-click does for a person.
+  const modifiers = (options.modifiers ?? []).reduce((mask, key) => mask | (MODIFIERS[key] ?? 0), 0);
+  // A person activates the window they click. Electron can leave an admin or
+  // OAuth window foregrounded; synthetic input alone does not activate this
+  // target, and subsequent insertText can otherwise be silently discarded.
+  // An isolated frame (an MCP App) has no window of its own to activate.
+  await surface.client.send("Page.bringToFront").catch((cause: unknown) => {
+    if (!String(cause).includes("only be executed on top-level targets")) throw cause;
+  });
   await surface.client.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
-  await surface.client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount });
-  await surface.client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount });
+  await surface.client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount, modifiers });
+  await surface.client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount, modifiers });
 }
 
 export async function typeText(surface: Surface, text: string): Promise<void> {
@@ -547,6 +600,8 @@ export async function typeText(surface: Surface, text: string): Promise<void> {
 const EDITING_COMMANDS: Record<string, string[]> = {
   "Meta+A": ["selectAll"],
   "Control+A": ["selectAll"],
+  "Meta+V": ["paste"],
+  "Control+V": ["paste"],
   "Meta+ArrowDown": ["moveToEndOfDocument"],
   "Control+End": ["moveToEndOfDocument"],
   // macOS standard key bindings: bare Home/End scroll the document and only
@@ -568,7 +623,14 @@ export async function pressKey(surface: Surface, key: string): Promise<void> {
     modifiers: descriptor.modifiers,
   };
   const commands = EDITING_COMMANDS[key];
-  await surface.client.send("Input.dispatchKeyEvent", { type: "keyDown", ...params, ...(commands ? { commands } : {}) });
+  // Enter needs a text event for native HTML button activation. Keydown alone
+  // reaches JS handlers but does not produce the browser's default click.
+  // CDP does not derive character insertion from the virtual key code. Native
+  // segmented inputs (date/time) need text on plain printable key presses.
+  const text = descriptor.key === "Enter" && (descriptor.modifiers & (1 | 2 | 4)) === 0
+    ? "\r"
+    : descriptor.key.length === 1 && descriptor.modifiers === 0 ? descriptor.key : undefined;
+  await surface.client.send("Input.dispatchKeyEvent", { type: "keyDown", ...params, ...(text === undefined ? {} : { text }), ...(commands ? { commands } : {}) });
   await surface.client.send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
 }
 
@@ -645,7 +707,7 @@ function assertInteractive(found: Located): void {
 export async function clickTarget(
   surface: Surface,
   target: Target,
-  options: { timeoutMs?: number; mustHitTest?: boolean; button?: "left" | "right" | "middle"; clickCount?: number } = {},
+  options: { timeoutMs?: number; mustHitTest?: boolean; button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: readonly ClickModifier[] } = {},
 ): Promise<Located> {
   const mustHitTest = options.mustHitTest ?? true;
   const found = await waitForLocated(surface, target, { timeoutMs: options.timeoutMs, mustHitTest });
@@ -656,7 +718,7 @@ export async function clickTarget(
     const covering = fresh.covering ? ` Covered by ${fresh.covering.tag}${fresh.covering.text ? ` text=${JSON.stringify(fresh.covering.text)}` : ""}.` : "";
     throw new Error(`Target ${JSON.stringify(fresh.name)} moved before the click could be dispatched: ${describeRect(found.rect)} → ${describeRect(fresh.rect)} (visible=${fresh.visible}, hitTestOk=${fresh.hitTestOk}).${covering}`);
   }
-  await clickAt(surface, fresh.center, { button: options.button, clickCount: options.clickCount });
+  await clickAt(surface, fresh.center, { button: options.button, clickCount: options.clickCount, modifiers: options.modifiers });
   return fresh;
 }
 

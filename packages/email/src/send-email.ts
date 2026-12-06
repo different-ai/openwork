@@ -18,6 +18,28 @@ export type EmailSendConfig = {
   resendApiKey?: string
   smtp?: SmtpEmailConfig
   devMode?: boolean
+  sendTimeoutMs?: number
+}
+
+/** How long one send may take before its outcome is reported as unknown. */
+export const EMAIL_SEND_TIMEOUT_MS = 10_000
+
+class EmailSendTimeout extends Error {
+  constructor(timeoutMs: number) {
+    super(`no answer from the email service within ${timeoutMs} ms`)
+    this.name = "EmailSendTimeout"
+  }
+}
+
+function withinSendTimeout<T>(operation: Promise<T>, timeoutMs: number, onTimeout: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      onTimeout()
+      reject(new EmailSendTimeout(timeoutMs))
+    }, timeoutMs)
+  })
+  return Promise.race([operation, timeout]).finally(() => clearTimeout(timer))
 }
 
 export class EmailSendError extends Error {
@@ -60,6 +82,7 @@ export type SendEmailInput<Template extends EmailTemplate = EmailTemplate> = {
   props: EmailTemplateProps[Template]
   config: EmailSendConfig
   subject?: string
+  headers?: Record<string, string>
 }
 
 export async function sendEmail<Template extends EmailTemplate>(input: SendEmailInput<Template>) {
@@ -84,11 +107,11 @@ export async function sendEmail<Template extends EmailTemplate>(input: SendEmail
   ])
 
   if (provider === "resend") {
-    await sendViaResend({ to, subject, replyTo, html, text, template: input.template, config: input.config })
+    await sendViaResend({ to, subject, replyTo, html, text, headers: input.headers, template: input.template, config: input.config })
     return
   }
 
-  await sendViaNodemailer({ to, subject, replyTo, html, text, template: input.template, config: input.config })
+  await sendViaNodemailer({ to, subject, replyTo, html, text, headers: input.headers, template: input.template, config: input.config })
 }
 
 function getEmailProvider(config: EmailSendConfig): EmailProvider {
@@ -110,6 +133,7 @@ async function sendViaResend(input: {
   replyTo?: string
   html: string
   text: string
+  headers?: Record<string, string>
   template: EmailTemplate
   config: EmailSendConfig
 }) {
@@ -125,14 +149,15 @@ async function sendViaResend(input: {
 
   try {
     const resend = new Resend(apiKey)
-    const result = await resend.emails.send({
+    const result = await withinSendTimeout(resend.emails.send({
       from,
       to: input.to,
       subject: input.subject,
       replyTo: input.replyTo,
       html: input.html,
       text: input.text,
-    })
+      ...(input.headers ? { headers: input.headers } : {}),
+    }), input.config.sendTimeoutMs ?? EMAIL_SEND_TIMEOUT_MS, () => undefined)
 
     if (result.error) {
       throw new EmailSendError({
@@ -157,6 +182,7 @@ async function sendViaNodemailer(input: {
   replyTo?: string
   html: string
   text: string
+  headers?: Record<string, string>
   template: EmailTemplate
   config: EmailSendConfig
 }) {
@@ -170,6 +196,7 @@ async function sendViaNodemailer(input: {
     })
   }
 
+  const timeoutMs = input.config.sendTimeoutMs ?? EMAIL_SEND_TIMEOUT_MS
   try {
     const transporter = nodemailer.createTransport({
       host: smtp.host,
@@ -181,16 +208,20 @@ async function sendViaNodemailer(input: {
             pass: smtp.pass,
           }
         : undefined,
+      connectionTimeout: timeoutMs,
+      greetingTimeout: timeoutMs,
+      socketTimeout: timeoutMs,
     })
 
-    await transporter.sendMail({
+    await withinSendTimeout(transporter.sendMail({
       from,
       to: input.to,
       subject: input.subject,
       replyTo: input.replyTo,
       html: input.html,
       text: input.text,
-    })
+      ...(input.headers ? { headers: input.headers } : {}),
+    }), timeoutMs, () => transporter.close())
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error"
     throw new EmailSendError({ template: input.template, reason: "nodemailer_rejected", recipient: input.to, detail: message })

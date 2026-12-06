@@ -1,7 +1,9 @@
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import type { ModelRef } from "@/app/types";
+import type { RejectedTurnOwner } from "./draft-store";
 
 export type QueuedSendContext = {
+  owner?: string;
   workspaceId: string;
   workspaceRoot: string;
   opencodeBaseUrl: string;
@@ -11,10 +13,12 @@ export type QueuedSendContext = {
   variant: string | null;
   model: ModelRef | null;
   environmentRuntimeKey: string | null;
+  rejectedOwner?: RejectedTurnOwner;
+  localRuntime?: boolean;
+  isCurrent?: () => boolean;
+  afterMessageId?: () => string | null;
 };
 
-// Context is registered by the mounted surface (enqueueing only happens there)
-// and consumed by the global drainer after the surface unmounts.
 const queuedSendContexts = new Map<string, QueuedSendContext>();
 const listeners = new Set<() => void>();
 

@@ -2,10 +2,8 @@
 
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ElementType, ReactNode } from "react";
 
-// ─── Variant / size tokens ────────────────────────────────────────────────────
-
-export type ButtonVariant = "primary" | "secondary" | "destructive" | "ghost";
-export type ButtonSize = "md" | "sm" | "xs";
+export type ButtonVariant = "primary" | "secondary" | "destructive" | "ghost" | "plain";
+export type ButtonSize = "md" | "sm" | "xs" | "compact" | "inline";
 
 const variantClasses: Record<ButtonVariant, string> = {
     primary: "bg-[#0f172a] text-white hover:bg-[#111c33]",
@@ -14,21 +12,17 @@ const variantClasses: Record<ButtonVariant, string> = {
     destructive:
         "border border-red-200 text-red-600 hover:bg-red-50 hover:border-red-300",
     ghost: "text-gray-500 hover:text-gray-900",
+    plain: "text-gray-900 hover:text-gray-600",
 };
 
-// md is sized to match the Shared Workspaces reference buttons (px-5 py-2.5 ≈ h-10)
 const sizeClasses: Record<ButtonSize, string> = {
     md: "h-10 px-5 text-[13px] gap-2",
     sm: "h-8 px-3.5 text-[12px] gap-1.5",
     xs: "h-8 px-3 text-[12px]",
+    compact: "h-8 px-3 text-[13px] leading-4.5 gap-1.5",
+    inline: "h-8 px-0 text-xs leading-4 gap-1.5",
 };
 
-// ─── buttonVariants helper (for <Link> / <a> elements) ───────────────────────
-
-/**
- * Returns the className string for button styles.
- * Use this on <Link> and <a> elements that should look like buttons.
- */
 export function buttonVariants({
     variant = "primary",
     size = "md",
@@ -47,8 +41,6 @@ export function buttonVariants({
         .filter(Boolean)
         .join(" ");
 }
-
-// ─── Spinner ──────────────────────────────────────────────────────────────────
 
 function Spinner({ px }: { px: number }) {
     return (
@@ -78,27 +70,15 @@ function Spinner({ px }: { px: number }) {
     );
 }
 
-// ─── DenButton ────────────────────────────────────────────────────────────────
-
 type DenButtonBaseProps = {
     variant?: ButtonVariant;
     size?: ButtonSize;
     disabled?: boolean;
-    /**
-     * Lucide icon component rendered on the left.
-     * In loading state the icon is replaced by a spinner.
-     */
     icon?: ElementType<{
         size?: number;
         className?: string;
         strokeWidth?: number;
     }>;
-    /**
-     * Shows a spinner and forces the button into a disabled state.
-     * - With icon: spinner replaces the icon; text stays visible.
-     * - Without icon: text becomes invisible (preserving button width) and a
-     *   spinner appears centered over it.
-     */
     loading?: boolean;
 };
 
@@ -142,7 +122,7 @@ function DenButtonContent({
                 <div
                     className={[
                         noIconLoading ? "invisible" : undefined,
-                        "flex flex-row gap-2 items-center",
+                        "flex min-w-0 flex-row gap-2 items-center",
                     ]
                         .filter(Boolean)
                         .join(" ")}

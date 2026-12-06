@@ -35,11 +35,12 @@ type LpCopyButtonProps = {
   label?: string;
   copiedLabel?: string;
   variant?: "primary" | "secondary";
+  size?: "sm" | "md";
   className?: string;
 };
 
-/** Pill button that copies `value`. "Copy URL" → "Copied" (DESIGN.md C2). */
 export function LpCopyButton({
+  size = "sm",
   value,
   label = "Copy URL",
   copiedLabel = "Copied",
@@ -54,7 +55,7 @@ export function LpCopyButton({
         void copy();
       }}
       aria-label={copied ? copiedLabel : `${label}: ${value}`}
-      className={`${variant === "primary" ? "lp-pill-primary" : "lp-pill-secondary"} lp-pill-sm shrink-0 ${className ?? ""}`}
+      className={`${variant === "primary" ? "lp-pill-primary" : "lp-pill-secondary"} ${size === "sm" ? "lp-pill-sm" : ""} shrink-0 ${className ?? ""}`}
     >
       {copied ? <Check size={15} aria-hidden="true" /> : null}
       {copied ? copiedLabel : label}
@@ -67,7 +68,6 @@ type LpCopyIconProps = {
   label: string;
 };
 
-/** Icon-only copy control for commands inside a code well. */
 export function LpCopyIcon({ value, label }: LpCopyIconProps) {
   const { copied, copy } = useCopy(value);
   return (

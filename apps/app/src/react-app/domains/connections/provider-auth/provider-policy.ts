@@ -1,3 +1,4 @@
+import { isLocalModelProviderId } from "@openwork/types/den/desktop-policies";
 import {
   DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID,
   isDesktopProviderBlocked,
@@ -41,6 +42,7 @@ export function isProviderAllowedByDesktopPolicy(input: ProviderDesktopPolicyInp
 
   if (!input.restrictToCloud) return true;
   if (isCloudManagedProviderKey(providerId)) return true;
+  if (isLocalModelProviderId(providerId)) return true;
   return providerId.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID;
 }
 
@@ -56,6 +58,21 @@ export function isProviderAddRestrictedByDesktopPolicy(input: ProviderAddRestric
     restrictToCloud,
     checkRestriction: input.checkRestriction,
   });
+}
+
+const BUILT_IN_ZEN_PROVIDER_ID = "opencode";
+
+export function isKeylessZenProvider(provider: { id: string; source?: string }) {
+  return provider.id.trim().toLowerCase() === BUILT_IN_ZEN_PROVIDER_ID && provider.source === "custom";
+}
+
+export function keylessProviderIds(providers: ReadonlyArray<{ id: string; source?: string }>): ReadonlySet<string> {
+  return new Set(providers.filter(isKeylessZenProvider).map((provider) => provider.id));
+}
+
+export function hideBuiltInZenFallback<T extends Pick<ModelOption, "providerID"> & { zenFallback?: boolean }>(options: readonly T[]): T[] {
+  const fallback = (option: T) => option.providerID === BUILT_IN_ZEN_PROVIDER_ID && option.zenFallback === true;
+  return options.some((option) => !fallback(option)) ? options.filter((option) => !fallback(option)) : [...options];
 }
 
 export function filterEntitledModelOptions<T extends Pick<ModelOption, "providerID"> & { disabled?: boolean }>(
@@ -79,9 +96,6 @@ export function resolveEntitledOrgDefaultModel(
   const entitled = filterEntitledModelOptions(options, input);
   if (
     input.currentDefault &&
-    // A catalog is an availability snapshot, not permission to replace a
-    // remembered organization selection. Let unavailable-model recovery ask
-    // the user when that model is truly gone.
     (isCloudManagedProviderKey(input.currentDefault.providerID) || entitled.some(
       (option) =>
         option.providerID === input.currentDefault?.providerID &&
@@ -99,25 +113,11 @@ export function resolveEntitledOrgDefaultModel(
 
 export type OrgDefaultModelReplacementInput = FilterEntitledModelOptionsInput & {
   currentDefault: ModelRef | null;
-  /** Connected providers of the selected workspace engine. */
   runtimeOptions: readonly ModelEntitlementOption[];
-  /**
-   * A workspace engine is connected but its catalog has not answered yet
-   * (for example while it reloads with a freshly configured provider).
-   */
   runtimeCatalogPending: boolean;
-  /** Organization-assigned models: the stand-in before a workspace engine exists. */
   assignedOptions: readonly ModelEntitlementOption[];
 };
 
-/**
- * Which organization model, if any, should replace the stored default. The
- * workspace engine's catalog is the source of truth; organization-assigned
- * models stand in only when that catalog has nothing to offer. A catalog that
- * is still loading is not an empty catalog: no verdict is reached until it
- * answers, so a configured non-cloud default is never replaced by an
- * organization model merely because the engine has not listed it yet.
- */
 export function resolveOrgDefaultModelReplacement(
   input: OrgDefaultModelReplacementInput,
 ): ModelRef | null {

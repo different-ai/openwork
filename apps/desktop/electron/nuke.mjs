@@ -1,3 +1,4 @@
+import { UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -32,6 +33,10 @@ const OPENWORK_CONFIG_FILENAMES = [
   "legacy-sweep-state.json",
 ];
 const USERDATA_WORKSPACE_FILENAMES = [
+  "session-pins.v1.json",
+  "session-pins.v1.json.backup",
+  "session-pins.v1.json.tmp",
+  "session-pins.v1.json.backup.tmp",
   "openwork-workspaces.json",
   "workspace-state.json",
   "openwork-server-tokens.json",
@@ -374,7 +379,7 @@ function resolveNukePlan(input) {
     pendingPath,
     scopeToProfile,
     scopeDeletePaths,
-    preservePaths: uniquePaths([preserveBootstrapPath, paths.join(homedir, ".opencode", "bin")], paths, platform),
+    preservePaths: uniquePaths([preserveBootstrapPath, paths.join(userDataPath, UPDATE_GRACE_FILENAME), paths.join(homedir, ".opencode", "bin")], paths, platform),
     legacyBootstrapPath: paths.resolve(legacyBootstrapPath) === paths.resolve(bootstrapPath) ? null : legacyBootstrapPath,
     platform,
   };

@@ -15,6 +15,8 @@ export type LibraryShareTarget = { kind: "team"; id: string } | { kind: "person"
 
 export type LibraryCloud = {
   ready: boolean;
+  sharingError: boolean;
+  grantsReadyFor: (pluginId: string) => boolean;
   items: DenLibraryItem[];
   directory: DenLibraryOrgDirectory | null;
   pluginById: Map<string, DenLibraryPluginItem>;
@@ -22,7 +24,6 @@ export type LibraryCloud = {
   audienceFor: (pluginId: string) => LibraryAudience;
   grantsFor: (pluginId: string) => DenLibraryAccessGrant[];
   refresh: () => Promise<void>;
-  /** Makes the audience exactly `targets`: grants what is missing and revokes the rest. */
   setAudience: (pluginId: string, targets: LibraryShareTarget[]) => Promise<void>;
   archive: (pluginId: string) => Promise<void>;
   restore: (pluginId: string) => Promise<void>;
@@ -90,11 +91,14 @@ export function useLibraryCloud(input: {
       queryClient.invalidateQueries({ queryKey: ["library-cloud-items", ...scope] }),
       queryClient.invalidateQueries({ queryKey: ["library-cloud-access", ...scope] }),
       queryClient.invalidateQueries({ queryKey: ["library-cloud-grants", ...scope] }),
+      queryClient.invalidateQueries({ queryKey: ["library-cloud-directory", ...scope] }),
     ]);
   };
 
   return {
     ready: input.enabled && itemsQuery.isSuccess,
+    sharingError: itemsQuery.isError || directoryQuery.isError || grantQueries.some((query) => query.isError),
+    grantsReadyFor: (pluginId) => listedAccess?.has(pluginId) === true || grantQueries[unlisted.findIndex((plugin) => plugin.id === pluginId)]?.isSuccess === true,
     items,
     directory,
     pluginById: new Map(plugins.map((plugin) => [plugin.id, plugin])),
@@ -133,8 +137,6 @@ export function useLibraryCloud(input: {
         ["library-cloud-items", ...scope],
         (current) => current?.filter((item) => item.id !== pluginId),
       );
-      // Archiving can retire the plugin's connections; tell session upkeep to
-      // re-read the org catalog now instead of on its next interval.
       clearCloudInventoryCache();
       await refresh();
     },

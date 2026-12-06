@@ -1,10 +1,12 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
   ArrowUpRight,
   BookOpen,
   ChevronDown,
   ChevronUp,
+  KeyRound,
   LogOut,
   MessageCircleMore,
   MoreHorizontal,
@@ -14,6 +16,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { useNavigate } from "react-router";
+import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
 
 import {
   DropdownMenu,
@@ -24,6 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { OpenWorkMark } from "@/components/chat/capability-call-line";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { usePlatform } from "../../../kernel/platform";
@@ -34,15 +38,18 @@ import { useControlAction, type OpenworkControlAction } from "../../../shell/con
 import { useShellConfig } from "../../../shell/shell-config";
 import type { OpenworkServerStatus } from "../../../../app/lib/openwork-server";
 import {
-  buildDenAuthUrl,
   clearDenSession,
   createDenClient,
-  readDenBootstrapConfig,
+  HOSTED_DEFAULT_DEN_BASE_URL,
   readDenSettings,
 } from "../../../../app/lib/den";
+import {
+  formatControlPlaneHost,
+  isDefaultControlPlaneUrl,
+} from "../../settings/cloud/control-plane-url";
 import { markDesktopSignInInitiated } from "../../../../app/lib/den-sign-in-intent";
-import { exchangeHandoffAndSignIn } from "../../../../app/lib/den-handoff";
-import { parseManualAuthInput } from "../../../../app/lib/manual-auth-input";
+import { useCloudSignIn, useRecordSignInReturnForPaste } from "../../cloud/sign-in-return";
+import { useManualSignInCode } from "../../cloud/use-manual-sign-in-code";
 import {
   openWorkConnectAttentionTitle,
   resolveOpenWorkConnectStatus,
@@ -108,9 +115,6 @@ export function resolveRuntimeStatus(input: RuntimeStatusInput): RuntimeStatus {
   if (input.reloadError) {
     return { variant: "disconnected", label: t("system.reload_failed"), detail: input.reloadError };
   }
-  // This row renders app-scoped facts only. Per-session loading (messages
-  // still fetching, a model verdict still pending) stays in the pane and the
-  // composer — one session's state must not paint the whole app as booting.
   if (input.openworkServerStatus === "disconnected" && input.initializing) {
     return {
       variant: "loading",
@@ -137,11 +141,6 @@ function connectDotVariant(status: OpenWorkConnectStatus): StatusDotVariant {
   return "disconnected";
 }
 
-/**
- * Non-developer mode shows one status row: the runtime status, unless
- * OpenWork Connect needs attention (or is the only signal available).
- * Developer mode keeps the two separate rows.
- */
 export function resolveCollapsedStatus(
   runtime: RuntimeStatus | null,
   connect: OpenWorkConnectStatus | null,
@@ -191,7 +190,6 @@ export type AccountStatusMenuProps = {
   clientConnected: boolean;
   openworkServerStatus: OpenworkServerStatus;
   developerMode: boolean;
-  /** Hidden until a workspace is selected, matching the old status bar. */
   showConnectionStatus: boolean;
   providerConnectedIds: string[];
   mcpConnectedCount: number;
@@ -200,22 +198,23 @@ export type AccountStatusMenuProps = {
   openWorkConnectState?: SessionCloudMcpMaintenanceState;
   showSettingsButton?: boolean;
   onOpenAccountSettings?: () => void;
+  onOpenDiagnostics?: () => void;
   onSendFeedback?: () => void;
+  directSignIn?: boolean;
 };
 
-/**
- * Sidebar footer control: the signed-in account plus the live status the app
- * used to show in a full-width bottom status bar.
- */
 export function AccountStatusMenu(props: AccountStatusMenuProps) {
   const denAuth = useDenAuth();
   const platform = usePlatform();
   const navigate = useNavigate();
   const { config: shellConfig } = useShellConfig();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [pasteCode, setPasteCode] = useState("");
-  const [pasteBusy, setPasteBusy] = useState(false);
-  const [pasteError, setPasteError] = useState<string | null>(null);
+  const cloudSignIn = useCloudSignIn();
+  const recordSignInReturn = useRecordSignInReturnForPaste();
+  const manualCode = useManualSignInCode({ onBeforeExchange: recordSignInReturn });
+  const pasteCode = manualCode.code;
+  const pasteBusy = manualCode.busy;
+  const pasteError = manualCode.error;
   const [manualAuthOpen, setManualAuthOpen] = useState(false);
   const [initializing, setInitializing] = useState(
     () => Date.now() - BOOT_STARTED_AT < INITIALIZING_MS,
@@ -236,11 +235,6 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
 
   const openSettings = props.onOpenAccountSettings;
   const openDocs = useCallback(() => platform.openLink(DOCS_URL), [platform]);
-  // When the organization blocks settings control, the settings surface is the
-  // Cloud account page only, so the entry is labelled for where it lands and
-  // the Debug shortcut is hidden.
-  // Reuses Den’s existing allowControlSettings boolean contract (PR #1838);
-  // no new response field is required. Missing values retain the hook’s default.
   const controlSettingsBlocked = useDesktopRestriction("allowControlSettings");
 
   const docsControlAction = useMemo<OpenworkControlAction>(() => ({
@@ -277,21 +271,19 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
 
   const user = denAuth.user;
   const signedIn = denAuth.isSignedIn && user !== null;
-  // A retained session still restores in the background; never flash "Sign
-  // in". This covers both the initial check and a retained session whose
-  // first check failed transiently (local server restart, control-plane
-  // blip) and is being retried.
   const restoringSession = isDenSessionRestoring({
     status: denAuth.status,
     hasUser: user !== null,
   });
+  const denBaseUrl = readDenSettings().baseUrl;
+  const serverLabel = isDefaultControlPlaneUrl(denBaseUrl, HOSTED_DEFAULT_DEN_BASE_URL)
+    ? "OpenWork Cloud"
+    : formatControlPlaneHost(denBaseUrl);
   const accountLabel = signedIn
     ? user.name?.trim() || user.email
-    : restoringSession ? "OpenWork Cloud" : "Sign in";
-  // The sidebar row shows the name only; the email stays inside the account
-  // menu so it is not permanently on screen (matches Claude Code and Codex).
+    : restoringSession ? serverLabel : "Sign in";
   const accountDetail = signedIn
-    ? "OpenWork Cloud"
+    ? serverLabel
     : restoringSession ? "Restoring your session" : "Sync with OpenWork Cloud";
 
   const runtimeStatus = props.showConnectionStatus
@@ -313,32 +305,11 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
   const showStatus = shellConfig.statusBar && (runtimeStatus !== null || connectStatus !== null);
 
   const openSignIn = () => {
-    markDesktopSignInInitiated();
-    platform.openLink(buildDenAuthUrl(readDenBootstrapConfig().baseUrl, "sign-up"));
+    cloudSignIn();
   };
 
   const submitPastedCode = async () => {
-    const parsed = parseManualAuthInput(pasteCode);
-    if (!parsed) {
-      setPasteError(t("den.error_paste_valid_code"));
-      return;
-    }
-    setPasteBusy(true);
-    setPasteError(null);
-    markDesktopSignInInitiated();
-    const nextBaseUrl = parsed.baseUrl ?? readDenSettings().baseUrl;
-    const result = await exchangeHandoffAndSignIn(parsed.grant, {
-      baseUrl: nextBaseUrl,
-      desktopInitiated: true,
-      fallbackErrorMessage: t("den.error_no_token"),
-    });
-    setPasteBusy(false);
-    if (!result.ok) {
-      setPasteError(result.error);
-      return;
-    }
-    setPasteCode("");
-    void denAuth.refresh();
+    await manualCode.submit();
   };
 
   const logOut = () => {
@@ -358,7 +329,26 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
   return (
     <div className="flex w-full items-center gap-1">
     <DropdownMenu>
-      <DropdownMenuTrigger
+      {props.directSignIn && !signedIn && !restoringSession ? (
+        <button
+          ref={triggerRef}
+          type="button"
+          data-testid="account-status-menu"
+          data-runtime-state={runtimeStatus?.variant}
+          data-connect-state={connectStatus?.state}
+          className="group flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+          onClick={openSignIn}
+        >
+          <span className="flex size-6 shrink-0 items-center justify-center text-sidebar-foreground">
+            <OpenWorkMark className="size-4" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[12px] font-medium text-sidebar-foreground">Sign in</span>
+            <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">{serverLabel}</span>
+          </span>
+          <ArrowRight size={13} className="shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
+        </button>
+      ) : <DropdownMenuTrigger
         render={
           <button
             ref={triggerRef}
@@ -366,7 +356,6 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             data-testid="account-status-menu"
             data-runtime-state={runtimeStatus?.variant}
             data-connect-state={connectStatus?.state}
-            /* ps-1.5 puts the 24px avatar 12px from the edge, so the name lands on the sidebar label lane. */
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent max-lg:min-h-11"
             aria-label={signedIn ? `${accountLabel} — account and status` : "Account and status"}
             title={connectNeedsAttention
@@ -399,9 +388,9 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
               ) : null}
           </button>
         }
-      />
+      />}
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Account menu"><MoreHorizontal size={14} /></Button>} />
-      <DropdownMenuContent side="top" align="start" className="w-72">
+      <DropdownMenuContent side="top" align="start" className={props.directSignIn ? cn("w-60", COMPACT_MENU_CONTENT_CLASS) : "w-72"}>
         {signedIn ? (
           <div className="px-2 py-1.5 text-[11px] text-muted-foreground">{user.email}</div>
         ) : null}
@@ -413,7 +402,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         ) : null}
 
         {showStatus ? (
-          <div className="mx-1 mb-1 flex flex-col gap-2 rounded-lg bg-muted/50 p-2">
+          <div className={props.directSignIn ? "flex flex-col gap-2 px-2 py-1.5" : "mx-1 mb-1 flex flex-col gap-2 rounded-lg bg-muted/50 p-2"}>
             {props.developerMode ? (
               <>
                 {runtimeStatus ? (
@@ -474,7 +463,11 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         ) : null}
 
         {connectNeedsAttention && !controlSettingsBlocked ? (
-          <DropdownMenuItem onClick={() => navigate("/settings/debug")}>
+          <DropdownMenuItem
+            onClick={() => props.onOpenDiagnostics
+              ? props.onOpenDiagnostics()
+              : navigate(props.developerMode ? "/settings/debug" : "/settings/advanced/agent-access")}
+          >
             <Stethoscope className="size-3.5" />
             Run diagnostics
           </DropdownMenuItem>
@@ -490,11 +483,13 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
               platform.openLink(getOpenWorkModelsActionUrl(denAuth.isSignedIn));
             }}
           >
-            <Sparkles className="size-3.5 text-blue-11" />
-            <span className="flex min-w-0 flex-col">
-              <span>OpenWork Models</span>
-              <span className="text-[10.5px] text-muted-foreground">hosted frontier models</span>
-            </span>
+            <Sparkles className={props.directSignIn ? "size-3.5" : "size-3.5 text-blue-11"} />
+            {props.directSignIn ? "OpenWork Models" : (
+              <span className="flex min-w-0 flex-col">
+                <span>OpenWork Models</span>
+                <span className="text-[10.5px] text-muted-foreground">hosted frontier models</span>
+              </span>
+            )}
           </DropdownMenuItem>
         ) : null}
         {(connectNeedsAttention && !controlSettingsBlocked) || promoVisible ? <DropdownMenuSeparator /> : null}
@@ -522,7 +517,36 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             <LogOut className="size-3.5" />
             Log out
           </DropdownMenuItem>
-        ) : restoringSession ? null : (
+        ) : restoringSession ? null : props.directSignIn ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem closeOnClick={false} aria-expanded={manualAuthOpen} aria-controls="account-manual-auth-panel" onClick={() => setManualAuthOpen((open) => !open)}>
+              <KeyRound className="size-3.5" />
+              {manualAuthOpen ? t("den.hide_signin_code") : t("den.paste_signin_code")}
+            </DropdownMenuItem>
+            {manualAuthOpen ? (
+              <div
+                id="account-manual-auth-panel"
+                className="flex flex-col gap-2 px-2 pb-2 pt-1"
+                onPointerDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                <Input
+                  aria-label={t("den.signin_link_label")}
+                  value={pasteCode}
+                  onChange={(event) => manualCode.setCode(event.currentTarget.value)}
+                  placeholder={t("den.signin_link_placeholder")}
+                  className="h-8 text-sm"
+                  disabled={pasteBusy}
+                />
+                <Button type="button" size="sm" disabled={pasteBusy || !pasteCode.trim()} onClick={() => void submitPastedCode()}>
+                  {pasteBusy ? t("den.finishing") : t("den.finish_signin")}
+                </Button>
+                {pasteError ? <p className="text-[11px] text-destructive">{pasteError}</p> : null}
+              </div>
+            ) : null}
+          </>
+        ) : (
           <div
             className="flex flex-col gap-2 px-2 py-2"
             onPointerDown={(event) => event.stopPropagation()}
@@ -566,10 +590,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
                 <Input
                   id="account-paste-signin-code"
                   value={pasteCode}
-                  onChange={(event) => {
-                    setPasteCode(event.currentTarget.value);
-                    if (pasteError) setPasteError(null);
-                  }}
+                  onChange={(event) => manualCode.setCode(event.currentTarget.value)}
                   placeholder={t("den.signin_link_placeholder")}
                   className="h-11 text-base lg:h-9 lg:text-sm"
                   disabled={pasteBusy}

@@ -129,7 +129,8 @@ export async function computeLocalSourceHash(cwd: string): Promise<string | unde
   const names = (await git(["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])).split("\0").filter(Boolean).sort();
   for (const name of names) {
     hash.update(JSON.stringify(name));
-    hash.update(createHash("sha256").update(await readFile(join(root, name))).digest());
+    if (name.endsWith("/")) hash.update(JSON.stringify(await computeLocalSourceHash(join(root, name)) ?? null));
+    else hash.update(createHash("sha256").update(await readFile(join(root, name))).digest());
   }
   return `sha256:${hash.digest("hex")}`;
 }
@@ -266,11 +267,11 @@ export interface LaunchScriptWorldOptions {
   recipeHash?: string;
   invocationHash?: string;
   env?: NodeJS.ProcessEnv;
+  selectedEnvKeys?: readonly string[];
   place?: string;
   os?: string;
   print: (line: string) => void;
   foregroundLog?: boolean;
-  /** The CLI view already renders outputs on ready; avoid printing them twice. */
   quietReady?: boolean;
   onSpawn?: (pid: number) => void;
 }
@@ -284,7 +285,7 @@ export async function launchScriptWorld(options: LaunchScriptWorldOptions): Prom
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...options.env,
-    OPENWORK_WORLD_SELECTED_ENV_KEYS: JSON.stringify(Object.keys(options.env ?? {}).sort()),
+    OPENWORK_WORLD_SELECTED_ENV_KEYS: JSON.stringify([...(options.selectedEnvKeys ?? Object.keys(options.env ?? {}))].sort()),
     OPENWORK_WORLD_SNAPSHOT_DIR: options.snapshotDirectory,
     [LEDGER_ENV]: ledgerPath(options.snapshotDirectory, stagedName),
     [EVENTS_ENV]: eventPath,
@@ -299,8 +300,6 @@ export async function launchScriptWorld(options: LaunchScriptWorldOptions): Prom
   else env.OPENWORK_WORLD_PLACE = options.place;
   if (options.os === undefined) delete env[OS_ENV];
   else env[OS_ENV] = options.os;
-  // Composed inputs are CLI-owned; never inherit an un-fingerprinted recipe
-  // from the operator's shell or a parent world.
   if (options.env?.[SOURCES_ENV] === undefined) delete env[SOURCES_ENV];
   if (options.env?.[SEEDS_ENV] === undefined) delete env[SEEDS_ENV];
   await assertNoRunningSnapshot(snapshotPath, stagedName);

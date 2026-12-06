@@ -1,7 +1,3 @@
-// Den wire types shared across module boundaries (den.ts, den-session-events,
-// openwork-server, desktop cloud sync). Extracted from den.ts so that modules
-// needing only the shapes do not import the 2k-line client implementation —
-// den.ts re-exports everything here, so existing imports keep working.
 import type {
   OpenWorkExtensionManifest,
   OpenWorkExtensionSourceFormat,
@@ -20,32 +16,6 @@ export type DenUser = {
   id: string;
   email: string;
   name: string | null;
-};
-
-/**
- * One MCP App element of an organization-managed dashboard, in the same
- * reference shape as local desktop dashboard entries. Local member consent is
- * not part of the wire shape; organizationAutoLaunch is an explicit admin
- * policy carried by the managed assignment.
- */
-export type DenDashboardElement = {
-  serverName: string;
-  connectionId?: string;
-  toolName: string;
-  projectedToolName: string;
-  resourceUri: string;
-  title: string;
-  launchArguments?: Record<string, unknown>;
-  requiresApproval?: boolean;
-  organizationAutoLaunch?: boolean;
-};
-
-/** An organization-managed dashboard granted to the signed-in member. */
-export type DenGrantedDashboard = {
-  id: string;
-  name: string;
-  elements: DenDashboardElement[];
-  updatedAt: string | null;
 };
 
 export type DenPluginConfigObjectType =
@@ -121,7 +91,6 @@ export type DenOrgPlugin = {
   memberCount: number;
   updatedAt: string | null;
   componentCounts: Record<string, number>;
-  /** Preferred Den surface: plugins are normalized into OpenWork extensions. */
   extension?: DenOrgExtensionProjection | null;
   cloudReadiness?: DenPluginCloudReadiness;
 };
@@ -138,7 +107,6 @@ export type DenOrgMarketplace = {
 export type DenOrgPluginResolved = {
   plugin: DenOrgPlugin;
   memberships: DenPluginMembership[];
-  /** Future Den extension manifest; absent while Claude plugin imports are resource-only. */
   extension?: DenOrgExtensionProjection | null;
 };
 

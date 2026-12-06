@@ -13,11 +13,12 @@ import {
   type ProvisionedInstance,
   type StopInstanceResult,
 } from "@openwork-ee/cloud-runtime/orchestrator"
-import { cloudRuntimeConfigured, cloudRuntimeStore, getCloudRuntime, type CloudRuntimeAvailabilityOptions } from "./cloud-runtime.js"
+import { cloudComputerSizeMachine, cloudRuntimeConfigured, cloudRuntimeStore, getCloudRuntime, type CloudRuntimeAvailabilityOptions } from "./cloud-runtime.js"
 import {
   hasActiveCloudAutomationRun,
   resolveCloudWorkerInterruptibility,
   type CloudWorkerInterruptibility,
+  type CloudWorkerInterruptTrigger,
   type ProbeCloudWorkerActivity,
 } from "./cloud-activity.js"
 import { withProvisionDeadline } from "./provision-deadline.js"
@@ -31,7 +32,7 @@ import {
 
 type WorkerId = typeof WorkerTable.$inferSelect.id
 type WorkerStatus = typeof WorkerTable.$inferSelect.status
-type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id">>
+type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id" | "size">>
 type WorkerToken = typeof WorkerTokenTable.$inferSelect
 type WakeWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
 type ProvisionWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
@@ -45,6 +46,7 @@ type CloudLifecycleStore = {
   listIdleWorkers: (input: { idleBefore: Date; limit: number }) => Promise<CloudWorker[]>
   reserveWake: (workerId: WorkerId) => Promise<boolean>
   reserveIdleStop: (input: { workerId: WorkerId; idleBefore: Date }) => Promise<boolean>
+  reserveStop: (workerId: WorkerId) => Promise<boolean>
   updateWorkerStatus: (input: {
     workerId: WorkerId
     status: WorkerStatus
@@ -67,9 +69,7 @@ type WakeCloudWorkerOptions = {
 type StopIdleCloudWorkersOptions = {
   store?: CloudLifecycleStore
   stopWorker?: StopWorker
-  /** Best-effort checkpoint flush before the stop; a failure never blocks the stop. */
   flushWorker?: FlushWorker
-  /** The running instance to ask before stopping it; `null` means it cannot be asked. */
   resolveInstance?: (workerId: WorkerId) => Promise<IdleStopInstance>
   probeActivity?: ProbeCloudWorkerActivity
   hasActiveAutomationRun?: (workerId: WorkerId) => Promise<boolean>
@@ -78,6 +78,10 @@ type StopIdleCloudWorkersOptions = {
   idleBefore?: Date
   batchSize?: number
 }
+
+export type StopCloudWorkerOptions = Pick<StopIdleCloudWorkersOptions, "store" | "stopWorker" | "flushWorker" | "resolveInstance" | "probeActivity" | "hasActiveAutomationRun">
+
+export type StopCloudWorkerResult = "stopped" | "busy" | "not_running" | "not_stopped"
 
 type StartCloudIdleStopLoopOptions = {
   stopIdleWorkers?: () => Promise<unknown>
@@ -93,8 +97,6 @@ function tokenByScope(tokens: WorkerToken[], scope: typeof WorkerTokenTable.$inf
   return tokens.find((entry) => entry.scope === scope)?.token ?? null
 }
 
-// A scheduled headless run can be admitted before the worker's normal
-// activity heartbeat lands. Keep idle shutdown from racing that run.
 function noActiveCloudAutomationRun() {
   return notExists(
     db.select({ id: AutomationRunTable.id }).from(AutomationRunTable)
@@ -165,6 +167,15 @@ const databaseCloudLifecycleStore: CloudLifecycleStore = {
     ))
     return automationUpdateChangedRows(result)
   },
+  async reserveStop(workerId) {
+    const result: unknown = await db.update(WorkerTable).set({ status: "provisioning" }).where(and(
+      eq(WorkerTable.id, workerId),
+      eq(WorkerTable.destination, "cloud"),
+      eq(WorkerTable.sandbox_backend, CLOUD_INSTANCE_BACKEND),
+      eq(WorkerTable.status, "healthy"),
+    ))
+    return automationUpdateChangedRows(result)
+  },
   async updateWorkerStatus(input) {
     const update = {
       status: input.status,
@@ -221,9 +232,6 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
       return
     }
 
-    // The caller atomically moved the worker to provisioning before entering
-    // this primitive. Only that claimant invokes the provider action; other
-    // replicas observe provisioning and poll instead.
     if (worker.status !== "provisioning") return
 
     const tokens = await store.getActiveTokens(workerId)
@@ -243,12 +251,14 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
       return
     }
 
+    const machine = cloudComputerSizeMachine(worker.size)
     const wakeInput = {
       workerId,
       name: worker.name,
       hostToken,
       clientToken,
       activityToken,
+      ...(machine ? { machine } : {}),
     }
     await withProvisioningHeartbeat({
       workerId,
@@ -321,8 +331,6 @@ async function runWakeCloudWorker(workerId: WorkerId, options: WakeCloudWorkerOp
       return
     }
 
-    // The durable status transition is the cross-replica claim. Only its
-    // winner enters the explicit claimed-recovery primitive below.
     if (worker.status !== "stopped" || !await store.reserveWake(workerId)) return
     await runClaimedCloudWorkerRecovery(workerId, { ...options, store })
   } catch (error) {
@@ -345,7 +353,6 @@ export async function wakeCloudWorker(workerId: WorkerId, options: WakeCloudWork
   return runWorkerRecoveryOnce(workerId, () => runWakeCloudWorker(workerId, options))
 }
 
-/** Run provider recovery after the caller atomically claimed provisioning. */
 export async function recoverClaimedCloudWorker(workerId: WorkerId, options: WakeCloudWorkerOptions = {}) {
   return runWorkerRecoveryOnce(workerId, () => runClaimedCloudWorkerRecovery(workerId, options))
 }
@@ -354,11 +361,6 @@ function stopResultAllowsStoppedStatus(result: StopInstanceResult) {
   return result.status === "stopped" || result.status === "no_instance"
 }
 
-/**
- * Consecutive cycles in which an instance could not be asked. A wedged server
- * on a running VM must not stay up forever, so after this many unknown answers
- * the idle stop proceeds; the unreachable path would restart it anyway.
- */
 export const idleStopUnknownCyclesBeforeStop = 3
 const idleStopUnknownCycles = new Map<WorkerId, number>()
 
@@ -380,7 +382,6 @@ function idleStopMayProceed(workerId: WorkerId, interruptibility: CloudWorkerInt
   return true
 }
 
-/** Test seam: forget unknown-cycle counts between scenarios. */
 export function resetIdleStopUnknownCycles() {
   idleStopUnknownCycles.clear()
 }
@@ -394,6 +395,50 @@ async function resolveIdleStopInstance(store: CloudLifecycleStore, workerId: Wor
     ? record
     : await getCloudRuntime().refreshEndpoint(workerId).catch(() => null)
   return endpoint ? { url: endpoint.endpointUrl, hostToken } : null
+}
+
+async function stopReservedCloudWorker(input: {
+  store: CloudLifecycleStore
+  workerId: WorkerId
+  stopWorker: StopWorker
+  flushWorker: FlushWorker
+  trigger: CloudWorkerInterruptTrigger
+}) {
+  try {
+    await input.flushWorker(input.workerId).catch((error: unknown) => {
+      logger.warn("cloud stop checkpoint flush failed", { worker_id: input.workerId, trigger: input.trigger, error })
+      return false
+    })
+    const stopped = stopResultAllowsStoppedStatus(await input.stopWorker(input.workerId))
+    await input.store.updateWorkerStatus({ workerId: input.workerId, status: stopped ? "stopped" : "healthy", onlyWhenStatus: "provisioning" })
+    return stopped
+  } catch (error) {
+    await input.store.updateWorkerStatus({ workerId: input.workerId, status: "healthy", onlyWhenStatus: "provisioning" }).catch(() => undefined)
+    throw error
+  }
+}
+
+export async function stopCloudWorker(workerId: WorkerId, options: StopCloudWorkerOptions = {}): Promise<StopCloudWorkerResult> {
+  const store = options.store ?? databaseCloudLifecycleStore
+  const resolveInstance = options.resolveInstance ?? ((id: WorkerId) => resolveIdleStopInstance(store, id))
+  const interruptibility = await resolveCloudWorkerInterruptibility({
+    workerId,
+    trigger: "admin_stop",
+    hasActiveAutomationRun: options.hasActiveAutomationRun ?? hasActiveCloudAutomationRun,
+    instance: () => resolveInstance(workerId),
+    probeActivity: options.probeActivity,
+  })
+  if (interruptibility.verdict === "busy") return "busy"
+  if (!await store.reserveStop(workerId)) return "not_running"
+  const stopped = await stopReservedCloudWorker({
+    store,
+    workerId,
+    stopWorker: options.stopWorker ?? ((id: WorkerId) => getCloudRuntime().stop(id)),
+    flushWorker: options.flushWorker ?? ((id: WorkerId) => getCloudRuntime().flushCheckpoint(id)),
+    trigger: "admin_stop",
+  })
+  if (stopped) idleStopUnknownCycles.delete(workerId)
+  return stopped ? "stopped" : "not_stopped"
 }
 
 export async function stopIdleCloudWorkers(options: StopIdleCloudWorkersOptions = {}) {
@@ -414,8 +459,6 @@ export async function stopIdleCloudWorkers(options: StopIdleCloudWorkersOptions 
 
   for (const worker of workers) {
     try {
-      // The heartbeat is minutes old and only sees session updates. Ask the
-      // instance before taking it away from a run that is still going.
       const interruptibility = await resolveCloudWorkerInterruptibility({
         workerId: worker.id,
         trigger: "idle_stop",
@@ -425,21 +468,8 @@ export async function stopIdleCloudWorkers(options: StopIdleCloudWorkersOptions 
       })
       if (!idleStopMayProceed(worker.id, interruptibility)) continue
       if (!await store.reserveIdleStop({ workerId: worker.id, idleBefore })) continue
-      // Nothing changed since the last periodic flush, so this is normally a
-      // no-op; it exists so no Den-initiated stop can lose state.
-      await flushWorker(worker.id).catch((error: unknown) => {
-        logger.warn("cloud idle stop checkpoint flush failed", { worker_id: worker.id, error })
-        return false
-      })
-      const result = await stopWorker(worker.id)
-      if (stopResultAllowsStoppedStatus(result)) {
-        await store.updateWorkerStatus({ workerId: worker.id, status: "stopped", onlyWhenStatus: "provisioning" })
-        stopped += 1
-      } else {
-        await store.updateWorkerStatus({ workerId: worker.id, status: "healthy", onlyWhenStatus: "provisioning" })
-      }
+      if (await stopReservedCloudWorker({ store, workerId: worker.id, stopWorker, flushWorker, trigger: "idle_stop" })) stopped += 1
     } catch (error) {
-      await store.updateWorkerStatus({ workerId: worker.id, status: "healthy", onlyWhenStatus: "provisioning" }).catch(() => undefined)
       logger.error("cloud idle stop failed", { worker_id: worker.id, error })
       captureException(error, { component: "cloud_lifecycle", worker_id: worker.id })
     }

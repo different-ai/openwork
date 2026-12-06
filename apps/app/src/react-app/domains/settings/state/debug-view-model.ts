@@ -87,7 +87,6 @@ function writeStoredString(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value);
   } catch {
-    // ignore persistence failures
   }
 }
 
@@ -96,7 +95,6 @@ function clearStoredString(key: string): void {
   try {
     window.localStorage.removeItem(key);
   } catch {
-    // ignore persistence failures
   }
 }
 
@@ -117,7 +115,6 @@ function clearOpenworkLocalStorageForReset(mode: ResetModalMode): void {
       window.localStorage.setItem("openwork.preferences", JSON.stringify(prefs));
     }
   } catch {
-    // ignore persistence failures
   }
 }
 
@@ -227,13 +224,7 @@ function describeOpenworkServer(info: OpenworkServerInfo | null) {
       t("settings.debug_base_url", { url: info?.baseUrl ?? "—" }),
       t("settings.diag_opencode_binary", { binary: formatManagedOpencodeBinary(info) }),
       t("settings.debug_log_file", { path: info?.logFilePath ?? "—" }),
-      t("settings.debug_connect_url", { url: info?.connectUrl ?? "—" }),
-      t("settings.debug_lan_url", { url: info?.lanUrl ?? "—" }),
-      t("settings.debug_mdns_url", { url: info?.mdnsUrl ?? "—" }),
       t("settings.debug_pid", { pid: info?.pid ? String(info.pid) : "—" }),
-      t("settings.debug_remote_access", {
-        value: info?.remoteAccessEnabled ? t("settings.on") : t("settings.off"),
-      }),
     ],
     stdout: info?.lastStdout ?? null,
     stderr: info?.lastStderr ?? null,
@@ -295,8 +286,6 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
   const [nukePreviewBusy, setNukePreviewBusy] = useState(false);
   const [nukeDialogOpen, setNukeDialogOpen] = useState(false);
   const [nukeConfirmationText, setNukeConfirmationText] = useState("");
-  // Opt-in: the bootstrap / organization server config is only wiped when the
-  // user explicitly asks for it. The IPC contract still speaks "preserve".
   const [nukeDeleteBootstrap, setNukeDeleteBootstrap] = useState(false);
   const [nukeManifestPreview, setNukeManifestPreview] = useState<NukeManifestPreview | null>(null);
   const [engineSource, setEngineSourceState] = useState<"path" | "sidecar" | "custom">(readEngineSource);
@@ -347,9 +336,6 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     return () => window.clearInterval(interval);
   }, [developerMode, refreshEngineInfo]);
 
-  // Surface the agent-first install's non-secret prepared summary (org + first
-  // skill) in the runtime debug report so install verification has one place to
-  // read it without a dedicated diagnostics screen.
   useEffect(() => {
     if (!developerMode || !isDesktopRuntime()) return;
     let cancelled = false;
@@ -621,6 +607,10 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     setElectronAlphaUpdaterStatus(null);
     try {
       const state = await bridge.setChannel(channel);
+      if (state.managed) {
+        setElectronAlphaUpdaterStatus(t("settings.updates_managed_by_it"));
+        return;
+      }
       setElectronAlphaUpdaterChannel(state.channel ?? channel);
       setElectronAlphaUpdaterStatus(
         `Subscribed Electron updater to ${state.channel ?? channel} (${state.feedUrl}).`,
@@ -648,8 +638,16 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     try {
       const result = await bridge.check();
       if (result.channel) setElectronAlphaUpdaterChannel(result.channel);
+      if (result.managed || result.reason === "managed") {
+        setElectronAlphaUpdaterStatus(t("settings.updates_managed_by_it"));
+        return;
+      }
       if (result.reason === "unavailable") {
         setElectronAlphaUpdaterStatus("Electron updater is available only in packaged Electron builds.");
+        return;
+      }
+      if (result.unsupportedOs) {
+        setElectronAlphaUpdaterStatus(t("settings.update_unsupported_os"));
         return;
       }
       if (result.reason) {
@@ -714,17 +712,11 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
       );
     }
 
-    // Collect ALL local workspace paths so openwork-server is started with
-    // --workspace <path> for every registered local workspace. Mirrors the
-    // Solid reference (context/workspace.ts::resolveWorkspacePaths) so that
-    // `client.listWorkspaces()` later returns the full set, not just the
-    // active one.
     const workspacePaths = [workspacePath];
     const workspacePathSet = new Set(workspacePaths);
     try {
-      const list = (await workspaceBootstrapCmd()) as { workspaces?: Array<{ workspaceType?: string; path?: string }> } | null;
+      const list = (await workspaceBootstrapCmd()) as { workspaces?: Array<{ path?: string }> } | null;
       for (const entry of list?.workspaces ?? []) {
-        if (entry.workspaceType === "remote") continue;
         const path = entry.path?.trim() ?? "";
         if (path && !workspacePathSet.has(path)) {
           workspacePaths.push(path);
@@ -732,20 +724,14 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
         }
       }
     } catch {
-      // best-effort: fall back to just the active workspace path
     }
 
     const info = await engineStartCmd(workspacePath, {
       runtime: "direct",
       workspacePaths,
       opencodeEnableExa: readOpencodeEnableExa(),
-      openworkRemoteAccess:
-        optionsRef.current.openworkServerSnapshot.openworkServerSettings
-          .remoteAccessEnabled === true,
     });
 
-    // engine_start restarts openwork-server on a NEW port and lets that server
-    // manage OpenCode. Re-read host info and persist the fresh URL/token.
     try {
       const hostInfo = (await openworkServerInfoCmd()) as {
         baseUrl?: string;
@@ -753,7 +739,6 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
         clientToken?: string;
         hostToken?: string;
         port?: number;
-        remoteAccessEnabled?: boolean;
       } | null;
       if (hostInfo?.baseUrl) {
         writeOpenworkServerSettings({
@@ -761,14 +746,12 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
           token: hostInfo.ownerToken?.trim() || hostInfo.clientToken?.trim() || undefined,
           hostToken: hostInfo.hostToken?.trim() || undefined,
           portOverride: hostInfo.port ?? undefined,
-          remoteAccessEnabled: hostInfo.remoteAccessEnabled === true,
         });
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("openwork-server-settings-changed"));
         }
       }
     } catch {
-      // best-effort: if this fails, the host-info poller will catch up in ~10s.
     }
 
     await openworkServerStore.reconnectOpenworkServer();
@@ -806,9 +789,7 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     setOpenworkServiceStatus(null);
     setServiceRestartError(null);
     try {
-      await openworkServerRestartCmd({
-        remoteAccessEnabled: openworkServerSnapshot.openworkServerSettings.remoteAccessEnabled === true,
-      });
+      await openworkServerRestartCmd();
       setOpenworkServiceStatus({
         tone: "success",
         message: t("settings.restart_succeeded_template", { service: "OpenWork server" }),
@@ -825,11 +806,7 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     } finally {
       setOpenworkServerRestarting(false);
     }
-  }, [
-    openworkServerSnapshot.openworkServerSettings.remoteAccessEnabled,
-    openworkServerStore,
-    pushDeveloperLog,
-  ]);
+  }, [openworkServerStore, pushDeveloperLog]);
 
   const formatServiceLogs = useCallback(
     (stdout: string | null | undefined, stderr: string | null | undefined): string => {

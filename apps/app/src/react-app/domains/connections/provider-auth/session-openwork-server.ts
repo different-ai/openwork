@@ -1,21 +1,3 @@
-// Session-route adapter for the provider-auth store's `openworkServer` slice.
-//
-// The settings route feeds the store the full openwork-server store, whose
-// snapshot carries the server's real capabilities (including `providerSync`)
-// and host-token auth. The session route used to fabricate a snapshot with
-// hard-coded `{ config }` capabilities and no auth at all, so on the app's
-// default surface `serverHandlesProviderSync()` was permanently false:
-// PUT /den-session never fired after sign-in, the local server never learned
-// the Den session, and server-side cloud provider sync never started (#3671).
-//
-// This adapter reports the truth for the endpoint it wraps:
-// - loopback local endpoints (the desktop's own OpenWork server) advertise
-//   `providerSync: true` — every OpenWork server does
-//   (apps/server/src/types.ts `Capabilities.providerSync: true`) — and carry
-//   the live host token so the store can PUT /den-session and
-//   POST /cloud-provider-sync/run;
-// - remote workspaces and non-loopback local URL overrides stay config-only:
-//   a local workspace label does not authorize forwarding desktop credentials.
 import {
   createOpenworkServerClient,
   isLoopbackOpenworkServerUrl,
@@ -27,17 +9,15 @@ import type { ProviderAuthOpenworkServer } from "./store";
 
 type SessionOpenworkServerSnapshot = ReturnType<ProviderAuthOpenworkServer["getSnapshot"]>;
 
+export type SessionServerEndpoint = Pick<ResolvedWorkspaceEndpoint, "baseUrl" | "token" | "client">;
+
 export type CreateSessionOpenworkServerInput = {
-  endpoint: () => ResolvedWorkspaceEndpoint | null;
-  /** Live host token from the desktop runtime (openworkServerInfo). */
+  endpoint: () => SessionServerEndpoint | null;
   hostToken?: () => string;
   generation?: () => number | null;
 };
 
-function resolveHostToken(endpoint: ResolvedWorkspaceEndpoint, live: string): string {
-  // Fallback mirrors openwork-server-store's getAuth(): persisted settings may
-  // hold the host token (ensureDesktopLocalOpenworkConnection writes it), but
-  // both live and stored host tokens must stay on loopback servers.
+function resolveHostToken(endpoint: SessionServerEndpoint, live: string): string {
   if (!isLoopbackOpenworkServerUrl(endpoint.baseUrl)) return "";
   if (live) return live;
   return readOpenworkServerSettings().hostToken?.trim() ?? "";
@@ -49,7 +29,7 @@ export function createSessionOpenworkServer(
   let clientCacheKey = "";
   let clientCacheValue: OpenworkServerClient | null = null;
 
-  const hostAwareClient = (endpoint: ResolvedWorkspaceEndpoint, hostToken: string): OpenworkServerClient => {
+  const hostAwareClient = (endpoint: SessionServerEndpoint, hostToken: string): OpenworkServerClient => {
     if (!hostToken) return endpoint.client;
     const key = `${endpoint.baseUrl}\u001f${endpoint.token}\u001f${hostToken}`;
     if (key !== clientCacheKey || !clientCacheValue) {
@@ -73,7 +53,7 @@ export function createSessionOpenworkServer(
           openworkServerCapabilities: null,
         };
       }
-      if (endpoint.isRemote || !isLoopbackOpenworkServerUrl(endpoint.baseUrl)) {
+      if (!isLoopbackOpenworkServerUrl(endpoint.baseUrl)) {
         return {
           openworkServerStatus: "connected",
           openworkServerClient: endpoint.client,

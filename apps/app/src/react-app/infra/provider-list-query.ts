@@ -1,13 +1,17 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 
 import type { Client, ModelRef, ProviderListItem } from "../../app/types";
 import { unwrap } from "../../app/lib/opencode";
-import { dispatchNewProviders, subscribeProviderCatalogChanges } from "../../app/lib/provider-events";
-import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
+import { dispatchNewProviders, subscribeProviderCatalogChanges, type ProviderCatalogScope } from "../../app/lib/provider-events";
+import { liveProviderSyncStatusQueryKey, usesLiveProviderSync, type LiveProviderSyncStatus } from "../domains/connections/provider-auth/live-provider-sync";
+import type { ConfigProvidersResponse, ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 
 export const PROVIDER_LIST_CACHE_MS = 5 * 60 * 1000;
 const PROVIDER_LIST_QUERY_ROOT = ["opencode-provider-list"] as const;
+const PROVIDER_CATALOG_QUERY_ROOT = ["opencode-provider-catalog"] as const;
+const SAVED_PROVIDER_LIST_PREFIX = "openwork.providerList.v1:";
 
 export type ConnectedProviderSnapshot = Array<{
   id: string;
@@ -22,9 +26,6 @@ export type ConnectedProviderSnapshotChange = {
   next: ConnectedProviderSnapshot;
 };
 
-// Bounded module-scope cache: snapshots are keyed by (baseUrl, directory) and
-// would otherwise accumulate for every workspace ever opened in this app run.
-// Recording refreshes a key's recency; the oldest keys are evicted past the cap.
 const CONNECTED_PROVIDER_SNAPSHOT_LIMIT = 16;
 const connectedProviderSnapshots = new Map<string, ConnectedProviderSnapshot>();
 const connectedProviderSnapshotChanges = new Map<string, ConnectedProviderSnapshotChange>();
@@ -40,16 +41,34 @@ export function providerListQueryKey(input: {
   ] as const;
 }
 
+export function providerCatalogQueryKey(input: {
+  baseUrl?: string | null;
+  directory?: string | null;
+}) {
+  return [
+    ...PROVIDER_CATALOG_QUERY_ROOT,
+    input.baseUrl?.trim() ?? "",
+    input.directory?.trim() ?? "",
+  ] as const;
+}
+
 export async function refreshProviderListQueries(queryClient: QueryClient) {
   await queryClient.invalidateQueries({ queryKey: PROVIDER_LIST_QUERY_ROOT });
+  await queryClient.invalidateQueries({ queryKey: PROVIDER_CATALOG_QUERY_ROOT });
   await queryClient.refetchQueries({ queryKey: PROVIDER_LIST_QUERY_ROOT, type: "active" });
 }
 
-/** Drop account-sensitive provider snapshots when the Den session ends. */
 export function clearProviderListQueries(queryClient: QueryClient) {
   queryClient.removeQueries({ queryKey: PROVIDER_LIST_QUERY_ROOT });
+  queryClient.removeQueries({ queryKey: PROVIDER_CATALOG_QUERY_ROOT });
   connectedProviderSnapshots.clear();
   connectedProviderSnapshotChanges.clear();
+  clearSavedProviderLists();
+}
+
+export function providerListFromConnected(value: ConfigProvidersResponse): ProviderListResponse {
+  const all = value.providers ?? [];
+  return { all, connected: all.map((provider) => provider.id), default: value.default ?? {} };
 }
 
 export async function fetchProviderList(input: {
@@ -57,13 +76,122 @@ export async function fetchProviderList(input: {
   baseUrl?: string | null;
   directory?: string | null;
 }): Promise<ProviderListResponse> {
-  const value = unwrap(
+  const value = providerListFromConnected(unwrap(
+    await input.client.config.providers({
+      directory: input.directory?.trim() || undefined,
+    }),
+  ));
+  recordConnectedProviderSnapshot(input, value);
+  saveProviderList(input.directory, value);
+  return value;
+}
+
+export async function fetchProviderCatalog(input: {
+  client: Client;
+  directory?: string | null;
+}): Promise<ProviderListResponse> {
+  return unwrap(
     await input.client.provider.list({
       directory: input.directory?.trim() || undefined,
     }),
   );
-  recordConnectedProviderSnapshot(input, value);
-  return value;
+}
+
+export function ensureProviderCatalogQuery(
+  queryClient: QueryClient,
+  input: {
+    client: Client;
+    baseUrl?: string | null;
+    directory?: string | null;
+  },
+) {
+  const options = {
+    queryKey: providerCatalogQueryKey(input),
+    queryFn: () => fetchProviderCatalog(input),
+    gcTime: PROVIDER_LIST_CACHE_MS,
+  };
+  const state = queryClient.getQueryState(options.queryKey);
+  const baseUrl = input.baseUrl ?? "";
+  const liveProviderSync = usesLiveProviderSync({
+    baseUrl,
+    status: queryClient.getQueryData<LiveProviderSyncStatus>(liveProviderSyncStatusQueryKey(baseUrl)),
+  });
+  if (liveProviderSync && (state?.isInvalidated || state?.fetchStatus === "fetching")) {
+    return queryClient.fetchQuery({ ...options, staleTime: 0 });
+  }
+  return queryClient.ensureQueryData({ ...options, staleTime: PROVIDER_LIST_CACHE_MS });
+}
+
+const savedProviderSchema = z.custom<ProviderListItem>(
+  (value) => typeof value === "object" && value !== null
+    && "id" in value && typeof value.id === "string"
+    && "models" in value && typeof value.models === "object" && value.models !== null,
+);
+const savedProviderListSchema = z.object({
+  savedAt: z.number(),
+  value: z.object({
+    all: z.array(savedProviderSchema),
+    connected: z.array(z.string()),
+    default: z.record(z.string(), z.string()),
+  }),
+});
+
+function savedProviderListKey(directory?: string | null) {
+  return `${SAVED_PROVIDER_LIST_PREFIX}${directory?.trim() ?? ""}`;
+}
+
+function providerListStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveProviderList(directory: string | null | undefined, value: ProviderListResponse) {
+  const storage = providerListStorage();
+  if (!storage) return;
+  const all = getConnectedProviderItems(value);
+  const ids = new Set(all.map((provider) => provider.id));
+  const saved = {
+    savedAt: Date.now(),
+    value: {
+      all,
+      connected: all.map((provider) => provider.id),
+      default: Object.fromEntries(Object.entries(value.default ?? {}).filter(([id]) => ids.has(id))),
+    },
+  };
+  try {
+    storage.setItem(savedProviderListKey(directory), JSON.stringify(saved));
+  } catch {
+  }
+}
+
+export function readSavedProviderList(directory?: string | null): ProviderListResponse | undefined {
+  const storage = providerListStorage();
+  if (!storage) return undefined;
+  try {
+    const raw = storage.getItem(savedProviderListKey(directory));
+    if (!raw) return undefined;
+    const parsed = savedProviderListSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function clearSavedProviderLists() {
+  const storage = providerListStorage();
+  if (!storage) return;
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(SAVED_PROVIDER_LIST_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+  }
 }
 
 export function getConnectedProviderItems(value: ProviderListResponse | null | undefined) {
@@ -116,7 +244,6 @@ function recordConnectedProviderSnapshot(
   const previous = connectedProviderSnapshots.get(key) ?? null;
   const next = getConnectedProviderSnapshot(value);
   const changed = previous !== null && JSON.stringify(previous) !== JSON.stringify(next);
-  // Delete before set so a refreshed key moves to the newest insertion slot.
   connectedProviderSnapshots.delete(key);
   connectedProviderSnapshotChanges.delete(key);
   connectedProviderSnapshots.set(key, next);
@@ -210,22 +337,57 @@ export function ensureProviderListQuery(
   });
 }
 
+const pendingCatalogInvalidations = new WeakMap<QueryClient, Set<string>>();
+
+function invalidateProviderCatalogScope(queryClient: QueryClient, scope: {
+  baseUrl: string;
+  directory?: string;
+}) {
+  let pending = pendingCatalogInvalidations.get(queryClient);
+  if (!pending) {
+    pending = new Set();
+    pendingCatalogInvalidations.set(queryClient, pending);
+  }
+  const key = JSON.stringify(providerListQueryKey(scope));
+  if (pending.has(key)) return;
+  pending.add(key);
+  setTimeout(() => {
+    pending.delete(key);
+    void queryClient.invalidateQueries({ queryKey: providerListQueryKey(scope), exact: true });
+    void queryClient.invalidateQueries({ queryKey: providerCatalogQueryKey(scope), exact: true });
+  }, 50);
+}
+
+export function handleProviderCatalogChange(queryClient: QueryClient, scope: ProviderCatalogScope) {
+  if (!scope.reason) {
+    void queryClient.invalidateQueries({ queryKey: providerListQueryKey(scope) });
+    return;
+  }
+  if (!usesLiveProviderSync({
+    baseUrl: scope.baseUrl,
+    status: queryClient.getQueryData<LiveProviderSyncStatus>(liveProviderSyncStatusQueryKey(scope.baseUrl)),
+  })) return;
+  invalidateProviderCatalogScope(queryClient, scope);
+}
+
 export function useProviderListQuery(input: {
   client: Client | null;
   baseUrl?: string | null;
   directory?: string | null;
   enabled?: boolean;
+  showSavedWhileLoading?: boolean;
 }) {
   const queryClient = useQueryClient();
   useEffect(() => subscribeProviderCatalogChanges((scope) => {
     if (scope.baseUrl !== input.baseUrl || (scope.directory ?? "") !== (input.directory ?? "")) return;
-    void queryClient.invalidateQueries({ queryKey: providerListQueryKey(scope) });
+    handleProviderCatalogChange(queryClient, scope);
   }), [input.baseUrl, input.directory, queryClient]);
   return useQuery({
     queryKey: providerListQueryKey(input),
     enabled: Boolean(input.client) && (input.enabled ?? true),
     staleTime: PROVIDER_LIST_CACHE_MS,
     gcTime: PROVIDER_LIST_CACHE_MS,
+    placeholderData: input.showSavedWhileLoading ? () => readSavedProviderList(input.directory) : undefined,
     queryFn: () => {
       if (!input.client) {
         return {

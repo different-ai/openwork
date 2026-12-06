@@ -111,7 +111,6 @@ export const recordPerfLog = (
 
     console.log(`[OWPERF] ${scope}:${event}`, payload);
   } catch {
-    // ignore
   }
 };
 
@@ -121,12 +120,6 @@ export const readPerfLogs = (limit = 120) => {
   if (limit <= 0) return [];
   if (logs.length <= limit) return logs.slice();
   return logs.slice(logs.length - limit);
-};
-
-export const clearPerfLogs = () => {
-  const root = globalThis as PerfRoot;
-  root.__openworkPerfLogs = [];
-  root.__openworkPerfSeq = 0;
 };
 
 export const finishPerf = (

@@ -4,13 +4,19 @@ import {
   EnterpriseMcpCatalogError,
   EnterpriseMcpClientError,
   EnterpriseMcpToolResultError,
+  EnterpriseMcpOAuthContractError,
+  oauthIssuerMismatchMessage,
+  IssuerMismatchError,
   type EnterpriseMcpClient,
   type EnterpriseMcpConnection,
   type EnterpriseMcpDiagnosticEvent,
-} from "@openwork/enterprise-mcp-client"
+} from "@openwork/mcp-enterprise-client"
 import { env } from "../env.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { createGuardedFetch, createRealmSafeFetch } from "./url-guard.js"
-import type { ExternalMcpConnectionRow } from "./external-mcp-connections.js"
+import { parseStoredExternalMcpRequestHeaders, withExternalMcpRequestHeaders } from "./external-mcp-request-headers.js"
+import { memberApiKeyStillCurrent, rejectMemberApiKey, resolveMemberApiKey, type ExternalMcpConnectionRow } from "./external-mcp-connections.js"
+import { memberApiKeyAuthorization, usesMemberApiKey } from "./member-api-key.js"
 import {
   EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
   type ExternalMcpLifecycleDeadline,
@@ -32,10 +38,14 @@ import {
   type ExternalMcpToolCallInspector,
 } from "./external-mcp-tool-inspection.js"
 
+type MemberApiKeyCredential = Awaited<ReturnType<typeof resolveMemberApiKey>>
+
 function toEnterpriseConnection(
   connection: ExternalMcpConnectionRow,
   member: ExternalMcpMemberContext | undefined,
   tracker: ExternalMcpDiagnosticTracker,
+  memberApiKey: MemberApiKeyCredential | undefined,
+  requestSelectedScopesOnly: boolean,
 ): EnterpriseMcpConnection {
   if (connection.kind !== "external_mcp") {
     throw new Error("Native provider connectors do not expose an MCP server.")
@@ -50,27 +60,28 @@ function toEnterpriseConnection(
         persistence: new DenEnterpriseMcpOAuthPersistence(connection, member, tracker),
         configuration: {
           applicationType: "web",
-          // CIMD client identifiers must be HTTPS URLs. Local HTTP development
-          // still exposes the document for inspection, but falls back to DCR
-          // or pre-registration instead of advertising a non-conforming ID.
-          // Client metadata has one fixed redirect URI, so scoped callback
-          // modes must use DCR or a pre-registered client bound to that URI.
+          manualOAuthEndpoints: connection.oauthConfiguration?.manualOAuthEndpoints,
           clientMetadataUrl: connection.oauthConfiguration?.callbackMode === "shared-v1"
             && new URL(metadataUrl).protocol === "https:"
             ? metadataUrl
             : undefined,
           authorizationServerIssuer: connection.oauthConfiguration?.authorizationServerIssuer ?? undefined,
           requestedScopes: connection.oauthConfiguration?.requestedScopes ?? [],
+          requestSelectedScopesOnly,
         },
       },
     }
   }
   if (connection.authType === "apikey") {
+    if (connection.credentialMode === "per_member") {
+      if (!memberApiKey) throw new Error("A member identity is required for this connection.")
+      return { id: connection.id, serverUrl: connection.url, authorization: { type: "api-key", token: memberApiKey.key, scheme: connection.apiKeyAuthScheme } }
+    }
     if (!connection.apiKey) throw new Error(`Connection "${connection.id}" does not have an API key.`)
     return {
       id: connection.id,
       serverUrl: connection.url,
-      authorization: { type: "api-key", token: connection.apiKey },
+      authorization: { type: "api-key", token: connection.apiKey, scheme: connection.apiKeyAuthScheme },
     }
   }
   return {
@@ -103,12 +114,6 @@ function diagnosticPhase(event: EnterpriseMcpDiagnosticEvent): ExternalMcpDiagno
 
 function diagnosticSink(tracker: ExternalMcpDiagnosticTracker) {
   return (event: EnterpriseMcpDiagnosticEvent): void => {
-    // Den's diagnostic fetch owns HTTP/request classification, including
-    // authorization challenges and network causes. Package request events are
-    // still available to package consumers, but must not overwrite that richer
-    // Den evidence after a response settles.
-    // The persistence boundary logs committed invalidations, including SDK
-    // paths that do not emit the package event. Do not log them twice here.
     if (event.kind === "request" || event.kind === "credential-invalidation") return
     const phase = diagnosticPhase(event)
     if (event.outcome === "started") {
@@ -116,14 +121,8 @@ function diagnosticSink(tracker: ExternalMcpDiagnosticTracker) {
       return
     }
     if (event.outcome === "failed") {
-      // Preserve any richer HTTP/OAuth classification already recorded by
-      // Den's diagnostic fetch. Package-only failures are translated in the
-      // operation catch boundary below.
       return
     }
-    // A successful protocol negotiation reports the era it settled on; the
-    // final request phase differs by era (server/discover on the modern wire,
-    // initialize plus notifications/initialized on the legacy fallback).
     if (event.kind === "operation" && (
       event.protocolEra !== undefined
       || event.requestPhase === "mcp-discovery"
@@ -155,6 +154,11 @@ function translateEnterpriseMcpError(
   tracker: ExternalMcpDiagnosticTracker,
 ): ExternalMcpDiagnosticError {
   const chain = errorChain(error)
+  const mismatch = chain.find((cause) => cause instanceof IssuerMismatchError)
+  if (mismatch instanceof IssuerMismatchError && mismatch.kind === "metadata") {
+    const classified = tracker.error(new EnterpriseMcpOAuthContractError("MCP_OAUTH_ISSUER_MISMATCH", "Inconsistent sign-in information."), "AUTH_ISSUER_DISCOVERY")
+    return new ExternalMcpDiagnosticError({ ...classified.diagnostic, message: oauthIssuerMismatchMessage(mismatch.expected, mismatch.received) }, error)
+  }
   const existing = chain.find((cause) => cause instanceof ExternalMcpDiagnosticError)
   if (existing instanceof ExternalMcpDiagnosticError) return existing
   const catalog = chain.find((cause) => cause instanceof EnterpriseMcpCatalogError)
@@ -169,7 +173,10 @@ function translateEnterpriseMcpError(
   if (toolResult instanceof EnterpriseMcpToolResultError) {
     return providerToolDiagnosticError({
       tracker,
-      result: toolResult.providerSignal ? { structuredContent: toolResult.providerSignal } : undefined,
+      result: {
+        content: toolResult.providerText.map((text) => ({ type: "text", text })),
+        ...(toolResult.providerSignal ? { structuredContent: toolResult.providerSignal } : {}),
+      },
     })
   }
   const enterpriseError = chain.find((cause) => cause instanceof EnterpriseMcpClientError)
@@ -190,52 +197,89 @@ function translateEnterpriseMcpError(
   return tracker.error(source, phase)
 }
 
-function createOperationClient(input: {
+type OperationInput = {
+  webhookEvents?: boolean
   connection: ExternalMcpConnectionRow
+  member?: ExternalMcpMemberContext
   diagnosticReferenceId?: string
   lifecycleDeadline?: ExternalMcpLifecycleDeadline
   operationTimeoutMs?: number
   toolCallInspector?: ExternalMcpToolCallInspector
-}): { client: EnterpriseMcpClient; tracker: ExternalMcpDiagnosticTracker } {
-  const tracker = new ExternalMcpDiagnosticTracker(input.diagnosticReferenceId ?? randomUUID(), {
-    authType: input.connection.authType,
-    credentialMode: input.connection.credentialMode,
-  })
+}
+
+function createOperationClient(
+  input: OperationInput,
+  tracker: ExternalMcpDiagnosticTracker,
+  memberApiKey: MemberApiKeyCredential | undefined,
+): EnterpriseMcpClient {
+  const member = input.member
+  const networkFetch = withExternalMcpRequestHeaders(
+    guardedFetch,
+    input.connection.url,
+    parseStoredExternalMcpRequestHeaders(input.connection.requestHeaders),
+  )
+  const fetchForCaller: typeof guardedFetch = memberApiKey && member
+    ? async (resource, init) => {
+      const credential = memberApiKey
+      if (!await memberApiKeyStillCurrent(input.connection, member.orgMembershipId, credential)) {
+        throw new Error("Connect your personal API key in Your Connections.")
+      }
+      const request = new Request(resource, init)
+      if (request.url !== new URL(input.connection.url).href || request.headers.get("authorization") !== memberApiKeyAuthorization(credential.key, input.connection.apiKeyAuthScheme)) {
+        throw new Error("Connection credentials or destination changed. Reconnect and retry.")
+      }
+      const response = await networkFetch(resource, { ...init, redirect: "error" })
+      if (response.status === 401) await rejectMemberApiKey(input.connection, member.orgMembershipId, credential)
+      return response
+    }
+    : input.connection.oauthConfiguration?.manualOAuthEndpoints
+      ? async (resource, init) => {
+          const destination = resource instanceof Request ? resource.url : String(resource)
+          const tokenEndpoint = input.connection.oauthConfiguration?.manualOAuthEndpoints?.tokenEndpoint
+          if (destination !== new URL(input.connection.url).href && destination !== tokenEndpoint) {
+            throw new Error("Manual sign-in configuration does not allow discovery or another endpoint.")
+          }
+          return networkFetch(resource, { ...init, redirect: "manual" })
+        }
+      : networkFetch
   const diagnosticFetch = createExternalMcpDiagnosticFetch({
-    fetch: guardedFetch,
+    fetch: fetchForCaller,
     endpoint: input.connection.url,
     tracker,
   })
   const observedFetch = input.toolCallInspector
     ? input.toolCallInspector.observeFetch(diagnosticFetch)
     : diagnosticFetch
-  return {
-    tracker,
-    client: createEnterpriseMcpClient({
-      fetch: observedFetch,
-      diagnosticSink: diagnosticSink(tracker),
-      ...(input.operationTimeoutMs ? { operationTimeoutMs: input.operationTimeoutMs } : {}),
-      ...(input.lifecycleDeadline ? {
-        lifecycle: {
-          expiresAt: input.lifecycleDeadline.expiresAt,
-          signal: input.lifecycleDeadline.signal,
-        },
-      } : {}),
-    }),
-  }
+  return createEnterpriseMcpClient({
+    fetch: observedFetch,
+    webhookEvents: input.webhookEvents,
+    diagnosticSink: diagnosticSink(tracker),
+    ...(input.operationTimeoutMs ? { operationTimeoutMs: input.operationTimeoutMs } : {}),
+    ...(input.lifecycleDeadline ? {
+      lifecycle: {
+        expiresAt: input.lifecycleDeadline.expiresAt,
+        signal: input.lifecycleDeadline.signal,
+      },
+    } : {}),
+  })
 }
 
-async function runEnterpriseMcpOperation<T>(input: {
-  connection: ExternalMcpConnectionRow
-  diagnosticReferenceId?: string
-  lifecycleDeadline?: ExternalMcpLifecycleDeadline
-  operationTimeoutMs?: number
-  toolCallInspector?: ExternalMcpToolCallInspector
-  operation: (client: EnterpriseMcpClient, tracker: ExternalMcpDiagnosticTracker) => Promise<T>
+async function runEnterpriseMcpOperation<T>(input: OperationInput & {
+  operation: (client: EnterpriseMcpClient, connection: EnterpriseMcpConnection) => Promise<T>
 }): Promise<T> {
-  const { client, tracker } = createOperationClient(input)
+  const tracker = new ExternalMcpDiagnosticTracker(input.diagnosticReferenceId ?? randomUUID(), {
+    authType: input.connection.authType,
+    credentialMode: input.connection.credentialMode,
+  })
   try {
-    return await input.operation(client, tracker)
+    let memberApiKey: MemberApiKeyCredential | undefined
+    if (usesMemberApiKey(input.connection)) {
+      if (!input.member) throw new Error("A member identity is required for this connection.")
+      memberApiKey = await resolveMemberApiKey(input.connection, input.member.orgMembershipId)
+    }
+    const requestSelectedScopesOnly = input.connection.oauthConfiguration?.requestSelectedScopesOnly === true
+    const client = createOperationClient(input, tracker, memberApiKey)
+    return await input.operation(client, toEnterpriseConnection(input.connection, input.member, tracker, memberApiKey, requestSelectedScopesOnly))
   } catch (error) {
     throw translateEnterpriseMcpError(error, tracker)
   }
@@ -250,9 +294,10 @@ export async function connectExternalMcp(
 ): Promise<ExternalMcpConnectResult> {
   return runEnterpriseMcpOperation({
     connection,
+    member,
     diagnosticReferenceId,
-    operation: (client, tracker) => client.connect({
-      connection: toEnterpriseConnection(connection, member, tracker),
+    operation: (client, connection) => client.connect({
+      connection,
       redirectUri,
       authorizationId: signedState,
     }),
@@ -271,9 +316,10 @@ export async function completeExternalMcpAuth(
   if (!signedState) throw new Error("The enterprise MCP OAuth callback requires its signed state transaction.")
   await runEnterpriseMcpOperation({
     connection,
+    member,
     diagnosticReferenceId,
-    operation: (client, tracker) => client.completeAuthorization({
-      connection: toEnterpriseConnection(connection, member, tracker),
+    operation: (client, connection) => client.completeAuthorization({
+      connection,
       redirectUri,
       code,
       authorizationId: signedState,
@@ -290,9 +336,10 @@ export async function abandonExternalMcpAuth(
 ): Promise<void> {
   await runEnterpriseMcpOperation({
     connection,
+    member,
     diagnosticReferenceId,
-    operation: (client, tracker) => client.abandonAuthorization({
-      connection: toEnterpriseConnection(connection, member, tracker),
+    operation: (client, connection) => client.abandonAuthorization({
+      connection,
       authorizationId: signedState,
       reason: "provider-rejected",
     }),
@@ -309,11 +356,12 @@ export async function listExternalMcpTools(
 ) {
   return runEnterpriseMcpOperation({
     connection,
+    member,
     diagnosticReferenceId,
     lifecycleDeadline,
     operationTimeoutMs,
-    operation: (client, tracker) => client.listTools({
-      connection: toEnterpriseConnection(connection, member, tracker),
+    operation: (client, connection) => client.listTools({
+      connection,
       redirectUri,
     }),
   })
@@ -335,12 +383,13 @@ function runExternalMcpToolCall(
 ) {
   return runEnterpriseMcpOperation({
     connection: input.connection,
+    member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
     lifecycleDeadline: input.lifecycleDeadline,
     operationTimeoutMs: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
     toolCallInspector,
-    operation: (client, tracker) => client.callTool({
-      connection: toEnterpriseConnection(input.connection, input.member, tracker),
+    operation: (client, connection) => client.callTool({
+      connection,
       redirectUri: input.redirectUri,
       toolName: input.toolName,
       arguments: input.args,
@@ -352,14 +401,34 @@ export function callExternalMcpTool(input: ExternalMcpToolCallInput) {
   return runExternalMcpToolCall(input)
 }
 
-export function callExternalMcpToolRaw(input: ExternalMcpToolCallInput) {
+export function callListedExternalMcpTool(input: ExternalMcpToolCallInput & {
+  beforeCall: (tools: Awaited<ReturnType<typeof listExternalMcpTools>>) => void | Promise<void>
+}) {
   return runEnterpriseMcpOperation({
     connection: input.connection,
+    member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
     lifecycleDeadline: input.lifecycleDeadline,
     operationTimeoutMs: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
-    operation: (client, tracker) => client.callToolRaw({
-      connection: toEnterpriseConnection(input.connection, input.member, tracker),
+    operation: (client, connection) => client.callListedTool({
+      connection,
+      redirectUri: input.redirectUri,
+      toolName: input.toolName,
+      arguments: input.args,
+      beforeCall: input.beforeCall,
+    }),
+  })
+}
+
+export function callExternalMcpToolRaw(input: ExternalMcpToolCallInput) {
+  return runEnterpriseMcpOperation({
+    connection: input.connection,
+    member: input.member,
+    diagnosticReferenceId: input.diagnosticReferenceId,
+    lifecycleDeadline: input.lifecycleDeadline,
+    operationTimeoutMs: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+    operation: (client, connection) => client.callToolRaw({
+      connection,
       redirectUri: input.redirectUri,
       toolName: input.toolName,
       arguments: input.args,
@@ -378,10 +447,11 @@ type ExternalMcpResourceInput = {
 export function describeExternalMcpServer(input: ExternalMcpResourceInput) {
   return runEnterpriseMcpOperation({
     connection: input.connection,
+    member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
     lifecycleDeadline: input.lifecycleDeadline,
-    operation: (client, tracker) => client.describeServer({
-      connection: toEnterpriseConnection(input.connection, input.member, tracker),
+    operation: (client, connection) => client.describeServer({
+      connection,
       redirectUri: input.redirectUri,
     }),
   })
@@ -390,10 +460,11 @@ export function describeExternalMcpServer(input: ExternalMcpResourceInput) {
 export function listExternalMcpResources(input: ExternalMcpResourceInput) {
   return runEnterpriseMcpOperation({
     connection: input.connection,
+    member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
     lifecycleDeadline: input.lifecycleDeadline,
-    operation: (client, tracker) => client.listResources({
-      connection: toEnterpriseConnection(input.connection, input.member, tracker),
+    operation: (client, connection) => client.listResources({
+      connection,
       redirectUri: input.redirectUri,
     }),
   })
@@ -402,10 +473,11 @@ export function listExternalMcpResources(input: ExternalMcpResourceInput) {
 export function listExternalMcpResourceTemplates(input: ExternalMcpResourceInput) {
   return runEnterpriseMcpOperation({
     connection: input.connection,
+    member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
     lifecycleDeadline: input.lifecycleDeadline,
-    operation: (client, tracker) => client.listResourceTemplates({
-      connection: toEnterpriseConnection(input.connection, input.member, tracker),
+    operation: (client, connection) => client.listResourceTemplates({
+      connection,
       redirectUri: input.redirectUri,
     }),
   })
@@ -414,10 +486,11 @@ export function listExternalMcpResourceTemplates(input: ExternalMcpResourceInput
 export function readExternalMcpResource(input: ExternalMcpResourceInput & { uri: string }) {
   return runEnterpriseMcpOperation({
     connection: input.connection,
+    member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
     lifecycleDeadline: input.lifecycleDeadline,
-    operation: (client, tracker) => client.readResource({
-      connection: toEnterpriseConnection(input.connection, input.member, tracker),
+    operation: (client, connection) => client.readResource({
+      connection,
       redirectUri: input.redirectUri,
       uri: input.uri,
     }),
@@ -426,4 +499,15 @@ export function readExternalMcpResource(input: ExternalMcpResourceInput & { uri:
 
 export function inspectExternalMcpToolCall(input: ExternalMcpToolCallInput) {
   return withExternalMcpToolCallInspection((inspector) => runExternalMcpToolCall(input, inspector))
+}
+
+export function requestExternalMcpEvents(input: ExternalMcpResourceInput & {
+  method: "events/list" | "events/subscribe" | "events/unsubscribe" | "events/poll"
+  params: Record<string, unknown>
+}) {
+  return runEnterpriseMcpOperation({
+    ...input,
+    webhookEvents: true,
+    operation: (client, connection) => client.requestEvents({ connection, redirectUri: input.redirectUri, method: input.method, params: input.params }),
+  })
 }

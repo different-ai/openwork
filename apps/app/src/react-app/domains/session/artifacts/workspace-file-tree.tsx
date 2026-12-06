@@ -35,13 +35,9 @@ type WorkspaceFileTreeProps = {
   selectedPath: string;
   onOpenFile: (entry: OpenworkWorkspaceCatalogEntry) => void;
   fileActions?: readonly WorkspaceFileAction[];
+  className?: string;
 };
 
-/**
- * Pierre slots context-menu content into the tree host's light DOM, so the
- * document stylesheet (Tailwind) applies. Built imperatively because the
- * composition API expects a plain HTMLElement.
- */
 function buildFileContextMenu(
   entry: OpenworkWorkspaceCatalogEntry,
   actions: readonly WorkspaceFileAction[],
@@ -69,7 +65,7 @@ function treePath(entry: OpenworkWorkspaceCatalogEntry) {
   return entry.kind === "dir" ? `${entry.path}/` : entry.path;
 }
 
-export function WorkspaceFileTree({ client, workspaceId, workspaceName, selectedPath, onOpenFile, fileActions }: WorkspaceFileTreeProps) {
+export function WorkspaceFileTree({ client, workspaceId, workspaceName, selectedPath, onOpenFile, fileActions, className }: WorkspaceFileTreeProps) {
   const showNativeMenu = useNativeContextMenu();
   const showNativeMenuRef = useRef(showNativeMenu);
   showNativeMenuRef.current = showNativeMenu;
@@ -85,9 +81,10 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
   entriesByPathRef.current = entriesByPath;
   const fileActionsRef = useRef(fileActions);
   fileActionsRef.current = fileActions;
+  const onOpenFileRef = useRef(onOpenFile);
+  onOpenFileRef.current = onOpenFile;
   const paths = useMemo(() => entries.map(treePath), [entries]);
   const { model } = useFileTree({
-    // useFileTree captures options on first render, so callbacks read refs.
     composition: {
       contextMenu: {
         triggerMode: "both",
@@ -95,7 +92,6 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
         onOpen: (item, context) => {
           const show = showNativeMenuRef.current;
           if (!show) return;
-          // Pierre supplies identity and positioning; no shadow-DOM inspection.
           context.close();
           if (item.kind !== "file") return;
           const entry = entriesByPathRef.current.get(item.path.replace(/\/$/, ""));
@@ -122,7 +118,7 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
     onSelectionChange: (selectedPaths) => {
       const path = selectedPaths.at(-1)?.replace(/\/$/, "");
       const entry = path ? entriesByPathRef.current.get(path) : undefined;
-      if (entry?.kind === "file") onOpenFile(entry);
+      if (entry?.kind === "file") onOpenFileRef.current(entry);
     },
     paths: [],
     search: false,
@@ -141,7 +137,7 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
 
   return (
     <aside
-      className="flex h-full min-h-0 w-40 shrink-0 flex-col border-r border-border bg-muted/20"
+      className={cn("flex h-full min-h-0 w-40 shrink-0 flex-col border-r border-border bg-muted/20", className)}
       data-workspace-file-tree
       data-workspace-file-count={entries.length}
     >
@@ -180,9 +176,6 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
       )}
       {query.data?.incomplete ? (
         <p role="status" className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">Some folders could not be read. Check their permissions and refresh.</p>
-      ) : null}
-      {query.data?.truncated ? (
-        <p className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">Showing the first 10,000 entries</p>
       ) : null}
     </aside>
   );

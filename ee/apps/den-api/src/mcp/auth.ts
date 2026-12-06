@@ -24,6 +24,8 @@ import { mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFr
 import { DEN_MCP_REQUESTED_SCOPE } from "./scopes.js"
 import { getMcpGrantLiveness } from "./grant-liveness.js"
 import { getMcpSessionLiveness } from "./session-liveness.js"
+import { DEN_MCP_HEADLESS_RUN_CLIENT_ID, DEN_MCP_HEADLESS_RUN_TOKEN_ID_CLAIM, isHeadlessRunMcpToken } from "./headless-run-token.js"
+import { personalAgentChatTurnId } from "./workbot-turn-limits.js"
 export { hasActiveMcpSession } from "./session-liveness.js"
 
 export type McpPrincipal = {
@@ -48,25 +50,17 @@ export type McpAuthResourceContext = {
   oauthResources: readonly string[]
   firstPartyResources: readonly string[]
   requestId?: string
+  agentChatOnly?: boolean
 }
 
 const MCP_JWT_SIGNING_ALGORITHMS = [DEN_JWT_SIGNING_ALGORITHM]
 
 export function getMcpResourceUrl(request: Request) {
-  // Parent/internal MCP resources derive public candidates from the request
-  // origin for multi-origin deployments, but only honor static boot-time
-  // allowlist entries so a Host header cannot mint an arbitrary audience.
-  // /mcp/agent overlays the exact external OAuth resource in
-  // getMcpResourceContext; /mcp/admin keeps using this parent resource.
   return resolveMcpResourceFromRequest(publicRequestUrl(request).toString(), DEN_MCP_FIRST_PARTY_RESOURCES, DEN_MCP_RESOURCE)
 }
 
 export function getMcpResourceContext(request: Request, route: McpResourceRoute, requestId?: string): McpAuthResourceContext {
   const parentResource = getMcpResourceUrl(request)
-  // Public OAuth has exactly one allowed audience, DEN_MCP_OAUTH_RESOURCE (the
-  // advertised /mcp/agent resource), and those JWTs authenticate only on the
-  // agent route. Parent/admin routes keep using the internal/legacy resource
-  // aliases below for first-party opaque desktop tokens.
   const resourceUrl = mcpRouteResource({
     route,
     parentResource,
@@ -90,17 +84,12 @@ export function getMcpJwtVerifyOptions(): McpJwtVerifyOptions {
   }
 }
 
-function readBearerToken(headers: Headers) {
+export function readBearerToken(headers: Headers) {
   const authorization = headers.get("authorization")?.trim() ?? ""
   const match = authorization.match(/^Bearer\s+(.+)$/i)
   return match?.[1]?.trim() || null
 }
 
-/**
- * Hash an opaque MCP token secret (the part after the `ow_mcp_at_` prefix)
- * for storage/lookup. Shared with the first-party mint route so the formats
- * cannot drift.
- */
 export function hashOpaqueMcpSecret(secret: string) {
   return crypto.createHash("sha256").update(secret).digest("base64url")
 }
@@ -110,7 +99,6 @@ function readStoredScopes(scopes: string) {
     const parsed = JSON.parse(scopes) as unknown
     if (Array.isArray(parsed)) return parsed.filter((entry): entry is string => typeof entry === "string")
   } catch {
-    // Older rows or custom stores may keep scopes as a space-delimited string.
   }
   return scopes.split(/\s+/).filter(Boolean)
 }
@@ -131,6 +119,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function readStringClaim(payload: Record<string, unknown>, claim: string) {
   const value = payload[claim]
   return typeof value === "string" && value.trim() ? value.trim() : null
+}
+
+export function mcpPrincipalCredentialId(principal: McpPrincipal): string | null {
+  const payload = principal.payload
+  const grantId = readStringClaim(payload, DEN_MCP_GRANT_ID_CLAIM)
+  if (grantId) return `grant:${grantId}`
+  const runTokenId = payload.client_id === DEN_MCP_HEADLESS_RUN_CLIENT_ID ? readStringClaim(payload, DEN_MCP_HEADLESS_RUN_TOKEN_ID_CLAIM) : null
+  if (runTokenId) return `run_token:${runTokenId}`
+  const clientId = readStringClaim(payload, "client_id") ?? readStringClaim(payload, "azp")
+  return clientId ? `client:${clientId}` : null
 }
 
 function readTokenAudiences(payload: Record<string, unknown>) {
@@ -173,13 +171,22 @@ function readTokenResource(payload: Record<string, unknown>, source: McpTokenSou
   return null
 }
 
+const FIRST_PARTY_OPAQUE_CLIENT_IDS: ReadonlySet<string> = new Set([DEN_MCP_FIRST_PARTY_CLIENT_ID, DEN_MCP_HEADLESS_RUN_CLIENT_ID])
+
 function isFirstPartyMcpToken(payload: Record<string, unknown>, source: McpTokenSource) {
   if (source !== "opaque") {
     return false
   }
 
-  return readStringClaim(payload, "client_id") === DEN_MCP_FIRST_PARTY_CLIENT_ID
+  const clientId = readStringClaim(payload, "client_id")
+  return clientId !== null && FIRST_PARTY_OPAQUE_CLIENT_IDS.has(clientId)
 }
+
+export function isFirstPartyMcpPrincipal(principal: McpPrincipal): boolean {
+  const clientId = readStringClaim(principal.payload, "client_id")
+  return clientId !== null && FIRST_PARTY_OPAQUE_CLIENT_IDS.has(clientId)
+}
+
 
 function bearerChallenge(input: {
   metadataUrl: string
@@ -272,16 +279,18 @@ class McpSigningKeysUnavailable extends Error {}
 
 async function getJwks() {
   try {
-    // Internal verification must not consume the public auth HTTP rate limit.
     return await auth.api.getJwks()
   } catch (cause) {
     throw new McpSigningKeysUnavailable("Unable to load auth JWKS", { cause })
   }
 }
 
+const MCP_JWKS_CACHE_KEY = {}
+
 async function verifyJwtMcpToken(token: string) {
   const payload: unknown = await verifyJwsAccessToken(token, {
     jwksFetch: getJwks,
+    jwksCacheKey: MCP_JWKS_CACHE_KEY,
     verifyOptions: getMcpJwtVerifyOptions(),
   })
   return isRecord(payload) ? payload : null
@@ -293,20 +302,20 @@ async function verifyOpaqueMcpToken(token: string) {
   }
 
   const storedToken = hashOpaqueMcpSecret(token.slice(DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX.length))
-  const [accessToken] = await db
+  const lookup = (database: typeof db.$primary) => database
     .select()
     .from(OAuthAccessTokenTable)
     .where(eq(OAuthAccessTokenTable.token, storedToken))
     .limit(1)
+  const fromReplica = await lookup(db)
+  const [accessToken] = fromReplica[0] ? fromReplica : await lookup(db.$primary)
 
   if (!accessToken || accessToken.expiresAt <= new Date()) {
     return null
   }
 
   const storedScopes = readStoredScopes(accessToken.scopes)
-  const resource = accessToken.clientId === DEN_MCP_FIRST_PARTY_CLIENT_ID ? DEN_MCP_RESOURCE : DEN_MCP_OAUTH_RESOURCE
-  // Only first-party opaque tokens are accepted below. Those skip OAuth consent,
-  // so they intentionally remain session-coupled through the compatibility path.
+  const resource = FIRST_PARTY_OPAQUE_CLIENT_IDS.has(accessToken.clientId) ? DEN_MCP_RESOURCE : DEN_MCP_OAUTH_RESOURCE
   return {
     sub: accessToken.userId,
     scope: storedScopes.join(" "),
@@ -317,6 +326,7 @@ async function verifyOpaqueMcpToken(token: string) {
     [DEN_MCP_RESOURCE_CLAIM]: resource,
     ...(accessToken.sessionId ? { sid: accessToken.sessionId } : {}),
     ...(accessToken.referenceId ? { [DEN_MCP_ORG_ID_CLAIM]: accessToken.referenceId } : {}),
+    ...(accessToken.clientId === DEN_MCP_HEADLESS_RUN_CLIENT_ID ? { [DEN_MCP_HEADLESS_RUN_TOKEN_ID_CLAIM]: accessToken.id } : {}),
   }
 }
 
@@ -384,6 +394,11 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
     }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
   }
 
+  const agentChat = personalAgentChatTurnId(scopes) !== undefined
+  if (agentChat !== (options.agentChatOnly === true) || (agentChat && !isHeadlessRunMcpToken(payload, source))) {
+    return mcpJsonResponse(403, { error: "wrong_mcp_resource", message: "This credential is not valid for this MCP endpoint.", referenceId })
+  }
+
   if (!hasAcceptedResource(payload, source, options)) {
     const message = "The MCP bearer token was issued for a different resource."
     return mcpJsonResponse(401, {
@@ -426,7 +441,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
         referenceId,
       }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
     }
-  } else {
+  } else if (!isHeadlessRunMcpToken(payload, source)) {
     const sessionId = readStringClaim(payload, "sid")
     if (!sessionId) {
       const message = "The MCP bearer token is not tied to an active session."

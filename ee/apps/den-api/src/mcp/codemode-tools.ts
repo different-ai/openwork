@@ -1,16 +1,18 @@
+import { personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import { Tool, toolError } from "@openwork/codemode"
+import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { Effect } from "effect"
-import type { Hono } from "hono"
 import { z } from "zod"
 import type { ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
 import type { NativeProviderConnectionEntry } from "../capability-sources/native-provider-connections.js"
 import { listExternalMcpTools } from "../capability-sources/external-mcp-client-runtime.js"
 import { createExternalMcpLifecycleDeadline, EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS } from "../capability-sources/external-mcp-client.js"
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
-import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
+import { isNativeCapabilityPath } from "../capability-sources/provider-registry.js"
+import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
 import type { McpPrincipal } from "./auth.js"
-import type { McpToolOperation } from "./catalog.js"
+import type { InternalApp, McpToolOperation } from "./catalog.js"
 import {
   codemodeScriptPath,
   resolveCodemodeConnectionNamespaceContext,
@@ -19,7 +21,10 @@ import {
 import {
   buildExternalCapabilityName,
   executeExternalCapability,
+  externalMcpToolWithheld,
   EXTERNAL_MCP_SEARCH_CONCURRENCY,
+  parseExternalCapabilityName,
+  providerMarksReadOnly,
   type McpMemberIdentity,
 } from "./external-capabilities.js"
 import { invokeMcpOperation, normalizeToolBody, normalizeToolRecord } from "./invoke.js"
@@ -51,6 +56,10 @@ export type BuiltCodemodeTools = {
   manifest: CodemodeManifestEntry[]
 }
 
+export type RequiredCapability = Pick<CodemodeManifestEntry, "capabilityName">
+
+export type BuildCodemodeTools = (required?: readonly RequiredCapability[]) => Promise<BuiltCodemodeTools>
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -73,7 +82,7 @@ function isCodemodeJsonSchema(value: unknown): value is Tool.JsonSchema {
   return isRecord(value)
 }
 
-function denInputJsonSchema(operation: McpToolOperation): Tool.JsonSchema {
+export function denInputJsonSchema(operation: McpToolOperation): Tool.JsonSchema {
   const serialized = JSON.stringify(z.toJSONSchema(operation.inputSchema), (key, value: unknown) => key === "~standard" ? undefined : value)
   const schema: unknown = JSON.parse(serialized)
   return isCodemodeJsonSchema(schema) ? schema : {}
@@ -109,59 +118,12 @@ export function restrictCodemodeToolTree(input: {
   }
 }
 
-export function restrictReadOnlyCodemodeToolTree(input: {
-  built: BuiltCodemodeTools
-  requiredCapabilities: readonly CodemodeManifestEntry[]
-}): { tools: CodemodeToolTree; missing: CodemodeManifestEntry[]; unsafe: CodemodeManifestEntry[] } {
-  const restricted = restrictCodemodeToolTree(input)
-  const missing = new Set(restricted.missing)
-  const unsafe: CodemodeManifestEntry[] = []
-  const permitted: CodemodeManifestEntry[] = []
-  for (const required of input.requiredCapabilities) {
-    if (missing.has(required)) continue
-    const entries = input.built.manifest.filter((entry) =>
-      entry.scriptPath === required.scriptPath && entry.capabilityName === required.capabilityName)
-    if (entries.length === 0 || entries.some((entry) => entry.authority !== "den" || entry.readOnly !== true)) {
-      unsafe.push(required)
-      continue
-    }
-    permitted.push(required)
-  }
-  return {
-    tools: restrictCodemodeToolTree({ built: input.built, requiredCapabilities: permitted }).tools,
-    missing: restricted.missing,
-    unsafe,
-  }
-}
-
-/**
- * Unattended Cloud runs may be retried after a lost lease, so Phase 1 admits
- * only read-only capabilities implemented by Den itself. External MCP tools
- * remain available to interactive saved-Script runs, but provider metadata is
- * not an authority boundary for unattended execution.
- */
-export function firstUnattendedUnsafeCapability(
-  built: BuiltCodemodeTools,
-  requiredCapabilities: readonly CodemodeManifestEntry[],
-): CodemodeManifestEntry | null {
-  const manifest = new Map(built.manifest.map((entry) => [
-    `${entry.scriptPath}\n${entry.capabilityName}`,
-    entry,
-  ]))
-  return requiredCapabilities.find((required) => {
-    const available = manifest.get(`${required.scriptPath}\n${required.capabilityName}`)
-    return available?.authority !== "den" || available.readOnly !== true
-  }) ?? null
-}
-
 function textParts(value: unknown): string[] {
   if (!isRecord(value) || !Array.isArray(value.content)) return []
   return value.content.flatMap((part) => isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [])
 }
 
 function toolResultValue(value: unknown): unknown {
-  // Den routes attach their untruncated payload for scripts; the model-visible
-  // `content` is capped per string and would silently cut long files.
   if (isRecord(value) && "payload" in value) return value.payload
   if (isRecord(value) && value.structuredContent !== undefined) return value.structuredContent
   const text = textParts(value)
@@ -179,16 +141,12 @@ function toolResultError(value: unknown): string {
   return text || "Capability execution failed."
 }
 
-const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS)
-  .map((providerKey) => `/v1/capabilities/${providerKey}/`)
-
-/** Native provider routes are callable only through a credential-bound connection namespace. */
 export function isCredentialBoundNativeOperation(operation: Pick<McpToolOperation, "path">): boolean {
-  return NATIVE_CAPABILITY_PATH_PREFIXES.some((pathPrefix) => operation.path.startsWith(pathPrefix))
+  return isNativeCapabilityPath(operation.path)
 }
 
 export function buildDenCatalogToolTree(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
   principal: McpPrincipal
@@ -237,10 +195,6 @@ export function buildNativeProviderManifest(input: {
     return nativeOperations(input.catalog, connection.nativeProviderKey).map((operation) => ({
       scriptPath: codemodeScriptPath(namespace, operation.name),
       capabilityName: buildNativeCapabilityName(connection.id, operation.name),
-      // Native providers are Den-implemented routes (invokeMcpOperation, just
-      // credential-bound to a connection), so they carry the same authority and
-      // read-only classification as the plain catalog. Without this, every
-      // native capability would be rejected by the unattended-run gate.
       readOnly: operation.method === "GET",
       authority: "den" as const,
     }))
@@ -248,13 +202,14 @@ export function buildNativeProviderManifest(input: {
 }
 
 export async function buildNativeProviderToolTree(input: {
-  app: Hono
+  app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
   principal: McpPrincipal
   organizationId: string
   member: McpMemberIdentity | null
   namespaceContext?: CodemodeConnectionNamespaceContext
+  usageSource: CapabilityUsageSource
 }): Promise<BuiltCodemodeTools> {
   if (!input.member) return { tools: {}, manifest: [] }
   const memberIdentity = input.member
@@ -263,10 +218,11 @@ export async function buildNativeProviderToolTree(input: {
     member: memberIdentity,
   })
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
+  const catalog = input.catalog
   const namespaceEntries = namespaceContext.codemodeNativeProviderEntries.flatMap((connection) => {
     const namespace = namespaceContext.namespaces.native.get(connection.id)
     if (!namespace) return []
-    const definitions = nativeOperations(input.catalog, connection.nativeProviderKey).map((operation) => [operation.name, Tool.make({
+    const definitions = nativeOperations(catalog, connection.nativeProviderKey).map((operation) => [operation.name, Tool.make({
       description: operation.operation.summary ?? operation.operation.description ?? operation.name,
       input: denInputJsonSchema(operation),
       output: operation.outputSchema,
@@ -282,6 +238,7 @@ export async function buildNativeProviderToolTree(input: {
         path: normalizeToolRecord(isRecord(toolInput) ? toolInput.path : undefined),
         query: normalizeToolRecord(isRecord(toolInput) ? toolInput.query : undefined),
         body: normalizeToolBody(isRecord(toolInput) ? toolInput.body : undefined),
+        usageSource: input.usageSource,
       })).pipe(Effect.flatMap((result) => !result || result.isError
         ? Effect.fail(toolError(toolResultError(result)))
         : Effect.succeed(toolResultValue(result)))),
@@ -293,13 +250,13 @@ export async function buildNativeProviderToolTree(input: {
     tools: Object.fromEntries(namespaceEntries),
     manifest: buildNativeProviderManifest({
       connections: namespaceContext.codemodeNativeProviderEntries,
-      catalog: input.catalog,
+      catalog,
       namespaces: namespaceContext.namespaces.native,
     }),
   }
 }
 
-async function mapConcurrent<T, R>(items: readonly T[], limit: number, visit: (item: T) => Promise<R>): Promise<Array<R | undefined>> {
+export async function mapConcurrent<T, R>(items: readonly T[], limit: number, visit: (item: T) => Promise<R>): Promise<Array<R | undefined>> {
   const results: Array<R | undefined> = Array.from({ length: items.length })
   let nextIndex = 0
   const worker = async () => {
@@ -328,12 +285,20 @@ function isListedExternalConnection(value: ListedExternalConnection | undefined)
   return value !== undefined
 }
 
+export function connectionsRequiredBy<Connection extends { id: string }>(connections: Connection[], required: readonly RequiredCapability[] | undefined): Connection[] {
+  if (!required) return connections
+  const ids = new Set(required.flatMap(({ capabilityName }) => parseExternalCapabilityName(capabilityName)?.connectionId ?? []))
+  return connections.filter((connection) => ids.has(connection.id))
+}
+
 export async function buildExternalMcpToolTree(input: {
   organizationId: string
   member: McpMemberIdentity | null
   scopes: ReadonlySet<string>
   redirectUriBase: string
   namespaceContext?: CodemodeConnectionNamespaceContext
+  required?: readonly RequiredCapability[]
+  usageSource: CapabilityUsageSource
 }): Promise<BuiltCodemodeTools> {
   if (!input.member) return { tools: {}, manifest: [] }
   const memberIdentity = input.member
@@ -341,12 +306,30 @@ export async function buildExternalMcpToolTree(input: {
     organizationId: input.organizationId,
     member: memberIdentity,
   })
-  const connections = namespaceContext.codemodeExternalMcpConnections
+  const access = await personalAgentConnectorAccess({ scopes: input.scopes, organizationId: input.organizationId, memberId: memberIdentity.orgMembershipId })
+  const once = new Map<string, Set<string>>()
+  const candidates = connectionsRequiredBy(namespaceContext.codemodeExternalMcpConnections, input.required)
+  const connections = (await Promise.all(candidates.map(async (connection) => {
+    const state = access?.state(connection.id)
+    if (state === "blocked") return null
+    if (state === "off" && access) {
+      const tools = await access.tools(connection.id)
+      if (!tools.size) return null
+      once.set(connection.id, tools)
+    }
+    return connection
+  }))).filter((connection) => connection !== null)
+  const toolAvailable = (connection: ExternalMcpConnectionRow, tool: { name: string }) => (
+    !isToolDisabled(connection.toolPolicy, tool.name)
+    && !externalMcpToolWithheld(memberIdentity, connection.id, tool.name)
+    && !access?.toolBlocked(connection.id, tool.name)
+    && (once.get(connection.id)?.has(tool.name) ?? true)
+  )
   const deadline = createExternalMcpLifecycleDeadline(EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS)
   const listed = (await mapConcurrent(connections, EXTERNAL_MCP_SEARCH_CONCURRENCY, async (connection) => {
     try {
       const member = connection.credentialMode === "per_member"
-        ? { orgMembershipId: memberIdentity.orgMembershipId }
+        ? { orgMembershipId: await personalAgentCredentialMember({ scopes: input.scopes, connection, actingMemberId: memberIdentity.orgMembershipId }) }
         : undefined
       const tools = await listExternalMcpTools(
         connection,
@@ -364,7 +347,7 @@ export async function buildExternalMcpToolTree(input: {
   const namespaceEntries = listed.flatMap(({ connection, tools }) => {
     const namespace = namespaces.get(connection.id)
     if (!namespace) return []
-    const enabledTools = tools.filter((tool) => !isToolDisabled(connection.toolPolicy, tool.name))
+    const enabledTools = tools.filter((tool) => toolAvailable(connection, tool))
     const definitions = enabledTools.map((tool) => [tool.name, Tool.make({
       description: tool.description ?? tool.title ?? tool.name,
       input: tool.inputSchema,
@@ -376,9 +359,10 @@ export async function buildExternalMcpToolTree(input: {
         toolName: tool.name,
         args: stripUndefinedEntries(args),
         redirectUriBase: input.redirectUriBase,
+        usageSource: input.usageSource,
       })).pipe(Effect.flatMap((result) => result.ok
         ? Effect.succeed(toolResultValue(result.result))
-        : Effect.fail(toolError(result.message)))),
+        : Effect.fail(toolError(result.error === "needs_approval" ? `needs_approval: ${result.message}` : result.message)))),
     })] satisfies [string, Tool.Definition])
     return [[namespace, Object.fromEntries(definitions)] satisfies [string, Record<string, Tool.Definition>]]
   })
@@ -388,12 +372,11 @@ export async function buildExternalMcpToolTree(input: {
       const namespace = namespaces.get(connection.id)
       if (!namespace) return []
       return tools
-        .filter((tool) => !isToolDisabled(connection.toolPolicy, tool.name))
+        .filter((tool) => toolAvailable(connection, tool))
         .map((tool) => ({
           scriptPath: codemodeScriptPath(namespace, tool.name),
           capabilityName: buildExternalCapabilityName(connection.id, tool.name),
-          // Descriptive only: external dispatch always requires the caller's write scope.
-          readOnly: tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true,
+          readOnly: providerMarksReadOnly(tool.annotations),
           authority: "external" as const,
         }))
     }),

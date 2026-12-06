@@ -1,3 +1,4 @@
+import type { ProvisionMachine } from "@openwork-ee/cloud-runtime/orchestrator"
 import { WorkerTable } from "@openwork-ee/den-db/schema"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
@@ -16,6 +17,7 @@ export type ProvisionInput = {
   hostToken: string
   clientToken: string
   activityToken: string
+  machine?: ProvisionMachine
 }
 
 export type ProvisionedInstance = {
@@ -150,7 +152,6 @@ async function waitForHealth(
         return
       }
     } catch {
-      // ignore transient network failures while the instance boots
     }
     await sleep(env.render.pollIntervalMs)
   }

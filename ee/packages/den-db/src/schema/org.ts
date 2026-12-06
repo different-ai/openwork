@@ -9,7 +9,9 @@ export const DesktopHandoffGrantTable = mysqlTable(
   {
     id: varchar("id", { length: 64 }).notNull().primaryKey(),
     user_id: denTypeIdColumn("user", "user_id").notNull(),
-    session_token: text("session_token").notNull(),
+    session_id: denTypeIdColumn("session", "session_id"),
+    organization_id: denTypeIdColumn("organization", "organization_id"),
+    session_token: text("session_token"),
     expires_at: timestamp("expires_at", { fsp: 3 }).notNull(),
     consumed_at: timestamp("consumed_at", { fsp: 3 }),
     created_at: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
@@ -47,6 +49,7 @@ export const OrganizationTable = mysqlTable(
     allowedEmailDomains: json("allowed_email_domains").$type<string[] | null>(),
     desktopAppRestrictions: json("desktop_app_restrictions").$type<DesktopAppRestrictions>().notNull().default(sql`(json_object())`),
     metadata: json("metadata").$type<Record<string, unknown> | null>(),
+    teamMembershipRevision: varchar("team_membership_revision", { length: 36 }).notNull().default(""),
     createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { fsp: 3 })
       .notNull()
@@ -88,12 +91,9 @@ export const MemberTable = mysqlTable(
     joinedAt: timestamp("joined_at", { fsp: 3 }).defaultNow(),
     removedAt: timestamp("removed_at", { fsp: 3 }),
     removedByOrgMember: denTypeIdColumn("member", "removed_by_org_member"),
-    /**
-     * The sign-in-less agent user that holds a provisional workspace until a
-     * person claims it. It is never a seat, never listed as a member, and is
-     * removed when the workspace is claimed or expires.
-     */
+    sponsorMemberId: denTypeIdColumn("member", "sponsor_member_id"),
     isSetupAgent: boolean("is_setup_agent").notNull().default(false),
+    openworkWeb: boolean("openwork_web").notNull().default(true),
     createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
   },
   (table) => [
@@ -102,6 +102,7 @@ export const MemberTable = mysqlTable(
     index("member_invited_by_org_member").on(table.invitedByOrgMember),
     index("member_removed_at").on(table.removedAt),
     index("member_removed_by_org_member").on(table.removedByOrgMember),
+    index("member_sponsor_member_id").on(table.sponsorMemberId),
     uniqueIndex("member_organization_user").on(table.organizationId, table.userId),
   ],
 )
@@ -128,6 +129,7 @@ export const InvitationTable = mysqlTable(
     index("invitation_team_id").on(table.teamId),
     index("invitation_inviter_id").on(table.inviterId),
     index("invitation_org_member_id").on(table.orgMemberId),
+    index("invitation_created_at").on(table.createdAt),
     uniqueIndex("invitation_invite_token").on(table.inviteToken),
   ],
 )
@@ -144,13 +146,11 @@ export const WorkspaceBootstrapTable = mysqlTable(
     expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
     claimedAt: timestamp("claimed_at", { fsp: 3 }),
     createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
-    // Pre-claim agent identity: a sign-in-less user that is the setup member
-    // until a person claims the workspace. The assertion jti names the only
-    // live pre-claim assertion; credentialsRevokedAt ends every pre-claim
-    // credential at claim or expiry.
     agentUserId: denTypeIdColumn("user", "agent_user_id"),
     assertionJti: varchar("assertion_jti", { length: 64 }),
     credentialsRevokedAt: timestamp("credentials_revoked_at", { fsp: 3 }),
+    ownerEmail: varchar("owner_email", { length: 255 }),
+    teammateEmails: json("teammate_emails").$type<string[] | null>(),
   },
   (table) => [
     index("workspace_bootstrap_organization_id").on(table.organizationId),
@@ -183,8 +183,6 @@ export const WorkspaceClaimTable = mysqlTable(
   ],
 )
 
-// RFC 8628-style claim codes for a provisional workspace. Only a hash of the
-// user code is stored; each new code cancels the previous unused one.
 export const WorkspaceClaimCodeTable = mysqlTable(
   "workspace_claim_code",
   {

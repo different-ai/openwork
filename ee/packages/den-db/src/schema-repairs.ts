@@ -174,8 +174,6 @@ async function ensureInferenceOrgLimitAmountNullable(executor: Executor) {
     return
   }
 
-  // 0015 briefly created a stale NOT NULL column that the current schema omits.
-  // Existing DBs need it nullable so inserts can omit it without losing data.
   const rows = await executor.query(
     `SELECT 1 AS present FROM information_schema.COLUMNS
      WHERE table_schema = DATABASE()
@@ -192,6 +190,72 @@ async function ensureInferenceOrgLimitAmountNullable(executor: Executor) {
 
   await runDdl(executor, `ALTER TABLE \`inference_org_limit_policies\` MODIFY \`limit_amount\` bigint NULL`)
   console.log("[den-db] inference_org_limit_policies.limit_amount made nullable")
+}
+
+async function ensureOrgDefaultModelTeamIndex(executor: Executor) {
+  const tableName = "org_default_model"
+  const indexName = "org_default_model_team_id"
+  if (!(await tableExists(executor, tableName))) {
+    return
+  }
+  const rows = await executor.query(
+    `SELECT 1 AS present FROM information_schema.STATISTICS
+     WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1`,
+    [tableName, indexName],
+  )
+  if (rows.length > 0) {
+    return
+  }
+  await runDdl(executor, `CREATE INDEX \`${indexName}\` ON \`${tableName}\` (\`team_id\`)`)
+  console.log(`[den-db] ${tableName}.team_id index created`)
+}
+
+async function indexExists(executor: Executor, table: string, indexName: string) {
+  const rows = await executor.query(
+    `SELECT 1 AS present FROM information_schema.STATISTICS
+     WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1`,
+    [table, indexName],
+  )
+  return rows.length > 0
+}
+
+async function columnExists(executor: Executor, table: string, column: string) {
+  const rows = await executor.query(
+    `SELECT 1 AS present FROM information_schema.COLUMNS
+     WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? LIMIT 1`,
+    [table, column],
+  )
+  return rows.length > 0
+}
+
+async function ensureSessionSsoProofSchema(executor: Executor) {
+  if (await tableExists(executor, "deviceCode") && !(await columnExists(executor, "deviceCode", "sso_authenticated_at"))) {
+    await runDdl(executor, "ALTER TABLE `deviceCode` ADD `sso_authenticated_at` timestamp(3)")
+    console.log("[den-db] deviceCode.sso_authenticated_at column added")
+  }
+  if (!(await tableExists(executor, "session_sso_proof"))) {
+    return
+  }
+  for (const [indexName, column] of [["session_sso_proof_org", "organization_id"], ["session_sso_proof_user", "user_id"]] as const) {
+    if (await indexExists(executor, "session_sso_proof", indexName)) continue
+    await runDdl(executor, `CREATE INDEX \`${indexName}\` ON \`session_sso_proof\` (\`${column}\`)`)
+    console.log(`[den-db] session_sso_proof.${column} index created`)
+  }
+}
+
+async function ensureCloudCodingStagedChangeSchema(executor: Executor) {
+  if (await tableExists(executor, "cloud_coding_push_approval") && !(await columnExists(executor, "cloud_coding_push_approval", "agent_id"))) {
+    await runDdl(executor, "ALTER TABLE `cloud_coding_push_approval` ADD `agent_id` varchar(64)")
+  }
+  if (await tableExists(executor, "cloud_coding_task") && !(await columnExists(executor, "cloud_coding_task", "agent_id"))) {
+    await runDdl(executor, "ALTER TABLE `cloud_coding_task` ADD `agent_id` varchar(64)")
+  }
+  if (await tableExists(executor, "cloud_coding_staged_change") && !(await indexExists(executor, "cloud_coding_staged_change", "cloud_coding_staged_change_expires"))) {
+    await runDdl(executor, "CREATE INDEX `cloud_coding_staged_change_expires` ON `cloud_coding_staged_change` (`expires_at`)")
+  }
+  if (await tableExists(executor, "cloud_coding_push_approval") && !(await indexExists(executor, "cloud_coding_push_approval", "cloud_coding_push_approval_agent"))) {
+    await runDdl(executor, "CREATE INDEX `cloud_coding_push_approval_agent` ON `cloud_coding_push_approval` (`organization_id`,`org_membership_id`,`agent_id`)")
+  }
 }
 
 export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
@@ -211,4 +275,7 @@ export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
   }
 
   await ensureInferenceOrgLimitAmountNullable(executor)
+  await ensureOrgDefaultModelTeamIndex(executor)
+  await ensureSessionSsoProofSchema(executor)
+  await ensureCloudCodingStagedChangeSchema(executor)
 }

@@ -1,0 +1,335 @@
+# openwork
+
+The `openwork` command signs you in to OpenWork Cloud and administers an
+organization from a terminal, a script, or an agent.
+
+To run the CLI from source and list your organization's members, follow the
+[OpenWork CLI guide](../docs/cloud/cli.mdx).
+
+```bash
+openwork auth login                      # sign in from the browser with a one-time code
+openwork auth whoami
+openwork org list
+openwork members list
+openwork members set-role sam@example.com --role admin
+openwork invitations create kim@example.com
+```
+
+Every command is `openwork <resource> <verb>`. Run `openwork --help` for the
+full list, or `openwork help config` for one group.
+
+## Signing in
+
+`openwork auth login` prints a link and a one-time code, and waits while you
+approve it in the browser. No password reaches the command. The sign-in is
+saved as a profile in `~/.openwork/profiles.json`, readable only by you.
+
+Profiles let you keep several sign-ins, for example one per organization or
+one for a self-hosted OpenWork:
+
+```bash
+openwork auth login --profile work --base-url https://openwork.example.com
+openwork auth list
+openwork auth switch work
+```
+
+Credentials are chosen in this order:
+
+1. `OPENWORK_API_KEY`, an organization API key. Use this in scripts and CI.
+2. `OPENWORK_API_TOKEN`, a session token.
+3. `--profile`, then `OPENWORK_PROFILE`, then the profile you last switched to.
+4. A sign-in made with `openwork-bootstrap login`.
+
+While one of the two variables is set, `auth login` and `auth logout` refuse to
+run, because the variable would still win.
+
+## Choosing the organization
+
+A profile remembers the organization you picked while signing in. Change it
+with `openwork org use <id-or-slug>`, or override it for one command with
+`--org <id-or-slug>` or `OPENWORK_ORG_ID`. A command stops before changing
+anything when you are not a member of the organization you named. An API key
+works only in the organization it was created in.
+
+## Output
+
+Results go to stdout; prompts, progress and errors go to stderr.
+
+- At a terminal you get readable text and tables.
+- When output is piped, or with `--json`, you get JSON. Errors are JSON too:
+  `{"error": "<code>", "message": "..."}`.
+- The exit code is 0 on success and 1 on any failure.
+
+## Changes
+
+- `--dry-run` prints the request a command would send instead of sending it.
+- Removing a member and cancelling an invitation ask first. `--force` skips the
+  question. With no one at the terminal they stop unless you pass `--force`.
+- Changing roles, removing members and managing invitations need a recent
+  sign-in. At a terminal the command asks you to confirm in the browser and
+  then finishes the change. In a script it stops and tells you to run
+  `openwork auth login --force`. API keys are exempt.
+
+## Teams, API keys and audit history
+
+```bash
+openwork teams list
+openwork teams create Design --members kim@example.com,sam@example.com
+openwork teams update Design --add ada@example.com --remove sam@example.com
+openwork api-keys create reports
+openwork api-keys create deploy --scopes config:export,config:submit
+openwork audit list --from 2026-11-01 --action member.role_updated
+openwork audit export --format csv --out audit.csv
+```
+
+- **Teams** are named by id or by name, and people by id or email. `teams update`
+  applies `--add` and `--remove` to the team's current members.
+- **API keys** are printed once, when created. Naming `--scopes` makes a config
+  token for `openwork config`; `--areas` limits it to some configuration areas.
+- **Audit history** needs audit logs to be on for the organization. `audit list`
+  shows one page of operations, newest first, and the option to ask for the next.
+  `audit export` downloads every event of one snapshot, as NDJSON or CSV, to
+  stdout or to `--out`.
+
+A command refuses an option it does not take, and shows its usage, instead of
+ignoring it.
+
+## Setting up a team
+
+```bash
+openwork members add kim@example.com sam@example.com --team Design
+openwork members add --file people.csv
+openwork connectors add slack --everyone
+openwork connectors add erp --url https://erp.example.com/mcp --auth apikey --teams Finance
+openwork models allow opus --everyone
+openwork limits set 50 --per week --everyone
+openwork limits usage sam@example.com
+openwork computers list
+openwork computers create --everyone
+openwork computers create --members sam@example.com --size large
+openwork computers sizes
+openwork computers stop sam@example.com
+openwork computers create --name build-box
+openwork computers grant build-box sam@example.com
+openwork computers grant build-box --agent "Accounting Bot"
+openwork computers grant build-box --team Data
+openwork computers create --name data-box --team Data
+openwork computers grants build-box
+openwork computers revoke build-box sam@example.com
+openwork opencode-config publish secops ./opencode.json
+openwork opencode-config assign secops --teams "SecOps Pilot"
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Accounting Bot" billing-api
+openwork secrets activity billing-api
+openwork secrets mine
+openwork secrets request billing-api GET https://api.example.com/v1/invoices
+openwork secrets run prod-db -- psql -h db.example.com -c "select 1"
+openwork secrets my-rule billing-api --rule always
+openwork opencode-config status secops
+openwork artifacts list
+openwork artifacts deploy ./tracker.tsx --name "Request tracker"
+openwork artifacts grant "Request tracker" --teams Support
+openwork artifacts call "Request tracker" --input ./input.json
+openwork policies publish ./opencode.json --team "SecOps Pilot" --lock
+openwork policies status --team "SecOps Pilot"
+openwork listeners create stripe-dispute --on webhook:stripe/charge.dispute.created --run agent:"Dispute Desk"
+openwork listeners secret stripe-dispute --file ./stripe-signing-secret.txt
+openwork listeners test stripe-dispute
+```
+
+Commands that give something to people say who it is for: `--everyone`,
+`--teams <ids-or-names>` or `--members <emails>`. With none of them the command
+stops, so a change never reaches more people than you asked for.
+
+- **`opencode-config`** publishes an OpenCode config file for the organization and assigns it to everyone, teams or people. For the people it reaches it replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions; the other Agent permissions still apply. `opencode-config status` shows, for each person, whether their desktop app has applied it. `assign --lock` makes each desktop app check its copy every 30 seconds, put the managed version back when it was edited, and report it; it notices an edit, it does not prevent one, and it is turned on separately. `policies publish <file> --team <team>` publishes and assigns to one team in one step. A file can add plugins and MCP servers, which run code on those people's computers. Preview: off until it is turned on for the organization.
+- **`artifacts`** lists the artifacts you can open, shares one by sharing its Plugin (`grant`, `revoke`), and runs a Workflow from its Plugin as you (`call`). `artifacts deploy` publishes a React source file as an artifact, or replaces the one with that name; it is a preview and off until it is turned on for the organization. An artifact is a view in a sandboxed frame: no listening server, no timers, no fetch, and no SQLite (`--storage` answers `not_supported`). A deployed artifact has no tools and no saved data; build it in chat for those.
+- **`listeners`** run one of your own agents or Cloud Automations once for each signed event a service posts to the listener's address. `create` takes `--on webhook:<stripe|github|custom>/<event>`, `--run agent:<id-or-name>` or `--run automation:<id>`, and an optional `--filter`. A Stripe listener accepts nothing until `listeners secret <name> --file <file>` stores the signing secret Stripe shows; the secret is never taken from the command line. `test` sends one event and `events` shows what arrived and whether it started a run. Needs the `eventListeners` feature.
+- **`members add`** invites many people at once: addresses on the command line,
+  or `--file` with a CSV that has an `email` column (or one address per line).
+  Members and people already invited are skipped, so running it again only
+  reaches the people it missed. Nobody is invited when one address is not an
+  email.
+- **Connectors.** A name from `connectors presets` needs nothing else; any other
+  server needs `--url` and `--auth`. A sign-in connector is added so each person
+  signs in with their own account, unless you pass `--credentials shared`. A key
+  is never passed on a command line: enter it in OpenWork. `connectors access`
+  replaces who can use a connector.
+- **`connectors read-only`** turns off every tool the server does not mark as
+  read-only, and `connectors read-write` allows them all again. When the server
+  marks nothing, the command changes nothing. A tool the service adds later is
+  allowed until you run it again.
+- **`models allow`** takes a model's id or enough of its name to be the only
+  match. It adds access and never takes any away; `models list` shows each grant
+  and `models revoke` takes one back. The provider and its key are set up in
+  OpenWork first.
+- **`limits set`** caps what each person may spend on models in a day, week or
+  month. It is each person's own allowance, not a shared pot. `limits usage`
+  shows what you, or a member you name, have spent. Limits need the
+  organization's model gateway.
+- **`computers list`** shows members' desktops and the cloud computers OpenWork
+  runs for them. `computers disconnect` signs a desktop out; `computers remove`
+  takes a disconnected one off the list.
+- **`computers create`** sets up a cloud computer for the people you name who
+  have none, so it is ready before they first use it. Each person keeps exactly
+  one, so running it again only reaches the people it missed. People without
+  OpenWork Web are skipped; the command never turns it on. So are people who
+  were invited and have not joined yet: run it again once they have. It needs
+  admin computer setup turned on for the organization and the **Set up cloud
+  computers** permission. Every computer is the deployment's default size
+  unless you pass `--size small`, `--size medium` or `--size large`, which
+  needs computer sizes turned on for the organization. A computer that already
+  exists keeps the size it has; the command says so and does not change it.
+- **`computers sizes`** lists the three sizes and which ones this deployment
+  has set up. A size that is not set up is refused by `computers create` and
+  nothing is created. It needs computer sizes turned on and the **View team
+  computers** permission.
+- **`computers stop`** stops a running cloud computer, named by its id, its
+  name or its owner's email. Its files are saved first and it starts again by
+  itself the next time it is needed. A computer in the middle of work is not
+  stopped. The command asks first unless you pass `--force`. It needs admin
+  computer stop turned on for the organization and the **Disconnect team
+  computers** permission.
+- **`computers create --name`** records a shared computer that belongs to the
+  organization instead of to a person. The name is lowercase letters, digits
+  and hyphens and is unique in the organization; asking for a name that exists
+  changes nothing. It does not take `--everyone`, `--teams` or `--members`.
+  No machine is started, and nobody can open a shared computer yet: the
+  command stores the computer so that it can be granted. Add `--team <id-or-name>`
+  to grant it to a team in the same command.
+- **`computers grant`** grants one shared computer to one member, named by
+  email, to one agent with `--agent`, or to one team with `--team`. A team
+  grant covers whoever is in the team now, for as long as they are in it. **`computers revoke`** ends that
+  grant and asks first unless you pass `--force`. **`computers grants`** lists
+  the shared computers, or with a name who that computer is granted to. A
+  member's own computer can never be granted. Revoking a team's grant leaves a
+  member's own grant in place.
+  These need shared computer grants turned on for the organization; creating,
+  granting and revoking need the **Set up cloud computers** permission, and
+  listing needs **View team computers**.
+
+## Agents
+
+```bash
+openwork agents create "Accounting Bot" --brief "Close the books each month." --connectors erp --budget 80
+openwork agents computer "Accounting Bot" on
+openwork agents connectors add "Accounting Bot" "Acme Tracker"
+openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri
+openwork agents run "Accounting Bot"
+openwork agents list --all
+openwork agents pause "Accounting Bot"
+openwork agents limit 5
+```
+
+Agents need to be on for the organization.
+
+- **`agents create`** makes an agent you own. It gets a connector only when you
+  can use that connector yourself and it is connected, and the command says how
+  many of the ones you named it was given.
+- **`agents computer`** gives an agent a computer of its own to run commands
+  and read files on, or takes it away with `off`. It is the agent's own
+  computer, never a member's, and it needs computers for agents turned on for
+  the organization. The change applies from the agent's next run; on an agent
+  shared with you it waits for its owner's approval.
+- **`agents connectors add`** lets an agent use one more connector, and
+  **`remove`** stops it, without touching the agent's other tool settings.
+  Name the connector by its name or its id. The agent's owner must be able to
+  use the connector and have it connected, and a connector your organization
+  blocks for agents is refused. The change applies from the agent's next run;
+  on an agent shared with you it waits for its owner's approval. Both need
+  connector changes for agents turned on for the organization.
+  **`agents connectors list`** shows each connector and whether the agent can
+  use it.
+- **`agents schedule`** adds a routine that runs in OpenWork Cloud: every day at
+  `--at`, or on the days in `--on` (`fri`, `mon,wed,fri`, `weekdays`). The time
+  is in `--timezone`, or this computer's zone. On an agent shared with you, the
+  routine waits for its owner's approval. With event-only routines enabled, an
+  owner can use `--event-only` instead of the time and days. Use `openwork agents
+  routines <id-or-name>` to get its ID, then target it with `--run automation:<id>`
+  in `openwork listeners create`.
+- **`agents budget`** caps what an agent may spend each month, in dollars. On
+  your own agent it is your limit; on someone else's it is the admin's, and the
+  lower one applies. An agent at its budget starts no new runs until next month.
+- **`agents limit`** shows how many agents each member may have, and
+  `agents limit 5` or `agents limit none` sets it. It counts active agents:
+  someone at the limit archives one before making another, and the agents
+  people already have are kept when the limit is lowered.
+- **`agents list --all`**, **`limit`**, **`pause`** and **`resume`** are for admins.
+
+### An agent in a Slack channel
+
+```bash
+openwork agents slack add "Accounting Bot" --channel C0123ABCD
+openwork agents slack list "Accounting Bot"
+openwork agents slack remove "Accounting Bot" --channel C0123ABCD
+```
+
+Agents in Slack channels need to be on for the organization, and the
+organization needs Slack connected.
+
+- **`agents slack add`** sends mentions of the bot in one channel to this
+  agent. Give the channel by its id (`C0123ABCD`), found at the bottom of the
+  channel's details in Slack; names are not accepted. Invite the bot to the
+  channel in Slack first: `/invite @openwork`. A channel has one agent; an
+  agent can be in several channels.
+- Someone who mentions the bot in that channel is let through only when they
+  can already use the agent: its owner, a person it is shared with, or a
+  member of a team or organization it is shared with. Everyone else gets one
+  private line saying they have no access, and nothing runs.
+- Agents do not answer in channels yet. A person who is let through is told so
+  privately, and nothing runs for their message either.
+- **`agents slack remove`** asks before it stops sending the channel's mentions
+  to the agent; pass `--force` to skip the question.
+- You need to be the agent's owner or a manager, hold the Manage connections
+  permission and have signed in recently to add or remove a channel.
+
+## Configuration as a file
+
+An organization's configuration (teams, roles, connectors, AI providers,
+policies and more) can be kept as one JSON file, reviewed in git, and deployed.
+
+```bash
+openwork config pull --out org-config.json    # download it
+openwork config diff org-config.json          # what importing it would change
+openwork config push org-config.json          # upload it for review
+openwork config deploy org-config.json        # upload, confirm, apply and wait
+```
+
+- **Nothing is written by an upload.** Every import is a change request with a
+  plan: what would be created, updated, renamed or deleted. `config diff` shows
+  the plan without storing anything.
+- **`config deploy`** shows the uploaded request's plan, asks you to confirm,
+  applies it and waits for the result. It exits with 1 when an item fails, and
+  says where it stopped. When the organization already matches the file it does
+  nothing. Declining withdraws the request.
+- **Decisions.** When items need an answer (a secret to enter, an item to match),
+  `deploy` stops and leaves the request open. Answer them in the dashboard under
+  Settings › Config, then run `openwork config deploy --request <id>`. Answers
+  from an earlier import of the same source are reused by an upload, but not by
+  `config diff`, so a diff can show more open questions than a deploy.
+- **Modes.** `--mode merge` (the default) creates and updates. `--mode mirror`
+  can also delete what the file leaves out; each delete is chosen in the
+  dashboard.
+- **Secrets** are never in the file. Each is a placeholder.
+- **Second approver.** If the organization requires one, `deploy` records your
+  approval and stops; the request stays open for the other person.
+- `config requests`, `config status <id>` and `config cancel <id>` list, show and
+  withdraw change requests. `config areas` lists what you may export or import.
+
+In CI, set `OPENWORK_API_KEY` to a **config token** (an API key of type Config,
+from Settings › API keys). It needs `config:export` to pull, `config:submit` to
+diff and push, and both `config:submit` and `config:apply` to deploy a file. A
+config token only works with `openwork config`; a standard API key only works
+with the other commands. Never give the token to a job a pull request can change.
+
+The file format, areas and rules are described in
+[Export and import organization configuration](../docs/self-host/export-import-configuration.mdx).
+
+## Development
+
+Node runs the TypeScript sources directly, so there is no build step.
+
+```bash
+node packages/cli/bin/openwork.mjs --help
+pnpm --filter @openwork/cli test
+pnpm --filter @openwork/cli typecheck
+```

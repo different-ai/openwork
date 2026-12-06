@@ -2,9 +2,7 @@
 
 How OpenWork UI is designed. Agents read this before building or reviewing any
 user-facing surface (`apps/app`, `apps/desktop`, `ee/apps/den-web`, MCP Apps,
-generated artifact views). The optional `.warden/skills/design-spec-review` skill
-can review the numbered rules below locally. Automated Warden reviews focus on
-security and confidentiality.
+generated artifact views).
 
 ## Who we design for
 
@@ -26,7 +24,9 @@ advanced options discoverable but quiet.
 - **P3 · Progressive disclosure.** Default surface = the decision the user is
   here to make. Advanced, rare, or diagnostic detail goes behind a labeled
   collapsed row ("Technical details", "Blocked patterns") — label only, no
-  preview of the contents.
+  preview of the contents. Tool-call rows instead use one quiet code icon in
+  a fixed trailing slot, shown on hover or focus (always on touch and on
+  failures), labelled for assistive tech and opening the raw details inline.
 - **P4 · Presence with a lock beats absence.** When policy or permissions
   remove a capability, keep the control visible, mark it blocked, and say
   *why* and *who can change it*. Never let features silently disappear.
@@ -72,6 +72,18 @@ advanced options discoverable but quiet.
 - **S6** One action, one home: keyboard, palette, and visible control invoke
   the same command. Show keyboard chords for frequent actions (`⏎`, `⌘⏎`,
   `esc`).
+- **S7** Floating surfaces (menus, pickers, `/` and `@` suggestions,
+  popovers, hover cards) render through the `@/components/ui` Base UI
+  primitives: Popover, DropdownMenu, ContextMenu, Select, Tooltip, HoverCard,
+  Command. They portal out of the layout, anchor to their trigger (or an
+  `anchor` such as the editor), flip to the side with room, and cap to
+  `--available-height` / `--available-width`: long lists scroll vertically
+  inside and rows truncate; nothing scrolls sideways or is clipped by a panel.
+  They close on an outside press and `esc`, and return focus to where it came
+  from (suggestions keep it in the editor). Never position a panel by hand
+  (`absolute top-full` / `bottom-full`, fixed coordinates from
+  `getBoundingClientRect()`) or close one from a `document`/`window`
+  listener; `apps/app/tests/floating-surface-guard.test.ts` enforces this.
 
 ## Copy
 
@@ -92,12 +104,17 @@ advanced options discoverable but quiet.
 - **C7** Sentence case. No ALL-CAPS eyebrow labels, no middle-dot meta strings
   as decoration, no "→" appended to buttons.
 
+- **C8** Call an interactive view built in OpenWork an artifact. Use
+  “Artifacts” for the library and “MCP Apps” for the protocol or integrations
+  that use it.
+
 ## States
 
 Every data-bearing surface designs, and the PR shows, these states where they
 apply: loading (layout-matching skeleton, not "Loading…" text), empty,
 error, blocked/locked, offline or "couldn't verify" (show the last known
-state and when it was confirmed), and success. Never rely on model text alone
+state and when it was confirmed), and success. An empty state reports what is missing
+and offers a direct action when one is available. Never rely on model text alone
 to communicate system status. Loading preserves the destination layout: the
 object appears where it will live, then fills in.
 
@@ -142,7 +159,11 @@ Tokens live in `apps/app/src/app/index.css`, `styles/colors.css`,
   Finished turns collapse to one line ("Worked for 1m 19s · 12 steps").
 - **T2** Failures stay inline with the fix: "Slack needs a fresh sign-in ·
   Reconnect", not a stack trace. Raw input/output lives under "Technical
-  details".
+  details". Never show engine ids, routing names, or raw provider text in
+  the row; a step that did no visible work (catalog lookups) is not shown.
+  A failed step keeps the ink of the other steps: the agent often recovers,
+  and "Couldn't…" already says it failed. Red is for the error that ends
+  the turn.
 - **T3** MCP Apps and generated views get a 40px header (source logo, title,
   explicit state such as "Ready" / "Draft" / "Not posted") and one icon
   action ("Open in panel"). Body is the app; footer holds ≤ 2 actions.
@@ -158,6 +179,8 @@ Tokens live in `apps/app/src/app/index.css`, `styles/colors.css`,
       states you touched (P10).
 - [ ] Every new control reuses a `@/components` primitive or justifies why not
       (P5).
+- [ ] Menus and popovers fit the window when opened near each edge and from
+      an empty chat, and close on an outside press and `esc` (S7).
 - [ ] No surface has both a title and a description (P2).
 - [ ] No explanatory sentences in the default viewport (P1).
 - [ ] Blocked/locked states visible with reason and owner (P4, C5).

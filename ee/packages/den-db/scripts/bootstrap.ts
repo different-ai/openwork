@@ -2,15 +2,15 @@ import "../src/load-env.ts"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { drizzle } from "drizzle-orm/mysql2"
-import { migrate } from "drizzle-orm/mysql2/migrator"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import mysql from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 import { ensureSchemaRepairs } from "../src/schema-repairs.ts"
-import { createExecutor, type Executor } from "./db-executor.ts"
+import { withMigrationLock } from "../src/resumable-migrate.ts"
+import { createExecutor, createMysqlExecutor, type Executor } from "./db-executor.ts"
 import { migrateWith0097Compatibility } from "./migration-0097-compat.ts"
+import { reconcilePermissionsFromEnv } from "./permission-reconciliation.ts"
 import { rejectMatrix } from "./migration-0097-schema.ts"
+import { AdministratorRecoveryRefusedError, administratorRecoveryRequestedFromEnv, recoverAdministratorsFromEnv } from "./administrator-recovery.ts"
 
 export { migrateWith0097Compatibility }
 
@@ -117,23 +117,6 @@ async function baselineCommittedMigrations(executor: Executor) {
   }
 }
 
-async function runCommittedMigrations() {
-  const connection = await mysql.createConnection(mysqlConnectionConfigFromEnv())
-  try {
-    const db = drizzle(connection)
-    await migrateWith0097Compatibility({
-      async query(statement, args = []) {
-        const [rows] = await connection.query<mysql.RowDataPacket[]>(statement, args)
-        return Array.isArray(rows) ? rows : []
-      },
-    }, migrationsFolder, async (migrationsFolder) => {
-      await migrate(db, { migrationsFolder })
-    }, console.log, { writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1" })
-  } finally {
-    await connection.end()
-  }
-}
-
 export async function initializeDenDb(executor: Executor) {
   const tables = await listTables(executor)
   const applicationTables = tables.filter((table) => table !== MIGRATIONS_TABLE)
@@ -150,28 +133,47 @@ export async function initializeDenDb(executor: Executor) {
 }
 
 export async function bootstrapDenDb() {
-  const executor = await createExecutor()
+  if (await administratorRecoveryRequestedFromEnv()) {
+    const check = await createExecutor()
+    try {
+      if (!(await listTables(check)).includes(MIGRATIONS_TABLE)) {
+        throw new Error("Admin recovery requires a bootstrapped database; upgrade once with recovery disabled first")
+      }
+      const latest = latestMigrationMillis(await check.query(`SELECT MAX(created_at) AS latest FROM \`${MIGRATIONS_TABLE}\``))
+      if (readMigrationFiles({ migrationsFolder }).some((migration) => migration.folderMillis > latest)) {
+        throw new Error("Admin recovery refuses pending database migrations; upgrade once with recovery disabled first")
+      }
+    } finally { await check.close() }
+    await recoverAdministratorsFromEnv()
+    return
+  }
+  const executor = await createMysqlExecutor(mysqlConnectionConfigFromEnv())
+  const log = console.log
   try {
-    await initializeDenDb(executor)
+    await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
+      await initializeDenDb(executor)
+      log("[den-db] running committed migrations")
+      await migrateWith0097Compatibility(executor, migrationsFolder, {
+        writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
+      })
+      log("[den-db] ensuring schema repairs")
+      await ensureSchemaRepairs(executor)
+    })
   } finally {
     await executor.close()
   }
 
-  console.log("[den-db] running committed migrations")
-  await runCommittedMigrations()
-
-  console.log("[den-db] ensuring schema repairs")
-  const repairExecutor = await createExecutor()
+  console.log("[den-db] reconciling default permission sets")
   try {
-    await ensureSchemaRepairs(repairExecutor)
-  } finally {
-    await repairExecutor.close()
+    await reconcilePermissionsFromEnv()
+  } catch (error) {
+    console.error(`[den-db] permission reconciliation failed; continuing: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   bootstrapDenDb().catch((error) => {
-    console.error(error instanceof Error ? error.message : error)
+    if (!(error instanceof AdministratorRecoveryRefusedError)) console.error(error instanceof Error ? error.message : error)
     process.exit(1)
   })
 }

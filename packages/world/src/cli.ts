@@ -5,7 +5,9 @@ import { eventsPath, readEvents, tailEvents, type WorldEvent } from "./events.ts
 import { ledgerPath, readLedger } from "./ledger.ts";
 import { discoverWorlds, displayWorldPath, resolveWorldScript } from "./loader.ts";
 import { formatOutputLines, MASK } from "./outputs.ts";
-import { nodeCheck, runPreflight, type PreflightCheck } from "./preflight.ts";
+import { checksForPlace, nodeCheck, preflightSymbol, runPreflight, unmetRequirements, type PreflightCheck, type PreflightResult } from "./preflight.ts";
+import { describeSourceCommit, sourceCommitLines, type SourceCommit } from "./drift.ts";
+import { DEFAULT_DEV_SOURCE, EXAMPLE_PLACEHOLDERS, SEED_MEANINGS, WORLD_GUIDES, guideSeeds, type WorldGuide } from "./catalog.ts";
 import { builtinReapers, reapLedger, type ReapReport, type Reaper } from "./reaper.ts";
 import { receiptName, resolveStage, sanitizeStage } from "./stage.ts";
 import { WorldStateStore } from "./store.ts";
@@ -23,10 +25,12 @@ import {
   scriptWorldSnapshotPath,
 } from "./script-world.ts";
 import { createWorldView, detectViewMode, type ViewSink, type WorldView } from "./view.ts";
-import { OS_ENV, PLACE_ENV, WORLD_PROVIDERS, formatTarget, isWorldProvider, resolveTarget, type WorldProvider } from "./target.ts";
-import { SOURCES_ENV, gitRefResolver, parseSourceFlag, resolveSources, type SourceRequest } from "./source.ts";
+import { OS_ENV, PLACE_ENV, WORLD_PROVIDERS, formatTarget, isWorldProvider, resolveTarget, type WorldProvider, type WorldTarget } from "./target.ts";
+import { SOURCES_ENV, gitRefResolver, parseSourceFlag, resolveSources, type SourceRequest, type WorldSource, type WorldSources } from "./source.ts";
 import { SEEDS_ENV, parseSeedFlag, type WorldSeed } from "./seed.ts";
-import { assertWorldSupport, readWorldSupport, supportedTargetDescription } from "./support.ts";
+import { assertWorldSupport, readWorldSummary, readWorldSupport, supportedTargetDescription, targetMatches, type WorldSupport } from "./support.ts";
+
+const PINNED_WEB_WORLDS: ReadonlySet<string> = new Set(["acme-web", "preview-workbot"]);
 
 export type WorldCommand =
   | {
@@ -46,8 +50,8 @@ export type WorldCommand =
   | { kind: "attach"; name: string; stage?: string; plain?: true }
   | { kind: "down"; name: string; stage?: string; purge?: true }
   | { kind: "outputs"; name: string; stage?: string; reveal?: true; json?: true }
-  | { kind: "plan"; source: string; stage?: string }
-  | { kind: "list" }
+  | { kind: "plan"; source: string; stage?: string; place?: WorldProvider; os?: string; json?: true }
+  | { kind: "list"; json?: true }
   | { kind: "forget"; name: string }
   | { kind: "help"; error?: string; name?: string; json?: true };
 
@@ -59,6 +63,8 @@ export interface WorldCliOptions {
   preflight?: PreflightCheck[];
   viewMode?: "tty" | "plain";
   reapers?: Record<string, Reaper>;
+  diagnose?: (text: string) => string[];
+  recipePaths?: readonly string[];
 }
 
 function helpError(message: string): WorldCommand {
@@ -82,6 +88,175 @@ function parseStageOptions(options: string[]): { stage?: string; error?: string 
     return { error: `Unknown world CLI option ${JSON.stringify(option)}.` };
   }
   return stage === undefined ? {} : { stage };
+}
+
+const SHELL_SAFE = /^[A-Za-z0-9_./:=@%+,-]+$/;
+
+function shellQuote(value: string): string {
+  return SHELL_SAFE.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function worldCommandLine(argv: readonly string[]): string {
+  return ["pnpm", "world", ...argv.map(shellQuote)].join(" ");
+}
+
+function providerOf(entry: string): WorldProvider | undefined {
+  const provider = entry.split("/", 1)[0];
+  return isWorldProvider(provider) ? provider : undefined;
+}
+
+type RequirementInfo = { id: string; label: string; places: WorldProvider[]; needs?: string; fix?: string };
+
+function requirementsFor(support: WorldSupport, checks: readonly PreflightCheck[]): RequirementInfo[] {
+  const providers = new Set((support ?? ["local/host"]).map(providerOf).filter((provider) => provider !== undefined));
+  return checks
+    .filter((check) => check.blocking === true)
+    .map((check) => {
+      const declared: readonly WorldProvider[] = check.places ?? WORLD_PROVIDERS;
+      return { check, places: declared.filter((place) => providers.has(place)) };
+    })
+    .filter(({ places }) => places.length > 0)
+    .map(({ check, places }) => ({
+      id: check.id,
+      label: check.label,
+      places,
+      ...(check.needs === undefined ? {} : { needs: check.needs }),
+      ...(check.fix === undefined ? {} : { fix: check.fix }),
+    }));
+}
+
+function usedPlaceholders(guide: WorldGuide): Record<string, string> {
+  const text = guide.examples.map((example) => example.command).join(" ");
+  return Object.fromEntries(Object.entries(EXAMPLE_PLACEHOLDERS).filter(([placeholder]) => text.includes(placeholder)));
+}
+
+async function describeWorld(script: { name: string; path: string }, options: WorldCliOptions) {
+  const support = await readWorldSupport(script.path);
+  const summary = await readWorldSummary(script.path);
+  const guide = WORLD_GUIDES[script.name];
+  const requirements = requirementsFor(support, options.preflight ?? []);
+  const seeds = guide ? guideSeeds(guide) : [];
+  return {
+    name: script.name,
+    path: displayWorldPath(script.path, options.cwd),
+    supportedTargets: support ?? null,
+    ...(summary === undefined ? {} : { summary }),
+    ...(guide ? { sources: [...guide.components], seeds } : {}),
+    ...(guide ? {
+      targets: guide.targets.map((target) => ({
+        ...target,
+        requires: requirements.filter((requirement) => {
+          const provider = providerOf(target.target);
+          return provider !== undefined && requirement.places.includes(provider);
+        }).map((requirement) => requirement.id),
+      })),
+    } : {}),
+    ...(seeds.length > 0 ? { seedMeanings: Object.fromEntries(seeds.map((seed) => [seed, SEED_MEANINGS[seed] ?? ""])) } : {}),
+    ...(requirements.length > 0 ? { requirements } : {}),
+    ...(guide ? { examples: guide.examples, placeholders: usedPlaceholders(guide) } : {}),
+    ...(guide?.caveats ? { caveats: guide.caveats } : {}),
+  };
+}
+
+function describeWorldText(info: Awaited<ReturnType<typeof describeWorld>>): string {
+  const lines = [
+    `${info.name}: ${info.path}`,
+    ...(info.summary === undefined ? [] : [info.summary]),
+    `Supported targets: ${supportedTargetDescription(info.supportedTargets ?? undefined)}`,
+    ...("sources" in info ? [`Sources: ${info.sources?.join(", ")}`, `Seeds: ${info.seeds?.join(", ") || "(none)"}`] : []),
+  ];
+  if (info.targets) {
+    lines.push("", "Per target:");
+    for (const target of info.targets) {
+      lines.push(`  ${target.target}: seeds ${target.seeds.join(", ") || "(none)"}; sources ${target.sources.join(", ")}${target.requires.length > 0 ? `; requires ${target.requires.join(", ")}` : ""}`);
+      lines.push(`    omitted --source: ${target.defaultSource ?? "required"}`);
+      if (target.note) lines.push(`    ${target.note}`);
+    }
+  }
+  if (info.seedMeanings) {
+    lines.push("", "Seeds:");
+    for (const [seed, meaning] of Object.entries(info.seedMeanings)) lines.push(`  ${seed}: ${meaning}`);
+  }
+  if (info.requirements) {
+    lines.push("", "Requirements (checked by world plan and world up before anything is created):");
+    for (const requirement of info.requirements) {
+      lines.push(`  ${requirement.id} (${requirement.places.join(", ")}): ${requirement.needs ?? requirement.label}${requirement.fix ? `\n    fix: ${requirement.fix}` : ""}`);
+    }
+  }
+  if (info.examples) {
+    lines.push("", "Examples:");
+    for (const example of info.examples) lines.push(`  ${example.intent}:`, `    ${example.command}`);
+    for (const [placeholder, meaning] of Object.entries(info.placeholders ?? {})) lines.push(`  ${placeholder} = ${meaning}`);
+  }
+  if (info.caveats) {
+    lines.push("", "Caveats:", ...info.caveats.map((caveat) => `  ${caveat}`));
+  }
+  return lines.join("\n");
+}
+
+function seedAvailability(seed: string): string[] {
+  return Object.entries(WORLD_GUIDES).flatMap(([name, guide]) => {
+    const targets = guide.targets.filter((target) => target.seeds.includes(seed)).map((target) => target.target);
+    return targets.length > 0 ? [`${name} on ${targets.join(", ")}`] : [];
+  });
+}
+
+function assertGuidedSeeds(name: string, target: WorldTarget, seeds: readonly WorldSeed[]): void {
+  const guide = WORLD_GUIDES[name];
+  const targetGuide = guide?.targets.find((entry) => targetMatches(entry.target, target));
+  if (!targetGuide || seeds.length === 0) return;
+  const refused = seeds.find((seed) => !targetGuide.seeds.includes(seed.name));
+  if (!refused) return;
+  const accepted = targetGuide.seeds.length > 0 ? `accepts --seed ${targetGuide.seeds.join(", ")}` : "takes no --seed";
+  const elsewhere = seedAvailability(refused.name);
+  throw new Error(`${name} on ${formatTarget(target)} ${accepted}; ${JSON.stringify(refused.name)} is not available here.${elsewhere.length > 0 ? ` ${refused.name} is available in: ${elsewhere.join("; ")}.` : ""} See pnpm world help ${name}.`);
+}
+
+async function sourceNotes(options: WorldCliOptions, sources: WorldSources, pinnedEvalRef: string | undefined, pinnedDev: string | undefined): Promise<string[]> {
+  const candidates: ReadonlyArray<readonly [string | undefined, WorldSource | undefined]> = [["desktop", sources.desktop], ["den", sources.den], [undefined, sources["*"]]];
+  const [component, source] = candidates.find(([, candidate]) => candidate !== undefined) ?? [undefined, undefined];
+  const release = source?.kind === "release" ? `release:${source.version}/${source.distribution}` : undefined;
+  const sha = source?.kind === "sha" ? source.sha : pinnedEvalRef;
+  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) return release ? [`source  ${component ? `${component} ` : ""}${release}`] : [];
+  const label = sha === pinnedDev ? "origin/dev" : source?.kind === "sha" && source.ref ? `origin/${source.ref}` : undefined;
+  try {
+    const commit = await describeSourceCommit(options.cwd, sha, options.recipePaths ?? []);
+    const lines = sourceCommitLines(commit, { ...(label ? { label } : {}), ...(component && !release ? { component } : {}) });
+    if (!release) return lines;
+    return [`source  ${component ? `${component} ` : ""}${release}; preview tooling ${(lines[0] ?? "").replace(/^source {2}/, "")}`, ...lines.slice(1)];
+  } catch {
+    return [];
+  }
+}
+
+type DefaultSource = { commit?: SourceCommit; lines: string[] };
+
+async function defaultDevSource(options: WorldCliOptions): Promise<DefaultSource> {
+  try {
+    const sha = await gitRefResolver(options.cwd)("dev");
+    const commit = await describeSourceCommit(options.cwd, sha, options.recipePaths ?? []);
+    return { commit, lines: sourceCommitLines(commit, { label: "origin/dev" }) };
+  } catch (error) {
+    return { lines: [`source  origin/dev (not resolved: ${messageText(error)})`] };
+  }
+}
+
+function diagnoseFailure(options: WorldCliOptions, ...texts: string[]): string[] {
+  if (!options.diagnose) return [];
+  try {
+    return [...new Set(options.diagnose(texts.join("\n")))];
+  } catch {
+    return [];
+  }
+}
+
+function unmetRequirementLines(name: string, target: WorldTarget, unmet: readonly PreflightResult[]): string[] {
+  const lines = [`${name} cannot start on ${formatTarget(target)}: ${unmet.length === 1 ? "a requirement is" : `${unmet.length} requirements are`} not met. Nothing was created.`];
+  for (const result of unmet) {
+    lines.push(`  ✖ ${result.label}: ${result.detail ?? "not ready"}`);
+    if (result.hint) lines.push(`    fix: ${result.hint}`);
+  }
+  return lines;
 }
 
 export function parseWorldArgs(argv: string[]): WorldCommand {
@@ -233,9 +408,47 @@ export function parseWorldArgs(argv: string[]): WorldCommand {
     if (!source || source === "--" || source.startsWith("--")) {
       return helpError("The plan command needs a script path or world name.");
     }
-    const parsed = parseStageOptions(options);
+    let place: WorldProvider | undefined;
+    let os: string | undefined;
+    let json = false;
+    const stageOptions: string[] = [];
+    for (let index = 0; index < options.length; index += 1) {
+      const option = options[index];
+      if (option === "--place" && place === undefined) {
+        const value = options[index + 1];
+        if (!isWorldProvider(value)) {
+          return helpError(`Use --place followed by ${WORLD_PROVIDERS.slice(0, -1).join(", ")}, or ${WORLD_PROVIDERS.at(-1)}.`);
+        }
+        place = value;
+        index += 1;
+        continue;
+      }
+      if (option === "--os" && os === undefined) {
+        os = options[index + 1];
+        if (!os) return helpError("Use --os followed by linux, macos, or windows.");
+        index += 1;
+        continue;
+      }
+      if (option === "--json" && !json) {
+        json = true;
+        continue;
+      }
+      stageOptions.push(option ?? "");
+      if (option === "--stage") {
+        stageOptions.push(options[index + 1] ?? "");
+        index += 1;
+      }
+    }
+    const parsed = parseStageOptions(stageOptions);
     if (parsed.error) return helpError(parsed.error);
-    return { kind: "plan", source, ...(parsed.stage === undefined ? {} : { stage: parsed.stage }) };
+    return {
+      kind: "plan",
+      source,
+      ...(parsed.stage === undefined ? {} : { stage: parsed.stage }),
+      ...(place === undefined ? {} : { place }),
+      ...(os === undefined ? {} : { os }),
+      ...(json ? { json: true } : {}),
+    };
   }
   if (command === "outputs") {
     const [name, ...options] = args;
@@ -275,7 +488,8 @@ export function parseWorldArgs(argv: string[]): WorldCommand {
     };
   }
   if (command === "list") {
-    return args.length === 0 ? { kind: "list" } : helpError("The list command does not take arguments.");
+    if (args.length === 0) return { kind: "list" };
+    return args.length === 1 && args[0] === "--json" ? { kind: "list", json: true } : helpError("The list command takes only --json.");
   }
   if (command === "down") {
     const [name, ...options] = args;
@@ -323,21 +537,30 @@ function messageText(error: unknown): string {
 
 async function helpText(options: WorldCliOptions): Promise<string> {
   const discovered = await discoverWorlds(options.worldsDirectory);
-  const sources = discovered.map((world) => displayWorldPath(world.path, options.cwd));
+  const worlds = await Promise.all(discovered.map(async (world) => {
+    const summary = await readWorldSummary(world.path).catch(() => undefined);
+    return `  ${world.name}${summary ? `  ${summary}` : ""} (${displayWorldPath(world.path, options.cwd)})`;
+  }));
+  const composing = Object.entries(WORLD_GUIDES);
   return `Usage:
   pnpm world up <script-path-or-name> [--detach] [--timeout <ms>] [--stage <value>] [--place <local|daytona|freestyle>] [--os <linux|macos|windows>] [--source <[component=]spec>]... [--seed <preset>] [--env <KEY>]... [--plain] [-- <script args...>]
   pnpm world attach <name> [--stage <value>] [--plain]
   pnpm world outputs <name> [--stage <value>] [--reveal] [--json]
-  pnpm world plan <script-path-or-name> [--stage <value>]
+  pnpm world plan <script-path-or-name> [--stage <value>] [--place <local|daytona|freestyle>] [--os <linux|macos|windows>] [--json]
   pnpm world down <name> [--stage <value>] [--purge]
-  pnpm world list
+  pnpm world list [--json]
   pnpm world forget <name>
   pnpm world help [name] [--json]
 
+Agents: pnpm world help <name> --json lists each target's seeds and sources, what an omitted --source means,
+the logins or keys each placement needs (with the fix), and ready-to-run commands by intent.
+pnpm world plan <name> --place <place> checks those requirements without creating anything; world up checks them again.
 World scripts run in the foreground by default; use --detach for background lifecycle receipts.
 Use --env KEY only for nonsecret configuration whose value must match before reusing a running world. Never select credentials.
---source composes preview-den, preview-desktop, app-web, and acme-web; --seed composes preview-den and preview-desktop. Other worlds reject them.
-Available world scripts: ${sources.join(", ") || "(none)"}`;
+Desktop previews on local and Daytona also pass the selected keys to the app (for example OPENWORK_ENGINE_V2_PREVIEW=1 ... --env OPENWORK_ENGINE_V2_PREVIEW).
+--source composes ${composing.map(([name]) => name).join(", ")}; --seed composes ${composing.filter(([, guide]) => guideSeeds(guide).length > 0).map(([name]) => name).join(", ")}. Other worlds reject them.
+Available world scripts:
+${worlds.join("\n") || "  (none)"}`;
 }
 
 type ScriptReceiptState =
@@ -479,7 +702,7 @@ async function stagedReceiptCandidate(
   name: string,
   stage: string | undefined,
   print: (line: string) => void,
-): Promise<{ kind: "found"; stagedName: string; path: string } | { kind: "missing" | "multiple" }> {
+): Promise<{ kind: "found"; stagedName: string; path: string } | { kind: "missing" } | { kind: "multiple"; candidates: string[] }> {
   const exactName = receiptName(name, stage);
   const exactPath = scriptWorldSnapshotPath(snapshotDirectory, exactName);
   if (await pathExists(exactPath)) return { kind: "found", stagedName: exactName, path: exactPath };
@@ -492,7 +715,7 @@ async function stagedReceiptCandidate(
   if (candidates.length > 1) {
     print(`Multiple staged world receipts match ${JSON.stringify(name)}:`);
     for (const candidate of candidates) print(`  ${candidate}`);
-    return { kind: "multiple" };
+    return { kind: "multiple", candidates };
   }
   return candidates[0]
     ? {
@@ -525,18 +748,8 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
     if (command.error) print(command.error);
     if (command.name) {
       try {
-        const script = await resolveWorldScript(command.name, options);
-        const targets = await readWorldSupport(script.path);
-        const info = {
-          name: script.name,
-          path: displayWorldPath(script.path, options.cwd),
-          supportedTargets: targets ?? null,
-          ...(script.name === "preview-desktop" || script.name === "preview-den"
-            ? { sources: script.name === "preview-desktop" ? ["den", "desktop"] : ["den"], seeds: ["fresh", "team", "restricted", "workspace", "blank"] }
-            : script.name === "app-web" || script.name === "acme-web" ? { sources: ["*"], seeds: [] } : {}),
-        };
-        if (command.json) print(JSON.stringify(info));
-        else print(`${info.name}: ${info.path}\nSupported targets: ${supportedTargetDescription(targets)}${"sources" in info ? `\nSources: ${info.sources?.join(", ")}\nSeeds: ${info.seeds?.join(", ")}` : ""}`);
+        const info = await describeWorld(await resolveWorldScript(command.name, options), options);
+        print(command.json ? JSON.stringify(info) : describeWorldText(info));
         return 0;
       } catch (error) {
         print(messageText(error));
@@ -545,7 +758,15 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
     }
     if (command.json) {
       const scripts = await discoverWorlds(options.worldsDirectory);
-      print(JSON.stringify(await Promise.all(scripts.map(async (script) => ({ name: script.name, path: displayWorldPath(script.path, options.cwd), supportedTargets: await readWorldSupport(script.path) ?? null })))));
+      print(JSON.stringify(await Promise.all(scripts.map(async (script) => {
+        const summary = await readWorldSummary(script.path);
+        return {
+          name: script.name,
+          path: displayWorldPath(script.path, options.cwd),
+          supportedTargets: await readWorldSupport(script.path) ?? null,
+          ...(summary === undefined ? {} : { summary }),
+        };
+      }))));
       return 0;
     }
     print(await helpText(options));
@@ -568,13 +789,21 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       if (target.os === "windows" && script.name === "preview-desktop" && !(command.args.includes("--release") || command.sources?.some((source) => source.component === "desktop" && source.spec.kind === "release"))) {
         throw new Error("Daytona Windows requires a blank published preview-desktop release; use --source desktop=release:<version>/<distribution> --seed blank.");
       }
-      // These are opt-in for now: never silently accept inputs a recipe cannot apply.
-      const preview = script.name === "preview-desktop" || script.name === "preview-den";
-      const web = script.name === "app-web" || script.name === "acme-web";
-      if (!preview && !web && ((command.sources?.length ?? 0) > 0 || (command.seeds?.length ?? 0) > 0)) {
+      const preview = WORLD_GUIDES[script.name]?.family === "preview";
+      const web = WORLD_GUIDES[script.name]?.family === "web";
+      assertGuidedSeeds(script.name, target, command.seeds ?? []);
+      const evidence = script.name === "evidence-web";
+      if (evidence && (command.seeds?.length ?? 0) > 0) throw new Error("evidence-web does not accept --seed.");
+      if (!preview && !web && !evidence && ((command.sources?.length ?? 0) > 0 || (command.seeds?.length ?? 0) > 0)) {
         throw new Error(`World ${script.name} does not yet declare --source/--seed support. Use its existing script arguments after --.`);
       }
-      const resolveRef = gitRefResolver(options.cwd);
+      const resolveRemoteRef = gitRefResolver(options.cwd);
+      let pinnedDev: string | undefined;
+      const resolveRef = async (ref: string): Promise<string> => {
+        const sha = await resolveRemoteRef(ref);
+        if (ref === "dev") pinnedDev = sha;
+        return sha;
+      };
       const sources = { ...await resolveSources(command.sources ?? [], resolveRef) };
       const seeds = command.seeds ?? [];
       let scriptArgs = command.args;
@@ -584,41 +813,44 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
           || (place === "local" ? webSource.kind !== "local" : webSource.kind !== "sha")) {
           throw new Error(`${script.name} --source accepts local on this computer or one pushed SHA/ref on remote placements; do not combine it with -- --ref or --seed.`);
         }
-        if (webSource.kind === "sha" && (script.name === "app-web" || place === "freestyle")) {
+        if (webSource.kind === "sha" && (script.name === "preview-app-web" || place === "freestyle")) {
           scriptArgs = ["--ref", webSource.sha, ...command.args];
         }
       }
       const env: NodeJS.ProcessEnv = Object.fromEntries((command.env ?? []).map((key) => [key, process.env[key]]));
-      // Existing previews use origin/dev by default. Resolve it before adoption,
-      // otherwise a moved branch silently reuses an older running world.
-      if ((preview || script.name === "acme-web") && place === "daytona" && !sources.den && !sources["*"]) {
+      if (script.name === "preview-desktop" && place === "daytona" && !sources["*"]) {
+        const sha = process.env.OPENWORK_EVAL_REF?.trim() || await resolveRef("dev");
+        if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Preview desktop source must be a full reviewed, pushed commit SHA.");
+        const release = command.args.includes("--release") || sources.desktop?.kind === "release";
+        if (release) env.OPENWORK_EVAL_REF = sha;
+        else if (!sources.desktop) sources.desktop = { kind: "sha", sha };
+      } else if ((preview || PINNED_WEB_WORLDS.has(script.name)) && place === "daytona" && !sources.den && !sources["*"]) {
         const pinned = process.env.OPENWORK_EVAL_REF?.trim();
         const sha = pinned ?? await resolveRef("dev");
         if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Preview Den source must be a full reviewed, pushed commit SHA.");
         sources.den = { kind: "sha", sha };
       }
-      // A Freestyle snapshot is built from one pushed commit. Pin it before
-      // adoption, exactly as Daytona previews pin their Den source.
       if (script.name === "preview-desktop" && place === "freestyle" && !sources.desktop && !sources["*"]) {
         const sha = process.env.OPENWORK_EVAL_REF?.trim() || await resolveRef("dev");
         if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Freestyle desktop source must be a full reviewed, pushed commit SHA.");
         sources.desktop = { kind: "sha", sha };
       }
-      if (script.name === "acme-web" && place === "daytona") {
-        if (command.args.length > 0) throw new Error("Daytona acme-web uses --source to select a ref; script arguments after -- are not supported.");
-        const acmeSource = sources["*"] ?? sources.den;
-        if (acmeSource?.kind !== "sha") throw new Error("Daytona acme-web requires a pinned commit SHA.");
-        env.OPENWORK_EVAL_REF = acmeSource.sha;
+      if (PINNED_WEB_WORLDS.has(script.name) && place === "daytona") {
+        const computerPreview = script.name === "preview-workbot" && command.args.length === 2
+          && command.args[0] === "--computer-snapshot" && /^[a-z0-9][a-z0-9.-]{0,62}$/.test(command.args[1]);
+        if (command.args.length > 0 && !computerPreview) throw new Error(`Daytona ${script.name} uses --source to select a ref; preview-workbot also accepts -- --computer-snapshot <published-name>.`);
+        const webSource = sources["*"] ?? sources.den;
+        if (webSource?.kind !== "sha") throw new Error(`Daytona ${script.name} requires a pinned commit SHA.`);
+        env.OPENWORK_EVAL_REF = webSource.sha;
       }
-      if (place === "daytona" && script.name !== "app-web" && !preview && script.name !== "acme-web") {
+      if (place === "daytona" && script.name !== "preview-app-web" && !preview && !PINNED_WEB_WORLDS.has(script.name)) {
         const pinned = process.env.OPENWORK_EVAL_REF?.trim() || process.env.GITHUB_SHA?.trim() || await resolveRef("dev");
         if (!/^[0-9a-f]{40}$/.test(pinned)) throw new Error("Daytona world source must be a full reviewed, pushed commit SHA.");
         env.OPENWORK_EVAL_REF = pinned;
       }
-      if (preview && Object.keys(sources).length > 0) env[SOURCES_ENV] = JSON.stringify(sources);
+      if ((preview || evidence) && Object.keys(sources).length > 0) env[SOURCES_ENV] = JSON.stringify(sources);
       if (preview && seeds.length > 0) env[SEEDS_ENV] = JSON.stringify(seeds);
       const sourceHash = place === "local" ? await computeLocalSourceHash(options.cwd) : undefined;
-      // Keep existing placement-only receipts adoptable when --os was omitted.
       const targetIdentity = command.os === undefined && !process.env[OS_ENV] ? place : formatTarget(target);
       const invocationHash = computeInvocationHash(recipeHash, scriptArgs, targetIdentity, env, sourceHash);
       const snapshotDirectory = scriptWorldSnapshotDirectory(options.cwd);
@@ -638,6 +870,18 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
         print(`World ${JSON.stringify(stagedName)} is running but its ${reason}; run pnpm world down ${script.name}${stage ? ` --stage ${stage}` : ""} first.`);
         return 1;
       }
+      const [preflight, notes] = await Promise.all([
+        runPreflight(checksForPlace([nodeCheck(), ...(options.preflight ?? [])], place), undefined, {
+          place,
+          command: worldCommandLine(argv),
+        }),
+        place === "local" ? Promise.resolve([]) : sourceNotes(options, sources, env.OPENWORK_EVAL_REF, pinnedDev),
+      ]);
+      const unmet = unmetRequirements(preflight);
+      if (unmet.length > 0) {
+        for (const line of [...unmetRequirementLines(script.name, target, unmet), ...notes]) print(line);
+        return 1;
+      }
       if (state.kind === "orphaned") {
         await reapAndReport(worldLedgerPath, stagedName, script.name, stage, false, print, options);
         await rm(snapshotPath, { force: true });
@@ -648,7 +892,6 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       const logPath = scriptWorldLogPath(snapshotDirectory, stagedName);
       const eventPath = eventsPath(snapshotDirectory, stagedName);
       await rm(eventPath, { force: true });
-      const preflight = await runPreflight([nodeCheck(), ...(options.preflight ?? [])]);
       const { view, mode } = createCliView(options, { plain: command.plain });
       view.header({
         name: stagedName,
@@ -657,6 +900,7 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
         receipt: snapshotPath,
         ...(command.detach || mode === "tty" ? { log: logPath } : {}),
         preflight,
+        notes,
       });
       const startedAt = Date.now();
       const rendered = { count: 0 };
@@ -713,6 +957,7 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
           recipeHash,
           invocationHash,
           env,
+          selectedEnvKeys: command.env ?? [],
           place,
           os: target.os,
           print,
@@ -731,6 +976,7 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
           lastLog: await readLastLogLines(logPath, 40),
           logPath,
           hint: messageText(error),
+          hints: diagnoseFailure(options, messageText(error), ...await readLastLogLines(logPath, 200)),
         });
         view.stop();
         throw error;
@@ -749,6 +995,7 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
           elapsedMs: Date.now() - startedAt,
           lastLog: await readLastLogLines(logPath, 40),
           logPath,
+          hints: diagnoseFailure(options, ...await readLastLogLines(logPath, 200)),
         });
       } else if (!command.detach) {
         view.stop();
@@ -837,23 +1084,22 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
   }
   if (command.kind === "outputs") {
     const snapshotDirectory = scriptWorldSnapshotDirectory(options.cwd);
+    const missing = (name: string, candidates?: string[]): number => {
+      if (command.json) print(JSON.stringify({ name, exists: false, ...(candidates ? { candidates } : {}) }));
+      else if (!candidates) print(`World receipt ${JSON.stringify(name)} does not exist.`);
+      return 1;
+    };
     const candidate = await stagedReceiptCandidate(
       snapshotDirectory,
       command.name,
       command.stage,
-      print,
+      command.json ? () => {} : print,
     );
-    if (candidate.kind !== "found") {
-      if (candidate.kind === "multiple") return 1;
-      print(`World receipt ${JSON.stringify(receiptName(command.name, command.stage))} does not exist.`);
-      return 1;
-    }
+    if (candidate.kind === "multiple") return missing(command.name, candidate.candidates);
+    if (candidate.kind === "missing") return missing(receiptName(command.name, command.stage));
     try {
       const snapshot = await readScriptWorldSnapshot(candidate.path);
-      if (!snapshot) {
-        print(`World receipt ${JSON.stringify(candidate.stagedName)} does not exist.`);
-        return 1;
-      }
+      if (!snapshot) return missing(candidate.stagedName);
       const outputMeta = snapshot.outputMeta ?? {};
       if (!command.json) {
         for (const line of formatOutputLines(snapshot.outputs, outputMeta, { reveal: command.reveal === true })) {
@@ -879,6 +1125,7 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       }
       print(JSON.stringify({
         name: candidate.stagedName,
+        exists: true,
         ...(snapshot.stage === undefined ? {} : { stage: snapshot.stage }),
         ...(snapshot.place === undefined ? {} : { place: snapshot.place }),
         ...(snapshot.os === undefined ? {} : { os: snapshot.os }),
@@ -895,11 +1142,63 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
     try {
       const script = await resolveWorldScript(command.source, options);
       const stage = resolveStage(process.env, command.stage);
+      const target = resolveTarget({
+        provider: command.place ?? process.env[PLACE_ENV],
+        os: command.os ?? process.env[OS_ENV],
+      });
+      assertWorldSupport(script.name, await readWorldSupport(script.path), target);
       const recipeHash = await computeRecipeHash(script.path);
       const snapshotDirectory = scriptWorldSnapshotDirectory(options.cwd);
       const stagedName = receiptName(script.name, stage);
       const snapshotPath = scriptWorldSnapshotPath(snapshotDirectory, stagedName);
       const state = await classifyScriptReceipt(snapshotPath, recipeHash);
+      const guideTarget = WORLD_GUIDES[script.name]?.targets.find((entry) => targetMatches(entry.target, target));
+      const [requirements, source] = await Promise.all([
+        runPreflight(
+          checksForPlace(options.preflight ?? [], target.provider).filter((check) => check.blocking === true),
+          undefined,
+          { place: target.provider },
+        ),
+        target.provider !== "local" && guideTarget?.defaultSource === DEFAULT_DEV_SOURCE
+          ? defaultDevSource(options)
+          : Promise.resolve<DefaultSource>({ lines: [] }),
+      ]);
+      const unmet = unmetRequirements(requirements);
+      const worldLedgerPath = ledgerPath(snapshotDirectory, stagedName);
+      const entries = await pathExists(worldLedgerPath) ? await readLedger(worldLedgerPath) : [];
+      const leaked = entries.filter((entry) => entry.retain !== true).length;
+      const retained = entries.filter((entry) => entry.retain === true).length;
+      if (command.json) {
+        print(JSON.stringify({
+          name: stagedName,
+          ...(stage === undefined ? {} : { stage }),
+          target: formatTarget(target),
+          state: state.kind,
+          receipt: snapshotPath,
+          ready: unmet.length === 0,
+          requirements: requirements.map((result) => ({
+            id: result.id,
+            label: result.label,
+            ok: result.ok,
+            ...(result.detail === undefined ? {} : { detail: result.detail }),
+            ...(result.hint === undefined ? {} : { fix: result.hint }),
+            ...(result.warning ? { warning: true } : {}),
+            ...(result.timedOut ? { timedOut: true } : {}),
+          })),
+          ...(source.commit ? {
+            source: {
+              sha: source.commit.sha,
+              ref: "origin/dev",
+              ...(source.commit.subject ? { subject: source.commit.subject } : {}),
+              ...(source.commit.recipeDrift ? { recipeDrift: source.commit.recipeDrift.length } : {}),
+            },
+          } : {}),
+          ...(source.lines.length > 1 ? { notes: source.lines.slice(1) } : {}),
+          ...(leaked > 0 && (state.kind === "create" || state.kind === "orphaned") ? { leaked } : {}),
+          ...(retained > 0 ? { retained } : {}),
+        }));
+        return unmet.length === 0 ? 0 : 1;
+      }
       const labels = {
         create: "+ create",
         running: state.kind === "running" && state.snapshot.invocationHash !== undefined ? "• running (invocation unverified)" : "• running (attachable)",
@@ -912,18 +1211,25 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       const label = labels[state.kind];
       print(color ? `${styleText(planSymbolColor(state.kind), label[0] ?? "")} ${label.slice(2)}` : label);
       print(`receipt  ${snapshotPath}`);
-      if (state.kind !== "create") printOutputs(state.snapshot, print);
-      const worldLedgerPath = ledgerPath(snapshotDirectory, stagedName);
-      if (await pathExists(worldLedgerPath)) {
-        const entries = await readLedger(worldLedgerPath);
-        const leaked = entries.filter((entry) => entry.retain !== true).length;
-        const retained = entries.filter((entry) => entry.retain === true).length;
-        if (leaked > 0 && (state.kind === "create" || state.kind === "orphaned")) {
-          print(`leaked  ${leaked} resources`);
+      if (command.place !== undefined || command.os !== undefined || requirements.length > 0) print(`target  ${formatTarget(target)}`);
+      if (requirements.length > 0) {
+        print(`requires  ${requirements.map((result) => `${result.label} ${preflightSymbol(result)}`).join("  ")}`);
+        for (const result of requirements) {
+          const symbol = preflightSymbol(result);
+          if (symbol === "✔") {
+            if (result.detail) print(`  ${result.label}: ${result.detail}`);
+            continue;
+          }
+          print(`  ${symbol} ${result.label}: ${result.detail ?? "not ready"}${result.timedOut ? " (not blocking)" : ""}`);
+          if (result.hint) print(`    fix: ${result.hint}`);
         }
-        if (retained > 0) print(`retained  ${retained} resources`);
       }
-      return 0;
+      for (const line of source.lines) print(line);
+      if (state.kind !== "create") printOutputs(state.snapshot, print);
+      if (leaked > 0 && (state.kind === "create" || state.kind === "orphaned")) print(`leaked  ${leaked} resources`);
+      if (retained > 0) print(`retained  ${retained} resources`);
+      if (unmet.length > 0) print(`${script.name} cannot start on ${formatTarget(target)} until ${unmet.length === 1 ? "this requirement is" : "these requirements are"} met.`);
+      return unmet.length === 0 ? 0 : 1;
     } catch (error) {
       print(messageText(error));
       return 1;
@@ -1004,8 +1310,15 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
   }
   if (command.kind === "list") {
     const discovered = await discoverWorlds(options.worldsDirectory);
-    print(`World scripts: ${(await Promise.all(discovered.map(async (world) => `${world.name} (${displayWorldPath(world.path, options.cwd)}, script; ${supportedTargetDescription(await readWorldSupport(world.path))})`))).join(", ") || "(none)"}`);
-    let count = 0;
+    const worlds = await Promise.all(discovered.map(async (world) => ({
+      name: world.name,
+      path: displayWorldPath(world.path, options.cwd),
+      supportedTargets: await readWorldSupport(world.path),
+      summary: await readWorldSummary(world.path).catch(() => undefined),
+    })));
+    type Listed = { name: string; createdAt?: string; pid?: number; alive?: boolean; stage?: string; place?: string; os?: string; leaked: number; retained: number };
+    const receipts: Listed[] = [];
+    const warnings: string[] = [];
     const receiptsDirectory = scriptWorldSnapshotDirectory(options.cwd);
     const receiptNames = new Set<string>();
     for (const path of await new WorldStateStore(receiptsDirectory).list()) {
@@ -1014,17 +1327,20 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       try {
         const receipt = await readScriptWorldSnapshot(path);
         if (!receipt) continue;
-        const alive = isProcessAlive(receipt.pid);
         const entries = await readLedger(ledgerPath(receiptsDirectory, receiptFileName));
-        const leaked = entries.filter((entry) => entry.retain !== true).length;
-        const retained = entries.filter((entry) => entry.retain === true).length;
-        let line = `${receipt.name}  ${receipt.createdAt}  script  ${alive ? "alive" : `dead(pid ${receipt.pid})`}${receipt.place ? `  place ${receipt.place}${receipt.os ? `/${receipt.os}` : ""}` : ""}`;
-        if (!alive && leaked > 0) line += `  leaked ${leaked}`;
-        if (retained > 0) line += `  retained ${retained}`;
-        print(line);
-        count += 1;
+        receipts.push({
+          name: receipt.name,
+          createdAt: receipt.createdAt,
+          pid: receipt.pid,
+          alive: isProcessAlive(receipt.pid),
+          ...(receipt.stage === undefined ? {} : { stage: receipt.stage }),
+          ...(receipt.place === undefined ? {} : { place: receipt.place }),
+          ...(receipt.os === undefined ? {} : { os: receipt.os }),
+          leaked: entries.filter((entry) => entry.retain !== true).length,
+          retained: entries.filter((entry) => entry.retain === true).length,
+        });
       } catch (error) {
-        print(`Warning: skipped ${displayWorldPath(path, options.cwd)}: ${messageText(error)}`);
+        warnings.push(`skipped ${displayWorldPath(path, options.cwd)}: ${messageText(error)}`);
       }
     }
     for (const stagedName of await ledgerWorldNames(receiptsDirectory)) {
@@ -1034,15 +1350,43 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
         const leaked = entries.filter((entry) => entry.retain !== true).length;
         const retained = entries.filter((entry) => entry.retain === true).length;
         if (leaked === 0 && retained === 0) continue;
-        let line = `${stagedName}  -  script  down`;
-        if (retained > 0) line += `  retained ${retained}`;
-        if (leaked > 0) line += `  leaked ${leaked}`;
-        print(line);
-        count += 1;
+        receipts.push({ name: stagedName, leaked, retained });
       } catch (error) {
-        const path = ledgerPath(receiptsDirectory, stagedName);
-        print(`Warning: skipped ${displayWorldPath(path, options.cwd)}: ${messageText(error)}`);
+        warnings.push(`skipped ${displayWorldPath(ledgerPath(receiptsDirectory, stagedName), options.cwd)}: ${messageText(error)}`);
       }
+    }
+    if (command.json) {
+      print(JSON.stringify({
+        worlds: worlds.map((world) => ({
+          name: world.name,
+          path: world.path,
+          supportedTargets: world.supportedTargets ?? null,
+          ...(world.summary === undefined ? {} : { summary: world.summary }),
+        })),
+        receipts: receipts.map((receipt) => ({
+          ...receipt,
+          state: receipt.alive === undefined ? "down" : receipt.alive ? "alive" : "dead",
+        })),
+        ...(warnings.length > 0 ? { warnings } : {}),
+      }));
+      return 0;
+    }
+    print(`World scripts: ${worlds.map((world) => `${world.name} (${world.path}, script; ${supportedTargetDescription(world.supportedTargets)})`).join(", ") || "(none)"}`);
+    let count = 0;
+    for (const warning of warnings) print(`Warning: ${warning}`);
+    for (const receipt of receipts) {
+      let line: string;
+      if (receipt.alive === undefined) {
+        line = `${receipt.name}  -  script  down`;
+        if (receipt.retained > 0) line += `  retained ${receipt.retained}`;
+        if (receipt.leaked > 0) line += `  leaked ${receipt.leaked}`;
+      } else {
+        line = `${receipt.name}  ${receipt.createdAt}  script  ${receipt.alive ? "alive" : `dead(pid ${receipt.pid})`}${receipt.place ? `  place ${receipt.place}${receipt.os ? `/${receipt.os}` : ""}` : ""}`;
+        if (!receipt.alive && receipt.leaked > 0) line += `  leaked ${receipt.leaked}`;
+        if (receipt.retained > 0) line += `  retained ${receipt.retained}`;
+      }
+      print(line);
+      count += 1;
     }
     if (count === 0) print("No script world receipts.");
     return 0;

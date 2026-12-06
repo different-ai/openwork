@@ -1,7 +1,10 @@
 import { peopleMemberCondition } from "./setup-agent-members.js"
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, asc, eq, gte, lt, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import {
+  AuthUserTable,
   InferenceKeyTable,
+  InferenceFreeUsageBucketTable,
+  InferenceFreeUsageTable,
   InferenceOrgLimitPolicyTable,
   InferenceOrgUpstreamProviderKeyTable,
   InferenceOrgUsageBucketTable,
@@ -23,15 +26,22 @@ import {
   INFERENCE_RESET_STRATEGY_BY_WINDOW_TYPE,
   INFERENCE_TIER_LIMITS,
   INFERENCE_WINDOW_DURATIONS_MS,
+  freeInferenceAccess, freeInferenceWindow, freeInferenceOrganizationAllowed, freeInferenceDefaultPinned, managedModelCatalog,
+  INFERENCE_USAGE_CONVERSION_FACTOR,
+  type InferenceAccess, type FreeInferenceProviderSummary,
   INFERENCE_WINDOW_TYPES,
 } from "@openwork/types/den/inference"
 import type { InferenceOrganizationMetadata, InferenceTier, InferenceWindowType } from "@openwork/types/den/inference"
 import { assertManagedModelsAllowed, ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
 import { db } from "./db.js"
 import { env } from "./env.js"
-import { assertOrganizationManagedModelsAllowed, updateOrganizationMetadata } from "./organization-metadata.js"
+import { assertOrganizationManagedModelsAllowed, readOrganizationMetadataColumn, updateOrganizationMetadata } from "./organization-metadata.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
 import { revokeMemberGatewayCredentials } from "./llm/inference-provider-lifecycle.js"
+import { freeInferenceDigest } from "@openwork-ee/utils/free-inference-digest"
+import { MEMBER_FREE_STATUS_PATH } from "@openwork/free-auto"
+import { calculateDesktopPolicyForOrgMember } from "./desktop-policies.js"
+import { sandboxFreeAutoStopped } from "@openwork-ee/den-db"
 
 type OrgId = typeof OrganizationTable.$inferSelect.id
 type MemberId = typeof MemberTable.$inferSelect.id
@@ -40,7 +50,127 @@ const OPENWORK_PROVIDER_ID = "openwork"
 const OPENROUTER_PROVIDER = "openrouter"
 const OPENROUTER_KEYS_URL = "https://openrouter.ai/api/v1/keys"
 
-// Read/repair surfaces omit only managed Models when policy cannot allow them.
+type FreeMemberInput = { organizationId: OrgId; memberId: MemberId; userId: NonNullable<typeof MemberTable.$inferSelect.userId> }
+const freeHash = freeInferenceDigest
+type Database = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+async function freeAutoPolicyRefusal(input: Pick<FreeMemberInput, "organizationId" | "memberId">): Promise<"free_not_offered" | "free_sandbox_ended" | null> {
+  const policy = await calculateDesktopPolicyForOrgMember({ organizationId: input.organizationId, orgMemberId: input.memberId })
+  if (policy.allowZenModel === false) return "free_not_offered"
+  return await sandboxFreeAutoStopped(db, input.organizationId) ? "free_sandbox_ended" : null
+}
+
+export async function getMemberInferenceAccess(input: FreeMemberInput): Promise<InferenceAccess> {
+  let defaultPinned: boolean | undefined
+  const unavailable = (reason: "not_eligible" | "admin_disabled" | "accounting_unavailable") => ({
+    ...freeInferenceAccess({ config: env.inferenceFree, reason }), defaultPinned, usedUsd: null, remainingUsd: null,
+  })
+  try {
+    const [row] = await db.select({ metadata: OrganizationTable.metadata, nowMs: sql<number>`unix_timestamp(current_timestamp(3)) * 1000` })
+      .from(MemberTable).innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
+      .where(and(eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, input.organizationId),
+        eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt))).limit(1)
+    if (!row) return unavailable("not_eligible")
+    defaultPinned = freeInferenceDefaultPinned(row.metadata)
+    assertManagedModelsAllowed(row.metadata)
+    if (!freeInferenceOrganizationAllowed(row.metadata)) return unavailable("admin_disabled")
+    const now = new Date(Number(row.nowMs))
+    if (!env.inferenceFree.enabled) return { ...freeInferenceAccess({ config: env.inferenceFree, now, reason: "free_disabled" }), defaultPinned }
+    const refusal = await freeAutoPolicyRefusal(input)
+    if (refusal === "free_sandbox_ended") return { ...unavailable("admin_disabled"), reasonDetail: refusal }
+    if (refusal) return unavailable("admin_disabled")
+    const identity = freeHash("member", input.userId)
+    const [bucket] = await db.select({ used_amount: InferenceFreeUsageBucketTable.used_amount }).from(InferenceFreeUsageBucketTable).where(and(
+      eq(InferenceFreeUsageBucketTable.identity_hash, identity), eq(InferenceFreeUsageBucketTable.window_start_at, freeInferenceWindow(now).start))).limit(1)
+    return { ...freeInferenceAccess({ config: env.inferenceFree, now, bucket }), defaultPinned }
+  } catch (error) {
+    return unavailable(error instanceof ManagedModelsPolicyError && error.code === "managed_models_disabled_for_dpa" ? "admin_disabled" : "accounting_unavailable")
+  }
+}
+
+export async function getFreeInferenceProviderSummary(organizationId: OrgId): Promise<FreeInferenceProviderSummary> {
+  const [organization] = await db.select({ metadata: OrganizationTable.metadata, nowMs: sql<number>`unix_timestamp(current_timestamp(3)) * 1000` })
+    .from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1)
+  if (!organization) throw new ManagedModelsPolicyError("managed_models_policy_unavailable")
+  const now = new Date(Number(organization.nowMs))
+  if (!Number.isFinite(now.getTime())) throw new Error("free_accounting_unavailable")
+  const window = freeInferenceWindow(now)
+  const members = await db.select({ userId: MemberTable.userId }).from(MemberTable)
+    .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
+    .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt), isNotNull(MemberTable.userId)))
+  const identities = [...new Set(members.flatMap((member) => member.userId ? [freeHash("member", member.userId)] : []))]
+  let reason: InferenceAccess["reason"] = env.inferenceFree.enabled ? null : "free_disabled"
+  try { assertManagedModelsAllowed(organization.metadata) } catch (error) {
+    if (!(error instanceof ManagedModelsPolicyError) || error.code !== "managed_models_disabled_for_dpa") throw error
+    reason = "admin_disabled"
+  }
+  if (!freeInferenceOrganizationAllowed(organization.metadata)) reason = "admin_disabled"
+  const trialEnded = reason === null && await sandboxFreeAutoStopped(db, organizationId)
+  if (trialEnded) reason = "admin_disabled"
+  const summary: FreeInferenceProviderSummary = {
+    state: reason ? "disabled" : "available", reason,
+    ...(trialEnded ? { reasonDetail: "free_sandbox_ended" } : {}),
+    defaultPinned: freeInferenceDefaultPinned(organization.metadata),
+    modelGroup: { id: "free", name: "Free" }, catalog: managedModelCatalog(),
+    allowance: { usageScope: "organization", allowanceScope: "person", windowStartAt: window.start.toISOString(), resetsAt: window.end.toISOString(),
+      weeklyLimitUsd: env.inferenceFree.weeklyBudgetUsd, joinedMembers: identities.length, eligibleMembers: reason ? 0 : identities.length,
+      exhaustedMembers: null, usedUsd: null, requestCount: null },
+  }
+  if (reason) return summary
+  const buckets = identities.length ? await db.select({ identity_hash: InferenceFreeUsageBucketTable.identity_hash, used_amount: InferenceFreeUsageBucketTable.used_amount })
+    .from(InferenceFreeUsageBucketTable).where(and(inArray(InferenceFreeUsageBucketTable.identity_hash, identities),
+      eq(InferenceFreeUsageBucketTable.window_start_at, window.start))) : []
+  const [usage] = await db.select({
+    usedAmount: sql<number | string>`coalesce(sum(${InferenceFreeUsageTable.amount}), 0)`,
+    requestCount: sql<number | string>`count(*)`,
+  }).from(InferenceFreeUsageTable)
+    .where(and(eq(InferenceFreeUsageTable.organization_id, organizationId),
+      gte(InferenceFreeUsageTable.created_at, window.start), lt(InferenceFreeUsageTable.created_at, window.end)))
+  const bucketsByIdentity = new Map(buckets.map((bucket) => [bucket.identity_hash, bucket]))
+  const accesses = identities.map((identity) => freeInferenceAccess({ config: env.inferenceFree, now, bucket: bucketsByIdentity.get(identity) }))
+  if (!usage || accesses.some((access) => access.reason === "accounting_unavailable")
+    || Object.values(usage).some((amount) => !Number.isSafeInteger(Number(amount)) || Number(amount) < 0)) {
+    return { ...summary, state: "unavailable", reason: "accounting_unavailable" }
+  }
+  return { ...summary, allowance: { ...summary.allowance,
+    exhaustedMembers: accesses.filter((access) => access.kind === "exhausted").length,
+    usedUsd: Number(usage.usedAmount) / INFERENCE_USAGE_CONVERSION_FACTOR,
+    requestCount: Number(usage.requestCount),
+  } }
+}
+
+export type FreeCredentialRefusal = "free_disabled" | "free_not_offered" | "free_sandbox_ended" | "not_eligible"
+
+export async function issueMemberFreeInferenceCredential(input: FreeMemberInput): Promise<{ credential: { apiKey: string; keyId: string; baseURL: string; statusURL: string; modelID: string } } | { refusal: FreeCredentialRefusal }> {
+  if (!env.inferenceFree.enabled) return { refusal: "free_disabled" }
+  const refusal = await freeAutoPolicyRefusal(input)
+  if (refusal) return { refusal }
+  const result = await db.transaction(async (tx): Promise<{ apiKey: string; keyId: string } | { refusal: FreeCredentialRefusal }> => {
+    const [organization] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+      .where(eq(OrganizationTable.id, input.organizationId)).limit(1).for("update")
+    if (!organization) return { refusal: "not_eligible" }
+    assertManagedModelsAllowed(organization.metadata)
+    if (!freeInferenceOrganizationAllowed(organization.metadata)) return { refusal: "free_not_offered" }
+    const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable).where(and(eq(MemberTable.id, input.memberId),
+      eq(MemberTable.organizationId, input.organizationId), eq(MemberTable.userId, input.userId), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt))).limit(1).for("update")
+    if (!member) return { refusal: "not_eligible" }
+    const existing = await findActiveMemberInferenceKey(input, tx)
+    if (existing?.encryptedKey && (await inferenceBearerKeyLookupDigests(inferenceBearerKey(existing.encryptedKey))).includes(existing.keyHash)) return { apiKey: existing.encryptedKey, keyId: existing.id }
+    if (existing) await tx.update(InferenceKeyTable).set({ status: "revoked", revoked_at: new Date() })
+      .where(and(eq(InferenceKeyTable.org_membership_id, input.memberId), eq(InferenceKeyTable.status, "active")))
+    const created = await createMemberInferenceKey(tx, input)
+    return { apiKey: created.value, keyId: created.id }
+  })
+  if ("refusal" in result) return result
+  const base = env.modelsPublicBaseUrl.replace(/\/+$/, "")
+  return { credential: { apiKey: result.apiKey, keyId: result.keyId, baseURL: `${base}/api/v1`, statusURL: `${base}${MEMBER_FREE_STATUS_PATH}`, modelID: env.inferenceFree.modelID } }
+}
+
+export async function ensureMemberFreeInferenceCredential(input: FreeMemberInput) {
+  const result = await issueMemberFreeInferenceCredential(input)
+  return "credential" in result ? result.credential : null
+}
+
 export async function organizationAllowsManagedModels(organizationId: OrgId): Promise<boolean> {
   try {
     await assertOrganizationManagedModelsAllowed(organizationId)
@@ -56,7 +186,6 @@ async function withManagedModelsAdmission(
   provision: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>,
 ) {
   await db.transaction(async (tx) => {
-    // Serialize admission with metadata marking; never do external I/O in this lock.
     const [organization] = await tx
       .select({ metadata: OrganizationTable.metadata })
       .from(OrganizationTable)
@@ -179,8 +308,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 async function createMemberInferenceKey(tx: Tx, input: { organizationId: OrgId; memberId: MemberId }) {
   const key = createInferenceBearerKey()
+  const id = createDenTypeId("inferenceKey")
   await tx.insert(InferenceKeyTable).values({
-    id: createDenTypeId("inferenceKey"),
+    id,
     organization_id: input.organizationId,
     org_membership_id: input.memberId,
     name: "OpenWork Models",
@@ -189,7 +319,7 @@ async function createMemberInferenceKey(tx: Tx, input: { organizationId: OrgId; 
     encrypted_key: key.value,
     status: "active",
   })
-  return key
+  return { ...key, id }
 }
 
 async function findActiveMemberInferenceKey(input: { organizationId: OrgId; memberId: MemberId }, database: Tx | typeof db = db) {
@@ -220,20 +350,12 @@ async function findOpenWorkLlmProviderApiKey(tx: Tx, input: { organizationId: Or
   return apiKey || null
 }
 
-/**
- * Return a tier-entitled member's Models-only `ow_inf_` key.
- *
- * Legacy rows minted before `encrypted_key` existed only carried the raw
- * value on the synthetic OpenWork Models provider row; when that row is still
- * present its value is backfilled, otherwise the key is rotated.
- */
 export async function ensureMemberInferenceKey(input: { organizationId: OrgId; memberId: MemberId }): Promise<string> {
   return db.transaction(async (tx) => {
     const [organization] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
       .where(eq(OrganizationTable.id, input.organizationId)).for("update")
     if (!readInferenceMetadata(organization?.metadata ?? null)) throw new Error("inference_not_enabled")
     assertManagedModelsAllowed(organization?.metadata)
-    // Lock a stable row even when no key exists. Removal takes this same lock.
     const [member] = await tx.select({ id: MemberTable.id, userId: MemberTable.userId }).from(MemberTable)
       .where(and(eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, input.organizationId), isNull(MemberTable.removedAt)))
       .for("update")
@@ -329,21 +451,14 @@ async function memberHasOpenWorkInferenceAccess(input: { organizationId: OrgId; 
   return Boolean(provider && key?.encryptedKey && provider.apiKey === key.encryptedKey)
 }
 
-/**
- * Re-provision this member's OpenWork Models key + LLM provider when the org
- * has inference enabled but the member row was deleted or never created.
- * Safe to call from member-facing list endpoints (self-heal).
- */
 export async function repairMemberInferenceAccessIfNeeded(input: {
   organizationId: OrgId
   memberId: MemberId
-}): Promise<boolean> {
+}, options: { primary?: boolean } = {}): Promise<boolean> {
   if (!await organizationAllowsManagedModels(input.organizationId)) return false
-  const [organization] = await db
-    .select({ metadata: OrganizationTable.metadata })
-    .from(OrganizationTable)
-    .where(eq(OrganizationTable.id, input.organizationId))
-    .limit(1)
+  const organization = options.primary
+    ? (await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, input.organizationId)).limit(1))[0] ?? null
+    : await readOrganizationMetadataColumn(input.organizationId)
 
   const inference = readInferenceMetadata(organization?.metadata ?? null)
   if (!inference) {
@@ -365,7 +480,7 @@ export async function repairMemberInferenceAccessIfNeeded(input: {
 
 export async function syncInferenceForOrganizationMembers(input: { organizationId: OrgId }) {
   if (!await organizationAllowsManagedModels(input.organizationId)) return
-  const [organization] = await db
+  const [organization] = await db.$primary
     .select({ metadata: OrganizationTable.metadata })
     .from(OrganizationTable)
     .where(eq(OrganizationTable.id, input.organizationId))
@@ -383,7 +498,7 @@ export async function syncInferenceForOrganizationMembers(input: { organizationI
     await repairMemberInferenceAccessIfNeeded({
       organizationId: input.organizationId,
       memberId: member.id,
-    })
+    }, { primary: true })
   }
 }
 
@@ -397,9 +512,8 @@ export async function syncInferenceAfterMemberChange(input: {
     await revokeMemberGatewayCredentials(input)
     await deleteOpenWorkProviders({ organizationId: input.organizationId, memberId: input.memberId })
   } else {
-    const [member] = await db.select({ userId: MemberTable.userId }).from(MemberTable)
+    const [member] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable)
       .where(and(eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, input.organizationId), isNull(MemberTable.removedAt)))
-    // Invitations reserve an unbound member row; issuance happens when the user joins.
     if (!member?.userId) return
     await ensureMemberGatewayKey(input)
   }
@@ -578,7 +692,7 @@ async function deleteOpenRouterOrgApiKey(externalKeyHash: string) {
 }
 
 async function revokeOrgUpstreamProviderKeys(organizationId: OrgId) {
-  const rows = await db
+  const rows = await db.$primary
     .select({
       id: InferenceOrgUpstreamProviderKeyTable.id,
       externalKeyHash: InferenceOrgUpstreamProviderKeyTable.external_key_hash,
@@ -606,7 +720,7 @@ async function revokeOrgUpstreamProviderKeys(organizationId: OrgId) {
 
 async function ensureOrgUpstreamProviderKey(organizationId: OrgId) {
   await assertOrganizationManagedModelsAllowed(organizationId)
-  const [existing] = await db
+  const [existing] = await db.$primary
     .select({ id: InferenceOrgUpstreamProviderKeyTable.id })
     .from(InferenceOrgUpstreamProviderKeyTable)
     .where(and(
@@ -622,8 +736,6 @@ async function ensureOrgUpstreamProviderKey(organizationId: OrgId) {
 
   const openRouterKey = await createOpenRouterOrgApiKey({ organizationId })
 
-  // An already-transmitted external create cannot be rolled back atomically.
-  // If marking wins this lock, leave its unattached external key alone.
   await withManagedModelsAdmission(organizationId, async (tx) => {
     await tx
       .insert(InferenceOrgUpstreamProviderKeyTable)
@@ -651,8 +763,8 @@ async function ensureOrgUpstreamProviderKey(organizationId: OrgId) {
   })
 }
 
-async function getActiveUsageBuckets(organizationId: OrgId) {
-  const rows = await db
+async function getActiveUsageBuckets(organizationId: OrgId, database: typeof db | typeof db.$primary = db) {
+  const rows = await database
     .select({
       windowType: InferenceOrgLimitPolicyTable.window_type,
       windowStartAt: InferenceOrgUsageBucketTable.window_start_at,
@@ -667,7 +779,6 @@ async function getActiveUsageBuckets(organizationId: OrgId) {
     )
     .where(eq(InferenceOrgUsageBucketTable.organization_id, organizationId))
 
-  // Row order is unspecified without ORDER BY; keep status responses stable.
   rows.sort((left, right) => INFERENCE_WINDOW_TYPES.indexOf(left.windowType) - INFERENCE_WINDOW_TYPES.indexOf(right.windowType))
   return rows.map((row) => ({
     windowType: row.windowType,
@@ -678,17 +789,16 @@ async function getActiveUsageBuckets(organizationId: OrgId) {
   }))
 }
 
-export async function getInferenceStatus(organizationId: OrgId) {
+export async function getInferenceStatus(organizationId: OrgId, options: { primary?: boolean } = {}) {
+  const reader = options.primary ? db.$primary : db
   const managedModelsAllowed = await organizationAllowsManagedModels(organizationId)
-  const [organization] = await db
+  const [organization] = await reader
     .select({ metadata: OrganizationTable.metadata })
     .from(OrganizationTable)
     .where(eq(OrganizationTable.id, organizationId))
     .limit(1)
   const memberCount = await activeMemberCount(organizationId)
   const inference = managedModelsAllowed ? readInferenceMetadata(organization?.metadata ?? null) : null
-  // Admin status reads are a natural repair point: org can show ENABLED in Den
-  // while individual members are missing keys/providers after manual deletes.
   if (inference?.enabled === true) {
     try {
       const members = await listOrgMembers(organizationId)
@@ -696,13 +806,12 @@ export async function getInferenceStatus(organizationId: OrgId) {
         await repairMemberInferenceAccessIfNeeded({
           organizationId,
           memberId: member.id,
-        })
+        }, options)
       }
     } catch {
-      // Status should still return even if upstream key provisioning fails.
     }
   }
-  const buckets = inference?.enabled === true ? await getActiveUsageBuckets(organizationId) : []
+  const buckets = inference?.enabled === true ? await getActiveUsageBuckets(organizationId, reader) : []
   return {
     enabled: inference?.enabled === true,
     tier: inference?.tier ?? "tier1",
@@ -713,18 +822,25 @@ export async function getInferenceStatus(organizationId: OrgId) {
   }
 }
 
-export async function setInferenceEnabled(input: { organizationId: OrgId; enabled: boolean; tier?: InferenceTier }) {
+export async function allowFreeInferenceOffer(organizationId: OrgId) {
+  await updateOrganizationMetadata(organizationId, (metadata) => isRecord(metadata.inferenceFree) && metadata.inferenceFree.offerAllowed === false
+    ? { ...metadata, inferenceFree: { ...metadata.inferenceFree, offerAllowed: true } } : metadata)
+}
+
+export async function setInferenceEnabled(input: { organizationId: OrgId; enabled: boolean; tier?: InferenceTier; source?: "admin" }) {
   if (!input.enabled) {
     await db.transaction(async (tx) => {
       const [current] = await tx.select().from(OrganizationTable).where(eq(OrganizationTable.id, input.organizationId)).for("update")
       if (!current) return
-      await tx.update(OrganizationTable).set({ metadata: setInferenceMetadata(current.metadata, null) }).where(eq(OrganizationTable.id, input.organizationId))
+      const metadata = setInferenceMetadata(current.metadata, null)
+      if (input.source === "admin") metadata.inferenceFree = { ...(isRecord(metadata.inferenceFree) ? metadata.inferenceFree : {}), offerAllowed: false }
+      await tx.update(OrganizationTable).set({ metadata }).where(eq(OrganizationTable.id, input.organizationId))
       await tx.update(InferenceKeyTable).set({ status: "revoked", revoked_at: new Date() })
         .where(and(eq(InferenceKeyTable.organization_id, input.organizationId), eq(InferenceKeyTable.status, "active")))
     })
     await revokeOrgUpstreamProviderKeys(input.organizationId)
     await deleteOpenWorkProviders({ organizationId: input.organizationId })
-    return getInferenceStatus(input.organizationId)
+    return getInferenceStatus(input.organizationId, { primary: true })
   }
 
   await assertOrganizationManagedModelsAllowed(input.organizationId)
@@ -732,8 +848,10 @@ export async function setInferenceEnabled(input: { organizationId: OrgId; enable
   await updateOrganizationMetadata(input.organizationId, (metadata) => {
     assertManagedModelsAllowed(metadata)
     const tier = input.tier ?? readInferenceMetadata(metadata)?.tier ?? "tier1"
-    return setInferenceMetadata(metadata, { enabled: true, tier })
+    const next = setInferenceMetadata(metadata, { enabled: true, tier })
+    if (input.source === "admin") next.inferenceFree = { ...(isRecord(next.inferenceFree) ? next.inferenceFree : {}), offerAllowed: true }
+    return next
   })
   await syncInferenceForOrganizationMembers({ organizationId: input.organizationId })
-  return getInferenceStatus(input.organizationId)
+  return getInferenceStatus(input.organizationId, { primary: true })
 }

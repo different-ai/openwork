@@ -1,11 +1,4 @@
-/**
- * Minimal SQL executor used by den-db operational scripts (bootstrap and
- * schema repairs). Depending on the environment it wraps either a direct
- * mysql2 connection (DATABASE_URL) or the PlanetScale HTTP driver
- * (DATABASE_HOST / DATABASE_USERNAME / DATABASE_PASSWORD), and exposes the
- * two operations the scripts need: run a parameterized query and close.
- */
-
+import type { ConnectionOptions } from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 
 export type Executor = {
@@ -22,9 +15,9 @@ function toRecordRows(rows: unknown): Record<string, unknown>[] {
   return out
 }
 
-async function mysqlExecutor(databaseUrl: string): Promise<Executor> {
+export async function createMysqlExecutor(config: ConnectionOptions): Promise<Executor> {
   const mysql = await import("mysql2/promise")
-  const connection = await mysql.createConnection(parseMySqlConnectionConfig(databaseUrl))
+  const connection = await mysql.createConnection(config)
   return {
     async query(statement, args = []) {
       const [rows] = await connection.query(statement, args)
@@ -48,7 +41,7 @@ async function planetscaleExecutor(host: string, username: string, password: str
 
 export async function createExecutor(): Promise<Executor> {
   const databaseUrl = process.env.DATABASE_URL?.trim()
-  if (databaseUrl) return mysqlExecutor(databaseUrl)
+  if (databaseUrl) return createMysqlExecutor(parseMySqlConnectionConfig(databaseUrl))
 
   const host = process.env.DATABASE_HOST?.trim()
   const username = process.env.DATABASE_USERNAME?.trim()

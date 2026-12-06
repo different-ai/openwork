@@ -155,15 +155,62 @@ try {
   desktopDistribution = null;
 }
 
+let durableAnalyticsEnabled = false;
+ipcRenderer.on("openwork:analytics:mode", (_event, enabled) => {
+  durableAnalyticsEnabled = enabled === true;
+});
+
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },
+  analytics: {
+    launchId: ipcRenderer.sendSync("openwork:analytics:launch-id"),
+    configure(config) {
+      durableAnalyticsEnabled = ipcRenderer.sendSync("openwork:analytics:configure", config) === true;
+    },
+    enqueue(event, properties) {
+      return durableAnalyticsEnabled ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
+    },
+    flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },
+  },
+  sessionPins: {
+    read() { return ipcRenderer.sendSync("openwork:session-pins:read"); },
+    update(change) { return ipcRenderer.sendSync("openwork:session-pins:update", change); },
+  },
+  computer: {
+    // The agent needs computer use the chat does not have yet; null when answered.
+    onRequest(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:computer:request", handler);
+      return () => ipcRenderer.removeListener("openwork:computer:request", handler);
+    },
+  },
+  dictation: {
+    onEvent(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:dictation:event", handler);
+      return () => ipcRenderer.removeListener("openwork:dictation:event", handler);
+    },
+  },
   automationRunner: {
+    onRunLifecycle(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:automation-runner:lifecycle", handler);
+      return () => ipcRenderer.removeListener("openwork:automation-runner:lifecycle", handler);
+    },
     onCredentialRejected(callback) {
-      const handler = () => callback();
+      const handler = (_event, rejection) => callback(rejection);
       ipcRenderer.on(AUTOMATION_RUNNER_CREDENTIAL_REJECTED_EVENT, handler);
       return () => ipcRenderer.removeListener(AUTOMATION_RUNNER_CREDENTIAL_REJECTED_EVENT, handler);
+    },
+  },
+  remoteSessionAccess: {
+    get() {
+      return ipcRenderer.invoke("openwork:remote-session-access:get");
+    },
+    set(mode) {
+      return ipcRenderer.invoke("openwork:remote-session-access:set", mode);
     },
   },
   fileSystem: {
@@ -182,12 +229,6 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   system: {
     getArchitectureInfo() {
       return ipcRenderer.invoke("openwork:system:architecture");
-    },
-    getMicrophoneStatus() {
-      return ipcRenderer.invoke("openwork:system:microphoneStatus");
-    },
-    askMicrophoneAccess() {
-      return ipcRenderer.invoke("openwork:system:askMicrophoneAccess");
     },
   },
   migration: {
@@ -209,14 +250,6 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   dev: {
     evalRelaunch() {
       return ipcRenderer.invoke("openwork:desktop", "__evalRelaunch");
-    },
-  },
-  nuke: {
-    preview(options) {
-      return ipcRenderer.invoke("openwork:desktop", "nukeOpenworkAndOpencodeConfigPreview", options);
-    },
-    execute(options) {
-      return ipcRenderer.invoke("openwork:desktop", "nukeOpenworkAndOpencodeConfigAndExit", options);
     },
   },
   updater: {
@@ -246,6 +279,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   },
   recovery: {
     recordHealthy() {
+      ipcRenderer.send("openwork:analytics:ready");
       return ipcRenderer.invoke("openwork:recovery:recordHealthy");
     },
     list(policy) {
@@ -266,36 +300,36 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       ipcRenderer.on("openwork:browser:link-open-request", handler);
       return () => ipcRenderer.removeListener("openwork:browser:link-open-request", handler);
     },
-    show(bounds, sessionId) { return sendBrowserGeometry("openwork:browser:show", bounds, sessionId); },
+    show(bounds, sessionId, target) { return sendBrowserGeometry("openwork:browser:show", bounds, sessionId, target); },
     hide(options) {
       lastBrowserGeometry = null;
       return ipcRenderer.invoke("openwork:browser:hide", options);
     },
     openUrl(url, provider, options) { return ipcRenderer.invoke("openwork:browser:openUrl", url, provider, options); },
     setVisibleSession(sessionId) { return ipcRenderer.invoke("openwork:browser:setVisibleSession", sessionId); },
+    setPresentation(sessionId, mode) { return ipcRenderer.invoke("openwork:browser:presentation", { sessionId, mode }); },
+    focusWindow() { return ipcRenderer.invoke("openwork:browser:focusWindow"); },
+    claimDraftTabs(sessionId) { return ipcRenderer.invoke("openwork:browser:claimDraftTabs", sessionId); },
     navigate(url) { return ipcRenderer.invoke("openwork:browser:navigate", url); },
     back() { return ipcRenderer.invoke("openwork:browser:back"); },
     forward() { return ipcRenderer.invoke("openwork:browser:forward"); },
     reload() { return ipcRenderer.invoke("openwork:browser:reload"); },
-    setBounds(bounds) { return sendBrowserGeometry("openwork:browser:bounds", bounds); },
+    setBounds(bounds, target) { return sendBrowserGeometry("openwork:browser:bounds", bounds, target); },
     getState() { return ipcRenderer.invoke("openwork:browser:state"); },
     createTab(url, sessionId) { return ipcRenderer.invoke("openwork:browser:createTab", url, sessionId); },
     closeTab(tabId) { return ipcRenderer.invoke("openwork:browser:closeTab", tabId); },
     suspendTab(tabId) { return ipcRenderer.invoke("openwork:browser:suspendTab", tabId); },
     restoreTab(tabId, sessionId) { return ipcRenderer.invoke("openwork:browser:restoreTab", tabId, sessionId); },
     releaseTab(tabId, sessionId) { return ipcRenderer.invoke("openwork:browser:releaseTab", tabId, sessionId); },
-    closeAllTabs() { return ipcRenderer.invoke("openwork:browser:closeAllTabs"); },
     closeSessionTabs(sessionId) { return ipcRenderer.invoke("openwork:browser:closeSessionTabs", sessionId); },
     selectTab(tabId) { return ipcRenderer.invoke("openwork:browser:selectTab", tabId); },
     reorderTabs(tabIds) { return ipcRenderer.invoke("openwork:browser:reorderTabs", tabIds); },
-    approve(tabId, approvalId, allowed) { return ipcRenderer.invoke("openwork:browser:approve", tabId, approvalId, allowed); },
-    taskControl(tabId, action) { return ipcRenderer.invoke("openwork:browser:taskControl", tabId, action); },
-    listTabs() { return ipcRenderer.invoke("openwork:browser:listTabs"); },
-    listWebMcpTools(args) { return ipcRenderer.invoke("openwork:browser:webmcpListTools", args); },
-    executeWebMcpTool(args) { return ipcRenderer.invoke("openwork:browser:webmcpExecuteTool", args); },
     setProxy(proxy) { return ipcRenderer.invoke("openwork:browser:setProxy", proxy); },
-    getProxy() { return ipcRenderer.invoke("openwork:browser:getProxy"); },
     setControlEnabled(enabled) { return ipcRenderer.invoke("openwork:browser:setControlEnabled", enabled); },
+    setTabPageSize(tabId, key) { return ipcRenderer.invoke("openwork:browser:setTabPageSize", tabId, key); },
+    startAgentTurn(sessionId) { return ipcRenderer.invoke("openwork:browser:startAgentTurn", sessionId); },
+    endAgentTurn(sessionId) { return ipcRenderer.invoke("openwork:browser:endAgentTurn", sessionId); },
+    setAgentPermissionRules(rules) { return ipcRenderer.invoke("openwork:browser:setAgentPermissionRules", rules); },
     showTabContextMenu(tabId, point) { return ipcRenderer.invoke("openwork:browser:tabContextMenu", tabId, point); },
     destroy() {
       lastBrowserGeometry = null;
@@ -316,25 +350,11 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       ipcRenderer.on("openwork:browser:panel-closed", handler);
       return () => ipcRenderer.removeListener("openwork:browser:panel-closed", handler);
     },
-  },
-  browserLogins: {
-    disableForManagedContext() { return ipcRenderer.invoke("openwork:browser-logins:disableForManagedContext"); },
-    sources() { return ipcRenderer.invoke("openwork:browser-logins:sources"); },
-    preview(request) { return ipcRenderer.invoke("openwork:browser-logins:preview", request); },
-    configure(request) { return ipcRenderer.invoke("openwork:browser-logins:configure", request); },
-    state() { return ipcRenderer.invoke("openwork:browser-logins:state"); },
-    syncNow() { return ipcRenderer.invoke("openwork:browser-logins:syncNow"); },
-    pause() { return ipcRenderer.invoke("openwork:browser-logins:pause"); },
-    resume() { return ipcRenderer.invoke("openwork:browser-logins:resume"); },
-    stopSite(site) { return ipcRenderer.invoke("openwork:browser-logins:stopSite", site); },
-    disconnect(request) { return ipcRenderer.invoke("openwork:browser-logins:disconnect", request); },
-    signedInSites() { return ipcRenderer.invoke("openwork:browser-logins:signedIn"); },
-    forgetSite(site) { return ipcRenderer.invoke("openwork:browser-logins:forgetSite", site); },
-    forgetAll() { return ipcRenderer.invoke("openwork:browser-logins:forgetAll"); },
-    ...(process.env.OPENWORK_EVAL_BROWSER_LOGIN_SYNC === "1" ? {
-      writeTestStore(request) { return ipcRenderer.invoke("openwork:browser-logins:writeTestStore", request); },
-      testWitnessUrl() { return ipcRenderer.invoke("openwork:browser-logins:testWitnessUrl"); },
-    } : {}),
+    onPresentationExit(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:browser:presentation-exit", handler);
+      return () => ipcRenderer.removeListener("openwork:browser:presentation-exit", handler);
+    },
   },
   // Development-only observation of native popup menus; main registers no handler otherwise.
   ...(process.env.OPENWORK_DEV_MODE === "1" ? {
@@ -365,6 +385,8 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     distribution: desktopDistribution,
     initialDeepLinks: [],
     platform: normalizePlatform(process.platform),
+    arch: process.arch,
+    isPackaged: ipcRenderer.sendSync("openwork:app-packaged-sync") === true,
     version: process.versions.electron,
     evalFatalBootstrapFailure: process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE ?? null,
   },

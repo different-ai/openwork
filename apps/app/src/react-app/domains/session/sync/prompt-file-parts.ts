@@ -2,6 +2,7 @@ import type { FilePartInput } from "@opencode-ai/sdk/v2/client";
 
 const FIRST_LINE_LOCAL_PATH_RE = /(?:file:\/\/[^\s"'`<>]+|~\/[^\s"'`<>]+|[A-Za-z]:[\\/][^\s"'`<>]+|(?<![:/])\/[A-Za-z0-9._~+%/-]*[\/.][A-Za-z0-9._~+%/-]*)/g;
 const TRAILING_PUNCTUATION_RE = /[),.;:]+$/;
+const PATH_START_RE = /^(?:file:\/\/|~\/|\/|[A-Za-z]:[\\/])/;
 
 function stripTrailingPunctuation(value: string) {
   return value.replace(TRAILING_PUNCTUATION_RE, "");
@@ -78,25 +79,14 @@ export function joinWorkspaceRelativePath(workspaceRoot: string, relativePath: s
   return `${root}/${relative}`;
 }
 
-// A `text/plain` `file://` part is expanded by opencode through the Read tool
-// before the model sees the message. Read inlines text and attaches images and
-// PDFs, but refuses every other binary with "Cannot read binary file", which
-// opencode surfaces as a session error. Paths with these extensions therefore
-// stay plain text in the prompt so tools can still act on the file.
 const READ_BINARY_EXTENSIONS = new Set([
-  // video / audio
   "mp4", "m4v", "mov", "mkv", "avi", "webm", "wmv", "flv", "mpg", "mpeg",
   "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga", "opus", "wma",
-  // images Read cannot attach
   "heic", "heif", "tif", "tiff", "bmp", "ico", "psd", "ai", "raw", "sketch",
-  // archives / disk images
   "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "iso", "pkg",
-  // office / documents
   "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "key", "numbers", "pages",
-  // compiled / executable / data
   "exe", "dll", "so", "dylib", "bin", "dat", "obj", "o", "a", "lib", "wasm", "class", "jar", "war", "pyc", "pyo",
   "sqlite", "sqlite3", "db",
-  // fonts
   "ttf", "otf", "woff", "woff2",
 ]);
 
@@ -107,14 +97,31 @@ export function isReadInlineablePath(path: string) {
   return !READ_BINARY_EXTENSIONS.has(basename.slice(dot + 1).toLowerCase());
 }
 
+function hasFileExtension(name: string) {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && /^[A-Za-z0-9]{1,10}$/.test(name.slice(dot + 1));
+}
+
+function looksCutAtWhitespace(line: string, end: number, raw: string) {
+  const next = line[end];
+  if (next === "\\") return true;
+  if (next !== " " && next !== "\t") return false;
+  const token = stripTrailingPunctuation(line.slice(end).trimStart().split(/\s/, 1)[0] ?? "");
+  if (!token || PATH_START_RE.test(token)) return false;
+  if (!hasFileExtension(filenameFromPath(raw))) return true;
+  return /[\\/]/.test(token) || hasFileExtension(token);
+}
+
 export function firstLineLocalFileParts(text: string, workspaceRoot: string): FilePartInput[] {
   const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
   const parts: FilePartInput[] = [];
   const seen = new Set<string>();
 
   for (const match of firstLine.matchAll(FIRST_LINE_LOCAL_PATH_RE)) {
-    if (!hasPathBoundary(firstLine, match.index ?? 0)) continue;
+    const start = match.index ?? 0;
+    if (!hasPathBoundary(firstLine, start)) continue;
     const raw = stripTrailingPunctuation(match[0]);
+    if (raw === match[0] && looksCutAtWhitespace(firstLine, start + match[0].length, raw)) continue;
     const absolute = toAbsolutePath(raw, workspaceRoot);
     if (!absolute || seen.has(absolute)) continue;
     seen.add(absolute);

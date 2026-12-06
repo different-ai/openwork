@@ -50,7 +50,7 @@ type PageHeroProps = {
   heading: string;
   sub: string;
   children: ReactNode;
-  note?: string;
+  note?: ReactNode;
 };
 
 export function CompareHero({ heading, sub, children, note }: PageHeroProps) {
@@ -77,7 +77,6 @@ export function CompareSection({
   id: string;
   heading: string;
   children: ReactNode;
-  /** Constrain heading and content to a reading width, for two-column tables. */
   narrow?: boolean;
 }) {
   return (

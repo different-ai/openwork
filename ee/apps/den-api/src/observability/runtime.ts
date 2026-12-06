@@ -12,6 +12,7 @@ type RuntimeState = {
   honoMiddlewares: MiddlewareHandler[]
   honoMiddlewareFactory?: <E extends Env>(app: Hono<E>) => MiddlewareHandler<E>
   emitProviderLog?: (level: StructuredLogLevel, message: string, fields: JsonObject) => void
+  countOutcome?: (name: string, attributes: Record<string, string>) => void
   getTraceContext?: () => JsonObject | undefined
   captureException?: (error: unknown, fields?: JsonObject) => void
   attachRequestContext?: (fields: JsonObject) => void
@@ -269,6 +270,18 @@ async function startOtel(state: RuntimeState) {
     logRecordProcessors,
   })
   sdk.start()
+  if (metricReaders.length > 0) {
+    const meter = api.metrics.getMeter("openwork.outcomes")
+    const counters = new Map<string, ReturnType<typeof meter.createCounter>>()
+    state.countOutcome = (name, attributes) => {
+      let counter = counters.get(name)
+      if (!counter) {
+        counter = meter.createCounter(name)
+        counters.set(name, counter)
+      }
+      counter.add(1, attributes)
+    }
+  }
 
   const providerLogger = apiLogs.logs.getLogger(observabilityConfig.serviceName)
 
@@ -578,7 +591,6 @@ async function startSentry(state: RuntimeState) {
       if (event.contexts?.trace?.op === SCIM_DIAGNOSTIC_OP) {
         hint.attachments = []
         if (sanitized) {
-          // Reattach only trusted deployment config, never inherited scope data.
           sanitized.release = release
           sanitized.environment = environment
           sanitized.dist = dist
@@ -597,7 +609,10 @@ async function startSentry(state: RuntimeState) {
     beforeBreadcrumb: (breadcrumb) => sanitizeSentryBreadcrumb(breadcrumb),
     integrations(defaults) {
       return [
-        ...defaults.filter((integration) => integration.name !== "Http"),
+        ...defaults.filter((integration) => integration.name !== "Http" && integration.name !== "NodeFetch"),
+        Sentry.nativeNodeFetchIntegration({
+          ignoreOutgoingRequests: (url) => URL.parse(url)?.hostname === "hooks.slack.com",
+        }),
         Sentry.httpIntegration({
           ignoreIncomingRequests: (urlPath) => incomingHealthPath(urlPath),
         }),
@@ -605,6 +620,7 @@ async function startSentry(state: RuntimeState) {
     },
   })
 
+  state.countOutcome = (name, attributes) => Sentry.metrics.count(name, 1, { attributes })
   state.honoMiddlewareFactory = (app) => {
     const sentryMiddleware = Sentry.sentry(app)
     return async (c, next) => {

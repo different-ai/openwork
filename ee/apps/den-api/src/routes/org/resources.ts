@@ -15,7 +15,6 @@ import { z } from "zod"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
 import { organizationAllowsManagedModels } from "../../inference.js"
-import { memberFacingMcpConnectionsEnabled } from "../../capability-sources/external-mcp-rollout.js"
 import { listAccessibleMarketplaceCapabilityReferences } from "../../mcp/marketplace-capabilities.js"
 import {
   type MemberTeamsContext,
@@ -256,6 +255,7 @@ export function registerOrgResourceRoutes<T extends { Variables: OrgRouteVariabl
   app.get(
     "/v1/resources/marketplace-capabilities",
     describeRoute({
+      "x-mcp": false,
       tags: ["Resources"],
       summary: "List assigned marketplace capabilities",
       description: "Returns grant-scoped marketplace capability references for the current member. Organization administration visibility never expands this desktop and agent inventory.",
@@ -281,14 +281,10 @@ export function registerOrgResourceRoutes<T extends { Variables: OrgRouteVariabl
           orgMembershipId: organizationContext.currentMember.id,
           teamIds,
         },
-        enabled: memberFacingMcpConnectionsEnabled(organizationContext.organization.metadata, {
-          gatingEnabled: env.mcpConnectionsGatingEnabled,
-        }),
       })
       return c.json({
         items: items.map((item) => ({
           ...item,
-          // Published desktops only recognize the legacy wire value.
           objectType: item.objectType === "workflow" ? "script" : item.objectType,
         })),
       })
@@ -298,6 +294,7 @@ export function registerOrgResourceRoutes<T extends { Variables: OrgRouteVariabl
   app.get(
     "/v1/resources",
     describeRoute({
+      "x-mcp": false,
       tags: ["Resources"],
       summary: "Get accessible resource snapshot",
       description: "Returns IDs and update timestamps for cloud resources visible to the current organization member.",

@@ -1,6 +1,11 @@
+import { approvedGithubInstallationOwner } from "../org/plugin-system/github-installation-policy.js"
 import { createHmac, timingSafeEqual } from "node:crypto"
 import type { Env, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
+import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { ConnectorAccountTable } from "@openwork-ee/den-db/schema"
+import { attributeAuditRequest, auditServiceAttribution } from "../../audit/request-capture.js"
+import { db } from "../../db.js"
 import { env } from "../../env.js"
 import { signedWebhookRoute } from "../../middleware/index.js"
 import { emptyResponse, jsonResponse } from "../../openapi.js"
@@ -30,6 +35,7 @@ export function registerGithubWebhookRoutes<T extends Env>(app: Hono<T>) {
   app.post(
     pluginArchRoutePaths.githubWebhookIngress,
     describeRoute({
+      "x-mcp": false,
       tags: ["Webhooks"],
       security: [],
       summary: "GitHub webhook ingress",
@@ -81,6 +87,22 @@ export function registerGithubWebhookRoutes<T extends Env>(app: Hono<T>) {
       const repositoryId = typeof repository?.id === "number" ? repository.id : undefined
       const ref = typeof payload.ref === "string" ? payload.ref : undefined
       const headSha = typeof payload.after === "string" ? payload.after : undefined
+
+      const organizationId = installationId === undefined ? undefined : approvedGithubInstallationOwner(installationId)
+      if (organizationId) {
+        const [account] = await db.$primary
+          .select({ id: ConnectorAccountTable.id })
+          .from(ConnectorAccountTable)
+          .where(and(
+            eq(ConnectorAccountTable.connectorType, "github"),
+            eq(ConnectorAccountTable.organizationId, organizationId),
+            eq(ConnectorAccountTable.remoteId, String(installationId)),
+          )).limit(1)
+        if (account) {
+          const audited = await attributeAuditRequest(c, { organizationId, ...auditServiceAttribution("github", null), origin: "webhook" })
+          if (!audited.ok) return audited.response
+        }
+      }
 
       const accepted = await enqueueGithubWebhookSync({
         deliveryId,

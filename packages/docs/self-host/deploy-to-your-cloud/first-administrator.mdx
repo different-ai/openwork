@@ -54,11 +54,48 @@ After setup:
 - revisiting `/setup` reports that setup is complete or unavailable;
 - the one-time code cannot create another administrator;
 - unknown users still cannot sign up;
-- the administrator can sign out and use normal password sign-in;
+- before enabling SSO, the administrator can sign out and use normal password sign-in;
 - restarting or scaling Den API does not re-enable setup.
 
-If the deployment already contains a user, bootstrap remains unavailable even if its setup Secret still exists. Rotating or restoring the Secret does not reopen setup unless an operator deliberately changes the database outside OpenWork.
+If the deployment already contains a user, bootstrap remains unavailable even if its setup Secret still exists. Rotating or restoring the Secret does not reopen setup or recover SSO access.
 
 ## Configure SSO next
 
-Use the first owner as a break-glass account, then configure SAML or OIDC SSO and SCIM for normal workforce access. Protect the break-glass identity and recovery material according to your organization's access-control policy.
+Test SAML or [OIDC SSO](/cloud/sso-oidc) before enabling it for workforce access.
+
+<Warning>
+  In single-organization mode, any enabled SSO connection with a verified domain
+  blocks email/password sign-in for everyone, including the first owner. An
+  owner or platform-admin allowlist entry, a password reset, and the bootstrap
+  code do not bypass this block.
+</Warning>
+
+## Prepare SSO recovery
+
+Keep an authorized administrator session open when enabling SSO. After enabling
+it, verify a new SSO sign-in in a separate browser profile. If SSO fails, go to
+**Settings → Auth & Security → Single sign-on (SSO)**, open the connection, and
+select **Disable connection**. The session needs **Manage single sign-on**
+(`sso.manage`) and must still meet the organization's administrator
+reauthentication policy (15 minutes from sign-in by default). An open tab does
+not extend that window. If it expires, the reauthentication prompt may itself
+require working SSO.
+
+To recover without signing in again, create and securely store a standard
+[organization API key](/cloud/api-keys) before enabling SSO, if your recovery
+policy allows it. Standard organization API keys expire after 90 days, so rotate
+your recovery key before it expires. The key's owner must still be a member with
+`sso.manage` when you use it.
+
+Send the key in the `x-api-key` header to Den API: use `POST /v1/sso/disable` to
+disable the organization's first (or only) connection, or
+`POST /v1/sso/connections/<connection-id>/disable` to target a specific connection.
+If you have multiple connections, use `GET /v1/sso/connections` to find the
+connection's `id`. Listing connections requires `sso.view`.
+
+Disabling a connection keeps its configuration. If you need to restore password
+sign-in, no enabled, domain-verified SSO connection can remain. If you have
+neither usable management access nor an authorized key, work with your identity
+provider administrator to restore SSO access. Helm's deploy-time
+`administratorRecovery` feature repairs Admin-team permissions; it does not
+restore sign-in access or disable SSO.

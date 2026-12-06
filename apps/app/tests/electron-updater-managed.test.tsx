@@ -1,0 +1,299 @@
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act, createElement } from "react";
+
+import type { DenDesktopConfig } from "../src/app/lib/den";
+import { useElectronUpdaterState } from "../src/react-app/domains/settings/state/electron-updater-state";
+import { useUpdateCheckRequestStore } from "../src/react-app/domains/settings/state/update-check-request";
+
+GlobalRegistrator.register({ url: "http://localhost/" });
+afterAll(async () => {
+  await GlobalRegistrator.unregister();
+});
+const { createRoot } = await import("react-dom/client");
+const { UpdatesView } = await import("../src/react-app/domains/settings/pages/updates-view");
+
+type Bridge = NonNullable<NonNullable<Window["__OPENWORK_ELECTRON__"]>["updater"]>;
+type Updater = ReturnType<typeof useElectronUpdaterState>;
+
+const installedVersion = "0.18.60";
+const nextVersion = "0.18.61";
+
+describe("IT-managed desktop updates UI and state", () => {
+  let root: ReturnType<typeof createRoot>;
+  let host: HTMLDivElement;
+  let updater: Updater;
+  let managed: boolean;
+  let policySource: "device" | "den";
+  let offline: boolean;
+  let allowedVersionsKnown: boolean;
+  let autoCheck: boolean;
+  let autoDownload: boolean;
+  let desktopConfig: DenDesktopConfig;
+  let checks: number;
+  let downloads: number;
+  let installs: number;
+  let setChannelCalls: number;
+  let refreshCalls: number;
+  let errors: string[];
+  const originalDev = process.env.DEV;
+  const onReleaseChannelChange = () => {};
+  const setError = (message: string | null) => {
+    if (message) errors.push(message);
+  };
+  const refreshDesktopConfig = async () => {
+    refreshCalls += 1;
+    if (offline) throw new Error("offline");
+    return desktopConfig;
+  };
+
+  function Harness() {
+    updater = useElectronUpdaterState({
+      releaseChannel: "stable",
+      onReleaseChannelChange,
+      updateAutoCheck: autoCheck,
+      updateAutoDownload: autoDownload,
+      allowedVersionsKnown,
+      desktopConfig,
+      refreshDesktopConfig,
+      setError,
+    });
+    return createElement(UpdatesView, {
+      ...updater,
+      releaseChannel: "stable",
+      busy: false,
+      webDeployment: false,
+      updateAutoCheck: autoCheck,
+      updateAutoDownload: autoDownload,
+      toggleUpdateAutoCheck: () => {},
+      toggleUpdateAutoDownload: () => {},
+      anyActiveRuns: false,
+      alphaChannelSupported: true,
+    });
+  }
+
+  function button(label: string) {
+    return Array.from(host.querySelectorAll("button")).find((node) => node.textContent === label) ?? null;
+  }
+
+  beforeEach(async () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    process.env.DEV = "true";
+    managed = false;
+    policySource = "device";
+    offline = false;
+    allowedVersionsKnown = true;
+    autoCheck = false;
+    autoDownload = true;
+    desktopConfig = {};
+    checks = 0;
+    downloads = 0;
+    installs = 0;
+    setChannelCalls = 0;
+    refreshCalls = 0;
+    errors = [];
+
+    window.__openworkReadDesktopVersionMetadataEval = () => ({
+      minAppVersion: "0.1.0",
+      latestAppVersion: nextVersion,
+      publishedDesktopVersions: [nextVersion],
+    });
+
+    const bridge: Bridge = {
+      getChannel: async () => ({
+        channel: "stable",
+        currentVersion: installedVersion,
+        feedUrl: "https://github.com/different-ai/openwork/releases/latest/download",
+        managed,
+        policySource: managed ? policySource : null,
+      }),
+      setChannel: async (channel) => {
+        setChannelCalls += 1;
+        return {
+          channel: managed ? "stable" : channel,
+          currentVersion: installedVersion,
+          feedUrl: "https://github.com/different-ai/openwork/releases/latest/download",
+          managed,
+        };
+      },
+      check: async (_channel, targetVersion, options) => {
+        checks += 1;
+        if (managed) {
+          return {
+            available: false,
+            managed: true,
+            policySource,
+            reason: "managed",
+            currentVersion: installedVersion,
+            stagedVersion: options?.preserveStaged ? null : undefined,
+          };
+        }
+        return {
+          available: true,
+          channel: "stable",
+          currentVersion: installedVersion,
+          latestVersion: targetVersion ?? nextVersion,
+          ...(options?.preserveStaged ? { stagedVersion: nextVersion } : {}),
+        };
+      },
+      download: async () => {
+        downloads += 1;
+        if (managed) return { ok: false, managed: true, policySource, reason: "managed" };
+        return { ok: true };
+      },
+      installAndRestart: async () => {
+        installs += 1;
+        if (managed) return { ok: false, managed: true, policySource, reason: "managed" };
+        return { ok: true };
+      },
+    };
+    Reflect.set(window, "__OPENWORK_ELECTRON__", { updater: bridge });
+    useUpdateCheckRequestStore.getState().clearUpdateCheckRequest();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    useUpdateCheckRequestStore.getState().clearUpdateCheckRequest();
+    if (originalDev === undefined) delete process.env.DEV;
+    else process.env.DEV = originalDev;
+  });
+
+  test("shows managed state before sign-in and offline, hides update actions, and blocks Den or menu overrides", async () => {
+    managed = true;
+    offline = true;
+    allowedVersionsKnown = false;
+    autoCheck = true;
+    autoDownload = true;
+
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+
+    expect(host.querySelector('[data-testid="updates-current-version"]')?.textContent).toBe(`v${installedVersion}`);
+    expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("Updates are managed by your IT team");
+    expect(updater.updateEnv?.policySource).toBe("device");
+    expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("via device policy");
+    expect(host.querySelector('[data-testid="updates-latest-version"]')).toBeNull();
+    expect(host.querySelector('[data-testid="updates-actions"]')).toBeNull();
+    expect(button("Check now")).toBeNull();
+    expect(button("Download")).toBeNull();
+    expect(button("Install & restart")).toBeNull();
+    expect(host.querySelectorAll('[role="switch"]').length).toBe(0);
+
+    // Den config updates and native menu requests cannot re-enable updates.
+    allowedVersionsKnown = true;
+    desktopConfig = { allowedDesktopVersions: [nextVersion], allowAlphaUpdates: true };
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+    await act(async () => {
+      useUpdateCheckRequestStore.getState().requestUpdateCheck();
+    });
+    await act(async () => {
+      await updater.checkForUpdates();
+      await updater.downloadUpdate();
+      await updater.installUpdateAndRestart();
+      await updater.setReleaseChannel("alpha");
+    });
+
+    expect(checks).toBe(0);
+    expect(downloads).toBe(0);
+    expect(installs).toBe(0);
+    expect(setChannelCalls).toBe(0);
+    expect(refreshCalls).toBe(0);
+    expect(errors).toEqual([]);
+    expect(updater.updateEnv).toMatchObject({ supported: false, managed: true });
+    expect(updater.updateStatus).toBeNull();
+  });
+
+  test("clears an already-downloaded update cleanly when managed policy is applied while offline", async () => {
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+
+    await act(async () => {
+      button("Check now")?.click();
+    });
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
+    expect(button("Install & restart")?.disabled).toBe(false);
+
+    // Policy is applied after the update was already downloaded, and the Mac is offline.
+    managed = true;
+    offline = true;
+    refreshCalls = 0;
+
+    await act(async () => {
+      button("Install & restart")?.click();
+    });
+
+    expect(installs).toBe(0);
+    expect(refreshCalls).toBe(0);
+    expect(errors).toEqual([]);
+    expect(updater.updateStatus).toBeNull();
+    expect(updater.updateEnv).toMatchObject({ supported: false, managed: true });
+    expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("Updates are managed by your IT team");
+    expect(button("Install & restart")).toBeNull();
+    expect(button("Check now")).toBeNull();
+  });
+
+  test("clears an already-downloaded update cleanly when managed policy is applied and Check now is clicked", async () => {
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+
+    await act(async () => {
+      button("Check now")?.click();
+    });
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
+
+    managed = true;
+    offline = true;
+    refreshCalls = 0;
+
+    await act(async () => {
+      button("Check now")?.click();
+    });
+
+    expect(refreshCalls).toBe(0);
+    expect(errors).toEqual([]);
+    expect(updater.updateStatus).toBeNull();
+    expect(updater.updateEnv).toMatchObject({ supported: false, managed: true });
+    expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("Updates are managed by your IT team");
+    expect(button("Install & restart")).toBeNull();
+  });
+
+  test("shows your OpenWork admin as the source of Den-managed updates", async () => {
+    managed = true;
+    policySource = "den";
+    await act(async () => { root.render(createElement(Harness)); });
+    expect(updater.updateEnv?.policySource).toBe("den");
+    expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("via your OpenWork admin");
+  });
+
+  test("keeps unmanaged self-update flow intact when policy is off", async () => {
+    managed = false;
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+
+    expect(host.querySelector('[data-testid="updates-managed"]')).toBeNull();
+    expect(button("Check now")?.disabled).toBe(false);
+
+    await act(async () => {
+      button("Check now")?.click();
+    });
+    expect(checks).toBe(1);
+    expect(downloads).toBe(1);
+    expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
+
+    await act(async () => {
+      button("Install & restart")?.click();
+    });
+    expect(installs).toBe(1);
+    expect(errors).toEqual([]);
+  });
+});

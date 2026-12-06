@@ -2,15 +2,20 @@ import { ClaudeCoworkAlternativePage } from "../../../components/claude-cowork-a
 import { StructuredData } from "../../../components/structured-data";
 import {
   CLAUDE_COWORK_ALTERNATIVE_URL,
-  claudeCoworkAlternativeFaq
+  allAlternatives,
+  claudeCoworkAlternativeDescription,
+  claudeCoworkAlternativeFaq,
+  claudeCoworkAlternativeTitle,
+  openworkAlternative
 } from "../../../lib/claude-cowork-alternative";
+import { coworkVideoSchema } from "../../../lib/cowork-video";
+import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
 import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
 export const metadata = withSocialMetadata({
-  title: "Free, open-source Claude Cowork alternative — OpenWork",
-  description:
-    "OpenWork is the free, open-source Claude Cowork alternative for macOS, Windows, and Linux. Any model, local models, your own API keys.",
+  title: claudeCoworkAlternativeTitle,
+  description: claudeCoworkAlternativeDescription,
   alternates: {
     canonical: "/alternatives/claude-cowork"
   },
@@ -25,7 +30,7 @@ const softwareApplicationSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork",
   description:
-    "Free, open-source alternative to Claude Cowork. Desktop app for macOS, Windows, and Linux that works with 50+ model providers, local models, and your own API keys.",
+    "Free, open-source alternative to Claude Cowork. Desktop app for macOS, Windows, and Linux that works with 50+ model providers and your own API keys.",
   url: CLAUDE_COWORK_ALTERNATIVE_URL,
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",
@@ -58,6 +63,18 @@ const faqSchema = {
   }))
 };
 
+const alternativesListSchema = {
+  "@context": "https://schema.org",
+  "@type": "ItemList",
+  name: claudeCoworkAlternativeTitle,
+  itemListElement: allAlternatives.map((item, index) => ({
+    "@type": "ListItem",
+    position: index + 1,
+    name: item.name,
+    url: item === openworkAlternative ? "https://openworklabs.com" : item.source.href
+  }))
+};
+
 const breadcrumbSchema = {
   "@context": "https://schema.org",
   "@type": "BreadcrumbList",
@@ -66,21 +83,23 @@ const breadcrumbSchema = {
     {
       "@type": "ListItem",
       position: 2,
-      name: "Claude Cowork alternative",
+      name: "Claude Cowork alternatives",
       item: CLAUDE_COWORK_ALTERNATIVE_URL
     }
   ]
 };
 
 export default async function ClaudeCoworkAlternative() {
-  const github = await getGithubData();
+  const [github, emailDownloadLink] = await Promise.all([getGithubData(), downloadLinkEmailEnabled()]);
 
   return (
     <>
       <StructuredData data={softwareApplicationSchema} />
       <StructuredData data={faqSchema} />
+      <StructuredData data={alternativesListSchema} />
       <StructuredData data={breadcrumbSchema} />
-      <ClaudeCoworkAlternativePage stars={github.stars} />
+      <StructuredData data={coworkVideoSchema} />
+      <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />
     </>
   );
 }

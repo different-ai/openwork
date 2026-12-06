@@ -1,6 +1,5 @@
 import type { WorkspaceInfo } from "../../../../app/lib/desktop";
 import type { WorkspaceSessionGroup } from "../../../../app/types";
-import { isSandboxWorkspace } from "../../../../app/utils";
 import { t } from "../../../../i18n";
 import { getSessionOrder } from "./session-order";
 
@@ -21,7 +20,6 @@ export type GlobalArchivedSessionEntry = {
 export const isSessionArchived = (session: SessionListItem): session is ArchivedSession =>
   typeof session.time?.archived === "number" && session.time.archived > 0;
 
-/** Active agent work shown as the left-lane loader (never a completion / unread state). */
 export const isActiveWorkSessionStatus = (status: string | undefined) =>
   status === "running" ||
   status === "busy" ||
@@ -30,10 +28,6 @@ export const isActiveWorkSessionStatus = (status: string | undefined) =>
   status === "thinking" ||
   status === "responding" ||
   status === "compacting";
-
-/** Waiting is "needs you" on the right edge — not left-lane activity. */
-export const isStreamingSessionStatus = (status: string | undefined) =>
-  isActiveWorkSessionStatus(status) || status === "waiting";
 
 export const isNeedsAttentionSessionStatus = (status: string | undefined) =>
   status === "waiting";
@@ -50,26 +44,18 @@ export function formatSessionRelativeTime(updatedAt: number | null | undefined):
   return `${Math.round(hours / 24)}d`;
 }
 
-const normalizeSessionParentID = (session: SessionListItem) => {
+const normalizeSessionParentID = (session: { parentID?: string | null }) => {
   const parentID = session.parentID?.trim();
   return parentID || "";
 };
 
-/**
- * A session with a parentID is a sub-agent child, whether or not its parent is
- * in the loaded page (the parent may be archived, deleted, or beyond the list
- * limit). Children are only reached from the task card in their parent.
- */
-export const getRootSessions = (sessions: WorkspaceSessionGroup["sessions"]) =>
+export const getRootSessions = <T extends { parentID?: string | null }>(sessions: T[]): T[] =>
   sessions.filter((session) => !normalizeSessionParentID(session));
 
-/**
- * Return every descendant of a session in stable session-list order. The
- * visited set keeps malformed cyclic parent data from looping forever.
- */
 export const getSessionDescendantIds = (
   sessions: WorkspaceSessionGroup["sessions"],
   sessionId: string,
+  taskChildren: Readonly<Record<string, readonly string[]>> = {},
 ): string[] => {
   const root = sessionId.trim();
   if (!root) return [];
@@ -89,13 +75,21 @@ export const getSessionDescendantIds = (
       descendants.push(id);
       nextParents.add(id);
     }
+    for (const parent of parents) {
+      for (const child of taskChildren[parent] ?? []) {
+        const id = child.trim();
+        if (!id || visited.has(id)) continue;
+        visited.add(id);
+        descendants.push(id);
+        nextParents.add(id);
+      }
+    }
     parents = nextParents;
   }
 
   return descendants;
 };
 
-/** Split sessions into active vs. archived. Archived sessions live in their own section. */
 export const partitionArchivedSessions = (sessions: WorkspaceSessionGroup["sessions"]) => {
   const active: SessionListItem[] = [];
   const archived: ArchivedSession[] = [];
@@ -162,9 +156,6 @@ export function buildGlobalArchivedSessions(groups: WorkspaceSessionGroup[]): Gl
   });
 }
 
-/**
- * Order root sessions by saved position and creation, never server recency.
- */
 export const orderRootSessions = (
   roots: SessionListItem[],
   pinnedIds: Set<string>,
@@ -180,17 +171,11 @@ export const orderRootSessions = (
     if (root) ordered.push(root);
   }
 
-  // Stable partition: pinned roots float to the top, preserving relative order.
   const pinned = ordered.filter((root) => pinnedIds.has(root.id));
   const rest = ordered.filter((root) => !pinnedIds.has(root.id));
   return [...pinned, ...rest];
 };
 
-/**
- * Sub-agent (child) sessions never render in the sidebar: they are reached
- * through the task card in their parent's transcript. Only root sessions
- * become rows.
- */
 export const flattenSessionRows = (
   sessions: WorkspaceSessionGroup["sessions"],
   rootLimit: number,
@@ -213,17 +198,11 @@ const EMPTY_ARRAY: string[] = [];
 
 export const workspaceLabel = (workspace: WorkspaceInfo) =>
   workspace.displayName?.trim() ||
-  workspace.openworkWorkspaceName?.trim() ||
   workspace.name?.trim() ||
   workspace.path?.trim() ||
   t("workspace_list.workspace_fallback");
 
-export const workspaceKindLabel = (workspace: WorkspaceInfo) =>
-  workspace.workspaceType === "remote"
-    ? isSandboxWorkspace(workspace)
-      ? t("workspace.sandbox_badge")
-      : t("workspace.remote_badge")
-    : t("workspace.local_badge");
+export const workspaceKindLabel = () => t("workspace.local_badge");
 
 const WORKSPACE_SWATCHES = ["#2563eb", "#5a67d8", "#f97316", "#10b981"];
 

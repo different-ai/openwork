@@ -1,4 +1,10 @@
+import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies";
+import type { BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { parseDeploymentCapabilities, type DeploymentCapabilities } from "@openwork/types/den/deployment-capabilities";
+import { mapFeatures, type FeatureMap } from "@openwork/features";
+import { BUILT_IN_ROLES } from "./role-catalog";
+import { parseSsoDomainRecords, type SsoDomainRecord } from "./sso-domain-verification";
+import { PERMISSION_KEYS, getPermissionDefinition, isPermissionKey, isPermissionOwnerOnlyByDefault, permissionDefaultKeys, type PermissionKey } from "@openwork/types/den/permissions";
 
 export type DenOrgSummary = {
   id: string;
@@ -10,6 +16,8 @@ export type DenOrgSummary = {
   orgMemberId: string;
   membershipId: string;
   memberCount: number;
+  planTier: BillingPlanTier | null;
+  isSandbox: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   isActive: boolean;
@@ -25,6 +33,7 @@ export type DenOrgMember = {
   createdAt: string | null;
   joinedAt: string | null;
   isOwner: boolean;
+  openworkWeb: boolean;
   user: {
     id: string;
     email: string;
@@ -40,7 +49,6 @@ export type DenOrgInvitation = {
   status: string;
   expiresAt: string | null;
   createdAt: string | null;
-  inviteToken: string | null;
 };
 
 export type DenOrgTeam = {
@@ -83,23 +91,14 @@ export type DenInvitationPreview = {
   };
 };
 
-export type DenOrgRole = {
-  id: string;
-  role: string;
-  permission: Record<string, string[]>;
-  builtIn: boolean;
-  protected: boolean;
-  createdAt: string | null;
-  updatedAt: string | null;
-};
+export type DenCanonicalRole = "owner" | "admin" | "member";
 
-export type DenCanonicalRole = "owner" | "super-admin" | "admin" | "member";
+export const ASSIGNABLE_ORG_ROLES = ["member", "admin", "super-admin"] as const;
 
 export type DenOrgAccessFlags = {
   canonicalRole: DenCanonicalRole;
   isOwner: boolean;
   isSuperAdmin: boolean;
-  isAdminRole: boolean;
   isMember: boolean;
   isAdmin: boolean;
   canViewSettings: boolean;
@@ -110,10 +109,55 @@ export type DenOrgAccessFlags = {
   canManageMembers: boolean;
   canRemoveMembers: boolean;
   canManageRoles: boolean;
+  canViewTeams: boolean;
   canManageTeams: boolean;
+  canManageAdminTeams: boolean;
+  canViewPermissions: boolean;
+  canManagePermissions: boolean;
+  canViewAgentPermissions: boolean;
+  canManageAgentPermissions: boolean;
+  canViewPrompts: boolean;
+  canManagePrompts: boolean;
+  canViewApiKeys: boolean;
   canManageApiKeys: boolean;
+  canViewScim: boolean;
   canManageScim: boolean;
+  canViewSso: boolean;
   canManageSso: boolean;
+  canManageBranding: boolean;
+  canViewWebOrigins: boolean;
+  canManageWebOrigins: boolean;
+  canViewComputers: boolean;
+  canDisconnectComputers: boolean;
+  canViewDesktopPolicies: boolean;
+  canManageDesktopPolicies: boolean;
+  canViewDeployments: boolean;
+  canViewUsageAnalytics: boolean;
+  canManageDeployments: boolean;
+  canViewBilling: boolean;
+  canManageBilling: boolean;
+  canOpenBillingPortal: boolean;
+  canViewInvoices: boolean;
+  canViewAuditLogs: boolean;
+  canManageAuditCapture: boolean;
+  canViewModelsSettings: boolean;
+  canManageModelsSettings: boolean;
+  canViewAllLlmProviders: boolean;
+  canViewGatewayProviders: boolean;
+  canManageGatewayProviders: boolean;
+  canViewGatewayUsage: boolean;
+  canViewGatewayLimits: boolean;
+  canManageGatewayLimits: boolean;
+  canViewAllConnections: boolean;
+  canManageConnections: boolean;
+  canEditAnyConnection: boolean;
+  canDisconnectAnyConnection: boolean;
+  canRemoveAnyConnection: boolean;
+  canManageMarketplaces: boolean;
+  canImportPlugins: boolean;
+  canManageSyncSources: boolean;
+  canManageAllShared: boolean;
+  canShareWithEveryone: boolean;
   canTransferOwnership: boolean;
   canDeleteOrganization: boolean;
   canStartSeatCheckout: boolean;
@@ -133,6 +177,9 @@ export type DenOrgApiKey = {
   expiresAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
+  type: DenOrgApiKeyType;
+  scopes: DenConfigTokenScope[];
+  areas: string[] | null;
   owner: {
     userId: string;
     memberId: string;
@@ -142,7 +189,18 @@ export type DenOrgApiKey = {
   };
 };
 
+export type DenOrgApiKeyType = "standard" | "config";
+export const DEN_CONFIG_TOKEN_SCOPES = ["config:export", "config:submit", "config:apply"] as const;
+export type DenConfigTokenScope = (typeof DEN_CONFIG_TOKEN_SCOPES)[number];
+
+function isConfigTokenScope(value: unknown): value is DenConfigTokenScope {
+  return typeof value === "string" && (DEN_CONFIG_TOKEN_SCOPES as readonly string[]).includes(value);
+}
+
+export type DenOrgScimTeamLink = { groupId: string; teamId: string; name: string; grantsOrganizationAdmin: boolean };
+
 export type DenOrgScimConnection = {
+  linkableTeams: DenOrgScimTeamLink[];
   id: string;
   providerId: string;
   organizationId: string;
@@ -163,9 +221,12 @@ export type DenOrgScimHealth = {
 export type DenOrgSsoConnection = {
   id: string;
   providerId: string;
+  name: string | null;
+  displayName: string;
   kind: "oidc" | "saml";
   issuer: string;
   domain: string;
+  domains: string[];
   status: "disabled" | "enabled";
   testStatus: "untested" | "testing" | "succeeded" | "failed";
   testExpiresAt: string | null;
@@ -177,6 +238,8 @@ export type DenOrgSsoConnection = {
   domainVerified: boolean;
   domainVerificationHost: string;
   domainVerificationDnsName: string;
+  domainVerificationDnsNames: Array<{ domain: string; dnsName: string }>;
+  domainVerificationRecords: SsoDomainRecord[];
   oidc: {
     clientId: string | null;
     scopes: string[];
@@ -224,16 +287,18 @@ export type DenOrgContext = {
     isOwner: boolean;
     directRole: string;
     adminTeams: { id: string; name: string }[];
+    permissions: PermissionKey[] | null;
   };
   members: DenOrgMember[];
   invitations: DenOrgInvitation[];
-  roles: DenOrgRole[];
   teams: DenOrgTeam[];
   currentMemberTeams: DenCurrentMemberTeam[];
   entitlements: DenOrgEntitlements;
   authMethods: DenOrgAuthMethods;
   capabilities: DenOrgCapabilities;
+  features: FeatureMap;
   deploymentCapabilities: DeploymentCapabilities;
+  canManageDeploymentServices: boolean;
 };
 
 export type DenOrgAuthMethods = {
@@ -246,23 +311,29 @@ export type DenOrgEntitlements = {
   desktopPolicies: boolean;
   orgControls: boolean;
   analytics: boolean;
+  auditLogs: boolean;
+  scim: boolean;
 };
 
-/** Server-advertised and per-org capabilities; optional fields default to off. */
 export type DenOrgCapabilities = {
-  orgManagedDashboards: boolean;
+  auditLogs: boolean;
   installLinks: boolean;
   mcpConnections: boolean;
-  /** Always on: Workflows/Code Mode shipped for every organization. Older servers may still return false. */
+  appMcpServers?: boolean;
   workflows: boolean;
-  /** Effective Web offer; true for the global switch or this organization's complimentary admin grant. */
   openworkWeb: boolean;
   cloud: boolean;
+  workbot?: boolean;
 };
 
 export type DenOrganizationMetadata = {
+  desktopUpdateMode?: DesktopUpdateMode;
   allowedDesktopVersions?: string[];
   requireSso?: boolean;
+  restrictDomainToSso?: boolean;
+  sessionLengthHours?: number;
+  maxSessionLengthDays?: number;
+  adminReauthMinutes?: number;
   brandAppName?: string;
   brandLogoUrl?: string;
   brandIconUrl?: string;
@@ -283,15 +354,6 @@ export type DenManagedBrandAsset = {
   originalName: string;
   uploadedAt: string;
 };
-
-export const DEN_ROLE_PERMISSION_OPTIONS = {
-  organization: ["update", "delete"],
-  member: ["create", "update", "delete"],
-  invitation: ["create", "cancel"],
-  team: ["create", "update", "delete"],
-  ac: ["create", "read", "update", "delete"],
-  security_configuration: ["manage"],
-} as const;
 
 export const PENDING_ORG_INVITATION_STORAGE_KEY = "openwork:web:pending-org-invitation";
 export const PENDING_WORKSPACE_CLAIM_STORAGE_KEY = "openwork:web:pending-workspace-claim";
@@ -358,9 +420,43 @@ export function getAllowedDesktopVersionsFromMetadata(metadata: string | null): 
   return [...new Set(values.map((entry) => normalizeDesktopVersionString(entry)).filter((entry): entry is string => Boolean(entry)))];
 }
 
-export function getRequireSsoFromMetadata(metadata: string | null): boolean {
+export const SESSION_LENGTH_HOURS = [12, 24, 72, 168] as const;
+export type SessionLengthHours = (typeof SESSION_LENGTH_HOURS)[number];
+export const DEFAULT_SESSION_LENGTH_HOURS: SessionLengthHours = 168;
+
+export const MAX_SESSION_LENGTH_DAYS = [1, 7, 14, 30, 60, 90] as const;
+export type MaxSessionLengthDays = (typeof MAX_SESSION_LENGTH_DAYS)[number];
+export const DEFAULT_MAX_SESSION_LENGTH_DAYS: MaxSessionLengthDays = 30;
+
+export const ADMIN_REAUTH_MINUTES = [15, 60, 240, 480, 1440, 0] as const;
+export type AdminReauthMinutes = (typeof ADMIN_REAUTH_MINUTES)[number];
+export const DEFAULT_ADMIN_REAUTH_MINUTES: AdminReauthMinutes = 15;
+
+export function isSessionLengthHours(value: unknown): value is SessionLengthHours {
+  return SESSION_LENGTH_HOURS.some((hours) => hours === value);
+}
+
+export function isMaxSessionLengthDays(value: unknown): value is MaxSessionLengthDays {
+  return MAX_SESSION_LENGTH_DAYS.some((days) => days === value);
+}
+
+export function isAdminReauthMinutes(value: unknown): value is AdminReauthMinutes {
+  return ADMIN_REAUTH_MINUTES.some((minutes) => minutes === value);
+}
+
+export type SessionSecuritySettings = {
+  sessionLengthHours: SessionLengthHours;
+  maxSessionLengthDays: MaxSessionLengthDays;
+  adminReauthMinutes: AdminReauthMinutes;
+};
+
+export function getSessionSecuritySettingsFromMetadata(metadata: string | null): SessionSecuritySettings {
   const parsed = parseOrganizationMetadata(metadata);
-  return parsed?.requireSso === true;
+  return {
+    sessionLengthHours: isSessionLengthHours(parsed?.sessionLengthHours) ? parsed.sessionLengthHours : DEFAULT_SESSION_LENGTH_HOURS,
+    maxSessionLengthDays: isMaxSessionLengthDays(parsed?.maxSessionLengthDays) ? parsed.maxSessionLengthDays : DEFAULT_MAX_SESSION_LENGTH_DAYS,
+    adminReauthMinutes: isAdminReauthMinutes(parsed?.adminReauthMinutes) ? parsed.adminReauthMinutes : DEFAULT_ADMIN_REAUTH_MINUTES,
+  };
 }
 
 export function getManagedBrandAssetFromMetadata(
@@ -403,19 +499,11 @@ export function getManagedBrandIconUrl(metadata: string | null): string | null {
   return getManagedBrandAssetFromMetadata(metadata, "icon")?.url ?? null;
 }
 
-function parsePermissionRecord(value: unknown): Record<string, string[]> {
-  if (!isRecord(value)) {
-    return {};
+function parsePermissionKeys(value: unknown): PermissionKey[] | null {
+  if (!Array.isArray(value)) {
+    return null;
   }
-
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
-      .map(([resource, actions]) => [
-        resource,
-        actions.filter((entry: unknown): entry is string => typeof entry === "string"),
-      ])
-  );
+  return value.filter((entry): entry is PermissionKey => typeof entry === "string" && isPermissionKey(entry));
 }
 
 export function splitRoleString(value: string): string[] {
@@ -425,11 +513,19 @@ export function splitRoleString(value: string): string[] {
     .filter(Boolean);
 }
 
+function normalizeRoleSlug(value: string): string {
+  return value.trim().toLowerCase().replace(/[\s_]+/g, "-");
+}
+
+export function isSuperAdminRole(roleValue: string): boolean {
+  const roles = splitRoleString(roleValue).map(normalizeRoleSlug);
+  return roles.includes("super-admin") && !roles.includes("owner");
+}
+
 function normalizeCanonicalRole(value: string): DenCanonicalRole | null {
-  const normalized = value.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  const normalized = normalizeRoleSlug(value);
   if (normalized === "owner") return "owner";
-  if (normalized === "super-admin") return "super-admin";
-  if (normalized === "admin") return "admin";
+  if (normalized === "admin" || normalized === "super-admin") return "admin";
   if (normalized === "member") return "member";
   return null;
 }
@@ -452,53 +548,113 @@ export function roleIncludesCanonicalRole(roleValue: string, role: DenCanonicalR
 export function getHighestCanonicalRole(roleValue: string, isOwner: boolean): DenCanonicalRole {
   const canonicalRoles = getCanonicalRoleSet(roleValue);
   if (isOwner || canonicalRoles.has("owner")) return "owner";
-  if (canonicalRoles.has("super-admin")) return "super-admin";
   if (canonicalRoles.has("admin")) return "admin";
   return "member";
 }
 
-export function isAssignableOrgRole(role: DenOrgRole): boolean {
-  return !roleIncludesCanonicalRole(role.role, "owner") && (role.builtIn || !role.protected);
+export function assignableOrgRole(roleValue: string): (typeof ASSIGNABLE_ORG_ROLES)[number] {
+  if (isSuperAdminRole(roleValue)) return "super-admin";
+  return getHighestCanonicalRole(roleValue, false) === "admin" ? "admin" : "member";
 }
 
 export function canRefreshInvitationRole(role: string, access: Pick<DenOrgAccessFlags, "canInviteMembers" | "canManageRoles">): boolean {
-  return access.canInviteMembers && (access.canManageRoles || role === "member");
+  return access.canInviteMembers && (access.canManageRoles || getHighestCanonicalRole(role, false) === "member");
 }
 
-export function getOrgAccessFlags(roleValue: string, isOwner: boolean, _roleDefinitions: readonly DenOrgRole[] = []): DenOrgAccessFlags {
+export function getOrgAccessFlags(roleValue: string, isOwner: boolean, permissions?: readonly PermissionKey[] | null): DenOrgAccessFlags {
   const canonicalRole = getHighestCanonicalRole(roleValue, isOwner);
   const resolvedIsOwner = canonicalRole === "owner";
-  const isSuperAdmin = canonicalRole === "super-admin";
-  const isAdminRole = canonicalRole === "admin";
-  const isAdmin = resolvedIsOwner || isSuperAdmin || isAdminRole;
-  const canManageSettings = resolvedIsOwner || isSuperAdmin;
+  const isSuperAdmin = !resolvedIsOwner && isSuperAdminRole(roleValue);
+  const isAdmin = resolvedIsOwner || canonicalRole === "admin";
+  const held = new Set<PermissionKey>(
+    resolvedIsOwner
+      ? PERMISSION_KEYS
+      : permissions ?? [
+        ...permissionDefaultKeys("member"),
+        ...(isAdmin ? permissionDefaultKeys("admin") : []),
+        ...(isSuperAdmin ? permissionDefaultKeys("super-admin") : []),
+      ],
+  );
+  const can = (key: PermissionKey) => held.has(key);
 
   return {
     canonicalRole,
     isOwner: resolvedIsOwner,
     isSuperAdmin,
-    isAdminRole,
     isMember: canonicalRole === "member",
     isAdmin,
-    canViewSettings: isAdmin,
-    canManageSettings,
-    canManageSecurityConfiguration: canManageSettings,
-    canInviteMembers: isAdmin,
-    canCancelInvitations: isAdmin,
-    canManageMembers: isAdmin,
-    canRemoveMembers: isAdmin,
-    canManageRoles: canManageSettings,
-    canManageTeams: isAdmin,
-    canManageApiKeys: canManageSettings,
-    canManageScim: canManageSettings,
-    canManageSso: canManageSettings,
+    canViewSettings: isAdmin || held.size > 0,
+    canManageSettings: can("organization.update"),
+    canManageSecurityConfiguration: can("sso.manage") || can("scim.manage"),
+    canInviteMembers: can("invitations.manage"),
+    canCancelInvitations: can("invitations.manage"),
+    canManageMembers: can("members.update"),
+    canRemoveMembers: can("members.delete"),
+    canManageRoles: can("members.update"),
+    canViewTeams: can("teams.view"),
+    canManageTeams: can("teams.manage"),
+    canManageAdminTeams: can("teams.manage_admin"),
+    canViewPermissions: can("permissions.view"),
+    canManagePermissions: can("permissions.manage"),
+    canViewAgentPermissions: can("agent_permissions.view"),
+    canManageAgentPermissions: can("agent_permissions.manage"),
+    canViewPrompts: can("prompts.view"),
+    canManagePrompts: can("prompts.manage"),
+    canViewApiKeys: can("api_keys.view"),
+    canManageApiKeys: can("api_keys.manage"),
+    canViewScim: can("scim.view"),
+    canManageScim: can("scim.manage"),
+    canViewSso: can("sso.view"),
+    canManageSso: can("sso.manage"),
+    canManageBranding: can("branding.update"),
+    canViewWebOrigins: can("web_origins.view"),
+    canManageWebOrigins: can("web_origins.manage"),
+    canViewComputers: can("computers.view"),
+    canDisconnectComputers: can("computers.disconnect"),
+    canViewDesktopPolicies: can("desktop_policies.view"),
+    canManageDesktopPolicies: can("desktop_policies.manage"),
+    canViewDeployments: can("deployments.view"),
+    canViewUsageAnalytics: can("usage_analytics.view"),
+    canManageDeployments: can("deployments.manage"),
+    canViewBilling: can("billing.view"),
+    canManageBilling: can("billing.manage"),
+    canOpenBillingPortal: can("billing_portal.use"),
+    canViewInvoices: can("billing_invoices.view"),
+    canViewAuditLogs: can("audit.view"),
+    canManageAuditCapture: can("audit.manage"),
+    canViewModelsSettings: can("inference.view"),
+    canManageModelsSettings: can("inference.manage"),
+    canViewAllLlmProviders: can("llm_providers.view"),
+    canViewGatewayProviders: can("gateway_providers.view"),
+    canManageGatewayProviders: can("gateway_providers.manage"),
+    canViewGatewayUsage: can("gateway_usage.view"),
+    canViewGatewayLimits: can("gateway_limits.view"),
+    canManageGatewayLimits: can("gateway_limits.manage"),
+    canViewAllConnections: can("connections.view"),
+    canManageConnections: can("connections.manage"),
+    canEditAnyConnection: can("connections.update"),
+    canDisconnectAnyConnection: can("connections.disconnect"),
+    canRemoveAnyConnection: can("connections.delete"),
+    canManageMarketplaces: can("marketplaces.manage"),
+    canImportPlugins: can("plugins.import"),
+    canManageSyncSources: can("connectors.manage"),
+    canManageAllShared: can("sharing.manage_all"),
+    canShareWithEveryone: can("sharing.share_org_wide"),
     canTransferOwnership: resolvedIsOwner,
     canDeleteOrganization: resolvedIsOwner,
-    canStartSeatCheckout: isAdmin,
+    canStartSeatCheckout: can("billing.manage"),
   };
 }
 
+export function permissionLockReason(key: PermissionKey): string {
+  const needs = `Needs the “${getPermissionDefinition(key).label}” permission.`;
+  return isPermissionOwnerOnlyByDefault(key) ? `${needs} Ask the organization owner.` : `${needs} Ask an organization owner or admin for access.`;
+}
+
 export function formatRoleLabel(role: string): string {
+  if (normalizeRoleSlug(role) === "super-admin") return BUILT_IN_ROLES["super-admin"].label;
+  const canonicalRole = normalizeCanonicalRole(role);
+  if (canonicalRole === "admin") return BUILT_IN_ROLES.admin.label;
   return role
     .split(/[-_\s]+/)
     .filter(Boolean)
@@ -530,16 +686,24 @@ export function getWorkspaceClaimRoute(token: string): string {
   return `/workspace-claim?token=${encodeURIComponent(token)}`;
 }
 
+export function getAuditLogsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/audit-logs`;
+}
+
 export function getAnalyticsRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/analytics`;
 }
 
-export function getModelsAnalyticsRoute(orgSlug?: string | null): string {
-  return `${getAnalyticsRoute(orgSlug)}/models`;
+export function getMyUsageRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/my-usage`;
 }
 
-export function getManageMembersRoute(orgSlug?: string | null): string {
-  return `${getOrgDashboardRoute(orgSlug)}/manage-members`;
+export function getLibraryUsageRoute(orgSlug?: string | null): string {
+  return `${getAnalyticsRoute(orgSlug)}/library`;
+}
+
+export function getWorkbotUsageRoute(orgSlug?: string | null): string {
+  return `${getAnalyticsRoute(orgSlug)}/workbot`;
 }
 
 export function getMembersRoute(orgSlug?: string | null): string {
@@ -550,8 +714,32 @@ export function getTeamRoute(orgSlug: string | null | undefined, teamId: string)
   return `${getMembersRoute(orgSlug)}/teams/${encodeURIComponent(teamId)}`;
 }
 
-export function getBackgroundAgentsRoute(orgSlug?: string | null): string {
-  return `${getOrgDashboardRoute(orgSlug)}/background-agents`;
+export function getTeamAgentsRoute(orgSlug: string | null | undefined, teamId: string): string {
+  return `${getTeamRoute(orgSlug, teamId)}?tab=agents`;
+}
+
+export function getEveryoneRoute(orgSlug?: string | null): string {
+  return `${getMembersRoute(orgSlug)}/teams/everyone`;
+}
+
+export function getEveryoneAgentsRoute(orgSlug?: string | null): string {
+  return `${getEveryoneRoute(orgSlug)}?tab=agents`;
+}
+
+export function getEveryoneBrowserRoute(orgSlug?: string | null): string {
+  return `${getEveryoneRoute(orgSlug)}?tab=browser`;
+}
+
+export function getMembersTeamsRoute(orgSlug?: string | null): string {
+  return `${getMembersRoute(orgSlug)}/teams`;
+}
+
+export function getMembersRolesRoute(orgSlug?: string | null): string {
+  return `${getMembersRoute(orgSlug)}/roles`;
+}
+
+export function getNewRoleRoute(orgSlug?: string | null): string {
+  return `${getMembersRoute(orgSlug)}/roles/new`;
 }
 
 export function getWorkflowRunsRoute(orgSlug?: string | null): string {
@@ -574,20 +762,48 @@ export function getWebRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/web`;
 }
 
+export function getLibraryLlmProviderRoute(orgSlug: string | null | undefined, providerId: string): string {
+  return `${getLibraryRoute(orgSlug)}/model-providers/${encodeURIComponent(providerId)}`;
+}
+
 export function getLlmProvidersRoute(orgSlug?: string | null): string {
   return getCustomLlmProvidersRoute(orgSlug);
 }
 
-export function getManagedDashboardsRoute(orgSlug?: string | null): string {
-  return `${getOrgDashboardRoute(orgSlug)}/dashboards`;
+export function getComputersRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/computers`;
 }
 
-export function getManagedDashboardRoute(orgSlug: string | null | undefined, dashboardId: string): string {
-  return `${getManagedDashboardsRoute(orgSlug)}/${encodeURIComponent(dashboardId)}`;
+export function getMyComputersRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/my-computers`;
 }
 
 export function getDesktopPoliciesRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/desktop-policies`;
+}
+
+export function getWorkbotSettingsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/workbot-settings`;
+}
+
+export function getPermissionsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/permissions`;
+}
+
+export function getNewTeamPermissionsRoute(orgSlug?: string | null): string {
+  return `${getPermissionsRoute(orgSlug)}/new`;
+}
+
+export function getPermissionSetRoute(orgSlug: string | null | undefined, permissionSetId: string): string {
+  return `${getPermissionsRoute(orgSlug)}/${encodeURIComponent(permissionSetId)}`;
+}
+
+export function getPermissionKeysRoute(orgSlug?: string | null): string {
+  return `${getPermissionsRoute(orgSlug)}/keys`;
+}
+
+export function getPermissionKeyRoute(orgSlug: string | null | undefined, permissionKey: string): string {
+  return `${getPermissionKeysRoute(orgSlug)}/${encodeURIComponent(permissionKey)}`;
 }
 
 export function getNewDesktopPolicyRoute(orgSlug?: string | null): string {
@@ -618,13 +834,30 @@ export function getAiGatewayProvidersRoute(orgSlug?: string | null): string {
   return `${getAiGatewayRoute(orgSlug)}?tab=ai-providers`;
 }
 
+export function getAiGatewayAutoRouterRoute(orgSlug?: string | null): string {
+  return `${getAiGatewayRoute(orgSlug)}?tab=auto-router`;
+}
+
 export function getNewAiGatewayProviderRoute(orgSlug?: string | null, providerId?: string): string {
   const base = `${getAiGatewayRoute(orgSlug)}/providers/new`;
   return providerId ? `${base}?provider=${encodeURIComponent(providerId)}` : base;
 }
 
+export function getNewAiGatewayCustomProviderRoute(orgSlug?: string | null): string {
+  return `${getAiGatewayRoute(orgSlug)}/providers/new/custom`;
+}
+
 export function getAiGatewayProviderRoute(orgSlug: string | null | undefined, inferenceProviderId: string): string {
   return `${getAiGatewayRoute(orgSlug)}/providers/${encodeURIComponent(inferenceProviderId)}`;
+}
+
+export function getNewAiGatewaySmartRouterRoute(orgSlug?: string | null): string {
+  return `${getAiGatewayRoute(orgSlug)}/smart-routers/new`;
+}
+
+export function getAiGatewaySmartRouterRoute(orgSlug: string | null | undefined, routerId: string, step?: "access"): string {
+  const base = `${getAiGatewayRoute(orgSlug)}/smart-routers/${encodeURIComponent(routerId)}`;
+  return step ? `${base}?step=${step}` : base;
 }
 
 export function getEditAiGatewayProviderRoute(orgSlug: string | null | undefined, inferenceProviderId: string): string {
@@ -662,8 +895,16 @@ export function getBillingRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/billing`;
 }
 
+export function getBillingInvoicesRoute(orgSlug?: string | null): string {
+  return `${getBillingRoute(orgSlug)}/invoices`;
+}
+
 export function getOrgSettingsRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/org-settings`;
+}
+
+export function getDeploymentsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/deployments`;
 }
 
 export function getDiagnosticsRoute(orgSlug?: string | null): string {
@@ -678,12 +919,32 @@ export function getApiKeysRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/api-keys`;
 }
 
-export function getScimRoute(orgSlug?: string | null): string {
-  return `${getOrgDashboardRoute(orgSlug)}/scim`;
+export type AuthSecurityTab = "general" | "sso" | "scim";
+
+export function getAuthSecurityRoute(orgSlug?: string | null, tab?: AuthSecurityTab, options: { setup?: boolean } = {}): string {
+  const base = `${getOrgDashboardRoute(orgSlug)}/auth-security`;
+  const params = new URLSearchParams();
+  if (tab) params.set("tab", tab);
+  if (options.setup) params.set("setup", "1");
+  const query = params.toString();
+  return query ? `${base}?${query}` : base;
 }
 
-export function getSsoRoute(orgSlug?: string | null): string {
-  return `${getOrgDashboardRoute(orgSlug)}/sso`;
+
+export const CONFIG_TABS = ["overview", "import", "export", "changes", "history"] as const;
+export type ConfigTab = (typeof CONFIG_TABS)[number];
+
+export function readConfigTab(value: string | null | undefined): ConfigTab {
+  return CONFIG_TABS.find((tab) => tab === value) ?? "overview";
+}
+
+export function getConfigRoute(orgSlug?: string | null, tab?: ConfigTab): string {
+  const base = `${getOrgDashboardRoute(orgSlug)}/config`;
+  return tab && tab !== "overview" ? `${base}?tab=${tab}` : base;
+}
+
+export function getConfigChangeRequestRoute(orgSlug: string | null | undefined, changeRequestId: string): string {
+  return `${getConfigRoute(orgSlug)}/changes/${encodeURIComponent(changeRequestId)}`;
 }
 
 export function getPluginsRoute(orgSlug?: string | null): string {
@@ -706,7 +967,6 @@ export function getEditPluginSkillRoute(orgSlug: string | null | undefined, plug
   return `${getPluginSkillRoute(orgSlug, pluginId, skillId)}/edit`;
 }
 
-/** The full plugin editor: hooks, agents, marketplaces and skill files. */
 export function getPluginDetailsRoute(orgSlug: string | null | undefined, pluginId: string): string {
   return `${getPluginRoute(orgSlug, pluginId)}/details`;
 }
@@ -717,6 +977,10 @@ export function getNewPluginRoute(orgSlug?: string | null): string {
 
 export function getImportPluginRoute(orgSlug?: string | null): string {
   return `${getPluginsRoute(orgSlug)}/import`;
+}
+
+export function getImportClaudeSkillsRoute(orgSlug?: string | null): string {
+  return `${getPluginsRoute(orgSlug)}/import-claude`;
 }
 
 export function getMarketplacesRoute(orgSlug?: string | null): string {
@@ -743,7 +1007,18 @@ export function getMcpConnectionsRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/mcp-connections`;
 }
 
-/** A configured connector's page in Manage, Google Workspace and Microsoft 365 included. */
+export function getCloudCodingRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/cloud-coding`;
+}
+
+export function getSecretsRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/secrets`;
+}
+
+export function getSecretDetailRoute(orgSlug: string | null | undefined, secretId: string): string {
+  return `${getSecretsRoute(orgSlug)}/${encodeURIComponent(secretId)}`;
+}
+
 export function getMcpConnectionRoute(orgSlug: string | null | undefined, connectorId: string): string {
   return `${getMcpConnectionsRoute(orgSlug)}/${encodeURIComponent(connectorId)}`;
 }
@@ -764,12 +1039,20 @@ export function getLibraryPluginRoute(orgSlug: string | null | undefined, plugin
   return `${getLibraryRoute(orgSlug)}/plugins/${encodeURIComponent(pluginId)}`;
 }
 
+export function getLibraryPluginSkillRoute(orgSlug: string | null | undefined, pluginId: string, skillId: string): string {
+  return `${getLibraryPluginRoute(orgSlug, pluginId)}/skills/${encodeURIComponent(skillId)}`;
+}
+
 export function getLibraryPluginShareRoute(orgSlug: string | null | undefined, pluginId: string): string {
   return `${getLibraryPluginRoute(orgSlug, pluginId)}/share`;
 }
 
 export function getLibraryNewPluginRoute(orgSlug?: string | null, start?: "skill"): string {
   return `${getLibraryRoute(orgSlug)}/plugins/new${start ? `?start=${start}` : ""}`;
+}
+
+export function getLibraryMyAgentRoute(orgSlug?: string | null): string {
+  return `${getOrgDashboardRoute(orgSlug)}/my-bot`;
 }
 
 export function getLibraryModelsRoute(orgSlug?: string | null): string {
@@ -788,7 +1071,6 @@ export function getLibraryConnectorShareRoute(orgSlug: string | null | undefined
   return `${getLibraryConnectorRoute(orgSlug, connectionId)}/share`;
 }
 
-/** The connector catalog, or one entry's setup checks when a catalog id is given. */
 export function getLibraryAddConnectorRoute(orgSlug?: string | null, catalogId?: string): string {
   return `${getLibraryRoute(orgSlug)}/connectors/new${catalogId ? `/${encodeURIComponent(catalogId)}` : ""}`;
 }
@@ -840,6 +1122,8 @@ export function parseOrgListPayload(payload: unknown): {
         orgMemberId,
         membershipId,
         memberCount: typeof entry.memberCount === "number" ? entry.memberCount : 0,
+        planTier: entry.planTier === "free" || entry.planTier === "team" || entry.planTier === "enterprise" ? entry.planTier : null,
+        isSandbox: asBoolean(entry.isSandbox),
         createdAt: asIsoString(entry.createdAt),
         updatedAt: asIsoString(entry.updatedAt),
         isActive: asBoolean(entry.isActive),
@@ -889,7 +1173,7 @@ export function parseOrgContextPayload(payload: unknown): DenOrgContext | null {
           const userEmail = asString(user.email);
           const userName = asString(user.name);
           const userIdentity = asString(user.id);
-          if (!id || !role || !userEmail || !userName || !userIdentity) {
+          if (!id || !role || !userEmail || !userIdentity) {
             return null;
           }
 
@@ -903,10 +1187,11 @@ export function parseOrgContextPayload(payload: unknown): DenOrgContext | null {
             createdAt: asIsoString(entry.createdAt),
             joinedAt: asIsoString(entry.joinedAt),
             isOwner: asBoolean(entry.isOwner),
+            openworkWeb: entry.openworkWeb !== false,
             user: {
               id: userIdentity,
               email: userEmail,
-              name: userName,
+              name: userName?.trim() ? userName : userEmail,
               image: asString(user.image),
             },
           } satisfies DenOrgMember;
@@ -936,36 +1221,9 @@ export function parseOrgContextPayload(payload: unknown): DenOrgContext | null {
             status,
             expiresAt: asIsoString(entry.expiresAt),
             createdAt: asIsoString(entry.createdAt),
-            inviteToken: asString(entry.inviteToken),
           } satisfies DenOrgInvitation;
         })
         .filter((entry): entry is DenOrgInvitation => entry !== null)
-    : [];
-
-  const roles = Array.isArray(payload.roles)
-    ? payload.roles
-        .map((entry) => {
-          if (!isRecord(entry)) {
-            return null;
-          }
-
-          const id = asString(entry.id);
-          const role = asString(entry.role);
-          if (!id || !role) {
-            return null;
-          }
-
-          return {
-            id,
-            role,
-            permission: parsePermissionRecord(entry.permission),
-            builtIn: asBoolean(entry.builtIn),
-            protected: asBoolean(entry.protected),
-            createdAt: asIsoString(entry.createdAt),
-            updatedAt: asIsoString(entry.updatedAt),
-          } satisfies DenOrgRole;
-        })
-        .filter((entry): entry is DenOrgRole => entry !== null)
     : [];
 
   const teams = Array.isArray(payload.teams)
@@ -1045,16 +1303,18 @@ export function parseOrgContextPayload(payload: unknown): DenOrgContext | null {
       adminTeams: parseAdminTeams(currentMember.adminTeams),
       createdAt: asIsoString(currentMember.createdAt),
       isOwner: asBoolean(currentMember.isOwner),
+      permissions: parsePermissionKeys(currentMember.permissions),
     },
     members,
     invitations,
-    roles,
     teams,
     currentMemberTeams,
     entitlements: parseOrgEntitlements(payload.entitlements),
     authMethods: parseOrgAuthMethods(payload.authMethods),
     capabilities: parseOrgCapabilities(payload.capabilities),
+    features: parseOrgFeatures(payload.features),
     deploymentCapabilities: parseDeploymentCapabilities(payload.deploymentCapabilities),
+    canManageDeploymentServices: payload.canManageDeploymentServices === true,
   };
 }
 
@@ -1069,28 +1329,35 @@ function parseOrgAuthMethods(value: unknown): DenOrgAuthMethods {
   };
 }
 
+function parseOrgFeatures(value: unknown): FeatureMap {
+  const reported = isRecord(value) ? value : {};
+  return mapFeatures((key) => reported[key] === true);
+}
+
+export function orgFeatureEnabled(orgContext: Pick<DenOrgContext, "features"> | null | undefined, key: keyof FeatureMap): boolean {
+  return orgContext?.features[key] === true;
+}
+
 function parseOrgCapabilities(value: unknown): DenOrgCapabilities {
   if (!isRecord(value)) {
-    return { orgManagedDashboards: false, installLinks: false, mcpConnections: false, workflows: true, openworkWeb: false, cloud: false };
+    return { auditLogs: false, installLinks: false, mcpConnections: false, appMcpServers: false, workflows: true, openworkWeb: false, cloud: false, workbot: false };
   }
 
   return {
-    orgManagedDashboards: value.orgManagedDashboards === true,
+    auditLogs: value.auditLogs === true,
     installLinks: value.installLinks === true,
     mcpConnections: value.mcpConnections === true,
-    // Workflows are enabled everywhere on current servers; only an explicit
-    // false from an older server still hides the surface.
+    appMcpServers: value.appMcpServers === true,
     workflows: value.workflows !== false,
     openworkWeb: value.openworkWeb === true,
     cloud: value.cloud === true,
+    workbot: value.workbot === true,
   };
 }
 
 function parseOrgEntitlements(value: unknown): DenOrgEntitlements {
-  // Older servers do not return entitlements; treat everything as available
-  // so gating only applies when the API explicitly reports it.
   if (!isRecord(value)) {
-    return { sso: true, desktopPolicies: true, orgControls: true, analytics: true };
+    return { sso: true, desktopPolicies: true, orgControls: true, analytics: true, auditLogs: false, scim: true };
   }
 
   return {
@@ -1098,6 +1365,8 @@ function parseOrgEntitlements(value: unknown): DenOrgEntitlements {
     desktopPolicies: value.desktopPolicies !== false,
     orgControls: value.orgControls !== false,
     analytics: value.analytics !== false,
+    auditLogs: value.auditLogs === true,
+    scim: value.scim !== false,
   };
 }
 
@@ -1195,6 +1464,9 @@ export function parseOrgApiKeysPayload(payload: unknown): DenOrgApiKey[] {
         expiresAt: asIsoString(entry.expiresAt),
         createdAt: asIsoString(entry.createdAt),
         updatedAt: asIsoString(entry.updatedAt),
+        type: entry.type === "config" ? "config" : "standard",
+        scopes: Array.isArray(entry.scopes) ? entry.scopes.filter(isConfigTokenScope) : [],
+        areas: Array.isArray(entry.areas) ? entry.areas.filter((area): area is string => typeof area === "string") : null,
         owner: {
           userId: ownerUserId,
           memberId: ownerMemberId,
@@ -1250,6 +1522,10 @@ export function parseOrgScimPayload(payload: unknown): {
           providerId,
           organizationId,
           groupMappingMode,
+          linkableTeams: Array.isArray(rawConnection.linkableTeams) ? rawConnection.linkableTeams.flatMap((row) => {
+            if (!isRecord(row) || typeof row.groupId !== "string" || typeof row.teamId !== "string" || typeof row.name !== "string") return [];
+            return [{ groupId: row.groupId, teamId: row.teamId, name: row.name, grantsOrganizationAdmin: row.grantsOrganizationAdmin === true }];
+          }) : [],
           createdAt: asIsoString(rawConnection.createdAt),
           updatedAt: asIsoString(rawConnection.updatedAt),
         } satisfies DenOrgScimConnection;
@@ -1277,82 +1553,108 @@ export function parseOrgScimPayload(payload: unknown): {
   };
 }
 
+function parseOrgSsoConnection(raw: Record<string, unknown>): DenOrgSsoConnection | null {
+  const id = asString(raw.id);
+  const providerId = asString(raw.providerId);
+  const kind = asString(raw.kind);
+  const issuer = asString(raw.issuer);
+  const domain = asString(raw.domain);
+  const status = asString(raw.status);
+  const testStatus = asString(raw.testStatus);
+  const signInPath = asString(raw.signInPath);
+  const signInUrl = asString(raw.signInUrl);
+  const redirectUrl = asString(raw.redirectUrl);
+  const domainVerificationHost = asString(raw.domainVerificationHost);
+  const domainVerificationDnsName = asString(raw.domainVerificationDnsName);
+  const rawOidc = isRecord(raw.oidc) ? raw.oidc : null;
+  const rawSaml = isRecord(raw.saml) ? raw.saml : null;
+  const tokenEndpointAuthentication = asString(rawOidc?.tokenEndpointAuthentication);
+
+  if (!id || !providerId || !issuer || !domain || (status !== "disabled" && status !== "enabled") || (testStatus !== "untested" && testStatus !== "testing" && testStatus !== "succeeded" && testStatus !== "failed") || !signInPath || !signInUrl || !redirectUrl || !domainVerificationHost || !domainVerificationDnsName || (kind !== "oidc" && kind !== "saml")) {
+    return null;
+  }
+
+  const domains = asStringArray(raw.domains) ?? domain.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const dnsNames = Array.isArray(raw.domainVerificationDnsNames)
+    ? raw.domainVerificationDnsNames.flatMap((entry) => {
+        if (!isRecord(entry)) return [];
+        const entryDomain = asString(entry.domain);
+        const dnsName = asString(entry.dnsName);
+        return entryDomain && dnsName ? [{ domain: entryDomain, dnsName }] : [];
+      })
+    : [];
+  const shownDnsNames = dnsNames.length > 0 ? dnsNames : [{ domain: domains[0] ?? domain, dnsName: domainVerificationDnsName }];
+  return {
+    id,
+    providerId,
+    name: asString(raw.name),
+    displayName: asString(raw.displayName) ?? asString(raw.name) ?? issuer,
+    kind,
+    issuer,
+    domain,
+    domains,
+    status,
+    testStatus,
+    testExpiresAt: asIsoString(raw.testExpiresAt),
+    signInPath,
+    signInUrl,
+    redirectUrl,
+    acsUrl: asString(raw.acsUrl),
+    metadataUrl: asString(raw.metadataUrl),
+    domainVerified: asBoolean(raw.domainVerified),
+    domainVerificationHost,
+    domainVerificationDnsName,
+    domainVerificationDnsNames: shownDnsNames,
+    domainVerificationRecords: parseSsoDomainRecords(raw.domainVerificationRecords, shownDnsNames, domainVerificationHost),
+    oidc: rawOidc
+      ? {
+          clientId: asString(rawOidc.clientId),
+          scopes: asStringArray(rawOidc.scopes) ?? [],
+          skipDiscovery: asBoolean(rawOidc.skipDiscovery),
+          authorizationEndpoint: asString(rawOidc.authorizationEndpoint),
+          tokenEndpoint: asString(rawOidc.tokenEndpoint),
+          jwksEndpoint: asString(rawOidc.jwksEndpoint),
+          userInfoEndpoint: asString(rawOidc.userInfoEndpoint),
+          tokenEndpointAuthentication: tokenEndpointAuthentication === "client_secret_basic" || tokenEndpointAuthentication === "client_secret_post"
+            ? tokenEndpointAuthentication
+            : null,
+        }
+      : null,
+    saml: rawSaml
+      ? {
+          entryPoint: asString(rawSaml.entryPoint),
+          audience: asString(rawSaml.audience),
+          wantAssertionsSigned: asBoolean(rawSaml.wantAssertionsSigned),
+        }
+      : null,
+    lastTestedAt: asIsoString(raw.lastTestedAt),
+    lastError: asString(raw.lastError),
+    createdAt: asIsoString(raw.createdAt),
+    updatedAt: asIsoString(raw.updatedAt),
+  } satisfies DenOrgSsoConnection;
+}
+
 export function parseOrgSsoPayload(payload: unknown): {
   connection: DenOrgSsoConnection | null;
   domainVerificationToken: string | null;
+  domainVerificationExpiresAt: string | null;
 } {
   if (!isRecord(payload)) {
-    return { connection: null, domainVerificationToken: null };
+    return { connection: null, domainVerificationToken: null, domainVerificationExpiresAt: null };
   }
 
-  const rawConnection = isRecord(payload.connection) ? payload.connection : null;
-  const connection = rawConnection
-    ? (() => {
-        const id = asString(rawConnection.id);
-        const providerId = asString(rawConnection.providerId);
-        const kind = asString(rawConnection.kind);
-        const issuer = asString(rawConnection.issuer);
-        const domain = asString(rawConnection.domain);
-        const status = asString(rawConnection.status);
-        const testStatus = asString(rawConnection.testStatus);
-        const signInPath = asString(rawConnection.signInPath);
-        const signInUrl = asString(rawConnection.signInUrl);
-        const redirectUrl = asString(rawConnection.redirectUrl);
-        const domainVerificationHost = asString(rawConnection.domainVerificationHost);
-        const domainVerificationDnsName = asString(rawConnection.domainVerificationDnsName);
-        const rawOidc = isRecord(rawConnection.oidc) ? rawConnection.oidc : null;
-        const rawSaml = isRecord(rawConnection.saml) ? rawConnection.saml : null;
-        const tokenEndpointAuthentication = asString(rawOidc?.tokenEndpointAuthentication);
+  const connection = isRecord(payload.connection) ? parseOrgSsoConnection(payload.connection) : null;
+  return {
+    connection,
+    domainVerificationToken: asString(payload.domainVerificationToken),
+    domainVerificationExpiresAt: asString(payload.domainVerificationExpiresAt),
+  };
+}
 
-        if (!id || !providerId || !issuer || !domain || (status !== "disabled" && status !== "enabled") || (testStatus !== "untested" && testStatus !== "testing" && testStatus !== "succeeded" && testStatus !== "failed") || !signInPath || !signInUrl || !redirectUrl || !domainVerificationHost || !domainVerificationDnsName || (kind !== "oidc" && kind !== "saml")) {
-          return null;
-        }
-
-        return {
-          id,
-          providerId,
-          kind,
-          issuer,
-          domain,
-          status,
-          testStatus,
-          testExpiresAt: asIsoString(rawConnection.testExpiresAt),
-          signInPath,
-          signInUrl,
-          redirectUrl,
-          acsUrl: asString(rawConnection.acsUrl),
-          metadataUrl: asString(rawConnection.metadataUrl),
-          domainVerified: asBoolean(rawConnection.domainVerified),
-          domainVerificationHost,
-          domainVerificationDnsName,
-          oidc: rawOidc
-            ? {
-                clientId: asString(rawOidc.clientId),
-                scopes: asStringArray(rawOidc.scopes) ?? [],
-                skipDiscovery: asBoolean(rawOidc.skipDiscovery),
-                authorizationEndpoint: asString(rawOidc.authorizationEndpoint),
-                tokenEndpoint: asString(rawOidc.tokenEndpoint),
-                jwksEndpoint: asString(rawOidc.jwksEndpoint),
-                userInfoEndpoint: asString(rawOidc.userInfoEndpoint),
-                tokenEndpointAuthentication: tokenEndpointAuthentication === "client_secret_basic" || tokenEndpointAuthentication === "client_secret_post"
-                  ? tokenEndpointAuthentication
-                  : null,
-              }
-            : null,
-          saml: rawSaml
-            ? {
-                entryPoint: asString(rawSaml.entryPoint),
-                audience: asString(rawSaml.audience),
-                wantAssertionsSigned: asBoolean(rawSaml.wantAssertionsSigned),
-              }
-            : null,
-          lastTestedAt: asIsoString(rawConnection.lastTestedAt),
-          lastError: asString(rawConnection.lastError),
-          createdAt: asIsoString(rawConnection.createdAt),
-          updatedAt: asIsoString(rawConnection.updatedAt),
-        } satisfies DenOrgSsoConnection;
-      })()
-    : null;
-
-  return { connection, domainVerificationToken: asString(payload.domainVerificationToken) };
+export function parseOrgSsoConnectionsPayload(payload: unknown): DenOrgSsoConnection[] {
+  if (!isRecord(payload) || !Array.isArray(payload.connections)) return [];
+  return payload.connections.flatMap((entry) => {
+    const connection = isRecord(entry) ? parseOrgSsoConnection(entry) : null;
+    return connection ? [connection] : [];
+  });
 }

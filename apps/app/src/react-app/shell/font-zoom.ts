@@ -27,11 +27,14 @@ export function useDesktopFontZoomBehavior() {
         .then((applied) => {
           if (applied) {
             document.documentElement.style.removeProperty("--openwork-font-size");
+            document.documentElement.style.setProperty("--window-zoom", String(next));
             return;
           }
+          document.documentElement.style.removeProperty("--window-zoom");
           applyFontZoom(document.documentElement.style, next);
         })
         .catch(() => {
+          document.documentElement.style.removeProperty("--window-zoom");
           applyFontZoom(document.documentElement.style, next);
         });
 
@@ -60,8 +63,6 @@ export function useDesktopFontZoomBehavior() {
       event.stopPropagation();
     };
 
-    // Native menu zoom items (View > Zoom In/Out/Actual Size) route through the
-    // same pathway so app zoom always stays consistent and persisted.
     const handleNativeMenuZoom = (event: Event) => {
       const detail: unknown = event instanceof CustomEvent ? event.detail : null;
       if (detail === "in" || detail === "out" || detail === "reset") {

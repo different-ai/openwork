@@ -18,6 +18,7 @@ const ALIAS_HOSTS = [
 
 const nextConfig = {
   reactStrictMode: true,
+  skipTrailingSlashRedirect: true,
   transpilePackages: ["@openwork/ui"],
   // Lets evals build/serve a production instance beside next dev without clobbering .next.
   distDir: process.env.LANDING_DIST_DIR || ".next",
@@ -30,15 +31,35 @@ const nextConfig = {
   // Alias domains serve the same build; send them to the canonical host so
   // search and answer engines don't split citations across duplicate URLs.
   async redirects() {
-    return ALIAS_HOSTS.map((host) => ({
-      source: "/:path*",
-      has: [{ type: "host", value: host }],
-      destination: "https://openworklabs.com/:path*",
-      permanent: true,
-    }));
+    return [
+      ...ALIAS_HOSTS.map((host) => ({
+        source: "/:path*",
+        has: [{ type: "host", value: host }],
+        destination: "https://openworklabs.com/:path*",
+        permanent: true,
+      })),
+      // Security details moved to the hosted Trust Center.
+      {
+        source: "/trust",
+        destination: "https://trust.openworklabs.com/",
+        permanent: true,
+      },
+    ];
   },
   async rewrites() {
     return [
+      {
+        source: "/ow/static/:path*",
+        destination: "https://us-assets.i.posthog.com/static/:path*",
+      },
+      {
+        source: "/ow/array/:path*",
+        destination: "https://us-assets.i.posthog.com/array/:path*",
+      },
+      {
+        source: "/ow/:path*",
+        destination: "https://us.i.posthog.com/:path*",
+      },
       {
         source: "/docs",
         destination: `${mintlifyOrigin}/docs`,

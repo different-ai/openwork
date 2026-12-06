@@ -1,14 +1,18 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { denFetch } from "../../evals/packages/behaviors/src/den.ts";
-import { app, blankReleaseApp } from "../../evals/packages/env/src/desktop-app.ts";
+import { app, blankReleaseApp, standaloneApp } from "../../evals/packages/env/src/desktop-app.ts";
 import { server } from "../../evals/packages/env/src/den.ts";
 import type { Den } from "../../evals/packages/env/src/den.ts";
 import { resolvePlace } from "../../evals/packages/env/src/place.ts";
+import { bootDemoWorkspace, connectDemoWorkspace, DEMO_WORKSPACE_SERVICES } from "./demo-workspace.ts";
 import type { Place } from "../../evals/packages/env/src/place.ts";
+import { selectedEnvKeys } from "../../evals/packages/hosts/src/app-env.ts";
 import { daytonaSandbox } from "../../evals/packages/hosts/src/resolve.ts";
 import type { DesktopRelease, DesktopReleaseDistribution } from "../../evals/packages/hosts/src/types.ts";
 import { hold } from "../../packages/world/src/hold.ts";
@@ -16,6 +20,8 @@ import { output, secret } from "../../packages/world/src/outputs.ts";
 import { targetFromEnv } from "../../packages/world/src/target.ts";
 import { trackResource } from "../../packages/world/src/ledger.ts";
 import { progress } from "../../packages/world/src/events.ts";
+import { startFakeStripeForDen } from "../../evals/worlds/fake-stripe.ts";
+import { seedPlanShapes, type DenCall } from "../../evals/worlds/plan-shapes.ts";
 
 const previewSteps = progress();
 import { provisionWindowsReleaseSandbox } from "../../evals/packages/hosts/src/windows-release.ts";
@@ -23,8 +29,40 @@ import { sourceFor, sourcesFromEnv } from "../../packages/world/src/source.ts";
 import { seedsFromEnv } from "../../packages/world/src/seed.ts";
 import type { WorldOutput } from "../../packages/world/src/outputs.ts";
 
-export type PreviewScenario = "blank" | "fresh" | "team" | "restricted" | "workspace";
-export type PreviewSurface = "den" | "desktop";
+export type PreviewScenario = "blank" | "fresh" | "team" | "restricted" | "workspace" | "plans";
+/**
+ * `desktop` is the app alone (no Den), `den` is Den alone (no desktop), and
+ * `full` is Den plus a desktop wired to it.
+ */
+export type PreviewSurface = "den" | "desktop" | "full";
+
+const DEN_SCENARIOS: readonly PreviewScenario[] = ["fresh", "team", "restricted", "workspace"];
+/**
+ * Previews are for people, so the app shows OpenWork Models and Auto as an installed app would. Test worlds keep
+ * them off (evals/packages/hosts/src/local.ts); an explicit app env wins over that isolation default.
+ */
+const PREVIEW_APP_ENV = { VITE_DISABLE_OPENWORK_MODELS: "0" };
+/**
+ * preview-full's desktop is wired to the disposable Den it just booted, so it can run that Den's Automations. The
+ * app-only preview keeps the eval default (runner off): a person may sign it in to a real account.
+ */
+const PREVIEW_FULL_APP_ENV = { ...PREVIEW_APP_ENV, OPENWORK_AUTOMATION_RUNNER: "on" };
+/** Scenarios each preview accepts; `blank` is a published desktop release. */
+export const PREVIEW_SCENARIOS: Record<PreviewSurface, readonly PreviewScenario[]> = {
+  desktop: ["fresh", "blank"],
+  // `plans` boots a loopback test-mode Stripe, so it is Den alone on this computer.
+  den: [...DEN_SCENARIOS, "plans"],
+  full: DEN_SCENARIOS,
+};
+
+/** Point a Den scenario asked of the desktop-only preview at the world that has it. */
+function scenarioPointer(surface: PreviewSurface, scenario: string): string {
+  return surface === "desktop" && DEN_SCENARIOS.some((entry) => entry === scenario)
+    ? ` preview-desktop is the app alone; for ${scenario} use preview-full --seed ${scenario}.`
+    : "";
+}
+
+const SIGNED_IN_ELSEWHERE = " For a signed-in desktop use preview-full --place daytona --seed workspace.";
 
 export function parsePreviewOptions(argv: readonly string[], allowExternalRelease = false) {
   let scenario: PreviewScenario = "fresh";
@@ -33,7 +71,7 @@ export function parsePreviewOptions(argv: readonly string[], allowExternalReleas
   let distribution: DesktopReleaseDistribution | undefined;
   for (let i = 0; i < argv.length; i += 2) {
     const value = argv[i + 1];
-    if (argv[i] === "--scenario" && (value === "blank" || value === "fresh" || value === "team" || value === "restricted" || value === "workspace")) {
+    if (argv[i] === "--scenario" && value !== undefined && isPreviewScenario(value)) {
       scenario = value;
     } else if (argv[i] === "--lifetime" && value !== undefined && /^\d+$/.test(value) && Number(value) <= 1440) {
       lifetimeMinutes = Number(value);
@@ -42,7 +80,7 @@ export function parsePreviewOptions(argv: readonly string[], allowExternalReleas
     } else if (argv[i] === "--distribution" && (value === "public" || value === "cloud" || value === "enterprise")) {
       distribution = value;
     } else {
-      throw new Error("Use --scenario blank|fresh|team|restricted|workspace, --release <x.y.z>, --distribution public|cloud|enterprise, and --lifetime <minutes, 0 keeps running, maximum 1440>.");
+      throw new Error("Use --scenario blank|fresh|team|restricted|workspace|plans, --release <x.y.z>, --distribution public|cloud|enterprise, and --lifetime <minutes, 0 keeps running, maximum 1440>.");
     }
   }
   if ((releaseVersion === undefined) !== (distribution === undefined)) {
@@ -94,11 +132,12 @@ async function noVncRfbBanner(viewerUrl: string): Promise<string> {
 }
 
 async function waitForNoVnc(viewerUrl: string): Promise<void> {
-  const deadline = Date.now() + 45_000;
+  // Windows VMs answer noVNC through Daytona's proxy more slowly while the app's first launch is busy.
+  const deadline = Date.now() + 180_000;
   let last = "not attempted";
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(viewerUrl, { signal: AbortSignal.timeout(5_000) });
+      const response = await fetch(viewerUrl, { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(`viewer returned HTTP ${response.status}`);
       const banner = await noVncRfbBanner(viewerUrl);
       if (!banner.startsWith("RFB 003.")) throw new Error(`unexpected RFB banner ${JSON.stringify(banner)}`);
@@ -119,10 +158,25 @@ async function localSourceRef(): Promise<string> {
   return stdout.trim();
 }
 
+/** The plan organizations from evals/worlds/plan-shapes.ts, seeded as this preview's platform admin. */
+async function seedPreviewPlanShapes(den: Den, checkoutOrigin: string) {
+  const authorization = `Bearer ${den.admin.token}`;
+  const call: DenCall = async (path, init) => {
+    const result = await denFetch(den.ref, path, { method: init?.method, body: init?.body, headers: { ...init?.headers, authorization } });
+    return { status: result.response.status, ok: result.response.ok, body: result.body };
+  };
+  const context = await call("/v1/org");
+  const organization = record(context.body) ? context.body.organization : undefined;
+  const northwindId = record(organization) && typeof organization.id === "string" ? organization.id : "";
+  if (!northwindId) throw new Error("The plans seed found no seeded organization.");
+  return seedPlanShapes(call, { northwindId, checkoutOrigin });
+}
+
 async function setupTeam(den: Den, restricted: boolean): Promise<void> {
   const headers = { authorization: `Bearer ${den.admin.token}` };
-  // OAuth metadata only: no live provider call or account authorization.
-  for (const [name, url] of [["Notion", "https://mcp.notion.com/mcp"], ["Linear", "https://mcp.linear.app/mcp"]]) {
+  // Real connectors next to the demo ones: OAuth metadata only, no live provider call or account authorization.
+  // Members connect their own accounts; "(live)" keeps them apart from the in-memory demo Notion and Linear.
+  for (const [name, url] of [["Notion (live)", "https://mcp.notion.com/mcp"], ["Linear (live)", "https://mcp.linear.app/mcp"]]) {
     const result = await denFetch(den.ref, "/v1/mcp-connections", {
       method: "POST", headers,
       body: JSON.stringify({ name, url, authType: "oauth", credentialMode: "per_member", access: { orgWide: true, memberIds: [], teamIds: [] } }),
@@ -149,81 +203,77 @@ async function setupTeam(den: Den, restricted: boolean): Promise<void> {
   if (!saved.response.ok) throw new Error(`Could not apply restricted preview policy: HTTP ${saved.response.status}`);
 }
 
-/** Owned, disposable infrastructure only. Never attach a preview to an existing test or production sandbox. */
-export async function bootPreview(stack: AsyncDisposableStack, place: Place, surface: PreviewSurface, scenario: PreviewScenario, release?: DesktopRelease) {
-  const target = targetFromEnv();
-  if (release && surface !== "desktop") throw new Error("Published releases are supported only by preview-desktop.");
-  if (target.os === "windows" && (surface !== "desktop" || !release || scenario !== "blank")) {
-    throw new Error("Daytona Windows supports only a blank exact published preview-desktop release.");
+function assertIsolatedInfrastructure(): void {
+  if (["OPENWORK_EVAL_DEN_API_URL", "OPENWORK_EVAL_DAYTONA_DEN_SANDBOX", "OPENWORK_EVAL_DAYTONA_DESKTOP_SANDBOX", "OPENWORK_EVAL_DAYTONA_SANDBOX"].some((key) => process.env[key]?.trim())) {
+    throw new Error("Preview worlds require isolated infrastructure. Remove existing sandbox/reuse overrides before starting.");
   }
-  if (release && place.kind !== "daytona") throw new Error("Published release previews require --place daytona.");
+}
+
+/** The placement's source ref: the pushed SHA on Daytona, this checkout's HEAD locally. */
+async function previewSourceRef(place: Place): Promise<{ ref: string; local: boolean }> {
   const base = place.denBase();
   if (base.kind === "daytona" && !/^[0-9a-f]{40}$/.test(base.ref)) {
     throw new Error("Set OPENWORK_EVAL_REF to the reviewed, pushed full 40-character commit SHA before booting a preview.");
   }
-  // Local previews run this checkout: Den on the local MySQL/Redis and the
-  // desktop as a native window on this machine.
-  const ref = base.kind === "daytona" ? base.ref : await localSourceRef();
-  if (["OPENWORK_EVAL_DEN_API_URL", "OPENWORK_EVAL_DAYTONA_DEN_SANDBOX", "OPENWORK_EVAL_DAYTONA_DESKTOP_SANDBOX", "OPENWORK_EVAL_DAYTONA_SANDBOX"].some((key) => process.env[key]?.trim())) {
-    throw new Error("Preview worlds require isolated infrastructure. Remove existing sandbox/reuse overrides before starting.");
+  return base.kind === "daytona" ? { ref: base.ref, local: false } : { ref: await localSourceRef(), local: true };
+}
+
+type DesktopPreviewHandle = { cdpUrl: string; sandboxId?: string };
+
+/** Viewer and CDP outputs for a desktop this preview owns. */
+async function desktopOutputs(outputs: Record<string, WorldOutput>, place: Place, handle: DesktopPreviewHandle, cdpResponsive: boolean, localNote: string): Promise<void> {
+  if (place.kind === "local") {
+    outputs.preview = output("OpenWork desktop window", { group: "Preview", note: localNote });
+    outputs.cdp = secret(handle.cdpUrl, { group: "Services" });
+    return;
   }
-  const fresh = scenario === "fresh" || scenario === "blank";
-  const den = stack.use(await server({
-    place, provision: !fresh, web: true,
-    daytonaAutoStopMinutes: 0,
-    ...(!fresh ? { org: { name: "Preview team", admin: { name: "Preview owner", email: `preview-${randomBytes(6).toString("hex")}@example.test` } } } : {}),
-    env: { OPENWORK_DEV_MODE: "1", DEN_REQUIRE_EMAIL_VERIFICATION: "false", RESEND_API_KEY: "", SMTP_HOST: "" },
-  }));
-  if (scenario === "team" || scenario === "restricted") await setupTeam(den, scenario === "restricted");
+  const sandbox = handle.sandboxId;
+  if (!sandbox) throw new Error("Desktop preview did not return its owned Daytona sandbox.");
+  const host = daytonaSandbox(sandbox);
+  if (!host.previewUrl) throw new Error("Daytona host cannot expose its viewer.");
+  const url = new URL(await host.previewUrl(6080));
+  url.search = "autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000";
+  await waitForNoVnc(url.href);
+  outputs.preview = output(url.href, { group: "Preview", note: "Real Linux Electron app · noVNC · clipboard in the side toolbar" });
+  outputs.desktopSandbox = output(sandbox, { group: "World" });
+  if (cdpResponsive) outputs.cdp = secret(handle.cdpUrl, { group: "Services" });
+}
+
+/**
+ * preview-desktop: the desktop app alone. No Den, organization, workspace, or
+ * sign-in is created; a source build starts as a fresh install and a published
+ * release starts from a completely blank profile.
+ */
+export async function bootDesktopPreview(stack: AsyncDisposableStack, place: Place, scenario: PreviewScenario, release?: DesktopRelease) {
+  const target = targetFromEnv();
+  if (target.os === "windows" && (!release || scenario !== "blank")) {
+    throw new Error("Daytona Windows supports only a blank exact published preview-desktop release.");
+  }
+  if (release && place.kind !== "daytona") throw new Error("Published release previews require --place daytona.");
+  assertIsolatedInfrastructure();
+  const source = await previewSourceRef(place);
   const outputs: Record<string, WorldOutput> = {
-    preview: output(fresh ? `${den.ref.webUrl}/?mode=sign-up` : `${den.ref.webUrl}/dashboard`, { group: "Preview" }),
-    denWeb: output(den.ref.webUrl, { group: "Services" }),
-    denApi: output(den.ref.apiUrl, { group: "Services" }),
-    emailOutbox: output(`${den.ref.apiUrl}/v1/dev/emails`, { group: "Services", note: "Test mail only; no messages leave this world" }),
     scenario: output(scenario, { group: "World" }),
-    ref: output(ref, { group: "World", ...(base.kind === "local" ? { note: "Local checkout HEAD; uncommitted changes included" } : {}) }),
+    ref: output(source.ref, { group: "World", ...(release
+      ? { note: "Preview tooling source; independent from the published desktop bytes" }
+      : source.local ? { note: "Local checkout HEAD; uncommitted changes included" } : {}) }),
   };
-  if (den.placement?.kind === "daytona") outputs.denSandbox = output(den.placement.sandboxId, { group: "World" });
-  if (!fresh) {
-    outputs.email = output(den.admin.email, { group: "Test account" });
-    outputs.password = secret(den.admin.password, { group: "Test account" });
-  }
-  const windowsRelease = release && target.os === "windows"
-    ? stack.use(await provisionWindowsReleaseSandbox({
-        release,
-        lifetimeMinutes: Number(process.env.OPENWORK_WORLD_PREVIEW_LIFETIME_MINUTES ?? "120"),
-        onCreated: (sandbox, name) => trackResource({ kind: "daytona-windows-preview", id: sandbox, match: name, label: "Windows published desktop" }),
-        step: (id, label) => previewSteps.step(id, label),
-        // Provisioning chatter belongs in the world log, not over the live step list.
-        log: (line) => console.log(line),
-      }))
-    : undefined;
-  const releaseDesktop = release && !windowsRelease ? stack.use(await blankReleaseApp({ place, release })) : undefined;
-  // Fresh stays a true first launch: only what the app itself creates, no harness workspace.
-  const desktop = surface === "desktop" && !release
-    ? stack.use(await app({ den, place, ...(fresh ? { signIn: false, workspace: false } : { as: "admin" }) }))
-    : undefined;
-  const desktopHandle = releaseDesktop?.handle ?? desktop?.handle;
-  if (desktopHandle && place.kind === "local") {
-    outputs.preview = output(den.ref.webUrl, { group: "Preview", note: "The OpenWork desktop window is open on this machine; Den web is linked here" });
-    outputs.cdp = secret(desktopHandle.cdpUrl, { group: "Services" });
-  } else if (desktopHandle) {
-    const sandbox = desktopHandle.sandboxId;
-    if (!sandbox) throw new Error("Desktop preview did not return its owned Daytona sandbox.");
-    const host = daytonaSandbox(sandbox);
-    if (!host.previewUrl) throw new Error("Daytona host cannot expose its viewer.");
-    const url = new URL(await host.previewUrl(6080));
-    url.search = "autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000";
-    await waitForNoVnc(url.href);
-    outputs.preview = output(url.href, { group: "Preview", note: "Real Linux Electron app · noVNC · clipboard in the side toolbar" });
-    outputs.desktopSandbox = output(sandbox, { group: "World" });
-    if (!releaseDesktop || releaseDesktop.startup.state === "cdp-responsive") {
-      outputs.cdp = secret(desktopHandle.cdpUrl, { group: "Services" });
-    }
-  }
-  if (windowsRelease) {
-    await waitForNoVnc(windowsRelease.viewerUrl);
-    outputs.preview = secret(windowsRelease.viewerUrl, { group: "Preview", note: "Private Windows noVNC viewer; reveal only in your terminal" });
+  if (release && target.os === "windows") {
+    const windowsRelease = stack.use(await provisionWindowsReleaseSandbox({
+      release,
+      lifetimeMinutes: Number(process.env.OPENWORK_WORLD_PREVIEW_LIFETIME_MINUTES ?? "120"),
+      onCreated: (sandbox, name) => trackResource({ kind: "daytona-windows-preview", id: sandbox, match: name, label: "Windows published desktop" }),
+      step: (id, label) => previewSteps.step(id, label),
+      // Provisioning chatter belongs in the world log, not over the live step list.
+      log: (line) => console.log(line),
+    }));
+    // windows-release.ts already proved the viewer page; the RFB WebSocket probe can lag on a busy
+    // first launch. Keep the VM (CDP is the automation path) and say so instead of deleting it.
+    const viewerNote = await waitForNoVnc(windowsRelease.viewerUrl).then(() => "", (error: unknown) => {
+      console.log(`==> Windows noVNC RFB probe failed; keeping the VM: ${error instanceof Error ? error.message : String(error)}`);
+      return " (RFB probe failed at launch; reload if blank)";
+    });
+    outputs.preview = secret(windowsRelease.viewerUrl, { group: "Preview", note: `Private Windows noVNC viewer; reveal only in your terminal${viewerNote}` });
     outputs.desktopSandbox = output(windowsRelease.sandbox, { group: "World" });
     if (windowsRelease.cdpUrl) outputs.cdp = secret(windowsRelease.cdpUrl, { group: "Services" });
     outputs.releaseVersion = output(windowsRelease.release.version, { group: "Release" });
@@ -238,8 +288,11 @@ export async function bootPreview(stack: AsyncDisposableStack, place: Place, sur
     outputs.startup = output(windowsRelease.startup.state, { group: "Desktop", note: windowsRelease.startup.detail });
     outputs.desktopLog = output(windowsRelease.logPath, { group: "Desktop" });
     outputs.profilePath = output(windowsRelease.profilePath, { group: "Desktop" });
+    return { desktop: windowsRelease, outputs };
   }
-  if (releaseDesktop) {
+  if (release) {
+    const releaseDesktop = stack.use(await blankReleaseApp({ place, release }));
+    await desktopOutputs(outputs, place, releaseDesktop.handle, releaseDesktop.startup.state === "cdp-responsive", "The published OpenWork desktop window is open on this machine");
     const meta = releaseDesktop.handle.meta ?? {};
     const profilePath = releaseDesktop.handle.profileDir;
     if (!profilePath) throw new Error("Published desktop preview is missing its profile path.");
@@ -260,9 +313,84 @@ export async function bootPreview(stack: AsyncDisposableStack, place: Place, sur
     outputs.protocolHandler = output(requiredString(meta, "protocolHandler"), { group: "Desktop" });
     outputs.relaunchShortcut = output(requiredString(meta, "relaunchShortcut"), { group: "Desktop" });
     outputs.browserShortcut = output(requiredString(meta, "browserShortcut"), { group: "Desktop" });
+    return { desktop: releaseDesktop, outputs };
   }
-  outputs.denRef = output(ref, { group: "World", ...(release ? { note: "Pinned Den/tooling source; independent from published desktop bytes" } : {}) });
-  return { den, desktop: releaseDesktop ?? desktop ?? windowsRelease, outputs };
+  const desktop = stack.use(await standaloneApp({ place, env: PREVIEW_APP_ENV }));
+  await desktopOutputs(outputs, place, desktop.handle, true, "The OpenWork desktop window is open on this machine; no Den or account was created");
+  return { desktop, outputs };
+}
+
+/**
+ * preview-den (Den alone) and preview-full (Den plus a desktop wired to it).
+ * Owned, disposable infrastructure only. Never attach a preview to an existing
+ * test or production sandbox.
+ */
+export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, surface: "den" | "full", scenario: PreviewScenario) {
+  if (targetFromEnv().os === "windows") throw new Error(`preview-${surface} does not run on Windows; use preview-desktop for a published Windows release.`);
+  assertIsolatedInfrastructure();
+  const source = await previewSourceRef(place);
+  const fresh = scenario === "fresh";
+  const plans = scenario === "plans";
+  if (plans && (surface !== "den" || place.kind !== "local")) throw new Error("The plans seed runs a loopback test-mode Stripe: use preview-den on this computer (local/host).");
+  const stripe = plans ? stack.use(await startFakeStripeForDen(join(tmpdir(), `openwork-preview-stripe-${randomBytes(6).toString("hex")}.jsonl`), { place })) : null;
+  const ownerEmail = `preview-${randomBytes(6).toString("hex")}@example.test`;
+  const den = stack.use(await server({
+    place, provision: !fresh, web: true,
+    daytonaAutoStopMinutes: 0,
+    ...(plans
+      ? { org: { name: "Northwind Trial", admin: { name: "Preview owner", email: ownerEmail }, members: { quinn: { name: "Quinn Joined" } } } }
+      : !fresh ? { org: { name: "Preview team", admin: { name: "Preview owner", email: ownerEmail } } } : {}),
+    env: {
+      OPENWORK_DEV_MODE: "1", DEN_REQUIRE_EMAIL_VERIFICATION: "false", RESEND_API_KEY: "", SMTP_HOST: "",
+      ...(stripe ? { ...stripe.denEnv, DEN_PLAN_GATING_ENABLED: "true" } : {}),
+    },
+  }));
+  const planShapes = stripe ? await seedPreviewPlanShapes(den, stripe.checkoutOrigin) : null;
+  // Every seeded org gets the in-memory demo apps plus real connectors; fresh and plans stay without them.
+  const demo = fresh || plans ? null : await bootDemoWorkspace(stack, den);
+  if (demo) {
+    await connectDemoWorkspace(den, demo);
+    await setupTeam(den, scenario === "restricted");
+  }
+  const outputs: Record<string, WorldOutput> = {
+    preview: output(fresh ? `${den.ref.webUrl}/?mode=sign-up` : `${den.ref.webUrl}/dashboard`, { group: "Preview" }),
+    denWeb: output(den.ref.webUrl, { group: "Services" }),
+    denApi: output(den.ref.apiUrl, { group: "Services" }),
+    emailOutbox: output(`${den.ref.apiUrl}/v1/dev/emails`, { group: "Services", note: "Test mail only; no messages leave this world" }),
+    scenario: output(scenario, { group: "World" }),
+    ref: output(source.ref, { group: "World", ...(source.local ? { note: "Local checkout HEAD; uncommitted changes included" } : {}) }),
+    denRef: output(source.ref, { group: "World" }),
+  };
+  if (den.placement?.kind === "daytona") outputs.denSandbox = output(den.placement.sandboxId, { group: "World" });
+  if (demo) {
+    outputs.demoApps = output(DEMO_WORKSPACE_SERVICES.map((service) => service.name).join(", "), { group: "Demo apps",
+      note: "Acme Robotics demo data (you are Alex Chen); reads and writes stay in memory until the world stops. Notion (live) and Linear (live) are real connectors." });
+    if (demo.stateUrl) outputs.demoState = output(demo.stateUrl, { group: "Demo apps", note: "Live demo data; POST /reset restores the seed" });
+  }
+  if (planShapes) {
+    outputs.preview = output(`${den.ref.webUrl}/dashboard/members`, { group: "Preview", note: "Signed in as the owner of every plan organization; switch organizations from the sidebar" });
+    outputs.admin = output(`${den.ref.webUrl}/admin`, { group: "Preview", note: "The test account is this Den's platform admin: Organizations › an organization › Billing" });
+    for (const shape of [planShapes.northwind, planShapes.acme, planShapes.contoso, planShapes.exampleCorp]) {
+      outputs[`plan${shape.name.replace(/[^A-Za-z]/g, "")}`] = output(shape.name, { group: "Plan organizations", note: shape.tryThis });
+    }
+    if (stripe) outputs.testStripe = output(stripe.checkoutOrigin, { group: "Services", note: "Loopback test-mode Stripe; no real Stripe or money" });
+  }
+  if (!fresh) {
+    outputs.email = output(den.admin.email, { group: "Test account" });
+    outputs.password = secret(den.admin.password, { group: "Test account" });
+  }
+  // Fresh stays a true first launch: only what the app itself creates, no harness workspace.
+  const desktop = surface === "full"
+    // A seeded desktop treats its preview Den as the activated organization Den, so org connections exposed directly
+    // (the demo apps) appear as their own apps on every placement. Locally loopback is already trusted; on Daytona the
+    // Den is a public https origin, which only activation makes trusted.
+    ? stack.use(await app({ den, place, env: PREVIEW_FULL_APP_ENV, ...(fresh ? { signIn: false, workspace: false } : { as: "admin", enterpriseActivated: true }) }))
+    : undefined;
+  if (desktop) {
+    await desktopOutputs(outputs, place, desktop.handle, true, "The OpenWork desktop window is open on this machine; Den web is linked in denWeb");
+    if (place.kind === "local") outputs.preview = output(den.ref.webUrl, { group: "Preview", note: "The OpenWork desktop window is open on this machine; Den web is linked here" });
+  }
+  return { den, desktop, outputs };
 }
 
 /** Deps are injectable so the Freestyle contract is unit-testable without a VM. */
@@ -274,8 +402,8 @@ export interface FreestyleDesktopDeps {
 }
 
 async function defaultFreestyleDeps(): Promise<FreestyleDesktopDeps> {
-  const { ensureSnapshot } = await import("../../packages/freestyle/src/builder.ts");
-  const { launchPreview, deletePreview } = await import("../../packages/freestyle/src/index.ts");
+  const { ensureSnapshot } = await import("../../packages/world-freestyle/src/builder.ts");
+  const { launchPreview, deletePreview } = await import("../../packages/world-freestyle/src/index.ts");
   return {
     ensureSnapshot: (sha) => ensureSnapshot(sha, undefined, (message) => console.error(message), "desktop"),
     launch: (sha, lifetimeMinutes) => launchPreview({ gitSha: sha, lifetimeMinutes, world: "desktop" }),
@@ -286,23 +414,31 @@ async function defaultFreestyleDeps(): Promise<FreestyleDesktopDeps> {
 
 /**
  * The Freestyle desktop snapshot is a signed-out first launch with no Den, so
- * only `fresh` from a pushed commit maps onto it. Anything else is refused
- * before a VM is created rather than quietly booting a different world.
+ * only preview-desktop's `fresh` from a pushed commit maps onto it. Anything
+ * else is refused before a VM is created rather than quietly booting a
+ * different world.
  */
 export function freestyleDesktopPlan(input: {
   surface: PreviewSurface;
   argv: readonly string[];
   sources: ReturnType<typeof sourcesFromEnv>;
   seeds: ReturnType<typeof seedsFromEnv>;
+  /** Keys selected with `pnpm world up --env`. */
+  selectedEnv?: readonly string[];
 }): { sha: string; lifetimeMinutes: number } {
-  if (input.surface !== "desktop") throw new Error("preview-den cannot run on Freestyle; use Daytona or local.");
+  if (input.surface !== "desktop") throw new Error(`preview-${input.surface} cannot run on Freestyle; use Daytona or local.`);
+  // The snapshot starts the app while it is built and launches resume it, so a
+  // launch-time app setting could not reach the running app.
+  if ((input.selectedEnv?.length ?? 0) > 0) {
+    throw new Error("Freestyle desktop snapshots start the app when they are built, so --env app settings cannot apply; use --place local or daytona.");
+  }
   const parsed = parsePreviewOptions(input.argv);
   if (parsed.release) throw new Error("Freestyle desktop runs a pushed commit, not a published release; use --place daytona for releases.");
   if (input.argv.includes("--scenario") && parsed.scenario !== "fresh") {
-    throw new Error("Freestyle desktop supports only the signed-out fresh scenario.");
+    throw new Error(`Freestyle desktop supports only the signed-out fresh scenario.${SIGNED_IN_ELSEWHERE}`);
   }
   if (input.seeds.length > 1 || input.seeds.some((seed) => seed.name !== "fresh" || seed.arg !== undefined)) {
-    throw new Error("Freestyle desktop supports only --seed fresh.");
+    throw new Error(`Freestyle desktop supports only --seed fresh.${SIGNED_IN_ELSEWHERE}`);
   }
   const unknown = Object.keys(input.sources).filter((key) => key !== "*" && key !== "desktop");
   if (unknown.length > 0) throw new Error(`Freestyle desktop has no ${unknown.join(", ")} component; it runs without a Den.`);
@@ -338,15 +474,43 @@ export async function bootFreestyleDesktop(
   };
 }
 
+function isPreviewScenario(value: string): value is PreviewScenario {
+  return value === "blank" || value === "fresh" || value === "team" || value === "restricted" || value === "workspace" || value === "plans";
+}
+
+/** The current origin/dev commit: what a remote preview builds when no source is given. */
+async function resolveRemoteDev(): Promise<string> {
+  try {
+    const { stdout } = await promisify(execFile)("git", ["ls-remote", "--exit-code", "origin", "refs/heads/dev"], {
+      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      timeout: 30_000,
+    });
+    const ref = stdout.trim().split(/\s+/)[0];
+    if (!ref || !/^[0-9a-f]{40}$/.test(ref)) throw new Error("Remote dev did not return a full commit SHA.");
+    console.error(`preview  defaulting to origin/dev at ${ref}`);
+    return ref;
+  } catch (cause) {
+    throw new Error("Could not resolve remote dev for this preview. Check access to origin or set OPENWORK_EVAL_REF to a reviewed, pushed full 40-character commit SHA.", { cause });
+  }
+}
+
+function pinSourceRef(sha: string, label: string): void {
+  if (process.env.OPENWORK_EVAL_REF?.trim() && process.env.OPENWORK_EVAL_REF !== sha) {
+    throw new Error(`${label} --source conflicts with OPENWORK_EVAL_REF.`);
+  }
+  process.env.OPENWORK_EVAL_REF = sha;
+}
+
 export async function runPreview(surface: PreviewSurface, argv = process.argv.slice(2), freestyleDeps?: FreestyleDesktopDeps): Promise<void> {
   const target = targetFromEnv();
+  const name = `preview-${surface}`;
   if (target.provider === "freestyle") {
-    const plan = freestyleDesktopPlan({ surface, argv, sources: sourcesFromEnv(), seeds: seedsFromEnv() });
+    const plan = freestyleDesktopPlan({ surface, argv, sources: sourcesFromEnv(), seeds: seedsFromEnv(), selectedEnv: selectedEnvKeys() });
     await using stack = new AsyncDisposableStack();
     const outputs = await bootFreestyleDesktop(stack, plan, freestyleDeps ?? await defaultFreestyleDeps());
     const timer = setTimeout(() => process.kill(process.pid, "SIGTERM"), plan.lifetimeMinutes * 60_000);
     try {
-      await hold({ name: `preview-${surface}`, outputs });
+      await hold({ name, outputs });
     } finally {
       clearTimeout(timer);
     }
@@ -360,41 +524,46 @@ export async function runPreview(surface: PreviewSurface, argv = process.argv.sl
   // source/seed mechanisms disagree about what this world is going to boot.
   const desktopSource = sourceFor(sources, "desktop");
   const denSource = sourceFor(sources, "den");
-  const unsupportedSources = Object.keys(sources).filter((key) => !["*", "desktop", "den"].includes(key));
-  if (unsupportedSources.length > 0) throw new Error(`Preview does not have components: ${unsupportedSources.join(", ")}.`);
-  if (desktopSource && desktopSource.kind !== "release" && !(desktopSource.kind === "local" && target.provider === "local")) {
-    throw new Error("Preview desktop --source must be a published release, or local when running on this computer.");
+  const components = surface === "desktop" ? ["desktop"] : surface === "den" ? ["den"] : ["den", "desktop"];
+  const unsupportedSources = Object.keys(sources).filter((key) => key !== "*" && !components.includes(key));
+  if (unsupportedSources.length > 0) throw new Error(`${name} does not have components: ${unsupportedSources.join(", ")}.`);
+  if (surface === "desktop") {
+    if (desktopSource?.kind === "local" && target.provider !== "local") throw new Error("A remote desktop requires a pushed SHA or published release, not a local checkout.");
+    if (desktopSource?.kind === "sha" && target.provider === "local") {
+      throw new Error("Local previews use this working tree; --source desktop=sha:<sha> requires Daytona or Freestyle.");
+    }
+    if (desktopSource?.kind === "release" && target.provider === "local") {
+      throw new Error("Published release previews require Daytona; local desktop previews use this checkout.");
+    }
+    if (desktopSource?.kind === "sha") pinSourceRef(desktopSource.sha, "Desktop");
+  } else if (desktopSource && !(desktopSource.kind === "local" && target.provider === "local")) {
+    // preview-full wires the desktop to its own Den from the same checkout.
+    throw new Error(`${name} builds its desktop from the Den source; use preview-desktop for a published release or a separate desktop commit.`);
   }
-  if (surface === "den" && desktopSource) throw new Error("preview-den cannot select a desktop source.");
   if (denSource?.kind === "release") throw new Error("Den source must be a reviewed commit SHA or local checkout, not a desktop release.");
   if (target.provider === "local" && denSource?.kind === "sha") {
     throw new Error("Local previews use this working tree for Den; --source den=sha:<sha> requires Daytona.");
   }
-  if (target.provider === "local" && desktopSource?.kind === "release") {
-    throw new Error("Published release previews require Daytona; local desktop previews use this checkout.");
-  }
   if (parsed.release && desktopSource) throw new Error("Choose either --source desktop=release:... or -- --release, not both.");
-  if (denSource?.kind === "sha") {
-    if (process.env.OPENWORK_EVAL_REF?.trim() && process.env.OPENWORK_EVAL_REF !== denSource.sha) {
-      throw new Error("Den --source conflicts with OPENWORK_EVAL_REF.");
-    }
-    process.env.OPENWORK_EVAL_REF = denSource.sha;
-  }
+  if (parsed.release && surface !== "desktop") throw new Error("Published releases are supported only by preview-desktop.");
+  if (denSource?.kind === "sha") pinSourceRef(denSource.sha, "Den");
   if (denSource?.kind === "local" && target.provider === "daytona") {
     throw new Error("A remote Den requires a pushed SHA, not a local checkout.");
   }
-  // Resolve Place only after the Den source has been pinned. DaytonaPlace
+  // Resolve Place only after the source has been pinned. DaytonaPlace
   // captures its ref in the constructor; resolving earlier would boot `dev`.
   const place = resolvePlace();
+  const allowed = PREVIEW_SCENARIOS[surface];
   const seedNames = seeds.map((seed) => seed.name);
-  if (new Set(seedNames).size !== seedNames.length || seedNames.length > 1) throw new Error("Preview accepts one scenario seed; choose fresh, team, restricted, workspace, or blank.");
+  if (new Set(seedNames).size !== seedNames.length || seedNames.length > 1) throw new Error(`${name} accepts one scenario seed; choose ${allowed.join(", ")}.`);
   const seed = seeds[0];
-  if (seed?.arg || (seed && !["fresh", "team", "restricted", "workspace", "blank"].includes(seed.name))) {
-    throw new Error("Preview --seed accepts exactly fresh, team, restricted, workspace, or blank without arguments.");
+  if (seed && (seed.arg !== undefined || !isPreviewScenario(seed.name) || !allowed.includes(seed.name))) {
+    throw new Error(`${name} --seed accepts exactly ${allowed.join(", ")} without arguments.${scenarioPointer(surface, seed.name)}`);
   }
   if (seed && argv.includes("--scenario")) throw new Error("Choose either --seed or -- --scenario, not both.");
-  const scenario = seed?.name === "fresh" || seed?.name === "team" || seed?.name === "restricted" || seed?.name === "workspace" || seed?.name === "blank"
-    ? seed.name : desktopSource ? "blank" : parsed.scenario;
+  const scenario: PreviewScenario = seed && isPreviewScenario(seed.name)
+    ? seed.name : desktopSource?.kind === "release" ? "blank" : parsed.scenario;
+  if (!allowed.includes(scenario)) throw new Error(`${name} supports --scenario ${allowed.join(", ")}.${scenarioPointer(surface, scenario)}`);
   const release = desktopSource?.kind === "release"
     ? { version: desktopSource.version, distribution: desktopSource.distribution } : parsed.release;
   if (release && scenario !== "blank") throw new Error("Published release previews support only --scenario blank.");
@@ -402,28 +571,21 @@ export async function runPreview(surface: PreviewSurface, argv = process.argv.sl
   const { lifetimeMinutes } = parsed;
   if (target.os === "windows" && lifetimeMinutes > 1410) throw new Error("Windows previews support --lifetime 0-1410 (30 minutes reserved for sandbox startup).");
   if (place.kind === "daytona" && !process.env.OPENWORK_EVAL_REF?.trim()) {
-    try {
-      const { stdout } = await promisify(execFile)("git", ["ls-remote", "--exit-code", "origin", "refs/heads/dev"], {
-        cwd: fileURLToPath(new URL("../..", import.meta.url)),
-        timeout: 30_000,
-      });
-      const ref = stdout.trim().split(/\s+/)[0];
-      if (!ref || !/^[0-9a-f]{40}$/.test(ref)) throw new Error("Remote dev did not return a full commit SHA.");
-      process.env.OPENWORK_EVAL_REF = ref;
-      console.error(`preview  defaulting to origin/dev at ${ref}`);
-    } catch (cause) {
-      throw new Error("Could not resolve remote dev for this preview. Check access to origin or set OPENWORK_EVAL_REF to a reviewed, pushed full 40-character commit SHA.", { cause });
-    }
+    process.env.OPENWORK_EVAL_REF = await resolveRemoteDev();
   }
   if (place.kind === "daytona") process.env.OPENWORK_WORLD_PREVIEW_DAYTONA = "1";
   process.env.OPENWORK_WORLD_PREVIEW_LIFETIME_MINUTES = String(lifetimeMinutes);
   await using stack = new AsyncDisposableStack();
-  const { outputs } = await bootPreview(stack, place, surface, scenario, release);
+  const { outputs } = surface === "desktop"
+    ? await bootDesktopPreview(stack, place, scenario, release)
+    : await bootDenPreview(stack, place, surface, scenario);
+  const selected = selectedEnvKeys();
+  if (selected.length > 0) outputs.appEnv = output(selected.join(", "), { group: "World", note: "App settings selected with --env" });
   const expires = lifetimeMinutes === 0 ? undefined : new Date(Date.now() + lifetimeMinutes * 60_000);
   outputs.expires = output(expires?.toISOString() ?? "Until stopped", { group: "World", note: "Session lifetime, not an idle timer" });
   const timer = expires ? setTimeout(() => process.kill(process.pid, "SIGTERM"), lifetimeMinutes * 60_000) : undefined;
   try {
-    await hold({ name: `preview-${surface}`, outputs });
+    await hold({ name, outputs });
   } finally {
     clearTimeout(timer);
   }
