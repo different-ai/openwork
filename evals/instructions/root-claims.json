@@ -1,0 +1,209 @@
+{
+  "baseline": "8f914eee648189da6a536d930417ef1e9bb8f4b2",
+  "scope": "Root AGENTS.md only; the rest of the inventory is explicitly unreviewed",
+  "claims": [
+    {
+      "path": "AGENTS.md",
+      "line": 3,
+      "claim": "The repo is public; product purpose",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Publication status is a safety context, not a compiler property.",
+      "evidence": []
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 6,
+      "claim": "apps and packages directory map",
+      "classification": "restates-code-or-types",
+      "decision": "retain-pending-ablation",
+      "reason": "Navigation text; deletion requires the registered eval.",
+      "evidence": [
+        "pnpm-workspace.yaml"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 7,
+      "claim": "Den API gateway directory map",
+      "classification": "restates-code-or-types",
+      "decision": "retain-pending-ablation",
+      "reason": "Navigation text.",
+      "evidence": [
+        "ee/apps/den-api/package.json"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 8,
+      "claim": "Den org control plane directory map",
+      "classification": "restates-code-or-types",
+      "decision": "retain-pending-ablation",
+      "reason": "Navigation text.",
+      "evidence": [
+        "pnpm-workspace.yaml"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 12,
+      "claim": "Do not expose private identities or ticket identifiers; escalate leaks",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Pattern checks cannot recognize every private identity or authorize history rewriting.",
+      "evidence": []
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 16,
+      "claim": "Decide when staged rollout is necessary",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Risk and live-user exposure are semantic decisions.",
+      "evidence": [
+        "packages/features/src/define.ts",
+        "scripts/features-sync.mjs"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 19,
+      "claim": "Do not stack active feature flags",
+      "classification": "mechanically-enforceable",
+      "decision": "retain-pending-enforcement",
+      "reason": "Existing registry checks do not prove arbitrary runtime nesting absent.",
+      "evidence": [
+        "scripts/features-sync.mjs"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 22,
+      "claim": "Follow design and choose relevant rule IDs and screenshots",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "A screenshot existing does not prove the changed behavior.",
+      "evidence": [
+        "DESIGN.md"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 24,
+      "claim": "Do not commit generated contracts",
+      "classification": "mechanically-enforceable",
+      "decision": "delete-enforced-clause",
+      "reason": "Tracked-output guard covers ignored and force-added contract paths.",
+      "evidence": [
+        "scripts/check-repository-policy.mjs",
+        "scripts/check-repository-policy.test.mjs",
+        "scripts/check.test.mjs",
+        ".github/workflows/quick-check.yml"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 24,
+      "claim": "Do not hand-edit generated contracts locally",
+      "classification": "mechanically-enforceable",
+      "decision": "replace-with-regeneration-boundary",
+      "reason": "Generated ignored files are disposable; this change forbids publication, not every local edit.",
+      "evidence": [
+        ".gitignore",
+        "scripts/den-contract.mjs"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 25,
+      "claim": "Do not regenerate migration snapshots to resolve conflicts",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Migration hygiene is checked, but the reason for regeneration is not mechanically proven.",
+      "evidence": [
+        "ee/packages/den-db/package.json"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 27,
+      "claim": "Use pnpm only",
+      "classification": "mechanically-enforceable",
+      "decision": "delete-enforced-clause",
+      "reason": "Exact pnpm pin and competing tracked lockfiles are checked. This does not police every transient command.",
+      "evidence": [
+        "scripts/check-repository-policy.mjs",
+        "scripts/check-repository-policy.test.mjs"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 27,
+      "claim": "Reuse existing components",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Component suitability depends on behavior and design.",
+      "evidence": [
+        "apps/app/src/components"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 27,
+      "claim": "End users are non-technical",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Product audience informs wording and interaction decisions.",
+      "evidence": []
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 28,
+      "claim": "Fix root causes rather than copying shortcuts",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Passing tests do not establish that a repair targets the right cause.",
+      "evidence": []
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 30,
+      "claim": "Run checks before claiming completion",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "CI proves an execution, not the truth of all assistant statements.",
+      "evidence": [
+        "scripts/check.mjs"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 31,
+      "claim": "Pre-push hook runs the checks",
+      "classification": "restates-code-or-types",
+      "decision": "retain-pending-ablation",
+      "reason": "True today; usefulness as navigation not evaluated.",
+      "evidence": [
+        ".githooks/pre-push"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 35,
+      "claim": "Prove on real product; choose headless versus desktop environment",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "Evidence selection and permission to open a local window are contextual.",
+      "evidence": []
+    },
+    {
+      "path": "AGENTS.md",
+      "line": 43,
+      "claim": "Prefer code enforcement to additional prose",
+      "classification": "irreducible-judgment",
+      "decision": "retain",
+      "reason": "A policy for selecting the guardrail, not an executable invariant.",
+      "evidence": []
+    }
+  ]
+}

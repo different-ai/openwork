@@ -139,6 +139,11 @@ export const CHECKS = [
     requires: "evals/node_modules",
     fix: "Follow the rule named above; `write-a-spec` explains the spec layers.",
   },
+  {
+    name: "repository-policy",
+    command: ["node", "--test", "scripts/check.test.mjs"],
+    fix: "Remove tracked generated contracts or competing lockfiles, and pin packageManager to an exact pnpm version.",
+  },
 ];
 
 function onPath(binary) {
