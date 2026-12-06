@@ -27,11 +27,7 @@ const REPO_ROOT = resolve(__dirname, "..");
 const LOCALES_DIR = join(REPO_ROOT, "apps/app/src/i18n/locales");
 const APP_SRC = join(REPO_ROOT, "apps/app/src");
 
-<<<<<<< HEAD
-const LOCALES = ["ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "hi"];
-=======
-const LOCALES = ["ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it"];
->>>>>>> upstream/dev
+const LOCALES = ["ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it", "hi"];
 const EN_FILE = join(LOCALES_DIR, "en.ts");
 
 const PLURAL_SUFFIXES = ["zero", "one", "two", "few", "many", "other"];
