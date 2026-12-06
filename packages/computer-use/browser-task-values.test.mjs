@@ -802,6 +802,19 @@ test("a note that throws changes nothing about the fill", async () => {
 });
 
 
+test("observations and tab lists report host downloads without inventing failed paths", async () => {
+  const { observe, request } = world({ downloads: () => [
+    { filename: "report.pdf", state: "completed", path: "/downloads/report.pdf" },
+    { filename: "bundle.zip", state: "interrupted", path: "/downloads/not-saved.zip" },
+  ] });
+  const expected = [
+    { filename: "report.pdf", state: "completed", path: "/downloads/report.pdf" },
+    { filename: "bundle.zip", state: "interrupted" },
+  ];
+  assert.deepEqual((await observe()).downloads, expected);
+  assert.deepEqual((await request("tabs", {})).tabs[0].downloads, expected);
+});
+
 test("interactive observations retain viewport dimensions for narrow panels", async () => {
   const w = world();
   w.page.context.innerWidth = 300;
@@ -824,18 +837,4 @@ test("a clipped control explains how to recover without replaying input", async 
   assert.match(receipt.error, /browser_navigate.*pageSize.*desktop/);
   assert.match(receipt.error, /reload|unsaved/i);
   assert.equal(input.value, "");
-});
-
-
-test("observations and tab lists report host downloads without inventing failed paths", async () => {
-  const { observe, request } = world({ downloads: () => [
-    { filename: "report.pdf", state: "completed", path: "/downloads/report.pdf" },
-    { filename: "bundle.zip", state: "interrupted", path: "/downloads/not-saved.zip" },
-  ] });
-  const expected = [
-    { filename: "report.pdf", state: "completed", path: "/downloads/report.pdf" },
-    { filename: "bundle.zip", state: "interrupted" },
-  ];
-  assert.deepEqual((await observe()).downloads, expected);
-  assert.deepEqual((await request("tabs", {})).tabs[0].downloads, expected);
 });
