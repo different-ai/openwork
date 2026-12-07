@@ -328,6 +328,12 @@ jobs:
         run: |
           rm -rf packages/types/dist
           pnpm --filter openwork-server build
+      - name: Test external workspace MCP Apps with the pinned engine
+        env:
+          OPENWORK_EXTENSIONS_PLUGIN_DIR: ${{ github.workspace }}/apps/server/dist/opencode-plugins
+        run: |
+          bun test --isolate --conditions=development apps/server/test/workspace-mcp-app-native.test.ts apps/server/test/mcp-app-launch-session.test.ts
+          pnpm --dir apps/app exec bun test tests/mcp-app-frame.test.ts -t 'MCP App resolution'
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
       - name: Test macOS installer notarization and updater metadata
