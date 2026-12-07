@@ -46,6 +46,7 @@ type Lane = {
   heartbeatAt?: number
   closeTimer?: ReturnType<typeof setTimeout>
   fault?: unknown
+  storageFault?: Error
 }
 
 
@@ -75,6 +76,10 @@ function currentJob(lane: Lane) {
   return id === undefined ? undefined : lane.jobs.get(id)
 }
 
+function requireHealthyStorage(lane: Lane | undefined) {
+  if (lane?.storageFault) throw lane.storageFault
+}
+
 function requiresOpenLane(lane: Lane) {
   return Boolean(lane.fault || pending(lane).length || lane.harness?.wake().active || lane.publications.length)
 }
@@ -102,7 +107,6 @@ function setUnref(timer: ReturnType<typeof setTimeout>) {
   if (timer && typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") timer.unref()
 }
 
-// A Pi phase is only reservable once the placed input has its own MCP registry.
 function gatedRegistry(lane: Lane): RegistryReader {
   return {
     subscribe: listener => lane.registry.subscribe(listener),
@@ -148,6 +152,7 @@ export class PiEngine implements Engine {
     const { sessionId, messageId } = input
     const session = store.getSession(sessionId)
     if (!owned(session) || this.stopping) return { ok: false, error: "unknown_session" }
+    requireHealthyStorage(this.lanes.get(sessionId))
     const existing = store.getTurn(sessionId, messageId)
     const { agentChatToken, modelAccess, resumeGrant, ...other } = input.credentials
     if (session.profile !== "agent_chat" || (existing && existing.profile !== session.profile) || !agentChatToken || Object.values(other).some(value => value !== undefined) || input.attachments?.length || input.execution) {
@@ -160,6 +165,7 @@ export class PiEngine implements Engine {
       const matchesModel = !modelAccess || Boolean(existing.model && (!input.model || input.model === existing.model))
       if (existing.status === "queued" && !present?.jobs.has(messageId) && matchesModel && (!existing.modelAccessRequired || modelAccess)) {
         const lane = present ?? await this.open(session)
+        requireHealthyStorage(lane)
         if (modelAccess) store.requireModelAccess(sessionId, messageId)
         this.hold(lane, existing, credentials)
         await this.remember(existing, credentials)
@@ -178,6 +184,7 @@ export class PiEngine implements Engine {
     const prior = [...lane.records.values()].find(record => record.requestId === messageId)
     if (!prior && pending(lane).filter(record => record.status === "queued").length >= MAX_QUEUED_PER_SESSION) return { ok: false, error: "too_many_queued" }
     if (input.interrupt && !prior) await this.abortLane(lane, undefined, true)
+    requireHealthyStorage(lane)
     const turn = existing ?? store.admitTurn({ sessionId, messageId, prompt: input.prompt, model: input.model ?? null, modelAccessRequired: Boolean(modelAccess) })
     if (!existing) {
       if (store.onChange) store.onChange(sessionId, messageId, "queued")
@@ -221,10 +228,13 @@ export class PiEngine implements Engine {
   }
 
   private async arm(lane: Lane, wake: PiWake) {
+    requireHealthyStorage(lane)
     await this.options.host.externalWake?.(lane.session.id, wake)
+    requireHealthyStorage(lane)
   }
 
   private async resumePending(lane: Lane) {
+    requireHealthyStorage(lane)
     this.drain(lane)
     this.syncJob(lane)
     const first = pending(lane)[0]
@@ -252,14 +262,27 @@ export class PiEngine implements Engine {
       if (!provided) await lane.projection.reconcile(storage, records, () => false)
       for (const record of records) if (isPending(record)) lane.records.set(record.id, record)
       await this.openHarness(lane)
+      requireHealthyStorage(lane)
       this.lanes.set(session.id, lane)
       this.closeWhenIdle(lane)
       return lane
     } catch (error) {
-      if (lane.harness) await lane.harness.close(context)
-      else await storage.close(context)
-      throw error
+      const close = lane.harness ? lane.harness.close(context) : storage.close(context)
+      await close.catch(() => undefined)
+      if (lane.storageFault) this.lanes.set(session.id, lane)
+      throw lane.storageFault ?? error
     }
+  }
+
+  private failStorage(lane: Lane, error: unknown) {
+    if (lane.storageFault) return
+    lane.storageFault = new Error("pi_storage_failed", { cause: error })
+    lane.fault = lane.storageFault
+    try {
+      this.options.host.storageFailed?.(lane.session.id, error)
+    } catch {
+    }
+    for (const job of lane.jobs.values()) job.controller.abort()
   }
 
   private async openHarness(lane: Lane) {
@@ -269,6 +292,7 @@ export class PiEngine implements Engine {
     const stream = createPiModels({
       resolve: () => this.modelCall(lane), contextWindow, maxOutputTokens,
       onFailure: failure => {
+        if (lane.storageFault) return
         const job = currentJob(lane)
         if (job) lane.projection.noteFailure(job.turn.messageId, failure, { ...job.credentials, modelApiKey: this.options.defaultModelApiKey })
       },
@@ -288,14 +312,18 @@ export class PiEngine implements Engine {
         compaction: { enabled: true, reserveTokens: Math.min(maxOutputTokens, Math.floor(contextWindow / 4)), keepRecentTokens: Math.floor(contextWindow / 2), backgroundTokens: 0 },
       },
       onReport: report => {
-        if (report.kind === "storage_failed") lane.fault = new Error("pi_storage_failed")
+        if (report.kind === "storage_failed") this.failStorage(lane, report.error)
       },
     }, context)
     lane.harness = harness
+    void harness.closed.then(end => {
+      if (end.kind === "failed") this.failStorage(lane, end.error)
+    })
     const root = await harness.root(context)
     lane.root = root
     lane.system = this.system(lane.session)
-    await root.configure({ model: stream.model, instructions: lane.system, maxTurns: limits.maxSteps || null }, context)
+    const maxTurns = Number.isFinite(limits.maxSteps) && limits.maxSteps > 0 ? limits.maxSteps : null
+    await root.configure({ model: stream.model, instructions: lane.system, maxTurns }, context)
     const live = await harness.observeDoc(LiveDoc, root.id, {
       advance: call => { if (call.kind === "value") lane.live = call.value },
       end() {},
@@ -312,6 +340,7 @@ export class PiEngine implements Engine {
   }
 
   private onCommit(lane: Lane, publication: CommitPublication) {
+    if (lane.storageFault) return
     let project = false
     for (const change of publication.changes) {
       if (change.type === "submission" && change.value.requestId !== undefined && change.value.type === "input") {
@@ -355,9 +384,9 @@ export class PiEngine implements Engine {
 
   private syncJob(lane: Lane) {
     const job = currentJob(lane)
-    if (!job || job.ready || job.preparation || lane.closing || lane.aborting || this.stopping) return
+    if (!job || job.ready || job.preparation || lane.closing || lane.aborting || lane.storageFault || this.stopping) return
     job.preparation = this.prepare(lane, job).catch(() => {
-      lane.fault = new Error("pi_turn_setup_failed")
+      lane.fault ??= new Error("pi_turn_setup_failed")
     }).finally(() => { job.preparation = undefined })
   }
 
@@ -434,6 +463,7 @@ export class PiEngine implements Engine {
   }
 
   private textEvent(lane: Lane, delta: string, reset?: boolean) {
+    if (lane.storageFault) return
     const messageId = currentRecord(lane)?.requestId
     if (messageId === undefined) return
     this.options.events?.emit(lane.session.id, { type: "text", messageId, step: lane.live?.run?.turns ?? 0, delta, ...(reset ? { reset } : {}) })
@@ -461,6 +491,7 @@ export class PiEngine implements Engine {
       const lane = this.lanes.get(sessionId) ?? (store.listTurns(sessionId).some(matches) ? await this.open(session) : null)
       if (!lane) return false
       const stopped = await this.abortLane(lane, messageId)
+      requireHealthyStorage(lane)
       const pendingIds = new Set(pending(lane).map(record => record.requestId))
       const orphans = store.listTurns(sessionId).filter(turn => matches(turn) && !pendingIds.has(turn.messageId))
       for (const turn of orphans) store.setTurnStatus(sessionId, turn.messageId, "aborted")
@@ -469,6 +500,7 @@ export class PiEngine implements Engine {
   }
 
   private async abortLane(lane: Lane, messageId?: string, supersede = false) {
+    requireHealthyStorage(lane)
     const { root, harness } = lane
     if (!root || !harness) return false
     this.drain(lane)
@@ -637,9 +669,11 @@ export class PiEngine implements Engine {
     if (lane.closeTimer !== undefined) clearTimeout(lane.closeTimer)
     for (const job of lane.jobs.values()) job.controller.abort()
     try {
-      await lane.harness?.close(context)
+      await lane.harness?.close(context).catch(error => {
+        if (!lane.storageFault) throw error
+      })
       this.drain(lane)
-      if (shutdown) {
+      if (shutdown && !lane.storageFault) {
         for (const record of pending(lane)) {
           if (record.status === "placed" && record.requestId && lane.jobs.has(record.requestId)) {
             this.options.store.setTurnStatus(lane.session.id, record.requestId, "interrupted", "runner_shutdown")
@@ -651,14 +685,18 @@ export class PiEngine implements Engine {
       lane.liveObservation?.detach()
       for (const [id, job] of lane.jobs) this.release(lane, id, job)
       this.lanes.delete(lane.session.id)
-      await this.arm(lane, { active: false })
+      if (!lane.storageFault) await this.arm(lane, { active: false })
     }
   }
 
   deleteSession(sessionId: string) {
     return this.serial(sessionId, async () => {
       const lane = this.lanes.get(sessionId)
-      if (lane) await this.close(lane)
+      if (lane) {
+        requireHealthyStorage(lane)
+        await this.close(lane)
+        requireHealthyStorage(lane)
+      }
       await this.options.host.destroy(sessionId)
     })
   }

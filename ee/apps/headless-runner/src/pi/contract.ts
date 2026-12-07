@@ -30,6 +30,7 @@ export type PiStorageHost = {
   open(sessionId: string): Promise<Storage>
   destroy(sessionId: string): Promise<void>
   externalWake?: (sessionId: string, wake: PiWake) => void | Promise<void>
+  storageFailed?: (sessionId: string, error: unknown) => void
 }
 
 export type PiModelCall = { client: ModelClient; apiKey: string; model: string }

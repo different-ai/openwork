@@ -408,6 +408,84 @@ if (!define) {
     assert.deepEqual(tracked.stats, { opened: 1, closed: 1, destroyed: 1 })
   })
 
+  define("a failed Pi commit faults the lane once, prevents further Store writes, and recovers from disk", { timeout: 10_000 }, async t => {
+    const dir = temp(t)
+    const store = fixtureStore(join(dir, "runner.sqlite"))
+    const files = fileHost(dir)
+    const failure = new Error("injected Pi commit failure")
+    const reports: Array<{ id: string; error: unknown }> = []
+    const staleWrites: string[] = []
+    const prepare = store.db.prepare.bind(store.db)
+    let watchWrites = true
+    store.db.prepare = sql => {
+      const statement = prepare(sql)
+      return { ...statement, run(...params) {
+        if (watchWrites && reports.length) staleWrites.push(sql)
+        return statement.run(...params)
+      } }
+    }
+    let rejectCommit = false
+    const faultyHost: PiStorageHost = {
+      ...files,
+      async open(id) {
+        const storage = await files.open(id)
+        const commit = storage.commit.bind(storage)
+        storage.commit = (...args) => rejectCommit ? Promise.reject(failure) : commit(...args)
+        return storage
+      },
+      storageFailed(id, error) {
+        reports.push({ id, error })
+        throw new Error("the host callback must not replace the storage error")
+      },
+    }
+    const toolStarted = gate()
+    const toolResult = gate()
+    const first = new PiEngine({ ...engineOptions(store, faultyHost, { complete: async () => step() }, connector(async () => {
+      toolStarted.resolve()
+      await toolResult.promise
+      return "result from the failed commit"
+    })), resume: resumeFor(store) })
+    let exchanges = 0
+    const recovered = new PiEngine({ ...engineOptions(store, files, { complete: async request => {
+      assert.ok(request.messages.some(message => message.role === "tool" && message.isError && /interrupt/i.test(message.output)))
+      return answer("recovered from the last durable commit")
+    } }, connector(async () => assert.fail("the tool must not replay"))), resume: resumeFor(store, async () => {
+      exchanges++
+      return { ok: true, mcpToken: renewedToken, readOnly: false, expiresAt: new Date(Date.now() + 60_000).toISOString() }
+    }) })
+    t.after(async () => { toolResult.resolve(); await first.shutdown(); await recovered.shutdown(); store.close() })
+
+    const id = "storage-fault"
+    assert.equal((await first.send({ ...input(id), credentials: { agentChatToken: token, resumeGrant: grant } })).ok, true)
+    await toolStarted.promise
+    const before = store.turnMessages(sessionId, id)
+    assert.deepEqual(before.map(row => row.message.role), ["user", "assistant"])
+    rejectCommit = true
+    toolResult.resolve()
+    await until(() => reports.length > 0, "storage failure reported")
+    const originalFault = { message: "pi_storage_failed", cause: failure }
+    await assert.rejects(first.idle(), originalFault)
+    await assert.rejects(first.send(input(id)), originalFault)
+    await assert.rejects(first.send(input("after-fault")), originalFault)
+    await assert.rejects(first.abort(sessionId, id), originalFault)
+    await assert.rejects(first.deleteSession(sessionId), originalFault)
+    await first.shutdown()
+    assert.deepEqual(reports, [{ id: sessionId, error: failure }])
+    assert.deepEqual(staleWrites, [])
+    assert.deepEqual(store.turnMessages(sessionId, id), before)
+    assert.equal(store.getTurn(sessionId, id)?.status, "running")
+
+    watchWrites = false
+    assert.equal(store.recoverInterruptedTurns(), 1)
+    await recovered.recover()
+    await recovered.idle()
+    assert.equal(exchanges, 1)
+    assert.equal(store.getTurn(sessionId, id)?.status, "completed")
+    const { messages, finalAssistantText } = await new SessionStorage(store, null).readTurn(sessionId, id, 50)
+    assert.deepEqual(messages.map(row => row.message.role), ["user", "assistant", "tool", "assistant"])
+    assert.match(finalAssistantText, /recovered from the last durable commit$/)
+  })
+
   define("shutdown preserves a placed run and queued followers without borrowing credentials", { timeout: 8_000 }, async t => {
     const dir = temp(t)
     const store = fixtureStore(join(dir, "runner.sqlite"))

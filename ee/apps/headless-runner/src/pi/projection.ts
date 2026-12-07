@@ -115,7 +115,7 @@ export class PiProjection {
     }
     const byEntry = new Map(records.flatMap(record => record.entry === undefined ? [] : [[record.entry, record]]))
     this.applyEntries(entries.sort((a, b) => a.id - b.id), byEntry, abortedTasks)
-    for (const record of records) {
+    for (const record of records.sort((a, b) => Number(isPending(a)) - Number(isPending(b)))) {
       if (record.requestId !== undefined) this.projectStatus(record, canRun(record.requestId))
     }
   }

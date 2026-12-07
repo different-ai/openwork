@@ -49,7 +49,6 @@ function toModelRequest({ messages }: TranscriptContext): Pick<ModelRequest, "sy
     system: getCurrentSystemPrompt(messages),
     tools: getCurrentTools(messages).map(tool => ({ name: tool.name, description: tool.description, inputSchema: { ...tool.parameters } })),
     messages: converted,
-    // The provider transcript has user boundaries, not the runner's turn IDs.
     cacheAfter: new Set([...earlierTurnEnds.slice(-2), ...converted.slice(-1)]),
   }
 }
