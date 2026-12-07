@@ -510,14 +510,15 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       messageId: string
       prompt: string
       model?: string
+      attachments?: string[]
       agentChatToken: string
       modelAccess?: HeadlessModelAccess
       resumeGrant?: string
       interrupt?: boolean
     }): Promise<RunnerResult<{ state: string }>> {
-      const { sessionId, messageId, prompt, model, agentChatToken, modelAccess, resumeGrant, interrupt } = input
+      const { sessionId, messageId, prompt, model, agentChatToken, modelAccess, resumeGrant, interrupt, attachments } = input
       const { status, payload } = await request(deps, "POST", `${sessionPath(sessionId)}/turns`, {
-        messageId, prompt, model, interrupt, credentials: { agentChatToken, modelAccess, ...(resumeGrant ? { resumeGrant } : {}) },
+        messageId, prompt, model, interrupt, ...(attachments?.length ? { attachments } : {}), credentials: { agentChatToken, modelAccess, ...(resumeGrant ? { resumeGrant } : {}) },
       })
       const accepted = z.object({ state: z.string(), turn: z.object({ profile: agentChatProfileSchema }) }).safeParse(payload)
       if (status !== 202 || !accepted.success) return { ok: false, status, error: errorCode(payload, "headless_agent_chat_unavailable") }

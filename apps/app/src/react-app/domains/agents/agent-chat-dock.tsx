@@ -2,7 +2,7 @@ import type { PersonalAgentDetail, PersonalAgentRequest } from "@openwork/types/
 import { useContext, useRef, type ReactNode } from "react";
 
 import { t } from "@/i18n";
-import { TextComposerSlot, type ComposerQuestion, type TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
+import { TextComposerSlot, type ComposerQuestion, type TextComposerConversationMentions, type TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
 import { agentChatFor, agentChatKey, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import { AgentToolDecision, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
@@ -11,6 +11,7 @@ import { useAgentToolsQuery } from "./use-agent-permissions";
 import { agentRunQueueMessage, isActiveRun, useAgentActions, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
 
 export type AgentChatDockProps = {
+  images?: TextComposerProps["images"];
   sessionId: string;
   name: string;
   draft: string;
@@ -28,7 +29,7 @@ export type AgentChatDockProps = {
 
 const MESSAGE_LIMIT = 16_000;
 
-export function AgentChatDock({ sessionId, name, draft, focusRequest, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
+export function AgentChatDock({ images, sessionId, name, draft, focusRequest, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
   const TextComposer = useContext(TextComposerSlot);
   const runtime = useAgentsRuntime();
   const chat = useAgentChatStore((state) => agentChatFor(state.chats, runtime, sessionId));
@@ -38,6 +39,7 @@ export function AgentChatDock({ sessionId, name, draft, focusRequest, onDraftCha
     <div data-agent-chat-dock className="mx-auto w-full max-w-[800px] shrink-0 px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 max-lg:px-3 lg:px-8">
       {notice}
       {TextComposer && <TextComposer
+        images={images}
         scope={runtime ? agentChatKey(runtime, sessionId) : sessionId}
         tools={runtime && chat?.agentId ? {
           loading: catalog.isPending,

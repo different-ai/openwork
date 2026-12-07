@@ -38,6 +38,7 @@ function emptyMentionReason(mentions: TextComposerConversationMentions, query: s
 }
 
 export function TextComposer({
+  images,
   scope,
   tools,
   label,
@@ -54,10 +55,11 @@ export function TextComposer({
   onStop,
   conversationMentions,
 }: TextComposerProps) {
+  const fileInput = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<LexicalPromptEditorHandle | null>(null);
-  const latest = useRef({ scope, draft, disabled, sending, question, onDraftChange, onSend });
-  latest.current = { scope, draft, disabled, sending, question, onDraftChange, onSend };
+  const latest = useRef({ scope, draft, disabled, sending, question, onDraftChange, onSend, images });
+  latest.current = { scope, draft, disabled, sending, question, onDraftChange, onSend, images };
   const speech = useDesktopSpeechDictation();
   const dictation = useNativeDictation({
     enabled: !disabled && !sending && !question,
@@ -168,10 +170,10 @@ export function TextComposer({
     }
   };
 
-  const canSend = !disabled && !sending && !question && draft.trim().length > 0;
+  const canSend = !disabled && !sending && !question && (draft.trim().length > 0 || Boolean(images?.items.length)) && !images?.busy;
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
   const submit = async () => {
-    if (disabled || sending || question || voiceSubmissionPending.current || dictation.holdActive) return;
+    if (disabled || sending || question || images?.busy || voiceSubmissionPending.current || dictation.holdActive) return;
     if (dictation.localRecording && dictation.state === "starting") return;
     voiceSubmissionPending.current = true;
     const currentScope = scope;
@@ -180,7 +182,7 @@ export function TextComposer({
     try {
       const text = recording ? await dictation.finish() : dictation.commit();
       const current = latest.current;
-      if (text === null || current.scope !== currentScope || current.disabled || current.sending || current.question || !text.trim()) return;
+      if (text === null || current.scope !== currentScope || current.disabled || current.sending || current.question || (!text.trim() && !current.images?.items.length)) return;
       if (text !== current.draft) flushSync(() => current.onDraftChange(text));
       setMentionTrigger(null);
       setDismissedAt(null);
@@ -214,7 +216,20 @@ export function TextComposer({
       {question ? <div data-composer-interaction="question"><QuestionPanel key={question.requestId} {...question} variant="composer" /></div> : null}
       {topAccessory}
     </>}>
-      <div ref={anchorRef} onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
+      <div ref={anchorRef}
+        onPasteCapture={event => {
+          const files = Array.from(event.clipboardData.files);
+          if (!images || !files.length) return;
+          event.preventDefault(); event.stopPropagation();
+          if (!disabled && !sending && !question) images.onAdd(files);
+        }}
+        onDragOver={event => { if (images && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+        onDrop={event => {
+          if (!images || !event.dataTransfer.files.length) return;
+          event.preventDefault(); event.stopPropagation();
+          if (!disabled && !sending && !question) images.onAdd(Array.from(event.dataTransfer.files));
+        }}
+        onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
         {conversationMentions && (
           <ComposerSuggestionMenu
             open={mentionOpen}
@@ -299,6 +314,20 @@ export function TextComposer({
             ))}
           </div>
         ) : null}
+        {images && <>
+          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden aria-label="Attach images"
+            disabled={disabled || sending || Boolean(question) || images.busy}
+            onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (files.length) images.onAdd(files); }} />
+          {images.items.length > 0 && <div className="mb-2 flex flex-wrap gap-2" data-agent-image-previews>
+            {images.items.map(image => <div key={image.id} className="relative">
+              <img src={image.url} alt={image.name} className="size-16 rounded-md object-cover border border-dls-border" />
+              <button type="button" aria-label={`Remove ${image.name}`} disabled={disabled || sending || images.busy}
+                onClick={() => images.onRemove(image.id)} className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-dls-surface text-dls-text border border-dls-border"><X className="size-3" /></button>
+            </div>)}
+          </div>}
+          {images.busy && <p role="status" className="mb-2 text-xs text-dls-secondary">Attaching images…</p>}
+          {images.error && <p role="alert" className="mb-2 text-xs text-dls-secondary">{images.error}</p>}
+        </>}
         <LexicalPromptEditor
           ref={attachEditor}
           value={draft}
@@ -312,7 +341,7 @@ export function TextComposer({
           onSubmit={submit}
         />
         <div data-composer-toolbar className="mt-2 flex items-center justify-end gap-2">
-          {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert}
+          {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert} onAttach={images ? () => fileInput.current?.click() : undefined}
             returnFocus={() => anchorRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null} />}
           <div className="me-auto min-w-0">
             {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
