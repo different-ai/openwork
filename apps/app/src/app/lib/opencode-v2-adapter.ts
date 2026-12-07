@@ -2634,6 +2634,25 @@ export function createClientV2(
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
 
+  const clearSessionSideChatOwnership = async (sessionId: string, parentId: string): Promise<void> => {
+    const path = `/api/session/${encodeURIComponent(sessionId)}`;
+    const readMetadata = async () => {
+      const response = await request("GET", path);
+      if (!response.response.ok) throw new Error("Could not read side chat metadata.");
+      const data = responseData(response.payload);
+      return readRecord(readRecord(data, "info") ?? data, "metadata") ?? {};
+    };
+    const metadata = await readMetadata();
+    const link = readSessionLink(metadata[SESSION_LINK_METADATA_KEY]);
+    if (link?.kind !== "side" || link.parentID !== parentId || !link.owned) return;
+    const oldLink = readRecord(metadata, SESSION_LINK_METADATA_KEY) ?? {};
+    const { owned: _owned, ...standaloneLink } = oldLink;
+    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: standaloneLink } });
+    if (!saved.response.ok || readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY])?.owned) {
+      throw new Error("Could not sync side chat promotion.");
+    }
+  };
+
   const createSession = async (
     parameters: SessionCreateParameters = {},
     options?: RequestOptions,
@@ -3387,6 +3406,7 @@ export function createClientV2(
     sessionRunEnd,
     sessionLastTurn,
     addSessionNote,
+    clearSessionSideChatOwnership,
     listSessionsPage: session.list, listMessagesPage: session.messages,
     listSessionQuestions: (parameters: SessionParameters, options?: RequestOptions) => listQuestions(parameters, options),
     replySessionQuestion: (parameters: SessionParameters & { requestID: string; answers: string[][] }, options?: RequestOptions) =>

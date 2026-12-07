@@ -184,3 +184,121 @@ test("Sam can open an agent’s details from the compact chat header without rep
     else Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__");
   }
 });
+
+test("SessionPage targets side pane menu, quick archive, focused shortcut and grouping, and blocks parent deletion before confirmation", async () => {
+  const { mock, spyOn } = await import("bun:test");
+  const { createRoot } = await import("react-dom/client");
+  const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
+  const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
+  const { ShellConfigProvider } = await import("../src/react-app/shell/shell-config");
+  const { BootStateProvider } = await import("../src/react-app/shell/boot-state");
+  const { SessionPage } = await import("../src/react-app/domains/session/chat/session-page");
+  const { useWorkbenchStore, workbenchSessionKey } = await import("../src/react-app/domains/session/chat/workbench-store");
+  const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
+  const { requestSessionDialog } = await import("../src/react-app/shell/session-actions-bus");
+  const { useShellShortcuts } = await import("../src/react-app/shell/use-shell-shortcuts");
+  const { toggleWorkbenchArchive } = await import("../src/react-app/domains/session/chat/workbench-archive-shortcut");
+  const main = { workspaceId: workspace.id, sessionId: "primary-fixture", title: "Weekly notes" };
+  const side = { workspaceId: workspace.id, sessionId: "side-fixture", title: "Side research" };
+  const draft = { workspaceId: workspace.id, sessionId: "draft-fixture", draftDestination: { workspaceId: workspace.id, parent: main } };
+  const tabs = [main, side];
+  const originalWorkbench = useWorkbenchStore.getState();
+  const originalManagement = useSessionManagementStore.getState();
+  const cache = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const archive = mock((_sessionId: string, _archived: boolean, _workspaceId: string) => {});
+  const remove = mock((_sessionId: string, _workspaceId: string) => {});
+  const rename = mock((_sessionId: string, _title: string, _workspaceId: string) => {});
+  const promote = mock((workspaceId: string, sessionId: string) => useSessionManagementStore.getState().promoteSideChat(workspaceId, sessionId));
+  const client = createOpenworkServerClient({ baseUrl: "http://localhost:7", token: "fixture" });
+  const initial = sessionPageProps(main.sessionId);
+  const surface = { draftScope: "fixture", workspaceRoot: workspace.path } as NonNullable<SessionPageProps["surface"]>;
+
+  function Chat() {
+    const promoted = useSessionManagementStore(state => state.promotedSideChatIdsByWorkspace[workspace.id]?.includes(side.sessionId));
+    const keys = new Set(promoted ? [] : [workbenchSessionKey(side)]);
+    useShellShortcuts({ onToggleArchiveSession: () => toggleWorkbenchArchive({
+      parentSideChats: true, main, toggleMain: () => archive(main.sessionId, true, workspace.id),
+      archivedInWorkspace: (_workspaceId, id) => id === side.sessionId ? false : undefined, archiveSide: archive,
+    }) });
+    return <SessionPage {...initial} parentSideChatKeys={keys} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
+      openworkServerToken="fixture" openworkServerClient={client} surface={surface}
+      currentSessionArchive={{ archived: false, toggle: () => archive(main.sessionId, true, workspace.id) }}
+      onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote}
+      resolvePaneRuntime={pane => ({ status: "unavailable", workspaceId: pane.workspaceId, workspaceTitle: workspace.name, message: "Fixture pane" })}
+      sidebar={{ ...initial.sidebar, workspaceSessionGroups: [{ workspace, status: "ready", sessions: [
+        { id: main.sessionId, title: main.title },
+        { id: side.sessionId, title: side.title, openworkSessionLink: { kind: "side", parentID: main.sessionId, owned: true } },
+      ] }] }} />;
+  }
+  const platform = { ...createDefaultPlatform(), os: "macos" as const };
+  const click = async (selector: string, name?: string, key?: string) => {
+    const element = [...document.querySelectorAll<HTMLElement>(selector)].find(node => !name || (node.getAttribute("aria-label") ?? node.textContent ?? "").includes(name));
+    if (!element) throw new Error(`Missing ${selector}: ${name}`);
+    await act(async () => {
+      if (key) { element.focus(); element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }
+      else element.click();
+    });
+  };
+  const pressArchive = () => act(async () => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "E", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  try {
+    useWorkbenchStore.setState({ primary: main, tabs, sideChats: { [workbenchSessionKey(main)]: [side] }, secondary: side, focusedPane: "primary" });
+    useSessionManagementStore.setState({ promotedSideChatIdsByWorkspace: {}, groupsByWorkspace: { [workspace.id]: { groups: [{ id: "review", label: "Review group" }], assignments: {} } } });
+    const sessionSurface = await import("../src/react-app/domains/session/surface/session-surface");
+    const fixtureFetch = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
+    const surfaceSpy = spyOn(sessionSurface, "SessionSurface").mockImplementation(() => <div data-fixture-conversation />);
+    try {
+      await act(async () => root.render(<QueryClientProvider client={cache}><BootStateProvider><ShellConfigProvider>
+        <PlatformProvider value={platform}><DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
+          <DesktopConfigProvider><MemoryRouter><Chat /></MemoryRouter></DesktopConfigProvider>
+        </DenAuthContext.Provider></PlatformProvider>
+      </ShellConfigProvider></BootStateProvider></QueryClientProvider>));
+      await click('[data-workbench-pane-header="secondary"] button', "Side research: Session menu");
+      await click("[role=menuitem]", "Rename");
+      expect(document.querySelector('[role=dialog] input')?.getAttribute("value")).toBe(side.title);
+      await click('[role=dialog] button', "Cancel");
+      await click('[data-workbench-pane-header="secondary"] button', "Archive session");
+      expect(archive.mock.calls).toEqual([[side.sessionId, true, workspace.id]]);
+      await act(async () => document.querySelector<HTMLElement>('[data-workbench-pane-header="secondary"] button')?.focus());
+      await pressArchive();
+      expect(archive.mock.calls).toEqual([[side.sessionId, true, workspace.id], [side.sessionId, true, workspace.id]]);
+
+      await act(async () => requestSessionDialog({ action: "delete", target: main }));
+      const dialog = () => document.querySelector('[role=alertdialog]');
+      expect(dialog()?.textContent).toContain("active side chats");
+      expect(dialog()?.textContent).toContain("Archive instead");
+      expect(dialog()?.querySelector("button[data-variant=destructive]")).toBeNull();
+      await click('[role=alertdialog] button', "Archive instead");
+      expect(remove).not.toHaveBeenCalled();
+      expect(archive.mock.calls.at(-1)).toEqual([main.sessionId, true, workspace.id]);
+
+      await click('[data-workbench-pane-header="secondary"] button', "Side research: Session menu");
+      await click('[role=menuitem]', "Move to group", "ArrowRight");
+      await click('[role=menuitem]', "Review group");
+      expect(promote).toHaveBeenCalledWith(workspace.id, side.sessionId);
+      expect(useSessionManagementStore.getState().groupsByWorkspace[workspace.id]?.assignments[side.sessionId]).toBe("review");
+
+      await act(async () => {
+        const store = useWorkbenchStore.getState();
+        store.openTab(draft);
+        store.setSideChat(main, draft);
+      });
+      const beforeDraftChord = archive.mock.calls.length;
+      await act(async () => document.querySelectorAll<HTMLElement>('[data-workbench-pane-header="secondary"]')[1]?.querySelector("button")?.focus());
+      await pressArchive();
+      expect(archive).toHaveBeenCalledTimes(beforeDraftChord);
+    } finally { surfaceSpy.mockRestore(); fixtureFetch.mockRestore(); }
+  } finally {
+    await act(async () => root.unmount());
+    useWorkbenchStore.setState(originalWorkbench, true);
+    useSessionManagementStore.setState(originalManagement, true);
+    cache.clear();
+    container.remove();
+  }
+});

@@ -6,11 +6,16 @@ import type { SessionWaitingKind } from "../status/session-activity-store";
 
 export type SidebarContextValue = {
   draftScope?: string | null;
+  parentSideChats?: boolean;
+  onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
+  onCloseSidePane?: (pane: { workspaceId: string; sessionId: string }) => void;
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
   developerMode: boolean;
   showSessionActions?: boolean;
   sessionStatusById?: Record<string, string>;
+  sideChatErrorParentIds?: ReadonlySet<string>;
+  sideChatCreateDisabledReason?: string;
   sessionAttentionLabelById?: Record<string, string>;
   sessionAttentionSourceById?: Record<string, "child" | "descendant">;
   sessionAttentionKindById?: Record<string, SessionWaitingKind>;
