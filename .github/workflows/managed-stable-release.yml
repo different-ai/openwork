@@ -115,7 +115,7 @@ jobs:
       - name: Exact-digest image bootstrap and health smoke (not cloud qualification)
         if: steps.plan.outputs.prepare == 'true'
         run: node .github/scripts/managed-stable-release-smoke.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.prepare == 'true'
         with:
           name: managed-stable-${{ inputs.provider || 'aws' }}
@@ -149,18 +149,18 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24.22.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: managed-stable-aws
           path: dist/managed-stable/
-      - uses: aws-actions/configure-aws-credentials@a03048d87541d1d9fcf2ecf528a4a65ba9bd7838 # v5.0.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.MANAGED_DEPLOYMENT_AWS_RELEASE_ROLE_ARN }}
           allowed-account-ids: ${{ vars.MANAGED_DEPLOYMENT_AWS_RELEASE_ACCOUNT_ID }}
           aws-region: ${{ vars.MANAGED_DEPLOYMENT_AWS_RELEASE_REGION }}
       - name: Publish and verify immutable AWS installer artifacts
         run: node .github/scripts/managed-stable-release.mjs publish
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: managed-stable-aws-published
           path: dist/managed-stable/published.json
@@ -193,7 +193,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.22.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: managed-stable-aws-published
           path: dist/managed-stable/

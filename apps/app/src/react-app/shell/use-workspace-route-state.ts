@@ -1,3 +1,4 @@
+import { useSessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isStandingChatSessionId } from "@/react-app/domains/agents/agent-chat-mode";
 import { useLocation, useNavigate, useParams } from "react-router";
@@ -478,6 +479,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               const next = { ...current, [workspace.id]: nextItems };
               sessionsByWorkspaceIdRef.current = next;
               setSessionsByWorkspaceId(next);
+              if (engineV2ChatRouting) useSessionManagementStore.getState().pruneSideChatPromotions(workspace.id,
+                new Set(nextItems.flatMap(session => session.openworkSessionLink?.owned ? [session.id] : [])));
               const verifiedCreatedIds = sessionReferenceLoadsRef.current.get(workspace.id)?.createdSessionIds;
               const itemIds = new Set(items.map((session) => session.id));
               const createdSessionIds = new Set(nextItems.flatMap((session) =>
@@ -1359,6 +1362,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     selectedWorkspaceEndpoint,
     selectedWorkspaceServerToken,
     opencodeBaseUrl,
+    engineRoutingReady,
     opencodeClient,
     selectedWorkspaceIsLoading,
     selectedWorkspaceError,

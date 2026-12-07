@@ -104,6 +104,7 @@ export type CommandPaletteProps = {
   onCloseSplitSession?: () => void;
   onCreateNewSession: () => void;
   onCreateNewSplitSession?: () => void;
+  newSplitDisabledReason?: string;
   onOpenSettings: (route?: string) => void;
   onOpenExtensions: (section?: string) => void;
   onToggleSidebar?: () => void;
@@ -231,10 +232,12 @@ export function CommandPalette(props: CommandPaletteProps) {
       ? [{
           id: "new-split",
           title: t("session_management.new_split"),
-          detail: "Start an empty session beside this one",
+          detail: props.newSplitDisabledReason ?? "Start an empty session beside this one",
+          disabled: Boolean(props.newSplitDisabledReason),
           meta: "Workbench",
           searchText: "new side chat new split empty session side by side pane",
           action: () => {
+            if (props.newSplitDisabledReason) return;
             props.onClose();
             props.onCreateNewSplitSession?.();
           },

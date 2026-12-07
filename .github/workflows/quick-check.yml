@@ -120,6 +120,7 @@ jobs:
           scripts/ci/codeql-config.test.mjs
           scripts/ci/check-codeql-results.test.mjs
           scripts/den-db-migrate-target.test.mjs
+          scripts/release/verify-macos-dmg.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
       - name: Check desktop Electron permissions, pop-outs, clipboard, client certificates and analytics
@@ -150,7 +151,7 @@ jobs:
       - name: Check outbound access manifest
         run: node scripts/check-outbound-access.mjs
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.4.0
       # pnpm's own record of verified lockfiles: an unchanged lockfile is not re-verified.
@@ -193,7 +194,7 @@ jobs:
           node --test scripts/check-package-names.test.mjs
           node scripts/check-package-names.mjs
       - name: Set up Helm
-        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Test the feature resolver
         run: pnpm --filter @openwork/features test
       - name: Check the feature registry, Helm chart and guard rules
@@ -329,6 +330,8 @@ jobs:
           pnpm --filter openwork-server build
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test macOS installer notarization and updater metadata
+        run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
       # The native quit-hook contract needs the lockfile-installed electron-updater.
