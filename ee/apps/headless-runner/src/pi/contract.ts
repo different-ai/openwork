@@ -29,7 +29,7 @@ export type PiWake = { active: boolean; at?: number }
 export type PiStorageHost = {
   open(sessionId: string): Promise<Storage>
   destroy(sessionId: string): Promise<void>
-  externalWake?: (sessionId: string, wake: PiWake) => void
+  externalWake?: (sessionId: string, wake: PiWake) => void | Promise<void>
 }
 
 export type PiModelCall = { client: ModelClient; apiKey: string; model: string }
@@ -72,6 +72,7 @@ export type PiEngineOptions = {
   events?: SessionEvents
   resume?: SelfResume
   limits: { maxSteps: number; contextCharBudget: number; maxOutputTokens?: number }
+  idleGraceMs?: number
   now?: () => number
 }
 
