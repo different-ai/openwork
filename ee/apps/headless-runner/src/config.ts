@@ -59,6 +59,8 @@ const configSchema = z.object({
   HEADLESS_FILES_MAX_BYTES: z.coerce.number().int().min(1024).default(100 * 1024 * 1024),
   HEADLESS_FILES_MAX_SESSION_BYTES: z.coerce.number().int().min(1024).default(5 * 1024 * 1024 * 1024),
   HEADLESS_SEGMENTS: z.enum(["on", "off"]).default("off"),
+  HEADLESS_TRACE: z.enum(["on", "off"]).default("off"),
+  HEADLESS_TRACE_RETENTION_DAYS: z.coerce.number().int().min(1).max(90).default(30),
   HEADLESS_HOT_LIMIT_BYTES: z.coerce.number().int().min(65_536).default(32 * 1024 * 1024),
   HEADLESS_SEGMENT_TARGET_BYTES: z.coerce.number().int().min(1024).default(8 * 1024 * 1024),
   HEADLESS_LARGE_BODY_BYTES: z.coerce.number().int().min(1024).default(8192),
@@ -132,6 +134,7 @@ export type Config = {
     | { kind: "s3"; endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string; forcePathStyle: boolean }
   fileLimits: { maxFileBytes: number; maxSessionBytes: number }
   storage: { segments: boolean; hotLimitBytes: number; segmentTargetBytes: number; largeBodyBytes: number }
+  trace: { enabled: boolean; retentionMs: number; runnerVersion?: string }
   computer?: ComputerProviderConfig & ComputerSettings
   differently?: DifferentlyComputerConfig
   errorReporting?: ErrorReportingConfig
@@ -182,6 +185,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     files: filesConfig(value),
     fileLimits: { maxFileBytes: value.HEADLESS_FILES_MAX_BYTES, maxSessionBytes: value.HEADLESS_FILES_MAX_SESSION_BYTES },
     storage: storageConfig(value),
+    trace: {
+      enabled: value.HEADLESS_TRACE === "on",
+      retentionMs: value.HEADLESS_TRACE_RETENTION_DAYS * 24 * 3_600_000,
+      ...(value.HEADLESS_RUNNER_VERSION && value.HEADLESS_RUNNER_VERSION !== "dev" ? { runnerVersion: value.HEADLESS_RUNNER_VERSION } : {}),
+    },
     computer: computerConfig(value),
     differently: differentlyConfig(value),
     errorReporting: errorReportingConfig(value),

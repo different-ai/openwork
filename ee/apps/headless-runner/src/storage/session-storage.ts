@@ -395,6 +395,7 @@ export class SessionStorage {
         }
         if (hotIds.some((id) => !store.getTurn(sessionId, id) || ACTIVE.has(store.getTurn(sessionId, id)?.status ?? "queued"))) throw new SegmentError("segment_corrupt", "turns changed while they were removed")
         freed = store.deleteHotTurns(sessionId, hotIds)
+        store.deleteTurnTraces(sessionId, [...removedIds])
         for (const key of freed) this.queueDeletion(key, "object", now)
         if (rewrites.length && hotIds.length === 0) store.enqueueIndexUpdate(sessionId)
       })

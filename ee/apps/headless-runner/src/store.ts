@@ -19,6 +19,8 @@ import {
 import type { LargeBodyRef } from "./storage/large-bodies.js"
 import { addColumn, runMigrations } from "./storage/migrations.js"
 import { storageSchema } from "./storage/schema.js"
+import type { TraceOutcome } from "./trace/events.js"
+import { deleteTurnTrace, traceSchema, type TraceJournal } from "./trace/journal.js"
 import { z } from "zod"
 import type { Usage } from "./model.js"
 import { stepStateSchema, type StepState } from "./steps.js"
@@ -305,6 +307,7 @@ const CONVERSATION_ROWS = "message_id NOT IN (SELECT message_id FROM turns WHERE
 
 export class Store {
   onChange: ((sessionId: string, messageId: string, status?: TurnStatus) => void) | null = null
+  trace: TraceJournal | null = null
 
   readonly migrationError: unknown = null
   turnsEnded = 0
@@ -349,6 +352,7 @@ export class Store {
         );
       `) },
       { version: 8, name: "differently-workspace", up: db => addColumn(db, "workbot_computer_bindings", "workspace_json", "TEXT") },
+      { version: 9, name: "trace-events", up: traceSchema },
     ])
   }
 
@@ -635,9 +639,16 @@ export class Store {
     const removed = turns.filter((turn) => roots.has(rootOf(turn.messageId)))
     if (removed.some((turn) => ACTIVE.has(turn.status))) return null
     const ids = removed.map((turn) => turn.messageId)
-    this.transaction(() => this.deleteHotTurns(sessionId, ids))
+    this.transaction(() => {
+      this.deleteHotTurns(sessionId, ids)
+      this.deleteTurnTraces(sessionId, ids)
+    })
     for (const id of ids) this.onChange?.(sessionId, id)
     return ids
+  }
+
+  deleteTurnTraces(sessionId: string, ids: readonly string[]) {
+    for (const id of ids) deleteTurnTrace(this.db, sessionId, id)
   }
 
   deleteHotTurns(sessionId: string, ids: string[]): string[] {
@@ -779,6 +790,7 @@ export class Store {
           profile ?? "standard",
         )
       this.addHotBytes(input.sessionId, Buffer.byteLength(input.prompt) + (attachments ? Buffer.byteLength(attachments) : 0))
+      this.traceStatus(input.sessionId, input.messageId, "queued", null, at)
     })
     const turn = this.getTurn(input.sessionId, input.messageId)
     if (!turn) throw new Error("turn_admission_failed")
@@ -812,8 +824,32 @@ export class Store {
         .run(status, error, errorDetail, at, sessionId, messageId)
       this.db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(at, sessionId)
       if (status !== "queued") enqueueIndexUpdate(this.db, sessionId, at)
+      this.traceStatus(sessionId, messageId, status, error, at)
     })
     if (!ACTIVE.has(status)) this.turnsEnded += 1
+  }
+
+  private traceStatus(sessionId: string, messageId: string, status: TurnStatus, error: string | null, at: number) {
+    const trace = this.trace
+    if (!trace?.enabled) return
+    try {
+      const row = this.db.prepare("SELECT kind, parent, execution FROM turns WHERE session_id = ? AND message_id = ?").get(sessionId, messageId)
+      const turn = z.object({ kind: z.enum(["task", "report"]).nullable(), parent: z.string().nullable(), execution: z.string().nullable() }).safeParse(row)
+      if (!turn.success) return
+      const outcomes: Record<TurnStatus, TraceOutcome | null> = { queued: null, running: null, completed: "ok", failed: "error", aborted: "cancelled", interrupted: null }
+      trace.append({
+        sessionId,
+        messageId,
+        kind: turn.data.kind ?? "message",
+        parentMessageId: turn.data.parent,
+        type: status === "queued" ? "turn.admitted" : status === "running" ? "turn.started" : "turn.ended",
+        outcome: outcomes[status],
+        at,
+        data: { status, execution: turn.data.execution === "steps" ? "steps" : "turn", ...(error ? { errorCode: error } : {}) },
+      })
+    } catch {
+      trace.failures += 1
+    }
   }
 
   addUsage(sessionId: string, messageId: string, usage: Usage) {
@@ -875,7 +911,11 @@ export class Store {
         .prepare(`SELECT DISTINCT session_id FROM turns WHERE ${where}`)
         .all()
         .map((row) => z.object({ session_id: z.string() }).parse(row).session_id)
+      const interrupted = this.trace?.enabled
+        ? this.db.prepare(`SELECT session_id, message_id FROM turns WHERE ${where} LIMIT 500`).all().map((row) => z.object({ session_id: z.string(), message_id: z.string() }).parse(row))
+        : []
       const result = this.db.prepare(`UPDATE turns SET status = 'interrupted', error = 'runner_restarted', updated_at = ? WHERE ${where}`).run(this.now())
+      for (const turn of interrupted) this.traceStatus(turn.session_id, turn.message_id, "interrupted", "runner_restarted", this.now())
       for (const sessionId of sessions) enqueueIndexUpdate(this.db, sessionId, this.now())
       return Number(result.changes)
     })

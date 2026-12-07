@@ -20,6 +20,9 @@ import { agentChatProfileSchema, HEADLESS_MAX_PROMPT_CHARS, type HeadlessModelAc
 import { modelProbeResponse, type ModelProbe } from "./model-probe.js"
 import { CONVERSATION_TABLES, sqlRow, type SessionInput, type StoredMessage, type Store, type Turn } from "./store.js"
 import { LargeBodyUnavailableError, SegmentError, SessionStorage } from "./storage/index.js"
+import { TRACE_SCHEMA_VERSION } from "./trace/events.js"
+import type { TraceJournal } from "./trace/journal.js"
+import { summarizeTrace } from "./trace/summary.js"
 import { DifferentlyComputerError } from "./workbot-computers.js"
 import { CellsStore } from "./cells-store.js"
 import { ACTIVE, DESKTOP_VIEWS, desktopViewSchema, executionSchema, repeatLimitsSchema, turnCredentialsSchema, turnStatusSchema, type DesktopView, type SessionComputer } from "./types.js"
@@ -92,6 +95,14 @@ const readQuery = z.object({
   before: messageIdSchema.optional(),
 })
 
+const traceQuery = z.object({
+  expectedOwner: z.string().min(1).max(200).optional(),
+  messageId: messageIdSchema.optional(),
+  after: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(1_000).default(200),
+  view: z.enum(["events", "summary"]).default("events"),
+})
+
 const EXPORT_FORMAT = "openwork-headless-conversation"
 const exportedConversation = z
   .object({
@@ -123,6 +134,7 @@ export function createApp(input: {
   cells?: CellsStore
   memory?: MemoryResolver
   storage?: SessionStorage
+  trace?: TraceJournal
 }) {
   const { store, runner } = input
   const storage = input.storage ?? new SessionStorage(store, input.files?.blobs ?? null)
@@ -585,6 +597,20 @@ export function createApp(input: {
     const body = abortBody.safeParse(await c.req.json().catch(() => ({})))
     if (!body.success) return c.json({ error: "invalid_request", issues: body.error.issues }, 400)
     return c.json({ accepted: runner.abort(c.req.param("id"), body.data.messageId) })
+  })
+
+  app.get("/v1/sessions/:id/trace", (c) => {
+    const trace = input.trace
+    if (!trace?.enabled) return c.json({ error: "trace_not_enabled" }, 404)
+    const session = store.getSession(c.req.param("id"))
+    if (!session) return c.json({ error: "unknown_session" }, 404)
+    const query = traceQuery.safeParse(c.req.query())
+    if (!query.success) return c.json({ error: "invalid_request", issues: query.error.issues }, 400)
+    if ((session.owner ?? undefined) !== query.data.expectedOwner) return c.json({ error: "unknown_session" }, 404)
+    const page = trace.list(session.id, { messageId: query.data.messageId, afterSeq: query.data.after, limit: query.data.limit })
+    c.header("Cache-Control", "no-store")
+    if (query.data.view === "summary") return c.json({ version: TRACE_SCHEMA_VERSION, summary: summarizeTrace(page.events, { now: Date.now() }), nextAfter: page.nextAfterSeq, unreadable: page.unreadable })
+    return c.json({ version: TRACE_SCHEMA_VERSION, events: page.events, nextAfter: page.nextAfterSeq, unreadable: page.unreadable })
   })
 
   app.get("/v1/sessions/:id/files", async (c) => {
