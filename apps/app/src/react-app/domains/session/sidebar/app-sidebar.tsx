@@ -428,7 +428,7 @@ function useSessionMenuActions({
       store.getState().togglePin(sessionId);
     },
     startSideChatDisabledReason: ctx.sideChatCreateDisabledReason,
-    onStartSideChat: ctx.parentSideChats && isSameWorkbenchSession(sessionRef, primary) && !isArchived
+    onStartSideChat: (ctx.parentSideChats || ctx.sideChatActionsEnabled) && isSameWorkbenchSession(sessionRef, primary) && !isArchived
       ? () => ctx.onCreateSplitTaskInWorkspace(workspaceId) : undefined,
     onAssignGroup: (groupId) => {
       if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId);
@@ -664,6 +664,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
 }
 
 export type AppSidebarProps = {
+  sideChatActionsEnabled?: boolean;
   parentSideChatKeys?: ReadonlySet<string>;
   onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
   onCloseSidePane?: SidebarContextValue["onCloseSidePane"];
@@ -799,6 +800,7 @@ export function AppSidebar(props: AppSidebarProps) {
   const contextValue: SidebarContextValue = {
     draftScope: props.draftScope,
     parentSideChats: props.parentSideChatKeys !== undefined,
+    sideChatActionsEnabled: props.sideChatActionsEnabled,
     onPromoteSideChat: props.onPromoteSideChat,
     onCloseSidePane: props.onCloseSidePane,
     selectedWorkspaceId: props.selectedWorkspaceId,
@@ -852,6 +854,7 @@ export function AppSidebar(props: AppSidebarProps) {
     statusById: props.sessionStatusById,
     selectedSessionId: props.selectedSessionId,
     selectedWorkspaceId: props.selectedWorkspaceId,
+    sideChatActionsEnabled: props.sideChatActionsEnabled,
     parentSideChatKeys: props.parentSideChatKeys,
     sideChatErrorParentIds: props.sideChatErrorParentIds,
   });
@@ -1186,8 +1189,9 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, selectedWorkspaceId, parentSideChatKeys, sideChatErrorParentIds }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, selectedWorkspaceId, parentSideChatKeys, sideChatActionsEnabled, sideChatErrorParentIds }: {
   sideChatErrorParentIds?: ReadonlySet<string>;
+  sideChatActionsEnabled?: boolean;
   parentSideChatKeys?: ReadonlySet<string>;
   selectedWorkspaceId: string;
   enabled: boolean;
@@ -1213,6 +1217,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
     pinnedIds: new Set(pinnedIdList),
     attachedSideChatKeys,
     parentSideChatKeys,
+    sideChatActionsEnabled,
     sideChatErrorParentIds,
     selectedWorkspaceId,
     selectedSessionId,
@@ -1221,7 +1226,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
     placementById,
     statusById,
     now,
-  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, selectedWorkspaceId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
+  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, selectedWorkspaceId, sideChatActionsEnabled, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -2385,7 +2390,7 @@ export function SessionMenuItem({
   feedRow,
 }: SessionMenuItemProps) {
   const ctx = useSidebarContext();
-  const attachedAsSideChat = useWorkbenchStore((state) => !ctx.parentSideChats && Object.values(state.sideChats).flat().some((chat) =>
+  const attachedAsSideChat = useWorkbenchStore((state) => !ctx.parentSideChats && !ctx.sideChatActionsEnabled && Object.values(state.sideChats).flat().some((chat) =>
     isSameWorkbenchSession(chat, { workspaceId, sessionId: session.id })));
   const [isTitleHovered, setIsTitleHovered] = React.useState(false);
   const [isTitleFocused, setIsTitleFocused] = React.useState(false);
