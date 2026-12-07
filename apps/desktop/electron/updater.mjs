@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
-import { linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -409,7 +409,6 @@ export function registerUpdaterIpc({
   let checkedUpdateInfo = null;
   let updateDownloaded = false;
   let macStagedVersion = null;
-  let nativeMacStageStarted = false;
   let stagedUpdate = null;
   let stagedUpdateInfo = null;
   const loggedUnsupportedOsKeys = new Set();
@@ -420,10 +419,9 @@ export function registerUpdaterIpc({
   let sessionEnding = false;
   let quitting = false;
   let previousPolicyReadError = null;
-  let startupPolicyReadError = null;
   // Startup can read policy before the renderer sends its first analytics configuration.
   let policyReadReportingEnabled = true;
-  // Undefined means no incident yet; null means the first incident was suppressed.
+  // Undefined means no incident yet; null suppresses reporting for the rest of this process, even after opt-in.
   /** @type {{ id: string, reason: "timeout" | "unreadable", phase: "startup" | "poll" | "operation", recovered: boolean } | null | undefined} */
   let policyReadIncident;
   function setPolicyReadReportingEnabled(enabled) {
@@ -586,12 +584,7 @@ export function registerUpdaterIpc({
     return { ...policy, reason: policy.managed ? MANAGED_UPDATES_REASON : "policy-pending" };
   }
 
-  function shipItRequestPath() {
-    // ShipIt runs outside Electron's environment and uses the OS account home.
-    return path.join(app.getPath("home"), "Library", "Caches", shipItDefaultsDomain, "ShipItState.plist");
-  }
-
-  async function disarmManagedUpdater(cancelNativeRequest = nativeMacStageStarted) {
+  async function disarmManagedUpdater() {
     checkedUpdateVersion = null;
     checkedUpdateTargetVersion = null;
     checkedUpdateChannel = null;
@@ -605,11 +598,6 @@ export function registerUpdaterIpc({
       autoUpdaterInstance?.closeServerIfExists?.();
     } catch {
       // Best-effort cleanup of any loopback Squirrel proxy server.
-    }
-    if (cancelNativeRequest) {
-      await rm(shipItRequestPath(), { force: true }).catch(error => {
-        console.warn("[updater] failed to cancel the native ShipIt request", error?.message);
-      });
     }
     await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
   }
@@ -704,8 +692,9 @@ export function registerUpdaterIpc({
     return stagedUpdate === staged;
   }
 
-  /** @param {(artifact: { file: string, identity: string } | null) => void} onDownloaded */
-  async function downloadAndStageUpdate(updater, version, onDownloaded) {
+  /** @param {{ armBaseUpdaterOnQuit: boolean, onDownloaded: (artifact: { file: string, identity: string } | null) => void }} options */
+  async function downloadAndStageUpdate(updater, version, options) {
+    const { armBaseUpdaterOnQuit, onDownloaded } = options;
     const policy = await blockedUpdate();
     if (policy) return policy;
     if (platform !== "darwin") {
@@ -721,9 +710,8 @@ export function registerUpdaterIpc({
       const afterDownload = await blockedUpdate(false, false, null, "after-download");
       if (afterDownload) return afterDownload;
       if (quitting) return stopping;
-      // Recovery owns its separate artifact and only requests an explicit install.
-      if (stagedUpdate) {
-        if (!stageStillPresent(stagedUpdate)) throw updateError("OPENWORK_STAGED_FILE_MISSING", "The downloaded update file is unavailable.");
+      if (armBaseUpdaterOnQuit) {
+        if (!stagedUpdate || !stageStillPresent(stagedUpdate)) throw updateError("OPENWORK_STAGED_FILE_MISSING", "The downloaded update file is unavailable.");
         armPendingUpdaterInstall(updater, sessionEnding);
       }
       return null;
@@ -731,8 +719,6 @@ export function registerUpdaterIpc({
 
     updateDownloaded = false;
     macStagedVersion = null;
-    stagedUpdate = null;
-    stagedUpdateInfo = null;
     preventPendingUpdaterInstall(updater);
     // MacUpdater exposes this property at runtime. Never treat ZIP completion
     // (or its sticky squirrelDownloadedUpdate flag) as native install readiness.
@@ -752,14 +738,12 @@ export function registerUpdaterIpc({
       await stageNativeUpdate(nativeUpdater);
     } catch (error) {
       throw Object.assign(new Error(String(error?.message ?? error), { cause: error }), { updateStage: "stage" });
-    } finally {
-      // A native request may have been written after quit's first cleanup.
-      if (quitting) await disarmManagedUpdater();
     }
+    // Squirrel may finish after quit starts. Still check policy to clean up a
+    // blocked request, but never let that native-stage read re-arm JavaScript.
+    const afterStage = await blockedUpdate(false, quitting, null, "operation");
     if (quitting) return stopping;
-    const afterStage = await blockedUpdate();
     if (afterStage) return afterStage;
-    if (quitting) return stopping;
     macStagedVersion = version;
     updater.autoInstallOnAppQuit = true;
     return null;
@@ -791,7 +775,6 @@ export function registerUpdaterIpc({
       nativeUpdater.on("update-downloaded", onDownloaded);
       nativeUpdater.on("error", onError);
       try {
-        nativeMacStageStarted = true;
         nativeUpdater.checkForUpdates();
       } catch (error) {
         finish(error);
@@ -1007,7 +990,10 @@ export function registerUpdaterIpc({
           throw new Error("Installed version could not be validated.");
         }
         let recoveryArtifact = null;
-        const stagingBlock = await downloadAndStageUpdate(updater, release.version, (artifact) => { recoveryArtifact = artifact; });
+        const stagingBlock = await downloadAndStageUpdate(updater, release.version, {
+          armBaseUpdaterOnQuit: false,
+          onDownloaded: (artifact) => { recoveryArtifact = artifact; },
+        });
         if (stagingBlock) return recoveryBlocked(stagingBlock);
         if (quitting || sessionEnding) return recoveryBlocked(stopping);
         if (platform !== "darwin" && !artifactStillPresent(recoveryArtifact)) {
@@ -1060,8 +1046,6 @@ export function registerUpdaterIpc({
   async function readChannel() {
     const policy = await updatePolicy(false, false, "channel");
     const blocked = await blockedUpdate(false, false, policy);
-    const startupError = startupPolicyReadError;
-    startupPolicyReadError = null;
     const channel = await readElectronUpdaterChannel(app, manifestChannel);
     if (!blocked && !quitting) stageStillPresent(stagedUpdate);
     previousInstall ??= { pendingInstall: pendingApply.take() };
@@ -1077,7 +1061,6 @@ export function registerUpdaterIpc({
     }
     return { ...updaterChannelState(app, channel, null, manifestChannel), ...previousInstall, ...previousDeferred,
       ...policy, ...blocked, policyReadIncident: policyReadIncident ?? undefined,
-      ...(!blocked && startupError ? { policyReadError: startupError } : {}),
       stagedVersion: updateDownloaded && stagedUpdate?.channel === channel ? stagedUpdate.version : null,
     };
   }
@@ -1308,7 +1291,10 @@ export function registerUpdaterIpc({
         stagedUpdateInfo = checkedUpdateInfo;
         updateDownloaded = true;
       };
-      const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion, rememberDownload);
+      const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion, {
+        armBaseUpdaterOnQuit: true,
+        onDownloaded: rememberDownload,
+      });
       if (stagingBlock) return { ok: false, ...stagingBlock };
       if (quitting) return { ok: false, ...stopping };
       if (platform === "darwin") rememberDownload();
@@ -1364,32 +1350,6 @@ export function registerUpdaterIpc({
     preventPendingUpdaterInstall(autoUpdaterInstance);
   }
 
-  async function verifyInheritedShipItRequest(canArm) {
-    const request = shipItRequestPath();
-    const held = `${request}.${randomUUID()}.held`;
-    try {
-      // An earlier process may have left an install request without a JS stage.
-      // ShipIt must not see it while this process is verifying policy.
-      renameSync(request, held);
-    } catch (error) {
-      if (error?.code === "ENOENT") return;
-      console.warn("[updater] failed to hold the native ShipIt request", error?.message);
-      await disarmManagedUpdater(true);
-      await blockedUpdate(false, true);
-      return;
-    }
-    try {
-      // Restore only this request; do not replace one published by another process.
-      if (!(await blockedUpdate(false, true)) && canArm()) linkSync(held, request);
-    } finally {
-      try {
-        unlinkSync(held);
-      } catch (error) {
-        if (error?.code !== "ENOENT") console.warn("[updater] failed to remove the held ShipIt request", error?.message);
-      }
-    }
-  }
-
   async function prepareForQuit(canArm = () => true) {
     quitting = true;
     const updater = autoUpdaterInstance;
@@ -1397,36 +1357,29 @@ export function registerUpdaterIpc({
     const staged = stagedUpdate;
     preventPendingUpdaterInstall(updater);
     const hadDownload = updateDownloaded || (staged !== null && wasArmed);
-    if (hadDownload && platform !== "darwin" && !sessionEnding) {
-      deferredApply.write(resolveAppVersion(app), staged?.version, "quit", { policyReadError: "interrupted" });
-    }
-    if (platform === "darwin" && nativeMacStageStarted && (!wasArmed || !hadDownload || staged?.version !== macStagedVersion)) {
-      // A previous candidate can still be recorded while Squirrel replaces it.
-      // Cancel an incomplete handoff without waiting for Squirrel to settle.
-      await disarmManagedUpdater();
+    if (platform === "darwin") {
+      const blocked = await blockedUpdate(hadDownload, true);
+      if (!blocked && staged !== null && staged === stagedUpdate && wasArmed && canArm()) {
+        updater.autoInstallOnAppQuit = true;
+      }
       return;
     }
-    if (!hadDownload && platform === "darwin" && app.isPackaged) {
-      await verifyInheritedShipItRequest(canArm);
-      return;
-    }
-    if (!hadDownload || sessionEnding) return;
-    const blocked = await blockedUpdate(hadDownload, true);
+    if (explicitInstallRequested || !hadDownload || sessionEnding) return;
+    deferredApply.write(resolveAppVersion(app), staged?.version, "quit", { policyReadError: "interrupted" });
+    const blocked = await blockedUpdate(true, true);
     if (!canArm()) return;
     if (!blocked?.policyReadError) deferredApply.clear();
-    if (blocked?.policyReadError && hadDownload) {
+    if (blocked?.policyReadError) {
       console.warn("[updater] staged install deferred", { reason: blocked.policyReadError, platform, phase: "quit" });
       deferredApply.write(resolveAppVersion(app), staged?.version, "quit", { policyReadError: blocked.policyReadError });
     }
-    if (!blocked && updater && staged !== null && staged === stagedUpdate && (wasArmed || (platform !== "darwin" && updateDownloaded)) && !sessionEnding && stageStillPresent(staged) && canArm()) {
-      if (platform === "darwin") updater.autoInstallOnAppQuit = true;
-      else armPendingUpdaterInstall(updater, sessionEnding);
+    if (!blocked && updater && staged !== null && (wasArmed || updateDownloaded) && !sessionEnding && stageStillPresent(staged) && canArm()) {
+      armPendingUpdaterInstall(updater, sessionEnding);
     }
   }
 
   return { ensureAutoUpdater: () => queueUpdaterOperation(async () => {
-    const { updater, blocked } = await loadAllowedUpdater("startup");
-    startupPolicyReadError = blocked?.policyReadError ?? null;
+    const { updater } = await loadAllowedUpdater("startup");
     return updater;
   }), holdInstallForSessionEnd, prepareForQuit, setPolicyReadReportingEnabled };
 }

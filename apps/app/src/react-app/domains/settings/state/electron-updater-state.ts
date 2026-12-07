@@ -1069,7 +1069,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     if (!allowedVersionsKnown || updateEnv?.supported === false) return;
     useUpdateCheckRequestStore.getState().clearUpdateCheckRequest();
     void checkForUpdates();
-  }, [checkForUpdates, updateCheckRequestedAt, updateEnv?.managed, updateEnv?.pending, updateEnv?.supported, allowedVersionsKnown]);
+  }, [checkForUpdates, updateCheckRequestedAt, updateEnv?.managed, updateEnv?.pending, updateEnv?.policyReadError, updateEnv?.supported, allowedVersionsKnown]);
 
   const installStagedUpdate = useCallback(async () => {
     if (!(await refreshStagedUpdate("install", "install_preflight"))) return;

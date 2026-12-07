@@ -59,6 +59,7 @@ export function createUpdateAnalytics(
   let lastCheckResult: string | null = null;
   let launchVerified = false;
   const policyReportingState = new Map<string, string>();
+  let suppressedPolicyReadId: string | undefined;
   const getPolicyState = (key: string) => {
     try {
       return policyReportingState.get(key) ?? storage()?.getItem(key);
@@ -67,12 +68,13 @@ export function createUpdateAnalytics(
     }
   };
   const setPolicyState = (key: string, value: string) => {
-    policyReportingState.set(key, value);
     try {
       const store = storage();
       if (!store) return false;
       store.setItem(key, value);
-      return store.getItem(key) === value;
+      if (store.getItem(key) !== value) return false;
+      policyReportingState.set(key, value);
+      return true;
     } catch {
       return false;
     }
@@ -170,16 +172,14 @@ export function createUpdateAnalytics(
       const prior = getPolicyState(POLICY_READ_KEY);
       const reported = `${id}:reported`;
       const closed = `${id}:closed`;
-      if (prior === closed) return;
+      if (prior === closed || suppressedPolicyReadId === id) return;
       if (!policyReportingEnabled()) {
+        suppressedPolicyReadId = id;
         setPolicyState(POLICY_READ_KEY, closed);
         return;
       }
       if (prior !== reported) {
-        if (!setPolicyState(POLICY_READ_KEY, reported)) {
-          policyReportingState.set(POLICY_READ_KEY, closed);
-          return;
-        }
+        if (!setPolicyState(POLICY_READ_KEY, reported)) return;
         send("update_policy_read", { reason, phase, recovered: 0 });
       }
       if (incident.recovered === true && setPolicyState(POLICY_READ_KEY, closed)) {
@@ -188,7 +188,10 @@ export function createUpdateAnalytics(
     },
     cancelPolicyReadRecovery() {
       const prior = getPolicyState(POLICY_READ_KEY);
-      if (prior?.endsWith(":reported")) setPolicyState(POLICY_READ_KEY, prior.replace(/:reported$/, ":closed"));
+      if (prior?.endsWith(":reported")) {
+        suppressedPolicyReadId = prior.slice(0, -":reported".length);
+        setPolicyState(POLICY_READ_KEY, `${suppressedPolicyReadId}:closed`);
+      }
     },
     launched(current: string | null, channelState: unknown) {
       const version = analyticsVersion(current);
@@ -198,8 +201,7 @@ export function createUpdateAnalytics(
       const deferral = enumValue(["timeout", "unreadable", "interrupted"], state.deferredInstall);
       const deferralId = uuid(state.deferredInstallAttemptId);
       if (deferral && deferralId && getPolicyState(POLICY_DEFERRAL_KEY) !== deferralId) {
-        setPolicyState(POLICY_DEFERRAL_KEY, deferralId);
-        if (policyReportingEnabled()) {
+        if (setPolicyState(POLICY_DEFERRAL_KEY, deferralId) && policyReportingEnabled()) {
           failure(version, "install", attempt("quit"), { policyReadError: deferral }, { stage: "apply", reason: "policy_read_interrupted" });
         }
       }

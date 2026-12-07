@@ -357,9 +357,13 @@ describe("IT-managed desktop updates UI and state", () => {
 
   test("does not dispatch or replay a recovery across reload when storage writes fail", () => {
     const events: unknown[] = [];
+    let failWrites = true;
     const storage = {
       getItem: (key: string) => window.localStorage.getItem(key),
-      setItem: () => { throw new Error("storage full"); },
+      setItem: (key: string, value: string) => {
+        if (failWrites) throw new Error("storage full");
+        window.localStorage.setItem(key, value);
+      },
       removeItem: (key: string) => window.localStorage.removeItem(key),
     };
     const incident = { id: crypto.randomUUID(), reason: "timeout", phase: "poll", recovered: false };
@@ -373,11 +377,41 @@ describe("IT-managed desktop updates UI and state", () => {
     buildAnalytics().observePolicyRead(recovered);
     expect(events).toEqual([0]);
 
-    // Once durable writes work again, the recovery can be reported once.
-    createUpdateAnalytics(() => window.localStorage, (_event, props) => events.push(props.recovered), () => true)
-      .observePolicyRead(recovered);
+    failWrites = false;
+    analytics.observePolicyRead(recovered);
     buildAnalytics().observePolicyRead(recovered);
     expect(events).toEqual([0, 1]);
+
+    const next = { ...incident, id: crypto.randomUUID() };
+    const nextSnapshot = { policyReadIncident: next };
+    failWrites = true;
+    analytics.observePolicyRead(nextSnapshot);
+    expect(events).toEqual([0, 1]);
+    failWrites = false;
+    analytics.observePolicyRead(nextSnapshot);
+    expect(events).toEqual([0, 1, 0]);
+  });
+
+  test("does not dispatch a quit deferral until its deduplication marker is saved", () => {
+    const events: string[] = [];
+    let failWrites = true;
+    const storage = {
+      getItem: (key: string) => window.localStorage.getItem(key),
+      setItem: (key: string, value: string) => {
+        if (failWrites) throw new Error("storage full");
+        window.localStorage.setItem(key, value);
+      },
+      removeItem: (key: string) => window.localStorage.removeItem(key),
+    };
+    const deferral = { deferredInstall: "timeout", deferredInstallAttemptId: crypto.randomUUID() };
+    const launch = () => createUpdateAnalytics(() => storage, event => events.push(event), () => true).launched(installedVersion, deferral);
+    launch();
+    launch();
+    expect(events).toEqual([]);
+    failWrites = false;
+    launch();
+    launch();
+    expect(events).toEqual(["update_failed"]);
   });
 
   test("does not send a recovery after the incident was suppressed or analytics were turned off", () => {

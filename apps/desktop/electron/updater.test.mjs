@@ -1061,163 +1061,6 @@ describe("enableSquirrelDirectContentsWrite", () => {
 });
 
 describe("macOS native staging", () => {
-  it("skips the quit-time read when there is no stage or ShipIt request", async t => {
-    let reads = 0;
-    const { controls, tempDir } = await registerFakeUpdaterIpc({
-      version: "0.18.0", platform: "darwin",
-      readManagedUpdatePolicy: async () => {
-        reads++;
-        return { managed: false, mode: "self", source: null };
-      },
-    });
-    t.after(() => rm(tempDir, { recursive: true, force: true }));
-    assert.ok(await controls.ensureAutoUpdater());
-    const before = reads;
-    await controls.prepareForQuit();
-    assert.equal(reads, before);
-  });
-
-  for (const decision of ["managed", "unreadable", "timeout", "allowed", "expired"]) {
-    it(`verifies a ShipIt request inherited at startup before quitting (${decision})`, { timeout: 2_500 }, async t => {
-      const allowed = /** @type {const} */ ({ managed: false, mode: "self", source: null });
-      const managed = /** @type {const} */ ({ managed: true, mode: "managed", source: "device" });
-      const started = Promise.withResolvers();
-      const policy = Promise.withResolvers();
-      let reads = 0;
-      let read = async () => allowed;
-      const { controls, shipItCacheDir, tempDir, updater } = await registerFakeUpdaterIpc({
-        version: "0.18.0", platform: "darwin", env: {},
-        readManagedUpdatePolicy: () => { reads++; return read(); },
-      });
-      t.after(() => rm(tempDir, { recursive: true, force: true }));
-      await mkdir(shipItCacheDir, { recursive: true });
-      const request = path.join(shipItCacheDir, "ShipItState.plist");
-      await writeFile(request, "inherited request");
-      assert.ok(await controls.ensureAutoUpdater());
-      assert.equal(existsSync(request), true);
-      const before = reads;
-      let canArm = true;
-      if (decision === "expired") {
-        read = () => { started.resolve(); return policy.promise; };
-        const quitting = controls.prepareForQuit(() => canArm);
-        assert.equal(existsSync(request), false, "ShipIt cannot act while policy is unverified");
-        await started.promise;
-        canArm = false;
-        policy.resolve(allowed);
-        await quitting;
-      } else {
-        read = async () => decision === "allowed" ? allowed : decision === "managed" ? managed
-          : { ...managed, source: null, policyReadError: decision };
-        await controls.prepareForQuit();
-      }
-      assert.equal(reads - before, 1);
-      assert.equal(updater.autoInstallOnAppQuit, false);
-      if (decision === "allowed") assert.equal(await readFile(request, "utf8"), "inherited request");
-      else assert.equal(existsSync(request), false);
-    });
-  }
-
-  it("cancels a replacement handoff on quit even with an older stage recorded", { timeout: 1000 }, async t => {
-    let unreadable = false;
-    const readError = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "unreadable" });
-    const { tempDir, controls, handlers, updater, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
-      version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 2_000,
-      readManagedUpdatePolicy: async () => unreadable ? readError : { managed: false, mode: "self", source: null },
-    });
-    t.after(() => rm(tempDir, { recursive: true, force: true }));
-    const stageNext = async () => {
-      const started = once(nativeUpdater, "checking-for-update");
-      const result = handlers.get("openwork:updater:download")();
-      await started;
-      return { result };
-    };
-    const first = await stageNext();
-    finishNativeStage();
-    assert.equal((await first.result).ok, true);
-    updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
-    const check = await handlers.get("openwork:updater:check")(null, "stable", "0.17.2", { preserveStaged: true });
-    assert.equal(check.stagedVersion, "0.17.1");
-    const replacement = await stageNext();
-    const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
-    await mkdir(cache, { recursive: true });
-    const request = path.join(cache, "ShipItState.plist");
-    await writeFile(request, "pending replacement");
-    unreadable = true;
-    await controls.prepareForQuit();
-    assert.equal(existsSync(request), false);
-    assert.equal(updater.autoInstallOnAppQuit, false);
-    await mkdir(cache, { recursive: true });
-    await writeFile(request, "late replacement");
-    finishNativeStage();
-    assert.equal((await replacement.result).ok, false);
-    assert.equal(existsSync(request), false);
-  });
-
-  for (const scenario of ["recovery times out", "replacement is unsupported"]) {
-    it(`removes a prior ShipIt request on managed quit after ${scenario}`, { timeout: 1500 }, async t => {
-      let managed = false;
-      const { tempDir, controls, handlers, updater, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
-        version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 100,
-        systemVersion: "12.7.6", osRelease: "21.6.0",
-        readManagedUpdatePolicy: async () => managed
-          ? { managed: true, mode: "managed", source: "fixture" } : { managed: false, mode: "self", source: null },
-        electronNet: { fetch: async () => ({ ok: true, status: 200, text: async () => [
-          "version: 0.17.2", "files:", "  - url: openwork-mac-x64-0.17.2.dmg", "    sha512: aaa",
-        ].join("\n") }) },
-      }, { arch: "x64" });
-      t.after(() => rm(tempDir, { recursive: true, force: true }));
-      const firstStarted = once(nativeUpdater, "checking-for-update");
-      const download = handlers.get("openwork:updater:download");
-      const first = download();
-      await firstStarted;
-      finishNativeStage();
-      assert.equal((await first).ok, true);
-      const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
-      await mkdir(cache, { recursive: true });
-      const request = path.join(cache, "ShipItState.plist");
-      await writeFile(request, "prior request");
-      if (scenario === "recovery times out") {
-        updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2" } });
-        const listed = await handlers.get("openwork:recovery:list")(null, { versions: ["0.17.2"] });
-        assert.deepEqual(listed.releases.map(entry => entry.version), ["0.17.2"]);
-        const result = await handlers.get("openwork:recovery:use")(null, "0.17.2");
-        assert.equal(result.ok, false);
-        assert.match(result.reason, /Timed out preparing/);
-      } else {
-        updater.checkForUpdates = async () => ({ updateInfo: { version: "0.17.2", minimumSystemVersion: "22.0.0" } });
-        const check = await handlers.get("openwork:updater:check")(null, "stable", "0.17.2", { preserveStaged: true });
-        assert.equal(check.stagedVersion, "0.17.1");
-        assert.equal((await download()).unsupportedOs, true);
-      }
-      assert.equal(existsSync(request), true);
-      managed = true;
-      await controls.prepareForQuit();
-      assert.equal(existsSync(request), false);
-      assert.equal(updater.autoInstallOnAppQuit, false);
-    });
-  }
-
-  it("finishes quit preparation before native staging and cleans a later ShipIt write", { timeout: 1000 }, async () => {
-    const { tempDir, controls, handlers, nativeUpdater, finishNativeStage } = await registerFakeUpdaterIpc({
-      version: "0.17.1", platform: "darwin", manualNativeStaging: true, nativeStagingTimeoutMs: 2_000,
-    });
-    try {
-      const started = once(nativeUpdater, "checking-for-update");
-      const download = handlers.get("openwork:updater:download")();
-      await started;
-      await controls.prepareForQuit();
-      const cache = path.join(tempDir, "home", "Library", "Caches", "test.openwork.ShipIt");
-      await mkdir(cache, { recursive: true });
-      const request = path.join(cache, "ShipItState.plist");
-      await writeFile(request, "late native request");
-      finishNativeStage();
-      assert.equal((await download).ok, false);
-      assert.equal(existsSync(request), false);
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
   it("waits beyond ZIP completion and the wrapper event before allowing install", async () => {
     const { tempDir, handlers, updater, nativeUpdater, finishNativeStage, calls, userDefaultWrites } = await registerFakeUpdaterIpc({
       version: "0.17.1", platform: "darwin", manualNativeStaging: true,
@@ -2289,13 +2132,19 @@ describe("Windows update policy read recovery", () => {
     return { ...native, state, run };
   }
 
-  it("surfaces a detached startup timeout even if the first renderer poll reads successfully", async t => {
+  it("reports current policy to every caller without replaying a recovered startup failure", async t => {
     const { state, controls, run } = await fixture(t);
-    state.read = async () => timeout;
+    const unreadable = /** @type {const} */ ({ ...timeout, policyReadError: "unreadable" });
+    state.read = async () => unreadable;
     assert.equal(await controls.ensureAutoUpdater(), null);
+    assert.equal((await run("getChannel")).policyReadError, "unreadable");
+    assert.equal((await run("getChannel")).policyReadError, "unreadable");
     state.read = async () => allowed;
-    assert.equal((await run("getChannel")).policyReadError, "timeout");
-    assert.equal((await run("getChannel")).policyReadError, undefined);
+    for (let caller = 0; caller < 2; caller++) {
+      const result = await run("getChannel");
+      assert.equal(result.policyReadError, undefined);
+      assert.partialDeepStrictEqual(result.policyReadIncident, { phase: "startup", recovered: true });
+    }
   });
 
   it("coalesces concurrent policy polls, not a later verification", async t => {
@@ -2348,7 +2197,7 @@ describe("Windows update policy read recovery", () => {
     assert.equal((await run("check")).available, true);
     controls.setPolicyReadReportingEnabled(true);
     const channel = await run("getChannel");
-    assert.equal(channel.policyReadError, "timeout", "the startup notice is independent of reporting");
+    assert.equal(channel.policyReadError, undefined, "the current allowed policy is independent of reporting");
     assert.equal(channel.policyReadIncident, undefined);
     assert.equal((await run("getChannel")).policyReadIncident, undefined);
   });
@@ -2395,6 +2244,37 @@ describe("Windows update policy read recovery", () => {
         assert.equal(updater.autoInstallOnAppQuit, false);
       });
     }
+  }
+
+  for (const platform of ["win32", "linux"]) {
+    it(`${platform} explicit install quit skips another policy read and never records a policy deferral`, async t => {
+      const { state, run, updater, controls, appEvents, tempDir } = await fixture(t, undefined, platform);
+      const stagedFile = path.join(tempDir, "installer");
+      await writeFile(stagedFile, "installer fixture");
+      updater.downloadUpdate = async () => [stagedFile];
+      await run("check");
+      assert.equal((await run("download")).ok, true);
+      updater.quitAndInstall = () => { throw new Error("Installer could not be launched"); };
+      assert.equal((await run("installAndRestart")).ok, false);
+      assert.equal(existsSync(path.join(tempDir, "userData", "electron-updater-deferred.v1.json")), false);
+
+      let quitReads = 0;
+      let prepare;
+      appEvents.on("before-quit", () => { prepare = controls.prepareForQuit(); });
+      updater.quitAndInstall = () => {
+        state.read = async () => { quitReads++; return timeout; };
+        appEvents.emit("before-quit");
+      };
+      assert.deepEqual(await run("installAndRestart"), { ok: true });
+      assert.ok(prepare);
+      await prepare;
+      assert.equal(quitReads, 0);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      assert.equal(existsSync(path.join(tempDir, "userData", "electron-updater-deferred.v1.json")), false);
+      const relaunched = await registerFakeUpdaterIpc({ version: "0.18.0", platform }, { tempDir });
+      const stateAfterCancelledInstaller = await relaunched.handlers.get("openwork:updater:getChannel")();
+      assert.equal(stateAfterCancelledInstaller.deferredInstall, undefined);
+    });
   }
 
   it("does not restore a retained stage whose package disappeared during a timeout", async t => {
