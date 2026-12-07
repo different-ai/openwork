@@ -168,7 +168,7 @@ import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { sidePaneOpenOptions } from "../chat/close-side-chat-pane";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf, type WorkbenchSessionTab } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
-import { hideParentSideChat, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
+import { hideParentSideChat, returnToParentEligibility, returnToParentMenuProps, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -422,24 +422,27 @@ function useSessionMenuActions({
   };
 
   if (selectedActions) return selectedActions;
+  const returnEligibility = ctx.parentSideChats && !isArchived
+    ? ctx.returnToParentEligibilityFor?.(workspaceId, sessionId) ?? null : null;
   return buildSessionMenuActions({
     isPinned, isArchived,
     groups, assignedGroupId,
     onTogglePin: () => {
-      if (!isPinned) ctx.onPromoteSideChat?.(workspaceId, sessionId);
+      if (!isPinned) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
       store.getState().togglePin(sessionId);
     },
     startSideChatDisabledReason: ctx.sideChatCreateDisabledReason,
     onStartSideChat: (ctx.parentSideChats || ctx.sideChatActionsEnabled) && isSameWorkbenchSession(sessionRef, primary) && !isArchived
       ? () => ctx.onCreateSplitTaskInWorkspace(workspaceId) : undefined,
     onAssignGroup: (groupId) => {
-      if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId);
+      if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
       store.getState().assignGroup(workspaceId, sessionId, groupId);
     },
     onCreateGroup: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
     onOpenSplit: canOpenInSplit ? () => openInSplitView() : undefined,
     onOpenAdditionalPane: ctx.singleSlotSidePaneEnabled && canOpenInSplit && secondary ? () => openInSplitView(true) : undefined,
     onCloseSplit: isInSplit ? closeSplitView : undefined,
+    ...returnToParentMenuProps(returnEligibility, ctx.onReturnSideChatToParent ? () => ctx.onReturnSideChatToParent?.(workspaceId, sessionId) : undefined),
     onRename: ctx.onOpenRenameSession ? () => ctx.onOpenRenameSession?.(sessionId, workspaceId) : undefined,
     onArchive: ctx.onArchiveSession && !ctx.archiveDisabledReason ? () => ctx.onArchiveSession?.(sessionId, !isArchived, workspaceId) : undefined,
     onDelete: ctx.onOpenDeleteSession ? () => ctx.onOpenDeleteSession?.(sessionId, workspaceId) : undefined,
@@ -684,7 +687,8 @@ export type AppSidebarProps = {
   sideChatStatusById?: SidebarContextValue["sideChatStatusById"];
   onOpenSideChat?: NonNullable<SidebarContextValue["sideChatDisclosure"]>["onOpen"];
   onOpenSideChatAsMain?: NonNullable<SidebarContextValue["sideChatDisclosure"]>["onOpenAsMain"];
-  onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
+  onPromoteSideChat?: (workspaceId: string, sessionId: string, options?: { showUndo?: boolean }) => void;
+  onReturnSideChatToParent?: (workspaceId: string, sessionId: string) => void;
   onCloseSidePane?: SidebarContextValue["onCloseSidePane"];
   draftScope?: string | null;
   sessionNumberShortcuts: SessionNumberShortcutsState;
@@ -812,6 +816,12 @@ export function AppSidebar(props: AppSidebarProps) {
         || Array.from(openSideChatPanes?.values() ?? []).some(pane => isSameWorkbenchSession(pane.draftDestination?.parent, { workspaceId, sessionId: parentId })));
   const isSideChatExpanded = (workspaceId: string, parentId: string) =>
     sideChatExpansion.get(workbenchSessionKey({ workspaceId, sessionId: parentId })) ?? isExpandedByDefault(workspaceId, parentId);
+  const returnToParentEligibilityFor = React.useCallback((workspaceId: string, sessionId: string) => {
+    const owned = parentSideChatIndex?.byWorkspace.get(workspaceId);
+    if (!owned) return null;
+    const sessions = props.workspaceSessionGroups.find((group) => group.workspace.id === workspaceId)?.sessions ?? [];
+    return returnToParentEligibility(sessions, sessionId, owned);
+  }, [parentSideChatIndex, props.workspaceSessionGroups]);
   const sideChatDisclosure: SidebarContextValue["sideChatDisclosure"] = parentSideChatIndex && openSideChatPanes && onOpenSideChat && onOpenSideChatAsMain ? {
     childrenOf,
     isExpanded: isSideChatExpanded,
@@ -849,6 +859,8 @@ export function AppSidebar(props: AppSidebarProps) {
     sideChatActionsEnabled: props.sideChatActionsEnabled,
     singleSlotSidePaneEnabled: props.singleSlotSidePaneEnabled,
     onPromoteSideChat: props.onPromoteSideChat,
+    onReturnSideChatToParent: props.onReturnSideChatToParent,
+    returnToParentEligibilityFor,
     onCloseSidePane: props.onCloseSidePane,
     selectedWorkspaceId: props.selectedWorkspaceId,
     selectedSessionId: props.selectedSessionId,

@@ -12,6 +12,8 @@ Turning the flag on leaves existing linked side chats in the sidebar: their link
 
 **Move to sidebar**, **Open as main chat**, **Pin**, and **Move to group** detach an owned side chat. OpenWork saves the promotion locally immediately, then clears the ownership marker through the OpenCode v2 session metadata API without removing the original parent link. If the server cannot save it, the local promotion still applies, but other devices may not see it. A verified workspace refresh removes redundant entries and entries for deleted sessions from the local promotion store.
 
+After **Move to sidebar**, the notice offers **Undo**. You can also choose **Return to {parent}** later from a linked chat's menu. Returning removes its pin and group assignment so it can appear under the parent, and opens it beside the parent if you were viewing it as your main chat. **Undo** on the return restores its prior pin and group. The return is unavailable when the parent is archived or the chat already has side chats of its own.
+
 Archiving a parent also archives its active owned side chats, with one Undo for confirmed changes. If any is working or waiting, OpenWork asks before stopping it. Standalone conversations merely open beside the parent aren't archived. When active owned side chats prevent deletion, the Delete dialog offers **Archive instead**.
 
 ## Try it
