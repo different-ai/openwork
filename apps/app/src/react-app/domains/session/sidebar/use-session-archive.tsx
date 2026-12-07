@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { Archive, ArchiveRestore } from "lucide-react";
 
+import { markFeatureUsed } from "@/app/lib/den";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { hasTerminalSessionReply, holdSessionWork, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop } from "@/app/lib/opencode-interruption";
 import { observeTaskTurnSnapshot, taskTurns, taskTurnScope, withTaskTurnInterruption } from "../sync/task-turn-analytics";
@@ -36,6 +37,7 @@ export type ArchiveRequester = { sessionId: string; title: string | null };
 type ArchiveTarget = {
   workspace: RouteWorkspace; endpoint: ResolvedWorkspaceEndpoint; sessionId: string; title: string; draftScope: string | null;
   requestedBy: ArchiveRequester | null;
+  ownedSideChatIds: string[];
 };
 
 export type ArchiveSessionOutcome =
@@ -79,6 +81,8 @@ export function useSessionArchive(input: {
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
   draftScope: string | null;
+  ownedSideChatsForArchive?: (workspaceId: string, sessionId: string) => string[];
+  hasPendingSideChatCreation?: (workspaceId: string, parentIds: readonly string[]) => boolean;
   navigateToWorkspaceSession: (workspaceId: string, sessionId: string | null, options?: { replace: boolean }) => void;
   reloadWorkspaceSessions: (workspaceId: string) => Promise<unknown>;
   previewArchivedChange?: (workspaceId: string, sessionId: string, archived: boolean) => () => void;
@@ -266,9 +270,20 @@ export function useSessionArchive(input: {
         }));
     };
     let archived = false;
+    const archivedSideChats: BatchEntry[] = [];
     let patch: ReturnType<typeof setSessionArchived> | undefined;
+    let childPatchInFlight: ReturnType<typeof setSessionArchived> | undefined;
     try {
       checkDeadline();
+      const ownedIds = target.ownedSideChatIds;
+      const checkSideChats = () => {
+        const latest = current.current.input.ownedSideChatsForArchive?.(workspace.id, sessionId) ?? [];
+        if (latest.length !== ownedIds.length || latest.some(id => !ownedIds.includes(id))
+          || current.current.input.hasPendingSideChatCreation?.(workspace.id, [sessionId, ...ownedIds])) {
+          throw new Error(t("session_management.side_chat_archive_changed"));
+        }
+      };
+      checkSideChats();
       const records = useSessionActivityStore.getState().recordsByWorkspaceId;
       const knownWorking = [workspace.id, endpoint.workspaceId].some(workspaceId => {
         const seen = new Set<string>();
@@ -280,10 +295,19 @@ export function useSessionArchive(input: {
             || hasPendingQueuedAdmission(getQueuedDrainState(id))
             || Boolean(record && (record.status !== "idle" && record.status !== "error" || record.childSessionIds.some(working)));
         };
-        return working(sessionId);
+        return [sessionId, ...ownedIds].some(working);
       });
-      if (!confirmed && !request?.refuseWorking && !knownWorking) startPreview();
-      const readTree = () => readSessionTree(client, sessionId, workspace.path, options);
+      if (!ownedIds.length && !confirmed && !request?.refuseWorking && !knownWorking) startPreview();
+      const readNativeTree = (id: string) => readSessionTree(client, id, workspace.path, options);
+      const readTree = !ownedIds.length ? () => readNativeTree(sessionId) : async () => {
+        const ids = new Set(await bounded(readNativeTree(sessionId)));
+        for (let i = 0; i < ownedIds.length; i += 4) {
+          const trees = await bounded(Promise.all(ownedIds.slice(i, i + 4).map(readNativeTree)));
+          for (const tree of trees) for (const id of tree) ids.add(id);
+          if (ids.size > 256) throw new Error(t("session_management.too_many_side_chats_to_archive"));
+        }
+        return [...ids];
+      };
       let rootStop: Promise<void> | undefined;
       if (confirmed) {
         if (mounted.current) { setStopping(true); setError(null); }
@@ -393,6 +417,26 @@ export function useSessionArchive(input: {
       checkDeadline();
       for (const id of ids) cancelLocal(id);
       checkDeadline();
+      checkSideChats();
+      if (ownedIds.length) {
+        markFeatureUsed("parentSideChats");
+        for (const id of ownedIds) {
+          const child = resolveTarget(id, undefined, workspace.id);
+          if ("error" in child) throw new Error(child.error);
+          checkDeadline();
+          childPatchInFlight = setSessionArchived(client, id, true, workspace.path, options);
+          const saved = await bounded(childPatchInFlight);
+          childPatchInFlight = undefined;
+          archivedSideChats.unshift({ target: child });
+          if (mounted.current) current.current.input.onArchivedChange(workspace.id, id, true, saved);
+          useWorkbenchStore.getState().archiveTab({ workspaceId: workspace.id, sessionId: id });
+          if (readLastSessionFor(workspace.id) === id) writeLastSessionFor(workspace.id, null);
+        }
+        const latest = current.current.input.ownedSideChatsForArchive?.(workspace.id, sessionId) ?? [];
+        if (latest.some(id => !ownedIds.includes(id)) || current.current.input.hasPendingSideChatCreation?.(workspace.id, [sessionId, ...ownedIds])) {
+          throw new Error(t("session_management.side_chat_archive_changed"));
+        }
+      }
       if (!request?.refuseWorking) startPreview();
       patch = setSessionArchived(client, sessionId, true, workspace.path, options);
       const saved = await bounded(patch);
@@ -404,26 +448,28 @@ export function useSessionArchive(input: {
         clearPreview = undefined;
       }
       for (const id of ids) clearQueuedSendContext(id);
+      if (archivedSideChats.length) archivedSideChats.unshift({ target, undo });
       if (readLastSessionFor(workspace.id) === sessionId) writeLastSessionFor(workspace.id, null);
       useWorkbenchStore.getState().archiveTab({ workspaceId: workspace.id, sessionId });
       refreshSessions(workspace.id);
       await bounded(Promise.all([...new Set([workspace.id, endpoint.workspaceId])].map(id => applySessionArchived(id, sessionId, true))));
       closeDialog(settle("done"));
-      if (mounted.current) showUndo(target, true, undo);
+      if (mounted.current && !archivedSideChats.length) showUndo(target, true, undo);
     } catch (error) {
       const cause = error instanceof Error ? error.message : String(error);
-      const message = patch && !archived
+      const unresolvedPatch = !archived && (patch ?? childPatchInFlight);
+      const message = unresolvedPatch
         ? `Archive outcome is unknown. The request may have been applied; check the session before retrying. ${cause}`
         : cause;
       const outcome: ArchiveSessionOutcome = archived ? settle("done") : {
-        kind: patch ? "archive_outcome_unknown" : "verification_failed", message,
+        kind: unresolvedPatch ? "archive_outcome_unknown" : "verification_failed", message,
       };
-      if (patch && !archived) {
+      if (unresolvedPatch) {
         refreshSessions(workspace.id);
-        void patch.then(() => refreshSessions(workspace.id), () => {});
+        void unresolvedPatch.then(() => refreshSessions(workspace.id), () => {});
       }
-      if (mounted.current && confirmed && !archived) {
-        setError(patch ? message : `The session has not been archived. ${message}`);
+      if (mounted.current && confirmed && !archived && !archivedSideChats.length) {
+        setError(unresolvedPatch ? message : `The session has not been archived. ${message}`);
         pending.current?.(outcome);
         pending.current = null;
       } else {
@@ -431,6 +477,17 @@ export function useSessionArchive(input: {
         closeDialog(outcome);
       }
     } finally {
+      if (archivedSideChats.length) {
+        const sideEntries = archivedSideChats.filter(entry => entry.target !== target);
+        for (const entry of sideEntries) {
+          clearQueuedSendContext(entry.target.sessionId);
+          void Promise.all([...new Set([workspace.id, endpoint.workspaceId])].map(id =>
+            applySessionArchived(id, entry.target.sessionId, true))).catch(() => refreshSessions(workspace.id));
+        }
+        if (!archived) refreshSessions(workspace.id);
+        if (batch.current) batch.current.push(...archivedSideChats);
+        else if (mounted.current) showBatchUndo(archivedSideChats, true, target.title, archived);
+      }
       if (mounted.current && !archived) {
         clearPreview?.();
         if (undo) returnToSession(undo);
@@ -464,7 +521,10 @@ export function useSessionArchive(input: {
     const title = input.sessionsByWorkspaceId[workspace.id]?.find(session => session.id === sessionId)?.title?.trim() || t("session.default_title");
     const requester = options?.requester?.sessionId.trim();
     const requestedBy = requester ? { sessionId: requester, title: sessionTitle(requester) } : null;
-    return { workspace, endpoint, sessionId, title, draftScope: input.draftScope, requestedBy };
+    return {
+      workspace, endpoint, sessionId, title, draftScope: input.draftScope, requestedBy,
+      ownedSideChatIds: input.ownedSideChatsForArchive?.(workspace.id, sessionId) ?? [],
+    };
   }
 
   function archiveSessionInWorkspace(workspaceId: string, sessionId: string, archived: boolean): Promise<ArchiveSessionOutcome> {
@@ -490,16 +550,34 @@ export function useSessionArchive(input: {
     });
   }
 
-  function showBatchUndo(entries: BatchEntry[], archived: boolean) {
+  function showBatchUndo(entries: BatchEntry[], archived: boolean, parentTitle?: string, parentArchived = false) {
     const count = entries.length;
-    const message = archived ? t("session_management.sessions_archived", { count }) : t("session_management.sessions_unarchived", { count });
+    const message = parentTitle
+      ? parentArchived ? t("session_management.parent_and_side_chats_archived", { title: parentTitle })
+        : t("session_management.some_side_chats_archived", { title: parentTitle })
+      : archived ? t("session_management.sessions_archived", { count }) : t("session_management.sessions_unarchived", { count });
+    let undoRunning = false;
+    const remaining = new Set(entries);
     toast.undo(<span title={message}>{message}</span>, {
       id: `session-archive-batch:${entries.map(({ target }) => target.sessionId).join(",")}`,
       icon: archived ? Archive : ArchiveRestore,
       undo: { label: t("common.undo"), onClick: () => {
-        if (!mounted.current) return;
-        if (archived) void (async () => { for (const { target, undo } of entries) await restore(target, false, undo); })();
-        else void archiveSessionsInWorkspaces(entries.map(({ target }) => ({ workspaceId: target.workspace.id, sessionId: target.sessionId })), true);
+        if (!mounted.current || undoRunning || !remaining.size) return;
+        undoRunning = true;
+        void (async () => {
+          try {
+            if (archived) {
+              for (const entry of remaining) {
+                if (await restore(entry.target, false, entry.undo)) remaining.delete(entry);
+                else if (parentArchived && entry === entries[0]) break;
+              }
+            } else {
+              const targets = [...remaining];
+              const outcomes = await archiveSessionsInWorkspaces(targets.map(({ target }) => ({ workspaceId: target.workspace.id, sessionId: target.sessionId })), true);
+              targets.forEach((entry, i) => { if (outcomes[i]?.kind === "done") remaining.delete(entry); });
+            }
+          } finally { undoRunning = false; }
+        })();
       } },
       closeLabel: t("common.close"),
     });
@@ -513,6 +591,10 @@ export function useSessionArchive(input: {
     try {
       for (const ref of refs) {
         if (!mounted.current) break;
+        if (entries.some(({ target }) => target.workspace.id === ref.workspaceId && target.sessionId === ref.sessionId)) {
+          outcomes.push(settle("done"));
+          continue;
+        }
         outcomes.push(await archiveSessionInWorkspace(ref.workspaceId, ref.sessionId, archived));
         await idle.current;
       }
@@ -527,6 +609,7 @@ export function useSessionArchive(input: {
     archiveSession,
     archiveSessionInWorkspace,
     archiveSessionsInWorkspaces,
+    archiveGuardOpen: target !== null,
     archiveDialog: (
       <AlertDialog open={target !== null} onOpenChange={open => { if (!open && !busy.current) closeDialog(settle("cancelled")); }}>
         <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
@@ -534,7 +617,9 @@ export function useSessionArchive(input: {
             <AlertDialogTitle className="min-w-0 max-w-full [overflow-wrap:anywhere]">
               {target ? t("session_management.archive_working_title", { title: target.title }) : null}
             </AlertDialogTitle>
-            <AlertDialogDescription>{t("session_management.archive_working_description")}</AlertDialogDescription>
+            <AlertDialogDescription>{target?.ownedSideChatIds.length
+              ? t("session_management.archive_working_side_chats_description")
+              : t("session_management.archive_working_description")}</AlertDialogDescription>
           </AlertDialogHeader>
           {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
           <AlertDialogFooter>

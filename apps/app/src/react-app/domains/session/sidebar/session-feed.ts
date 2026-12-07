@@ -3,6 +3,7 @@ import type { FeedFolder, FeedGroupBy, FeedPlacement, FeedSortBy, WorkspaceGroup
 import { sessionCreatedAt, sessionLastActivityAt } from "./session-activity";
 import { workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
+import { hideParentSideChat } from "./parent-side-chats";
 import {
   getRootSessions,
   isActiveWorkSessionStatus,
@@ -38,6 +39,9 @@ export type SessionFeed = {
 export type SessionFeedContext = {
   pinnedIds: ReadonlySet<string>;
   attachedSideChatKeys: ReadonlySet<string>;
+  parentSideChatKeys?: ReadonlySet<string>;
+  selectedWorkspaceId?: string;
+  sideChatErrorParentIds?: ReadonlySet<string>;
   selectedSessionId: string | null;
   unreadIds: ReadonlySet<string>;
   workedAtById: Readonly<Record<string, number>>;
@@ -78,11 +82,15 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   };
   for (const group of groups) {
     const roots = getRootSessions(partitionArchivedSessions(group.sessions).active)
-      .filter((session) => !context.pinnedIds.has(session.id) && !shouldHideAttachedSideChat(
-        context.attachedSideChatKeys.has(workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })),
-        context.selectedSessionId === session.id,
-        context.statusById?.[session.id],
-      ));
+      .filter((session) => !context.pinnedIds.has(session.id) && !(context.parentSideChatKeys
+        ? hideParentSideChat(context.parentSideChatKeys, group.workspace.id, session.id, {
+          workspaceId: context.selectedWorkspaceId ?? "", sessionId: context.selectedSessionId,
+        })
+        : shouldHideAttachedSideChat(
+          context.attachedSideChatKeys.has(workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })),
+          context.selectedSessionId === session.id,
+          context.statusById?.[session.id],
+        )));
     for (const session of roots) {
       const folder = folderFor(group.workspace.id, session.id);
       (folder ? folder.entries : listed).push({ group, session });
@@ -119,7 +127,8 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   const yesterdayStart = yesterday.getTime();
   const isActive = (sessionId: string) => {
     const status = context.statusById?.[sessionId];
-    return isActiveWorkSessionStatus(status) || isNeedsAttentionSessionStatus(status) || context.unreadIds.has(sessionId);
+    return isActiveWorkSessionStatus(status) || isNeedsAttentionSessionStatus(status) || context.unreadIds.has(sessionId)
+      || (status === "error" && context.sideChatErrorParentIds?.has(sessionId));
   };
   const sectionOf = ({ session }: FeedEntry): FeedSection => {
     if (context.groupBy === "none") return "all";

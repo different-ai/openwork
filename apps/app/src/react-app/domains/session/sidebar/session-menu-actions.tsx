@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Columns2, FolderPlus, Pencil, Pin, PinOff, Tag, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, Columns2, FolderPlus, Maximize2, PanelLeft, Pencil, Plus, Pin, PinOff, Tag, Trash2, X } from "lucide-react";
 
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
@@ -41,8 +41,12 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   isPinned: boolean;
   isArchived: boolean;
   onTogglePin: () => void;
+  onStartSideChat?: () => void;
+  startSideChatDisabledReason?: string;
   onOpenSplit?: () => void;
   onCloseSplit?: () => void;
+  onMoveToSidebar?: () => void;
+  onOpenAsMain?: () => void;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -51,6 +55,11 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
     type: "item", id: "pin", label: options.isPinned ? t("session_management.unpin_session") : t("session_management.pin_session"),
     icon: options.isPinned ? <PinOff className="size-4" /> : <Pin className="size-4" />, onSelect: options.onTogglePin,
   }];
+  if (options.onStartSideChat) actions.push({
+    type: "item", id: "new-side-chat", label: t("session_management.new_side_chat"),
+    disabled: Boolean(options.startSideChatDisabledReason), disabledReason: options.startSideChatDisabledReason, icon: <Plus className="size-4" />,
+    onSelect: options.onStartSideChat,
+  });
   if (options.onOpenSplit) actions.push({
     type: "item", id: "open-split", label: t("session_management.open_in_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-open-split": true }, onSelect: options.onOpenSplit,
@@ -65,6 +74,14 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   actions.push({
     type: "item", id: "move-to-group", label: t("session_management.move_to_group"), icon: <Tag className="size-4" />,
     submenu: buildSessionGroupActions(options), submenuClassName: { dropdown: "w-52" },
+  });
+  if (options.onMoveToSidebar) actions.push({
+    type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />,
+    onSelect: options.onMoveToSidebar,
+  });
+  if (options.onOpenAsMain) actions.push({
+    type: "item", id: "open-as-main", label: t("session_management.expand_side_chat"), icon: <Maximize2 className="size-4" />,
+    onSelect: options.onOpenAsMain,
   });
   if (options.onArchive) actions.push({
     type: "item", id: "archive", label: options.isArchived ? t("session_management.unarchive_session") : t("session_management.archive_session"),

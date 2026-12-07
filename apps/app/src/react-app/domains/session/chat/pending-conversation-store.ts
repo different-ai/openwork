@@ -115,6 +115,19 @@ export function createPendingConversation<T extends { session: Session }>(id: st
   return run();
 }
 
+export function discardPendingSideChat(id: string) {
+  const entry = usePendingConversationStore.getState().conversations[id];
+  if (!entry?.destination.parent || entry.phase === "creating" || entry.phase === "persisted") return false;
+  retries.delete(id);
+  for (const attachment of entry.submitted.attachments) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+  usePendingConversationStore.setState((state) => {
+    const conversations = { ...state.conversations };
+    delete conversations[id];
+    return { conversations };
+  });
+  return true;
+}
+
 export function retryPendingConversation(id: string, submitted?: ComposerSessionState) {
   if (submitted) update(id, { submitted: snapshotComposerSessionState(submitted) });
   return retries.get(id)?.() ?? Promise.resolve();

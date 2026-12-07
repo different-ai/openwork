@@ -21,6 +21,7 @@ export type ConfirmModalProps = {
   title: string;
   message: string | ReactNode;
   confirmLabel: string;
+  confirmDisabled?: boolean;
   cancelLabel: string;
   variant?: "danger" | "warning";
   confirmButtonVariant?: "secondary" | "ghost" | "outline" | "destructive";
@@ -58,6 +59,7 @@ export function ConfirmModal(props: ConfirmModalProps) {
           </AlertDialogCancel>
           <AlertDialogAction
             variant={confirmVariant}
+            disabled={props.confirmDisabled}
             onClick={props.onConfirm}
           >
             {props.confirmLabel}

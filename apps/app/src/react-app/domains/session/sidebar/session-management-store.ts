@@ -65,6 +65,7 @@ export const DEFAULT_FEED_SORT_BY: FeedSortBy = "activity";
 
 type SessionManagementState = {
   pinnedIds: string[];
+  promotedSideChatIdsByWorkspace: Record<string, string[]>;
   unreadIds: string[];
   workedAtById: Record<string, number>;
   feedPlacementById: Record<string, FeedPlacement>;
@@ -78,6 +79,8 @@ type SessionManagementState = {
 
 type SessionManagementActions = {
   togglePin: (sessionId: string) => void;
+  promoteSideChat: (workspaceId: string, sessionId: string) => void;
+  pruneSideChatPromotions: (workspaceId: string, ownedIds: ReadonlySet<string>) => void;
   reorderPins: (sessionIds: string[]) => void;
   markUnread: (sessionId: string) => void;
   clearUnread: (sessionId: string) => void;
@@ -223,6 +226,21 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
   persist(
     (set, get) => ({
       pinnedIds: [],
+      promotedSideChatIdsByWorkspace: {},
+      promoteSideChat: (workspaceId, sessionId) => set((state) => {
+        const ids = state.promotedSideChatIdsByWorkspace[workspaceId] ?? [];
+        if (ids.includes(sessionId)) return state;
+        return { promotedSideChatIdsByWorkspace: { ...state.promotedSideChatIdsByWorkspace, [workspaceId]: [...ids, sessionId] } };
+      }),
+      pruneSideChatPromotions: (workspaceId, ownedIds) => set(state => {
+        const ids = state.promotedSideChatIdsByWorkspace[workspaceId];
+        if (!ids?.some(id => !ownedIds.has(id))) return state;
+        const promotedSideChatIdsByWorkspace = { ...state.promotedSideChatIdsByWorkspace };
+        const remaining = ids.filter(id => ownedIds.has(id));
+        if (remaining.length) promotedSideChatIdsByWorkspace[workspaceId] = remaining;
+        else delete promotedSideChatIdsByWorkspace[workspaceId];
+        return { promotedSideChatIdsByWorkspace };
+      }),
       unreadIds: [],
       workedAtById: {},
       feedPlacementById: {},
@@ -456,10 +474,12 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
 
       forgetWorkspace: (workspaceId) =>
         set((state) => {
-          if (!(workspaceId in state.orderByWorkspace) && !(workspaceId in state.groupsByWorkspace)) return state;
+          if (!(workspaceId in state.orderByWorkspace) && !(workspaceId in state.groupsByWorkspace)
+            && !(workspaceId in state.promotedSideChatIdsByWorkspace)) return state;
           const { [workspaceId]: _o, ...orderRest } = state.orderByWorkspace;
           const { [workspaceId]: _g, ...groupsRest } = state.groupsByWorkspace;
-          return { orderByWorkspace: orderRest, groupsByWorkspace: groupsRest };
+          const { [workspaceId]: _p, ...promotedRest } = state.promotedSideChatIdsByWorkspace;
+          return { orderByWorkspace: orderRest, groupsByWorkspace: groupsRest, promotedSideChatIdsByWorkspace: promotedRest };
         }),
     }),
     {

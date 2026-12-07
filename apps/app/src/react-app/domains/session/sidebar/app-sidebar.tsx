@@ -166,6 +166,7 @@ import {
 import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
+import { hideParentSideChat } from "./parent-side-chats";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -286,6 +287,7 @@ interface SessionStatusIndicatorProps {
   isUnread: boolean;
   attentionLabel?: string;
   attentionSource?: "child" | "descendant";
+  showError?: boolean;
 }
 
 function ShowMoreSessionsButton({
@@ -309,10 +311,12 @@ function ShowMoreSessionsButton({
   );
 }
 
-function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, attentionLabel, attentionSource }: SessionStatusIndicatorProps) {
+function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, attentionLabel, attentionSource, showError }: SessionStatusIndicatorProps) {
   return (
     <SidebarGlyphSlot>
-      {isActiveWork || isStarting ? (
+      {showError && status === "error" ? (
+        <span aria-hidden="true" data-session-error-indicator className="size-2 shrink-0 rounded-full bg-destructive" />
+      ) : isActiveWork || isStarting ? (
         <SessionDotMatrixLoader label={isStarting ? t("workspace_list.session_starting") : isSessionActivityStatus(status) && status !== "idle"
           ? getSessionActivityStatusLabel(status)
           : t("workspace_list.session_streaming")} />
@@ -410,14 +414,26 @@ function useSessionMenuActions({
     workbench.openTab(tab);
     workbench.setSplit(tab);
   };
-  const closeSplitView = () => useWorkbenchStore.getState().setSplit(null);
+  const closeSplitView = () => {
+    if (ctx.onCloseSidePane && secondary) ctx.onCloseSidePane(secondary);
+    else useWorkbenchStore.getState().setSplit(null);
+  };
 
   if (selectedActions) return selectedActions;
   return buildSessionMenuActions({
     isPinned, isArchived,
     groups, assignedGroupId,
-    onTogglePin: () => store.getState().togglePin(sessionId),
-    onAssignGroup: (groupId) => store.getState().assignGroup(workspaceId, sessionId, groupId),
+    onTogglePin: () => {
+      if (!isPinned) ctx.onPromoteSideChat?.(workspaceId, sessionId);
+      store.getState().togglePin(sessionId);
+    },
+    startSideChatDisabledReason: ctx.sideChatCreateDisabledReason,
+    onStartSideChat: ctx.parentSideChats && isSameWorkbenchSession(sessionRef, primary) && !isArchived
+      ? () => ctx.onCreateSplitTaskInWorkspace(workspaceId) : undefined,
+    onAssignGroup: (groupId) => {
+      if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId);
+      store.getState().assignGroup(workspaceId, sessionId, groupId);
+    },
     onCreateGroup: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
     onOpenSplit: canOpenInSplit ? openInSplitView : undefined,
     onCloseSplit: isInSplit ? closeSplitView : undefined,
@@ -455,14 +471,21 @@ function useSelectedSessionsMenuActions(row: SessionSelectionRef, workspaceGroup
     } : undefined,
     onPin: (pin) => {
       const store = useSessionManagementStore.getState();
-      for (const ref of selection) if (store.pinnedIds.includes(ref.sessionId) !== pin) store.togglePin(ref.sessionId);
+      for (const ref of selection) {
+        if (store.pinnedIds.includes(ref.sessionId) === pin) continue;
+        if (pin) ctx.onPromoteSideChat?.(ref.workspaceId, ref.sessionId);
+        store.togglePin(ref.sessionId);
+      }
       clear();
     },
     group: sameWorkspace ? {
       groups: workspaceGroups,
       onAssignGroup: (groupId) => {
         const store = useSessionManagementStore.getState();
-        for (const ref of selection) store.assignGroup(ref.workspaceId, ref.sessionId, groupId);
+        for (const ref of selection) {
+          if (groupId) ctx.onPromoteSideChat?.(ref.workspaceId, ref.sessionId);
+          store.assignGroup(ref.workspaceId, ref.sessionId, groupId);
+        }
         clear();
       },
     } : undefined,
@@ -641,6 +664,9 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
 }
 
 export type AppSidebarProps = {
+  parentSideChatKeys?: ReadonlySet<string>;
+  onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
+  onCloseSidePane?: SidebarContextValue["onCloseSidePane"];
   draftScope?: string | null;
   sessionNumberShortcuts: SessionNumberShortcutsState;
   workspaceSessionGroups: WorkspaceSessionGroup[];
@@ -649,6 +675,8 @@ export type AppSidebarProps = {
   selectedSessionId: string | null;
   showSessionActions?: boolean;
   sessionStatusById?: Record<string, string>;
+  sideChatErrorParentIds?: ReadonlySet<string>;
+  sideChatCreateDisabledReason?: string;
   sessionAttentionLabelById?: Record<string, string>;
   sessionAttentionSourceById?: Record<string, "child" | "descendant">;
   sessionAttentionKindById?: Record<string, SessionWaitingKind>;
@@ -752,6 +780,14 @@ export function AppSidebar(props: AppSidebarProps) {
 
   const pinnedIds = useSessionManagementStore((state) => state.pinnedIds);
 
+  const visibleWorkspaceGroups = React.useMemo(() => {
+    const keys = props.parentSideChatKeys;
+    if (!keys?.size) return props.workspaceSessionGroups;
+    const selected = { workspaceId: props.selectedWorkspaceId, sessionId: props.selectedSessionId };
+    return props.workspaceSessionGroups.map((group) => ({ ...group, sessions: group.sessions.filter((session) =>
+      !hideParentSideChat(keys, group.workspace.id, session.id, selected)) }));
+  }, [props.parentSideChatKeys, props.selectedSessionId, props.selectedWorkspaceId, props.workspaceSessionGroups]);
+
   const archivedSessionKeys = React.useMemo(() => new Set(props.workspaceSessionGroups.flatMap((group) =>
     group.sessions.filter(isSessionArchived).map((session) => sessionSelectionKey({ workspaceId: group.workspace.id, sessionId: session.id })))),
   [props.workspaceSessionGroups]);
@@ -762,11 +798,16 @@ export function AppSidebar(props: AppSidebarProps) {
 
   const contextValue: SidebarContextValue = {
     draftScope: props.draftScope,
+    parentSideChats: props.parentSideChatKeys !== undefined,
+    onPromoteSideChat: props.onPromoteSideChat,
+    onCloseSidePane: props.onCloseSidePane,
     selectedWorkspaceId: props.selectedWorkspaceId,
     selectedSessionId: props.selectedSessionId,
     developerMode: props.developerMode,
     showSessionActions: props.showSessionActions,
     sessionStatusById: props.sessionStatusById,
+    sideChatErrorParentIds: props.sideChatErrorParentIds,
+    sideChatCreateDisabledReason: props.sideChatCreateDisabledReason,
     sessionAttentionLabelById: props.sessionAttentionLabelById,
     sessionAttentionSourceById: props.sessionAttentionSourceById,
     sessionAttentionKindById: props.sessionAttentionKindById,
@@ -798,8 +839,8 @@ export function AppSidebar(props: AppSidebarProps) {
   const brandLogoUrl = useBrandLogoUrl();
   const brandAppName = useBrandAppName();
   const pinnedSessions = React.useMemo(
-    () => buildGlobalPinnedSessions(props.workspaceSessionGroups, pinnedIds),
-    [pinnedIds, props.workspaceSessionGroups],
+    () => buildGlobalPinnedSessions(visibleWorkspaceGroups, pinnedIds),
+    [pinnedIds, visibleWorkspaceGroups],
   );
   const archivedSessions = React.useMemo(
     () => buildGlobalArchivedSessions(props.workspaceSessionGroups),
@@ -810,6 +851,9 @@ export function AppSidebar(props: AppSidebarProps) {
     enabled: sidebarView === "feed",
     statusById: props.sessionStatusById,
     selectedSessionId: props.selectedSessionId,
+    selectedWorkspaceId: props.selectedWorkspaceId,
+    parentSideChatKeys: props.parentSideChatKeys,
+    sideChatErrorParentIds: props.sideChatErrorParentIds,
   });
   const feedView = feed !== null;
 
@@ -949,7 +993,7 @@ export function AppSidebar(props: AppSidebarProps) {
               onReorder={(workspaceIds) => props.onReorderWorkspaces?.(workspaceIds)}
               className="flex flex-col gap-0.5"
             >
-              {props.workspaceSessionGroups.map((group, index) => (
+              {visibleWorkspaceGroups.map((group, index) => (
                 <WorkspaceReorderItem
                   key={group.workspace.id}
                   group={group}
@@ -1142,7 +1186,10 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, selectedWorkspaceId, parentSideChatKeys, sideChatErrorParentIds }: {
+  sideChatErrorParentIds?: ReadonlySet<string>;
+  parentSideChatKeys?: ReadonlySet<string>;
+  selectedWorkspaceId: string;
   enabled: boolean;
   statusById: Record<string, string> | undefined;
   selectedSessionId: string | null;
@@ -1165,13 +1212,16 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
     sortBy,
     pinnedIds: new Set(pinnedIdList),
     attachedSideChatKeys,
+    parentSideChatKeys,
+    sideChatErrorParentIds,
+    selectedWorkspaceId,
     selectedSessionId,
     unreadIds: new Set(unreadIdList),
     workedAtById,
     placementById,
     statusById,
     now,
-  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, pinnedIdList, placementById, selectedSessionId, sortBy, statusById, unreadIdList, workedAtById]);
+  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, selectedWorkspaceId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -2335,7 +2385,7 @@ export function SessionMenuItem({
   feedRow,
 }: SessionMenuItemProps) {
   const ctx = useSidebarContext();
-  const attachedAsSideChat = useWorkbenchStore((state) => Object.values(state.sideChats).flat().some((chat) =>
+  const attachedAsSideChat = useWorkbenchStore((state) => !ctx.parentSideChats && Object.values(state.sideChats).flat().some((chat) =>
     isSameWorkbenchSession(chat, { workspaceId, sessionId: session.id })));
   const [isTitleHovered, setIsTitleHovered] = React.useState(false);
   const [isTitleFocused, setIsTitleFocused] = React.useState(false);
@@ -2403,7 +2453,9 @@ export function SessionMenuItem({
         : isUnread
           ? `${displayTitle}, ${t("workspace_list.session_unread")}`
           : itemTitle;
-  const accessibleState = isMultiSelected ? `${ownState}, ${t("session_management.selected_chat")}` : ownState;
+  const statusLabel = ctx.sideChatErrorParentIds?.has(session.id) && sessionActivityStatus === "error"
+    ? `${displayTitle}, ${getSessionActivityStatusLabel("error")}` : ownState;
+  const accessibleState = isMultiSelected ? `${statusLabel}, ${t("session_management.selected_chat")}` : statusLabel;
 
   const rowButtonStyle = { paddingInlineStart: sidebarRowPaddingInlineStart(0) };
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
@@ -2414,6 +2466,7 @@ export function SessionMenuItem({
 
   const leading = (
     <SessionStatusIndicator
+      showError={ctx.sideChatErrorParentIds?.has(session.id)}
       status={sessionActivityStatus}
       isActiveWork={resolvedActiveWork}
       isStarting={isStarting}
