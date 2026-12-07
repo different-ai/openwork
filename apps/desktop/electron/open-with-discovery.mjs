@@ -190,12 +190,12 @@ export async function discoverOpenWithApplications(target, {
       const mime = /\n +standard::content-type: ([\w.+-]+\/[\w.+-]+)$/.exec(stdout.trimEnd())?.[1];
       if (!mime) return [];
 
-      // GIO resolves MIME aliases, inherited handlers and mimeapps.list.
-      // If it cannot list associations, declared MIME compatibility still applies.
+      // GIO honors removed associations. A successful empty list is not a
+      // query failure: only fall back to declared MIME types if the query fails.
       const associations = await run("gio", ["mime", "--", mime], gioOptions)
-        .then(({ stdout }) => parseGioMimeOutput(stdout), () => []);
-      const associationOrder = new Map(associations.map((id, index) => /** @type {const} */ ([id, index])));
-      const fallbackRank = associations.length;
+        .then(({ stdout }) => parseGioMimeOutput(stdout), () => null);
+      if (associations?.length === 0) return [];
+      const associationOrder = associations && new Map(associations.map((id, index) => /** @type {const} */ ([id, index])));
       const seenIds = new Set();
       const tryExecChecks = new Map();
       const apps = [];
@@ -207,19 +207,19 @@ export async function discoverOpenWithApplications(target, {
           // Higher-precedence entries shadow lower-precedence ones even when
           // hidden or incompatible, per the desktop file ID rules.
           const id = path.relative(dir, appPath).replaceAll(path.sep, "-");
-          if (seenIds.has(id)) continue;
+          const rank = associationOrder?.get(id);
+          if ((associationOrder && rank === undefined) || seenIds.has(id)) continue;
           seenIds.add(id);
           try {
             const canonical = await realpath(appPath);
             if (!(await stat(canonical)).isFile()) continue;
             const { name, tryExec, hidden, noDisplay, launchable, mimeTypes } = parseDesktopEntry(await readFile(canonical, "utf8"));
-            const rank = associationOrder.get(id) ?? fallbackRank;
-            if (!name || hidden || noDisplay || !launchable || (rank === fallbackRank && !matchesMimeType(mimeTypes, mime))) continue;
-            if (tryExec !== undefined) {
+            if (!name || hidden || noDisplay || !launchable || (!associationOrder && !matchesMimeType(mimeTypes, mime))) continue;
+            if (tryExec) {
               if (!tryExecChecks.has(tryExec)) tryExecChecks.set(tryExec, await hasTryExec(tryExec, env.PATH));
               if (!tryExecChecks.get(tryExec)) continue;
             }
-            apps.push({ name, appPath, canonical, rank });
+            apps.push({ name, appPath, canonical, rank: rank ?? 0 });
           } catch {}
         }
       }

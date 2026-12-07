@@ -136,7 +136,7 @@ async function linuxFixture(t) {
 
 const desktopEntry = (name, extra = "") => `[Desktop Entry]\nType=Application\nName=${name}\nExec=editor %f\n${extra}`;
 
-test("Linux finds compatible desktop file identities, respecting XDG directory precedence", async (t) => {
+test("Linux falls back to declared MIME matches in name order only when the GIO association query fails", async (t) => {
   const { env, user, system } = await linuxFixture(t);
   const nested = path.join(system, "suite");
   await mkdir(nested);
@@ -167,15 +167,15 @@ test("Linux finds compatible desktop file identities, respecting XDG directory p
   assert.equal(run.mock.calls[1].arguments[2].env.LC_ALL, "C");
 });
 
-test("Linux uses the GIO default and parent or alias handlers before alphabetic fallback matches", async (t) => {
+test("Linux respects GIO ordering and never re-adds omitted MIME matches", async (t) => {
   const { env, user, system } = await linuxFixture(t);
   const specs = [
     [user, "default.desktop", "User's default", "text/plain;"],
     [system, "default.desktop", "Shadowed default", "text/markdown;"],
     [system, "parent.desktop", "Parent editor", "text/plain;"],
     [system, "alias.desktop", "Alias editor", "text/x-markdown;"],
-    [system, "wildcard.desktop", "Zulu wildcard", "text/*;"],
-    [system, "exact.desktop", "Alpha exact", "text/markdown;"],
+    [system, "omitted-wildcard.desktop", "Omitted wildcard match", "text/*;"],
+    [system, "removed.desktop", "Removed association", "text/markdown;"],
     [system, "hidden.desktop", "Hidden", "text/markdown;\nHidden=true"],
     [system, "no-display.desktop", "No Display", "text/markdown;\nNoDisplay=true"],
     [system, "unregistered-parent.desktop", "Unregistered parent", "text/plain;"],
@@ -191,9 +191,10 @@ test("Linux uses the GIO default and parent or alias handlers before alphabetic 
     { name: "User's default", appPath: path.join(user, "default.desktop") },
     { name: "Parent editor", appPath: path.join(system, "parent.desktop") },
     { name: "Alias editor", appPath: path.join(system, "alias.desktop") },
-    { name: "Alpha exact", appPath: path.join(system, "exact.desktop") },
-    { name: "Zulu wildcard", appPath: path.join(system, "wildcard.desktop") },
   ]);
+  const noAssociations = async (_, [subcommand]) => ({ stdout: subcommand === "info" ? markdownInfo :
+    'No default applications for “text/markdown”\n' });
+  assert.deepEqual(await discoverOpenWithApplications(target, { platform: "linux", run: noAssociations, env }), []);
 });
 
 test("Linux resolves TryExec on PATH or by absolute path and decodes desktop entry names", { skip: process.platform === "win32" }, async (t) => {
@@ -214,12 +215,16 @@ test("Linux resolves TryExec on PATH or by absolute path and decodes desktop ent
   ];
   await Promise.all(specs.map(([id, name, tryExec]) => writeFile(path.join(user, `${id}.desktop`),
     desktopEntry(name, `MimeType=text/markdown;\nTryExec=${tryExec}`))));
-  const run = async (_, [subcommand]) => ({ stdout: subcommand === "info" ? markdownInfo :
-    'Default application for “text/markdown”: missing.desktop\n' });
+  const run = async (_, [subcommand]) => ({ stdout: subcommand === "info" ? markdownInfo : [
+    'Default application for “text/markdown”: missing.desktop',
+    'Registered applications:',
+    ...specs.map(([id]) => `\t${id}.desktop`),
+  ].join('\n') });
   const apps = await discoverOpenWithApplications(target, { platform: "linux", run, env });
   assert.deepEqual(apps, [
     { name: "Absolute", appPath: path.join(user, "absolute.desktop") },
     { name: "Tab\tSpace Newline\nReturn\rBackslash\\", appPath: path.join(user, "search.desktop") },
+    { name: "Empty", appPath: path.join(user, "empty.desktop") },
   ]);
 });
 
