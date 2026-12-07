@@ -185,7 +185,12 @@ test("Sam can open an agent’s details from the compact chat header without rep
   }
 });
 
-test("SessionPage targets side pane menu, quick archive, focused shortcut and grouping, and blocks parent deletion before confirmation", async () => {
+test.each([
+  { sideChatActions: false, parentSideChats: false },
+  { sideChatActions: true, parentSideChats: false },
+  { sideChatActions: false, parentSideChats: true },
+  { sideChatActions: true, parentSideChats: true },
+])("side pane actions and ownership are independent: $sideChatActions / $parentSideChats", async ({ sideChatActions, parentSideChats }) => {
   const { mock, spyOn } = await import("bun:test");
   const { createRoot } = await import("react-dom/client");
   const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
@@ -222,10 +227,10 @@ test("SessionPage targets side pane menu, quick archive, focused shortcut and gr
     const promoted = useSessionManagementStore(state => state.promotedSideChatIdsByWorkspace[workspace.id]?.includes(side.sessionId));
     const keys = new Set(promoted ? [] : [workbenchSessionKey(side)]);
     useShellShortcuts({ onToggleArchiveSession: () => toggleWorkbenchArchive({
-      parentSideChats: true, main, toggleMain: () => archive(main.sessionId, true, workspace.id),
+      sideChatActions, main, toggleMain: () => archive(main.sessionId, true, workspace.id),
       archivedInWorkspace: (_workspaceId, id) => id === side.sessionId ? false : undefined, archiveSide: archive,
     }) });
-    return <SessionPage {...initial} parentSideChatKeys={keys} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
+    return <SessionPage {...initial} sideChatActionsEnabled={sideChatActions} parentSideChatKeys={parentSideChats ? keys : undefined} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
       openworkServerToken="fixture" openworkServerClient={client} surface={surface}
       currentSessionArchive={{ archived: false, toggle: () => archive(main.sessionId, true, workspace.id) }}
       onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote}
@@ -259,15 +264,30 @@ test("SessionPage targets side pane menu, quick archive, focused shortcut and gr
           <DesktopConfigProvider><MemoryRouter><Chat /></MemoryRouter></DesktopConfigProvider>
         </DenAuthContext.Provider></PlatformProvider>
       </ShellConfigProvider></BootStateProvider></QueryClientProvider>));
-      await click('[data-workbench-pane-header="secondary"] button', "Side research: Session menu");
-      await click("[role=menuitem]", "Rename");
-      expect(document.querySelector('[role=dialog] input')?.getAttribute("value")).toBe(side.title);
-      await click('[role=dialog] button', "Cancel");
-      await click('[data-workbench-pane-header="secondary"] button', "Archive session");
-      expect(archive.mock.calls).toEqual([[side.sessionId, true, workspace.id]]);
-      await act(async () => document.querySelector<HTMLElement>('[data-workbench-pane-header="secondary"] button')?.focus());
+      const sideButtons = '[data-workbench-pane-header="secondary"] button';
+      const sideMenu = '[aria-label="Side research: Session menu"]';
+      expect(Boolean(document.querySelector(sideMenu))).toBe(sideChatActions || parentSideChats);
+      expect(Boolean(document.querySelector('[aria-label="Show only the main chat"]'))).toBe(sideChatActions);
+      expect(Boolean(document.querySelector('[data-parent-side-chat-menu]'))).toBe(parentSideChats);
+      if (sideChatActions) {
+        await click(sideButtons, "Side research: Session menu");
+        await click("[role=menuitem]", "Rename");
+        expect(document.querySelector('[role=dialog] input')?.getAttribute("value")).toBe(side.title);
+        await click('[role=dialog] button', "Cancel");
+        await click(sideButtons, "Archive session");
+        expect(archive.mock.calls).toEqual([[side.sessionId, true, workspace.id]]);
+      } else {
+        expect(document.querySelector('[data-workbench-pane-header="secondary"] [aria-label="Archive session"]')).toBeNull();
+      }
+      await act(async () => document.querySelector<HTMLElement>(sideButtons)?.focus());
       await pressArchive();
-      expect(archive.mock.calls).toEqual([[side.sessionId, true, workspace.id], [side.sessionId, true, workspace.id]]);
+      expect(archive.mock.calls.at(-1)).toEqual([sideChatActions ? side.sessionId : main.sessionId, true, workspace.id]);
+      if (!parentSideChats) return;
+      if (!sideChatActions) {
+        await click(sideButtons, "Side research: Session menu");
+        expect(document.querySelector('[role=menuitem]')?.textContent).toContain("Move to sidebar");
+        await click('[role=menuitem]', "Move to sidebar", "Escape");
+      }
 
       await act(async () => requestSessionDialog({ action: "delete", target: main }));
       const dialog = () => document.querySelector('[role=alertdialog]');
@@ -277,6 +297,13 @@ test("SessionPage targets side pane menu, quick archive, focused shortcut and gr
       await click('[role=alertdialog] button', "Archive instead");
       expect(remove).not.toHaveBeenCalled();
       expect(archive.mock.calls.at(-1)).toEqual([main.sessionId, true, workspace.id]);
+      if (!sideChatActions) {
+        await click(sideButtons, "Side research: Session menu");
+        await click("[role=menuitem]", "Move to sidebar");
+        expect(promote).toHaveBeenCalledWith(workspace.id, side.sessionId);
+        expect(document.querySelector(sideMenu)).toBeNull();
+        return;
+      }
 
       await click('[data-workbench-pane-header="secondary"] button', "Side research: Session menu");
       await click('[role=menuitem]', "Move to group", "ArrowRight");

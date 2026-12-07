@@ -7,6 +7,7 @@ import type { SessionWaitingKind } from "../status/session-activity-store";
 export type SidebarContextValue = {
   draftScope?: string | null;
   parentSideChats?: boolean;
+  sideChatActionsEnabled?: boolean;
   onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
   onCloseSidePane?: (pane: { workspaceId: string; sessionId: string }) => void;
   selectedWorkspaceId: string;
