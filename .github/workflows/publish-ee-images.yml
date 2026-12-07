@@ -126,7 +126,7 @@ jobs:
 
       - name: Set up Helm
         if: ${{ steps.inputs.outputs.affected == 'true' }}
-        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Check Node security baseline and Helm runtime probe
         if: ${{ steps.inputs.outputs.affected == 'true' }}
@@ -136,7 +136,7 @@ jobs:
       # conflicts there. The published chart lists and validates every key.
       - name: Set up pnpm
         if: ${{ steps.inputs.outputs.affected == 'true' }}
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.4.0
 
@@ -226,15 +226,15 @@ jobs:
 
       - name: Set up QEMU
         if: ${{ steps.inputs.outputs.build == 'true' }}
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
         if: ${{ steps.inputs.outputs.build == 'true' }}
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
         if: ${{ steps.inputs.outputs.build == 'true' && needs.artifact-version.outputs.publish == 'true' }}
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -243,7 +243,7 @@ jobs:
       - name: Docker metadata
         id: meta
         if: ${{ steps.inputs.outputs.build == 'true' }}
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ steps.config.outputs.image }}
           tags: |
@@ -302,7 +302,7 @@ jobs:
         # Build every selected image except the Sentry-enabled steps' owners.
         # The exclusion keeps new matrix entries from silently skipping builds.
         if: ${{ steps.inputs.outputs.build == 'true' && !((steps.config.outputs.image == 'openwork-den-api' && steps.sentry_sourcemaps.outputs.den_api_upload == 'true') || (steps.config.outputs.image == 'openwork-den-web' && steps.sentry_sourcemaps.outputs.den_web_upload == 'true')) }}
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ${{ steps.config.outputs.dockerfile }}
@@ -322,7 +322,7 @@ jobs:
       - name: Build and push with Sentry source-map upload
         id: build_sentry
         if: ${{ steps.inputs.outputs.build == 'true' && ((steps.config.outputs.image == 'openwork-den-api' && steps.sentry_sourcemaps.outputs.den_api_upload == 'true') || (steps.config.outputs.image == 'openwork-den-web' && steps.sentry_sourcemaps.outputs.den_web_upload == 'true')) }}
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ${{ steps.config.outputs.dockerfile }}

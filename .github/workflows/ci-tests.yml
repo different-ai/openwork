@@ -115,7 +115,7 @@ jobs:
         run: node apps/desktop/scripts/packaged-smoke-macos.mjs --server-built
       - name: Upload macOS packaged evidence and timings
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packaged-desktop-macos-${{ github.run_attempt }}
           path: |
@@ -212,7 +212,7 @@ jobs:
         with:
           node-version: 24.22.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.4.0
       - name: Validate the docs build
