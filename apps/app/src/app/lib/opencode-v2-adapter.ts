@@ -49,7 +49,8 @@ import {
   backgroundShellNoticeLabel,
   readBackgroundShellCompletion,
   readEngineShell,
-  readRunningJob,
+  readWorkspaceRunningJob,
+  type WorkspaceRunningJob,
   SESSION_JOB_UPDATED,
   type RunningJob,
   type BackgroundShellNotice,
@@ -1604,8 +1605,12 @@ export function translateV2Event(
   const sessionID = readSessionID(properties);
 
   if (type === SESSION_JOB_UPDATED) {
-    const owner = readString(readRecord(properties, "info"), "sessionID");
-    return owner ? [{ type, properties: { sessionID: owner } }] : null;
+    const info = readRecord(properties, "info");
+    const owner = readString(info, "sessionID");
+    if (!owner) return null;
+    const jobId = readString(info, "id");
+    const status = readString(info, "status");
+    return [{ type, properties: { sessionID: owner, ...(jobId && status ? { info } : {}) } }];
   }
 
   if (type === "session.shell.started" || type === "session.shell.ended") {
@@ -3307,13 +3312,23 @@ export function createClientV2(
   Object.assign(compatibilityClient.mcp, adapter.mcp);
   Object.assign(compatibilityClient.event, adapter.event);
   v2Clients.add(compatibilityClient);
-  const listRunningJobs = async (sessionId: string, options?: RequestOptions): Promise<FieldsResult<RunningJob[]>> => {
-    const query = new URLSearchParams({ sessionID: sessionId, status: "running" });
+  const fetchRunningJobs = async (sessionId?: string, options?: RequestOptions): Promise<FieldsResult<WorkspaceRunningJob[]>> => {
+    const query = new URLSearchParams({ status: "running" });
+    if (sessionId !== undefined) query.set("sessionID", sessionId);
     if (directory) query.set("location[directory]", directory);
     const result = await request("GET", `/api/experimental/job?${query}`, undefined, options?.signal);
     if (!result.response.ok) return failedResult(result);
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2JobListResponse" } });
-    return successfulResult(result, responseItems(result.payload).flatMap(item => readRunningJob(item, sessionId) ?? []));
+    return successfulResult(result, responseItems(result.payload).flatMap((item) => {
+      const entry = readWorkspaceRunningJob(item);
+      return entry && (sessionId === undefined || entry.sessionId === sessionId) ? [entry] : [];
+    }));
+  };
+
+  const listRunningWorkspaceJobs = (options?: RequestOptions) => fetchRunningJobs(undefined, options);
+  const listRunningJobs = async (sessionId: string, options?: RequestOptions): Promise<FieldsResult<RunningJob[]>> => {
+    const result = await fetchRunningJobs(sessionId, options);
+    return result.data === undefined ? result : { ...result, data: result.data.map(({ job }) => job) };
   };
 
   const cancelRunningJob = async (sessionId: string, jobId: string): Promise<FieldsResult<void>> => {
@@ -3424,6 +3439,7 @@ export function createClientV2(
   const client = Object.assign(compatibilityClient, {
     integration, forProviderWorkspace,
     listRunningJobs,
+    listRunningWorkspaceJobs,
     cancelRunningJob,
     listRunningShells,
     removeBackgroundShell,

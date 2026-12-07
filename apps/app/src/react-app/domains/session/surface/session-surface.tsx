@@ -157,6 +157,7 @@ import {
   markSessionSnapshotFetchStart,
   sessionMetadataKey,
   reconcileFailureDegradedThreshold,
+  refreshWorkspaceRunningJobs,
   seedSessionState,
   seedSessionStatus,
   sessionHistoryCredential,
@@ -2811,8 +2812,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
     const result = await opencodeClient.cancelRunningJob(props.sessionId, jobId);
     if (result.error !== undefined) unwrap(result);
-    await queryClient.invalidateQueries({ queryKey: sessionJobsKey(props.workspaceId, props.sessionId) });
-  }, [archived, opencodeClient, props.sessionId, props.workspaceId, queryClient]);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: sessionJobsKey(props.workspaceId, props.sessionId) }),
+      refreshWorkspaceRunningJobs({ workspaceId: props.workspaceId, baseUrl: props.opencodeBaseUrl }),
+    ]);
+  }, [archived, opencodeClient, props.opencodeBaseUrl, props.sessionId, props.workspaceId, queryClient]);
 
   const handleStopBackgroundTask = useCallback(async (id: string) => {
     if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");

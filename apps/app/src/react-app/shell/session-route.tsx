@@ -136,7 +136,9 @@ import { cloudCodingSessionSlots, isCloudCodingWebRuntime } from "./cloud-coding
 import { ApprovalRefresh, ChatApprovalDock } from "@/react-app/domains/tool-approvals/tool-approvals-stack";
 import { RunApprovalSlot, useAutomationApprovals } from "@/react-app/domains/tool-approvals/run-approval-slot";
 import { automationProviderCatalog } from "@/react-app/domains/automations/automation-model-options";
-import { remoteThreadAttentionBySession, setRemoteSessionLiveSync, useRemoteThreadAttentionKey } from "@/react-app/domains/session/remote-threads/remote-thread-store";
+import { remoteThreadAttentionBySession, setRemoteSessionLiveSync, useRemoteThreadAttentionKey, useRemoteThreadWorkingSessionIds } from "@/react-app/domains/session/remote-threads/remote-thread-store";
+import { useBackgroundJobStore } from "@/react-app/domains/session/status/background-job-store";
+import { useBackgroundShellStore } from "@/react-app/domains/session/status/background-shell-store";
 import { CreatedSkillSharingProvider } from "./created-skill-sharing-provider";
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { isRemoteSessionRouteId, remoteSessionRouteId } from "@/lib/remote-session-route";
@@ -162,7 +164,7 @@ import { buildParentSideChats, parentSideChatKeys, rollUpParentSideChatAttention
 import { canLinkSessionTo } from "@/react-app/domains/session/sidebar/session-tree";
 import { SessionReportBridge } from "@/react-app/domains/session/links/session-report-bridge";
 import type { SessionLink } from "@openwork/types/session-link";
-import { createWorkspaceSessionAttentionSelector, sessionAttentionLabel, sessionAttentionSidebarStatus } from "@/react-app/domains/session/status/session-attention";
+import { createWorkspaceSessionAttentionSelector, sessionAttentionLabel, sessionAttentionSidebarStatus, workspaceBackgroundSources } from "@/react-app/domains/session/status/session-attention";
 import { buildOpenworkSessionSystemContext } from "@/react-app/domains/session/sync/env-context";
 import {
   applySessionRevert,
@@ -955,7 +957,8 @@ export function SessionRoute() {
   const seedWorkspaceActivitySessions = useSessionActivityStore((state) => state.seedWorkspaceSessions);
   const sessionActivityByWorkspaceId = useSessionActivityStore((state) => state.statusesByWorkspaceId);
   const sessionWaitingByWorkspaceId = useSessionActivityStore((state) => state.waitingByWorkspaceId);
-  const selectWorkspaceAttention = useMemo(createWorkspaceSessionAttentionSelector, []);
+  const selectRuntimeAttention = useMemo(createWorkspaceSessionAttentionSelector, []);
+  const selectSidebarAttention = useMemo(createWorkspaceSessionAttentionSelector, []);
 
   useEffect(() => {
     for (const group of workspaceSessionGroups) {
@@ -967,6 +970,9 @@ export function SessionRoute() {
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
+  const remoteWorking = useRemoteThreadWorkingSessionIds(remoteSessionLiveSyncEnabled);
+  const backgroundShellsByWorkspace = useBackgroundShellStore((state) => state.booksByWorkspaceId);
+  const backgroundJobsByWorkspace = useBackgroundJobStore((state) => state.jobsByWorkspaceId);
   const sideChats = useWorkbenchStore((state) => state.sideChats);
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
   const parentSideChatsEnabled = useDesktopFeature("parentSideChats");
@@ -1007,14 +1013,22 @@ export function SessionRoute() {
       entry.scope === sessionDraftScope && entry.destination.workspaceId === workspaceId && entry.phase !== "persisted"
       && Boolean(entry.destination.parent && parentIds.includes(entry.destination.parent.sessionId))), [sessionDraftScope]);
   const computerRequests = useComputerStore((state) => state.requests);
-  const resolveBaseSessionAttention = useCallback((requests?: typeof computerRequests) => {
+  const backgroundForWorkspace = useCallback((id: string) => ({
+    ...workspaceBackgroundSources(id, endpointForWorkspace(workspaces.find((workspace) => workspace.id === id))?.workspaceId,
+      backgroundShellsByWorkspace, backgroundJobsByWorkspace),
+    remoteWorking,
+  }), [backgroundJobsByWorkspace, backgroundShellsByWorkspace, endpointForWorkspace, remoteWorking, workspaces]);
+  const resolveBaseSessionAttention = useCallback((
+    selectAttention: typeof selectRuntimeAttention, requests?: typeof computerRequests, background?: typeof backgroundForWorkspace,
+  ) => {
     const remoteAttention = remoteThreadAttentionBySession(remoteAttentionKey);
     const statusById: Record<string, string> = {};
     const labelById: Record<string, string> = {};
     const sourceById: Record<string, "child" | "descendant"> = {};
     const kindById: Record<string, SessionWaitingKind> = {};
     for (const group of workspaceSessionGroups) {
-      const attention = selectWorkspaceAttention(group.sessions, {
+      const attention = selectAttention(group.sessions, {
+        ...background?.(group.workspace.id),
         statuses: sessionActivityByWorkspaceId[group.workspace.id],
         waiting: sessionWaitingByWorkspaceId[group.workspace.id],
         childIds: sessionChildIdsByWorkspaceId[group.workspace.id],
@@ -1042,11 +1056,11 @@ export function SessionRoute() {
       }
     }
     return { statusById, labelById, sourceById, kindById };
-  }, [attentionLocale, remoteAttentionKey, selectWorkspaceAttention, sessionActivityByWorkspaceId, sessionWaitingByWorkspaceId, sessionChildIdsByWorkspaceId, workspaceSessionGroups]);
-  const runtimeRunAttention = useMemo(() => resolveBaseSessionAttention(), [resolveBaseSessionAttention]);
-  const unrolledSidebarAttention = useMemo(() => Object.keys(computerRequests).length
-    ? resolveBaseSessionAttention(computerRequests)
-    : runtimeRunAttention, [computerRequests, resolveBaseSessionAttention, runtimeRunAttention]);
+  }, [attentionLocale, remoteAttentionKey, sessionActivityByWorkspaceId, sessionWaitingByWorkspaceId, sessionChildIdsByWorkspaceId, workspaceSessionGroups]);
+  const runtimeRunAttention = useMemo(() => resolveBaseSessionAttention(selectRuntimeAttention), [resolveBaseSessionAttention, selectRuntimeAttention]);
+  const unrolledSidebarAttention = useMemo(() => resolveBaseSessionAttention(
+    selectSidebarAttention, Object.keys(computerRequests).length ? computerRequests : undefined, backgroundForWorkspace,
+  ), [backgroundForWorkspace, computerRequests, resolveBaseSessionAttention, selectSidebarAttention]);
   const sidebarSessionAttention = useMemo(() => {
     const { statusById, labelById, sourceById, kindById } = unrolledSidebarAttention;
     const sideChatErrorParentIds = new Set<string>();

@@ -8,6 +8,8 @@ afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 const { buildParentSideChats, parentSideChatKeys, rollUpParentSideChatAttention, hideParentSideChat } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
 const { buildSessionFeed } = await import("../src/react-app/domains/session/sidebar/session-feed");
+const { withSideChatActivity } = await import("../src/react-app/domains/session/sidebar/side-chat-status");
+const { createWorkspaceSessionAttentionSelector, sessionAttentionSidebarStatus } = await import("../src/react-app/domains/session/status/session-attention");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
 const { closeSideChatPane, hasSideChatDraftContent } = await import("../src/react-app/domains/session/chat/close-side-chat-pane");
 const { newSessionDraftOwnerKey, openNewSessionDraft } = await import("../src/react-app/domains/session/chat/new-session-destination");
@@ -78,6 +80,22 @@ describe("ownership, sidebar and Feed", () => {
     expect(roll("error", "waiting", "idle").statusById.main).toBe("waiting");
     expect(roll("waiting", "error", "idle").sourceByParent.has("main")).toBe(false);
     expect(roll("idle", "idle", "idle").statusById.main).toBe("idle");
+  });
+
+  test("a side chat with only background work keeps its parent busy in both sidebar modes", () => {
+    const sessions = [session("main"), session("side", "main")];
+    const groups = [group("ws", sessions)];
+    const select = createWorkspaceSessionAttentionSelector();
+    const attached = { [key("main")]: [{ workspaceId: "ws", sessionId: "side", title: "Side" }] };
+    const displayed = (working: ReadonlySet<string>) => Object.fromEntries([...select(sessions, { remoteWorking: working })]
+      .map(([id, attention]) => [id, sessionAttentionSidebarStatus(attention)]));
+    const active = displayed(new Set(["side"]));
+    expect(active).toEqual({ main: "idle", side: "thinking" });
+    expect(withSideChatActivity(active, attached, groups).main).toBe("thinking");
+    expect(rollUpParentSideChatAttention(groups, {}, active).statusById.main).toBe("thinking");
+    const settled = displayed(new Set());
+    expect(withSideChatActivity(settled, attached, groups).main).toBe("idle");
+    expect(rollUpParentSideChatAttention(groups, {}, settled).statusById.main).toBe("idle");
   });
 
   test("pre-flag links, pins and grouped owned chats stay independent; runtime statuses are never mutated", () => {

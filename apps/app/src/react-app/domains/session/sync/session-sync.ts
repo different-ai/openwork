@@ -78,7 +78,9 @@ import {
   SESSION_JOB_UPDATED,
   backgroundShellIdFromToolMetadata,
   readEngineShell,
+  readWorkspaceRunningJob,
   type EngineShell,
+  type WorkspaceRunningJob,
 } from "@/app/lib/background-shell-tasks";
 import {
   addBackgroundShell,
@@ -87,6 +89,7 @@ import {
   settleBackgroundShell,
   useBackgroundShellStore,
 } from "../status/background-shell-store";
+import { replaceBackgroundJob, useBackgroundJobStore } from "../status/background-job-store";
 import { FOLLOW_UP_SETTLED_EVENT, FOLLOW_UP_WAITING_EVENT } from "@/app/lib/opencode-v2-adapter";
 import {
   addWaitingFollowUp,
@@ -124,6 +127,12 @@ type MessageReconcile = {
   finished: Promise<void>;
 };
 
+type BackgroundJobRead = {
+  controller: AbortController;
+  dirty: boolean;
+  updates: Map<string, WorkspaceRunningJob | null>;
+};
+
 type SyncEntry = {
   input: SyncOptions;
   openworkToken: string;
@@ -157,6 +166,9 @@ type SyncEntry = {
   titleRecovery: SessionTitleRecovery | null;
   shellInfo: Map<string, EngineShell>;
   backgroundShellReads: Set<AbortController>;
+  backgroundJobRead: BackgroundJobRead | null;
+  deletedSessions: Set<string>;
+  unsubscribeBackgroundWork: (() => void) | null;
 };
 
 type DeltaFlushScheduler = (
@@ -613,9 +625,7 @@ function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: st
     queryClient.removeQueries({ queryKey: statusKey(input.workspaceId, sessionId), exact: true });
     queryClient.removeQueries({ queryKey: todoKey(input.workspaceId, sessionId), exact: true });
   }
-  if (entry.refs <= 0 && entry.retainedSessionTimers.size === 0) {
-    disposeWorkspaceSync(syncKey(input), entry);
-  }
+  scheduleWorkspaceDisposal(entry);
 }
 
 function retainSession(input: SyncOptions, entry: SyncEntry, sessionId: string, ttlMs = retainedSessionTtlMs) {
@@ -632,8 +642,41 @@ function retainSession(input: SyncOptions, entry: SyncEntry, sessionId: string, 
   });
 }
 
+function workspaceHasBackgroundWork(entry: SyncEntry) {
+  const { workspaceId, baseUrl } = entry.input;
+  if (!isOpencodeV2BaseUrl(baseUrl)) return false;
+  const shellBook = useBackgroundShellStore.getState().booksByWorkspaceId[workspaceId];
+  const jobs = useBackgroundJobStore.getState().jobsByWorkspaceId[workspaceId] ?? [];
+  return Object.keys(shellBook?.running ?? {}).length > 0 || jobs.some(({ job }) =>
+    job.kind !== "shell" || !shellBook?.settled.includes(job.shellId));
+}
+
+function scheduleWorkspaceDisposal(entry: SyncEntry) {
+  const key = syncKey(entry.input);
+  if (syncs.get(key) !== entry || entry.refs > 0 || entry.retainedSessionTimers.size > 0 || entry.disposeTimer) return;
+  entry.disposeTimer = setTimeout(() => {
+    entry.disposeTimer = null;
+    if (entry.refs > 0 || entry.retainedSessionTimers.size > 0 || entry.backgroundJobRead || entry.backgroundShellReads.size) return;
+    if (workspaceHasBackgroundWork(entry)) {
+      if (!entry.unsubscribeBackgroundWork) {
+        const onChange = () => {
+          if (!workspaceHasBackgroundWork(entry)) scheduleWorkspaceDisposal(entry);
+        };
+        const unsubscribeJobs = useBackgroundJobStore.subscribe(onChange);
+        const unsubscribeShells = useBackgroundShellStore.subscribe(onChange);
+        entry.unsubscribeBackgroundWork = () => { unsubscribeJobs(); unsubscribeShells(); };
+      }
+      return;
+    }
+    disposeWorkspaceSync(key, entry);
+  }, workspaceSyncDisposeGraceMs);
+}
+
 function disposeWorkspaceSync(key: string, entry: SyncEntry) {
-  if (entry.refs > 0) return;
+  if (entry.refs > 0 || syncs.get(key) !== entry) return;
+  syncs.delete(key);
+  entry.unsubscribeBackgroundWork?.();
+  entry.unsubscribeBackgroundWork = null;
   if (entry.disposeTimer) {
     clearTimeout(entry.disposeTimer);
     entry.disposeTimer = null;
@@ -654,6 +697,7 @@ function disposeWorkspaceSync(key: string, entry: SyncEntry) {
   cancelMessageReconciles(entry);
   for (const controller of entry.backgroundShellReads) controller.abort();
   entry.backgroundShellReads.clear();
+  entry.backgroundJobRead?.controller.abort();
   entry.shellInfo.clear();
   entry.liveSessionIds.clear();
   entry.runActiveObservedAt.clear();
@@ -661,7 +705,13 @@ function disposeWorkspaceSync(key: string, entry: SyncEntry) {
   entry.gatewayUsageRuns.clear();
   entry.titleRecovery?.dispose();
   entry.dispose();
-  if (syncs.get(key) === entry) syncs.delete(key);
+  const { workspaceId, baseUrl } = entry.input;
+  if (isOpencodeV2BaseUrl(baseUrl) && ![...syncs.values()].some((other) =>
+    other.input.workspaceId === workspaceId && isOpencodeV2BaseUrl(other.input.baseUrl))) {
+    useBackgroundJobStore.getState().update(workspaceId, () => []);
+    useBackgroundShellStore.getState().update(workspaceId, (book) => Object.keys(book.running).length
+      ? { ...book, running: {} } : book);
+  }
 }
 
 function releaseRetainedSessionSoon(input: SyncOptions, entry: SyncEntry, sessionId: string) {
@@ -1046,7 +1096,7 @@ function applyBackgroundShellEvent(entry: SyncEntry, workspaceId: string, event:
   if (event.type === BACKGROUND_SHELL_STARTED_EVENT) {
     const id = stringField(props, "shellID");
     const sessionId = sessionIdFromProperties(props);
-    if (!id || !sessionId) return;
+    if (!id || !sessionId || entry.deletedSessions.has(sessionId)) return;
     const info = entry.shellInfo.get(id);
     const startedAt = typeof props.startedAt === "number" ? props.startedAt : Date.now();
     store.update(workspaceId, (book) => addBackgroundShell(book, {
@@ -1113,7 +1163,7 @@ async function reconcileBackgroundShells(entry: SyncEntry, scope: "all" | string
     const workspaceId = entry.input.workspaceId;
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId] ?? {};
     useBackgroundShellStore.getState().update(workspaceId, (book) => resyncBackgroundShells(book, {
-      listed,
+      listed: listed.filter((shell) => !shell.sessionID || !entry.deletedSessions.has(shell.sessionID)),
       startedAt,
       sessionIds: scope === "all" ? "all" : new Set([scope]),
       admit: (shell) => {
@@ -1125,7 +1175,57 @@ async function reconcileBackgroundShells(entry: SyncEntry, scope: "all" | string
   } catch {
   } finally {
     entry.backgroundShellReads.delete(controller);
+    scheduleWorkspaceDisposal(entry);
   }
+}
+
+export async function refreshWorkspaceRunningJobs(input: Pick<SyncOptions, "workspaceId" | "baseUrl">) {
+  if (!isOpencodeV2BaseUrl(input.baseUrl)) return;
+  const key = syncKey(input);
+  const entry = syncs.get(key);
+  if (!entry) return;
+  if (entry.backgroundJobRead) {
+    entry.backgroundJobRead.dirty = true;
+    return;
+  }
+  const controller = new AbortController();
+  const read: BackgroundJobRead = { controller, dirty: false, updates: new Map() };
+  entry.backgroundJobRead = read;
+  try {
+    do {
+      read.dirty = false;
+      read.updates.clear();
+      try {
+        const client = createClientV2(input.baseUrl, undefined, { token: entry.openworkToken });
+        const listed = unwrap(await client.listRunningWorkspaceJobs({
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        }));
+        if (controller.signal.aborted) return;
+        const unchanged = listed.filter(({ sessionId, job }) => !entry.deletedSessions.has(sessionId) && !read.updates.has(job.id));
+        const updated = [...read.updates.values()].flatMap((job) => job && !entry.deletedSessions.has(job.sessionId) ? [job] : []);
+        useBackgroundJobStore.getState().update(input.workspaceId, () => [...unchanged, ...updated]);
+      } catch {
+      }
+    } while (read.dirty && !controller.signal.aborted);
+  } finally {
+    entry.backgroundJobRead = null;
+    scheduleWorkspaceDisposal(entry);
+  }
+}
+
+function applyJobUpdate(entry: SyncEntry, workspaceId: string, sessionId: string, info: unknown) {
+  if (entry.deletedSessions.has(sessionId)) return;
+  if (info && typeof info === "object" && "id" in info && typeof info.id === "string"
+    && "status" in info && typeof info.status === "string") {
+    const id = info.id;
+    const job = readWorkspaceRunningJob(info);
+    if (info.status !== "running" || job?.sessionId === sessionId) {
+      entry.backgroundJobRead?.updates.set(id, job);
+      useBackgroundJobStore.getState().update(workspaceId, (jobs) => replaceBackgroundJob(jobs, id, job));
+      return;
+    }
+  }
+  void refreshWorkspaceRunningJobs(entry.input);
 }
 
 function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent) {
@@ -1135,7 +1235,10 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
 
   if (event.type === SESSION_JOB_UPDATED) {
     const sessionId = sessionIdFromProperties(event.properties);
-    if (sessionId) void refreshSessionJobs(workspaceId, sessionId);
+    if (sessionId) {
+      void refreshSessionJobs(workspaceId, sessionId);
+      if (isOpencodeV2BaseUrl(input.baseUrl)) applyJobUpdate(entry, workspaceId, sessionId, eventRecord(event).info);
+    }
     return;
   }
 
@@ -1284,6 +1387,10 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     entry.titleRecovery?.resolve(sessionId);
     useSessionActivityStore.getState().removeSession(workspaceId, sessionId);
     useBackgroundShellStore.getState().update(workspaceId, (book) => clearBackgroundShellSession(book, sessionId));
+    if (isOpencodeV2BaseUrl(input.baseUrl)) {
+      entry.deletedSessions.add(sessionId);
+      useBackgroundJobStore.getState().update(workspaceId, (jobs) => jobs.filter((job) => job.sessionId !== sessionId));
+    }
     useFollowUpDeliveryStore.getState().update(workspaceId, (book) => clearWaitingFollowUps(book, sessionId));
     historyBackgroundShellIds.delete(historyBackgroundShellKey(workspaceId, sessionId));
     useWorkbenchStore.getState().closeTab({ workspaceId, sessionId });
@@ -1989,6 +2096,7 @@ async function reconcileSessionRunStatuses(
   const sequenceRevision = entry.nativeSequenceRevision;
   const workspaceRecordsOwned = !hasActiveOtherEngineSync(entry);
   if (source === "connect-reconcile") {
+    void refreshWorkspaceRunningJobs(input);
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[input.workspaceId] ?? {};
     const candidates = workspaceRecordsOwned ? Object.keys(records) : [];
     for (const sessionId of new Set([...candidates, ...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
@@ -2133,6 +2241,8 @@ export function ensureWorkspaceSessionSync(input: SyncOptions) {
       clearTimeout(existing.disposeTimer);
       existing.disposeTimer = null;
     }
+    existing.unsubscribeBackgroundWork?.();
+    existing.unsubscribeBackgroundWork = null;
     retainListener(existing.sessionCreatedListeners, input.onSessionCreated);
     retainListener(existing.sessionUpdatedListeners, input.onSessionUpdated);
     retainListener(existing.sessionDeletedListeners, input.onSessionDeleted);
@@ -2175,6 +2285,9 @@ export function ensureWorkspaceSessionSync(input: SyncOptions) {
     titleRecovery: null,
     shellInfo: new Map(),
     backgroundShellReads: new Set(),
+    backgroundJobRead: null,
+    deletedSessions: new Set(),
+    unsubscribeBackgroundWork: null,
   };
   created.titleRecovery = createSessionTitleRecovery({
     fetch: async (sessionId) => {
@@ -2229,16 +2342,14 @@ function releaseWorkspaceSessionSync(input: SyncOptions) {
   releaseListener(existing.sessionStatusListeners, input.onSessionStatus);
   existing.refs = Math.max(0, existing.refs - 1);
   if (existing.refs > 0) return;
+  if (hasActiveOtherEngineSync(existing)) {
+    disposeWorkspaceSync(key, existing);
+    return;
+  }
   for (const sessionId of existing.liveSessionIds) {
     if (!isTrackedSession(existing, sessionId)) retainSession(input, existing, sessionId);
   }
-  if (existing.retainedSessionTimers.size > 0 || existing.disposeTimer) return;
-  existing.disposeTimer = setTimeout(() => {
-    existing.disposeTimer = null;
-    if (existing.refs === 0 && existing.retainedSessionTimers.size === 0) {
-      disposeWorkspaceSync(key, existing);
-    }
-  }, workspaceSyncDisposeGraceMs);
+  scheduleWorkspaceDisposal(existing);
 }
 
 export function seedSessionStatus(
@@ -2522,21 +2633,19 @@ export function __createWorkspaceSessionSyncForTest(input: SyncOptions) {
     titleRecovery: null,
     shellInfo: new Map(),
     backgroundShellReads: new Set(),
+    backgroundJobRead: null,
+    deletedSessions: new Set(),
+    unsubscribeBackgroundWork: null,
   });
   return () => {
     const entry = syncs.get(key);
-    if (entry) {
-      for (const { timer } of entry.retainedSessionTimers.values()) clearTimeout(timer);
-      if (entry.statusReconcileTimer) clearTimeout(entry.statusReconcileTimer);
-      entry.statusReconcileAbort?.abort();
-      for (const controller of entry.permissionReconciles.values()) controller.abort();
-      for (const controller of entry.questionReconciles.values()) controller.abort();
-      cancelMessageReconciles(entry);
-      for (const controller of entry.backgroundShellReads) controller.abort();
-    }
-    syncs.delete(key);
+    if (!entry) return;
+    entry.refs = 0;
+    disposeWorkspaceSync(key, entry);
   };
 }
+
+export { releaseWorkspaceSessionSync as __releaseWorkspaceSessionSyncForTest };
 
 export function __applySessionSyncEventForTest(input: SyncOptions, event: OpencodeEvent) {
   const entry = syncs.get(syncKey(input));
