@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { shouldPublishAlpha } from "../../scripts/release/check-alpha-version.mjs";
+import { stringifyManifest } from "../../scripts/release/publish-electron-assets.mjs";
 
 const workflow = readFileSync(new URL("../workflows/alpha-macos-aarch64.yml", import.meta.url), "utf8");
 const macPublish = workflow.split("\n  publish-alpha-macos-aarch64:\n")[1]?.split("\n  publish-alpha-windows-x64:\n")[0];
@@ -84,7 +87,13 @@ function fixture(body) {
   mkdirSync(dist, { recursive: true });
   mkdirSync(join(directory, "scripts/release"), { recursive: true });
   writeFileSync(join(directory, "scripts/release/check-alpha-version.mjs"), readFileSync(new URL("../../scripts/release/check-alpha-version.mjs", import.meta.url)));
-  for (const name of [...assets, "latest-mac.yml"]) writeFileSync(join(dist, name), "fixture");
+  const verifier = "scripts/release/verify-macos-dmg-manifest.mjs";
+  symlinkSync(fileURLToPath(new URL(`../../${verifier}`, import.meta.url)), join(directory, verifier));
+  const bytes = Buffer.from("fixture");
+  for (const name of assets) writeFileSync(join(dist, name), bytes);
+  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  const files = assets.filter(name => !name.endsWith(".blockmap")).map(url => ({ url, size: bytes.length, sha512 }));
+  writeFileSync(join(dist, "latest-mac.yml"), stringifyManifest({ version, files }));
   writeFileSync(join(directory, "gh"), `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -208,6 +217,16 @@ test("failed asset upload never advances the manifest", () => {
   fixture(({ run, calls }) => {
     assert.equal(run({ UPLOAD_EXIT: "7" }).status, 7);
     assert.ok(calls().every(args => !args.includes("apps/desktop/dist-electron/latest-mac.yml")));
+  });
+});
+
+test("a DMG that does not match the manifest aborts before any GitHub calls", () => {
+  fixture(({ run, calls, dist }) => {
+    writeFileSync(join(dist, `openwork-mac-arm64-${version}.dmg`), "changed");
+    const result = run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /DMG SHA512 mismatch/);
+    assert.deepEqual(calls(), []);
   });
 });
 

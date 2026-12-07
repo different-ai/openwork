@@ -315,6 +315,9 @@ jobs:
             --publish never
           node scripts/release/publish-electron-assets.mjs --stamp-macos-manifests apps/desktop/dist-electron
 
+      - name: Verify stapled macOS installer and stamped updater metadata
+        run: bash scripts/release/verify-macos-dmg.sh apps/desktop/dist-electron
+
       - name: Retain signed macOS alpha build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -353,6 +356,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
+            apps/desktop/electron/os-version-gate.mjs
             apps/desktop/electron-builder.base.yml
             apps/desktop/package.json
           sparse-checkout-cone-mode: false
@@ -402,6 +406,7 @@ jobs:
             echo "No Electron alpha assets found in apps/desktop/dist-electron" >&2
             exit 1
           fi
+          node scripts/release/verify-macos-dmg-manifest.mjs apps/desktop/dist-electron/latest-mac.yml apps/desktop/dist-electron/*.dmg
 
           published_assets="$(mktemp)"
           trap 'rm -f "$published_assets"' EXIT

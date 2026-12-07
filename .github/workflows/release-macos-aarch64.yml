@@ -839,6 +839,15 @@ jobs:
           fi
           printf '%s\n' "${manifests[@]}"
 
+      - name: Verify stapled macOS installer and updater metadata
+        if: matrix.os_type == 'macos'
+        env:
+          ASSET_PREFIX: ${{ matrix.asset_prefix }}
+        run: |
+          channel=latest
+          if [[ "$ASSET_PREFIX" != openwork ]]; then channel="${ASSET_PREFIX#openwork-}"; fi
+          bash scripts/release/verify-macos-dmg.sh apps/desktop/dist-electron "$channel"
+
       - name: Verify Windows signature
         if: matrix.os_type == 'windows' && env.SIGN_WINDOWS == 'true'
         shell: pwsh
@@ -1037,11 +1046,16 @@ jobs:
           pattern: electron-*
           path: ${{ runner.temp }}/electron-dist
 
-      - name: Upload merged updater manifests
+      - name: Verify and upload merged updater manifests
         if: needs.resolve-release.outputs.build_electron == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release/publish-electron-assets.mjs --manifests-only "${{ runner.temp }}/electron-dist" "$RELEASE_TAG"
+        run: |
+          set -euo pipefail
+          dmg_dir="$RUNNER_TEMP/electron-release-dmgs"
+          mkdir -p "$dmg_dir"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.dmg' --dir "$dmg_dir"
+          node scripts/release/publish-electron-assets.mjs --manifests-only "$RUNNER_TEMP/electron-dist" "$RELEASE_TAG" "$dmg_dir"
 
       - name: Verify macOS updater manifests declare minimum OS
         if: needs.resolve-release.outputs.build_electron == 'true'
