@@ -26,29 +26,62 @@ test("release workflows and their local actions use immutable external action re
   assert.ok(seen.has(".github/actions/setup-tests/action.yml"));
 });
 
-test("workflows and local actions do not use retired Node 20 action revisions", () => {
-  const retired = new Map([
-    ["actions/checkout", ["v4"]],
-    ["actions/download-artifact", ["v4", "d3f86a106a0bac45b974a628896c90dbdf5c8093"]],
-    ["actions/upload-artifact", ["v4", "ea165f8d65b6e75b540449e92b4886f43607fa02"]],
-    ["actions/setup-node", ["v4", "49933ea5288caeca8642d1e84afbd3f7d6820020"]],
-    ["oven-sh/setup-bun", ["v1", "f4d14e03ff726c06358e5557344e1da148b56cf7"]],
-    ["pnpm/action-setup", ["v4", "b906affcce14559ad1aafd4ab0e942779e9f58b1"]],
-    ["docker/setup-buildx-action", ["v3", "8d2750c68a42422c14e847fe6c8ac0403b4cbd6f"]],
-    ["docker/build-push-action", ["v6", "10e90e3645eae34f1e60eeb005ba3a3d33f178e8"]],
-    ["docker/login-action", ["v3", "c94ce9fb468520275223c153574b00df6fe4bcc9"]],
-    ["docker/metadata-action", ["v5", "c299e40c65443455700f0fdfc63efafe5b349051"]],
-    ["docker/setup-qemu-action", ["v3", "c7c53464625b32c7a7e944ae62b3e17d2b600130"]],
-    ["aws-actions/configure-aws-credentials", ["v5", "a03048d87541d1d9fcf2ecf528a4a65ba9bd7838"]],
-    ["azure/setup-helm", ["v4", "1a275c3b69536ee54be43f2070a358922e12c8d4"]],
+test("workflows and local actions do not use retired Node action runtimes", () => {
+  const minimumMajor = new Map([
+    ["actions/checkout", 5],
+    ["actions/cache", 5],
+    ["actions/create-github-app-token", 3],
+    ["actions/download-artifact", 7],
+    ["actions/github-script", 8],
+    ["actions/setup-node", 5],
+    ["actions/upload-artifact", 6],
+    ["aws-actions/configure-aws-credentials", 6],
+    ["azure/login", 3],
+    ["azure/setup-helm", 5],
+    ["docker/build-push-action", 7],
+    ["docker/login-action", 4],
+    ["docker/metadata-action", 6],
+    ["docker/setup-buildx-action", 4],
+    ["docker/setup-qemu-action", 4],
+    ["github/codeql-action/analyze", 4],
+    ["github/codeql-action/init", 4],
+    ["github/codeql-action/upload-sarif", 4],
+    ["oven-sh/setup-bun", 2],
+    ["planetscale/setup-pscale-action", 1],
+    ["pnpm/action-setup", 5],
   ]);
-  const files = globSync([".github/workflows/*.yml", ".github/actions/**/action.yml"], {
+  // Deny only known retired commits so Dependabot can update pins freely.
+  const retiredShas = new Set([
+    "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+    "ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "49933ea5288caeca8642d1e84afbd3f7d6820020",
+    "f4d14e03ff726c06358e5557344e1da148b56cf7",
+    "b906affcce14559ad1aafd4ab0e942779e9f58b1",
+    "8d2750c68a42422c14e847fe6c8ac0403b4cbd6f",
+    "10e90e3645eae34f1e60eeb005ba3a3d33f178e8",
+    "c94ce9fb468520275223c153574b00df6fe4bcc9",
+    "c299e40c65443455700f0fdfc63efafe5b349051",
+    "c7c53464625b32c7a7e944ae62b3e17d2b600130",
+    "a03048d87541d1d9fcf2ecf528a4a65ba9bd7838",
+    "1a275c3b69536ee54be43f2070a358922e12c8d4",
+  ]);
+  const files = globSync([".github/workflows/*.{yml,yaml}", ".github/actions/*/action.{yml,yaml}"], {
     cwd: new URL("../../", import.meta.url),
-  });
+  }).map((file) => file.replaceAll("\\", "/"));
+  assert.ok(files.some((file) => file.startsWith(".github/workflows/")), "no workflows scanned");
+  assert.ok(files.includes(".github/actions/setup-tests/action.yml"), "setup-tests action was not scanned");
+
   const violations = [];
   for (const file of files) {
-    for (const [, action, ref] of read(file).matchAll(/^\s*(?:-\s+)?uses:\s*["']?([^@\s"']+)@([^\s#"']+)/gm)) {
-      if (retired.get(action)?.includes(ref)) violations.push(`${file} uses ${action}@${ref}`);
+    const content = read(file);
+    const runtime = content.match(/^[ \t]*["']?using["']?[ \t]*:[ \t]*["']?(node(?:16|20))["']?(?=[ \t]*(?:#|$))/m);
+    if (file.startsWith(".github/actions/") && runtime) violations.push(`${file} declares using: ${runtime[1]}`);
+    for (const [, action, ref] of content.matchAll(/^[ \t]*(?:-[ \t]+)?["']?uses["']?[ \t]*:[ \t]*["']?([^@\s"']+)@([^\s#"']+)/gm)) {
+      const minimum = minimumMajor.get(action.toLowerCase());
+      const major = ref.match(/^v(\d+)(?:\.|$)/i);
+      if (retiredShas.has(ref.toLowerCase()) || (major && minimum !== undefined && Number(major[1]) < minimum)) {
+        violations.push(`${file} uses ${action}@${ref}`);
+      }
     }
   }
   assert.deepEqual(violations, []);
