@@ -60,6 +60,7 @@ const configSchema = z.object({
   HEADLESS_FILES_MAX_SESSION_BYTES: z.coerce.number().int().min(1024).default(5 * 1024 * 1024 * 1024),
   HEADLESS_SEGMENTS: z.enum(["on", "off"]).default("off"),
   HEADLESS_TRACE: z.enum(["on", "off"]).default("off"),
+  HEADLESS_PI_ENGINE: z.enum(["on", "off"]).default("off"),
   HEADLESS_TRACE_RETENTION_DAYS: z.coerce.number().int().min(1).max(90).default(30),
   HEADLESS_HOT_LIMIT_BYTES: z.coerce.number().int().min(65_536).default(32 * 1024 * 1024),
   HEADLESS_SEGMENT_TARGET_BYTES: z.coerce.number().int().min(1024).default(8 * 1024 * 1024),
@@ -135,6 +136,7 @@ export type Config = {
   fileLimits: { maxFileBytes: number; maxSessionBytes: number }
   storage: { segments: boolean; hotLimitBytes: number; segmentTargetBytes: number; largeBodyBytes: number }
   trace: { enabled: boolean; retentionMs: number; runnerVersion?: string }
+  piEngine: boolean
   computer?: ComputerProviderConfig & ComputerSettings
   differently?: DifferentlyComputerConfig
   errorReporting?: ErrorReportingConfig
@@ -190,6 +192,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       retentionMs: value.HEADLESS_TRACE_RETENTION_DAYS * 24 * 3_600_000,
       ...(value.HEADLESS_RUNNER_VERSION && value.HEADLESS_RUNNER_VERSION !== "dev" ? { runnerVersion: value.HEADLESS_RUNNER_VERSION } : {}),
     },
+    piEngine: value.HEADLESS_PI_ENGINE === "on",
     computer: computerConfig(value),
     differently: differentlyConfig(value),
     errorReporting: errorReportingConfig(value),

@@ -12,7 +12,7 @@ import type { Session, Store, StoredMessage, Turn } from "./store.js"
 import { DOCUMENT_NAVIGATION_TOOL, TEACHING_NAVIGATION_TOOL, openDocument, openTeaching } from "./navigation.js"
 import { REACTION_TOOL_NAMES, REACTION_TOOLS, reactionEndsTurn, runReactionTool } from "./reactions.js"
 import { asAttachment, runSavedFileTool, SAVED_FILE_TOOL_NAMES, SAVED_FILE_TOOLS, type SavedFiles } from "./saved-files.js"
-import type { SelfResume, SweepResult } from "./self-resume.js"
+import type { ResumeSend, SelfResume, SweepResult } from "./self-resume.js"
 import { turnSiteLogins, type SiteLoginClient } from "./site-logins.js"
 import { LargeBodyUnavailableError, type SessionStorage } from "./storage/index.js"
 import {
@@ -78,6 +78,17 @@ const AGENT_CHAT_SYSTEM = `You are the person's standing OpenWork agent. Use sea
 const AGENT_CHAT_COMPUTER_ON = "Computer is on: you have a Linux computer of your own for this chat (the bash and look tools). Use it when a task needs real programs, files, data or code, and look at your results before describing them. It is separate from the person's own computer and has none of their files or sign-ins."
 const AGENT_CHAT_COMPUTER_OFF = "You have no shell or workspace in this turn. If search lists Computer in offConnectors, ask for it when a task needs real programs, files, data or code."
 const AGENT_CHAT_FILES_ON = "Files and artifacts: to hand the person a file (a report, CSV, Markdown note, or standalone HTML web page), write it with write_file and call save_file (or put generated files in /workspace/out when Computer is on). Saved files and OpenWork artifacts appear as preview cards directly under your reply and open beside the chat."
+
+export function agentChatSystem(session: Session, on: { files: boolean; computer: boolean; desktop: boolean }): string {
+  return [
+    AGENT_CHAT_SYSTEM,
+    on.files ? AGENT_CHAT_FILES_ON : "",
+    on.computer ? AGENT_CHAT_COMPUTER_ON : AGENT_CHAT_COMPUTER_OFF,
+    on.desktop ? desktopPrompt(session.desktopViews) : "",
+    session.instructions,
+    SENT_TIMES_PROMPT,
+  ].filter(Boolean).join("\n\n")
+}
 
 export const REPEAT_WAITS_MS = [5_000, 10_000, 20_000, 30_000]
 export const DEFAULT_REPEAT_LIMITS: Required<RepeatLimits> = { maxWaitingMs: 10 * 60_000, maxIdenticalFailures: 3 }
@@ -577,10 +588,10 @@ export class Runner {
     return this.accept(input, true)
   }
 
-  selfResume(): Promise<SweepResult> {
+  selfResume(route?: (input: Parameters<ResumeSend>[0]) => ReturnType<ResumeSend> | undefined): Promise<SweepResult> {
     const resume = this.options.resume
     if (!resume) return Promise.resolve({ resumed: 0, waiting: 0, failed: 0 })
-    return resume.sweep(({ sessionId, messageId, credentials }) => this.accept({ sessionId, messageId, prompt: "", credentials }, false))
+    return resume.sweep((input) => route?.(input) ?? this.accept({ sessionId: input.sessionId, messageId: input.messageId, prompt: "", credentials: input.credentials }, false))
   }
 
   private accept(input: SendInput, rememberGrant: boolean): SendResult {
@@ -877,14 +888,7 @@ export class Runner {
       return {
         turn, session, repeatLimits, toolSpecs,
         files, readOnly: false, computer, reactions: false, taskTools: false, memory: null, memoryFiles: [],
-        baseSystem: [
-          AGENT_CHAT_SYSTEM,
-          files ? AGENT_CHAT_FILES_ON : "",
-          computer ? AGENT_CHAT_COMPUTER_ON : AGENT_CHAT_COMPUTER_OFF,
-          desktop ? desktopPrompt(session.desktopViews) : "",
-          session.instructions,
-          SENT_TIMES_PROMPT,
-        ].filter(Boolean).join("\n\n"),
+        baseSystem: agentChatSystem(session, { files: Boolean(files), computer: Boolean(computer), desktop }),
         readOnlyTools: new Set(toolSpecs.filter(tool => tool.readOnly).map(tool => tool.name)),
       }
     }
