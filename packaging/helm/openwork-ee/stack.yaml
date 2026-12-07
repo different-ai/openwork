@@ -166,4 +166,4 @@ update:
   # Signed on every chart release and weekly by .github/scripts/ee-update-feed.sh.
   feed: https://github.com/different-ai/openwork/releases/download/openwork-ee-update-feed/feed.signed.json
   keys:
-    - ed25519:REPLACE_WITH_THE_LINE_differently_feed_keygen_PRINTS
+    - ed25519:yZGaP2Byy9xlPCzvNguNeNz36TtSXWbQPVIMayWWx78=
