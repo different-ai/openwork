@@ -37,7 +37,7 @@ jobs:
           SLACK_TEST_ALERT_TEAM_ID: ${{ vars.SLACK_TEST_ALERT_TEAM_ID }}
         run: node evals/scripts/notify-journeys.mjs
       - name: Preserve incident thread for the next scheduled run
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-alert-state-${{ github.event.workflow_run.workflow_id }}
           path: alert-state/state.json

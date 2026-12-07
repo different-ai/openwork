@@ -51,7 +51,7 @@ jobs:
           node-version: 24.22.1
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.4.0
 
@@ -59,7 +59,7 @@ jobs:
         run: pnpm install --frozen-lockfile --filter "@openwork/features"
 
       - name: Set up Helm
-        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Test the resolver
         run: pnpm --filter @openwork/features test
