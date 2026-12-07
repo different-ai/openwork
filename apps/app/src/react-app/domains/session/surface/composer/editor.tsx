@@ -61,8 +61,10 @@ import {
   type SessionReferenceTokenValue,
 } from "./session-reference-token";
 import { isComputerTarget } from "./computer-mentions";
-import { shouldCollapsePastedText, splitPastedText } from "./pasted-text";
+import { shouldCollapsePastedText, splitPastedText, type PastedTextChip } from "./pasted-text";
 import { insertPastedText } from "./pasted-text-insertion";
+import { isHtmlTextPaste, isOfficeTextPaste, isPasteInsideCode, restoreHtmlPasteLinks } from "./html-paste-links";
+import { toast } from "@/components/ui/sonner";
 import { lineBoundaryMoveForKey } from "./line-boundary-keys";
 import { inlineMentionAtCaret, isSingleWordMentionQuery, type MentionTrigger } from "./mention-suggestions";
 import { slashTriggerAtCaret, type SlashTrigger } from "./slash-command";
@@ -99,7 +101,8 @@ type EditorProps = {
   onExpandAttachment?: (id: string) => void;
   onRemoveAttachment?: (id: string) => void;
   onPaste?: React.ClipboardEventHandler<HTMLDivElement>;
-  onPasteText?: (text: string, draftOffset?: number) => void;
+  pasteLinks?: boolean;
+  onPasteText?: (text: string, draftOffset?: number, restoredLinkCount?: number, plainText?: string) => void | PastedTextChip | (() => void);
   onDrop?: React.DragEventHandler<HTMLDivElement>;
   onDragOver?: React.DragEventHandler<HTMLDivElement>;
   onDragLeave?: React.DragEventHandler<HTMLDivElement>;
@@ -632,7 +635,8 @@ function renderPastedTextChipDom(dom: HTMLElement, label: string, lines: number)
   expand.setAttribute("aria-label", "Expand pasted text in composer");
   expand.dataset.pastedExpandLabel = label;
   expand.append(createChipIconDom("chevron", "size-3"));
-  renderComposerBadgeDom(dom, pastedTextBadge(lines), expand);
+  const links = Number(/ · (\d+) links$/.exec(label)?.[1] ?? 0);
+  renderComposerBadgeDom(dom, pastedTextBadge(lines, links), expand);
   dom.title = `Pasted text · ${label}`;
 }
 
@@ -1382,33 +1386,86 @@ function pastedTextWouldOverflowEditor(text: string, editorElement: HTMLElement 
   }
 }
 
-function PasteChipPlugin(props: { onPasteText?: (text: string, draftOffset?: number) => void }) {
+function PasteChipPlugin(props: Pick<EditorProps, "onPasteText" | "pasteLinks">) {
   const [editor] = useLexicalComposerContext();
-  const onPasteTextRef = useRef(props.onPasteText);
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const plainPaste = useRef(false);
 
   useEffect(() => {
-    onPasteTextRef.current = props.onPasteText;
-  }, [props.onPasteText]);
+    plainPaste.current = false;
+    if (!props.pasteLinks) return;
+    const keydown = (event: KeyboardEvent) => {
+      plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
+    };
+    const clear = () => { plainPaste.current = false; };
+    return editor.registerRootListener((root, previous) => {
+      previous?.removeEventListener("keydown", keydown, true);
+      previous?.removeEventListener("keyup", clear, true);
+      previous?.removeEventListener("blur", clear, true);
+      root?.addEventListener("keydown", keydown, true);
+      root?.addEventListener("keyup", clear, true);
+      root?.addEventListener("blur", clear, true);
+    });
+  }, [editor, props.pasteLinks]);
 
   useEffect(() => {
     return editor.registerCommand(
       PASTE_COMMAND,
       (event: ClipboardEvent) => {
         if (event.defaultPrevented) return false;
-        const files = event.clipboardData?.files;
-        if (files && files.length > 0) return false;
-        if (event.clipboardData?.getData("text/uri-list").trim()) return false;
-        const text = event.clipboardData?.getData("text/plain") ?? "";
-        if (!text.trim()) return false;
-        const wouldOverflowComposer = pastedTextWouldOverflowEditor(text, editor.getRootElement());
-        if (shouldCollapsePastedText(text, wouldOverflowComposer)) {
-          if (!onPasteTextRef.current) return false;
+        const clipboard = event.clipboardData;
+        const enabled = propsRef.current.pasteLinks === true;
+        const forcePlain = plainPaste.current;
+        plainPaste.current = false;
+        const officeText = enabled && clipboard && isOfficeTextPaste(clipboard);
+        const files = clipboard?.files;
+        if (files && files.length > 0 && !officeText) return false;
+        if (clipboard?.getData("text/uri-list").trim() && !officeText && !(enabled && isHtmlTextPaste(clipboard))) return false;
+        const plainText = clipboard?.getData("text/plain") ?? "";
+        if (!plainText.trim()) return false;
+        const offset = $draftOffsetAtSelection();
+        const before = editor.getEditorState();
+        const selection = $getSelection();
+        const beforeSelection = $isRangeSelection(selection) ? selection.clone() : null;
+        const endOffset = $draftOffsetAtSelection("end");
+        const draft = enabled ? serializePromptFromRoot() : "";
+        const inCode = enabled && ((offset !== null && isPasteInsideCode(draft, offset)) ||
+          (endOffset !== null && isPasteInsideCode(draft, endOffset)));
+        const { text, restoredLinkCount } = enabled && !forcePlain && !inCode
+          ? restoreHtmlPasteLinks({ plainText, html: clipboard?.getData("text/html") ?? "" })
+          : { text: plainText, restoredLinkCount: 0 };
+        const measurementText = restoredLinkCount ? plainText : text;
+        const wouldOverflowComposer = pastedTextWouldOverflowEditor(measurementText, editor.getRootElement());
+        const notify = (revert: () => void) => toast.success(`Kept ${restoredLinkCount} link${restoredLinkCount === 1 ? "" : "s"}`, {
+          action: { label: "Paste as plain text", onClick: revert },
+        });
+        if (shouldCollapsePastedText(measurementText, wouldOverflowComposer)) {
+          const onPasteText = propsRef.current.onPasteText;
+          if (!onPasteText) return false;
           event.preventDefault();
-          onPasteTextRef.current(text, $draftOffsetAtSelection() ?? undefined);
+          const revert = restoredLinkCount
+            ? onPasteText(text, offset ?? undefined, restoredLinkCount, plainText)
+            : onPasteText(text, offset ?? undefined);
+          if (restoredLinkCount && typeof revert === "function") notify(revert);
           return true;
         }
         event.preventDefault();
-        return insertPastedText(text);
+        const inserted = insertPastedText(text);
+        if (inserted && restoredLinkCount && beforeSelection) {
+          const expected = serializePromptFromRoot();
+          notify(() => {
+            if (!propsRef.current.pasteLinks) return;
+            const unchanged = editor.getEditorState().read(() => serializePromptFromRoot() === expected);
+            if (!unchanged) return;
+            editor.setEditorState(before);
+            editor.update(() => {
+              $setSelection(beforeSelection.clone());
+              insertPastedText(plainText);
+            });
+          });
+        }
+        return inserted;
       },
       COMMAND_PRIORITY_CRITICAL,
     );
@@ -1949,7 +2006,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
           attachments={props.attachments}
         />
         <SubmitPlugin onSubmit={props.onSubmit} disabled={props.submitDisabled} readOnly={props.readOnly} />
-        <PasteChipPlugin onPasteText={props.onPasteText} />
+        <PasteChipPlugin onPasteText={props.onPasteText} pasteLinks={props.pasteLinks} />
         <PastedTextExpandPlugin pastedText={props.pastedText} onExpandPastedText={props.onExpandPastedText} />
         <AttachmentChipPlugin onRemoveAttachment={props.onRemoveAttachment} onExpandAttachment={props.onExpandAttachment} />
         <SessionReferenceChipPlugin onOpenSessionReference={props.onOpenSessionReference} />

@@ -38,6 +38,7 @@ import { draftHasWorkspaceFiles, draftWorkspaceChangeBlocked, newSessionDraftSlo
 import { useSessionManagementStore } from "../sidebar/session-management-store";
 import { NewTaskDestinationMenu } from "./new-task-destination-menu";
 import { clearSessionDraft, saveSessionDraft } from "../sync/draft-store";
+import { useDesktopFeature } from "../status/use-desktop-feature";
 
 export const MOVE_NEW_TASK_DRAFT_EVENT = "openwork:move-new-task-draft";
 
@@ -122,6 +123,7 @@ const emptyFiles = async (): Promise<string[]> => [];
 const FALLBACK_MODEL: ModelRef = { providerID: "", modelID: "" };
 
 export function NewTaskComposer(props: NewTaskComposerProps) {
+  const pasteLinks = useDesktopFeature("composerPasteLinks");
   const context = props.context;
   const draftOwnerKey = context?.draftOwnerKey ?? "legacy";
   const [initialState] = useState(() => props.initialComposer ?? (context?.draftOwnerKey ? useComposerStateStore.getState().sessions[draftOwnerKey] : undefined));
@@ -327,10 +329,11 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     updateMentions({ ...continuationHolderRef.current.state.mentions, [value]: kind });
   };
 
-  const handlePasteText = (text: string, draftOffset?: number) => {
-    const pasted = createPastedTextChip(text);
+  const handlePasteText = (text: string, draftOffset?: number, restoredLinkCount?: number) => {
+    const pasted = createPastedTextChip(text, restoredLinkCount);
     updatePasteParts([...continuationHolderRef.current.state.pasteParts, pasted]);
     updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, `[pasted text ${pasted.label}]`, draftOffset));
+    return pasted;
   };
 
   const handleExpandPastedText = (id: string) => {
@@ -575,6 +578,7 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
       recentFiles={[]}
       searchFiles={context?.searchFiles ?? emptyFiles}
       onInsertMention={handleInsertMention}
+      pasteLinks={pasteLinks}
       onPasteText={handlePasteText}
       onUnsupportedFileLinks={handleUnsupportedFileLinks}
       pastedText={pastedText}

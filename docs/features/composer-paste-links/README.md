@@ -1,0 +1,32 @@
+# Keep pasted links
+
+- **Feature:** `composerPasteLinks`
+- **Deployments:** cloud and self-hosted, **off by default**
+- **Owner:** `yomgui`
+
+Normal paste in the session and new-task composers preserves meaningful HTTP,
+HTTPS and email links as Markdown. Plain text remains the source of every label
+and all surrounding content. HTML is parsed in an inert document, never mounted;
+unsafe destinations, code anchors, hidden inline content and full-page navigation
+links are not restored. Captures larger than 1,000,000 characters or whose visible
+text does not align fall back to the original plain text. No page styles or
+structural Markdown are imported.
+
+Cmd/Ctrl+Shift+V bypasses conversion. Electron's native Paste and Match Style
+supplies a plain-text-only clipboard event, which also bypasses conversion. Code
+fences and inline backticks remain literal. Office text with an RTF representation
+and companion images takes the text path; ordinary image-only copy still attaches.
+
+Long pastes fold using the original text's measured size, with restored-link count
+in their chip. A transient "Paste as plain text" action reverts the paste; an inline
+paste's action refuses to replace a draft changed since that paste. Folded paste
+reversion only changes its still-present, unmodified chip. Normal undo remains
+available. Neither action changes a sent message.
+
+Sent user bubbles display Markdown link labels with safe destinations, favicons
+and URL titles, while copy and edit keep the original Markdown. Search highlights
+remain visible in labels. With the flag off, paste and user-message rendering keep
+the existing plain-text behavior. Missing or unreachable feature state is off.
+
+This is link restoration only, not general HTML-to-Markdown conversion. External
+application and native clipboard compatibility must be validated before rollout.

@@ -88,6 +88,7 @@ import { parseSlashCommandInvocation } from "./composer/slash-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
 import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders } from "./composer/pasted-text";
+import { parseUserMarkdownLinks } from "./composer/html-paste-links";
 import {
   canAdmitNextQueuedItem,
   claimQueuedSend,
@@ -2230,6 +2231,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const backgroundTasksShown = backgroundTasks.length > 0 && !archived;
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
     && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
+  const composerPasteLinks = useDesktopFeature("composerPasteLinks");
   const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
   const portableReplyCopy = useMemo(
     () => createPortableReplyCopyAdapter({
@@ -3086,10 +3088,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setComposerMentions(props.sessionId, { ...mentions, [value]: kind });
   }, [draft, mentions, sessionAgent.setAgent, props.sessionId, setComposerDraft, setComposerMentions]);
 
-  const handlePasteText = useCallback((text: string, draftOffset?: number) => {
-    const pasted = createPastedTextChip(text);
+  const handlePasteText = useCallback((text: string, draftOffset?: number, restoredLinkCount?: number) => {
+    const pasted = createPastedTextChip(text, restoredLinkCount);
     setComposerPasteParts(props.sessionId, [...pasteParts, pasted]);
     setComposerDraft(props.sessionId, insertDraftToken(draft, `[pasted text ${pasted.label}]`, draftOffset));
+    return pasted;
   }, [draft, pasteParts, props.sessionId, setComposerDraft, setComposerPasteParts]);
 
   const handleExpandPastedText = useCallback((id: string) => {
@@ -3976,6 +3979,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       client={props.client}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}
                       readOnly={archived || !archiveStateKnown || archiveHeld}
+                      userLinkParser={composerPasteLinks ? parseUserMarkdownLinks : undefined}
                       portableReplyCopy={portableReplyCopy}
                       waitingFollowUpIds={waitingFollowUpIds}
                       workspaceId={props.workspaceId}
@@ -4188,6 +4192,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         onInsertMention={handleInsertMention}
         inputHistory={inputHistory}
         followUpSuggestion={followUpSuggestion}
+        pasteLinks={composerPasteLinks}
         onPasteText={handlePasteText}
         onUnsupportedFileLinks={handleUnsupportedFileLinks}
         pastedText={pasteParts}
