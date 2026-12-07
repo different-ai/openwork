@@ -1,10 +1,14 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context"
-import { createRegistry, defineExtension, Harness, InboxDoc, LiveDoc, type CommitObservation, type CommitPublication, type Conversation, type Extension, type LiveState, type Registry, type RegistryReader, type Storage, type SubmissionId, type SubmissionRecord } from "@earendil-works/pi-durable"
+import type { ImageContent } from "@earendil-works/pi-ai"
+import { createRegistry, defineExtension, Harness, InboxDoc, LiveDoc, type CommitObservation, type CommitPublication, type Conversation, type Extension, type LiveState, type Registry, type RegistryReader, type Storage, type SubmissionId, type SubmissionRecord, type UserInput } from "@earendil-works/pi-durable"
+import { z } from "zod"
 import { isAgentChatTool, type ToolSession } from "../mcp.js"
 import { createModelAdapter, ModelError } from "../model.js"
-import { agentChatSystem, MAX_QUEUED_PER_SESSION, MCP_CONNECT_RETRY_MS, sentAt, type SendInput, type SendResult } from "../runner.js"
+import { agentChatSystem, attachmentNote, MAX_QUEUED_PER_SESSION, MCP_CONNECT_RETRY_MS, sentAt, type SendInput, type SendResult } from "../runner.js"
+import { asAttachment } from "../saved-files.js"
 import { SELF_RESUMED_ERRORS } from "../self-resume.js"
 import type { Session, Turn } from "../store.js"
+import { attachmentSchema, type Attachment } from "../types.js"
 import { PI_ENGINE, type Engine, type PiCredentials, type PiEngineOptions, type PiModelCall, type PiWake } from "./contract.js"
 import { createPiModels, PI_MODEL_RETRY } from "./model.js"
 import { isPending, PiProjection, readSubmissions } from "./projection.js"
@@ -155,7 +159,7 @@ export class PiEngine implements Engine {
     requireHealthyStorage(this.lanes.get(sessionId))
     const existing = store.getTurn(sessionId, messageId)
     const { agentChatToken, modelAccess, resumeGrant, ...other } = input.credentials
-    if (session.profile !== "agent_chat" || (existing && existing.profile !== session.profile) || !agentChatToken || Object.values(other).some(value => value !== undefined) || input.attachments?.length || input.execution) {
+    if (session.profile !== "agent_chat" || (existing && existing.profile !== session.profile) || !agentChatToken || Object.values(other).some(value => value !== undefined) || input.execution || (input.attachments?.length && (!session.files || !this.options.files))) {
       return { ok: false, error: "invalid_agent_chat_turn" }
     }
     if (!this.options.agentChatMcp) return { ok: false, error: "agent_chat_unavailable" }
@@ -183,9 +187,17 @@ export class PiEngine implements Engine {
     if (recovered && !suspended(recovered) && recovered.status !== "queued") return { ok: true, state: "already_present", turn: recovered }
     const prior = [...lane.records.values()].find(record => record.requestId === messageId)
     if (!prior && pending(lane).filter(record => record.status === "queued").length >= MAX_QUEUED_PER_SESSION) return { ok: false, error: "too_many_queued" }
+    const attachments: Attachment[] = []
+    if (!existing) {
+      for (const id of input.attachments ?? []) {
+        const saved = store.getSavedFile(sessionId, id)
+        if (!saved) return { ok: false, error: "unknown_file" }
+        attachments.push(asAttachment(saved.file))
+      }
+    }
     if (input.interrupt && !prior) await this.abortLane(lane, undefined, true)
     requireHealthyStorage(lane)
-    const turn = existing ?? store.admitTurn({ sessionId, messageId, prompt: input.prompt, model: input.model ?? null, modelAccessRequired: Boolean(modelAccess) })
+    const turn = existing ?? store.admitTurn({ sessionId, messageId, prompt: input.prompt, model: input.model ?? null, attachments, modelAccessRequired: Boolean(modelAccess) })
     if (!existing) {
       if (store.onChange) store.onChange(sessionId, messageId, "queued")
       else this.options.events?.emit(sessionId, { type: "changed", messageId, status: "queued" })
@@ -195,23 +207,55 @@ export class PiEngine implements Engine {
     await this.remember(turn, credentials)
     if (!prior) {
       const prompt = existing ? store.waitingPrompts(sessionId, [messageId]).get(messageId) ?? input.prompt : input.prompt
-      const admitted = await this.admit(lane, turn, prompt)
+      const admitted = await this.admit(lane, turn, prompt, existing ? this.storedAttachments(turn) : attachments)
       if (!admitted) throw new Error("pi_admission_refused_after_turn_created")
     }
     await this.resumePending(lane)
     return { ok: true, state: existing ? "resumed" : "accepted", turn: store.getTurn(sessionId, messageId) ?? turn }
   }
 
-  private async admit(lane: Lane, turn: Turn, prompt: string) {
+  private storedAttachments({ sessionId, messageId }: Turn): Attachment[] {
+    const row = this.options.store.db.prepare("SELECT attachments FROM turns WHERE session_id = ? AND message_id = ?").get(sessionId, messageId)
+    const stored = z.object({ attachments: z.string().nullable() }).parse(row).attachments
+    return stored ? z.array(attachmentSchema).parse(JSON.parse(stored)) : []
+  }
+
+  private async withAttachments(session: Session, text: string, attachments: Attachment[]): Promise<UserInput> {
+    const { id, files: enabled } = session
+    const { files, computer } = this.options
+    if (!enabled || !files) return `${text}\n${attachmentNote(attachments)}`
+    const hasComputer = session.computer && computer && computer.available?.(id) !== false
+    const texts = [text]
+    const images: ImageContent[] = []
+    for (const { id: fileId, name } of attachments) {
+      const opened = await files.reading(id, fileId).catch(() => null)
+      if (!opened) {
+        texts.push(`[${name} is no longer available.]`)
+        continue
+      }
+      const { text: reading, image, document } = opened.reading
+      const unreadable = !image && !document && reading.startsWith("[Can't open")
+      texts.push(hasComputer && unreadable
+        ? `[Attached: ${name}, id ${fileId}. It is on your computer in /workspace/files; use bash to work with it and look to see the results.]`
+        : `[Attached: ${name}, id ${fileId}]\n${reading}${document ? "\n[The PDF itself is not included in the model input.]" : ""}`)
+      if (image) images.push({ type: "image", data: image.data, mimeType: image.mediaType })
+    }
+    const expanded = texts.join("\n\n")
+    return images.length ? [{ type: "text", text: expanded }, ...images] : expanded
+  }
+
+  private async admit(lane: Lane, turn: Turn, prompt: string, attachments: Attachment[]) {
     const root = lane.root
     if (!root) throw new Error("pi_conversation_not_open")
+    const text = `[Sent ${sentAt(turn.createdAt, lane.session.timeZone)}]\n${prompt}`
+    const content = attachments.length ? await this.withAttachments(lane.session, text, attachments) : text
     await this.arm(lane, { active: true })
     return root.commit(async tx => {
       const old = await tx.submissionByRequest(root.id, turn.messageId)
       if (old) return old.id
       const inbox = await tx.doc(InboxDoc, root.id)
       if (inbox.items.filter(item => item.mode !== "write").length >= MAX_QUEUED_PER_SESSION) return null
-      return root.admit(tx, { type: "input", requestId: turn.messageId, content: `[Sent ${sentAt(turn.createdAt, lane.session.timeZone)}]\n${prompt}`, whenBusy: "followUp" })
+      return root.admit(tx, { type: "input", requestId: turn.messageId, content, whenBusy: "followUp" })
     }, context)
   }
 
@@ -585,7 +629,7 @@ export class PiEngine implements Engine {
         this.hold(lane, turn, credentials)
         if (!records.some(record => record.requestId === turn.messageId)) {
           const prompt = store.waitingPrompts(sessionId, [turn.messageId]).get(turn.messageId)
-          if (prompt !== undefined) await this.admit(lane, turn, prompt)
+          if (prompt !== undefined) await this.admit(lane, turn, prompt, this.storedAttachments(turn))
         }
       }
       await this.resumePending(lane)

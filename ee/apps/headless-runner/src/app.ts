@@ -629,12 +629,13 @@ export function createApp(input: {
     const body = sendBody.safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: "invalid_request", issues: body.error.issues }, 400)
     const sessionId = c.req.param("id")
-    const engine = engineFor(store.getSession(sessionId))
+    const session = store.getSession(sessionId)
+    const engine = engineFor(session)
     if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
     if (engine && store.piDeletionInProgress(sessionId)) return c.json({ error: "session_busy" }, 409)
     const send = { sessionId, ...body.data }
     const result: SendResult = !engine ? runner.send(send)
-      : send.execution || send.attachments?.length ? { ok: false, error: "invalid_agent_chat_turn" }
+      : send.execution || (send.attachments?.length && (!session?.files || !input.files)) ? { ok: false, error: "invalid_agent_chat_turn" }
         : await store.withPiOperation(sessionId, () => engine.send(send))
     if (!result.ok) return c.json({ error: result.error }, result.error === "unknown_session" ? 404 : result.error === "unknown_file" || result.error === "model_required" || result.error === "invalid_agent_chat_turn" ? 400 : result.error === "model_mismatch" ? 409 : result.error === "agent_chat_unavailable" ? 503 : 429)
     return c.json({ state: result.state, turn: result.turn }, 202)

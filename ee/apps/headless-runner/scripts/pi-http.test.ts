@@ -14,7 +14,9 @@ import { PI_ENGINE } from "../src/pi/contract.js"
 import { PiEngine } from "../src/pi/engine.js"
 import { nodePiStorageHost } from "../src/pi/node-host.js"
 import { Runner } from "../src/runner.js"
+import { asAttachment, SavedFiles } from "../src/saved-files.js"
 import { Store } from "../src/store.js"
+import { attachmentSchema } from "../src/types.js"
 
 const token = "fixture-pi-http-runner-token-0123456789"
 const agentChatToken = "fixture-pi-http-chat-token"
@@ -28,7 +30,7 @@ const viewSchema = z.object({
   session: z.object({ id: z.string(), engine: z.literal(PI_ENGINE).optional() }).loose(),
   status: z.string(),
   turns: z.array(turnSchema.loose()),
-  messages: z.array(z.object({ messageId: z.string(), role: z.string() }).loose()),
+  messages: z.array(z.object({ messageId: z.string(), role: z.string(), attachments: z.array(attachmentSchema.loose()).optional() }).loose()),
   finalAssistantText: z.string(),
 }).loose()
 const eventSchema = z.discriminatedUnion("type", [
@@ -68,27 +70,31 @@ async function fixture(t: TestContext, complete: ModelClient["complete"], dbPath
   const store = new Store(nodeSqlite(dbPath))
   const events = new SessionEvents()
   store.onChange = (sessionId, messageId, status) => events.emit(sessionId, { type: "changed", messageId, status })
-  const common = { store, model: { complete }, defaultModel: "test-model", defaultModelApiKey: "fixture-key", agentChatMcp, events,
+  const blobs = new Map<string, Uint8Array<ArrayBuffer>>()
+  const files = new SavedFiles(store, { kind: "disk", put: async (key, bytes) => { blobs.set(key, bytes) },
+    get: async key => blobs.get(key) ?? null, delete: async key => { blobs.delete(key) } }, { maxFileBytes: 1024, maxSessionBytes: 4096 })
+  const common = { store, files, model: { complete }, defaultModel: "test-model", defaultModelApiKey: "fixture-key", agentChatMcp, events,
     limits: { maxConcurrentTurns: 4, maxSteps: 10, turnTimeoutMs: Infinity, credentialRefreshMs: Infinity, contextCharBudget: 100_000 },
   }
   const runner = new Runner(common)
   const engine = new PiEngine({ ...common, host: nodePiStorageHost(dbPath) })
-  const app = createApp({ store, runner, engine, apiToken: token, events })
+  const app = createApp({ store, runner, engine, apiToken: token, events, files })
   const readers: Array<() => Promise<void>> = []
   t.after(async () => {
     await Promise.all(readers.map(close => close()))
     await Promise.all([engine.shutdown(), runner.shutdown()])
     store.close()
   })
-  return async (pi = true) => {
+  return async (pi = true, withFiles = false) => {
     const id = `hs_http_fixture_${pi ? "pi" : "classic"}`
     const call = (method: string, path = "", body?: unknown) => app.request(`/v1/sessions/${id}${path}`, {
       method, headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
-    const created = await call("PUT", "", { profile: "agent_chat", owner: "fixture", ...(pi ? { engine: PI_ENGINE } : {}) })
+    const created = await call("PUT", "", { profile: "agent_chat", owner: "fixture", files: withFiles, ...(pi ? { engine: PI_ENGINE } : {}) })
     assert.equal(created.status, 201)
     return {
       id, call,
+      save: (name: string, text: string) => files.add(id, { name, bytes: new TextEncoder().encode(text), source: "user" }),
       async send(messageId: string, interrupt = false) {
         const response = await call("POST", "/turns", { messageId, prompt: messageId, interrupt, credentials: { agentChatToken } })
         assert.equal(response.status, 202)
@@ -302,4 +308,28 @@ test("Pi HTTP session read matches the default read model field for field, excep
   assert.deepEqual(window.turns.map(turn => turn.messageId), ["second"])
   assert.equal(window.hasEarlier, true)
   assert.equal((await pi.read("?messageId=first")).finalAssistantText, "Checking.\n\nAnswered first.")
+})
+
+test("Pi HTTP session read exposes the same attachment metadata as the default engine", { timeout: 8_000 }, async t => {
+  const make = await fixture(t, async () => reply("Read the attachment."))
+  const views = []
+  for (const usePi of [false, true]) {
+    const api = await make(usePi, true)
+    const file = await api.save("notes.txt", "attachment body")
+    const body = { messageId: "attachment", prompt: "", attachments: [file.id], credentials: { agentChatToken } }
+    const accepted = await api.call("POST", "/turns", body)
+    assert.equal(accepted.status, 202)
+    await until(async () => hasStatus(await api.read(), body.messageId, "completed"), "attachment completed")
+    const view = normalize(await api.read())
+    const user = view.messages.find(message => message.role === "user")
+    assert.ok(user)
+    assert.equal(user.text, "")
+    assert.deepEqual(user.attachments, [asAttachment(file)])
+    assert.equal("images" in user || "documents" in user, false)
+    const messages = view.messages.map(message => message.attachments
+      ? { ...message, attachments: message.attachments.map(attachment => ({ ...attachment, id: "fixture-file-id" })) }
+      : message)
+    views.push({ ...view, messages })
+  }
+  assert.deepEqual(views[0], views[1])
 })

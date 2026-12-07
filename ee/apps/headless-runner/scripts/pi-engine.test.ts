@@ -18,7 +18,9 @@ import { ModelError, type ModelClient, type ModelRequest, type ModelStep } from 
 import { nodeSqlite } from "../src/node-sqlite.js"
 import { PI_ENGINE, type PiEngineOptions, type PiStorageHost } from "../src/pi/contract.js"
 import { PiEngine } from "../src/pi/engine.js"
+import { sentAt } from "../src/runner.js"
 import { grantVault } from "../src/resume-grants.js"
+import { asAttachment, SavedFiles } from "../src/saved-files.js"
 import { SelfResume, type SelfResumeOptions } from "../src/self-resume.js"
 import { SessionStorage } from "../src/storage/index.js"
 import { Store } from "../src/store.js"
@@ -34,6 +36,19 @@ const call = { id: "call_fixture", name: tool.name, input: {} }
 const input = (messageId: string, prompt = messageId) => ({ sessionId, messageId, prompt, credentials: { agentChatToken: token } })
 const answer = (text: string, toolCalls: ModelStep["toolCalls"] = []): ModelStep => ({ text, toolCalls, usage })
 const step = () => answer("looking up", [call])
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+
+function fixtureFiles(store: Store) {
+  const blobs = new Map<string, Uint8Array<ArrayBuffer>>()
+  return new SavedFiles(store, {
+    kind: "disk", put: async (key, bytes) => { blobs.set(key, bytes) },
+    get: async key => blobs.get(key) ?? null, delete: async key => { blobs.delete(key) },
+  }, { maxFileBytes: 1024 * 1024, maxSessionBytes: 5 * 1024 * 1024 })
+}
+
+function enableFiles(store: Store) {
+  store.putSession(sessionId, { profile: "agent_chat", engine: PI_ENGINE, owner: "fixture", files: true })
+}
 
 function fixtureStore(file = ":memory:") {
   const store = new Store(nodeSqlite(file))
@@ -82,16 +97,17 @@ function engineOptions(store: Store, host: PiStorageHost, model: ModelClient, mc
   return { store, host, model, agentChatMcp: mcp, defaultModel: "fixture-default", defaultModelApiKey: key, limits: { maxSteps: 10, contextCharBudget: 100_000 } }
 }
 
-function fixture(t: TestContext, complete: ModelClient["complete"], options: Partial<PiEngineOptions> & { idleGraceMs?: number } = {}) {
+function fixture(t: TestContext, complete: ModelClient["complete"], { withFiles, ...options }: Partial<PiEngineOptions> & { withFiles?: boolean } = {}) {
   const store = fixtureStore()
+  const files = fixtureFiles(store)
   const { host, stats } = memoryHost()
   const events = new SessionEvents()
   const emitted: SessionEvent[] = []
   events.subscribe(sessionId, event => emitted.push(event))
   store.onChange = (session, messageId, status) => events.emit(session, { type: "changed", messageId, status })
-  const engine = new PiEngine({ ...engineOptions(store, host, { complete }), events, ...options })
+  const engine = new PiEngine({ ...engineOptions(store, host, { complete }), events, ...(withFiles ? { files } : {}), ...options })
   t.after(async () => { await engine.shutdown(); store.close() })
-  return { engine, store, stats, emitted }
+  return { engine, store, files, stats, emitted }
 }
 
 async function until(check: () => boolean, message: string, timeout = 3_000) {
@@ -325,15 +341,73 @@ if (!define) {
     assert.equal(missing.store.getTurn(sessionId, "missing")?.error, "model_credentials_missing")
   })
 
-  define("rejects alternate credentials, attachments, and explicit execution", { timeout: 8_000 }, async t => {
+  define("rejects alternate credentials and explicit execution", { timeout: 8_000 }, async t => {
     const { engine } = fixture(t, async () => assert.fail("unexpected model call"))
     assert.equal(engine.owns(sessionId), true)
     assert.deepEqual(await engine.send({ ...input("wrong"), sessionId: "unknown" }), { ok: false, error: "unknown_session" })
     for (const invalid of [
       { ...input("other"), credentials: { agentChatToken: token, mcpToken: "generic" } },
-      { ...input("file"), attachments: ["file-id"] },
       { ...input("steps"), execution: "steps" as const },
     ]) assert.deepEqual(await engine.send(invalid), { ok: false, error: "invalid_agent_chat_turn" })
+  })
+
+  define("sends an image with an empty prompt and projects only the attachment metadata", { timeout: 8_000 }, async t => {
+    const requests: ModelRequest[] = []
+    const { engine, store, files } = fixture(t, async request => {
+      requests.push(request)
+      return answer("I see it")
+    }, { withFiles: true })
+    enableFiles(store)
+    const file = await files.add(sessionId, { name: "image.png", bytes: Uint8Array.from(Buffer.from(png, "base64")), source: "user" })
+    const result = await engine.send({ ...input("image-only", ""), attachments: [file.id] })
+    assert.ok(result.ok)
+    assert.equal(result.state, "accepted")
+    await engine.idle()
+    assert.equal(store.getTurn(sessionId, "image-only")?.status, "completed")
+    assert.equal(requests.length, 1)
+    assert.deepEqual(requests[0].messages.find(message => message.role === "user"), {
+      role: "user", text: `[Sent ${sentAt(result.turn.createdAt, "America/Los_Angeles")}]\n\n\n[Attached: image.png, id ${file.id}]\n[image 1: image/png, attached]`,
+      images: [{ mediaType: "image/png", data: png }],
+    })
+    assert.deepEqual(store.turnMessages(sessionId, "image-only")[0]?.message, { role: "user", text: "", attachments: [asAttachment(file)] })
+  })
+
+  define("sends text from a saved file and the text note for a PDF without its binary data", { timeout: 8_000 }, async t => {
+    const requests: ModelRequest[] = []
+    const { engine, store, files } = fixture(t, async request => {
+      requests.push(request)
+      return answer("Read it")
+    }, { withFiles: true })
+    enableFiles(store)
+    const file = await files.add(sessionId, { name: "notes.txt", bytes: new TextEncoder().encode("saved file contents"), source: "user" })
+    const pdf = await files.add(sessionId, { name: "report.pdf", bytes: new TextEncoder().encode("%PDF-1.4\n%%EOF"), source: "user" })
+    const result = await engine.send({ ...input("files", "Read both"), attachments: [file.id, pdf.id] })
+    assert.ok(result.ok)
+    await engine.idle()
+    assert.equal(store.getTurn(sessionId, "files")?.status, "completed")
+    assert.equal(requests.length, 1)
+    const user = requests[0].messages.find(message => message.role === "user")
+    assert.equal(user?.text, [
+      `[Sent ${sentAt(result.turn.createdAt, "America/Los_Angeles")}]\nRead both`,
+      `[Attached: notes.txt, id ${file.id}]\n[notes.txt]\nsaved file contents`,
+      `[Attached: report.pdf, id ${pdf.id}]\n[PDF report.pdf (14 bytes), attached]\n[The PDF itself is not included in the model input.]`,
+    ].join("\n\n"))
+    assert.equal(user?.images, undefined)
+    assert.equal(user?.documents, undefined)
+  })
+
+  define("rejects unknown attachments, files off, and a missing files store", { timeout: 8_000 }, async t => {
+    const { engine, store, files } = fixture(t, async () => assert.fail("unexpected model call"), { withFiles: true })
+    const file = await files.add(sessionId, { name: "notes.txt", bytes: new TextEncoder().encode("not sent"), source: "user" })
+    const attached = { ...input("attachment"), attachments: [file.id] }
+    assert.deepEqual(await engine.send(attached), { ok: false, error: "invalid_agent_chat_turn" })
+    enableFiles(store)
+    assert.deepEqual(await engine.send({ ...attached, attachments: [`fl_${"a".repeat(32)}`] }), { ok: false, error: "unknown_file" })
+    assert.deepEqual(store.listTurns(sessionId), [])
+    const withoutStore = fixture(t, async () => assert.fail("unexpected model call"))
+    enableFiles(withoutStore.store)
+    const known = await withoutStore.files.add(sessionId, { name: "notes.txt", bytes: new TextEncoder().encode("not sent"), source: "user" })
+    assert.deepEqual(await withoutStore.engine.send({ ...attached, attachments: [known.id] }), { ok: false, error: "invalid_agent_chat_turn" })
   })
 
   define("validates and resolves scoped model credentials without calling the default client", { timeout: 8_000 }, async t => {
@@ -484,6 +558,74 @@ if (!define) {
     const { messages, finalAssistantText } = await new SessionStorage(store, null).readTurn(sessionId, id, 50)
     assert.deepEqual(messages.map(row => row.message.role), ["user", "assistant", "tool", "assistant"])
     assert.match(finalAssistantText, /recovered from the last durable commit$/)
+  })
+
+  define("recovers the committed image after restart before the first model call, even if the saved file was deleted", { timeout: 8_000 }, async t => {
+    const dir = temp(t)
+    const store = fixtureStore(join(dir, "runner.sqlite"))
+    const host = fileHost(dir)
+    enableFiles(store)
+    const files = fixtureFiles(store)
+    const file = await files.add(sessionId, { name: "image.png", bytes: Uint8Array.from(Buffer.from(png, "base64")), source: "user" })
+    let started = false
+    let earlyCalls = 0
+    const first = new PiEngine({ ...engineOptions(store, host, { complete: async () => {
+      earlyCalls += 1
+      return answer("unexpected model call")
+    } }, async ({ signal }) => {
+      started = true
+      return heldModel(signal)
+    }), files, resume: resumeFor(store) })
+    const requests: ModelRequest[] = []
+    const second = new PiEngine({ ...engineOptions(store, host, { complete: async request => {
+      requests.push(request)
+      return answer("recovered image")
+    } }), files, resume: resumeFor(store, async () => ({ ok: true, mcpToken: renewedToken, readOnly: false, expiresAt: new Date(Date.now() + 60_000).toISOString() })) })
+    t.after(async () => {
+      await first.shutdown()
+      await second.shutdown()
+      store.close()
+    })
+    const result = await first.send({ ...input("image-restart", ""), attachments: [file.id], credentials: { agentChatToken: token, resumeGrant: grant } })
+    assert.ok(result.ok)
+    await until(() => started, "MCP connection started before the model call")
+    await first.shutdown()
+    assert.equal(earlyCalls, 0)
+    assert.equal(store.getTurn(sessionId, "image-restart")?.error, "runner_shutdown")
+    assert.ok(await files.delete(sessionId, file.id))
+    await second.recover()
+    await second.idle()
+    assert.equal(store.getTurn(sessionId, "image-restart")?.status, "completed")
+    assert.equal(requests.length, 1)
+    const user = requests[0].messages.find(message => message.role === "user")
+    assert.ok(user?.text.includes(`[Attached: image.png, id ${file.id}]`))
+    assert.deepEqual(user.images, [{ mediaType: "image/png", data: png }])
+    assert.deepEqual(store.turnMessages(sessionId, "image-restart")[0]?.message, { role: "user", text: "", attachments: [asAttachment(file)] })
+    assert.ok((await second.send(input("follow-up"))).ok)
+    await second.idle()
+    assert.equal(store.getTurn(sessionId, "follow-up")?.status, "completed")
+    assert.deepEqual(requests[1]?.messages.find(message => message.role === "user"), user)
+    scanSecrets(dir)
+  })
+
+  define("uses the original saved file metadata if interrupted before Pi commits the input", { timeout: 8_000 }, async t => {
+    const requests: ModelRequest[] = []
+    const { engine, store, files } = fixture(t, async request => {
+      requests.push(request)
+      return answer("file unavailable")
+    }, { withFiles: true })
+    enableFiles(store)
+    const file = await files.add(sessionId, { name: "notes.txt", bytes: new TextEncoder().encode("deleted before Pi read it"), source: "user" })
+    store.admitTurn({ sessionId, messageId: "not-committed", prompt: "Original prompt", model: null, attachments: [asAttachment(file)] })
+    assert.equal(store.recoverInterruptedTurns(), 1)
+    assert.ok(await files.delete(sessionId, file.id))
+    const result = await engine.send(input("not-committed", "Retry prompt must not replace the original"))
+    assert.equal(result.ok && result.state, "resumed")
+    await engine.idle()
+    assert.equal(store.getTurn(sessionId, "not-committed")?.status, "completed")
+    assert.equal(requests.length, 1)
+    assert.match(text(requests[0])[0], /^\[Sent .*\]\nOriginal prompt\n\n\[notes\.txt is no longer available\.\]$/)
+    assert.deepEqual(store.turnMessages(sessionId, "not-committed")[0]?.message, { role: "user", text: "Original prompt", attachments: [asAttachment(file)] })
   })
 
   define("shutdown preserves a placed run and queued followers without borrowing credentials", { timeout: 8_000 }, async t => {
