@@ -46,7 +46,7 @@ jobs:
           filter: blob:none
       - name: Classify changed files
         id: classify
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const { pathToFileURL } = require("node:url")
