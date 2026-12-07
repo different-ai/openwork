@@ -92,6 +92,56 @@ test.each([bytes, bytes.buffer, new Blob([bytes], { type: "image/png" })])("desk
   await desktopFetch(baseUrl, { method: "POST", body });
 });
 
+test("body encoding preserves caller headers even when Request filters them", async () => {
+  const OriginalRequest = globalThis.Request;
+  class RequestWithBrowserHeaderGuard extends OriginalRequest {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      const headers = new Headers(init?.headers);
+      headers.delete("cookie");
+      headers.delete("sec-fixture");
+      super(input, { ...init, headers });
+    }
+  }
+  globalThis.Request = RequestWithBrowserHeaderGuard;
+  try {
+    const headers = { Cookie: "fixture=1", "Sec-Fixture": "guarded", "X-Workspace": "fixture" };
+    const blob = new Blob([bytes], { type: "image/png" });
+    const form = new FormData();
+    form.set("path", "images/fixture.png");
+
+    mockFetch((_url, init) => {
+      expect(init.headers).toEqual({
+        cookie: "fixture=1", "sec-fixture": "guarded", "x-workspace": "fixture", "content-type": "image/png",
+      });
+      expect(init.body).toEqual(bytes);
+      return ok(null);
+    });
+    await desktopFetch(baseUrl, { method: "POST", headers, body: blob });
+
+    mockFetch(async (_url, init) => {
+      expect(init.headers).toEqual({
+        cookie: "fixture=1", "sec-fixture": "guarded", "x-workspace": "fixture",
+        "content-type": expect.stringMatching(/^multipart\/form-data; boundary=.+/),
+      });
+      const decoded = await new Response(init.body, { headers: init.headers }).formData();
+      expect(decoded.get("path")).toBe("images/fixture.png");
+      return ok(null);
+    });
+    await desktopFetch(baseUrl, { method: "POST", headers, body: form });
+  } finally {
+    globalThis.Request = OriginalRequest;
+  }
+});
+
+test.each(["application/octet-stream", ""])("desktopFetch keeps caller-supplied mixed-case Content-Type (%j)", async (contentType) => {
+  mockFetch((_url, init) => {
+    expect(init.headers).toEqual({ "content-type": contentType });
+    expect(init.body).toEqual(bytes);
+    return ok(null);
+  });
+  await desktopFetch(baseUrl, { method: "POST", headers: { "CoNtEnT-TyPe": contentType }, body: new Blob([bytes], { type: "image/png" }) });
+});
+
 test("desktopFetch serializes binary Request bodies without consuming the original", async () => {
   const request = new Request(baseUrl, { method: "POST", body: bytes });
   mockFetch((_url, init) => {

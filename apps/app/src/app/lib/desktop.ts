@@ -418,8 +418,11 @@ async function desktopFetchThroughMain(
   if (typeof init?.body === "string") {
     body = init.body;
   } else if (init?.body != null) {
-    const requestWithEncodedBody = new Request(url, { method, headers, body: init.body });
-    headers = Object.fromEntries(requestWithEncodedBody.headers.entries());
+    const requestWithEncodedBody = new Request(url, { method, body: init.body });
+    const generatedContentType = requestWithEncodedBody.headers.get("content-type");
+    if (headers?.["content-type"] === undefined && generatedContentType !== null) {
+      headers = { ...headers, "content-type": generatedContentType };
+    }
     body = new Uint8Array(await requestWithEncodedBody.arrayBuffer());
   } else if (request?.body) {
     body = new Uint8Array(await request.clone().arrayBuffer());

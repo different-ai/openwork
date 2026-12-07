@@ -20,6 +20,7 @@ test("every check names a script that exists and says how to fix a failure", () 
 test("the checks CI requires are the commands pnpm check runs", () => {
   const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
   for (const command of [
+    "pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts",
     "node --test packages/types/test/desktop-update-policy.test.ts",
     "pnpm --dir apps/desktop test:updater",
     "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
