@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { focusPromptSoon } from "../surface/composer/prompt-focus";
 import { focusPaneComposerSoon } from "./workbench-pane-focus";
 import { isOpencodeConfigErrorMessage } from "@openwork/types/opencode-config-error";
 import { childOrigin, prepareChildReturn } from "@/lib/child-navigation";
@@ -607,13 +608,15 @@ export function SessionPage(props: SessionPageProps) {
   }, [focusedWorkbenchPane, isMobile, splitSession]);
 
   const splitPaneKey = splitSession ? `${splitSession.workspaceId}:${splitSession.sessionId}` : null;
-  const shownSplitPaneRef = useRef(splitPaneKey);
+  const shownSplitPaneRef = useRef({ key: splitPaneKey, pane: focusedWorkbenchPane });
   useEffect(() => {
     const previous = shownSplitPaneRef.current;
-    shownSplitPaneRef.current = splitPaneKey;
-    if (!splitPaneKey || splitPaneKey === previous || isMobile) return;
-    return focusPaneComposerSoon("secondary");
-  }, [isMobile, splitPaneKey]);
+    shownSplitPaneRef.current = { key: splitPaneKey, pane: focusedWorkbenchPane };
+    if (isMobile || window.matchMedia("(pointer: coarse)").matches || splitPaneKey === previous.key) return;
+    if (focusedWorkbenchPane === "secondary" || previous.pane === "secondary") {
+      return focusPaneComposerSoon(focusedWorkbenchPane);
+    }
+  }, [focusedWorkbenchPane, isMobile, splitPaneKey]);
 
   useEffect(() => {
     if (isMobile && sidePanelOpen) setNarrowPane("panel");
@@ -1296,6 +1299,7 @@ export function SessionPage(props: SessionPageProps) {
     if (keptDraft) toast.info(t("session_management.side_chat_draft_kept"));
     if (props.selectedSessionId) useSessionFindStore.getState().setLastFocused(props.selectedSessionId);
     focusWorkbenchPane("primary");
+    if (!isMobile) focusPromptSoon();
   };
 
   const expandSideChat = useCallback((pane: WorkbenchSessionTab) => {
@@ -1680,7 +1684,7 @@ export function SessionPage(props: SessionPageProps) {
           workbench.openTab(tab);
           workbench.setSideChat(workbenchPrimary, tab);
         }
-        if (!isMobile) focusPaneComposerSoon("secondary");
+        if (!isMobile) focusPromptSoon();
       }}
       onCreate={startSideChat}
       onDiscard={id => { const pane = sidePanes.find(item => item.sessionId === id); if (pane) closeSplitPane(pane); }}

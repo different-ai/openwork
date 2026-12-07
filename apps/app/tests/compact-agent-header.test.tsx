@@ -11,8 +11,10 @@ import type { SessionPageProps } from "../src/react-app/domains/session/chat/ses
 const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
 const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 
-beforeAll(() => {
+beforeAll(async () => {
   if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/", width: 1440, height: 900 });
+  await import("lexical");
+  await import("@lexical/react/LexicalComposer.js");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 });
 
@@ -252,7 +254,7 @@ test("SessionPage targets side pane menu, quick archive, focused shortcut and gr
     useSessionManagementStore.setState({ promotedSideChatIdsByWorkspace: {}, groupsByWorkspace: { [workspace.id]: { groups: [{ id: "review", label: "Review group" }], assignments: {} } } });
     const sessionSurface = await import("../src/react-app/domains/session/surface/session-surface");
     const fixtureFetch = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
-    const surfaceSpy = spyOn(sessionSurface, "SessionSurface").mockImplementation(() => <div data-fixture-conversation />);
+    const surfaceSpy = spyOn(sessionSurface, "SessionSurface").mockImplementation(() => <div data-fixture-conversation data-composer-editor contentEditable />);
     try {
       await act(async () => root.render(<QueryClientProvider client={cache}><BootStateProvider><ShellConfigProvider>
         <PlatformProvider value={platform}><DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
@@ -293,6 +295,19 @@ test("SessionPage targets side pane menu, quick archive, focused shortcut and gr
       await act(async () => document.querySelectorAll<HTMLElement>('[data-workbench-pane-header="secondary"]')[1]?.querySelector("button")?.focus());
       await pressArchive();
       expect(archive).toHaveBeenCalledTimes(beforeDraftChord);
+
+      const mainPrompt = container.querySelector('[data-workbench-pane="primary"] [data-composer-editor]');
+      expect(mainPrompt).not.toBeNull();
+      await click('[data-workbench-pane-focused="true"] button', "Close pane");
+      await act(async () => { await Bun.sleep(40); });
+      expect(useWorkbenchStore.getState().secondary?.sessionId).toBe(side.sessionId);
+      expect(document.activeElement === mainPrompt).toBe(true);
+
+      await act(async () => container.querySelector<HTMLElement>('[data-workbench-pane="secondary"] button')?.focus());
+      await act(async () => useWorkbenchStore.getState().archiveTab(side));
+      await act(async () => { await Bun.sleep(40); });
+      expect(useWorkbenchStore.getState().secondary).toBeNull();
+      expect(document.activeElement === mainPrompt).toBe(true);
     } finally { surfaceSpy.mockRestore(); fixtureFetch.mockRestore(); }
   } finally {
     await act(async () => root.unmount());

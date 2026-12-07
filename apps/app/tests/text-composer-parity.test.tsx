@@ -149,3 +149,10 @@ test("dictation publishes speech into the same draft and send commits it once", 
     expect(ui.text()).toBe("");
   } finally { await ui.close(); Reflect.deleteProperty(window, "SpeechRecognition"); if (secure) Object.defineProperty(window, "isSecureContext", secure); else Reflect.deleteProperty(window, "isSecureContext"); }
 });
+
+test("opening a standing chat focuses its editor before selecting any starter", async () => {
+  const ui = await render({ focusRequest: 0 });
+  try {
+    expect(document.activeElement === ui.container.querySelector("[data-composer-editor]")).toBe(true);
+  } finally { await ui.close(); }
+});
