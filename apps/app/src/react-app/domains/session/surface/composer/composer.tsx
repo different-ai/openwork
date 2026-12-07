@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
 import fuzzysort from "fuzzysort";
@@ -113,6 +114,7 @@ type ComposerProps = {
   selectedModel: ModelRef;
   modelOptions?: readonly ModelOption[];
   sessionId?: string;
+  draftFocusKey?: string;
   openWorkModelsEntitled?: boolean;
   openWorkModelsSyncing?: boolean;
   onRefreshOrganizationModels?: () => void | Promise<void>;
@@ -166,16 +168,6 @@ type ComposerProps = {
 const FLUSH_PROMPT_EVENT = "openwork:flushPromptDraft";
 const FOCUS_PROMPT_EVENT = "openwork:focusPrompt";
 
-function hasOpenDialog() {
-  return [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
-    .some((element) => element.getClientRects().length > 0 && !element.hasAttribute("data-closed")
-      && element.getAttribute("data-state") !== "closed");
-}
-
-function isTextEntry(element: HTMLElement) {
-  return element.isContentEditable || element.tagName === "TEXTAREA" || element.tagName === "SELECT"
-    || (element instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes(element.type));
-}
 let lastFocusedComposerRoot: HTMLElement | null = null;
 const DEFAULT_AGENT_NAME = "openwork";
 
@@ -1184,34 +1176,23 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const focusRequested = useComposerStateStore((state) => (
     Boolean(props.sessionId) && state.pendingFocusSessionId === props.sessionId
   ));
+  const settledDraft = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!focusRequested || props.disabled) return;
-    let frame = 0;
-    const observer = new MutationObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(focusWhenClear);
+    const draftKey = props.draftFocusKey;
+    const openingDraft = draftKey !== undefined && settledDraft.current !== draftKey
+      && !window.matchMedia("(pointer: coarse)").matches;
+    if (!openingDraft && (!focusRequested || props.disabled)) return;
+    return requestPromptFocus(() => rootRef.current?.querySelector<HTMLElement>(promptEditorSelector), {
+      restoreSelection: openingDraft && draftRef.current ? () => editorRef.current?.focus("rootEnd") : undefined,
+      isCurrent: () => !focusRequested || useComposerStateStore.getState().pendingFocusSessionId === props.sessionId,
+      onSettled: () => {
+        settledDraft.current = draftKey;
+        if (focusRequested && useComposerStateStore.getState().pendingFocusSessionId === props.sessionId) {
+          useComposerStateStore.setState({ pendingFocusSessionId: null });
+        }
+      },
     });
-    function focusWhenClear() {
-      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) {
-        observer.disconnect();
-        return;
-      }
-      const root = rootRef.current;
-      const editable = root?.querySelector<HTMLElement>("[contenteditable='true']");
-      if (!root || !editable || hasOpenDialog()) return;
-      observer.disconnect();
-      useComposerStateStore.setState({ pendingFocusSessionId: null });
-      const active = document.activeElement;
-      if (active instanceof HTMLElement && !root.contains(active) && isTextEntry(active)) return;
-      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
-    }
-    observer.observe(document.body, { childList: true, subtree: true });
-    frame = requestAnimationFrame(focusWhenClear);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [focusRequested, props.disabled, props.sessionId]);
+  }, [focusRequested, props.disabled, props.sessionId, props.draftFocusKey]);
 
   const runComposerAppAction = (event: Event) => {
     const target = appActionFromEvent(event);
@@ -1258,12 +1239,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const runComposerDictationHoldRef = useRef(runComposerDictationHold);
   runComposerDictationHoldRef.current = runComposerDictationHold;
   useEffect(() => {
+    let cancelFocus: (() => void) | undefined;
     const handleFocus = () => {
+      cancelFocus?.();
       const root = rootRef.current;
-      if (!root) return;
-      if (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root) return;
-      const editable = root.querySelector<HTMLElement>("[contenteditable='true']");
-      editable?.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
+      if (!root || !isSelectedPrompt(root)) return;
+      cancelFocus = requestPromptFocus(() => root.querySelector<HTMLElement>(promptEditorSelector), {
+        isCurrent: () => isSelectedPrompt(root),
+        transferBetweenPanes: true,
+      });
     };
     const handleFlush = () => {
       const pending = provisionalDraft.current;
@@ -1284,6 +1268,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     window.addEventListener("beforeunload", handleFlush);
     window.addEventListener("pagehide", handleFlush);
     return () => {
+      cancelFocus?.();
       window.removeEventListener(FOCUS_PROMPT_EVENT, handleFocus);
       window.removeEventListener(FLUSH_PROMPT_EVENT, handleFlush);
       window.removeEventListener(APP_ACTION_EVENT, handleAppAction);

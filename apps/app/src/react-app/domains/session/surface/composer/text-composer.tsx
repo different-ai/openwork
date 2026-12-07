@@ -16,6 +16,7 @@ import { t } from "@/i18n";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
 import { QuestionPanel } from "../../modals/question-modal";
+import { promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
 import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-suggestion-menu";
@@ -78,14 +79,17 @@ export function TextComposer({
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [highlighted, setHighlighted] = useState(0);
 
-  const focusedRequest = useRef<number | undefined>(undefined);
-  const attachEditor = useCallback((editor: LexicalPromptEditorHandle | null) => {
-    editorRef.current = editor;
-    if (editor && focusRequest && focusedRequest.current !== focusRequest) {
-      focusedRequest.current = focusRequest;
-      editor.focus();
-    }
-  }, [focusRequest]);
+  const focusedRequest = useRef<{ scope?: string; request: number } | null>(null);
+  const attachAnchor = useCallback((root: HTMLDivElement | null) => {
+    anchorRef.current = root;
+    if (!root || disabled || sending || question || focusRequest === undefined) return;
+    if (focusRequest === 0 && window.matchMedia("(pointer: coarse)").matches) return;
+    if (focusedRequest.current?.request === focusRequest && focusedRequest.current.scope === scope) return;
+    const cancel = requestPromptFocus(() => root.querySelector<HTMLElement>(promptEditorSelector), {
+      onSettled: () => { focusedRequest.current = { scope, request: focusRequest }; },
+    });
+    return () => { cancel(); anchorRef.current = null; };
+  }, [disabled, sending, question, scope, focusRequest]);
 
   const mentionsEnabled = Boolean(conversationMentions?.enabled && !disabled && !sending && !question);
   const mentionOpen = mentionsEnabled && mentionTrigger !== null && dismissedAt !== mentionTrigger.offset;
@@ -214,7 +218,7 @@ export function TextComposer({
       {question ? <div data-composer-interaction="question"><QuestionPanel key={question.requestId} {...question} variant="composer" /></div> : null}
       {topAccessory}
     </>}>
-      <div ref={anchorRef} onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
+      <div ref={attachAnchor} onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
         {conversationMentions && (
           <ComposerSuggestionMenu
             open={mentionOpen}
@@ -300,7 +304,7 @@ export function TextComposer({
           </div>
         ) : null}
         <LexicalPromptEditor
-          ref={attachEditor}
+          ref={editorRef}
           value={draft}
           mentions={NO_MENTIONS}
           readOnly={sending || Boolean(question)}
