@@ -34,6 +34,10 @@
     "test:saved-files": "tsx --test scripts/saved-file-reading.test.ts"
   },
   "dependencies": {
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
     "@hono/node-server": "2.1.6",
     "@modelcontextprotocol/client": "^2.3.1",
     "@openwork-ee/headless-computer": "workspace:*",
