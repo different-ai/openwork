@@ -216,6 +216,7 @@ test.each([
   ] }];
   const { buildParentSideChatIndex } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
   const createSide = mock(() => {});
+  const returnToParent = mock(() => {});
   const tabs = [main, side];
   const originalWorkbench = useWorkbenchStore.getState();
   const originalManagement = useSessionManagementStore.getState();
@@ -241,7 +242,7 @@ test.each([
     return <SessionPage {...initial} sideChatActionsEnabled={sideChatActions} parentSideChatIndex={parentSideChats ? index : undefined} singleSlotSidePaneEnabled={singleSlot} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
       openworkServerToken="fixture" openworkServerClient={client} surface={surface}
       currentSessionArchive={{ archived: false, toggle: () => archive(main.sessionId, true, workspace.id) }}
-      onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote}
+      onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote} onReturnSideChatToParent={returnToParent}
       resolvePaneRuntime={pane => ({ status: "unavailable", workspaceId: pane.workspaceId, workspaceTitle: workspace.name, message: "Fixture pane" })}
       sidebar={{ ...initial.sidebar, workspaceSessionGroups: inventory, onCreateSplitTaskInWorkspace: createSide }} />;
   }
@@ -338,7 +339,10 @@ test.each([
       await click('[data-workbench-pane-header="secondary"] button', "Side research: Session menu");
       await click('[role=menuitem]', "Move to group", "ArrowRight");
       await click('[role=menuitem]', "Review group");
-      expect(promote).toHaveBeenCalledWith(workspace.id, side.sessionId);
+      expect(promote).toHaveBeenCalledWith(workspace.id, side.sessionId, { showUndo: false });
+      await click(sideButtons, "Side research: Session menu");
+      await click("[role=menuitem]", "Return to Weekly notes");
+      expect(returnToParent).toHaveBeenCalledWith(workspace.id, side.sessionId);
       expect(useSessionManagementStore.getState().groupsByWorkspace[workspace.id]?.assignments[side.sessionId]).toBe("review");
 
       await act(async () => {
