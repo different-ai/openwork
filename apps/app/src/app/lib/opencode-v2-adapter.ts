@@ -2648,7 +2648,7 @@ export function createClientV2(
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
 
-  const clearSessionSideChatOwnership = async (sessionId: string, parentId: string): Promise<void> => {
+  const setSessionSideChatOwnership = async (sessionId: string, parentId: string, owned: boolean): Promise<void> => {
     const path = `/api/session/${encodeURIComponent(sessionId)}`;
     const readMetadata = async () => {
       const response = await request("GET", path);
@@ -2658,14 +2658,24 @@ export function createClientV2(
     };
     const metadata = await readMetadata();
     const link = readSessionLink(metadata[SESSION_LINK_METADATA_KEY]);
-    if (link?.kind !== "side" || link.parentID !== parentId || !link.owned) return;
+    if (link?.kind !== "side" || link.parentID !== parentId) {
+      if (owned) throw new Error("The side chat no longer has that parent.");
+      return;
+    }
+    if (Boolean(link.owned) === owned) return;
     const oldLink = readRecord(metadata, SESSION_LINK_METADATA_KEY) ?? {};
     const { owned: _owned, ...standaloneLink } = oldLink;
-    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: standaloneLink } });
-    if (!saved.response.ok || readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY])?.owned) {
-      throw new Error("Could not sync side chat promotion.");
+    const nextLink = owned ? { ...standaloneLink, kind: "side", parentID: parentId, owned: true } : standaloneLink;
+    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: nextLink } });
+    const verifiedLink = saved.response.ok ? readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY]) : undefined;
+    if (verifiedLink?.kind !== "side" || verifiedLink.parentID !== parentId || Boolean(verifiedLink.owned) !== owned) {
+      throw new Error(owned ? "Could not restore side chat ownership." : "Could not sync side chat promotion.");
     }
   };
+  const clearSessionSideChatOwnership = (sessionId: string, parentId: string): Promise<void> =>
+    setSessionSideChatOwnership(sessionId, parentId, false);
+  const restoreSessionSideChatOwnership = (sessionId: string, parentId: string): Promise<void> =>
+    setSessionSideChatOwnership(sessionId, parentId, true);
 
   const createSession = async (
     parameters: SessionCreateParameters = {},
@@ -3450,6 +3460,7 @@ export function createClientV2(
     sessionLastTurn,
     addSessionNote,
     clearSessionSideChatOwnership,
+    restoreSessionSideChatOwnership,
     listSessionsPage: session.list, listMessagesPage: session.messages,
     listSessionQuestions: (parameters: SessionParameters, options?: RequestOptions) => listQuestions(parameters, options),
     replySessionQuestion: (parameters: SessionParameters & { requestID: string; answers: string[][] }, options?: RequestOptions) =>

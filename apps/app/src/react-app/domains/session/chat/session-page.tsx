@@ -4,7 +4,7 @@ import { isOpencodeConfigErrorMessage } from "@openwork/types/opencode-config-er
 import { childOrigin, prepareChildReturn } from "@/lib/child-navigation";
 import { newSessionDraftOwnerKey } from "./new-session-destination";
 import { canCloseSideChatPane, closeSideChatPane, hasSideChatDraftContent, sidePaneOpenOptions } from "./close-side-chat-pane";
-import type { ParentSideChatIndex } from "../sidebar/parent-side-chats";
+import { returnToParentEligibility, returnToParentMenuProps, type ParentSideChatIndex } from "../sidebar/parent-side-chats";
 import { SessionTitleMenu } from "./session-title-menu";
 import { markFeatureUsed } from "@/app/lib/den";
 import { usePendingConversationStore } from "./pending-conversation-store";
@@ -261,7 +261,8 @@ export type SessionPageProps = {
   parentSideChatIndex?: ParentSideChatIndex;
   sideChatStatusById?: Record<string, string>;
   sideChatCreateDisabledReason?: string;
-  onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
+  onPromoteSideChat?: (workspaceId: string, sessionId: string, options?: { showUndo?: boolean }) => void;
+  onReturnSideChatToParent?: (workspaceId: string, sessionId: string) => void;
   sessionReferenceInventories?: readonly SessionReferenceInventory[];
   createWorkspaceSessionMetadataCallbacks?: (runtime: SessionMetadataRuntime) => SessionMetadataCallbacks;
   isSessionReferenceCurrent?: (reference: SessionReferenceIdentity) => boolean;
@@ -1311,7 +1312,7 @@ export function SessionPage(props: SessionPageProps) {
   const expandSideChat = useCallback((pane: WorkbenchSessionTab) => {
     if (pane.draftDestination) return;
     if (parentSideChatsEnabled) markFeatureUsed("parentSideChats");
-    props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId);
+    props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId, { showUndo: false });
     removeSideChat(pane);
     openSessionTab(pane.workspaceId, pane.sessionId);
   }, [openSessionTab, parentSideChatsEnabled, props.onPromoteSideChat, removeSideChat]);
@@ -1342,21 +1343,26 @@ export function SessionPage(props: SessionPageProps) {
     const isPinned = Boolean(pinnedSessionIds?.includes(pane.sessionId));
     const listed = props.sidebar.workspaceSessionGroups.some(group => group.workspace.id === pane.workspaceId
       && group.sessions.some(session => session.id === pane.sessionId));
+    const paneOwned = props.parentSideChatIndex?.byWorkspace.get(pane.workspaceId);
+    const paneSessions = props.sidebar.workspaceSessionGroups.find(group => group.workspace.id === pane.workspaceId)?.sessions ?? [];
+    const returnEligibility = paneOwned && !archived && !pane.draftDestination
+      ? returnToParentEligibility(paneSessions, pane.sessionId, paneOwned) : null;
     const moveToSidebar = owned ? () => props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId) : undefined;
     const actions = sideChatActionsEnabled && !pane.draftDestination ? buildSessionMenuActions({
       isPinned, isArchived: archived,
       groups: groups?.groups ?? [], assignedGroupId: groups?.assignments[pane.sessionId] ?? null,
       onAssignGroup: groupId => {
-        if (groupId) props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId);
+        if (groupId) props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId, { showUndo: false });
         useSessionManagementStore.getState().assignGroup(pane.workspaceId, pane.sessionId, groupId);
       },
       onCreateGroup: () => openCreateGroupModal(pane.workspaceId),
       onTogglePin: () => {
-        if (!isPinned) props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId);
+        if (!isPinned) props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId, { showUndo: false });
         useSessionManagementStore.getState().togglePin(pane.sessionId);
       },
       onRename: listed && props.onRenameSession ? () => openRenameModal(pane.sessionId, pane.workspaceId) : undefined,
       onMoveToSidebar: moveToSidebar,
+      ...returnToParentMenuProps(returnEligibility, props.onReturnSideChatToParent ? () => props.onReturnSideChatToParent?.(pane.workspaceId, pane.sessionId) : undefined),
       onOpenAsMain: () => expandSideChat(pane),
       onArchive: listed ? archive : undefined,
       onDelete: listed && props.onDeleteSession ? () => openDeleteModal(pane.sessionId, pane.workspaceId) : undefined,
@@ -2038,6 +2044,7 @@ export function SessionPage(props: SessionPageProps) {
           onOpenSideChatAsMain={expandSideChat}
           sideChatCreateDisabledReason={sideChatCreateDisabledReason}
           onPromoteSideChat={props.onPromoteSideChat}
+          onReturnSideChatToParent={props.onReturnSideChatToParent}
           onCloseSidePane={sideChatDraftLifecycle ? closeSplitPane : undefined}
           workspaceSessionGroups={sidebarSessionGroups}
           selectedWorkspaceId={props.sidebar.selectedWorkspaceId}
