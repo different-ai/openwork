@@ -31,17 +31,17 @@ export function WorkbenchPaneHeader(props: {
       data-workbench-pane-header={props.pane}
       data-workbench-pane-workspace-name={props.workspaceTitle}
     >
-      {props.actions ? <div className="flex min-w-0 flex-1 items-center gap-1">
+      {props.actions ? <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         <SessionTitleMenu title={title} sessionId={props.canFind ? props.session.sessionId : null} actions={props.actions}
           leading={<WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} showError />}
           focused={props.focused} onFocus={props.onFocus} />
-        {props.showWorkspace ? <span className="truncate text-xs text-muted-foreground">{props.workspaceTitle}</span> : null}
-      </div> : <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs" onClick={props.onFocus}>
+        {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-xs text-muted-foreground">{props.workspaceTitle}</span> : null}
+      </div> : <button type="button" className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left text-xs" onClick={props.onFocus}>
         {props.pane === "secondary" ? <WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} /> : null}
-        <span className={cn("truncate", props.parentSideChats && (props.focused ? "font-medium text-foreground" : "font-normal text-muted-foreground"))} title={title}>{title}</span>
-        {props.showWorkspace ? <span className="truncate text-muted-foreground">{props.workspaceTitle}</span> : null}
+        <span className={cn("min-w-0 truncate", props.parentSideChats && (props.focused ? "font-medium text-foreground" : "font-normal text-muted-foreground"))} title={title}>{title}</span>
+        {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-muted-foreground">{props.workspaceTitle}</span> : null}
       </button>}
-      {props.pane === "secondary" ? <>
+      {props.pane === "secondary" ? <div className="flex shrink-0 items-center gap-0.5">
         {props.onArchive ? <Button variant="ghost" size="icon-xs" aria-label={t("session_management.archive_session")} title={t("session_management.archive_session")} onClick={props.onArchive}>
           <Archive className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
         </Button> : null}
@@ -52,7 +52,7 @@ export function WorkbenchPaneHeader(props: {
           aria-label={closeLabel} title={closeLabel} onClick={props.onClose}>
           <X className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
         </Button>
-      </> : null}
+      </div> : null}
     </div>
   );
 }
