@@ -30,14 +30,17 @@ export function buildParentSideChats(sessions: readonly SessionListItem[], exclu
   const tree = buildSessionTree(sessions, { standaloneIds });
   const byParent = new Map<string, SessionListItem[]>();
   const parentById = new Map<string, string>();
-  for (const session of sessions) {
-    if (isSessionArchived(session) || session.parentID?.trim()) continue;
+  const links = sessions.flatMap(session => {
+    if (isSessionArchived(session) || session.parentID?.trim() || session.openworkSessionLink?.owned !== true) return [];
     const parent = tree.parentOf(session.id);
-    if (parent?.kind !== "side" || session.openworkSessionLink?.owned !== true || parentById.has(session.id)) continue;
-    parentById.set(session.id, parent.sessionId);
-    const children = byParent.get(parent.sessionId) ?? [];
+    return parent?.kind === "side" ? [{ session, parentId: parent.sessionId, depth: tree.depthOf(session.id) }] : [];
+  });
+  for (const { session, parentId } of links.sort((a, b) => a.depth - b.depth)) {
+    if (parentById.has(parentId) || parentById.has(session.id)) continue;
+    parentById.set(session.id, parentId);
+    const children = byParent.get(parentId) ?? [];
     children.push(session);
-    byParent.set(parent.sessionId, children);
+    byParent.set(parentId, children);
   }
   for (const children of byParent.values()) {
     children.sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0) || a.id.localeCompare(b.id));
@@ -79,9 +82,8 @@ export function parentSideChatKeys(groups: readonly WorkspaceSessionGroup[], exc
   return buildParentSideChatIndex(groups, exclusions).keys;
 }
 
-export function hideParentSideChat(keys: ReadonlySet<string>, workspaceId: string, sessionId: string, selected: { workspaceId: string; sessionId: string | null }) {
-  return !(workspaceId === selected.workspaceId && sessionId === selected.sessionId)
-    && keys.has(workbenchSessionKey({ workspaceId, sessionId }));
+export function hideParentSideChat(keys: ReadonlySet<string>, workspaceId: string, sessionId: string) {
+  return keys.has(workbenchSessionKey({ workspaceId, sessionId }));
 }
 
 export type ReturnToParentEligibility =

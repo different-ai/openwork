@@ -1080,11 +1080,13 @@ export function SessionRoute() {
       action: { label: t("common.undo"), onClick: () => restoreSideChatToParentRef.current(workspaceId, sessionId, { silent: true }) },
     });
   }, [applySideChatPromotion, ownedSideChatsFor, parentSideChatsEnabled, sessionsByWorkspaceIdRef]);
+  const isOwnedSideChat = useCallback((session: { workspaceId: string; sessionId: string }) =>
+    parentSideChatsEnabled && ownedSideChatsFor(session.workspaceId).parentById.has(session.sessionId), [ownedSideChatsFor, parentSideChatsEnabled]);
   const sideChatLinkFor = useCallback((parent: { workspaceId: string; sessionId: string } | null | undefined, workspaceId: string, owned = false): SessionLink | undefined => {
-    if (!parent || parent.workspaceId !== workspaceId) return undefined;
+    if (!parent || parent.workspaceId !== workspaceId || (owned && isOwnedSideChat(parent))) return undefined;
     if (!canLinkSessionTo(sessionsByWorkspaceIdRef.current[workspaceId] ?? [], parent.sessionId)) return undefined;
     return { kind: "side", parentID: parent.sessionId, ...(owned ? { owned: true } : {}) };
-  }, [sessionsByWorkspaceIdRef]);
+  }, [isOwnedSideChat, sessionsByWorkspaceIdRef]);
   const hasPendingSideChatCreation = useCallback((workspaceId: string, parentIds: readonly string[]) =>
     Object.values(usePendingConversationStore.getState().conversations).some(entry =>
       entry.scope === sessionDraftScope && entry.destination.workspaceId === workspaceId && entry.phase !== "persisted"
@@ -3005,20 +3007,23 @@ export function SessionRoute() {
     if (selectedWorkspaceId) handleCreateTaskInWorkspace(selectedWorkspaceId);
   }, [handleCreateTaskInWorkspace, selectedWorkspaceId]);
 
-  const sideChatCreateDisabledReason = sideChatCreationDisabledReason({
-    parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl),
-  });
+  const sideChatCreateDisabledReasonFor = useCallback((parentIsOwnedSideChat: boolean) => sideChatCreationDisabledReason({
+    parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl), parentIsOwnedSideChat,
+  }), [engineRoutingReady, opencodeBaseUrl, parentSideChatsEnabled]);
+  const sideChatCreateDisabledReason = sideChatCreateDisabledReasonFor(Boolean(selectedSessionId
+    && ownedSideChatKeys?.has(workbenchSessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }))));
   const canStartParentSideChat = useCallback((parent: { workspaceId: string; sessionId: string }) => {
+    const disabledReason = sideChatCreateDisabledReasonFor(isOwnedSideChat(parent));
+    if (disabledReason) {
+      toast.error(disabledReason);
+      return false;
+    }
     if (!sideChatLinkFor(parent, parent.workspaceId) || !opencodeBaseUrl || sessionWorkHeld(opencodeBaseUrl, parent.sessionId)) {
       toast.error(t("session_management.side_chat_parent_unavailable"));
       return false;
     }
-    if (sideChatCreateDisabledReason) {
-      toast.error(sideChatCreateDisabledReason);
-      return false;
-    }
     return true;
-  }, [opencodeBaseUrl, sideChatCreateDisabledReason, sideChatLinkFor]);
+  }, [isOwnedSideChat, opencodeBaseUrl, sideChatCreateDisabledReasonFor, sideChatLinkFor]);
 
   const handleCreateSplitTaskInWorkspace = useCallback(
     (_workspaceId: string, additionalPane?: boolean) => {
@@ -4461,6 +4466,7 @@ export function SessionRoute() {
             if (!currentWorkspace) throw new Error("Workspace is unavailable. Try again.");
             const workspaceEndpoint = endpointForWorkspace(currentWorkspace);
             if (!workspaceEndpoint?.token) throw new Error("Workspace is disconnected. Reconnect and try again.");
+            if (destination.parent && isOwnedSideChat(destination.parent)) throw new Error(t("session_management.side_chat_needs_top_level_parent"));
             const link = sideChatLinkFor(destination.parent, workspaceId, parentSideChatsEnabled && !destination.groupId);
             if (parentSideChatsEnabled && destination.parent && !link) throw new Error(t("session_management.side_chat_parent_unavailable"));
             return createRouteSessionOnEngine(workspaceEndpoint, currentWorkspace.path?.trim() || undefined, link, {

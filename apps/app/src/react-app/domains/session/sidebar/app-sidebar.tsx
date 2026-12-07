@@ -807,12 +807,16 @@ export function AppSidebar(props: AppSidebarProps) {
     const children = parentSideChatIndex?.byWorkspace.get(workspaceId)?.childrenOf(parentId) ?? [];
     return hiddenSessionIds?.size ? children.filter((child) => !hiddenSessionIds.has(child.id)) : children;
   }, [hiddenSessionIds, parentSideChatIndex]);
+  const selectedChildOf = (workspaceId: string, parentId: string) => props.selectedWorkspaceId === workspaceId
+    ? childrenOf(workspaceId, parentId).find(child => child.id === props.selectedSessionId)?.id : undefined;
   const isExpandedByDefault = (workspaceId: string, parentId: string) =>
-    props.selectedWorkspaceId === workspaceId && props.selectedSessionId === parentId
-      && (childrenOf(workspaceId, parentId).some(child => openSideChatPanes?.has(workbenchSessionKey({ workspaceId, sessionId: child.id })))
-        || Array.from(openSideChatPanes?.values() ?? []).some(pane => isSameWorkbenchSession(pane.draftDestination?.parent, { workspaceId, sessionId: parentId })));
+    Boolean(selectedChildOf(workspaceId, parentId))
+      || (props.selectedWorkspaceId === workspaceId && props.selectedSessionId === parentId
+        && (childrenOf(workspaceId, parentId).some(child => openSideChatPanes?.has(workbenchSessionKey({ workspaceId, sessionId: child.id })))
+          || Array.from(openSideChatPanes?.values() ?? []).some(pane => isSameWorkbenchSession(pane.draftDestination?.parent, { workspaceId, sessionId: parentId }))));
+  const expansionKey = (workspaceId: string, parentId: string) => JSON.stringify([workspaceId, parentId, selectedChildOf(workspaceId, parentId) ?? null]);
   const isSideChatExpanded = (workspaceId: string, parentId: string) =>
-    sideChatExpansion.get(workbenchSessionKey({ workspaceId, sessionId: parentId })) ?? isExpandedByDefault(workspaceId, parentId);
+    sideChatExpansion.get(expansionKey(workspaceId, parentId)) ?? isExpandedByDefault(workspaceId, parentId);
   const returnToParentEligibilityFor = React.useCallback((workspaceId: string, sessionId: string) => {
     const owned = parentSideChatIndex?.byWorkspace.get(workspaceId);
     if (!owned) return null;
@@ -823,7 +827,7 @@ export function AppSidebar(props: AppSidebarProps) {
     childrenOf,
     isExpanded: isSideChatExpanded,
     toggle: (workspaceId, parentId) => {
-      const key = workbenchSessionKey({ workspaceId, sessionId: parentId });
+      const key = expansionKey(workspaceId, parentId);
       const expandedByDefault = isExpandedByDefault(workspaceId, parentId);
       setSideChatExpansion((current) => new Map(current).set(key, !(current.get(key) ?? expandedByDefault)));
     },
@@ -835,10 +839,9 @@ export function AppSidebar(props: AppSidebarProps) {
   const visibleWorkspaceGroups = React.useMemo(() => {
     const keys = parentSideChatKeys;
     if (!keys?.size) return props.workspaceSessionGroups;
-    const selected = { workspaceId: props.selectedWorkspaceId, sessionId: props.selectedSessionId };
     return props.workspaceSessionGroups.map((group) => ({ ...group, sessions: group.sessions.filter((session) =>
-      !hideParentSideChat(keys, group.workspace.id, session.id, selected)) }));
-  }, [parentSideChatKeys, props.selectedSessionId, props.selectedWorkspaceId, props.workspaceSessionGroups]);
+      !hideParentSideChat(keys, group.workspace.id, session.id)) }));
+  }, [parentSideChatKeys, props.workspaceSessionGroups]);
 
   const archivedSessionKeys = React.useMemo(() => new Set(props.workspaceSessionGroups.flatMap((group) =>
     group.sessions.filter(isSessionArchived).map((session) => sessionSelectionKey({ workspaceId: group.workspace.id, sessionId: session.id })))),
@@ -909,7 +912,6 @@ export function AppSidebar(props: AppSidebarProps) {
     enabled: sidebarView === "feed",
     statusById: props.sessionStatusById,
     selectedSessionId: props.selectedSessionId,
-    selectedWorkspaceId: props.selectedWorkspaceId,
     sideChatActionsEnabled: props.sideChatActionsEnabled,
     parentSideChatKeys,
     sideChatErrorParentIds: props.sideChatErrorParentIds,
@@ -1245,11 +1247,10 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, selectedWorkspaceId, parentSideChatKeys, sideChatActionsEnabled, sideChatErrorParentIds }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, selectedSessionId, parentSideChatKeys, sideChatActionsEnabled, sideChatErrorParentIds }: {
   sideChatErrorParentIds?: ReadonlySet<string>;
   sideChatActionsEnabled?: boolean;
   parentSideChatKeys?: ReadonlySet<string>;
-  selectedWorkspaceId: string;
   enabled: boolean;
   statusById: Record<string, string> | undefined;
   selectedSessionId: string | null;
@@ -1275,14 +1276,13 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, statusById, 
     parentSideChatKeys,
     sideChatActionsEnabled,
     sideChatErrorParentIds,
-    selectedWorkspaceId,
     selectedSessionId,
     unreadIds: new Set(unreadIdList),
     workedAtById,
     placementById,
     statusById,
     now,
-  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, selectedWorkspaceId, sideChatActionsEnabled, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
+  }), [attachedSideChatKeys, enabled, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatActionsEnabled, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -2449,7 +2449,8 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connect
     disclosure.onOpen(workspaceId, parentId, session, additionalPane);
   };
   const canArchive = Boolean(ctx.onArchiveSession) && !ctx.archiveDisabledReason;
-  const isActive = Boolean(pane);
+  const isSelectedFullScreen = ctx.selectedWorkspaceId === workspaceId && ctx.selectedSessionId === session.id;
+  const isActive = Boolean(pane || isSelectedFullScreen);
   const actions = buildOwnedSideChatMenuActions({
     onOpenAdditionalPane: canOpenAdditional ? () => open(true) : undefined,
     onCloseSidePane: pane && ctx.onCloseSidePane ? () => ctx.onCloseSidePane?.(pane) : undefined,
