@@ -132,7 +132,19 @@ Open a team (or **Everyone**) to manage it. Which tabs you see depends on your p
 
 ### Manage teams with SCIM Groups
 
-Organizations using SCIM can open **Settings › Auth & Security › User provisioning (SCIM)** (older versions: **Settings › SCIM**) and enable **Create teams from SCIM groups**. OpenWork then creates a team for each provisioned Group and keeps its membership synchronized from the identity provider. These teams are labeled **Managed by SCIM** and must be changed in the identity provider; manually created teams and memberships remain independent.
+Organizations using SCIM can open **Settings › Auth & Security › User provisioning (SCIM)** (older versions: **Settings › SCIM**) and enable **Create teams from SCIM groups**. OpenWork then creates a team for each provisioned Group and keeps its membership synchronized from the identity provider. These teams are labeled **Managed by SCIM** and must be changed in the identity provider; manually created teams and memberships remain independent unless you link them as described below.
+
+#### Link existing teams to SCIM Groups
+
+If you created or imported teams and their roles before connecting your identity provider, you can link each one to its matching Group instead of getting a second team. The Group's members then receive the existing team's roles and access.
+
+1. Keep **Create teams from SCIM groups** off.
+2. Push the Groups from your identity provider.
+3. In **Settings › Auth & Security › User provisioning (SCIM)**, select **Refresh groups**.
+4. Under **Link existing teams**, check each team you want to link.
+5. Select **Enable team sync**. OpenWork may ask you to sign in again first.
+
+A team appears under **Link existing teams** only when its name exactly matches one pushed Group, it has no members, and it is not already linked to a Group. Groups you don't link get a new team. If a new team's name is already taken, OpenWork adds a suffix to it. Linking requires permission to manage teams, and only the owner or an Admin can link a team that grants organization `Admin`. If the Groups or teams changed after you loaded the page, OpenWork asks you to refresh **User provisioning** and review the links again. The audit log records whether each Group was linked to an existing team or got a new one.
 
 To connect an identity provider, follow
 [Okta SCIM provisioning](/cloud/scim-okta) or
