@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, Columns2, FolderPlus, Maximize2, PanelLeft, Pe
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
+import { isMacPlatform } from "@/app/utils";
 
 export type SessionActionTarget = { workspaceId: string; sessionId: string; title: string };
 
@@ -41,6 +42,13 @@ export function buildMoveToSidebarAction(onSelect: () => void): MenuAction {
   return { type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />, onSelect };
 }
 
+export function buildOpenAdditionalPaneAction(onSelect: () => void): MenuAction {
+  return {
+    type: "item", id: "open-additional-pane", label: t("session_management.open_in_additional_pane"),
+    icon: <Columns2 className="size-4" />, shortcutHint: isMacPlatform() ? "⌥" : "Alt", onSelect,
+  };
+}
+
 export function buildSessionMenuActions(options: GroupActionsOptions & {
   isPinned: boolean;
   isArchived: boolean;
@@ -48,6 +56,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   onStartSideChat?: () => void;
   startSideChatDisabledReason?: string;
   onOpenSplit?: () => void;
+  onOpenAdditionalPane?: () => void;
   onCloseSplit?: () => void;
   onMoveToSidebar?: () => void;
   onOpenAsMain?: () => void;
@@ -68,6 +77,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
     type: "item", id: "open-split", label: t("session_management.open_in_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-open-split": true }, onSelect: options.onOpenSplit,
   });
+  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
   if (options.onCloseSplit) actions.push({
     type: "item", id: "close-split", label: t("session_management.close_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-close-split": true }, onSelect: options.onCloseSplit,

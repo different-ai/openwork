@@ -6,7 +6,7 @@ import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domain
 import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
 import { sideChatCreationDisabledReason } from "@/react-app/domains/session/chat/side-chat-creation";
 import { getSessionDraft, clearSessionDraft } from "@/react-app/domains/session/sync/draft-store";
-import { canCloseSideChatPane, closeSideChatPane } from "@/react-app/domains/session/chat/close-side-chat-pane";
+import { canCloseSideChatPane, closeSideChatPane, sidePaneOpenOptions } from "@/react-app/domains/session/chat/close-side-chat-pane";
 import { acknowledgePendingSession, beginPendingConversation, bindPendingConversationWorkspace, createPendingConversation, ensurePendingConversationGroup, pendingConversationAutoSendPayload, pendingConversationForRoute, publishPendingSideChat, usePendingConversationStore, withPendingSessionPublication, type PendingConversation } from "@/react-app/domains/session/chat/pending-conversation-store";
 import { PendingConversationView } from "@/react-app/domains/session/chat/pending-conversation";
 import { assignNewSessionGroup } from "@/react-app/domains/session/sidebar/session-management-store";
@@ -972,6 +972,9 @@ export function SessionRoute() {
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
   const parentSideChatsEnabled = useDesktopFeature("parentSideChats");
   const sideChatActionsEnabled = useDesktopFeature("sideChatActions");
+  const singleSlotSidePaneEnabled = useDesktopFeature("singleSlotSidePane");
+  const openSidePaneOptions = useCallback((additionalPane = false) =>
+    sidePaneOpenOptions(singleSlotSidePaneEnabled, sessionDraftScope, additionalPane), [singleSlotSidePaneEnabled, sessionDraftScope]);
   const sideChatDraftLifecycle = parentSideChatsEnabled || sideChatActionsEnabled;
   const promotedSideChats = sessionManagementStore(state => parentSideChatsEnabled ? state.promotedSideChatIdsByWorkspace : undefined);
   const sideChatPinnedIds = sessionManagementStore(state => parentSideChatsEnabled ? state.pinnedIds : undefined);
@@ -2512,7 +2515,7 @@ export function SessionRoute() {
           workbench.openTab(tab);
           const sourceIsSideChat = Object.values(workbench.sideChats).flat().some((chat) => isSameWorkbenchSession(chat, sourceTab));
           if (sourceIsSideChat) useWorkbenchStore.getState().replaceSideChat(sourceTab, tab);
-          else useWorkbenchStore.getState().setSideChat(destination.parent, tab);
+          else useWorkbenchStore.getState().openSideChatForOwner(destination.parent, tab, openSidePaneOptions());
           useWorkbenchStore.getState().closeTab(sourceTab);
         } else {
           openNewSessionDraft(destination, navigate);
@@ -2595,6 +2598,7 @@ export function SessionRoute() {
     resolveModelAvailability,
     modelPicker,
     opencodeClient,
+    openSidePaneOptions,
     openWorkModelsEntitled,
     openWorkModelsSyncing,
     pickerFallbackOptions,
@@ -2797,10 +2801,8 @@ export function SessionRoute() {
           title: session.title,
         };
         const workbench = useWorkbenchStore.getState();
-        workbench.openTab(tab);
-        if (sideChatOwner) {
-          workbench.setSideChat(sideChatOwner, tab);
-        }
+        if (sideChatOwner) workbench.openSideChatForOwner(sideChatOwner, tab, openSidePaneOptions());
+        else workbench.openTab(tab);
       }
       return session.id;
     } catch (error) {
@@ -2849,7 +2851,7 @@ export function SessionRoute() {
       }
       return null;
     }
-  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
+  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, openSidePaneOptions, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
 
   const handleCreateTaskInWorkspace = useCallback((workspaceId: string) => {
     openNewSessionDraft({ workspaceId }, navigate);
@@ -2934,7 +2936,7 @@ export function SessionRoute() {
   }, [opencodeBaseUrl, sideChatCreateDisabledReason, sideChatLinkFor]);
 
   const handleCreateSplitTaskInWorkspace = useCallback(
-    (_workspaceId: string) => {
+    (_workspaceId: string, additionalPane?: boolean) => {
       const parent = useWorkbenchStore.getState().primary;
       if (parent) {
         const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[parent.workspaceId]?.assignments[parent.sessionId];
@@ -2943,11 +2945,11 @@ export function SessionRoute() {
           markFeatureUsed("parentSideChats");
         }
         if (sideChatActionsEnabled) markFeatureUsed("sideChatActions");
-        openNewSessionDraft({ workspaceId: parent.workspaceId, groupId, parent }, navigate);
+        openNewSessionDraft({ workspaceId: parent.workspaceId, groupId, parent }, navigate, openSidePaneOptions(additionalPane));
         focusPromptSoon();
       }
     },
-    [canStartParentSideChat, navigate, parentSideChatsEnabled, sideChatActionsEnabled],
+    [canStartParentSideChat, navigate, openSidePaneOptions, parentSideChatsEnabled, sideChatActionsEnabled],
   );
 
   const handleStartSideChatWithQuote = useCallback((text: string) => {
@@ -2980,11 +2982,10 @@ export function SessionRoute() {
       saveSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination), { text: persistableComposerDraftText(draft), mode: "prompt" });
       composer.setDraft(ownerKey, draft);
       const tab = { workspaceId: parent.workspaceId, workspaceTitle: parent.workspaceTitle, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
-      workbench.openTab(tab);
-      workbench.setSideChat(parent, tab);
+      workbench.openSideChatForOwner(parent, tab, openSidePaneOptions());
     }
     focusPromptSoon();
-  }, [canStartParentSideChat, parentSideChatsEnabled, sessionDraftScope, sideChatActionsEnabled, sideChatDraftLifecycle, sideQuestionsEnabled]);
+  }, [canStartParentSideChat, openSidePaneOptions, parentSideChatsEnabled, sessionDraftScope, sideChatActionsEnabled, sideChatDraftLifecycle, sideQuestionsEnabled]);
 
   const sessionTabNavRef = useRef<{
     options: OpenSessionTab[];
@@ -4102,6 +4103,7 @@ export function SessionRoute() {
       currentSessionArchive={currentSessionArchive}
       currentSessionMenuActions={currentSessionMenuActions}
       sideChatActionsEnabled={sideChatActionsEnabled}
+      singleSlotSidePaneEnabled={singleSlotSidePaneEnabled}
       parentSideChatKeys={ownedSideChatKeys}
       sideChatCreateDisabledReason={sideChatCreateDisabledReason}
       archiveGuardOpen={archiveGuardOpen}
@@ -4337,8 +4339,8 @@ export function SessionRoute() {
           openNewSessionDraft({ workspaceId, groupId }, navigate);
           focusPromptSoon();
         },
-        onCreateSplitTaskInWorkspace: (workspaceId) => {
-          void handleCreateSplitTaskInWorkspace(workspaceId);
+        onCreateSplitTaskInWorkspace: (workspaceId, additionalPane) => {
+          void handleCreateSplitTaskInWorkspace(workspaceId, additionalPane);
         },
         onCreateTaskWithPrompt: async (
           workspaceId,
@@ -4357,8 +4359,7 @@ export function SessionRoute() {
           if (destination.parent) {
             const workbench = useWorkbenchStore.getState();
             const tab = { workspaceId, sessionId: newSessionDraftSlot(destination), title: prompt.trim() || "New session", draftDestination: destination, pendingConversationId: pending.id };
-            workbench.openTab(tab);
-            workbench.setSideChat(destination.parent, tab);
+            workbench.openSideChatForOwner(destination.parent, tab, openSidePaneOptions());
           } else {
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (destination.groupId) query.set("draftGroup", destination.groupId);
@@ -4524,8 +4525,7 @@ export function SessionRoute() {
           workspaceTitle: option?.workspaceTitle ?? workspaceId,
         };
         const workbench = useWorkbenchStore.getState();
-        workbench.openTab(tab);
-        workbench.setSplit(tab);
+        if (workbench.primary) workbench.openSideChatForOwner(workbench.primary, tab, openSidePaneOptions());
       }}
       onOpenSettings={(route) => handleOpenSettings(route ?? "/settings/general")}
       onOpenExtensions={(section) => handleOpenExtensions(section)}

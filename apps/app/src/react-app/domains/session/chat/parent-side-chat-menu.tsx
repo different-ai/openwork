@@ -17,8 +17,8 @@ type Props = {
   createDisabledReason?: string;
   archiveGuardOpen?: boolean;
   onUse: () => void;
-  onOpen: (chat: ParentSideChatRow) => void;
-  onCreate: () => void;
+  onOpen: (chat: ParentSideChatRow, additionalPane?: boolean) => void;
+  onCreate: (additionalPane?: boolean) => void;
   onArchive?: (id: string) => void;
   onDiscard?: (id: string) => void;
 };
@@ -29,7 +29,7 @@ export function ParentSideChatMenu(props: Props) {
   return <Tooltip>
     <TooltipTrigger render={<span className="hidden lg:inline-flex" tabIndex={props.createDisabledReason ? 0 : undefined} />}>
       <Button variant="ghost" size="icon-sm" className="rounded-xl text-gray-10 hover:bg-muted hover:text-foreground"
-        aria-label={label} data-parent-side-chat-menu="empty" disabled={Boolean(props.createDisabledReason)} onClick={props.onCreate}>
+        aria-label={label} data-parent-side-chat-menu="empty" disabled={Boolean(props.createDisabledReason)} onClick={event => props.onCreate(event.altKey)}>
         <Columns2 size={16} strokeWidth={1.5} />
       </Button>
     </TooltipTrigger>
@@ -97,7 +97,7 @@ function CountedSideChats({ chats, openIds, statuses, createDisabledReason, arch
           return <div key={chat.id} role="listitem" data-side-chat-row={chat.id}
             className={cn("group/row flex h-9 items-center rounded-lg hover:bg-gray-3 focus-within:bg-gray-3", inSplit && "bg-gray-3/65")}>
             <Button variant="ghost" size="sm" data-side-chat-row-select aria-label={[title, attention, inSplit ? t("session_management.side_chat_status_open") : undefined].filter(Boolean).join(", ")}
-              className="h-full min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 text-left hover:bg-transparent" onClick={() => { setOpen(false); onOpen(chat); }}>
+              className="h-full min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 text-left hover:bg-transparent" onClick={event => { setOpen(false); if (event.altKey) onOpen(chat, true); else onOpen(chat); }}>
               <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
                 {status === "waiting" ? <span className="size-2 rounded-full bg-warning" /> : status === "working" ? <DotMatrixLoader className="size-3.5" label={t("session_management.side_chat_status_working")} />
                   : status === "error" ? <span className="size-1.5 rounded-full bg-destructive" /> : null}
@@ -120,7 +120,7 @@ function CountedSideChats({ chats, openIds, statuses, createDisabledReason, arch
       </div>
       <div className="shrink-0 border-t border-gray-3 p-1.5" title={createDisabledReason}>
         <Button variant="ghost" size="sm" data-side-chat-new disabled={Boolean(createDisabledReason)}
-          className="h-8 w-full justify-start rounded-lg px-2 text-[13px] font-medium" onClick={() => { setOpen(false); onCreate(); }}>
+          className="h-8 w-full justify-start rounded-lg px-2 text-[13px] font-medium" onClick={event => { setOpen(false); onCreate(event.altKey); }}>
           <Plus size={16} strokeWidth={1.5} />{t("session_management.new_side_chat")}
         </Button>
       </div>
