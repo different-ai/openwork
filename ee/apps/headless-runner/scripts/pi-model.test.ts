@@ -17,8 +17,8 @@ import { z } from "zod"
 import { anthropicModel, ModelError, openAIModel, openAIResponsesModel, type ModelClient, type ModelStep } from "../src/model.js"
 import { PI_PROVIDER, type PiModelCall, type PiModelFailure, type PiModelsInput } from "../src/pi/contract.js"
 import { createPiModels, PI_MODEL_RETRY } from "../src/pi/model.js"
-import { answerChunks, parameters, paths, promptMarker, protocols, toolMarker, toolName, type Protocol } from "./pi-spike/providers/fixtures.js"
-import { checker, scanAfterCheckpoint, scanDatabase } from "./pi-spike/providers/scan.js"
+import { answerChunks, parameters, paths, promptMarker, protocols, toolMarker, toolName, type Protocol } from "./fixtures/pi-gateway.js"
+import { checker, scanAfterCheckpoint, scanDatabase } from "./fixtures/pi-secret-scan.js"
 
 type ChordContext = Parameters<typeof Harness.open>[2]
 const chordPackageSchema = z.object({ exports: z.object({ "./context": z.object({ import: z.string() }) }) })
@@ -479,7 +479,7 @@ for (const protocol of protocols) {
 }
 
 test("Pi SQLite never stores the gateway keys, endpoint, headers or actual model aliases", { timeout: 8_000 }, async () => {
-  const base = join(tmpdir(), "opencode", "pi-spike", "pi-model")
+  const base = join(tmpdir(), "opencode", "headless-runner", "pi-model")
   await mkdir(base, { recursive: true })
   const directory = await mkdtemp(join(base, "test-"))
   try {

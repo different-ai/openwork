@@ -408,7 +408,7 @@ test("reinstallation uses the new MCP getter and file-backed Pi storage never co
   t.after(() => old.close())
   const replacement = await second.connect(token2)
   t.after(() => replacement.close())
-  const prefix = join(tmpdir(), "opencode", "pi-spike", "tools", "test-")
+  const prefix = join(tmpdir(), "opencode", "headless-runner", "pi-tools", "test-")
   await mkdir(dirname(prefix), { recursive: true })
   const directory = await mkdtemp(prefix)
   t.after(() => rm(directory, { recursive: true, force: true }))
