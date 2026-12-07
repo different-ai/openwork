@@ -159,7 +159,7 @@ import { ReactSessionRuntime } from "@/react-app/domains/session/sync/runtime-sy
 import { carryDraftBrowser } from "@/react-app/domains/session/panel/use-browser-presentation";
 import { createSessionChildIdsSelector, useSessionActivityStore, type SessionWaitingKind } from "@/react-app/domains/session/status/session-activity-store";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
-import { buildParentSideChats, parentSideChatKeys, rollUpParentSideChatAttention, sideChatExclusionsFor } from "@/react-app/domains/session/sidebar/parent-side-chats";
+import { buildParentSideChatIndex, buildParentSideChats, rollUpParentSideChatAttention, sideChatExclusionsFor } from "@/react-app/domains/session/sidebar/parent-side-chats";
 import { canLinkSessionTo } from "@/react-app/domains/session/sidebar/session-tree";
 import { SessionReportBridge } from "@/react-app/domains/session/links/session-report-bridge";
 import type { SessionLink } from "@openwork/types/session-link";
@@ -981,8 +981,9 @@ export function SessionRoute() {
   const sideChatGroups = sessionManagementStore(state => parentSideChatsEnabled ? state.groupsByWorkspace : undefined);
   const sideChatExclusions = useMemo(() => ({ promoted: promotedSideChats, pinned: sideChatPinnedIds, groups: sideChatGroups }),
     [promotedSideChats, sideChatPinnedIds, sideChatGroups]);
-  const ownedSideChatKeys = useMemo(() => parentSideChatsEnabled ? parentSideChatKeys(workspaceSessionGroups, sideChatExclusions) : undefined,
+  const parentSideChatIndex = useMemo(() => parentSideChatsEnabled ? buildParentSideChatIndex(workspaceSessionGroups, sideChatExclusions) : undefined,
     [parentSideChatsEnabled, sideChatExclusions, workspaceSessionGroups]);
+  const ownedSideChatKeys = parentSideChatIndex?.keys;
   const ownedSideChatsFor = useCallback((workspaceId: string) => {
     const state = sessionManagementStore.getState();
     return buildParentSideChats(sessionsByWorkspaceIdRef.current[workspaceId] ?? [], sideChatExclusionsFor(workspaceId, {
@@ -3253,7 +3254,7 @@ export function SessionRoute() {
     modelPicker.setOpen(true);
   }, [selectedSessionId]);
 
-  const { archiveSession, archiveSessionInWorkspace, archiveSessionsInWorkspaces, archiveDialog, archiveGuardOpen } = useSessionArchive({
+  const { archiveSession, archiveSessionInWorkspace, archiveSessionsInWorkspaces, archiveDialog } = useSessionArchive({
     workspaces,
     sessionsByWorkspaceId,
     endpointForSessionWorkspace,
@@ -4104,9 +4105,9 @@ export function SessionRoute() {
       currentSessionMenuActions={currentSessionMenuActions}
       sideChatActionsEnabled={sideChatActionsEnabled}
       singleSlotSidePaneEnabled={singleSlotSidePaneEnabled}
-      parentSideChatKeys={ownedSideChatKeys}
+      parentSideChatIndex={parentSideChatIndex}
+      sideChatStatusById={unrolledSidebarAttention.statusById}
       sideChatCreateDisabledReason={sideChatCreateDisabledReason}
-      archiveGuardOpen={archiveGuardOpen}
       onPromoteSideChat={promoteSideChat}
       sessionReferenceInventories={sessionReferenceInventories}
       createWorkspaceSessionMetadataCallbacks={createWorkspaceSessionMetadataCallbacks}

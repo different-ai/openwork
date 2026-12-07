@@ -76,7 +76,8 @@ import {
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { ActionMenuItems } from "@/components/ui/action-menu-items";
 import type { MenuAction } from "@/components/ui/action-menu-model";
-import { buildSelectedSessionsMenuActions, buildSessionMenuActions } from "./session-menu-actions";
+import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
+import { buildOwnedSideChatMenuActions, buildSelectedSessionsMenuActions, buildSessionMenuActions } from "./session-menu-actions";
 import { sessionSelectionKey, useSessionSelectionStore, visibleSessionRowOrder, type SessionSelectionRef } from "./session-selection-store";
 import {
   DropdownMenu,
@@ -152,7 +153,7 @@ import {
   type SidebarView,
 } from "./session-management-store";
 import { sessionLastActivityAt, useActivityNow } from "./session-activity";
-import { buildSessionFeed, feedKeyBetween, type FeedEntry, type FeedSection, type SessionFeed } from "./session-feed";
+import { buildSessionFeed, feedKeyBetween, flattenVisibleFeedRows, type FeedEntry, type FeedSection, type SessionFeed } from "./session-feed";
 import { cn } from "@/lib/utils";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus, type SessionWaitingKind } from "../status/session-activity-store";
 import { SessionDotMatrixLoader } from "./session-dot-matrix-loader";
@@ -165,9 +166,9 @@ import {
 } from "./sidebar-lanes";
 import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { sidePaneOpenOptions } from "../chat/close-side-chat-pane";
-import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "../chat/workbench-store";
+import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf, type WorkbenchSessionTab } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
-import { hideParentSideChat } from "./parent-side-chats";
+import { hideParentSideChat, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -553,6 +554,15 @@ function SessionSelectionBar() {
 
 function SessionRowMenu({ className, sessionId, workspaceId, sessionTitle, workspaceTitle, isPinned, isArchived }: SessionRowMenuProps) {
   const actions = useSessionMenuActions({ sessionId, workspaceId, sessionTitle, workspaceTitle, isPinned, isArchived });
+  return <SessionActionsDropdown actions={actions} sessionId={sessionId} className={className} />;
+}
+
+function SessionActionsDropdown({ actions, sessionId, className, compact }: {
+  actions: MenuAction[];
+  sessionId: string;
+  className?: string;
+  compact?: boolean;
+}) {
   if (!useCanManageSession()) return null;
 
   return (
@@ -576,7 +586,7 @@ function SessionRowMenu({ className, sessionId, workspaceId, sessionTitle, works
       >
         <MoreHorizontal className="size-3.5" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="bottom" sideOffset={4} className="w-56">
+      <DropdownMenuContent align="end" side="bottom" sideOffset={4} className={cn("w-56", compact && COMPACT_MENU_CONTENT_CLASS)}>
         <ActionMenuItems actions={actions} variant="dropdown" />
       </DropdownMenuContent>
     </DropdownMenu>
@@ -668,7 +678,12 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
 export type AppSidebarProps = {
   sideChatActionsEnabled?: boolean;
   singleSlotSidePaneEnabled?: boolean;
-  parentSideChatKeys?: ReadonlySet<string>;
+  parentSideChatIndex?: ParentSideChatIndex;
+  hiddenSessionIds?: ReadonlySet<string>;
+  openSideChatPanes?: ReadonlyMap<string, WorkbenchSessionTab>;
+  sideChatStatusById?: SidebarContextValue["sideChatStatusById"];
+  onOpenSideChat?: NonNullable<SidebarContextValue["sideChatDisclosure"]>["onOpen"];
+  onOpenSideChatAsMain?: NonNullable<SidebarContextValue["sideChatDisclosure"]>["onOpenAsMain"];
   onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
   onCloseSidePane?: SidebarContextValue["onCloseSidePane"];
   draftScope?: string | null;
@@ -784,13 +799,39 @@ export function AppSidebar(props: AppSidebarProps) {
 
   const pinnedIds = useSessionManagementStore((state) => state.pinnedIds);
 
+  const { parentSideChatIndex, hiddenSessionIds, openSideChatPanes, onOpenSideChat, onOpenSideChatAsMain } = props;
+  const parentSideChatKeys = parentSideChatIndex?.keys;
+  const [sideChatExpansion, setSideChatExpansion] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const childrenOf = React.useCallback((workspaceId: string, parentId: string) => {
+    const children = parentSideChatIndex?.byWorkspace.get(workspaceId)?.childrenOf(parentId) ?? [];
+    return hiddenSessionIds?.size ? children.filter((child) => !hiddenSessionIds.has(child.id)) : children;
+  }, [hiddenSessionIds, parentSideChatIndex]);
+  const isExpandedByDefault = (workspaceId: string, parentId: string) =>
+    props.selectedWorkspaceId === workspaceId && props.selectedSessionId === parentId
+      && (childrenOf(workspaceId, parentId).some(child => openSideChatPanes?.has(workbenchSessionKey({ workspaceId, sessionId: child.id })))
+        || Array.from(openSideChatPanes?.values() ?? []).some(pane => isSameWorkbenchSession(pane.draftDestination?.parent, { workspaceId, sessionId: parentId })));
+  const isSideChatExpanded = (workspaceId: string, parentId: string) =>
+    sideChatExpansion.get(workbenchSessionKey({ workspaceId, sessionId: parentId })) ?? isExpandedByDefault(workspaceId, parentId);
+  const sideChatDisclosure: SidebarContextValue["sideChatDisclosure"] = parentSideChatIndex && openSideChatPanes && onOpenSideChat && onOpenSideChatAsMain ? {
+    childrenOf,
+    isExpanded: isSideChatExpanded,
+    toggle: (workspaceId, parentId) => {
+      const key = workbenchSessionKey({ workspaceId, sessionId: parentId });
+      const expandedByDefault = isExpandedByDefault(workspaceId, parentId);
+      setSideChatExpansion((current) => new Map(current).set(key, !(current.get(key) ?? expandedByDefault)));
+    },
+    openPanes: openSideChatPanes,
+    onOpen: onOpenSideChat,
+    onOpenAsMain: onOpenSideChatAsMain,
+  } : undefined;
+
   const visibleWorkspaceGroups = React.useMemo(() => {
-    const keys = props.parentSideChatKeys;
+    const keys = parentSideChatKeys;
     if (!keys?.size) return props.workspaceSessionGroups;
     const selected = { workspaceId: props.selectedWorkspaceId, sessionId: props.selectedSessionId };
     return props.workspaceSessionGroups.map((group) => ({ ...group, sessions: group.sessions.filter((session) =>
       !hideParentSideChat(keys, group.workspace.id, session.id, selected)) }));
-  }, [props.parentSideChatKeys, props.selectedSessionId, props.selectedWorkspaceId, props.workspaceSessionGroups]);
+  }, [parentSideChatKeys, props.selectedSessionId, props.selectedWorkspaceId, props.workspaceSessionGroups]);
 
   const archivedSessionKeys = React.useMemo(() => new Set(props.workspaceSessionGroups.flatMap((group) =>
     group.sessions.filter(isSessionArchived).map((session) => sessionSelectionKey({ workspaceId: group.workspace.id, sessionId: session.id })))),
@@ -802,7 +843,9 @@ export function AppSidebar(props: AppSidebarProps) {
 
   const contextValue: SidebarContextValue = {
     draftScope: props.draftScope,
-    parentSideChats: props.parentSideChatKeys !== undefined,
+    parentSideChats: parentSideChatIndex !== undefined,
+    sideChatDisclosure,
+    sideChatStatusById: props.sideChatStatusById,
     sideChatActionsEnabled: props.sideChatActionsEnabled,
     singleSlotSidePaneEnabled: props.singleSlotSidePaneEnabled,
     onPromoteSideChat: props.onPromoteSideChat,
@@ -859,7 +902,7 @@ export function AppSidebar(props: AppSidebarProps) {
     selectedSessionId: props.selectedSessionId,
     selectedWorkspaceId: props.selectedWorkspaceId,
     sideChatActionsEnabled: props.sideChatActionsEnabled,
-    parentSideChatKeys: props.parentSideChatKeys,
+    parentSideChatKeys,
     sideChatErrorParentIds: props.sideChatErrorParentIds,
   });
   const feedView = feed !== null;
@@ -1244,24 +1287,31 @@ function useFeedSubtitle() {
   }, [groupsByWorkspace]);
 }
 
-function FeedSessionRow({ entry, subtitleFor, draggable = false }: {
+function FeedSessionRow({ entry, subtitleFor, draggable = false, virtualized = false }: {
   entry: FeedEntry;
   subtitleFor: (entry: FeedEntry) => string;
   draggable?: boolean;
+  virtualized?: boolean;
 }) {
   return (
     <SessionMenuItem
       session={entry.session}
       workspaceId={entry.group.workspace.id}
       workspaceName={workspaceLabel(entry.group.workspace)}
-      feedRow={{ subtitle: subtitleFor(entry) }}
+      feedRow={{ subtitle: subtitleFor(entry), virtualized }}
       draggable={draggable}
     />
   );
 }
 
 function SessionFeedList({ feed }: { feed: SessionFeed }) {
+  const { sideChatDisclosure } = useSidebarContext();
   const subtitleFor = useFeedSubtitle();
+  const visibleSections = React.useMemo(() => feed.sections.map(({ section, entries }) => ({
+    section,
+    rows: flattenVisibleFeedRows(entries, sideChatDisclosure ? (workspaceId, parentId) =>
+      sideChatDisclosure.isExpanded(workspaceId, parentId) ? sideChatDisclosure.childrenOf(workspaceId, parentId) : [] : undefined),
+  })), [feed.sections, sideChatDisclosure]);
   const orderIds = React.useMemo(
     () => feed.sections.flatMap(({ entries }) => entries.map((entry) => entry.session.id)),
     [feed.sections],
@@ -1275,44 +1325,42 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
     useSessionManagementStore.getState().placeInFeed(move.sourceId, feedKeyBetween(keyOf(ids[index - 1]), keyOf(ids[index])));
   }, [feed.sections, feed.sortKeyById]);
 
-  const section = (key: string, label: string | null, entries: FeedEntry[]) => entries.length === 0 ? null : (
-    <SidebarGroup key={key} data-sidebar-feed-section={key} className="pb-0 pt-2">
-      <SidebarGroupContent>
-        {label ? (
-          <div className="flex h-6 items-center gap-1.5 pe-2 ps-3">
-            <span className={SIDEBAR_SECTION_LABEL}>{label}</span>
-          </div>
-        ) : null}
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuSub>
+  const section = (key: string, label: string | null, rows: ReturnType<typeof flattenVisibleFeedRows>) => {
+    const list = (
+      <VirtualFeedRows rows={rows}>
+        {(row) => row.kind === "session" ? (
+          <FeedSessionRow entry={row.entry} subtitleFor={subtitleFor} draggable={feed.reorderable} virtualized />
+        ) : (
+          <SideChatSubRow session={row.session} workspaceId={row.parent.group.workspace.id} parentId={row.parent.session.id}
+            workspaceName={workspaceLabel(row.parent.group.workspace)} connectToNext={row.connectToNext} />
+        )}
+      </VirtualFeedRows>
+    );
+    return (
+      <SidebarGroup key={key} data-sidebar-feed-section={key} className="pb-0 pt-2">
+        <SidebarGroupContent>
+          {label ? (
+            <div className="flex h-6 items-center gap-1.5 pe-2 ps-3">
+              <span className={SIDEBAR_SECTION_LABEL}>{label}</span>
+            </div>
+          ) : null}
+          <SidebarMenu>
+            <SidebarMenuItem>
               {feed.reorderable ? (
                 <SessionReorderList sessionIds={orderIds} orderIds={orderIds} onReorder={onReorder}>
-                  <VirtualFeedRows ids={entries.map((entry) => entry.session.id)}>
-                    {(index) => {
-                      const entry = entries[index];
-                      return entry ? <FeedSessionRow entry={entry} subtitleFor={subtitleFor} draggable /> : null;
-                    }}
-                  </VirtualFeedRows>
+                  {list}
                 </SessionReorderList>
-              ) : (
-                <VirtualFeedRows ids={entries.map((entry) => entry.session.id)}>
-                  {(index) => {
-                    const entry = entries[index];
-                    return entry ? <FeedSessionRow entry={entry} subtitleFor={subtitleFor} /> : null;
-                  }}
-                </VirtualFeedRows>
-              )}
-            </SidebarMenuSub>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarGroupContent>
-    </SidebarGroup>
-  );
+              ) : list}
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    );
+  };
 
   return (
     <div data-sidebar-feed className="flex flex-col pb-2">
-      {feed.sections.map(({ section: key, entries }) => section(key, key === "all" ? null : FEED_SECTION_LABEL[key](), entries))}
+      {visibleSections.map(({ section: key, rows }) => section(key, key === "all" ? null : FEED_SECTION_LABEL[key](), rows))}
       {feed.sections.length === 0 ? (
         <p className="px-5 py-3 text-xs text-muted-foreground">{t("workspace_list.feed_empty")}</p>
       ) : null}
@@ -2327,8 +2375,119 @@ type SessionMenuItemProps = {
   isPinned?: boolean;
   draggable?: boolean;
   workspaceName?: string;
-  feedRow?: { subtitle: string };
+  feedRow?: { subtitle: string; virtualized?: boolean };
 };
+
+function SideChatDisclosureButton({ sessionId, count, expanded, feed, onToggle }: {
+  sessionId: string;
+  count: number;
+  expanded: boolean;
+  feed: boolean;
+  onToggle: () => void;
+}) {
+  const chats = count === 1 ? t("session_management.one_side_chat") : t("session_management.side_chat_count", { count });
+  const label = t(expanded ? "session_management.hide_sidebar_side_chats" : "session_management.show_sidebar_side_chats", { chats });
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={cn(
+        "absolute z-10 h-5 w-9 gap-0.5 rounded-full border-0 px-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground",
+        feed ? "end-3 top-1.5" : "end-[calc(var(--session-metadata-width)+0.625rem)] top-1/2 -translate-y-1/2",
+      )}
+      aria-expanded={expanded}
+      aria-label={label}
+      title={label}
+      data-parent-side-chats-toggle={sessionId}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+    >
+      <ChevronRight aria-hidden="true" className={cn("size-3 transition-transform duration-150 motion-reduce:transition-none", expanded && "rotate-90")} />
+      <span className="tabular-nums text-[11px] font-medium">{count}</span>
+    </Button>
+  );
+}
+
+const SIDE_CHAT_RAIL_CLASS = "ms-5 min-w-0 border-l border-sidebar-border/70 ps-1.5 rtl:border-l-0 rtl:border-r";
+
+function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connectToNext = false }: {
+  session: SessionListItem;
+  workspaceId: string;
+  parentId: string;
+  workspaceName?: string;
+  connectToNext?: boolean;
+}) {
+  const ctx = useSidebarContext();
+  const disclosure = ctx.sideChatDisclosure;
+  const parentPanes = useWorkbenchStore((state) => workbenchSideChatsOf(state, { workspaceId, sessionId: parentId }));
+  const isFeed = useSessionManagementStore((state) => state.sidebarView === "feed");
+  if (!disclosure) return null;
+  const title = getDisplaySessionTitle(session.title);
+  const identity = { workspaceId, sessionId: session.id };
+  const pane = ctx.selectedWorkspaceId === workspaceId && ctx.selectedSessionId === parentId
+    ? disclosure.openPanes.get(workbenchSessionKey(identity)) : undefined;
+  const status = sideChatStatus((ctx.sideChatStatusById ?? ctx.sessionStatusById)?.[session.id]);
+  const statusLabel = status === "waiting" ? t("session_management.side_chat_status_waiting")
+    : status === "working" ? t("session_management.side_chat_status_working")
+    : status === "error" ? t("session_management.side_chat_status_error") : null;
+  const canOpenAdditional = ctx.singleSlotSidePaneEnabled && parentPanes.length > 0 && !parentPanes.some((tab) => isSameWorkbenchSession(tab, identity));
+  const open = (additionalPane = false) => {
+    useSessionSelectionStore.getState().clear();
+    useSessionManagementStore.getState().clearUnread(session.id);
+    disclosure.onOpen(workspaceId, parentId, session, additionalPane);
+  };
+  const canArchive = Boolean(ctx.onArchiveSession) && !ctx.archiveDisabledReason;
+  const isActive = Boolean(pane);
+  const actions = buildOwnedSideChatMenuActions({
+    onOpenAdditionalPane: canOpenAdditional ? () => open(true) : undefined,
+    onCloseSidePane: pane && ctx.onCloseSidePane ? () => ctx.onCloseSidePane?.(pane) : undefined,
+    onOpenAsMain: () => disclosure.onOpenAsMain({ ...identity, title, workspaceTitle: workspaceName }),
+    onMoveToSidebar: ctx.onPromoteSideChat ? () => ctx.onPromoteSideChat?.(workspaceId, session.id) : undefined,
+    onRename: ctx.onOpenRenameSession ? () => ctx.onOpenRenameSession?.(session.id, workspaceId) : undefined,
+    onArchive: canArchive ? () => ctx.onArchiveSession?.(session.id, true, workspaceId) : undefined,
+    onDelete: ctx.onOpenDeleteSession ? () => ctx.onOpenDeleteSession?.(session.id, workspaceId) : undefined,
+  });
+  return (
+    <SidebarMenuSubItem
+      data-sidebar-side-chat-id={session.id}
+      data-sidebar-side-chat-parent={parentId}
+      data-open-in-split={pane ? "true" : undefined}
+      className={cn(
+        SIDE_CHAT_RAIL_CLASS,
+        connectToNext && "after:pointer-events-none after:absolute after:-start-px after:-bottom-0.5 after:h-0.5 after:border-s after:border-sidebar-border/70",
+      )}
+    >
+      <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
+        <SidebarMenuSubButton
+          render={<button type="button" />}
+          size="sm"
+          className={cn(
+            "h-7 w-full pe-10 text-start",
+            isFeed && canArchive && "pe-14",
+            isActive && "bg-black/[0.06] dark:bg-white/[0.10]",
+            isActive || status === "working" || status === "waiting" ? "font-medium text-sidebar-foreground" : "text-sidebar-foreground/75",
+          )}
+          aria-current={isActive ? true : undefined}
+          aria-label={[title, statusLabel].filter(Boolean).join(", ")}
+          onClick={event => open(event.altKey)}
+        >
+          <span aria-hidden="true" className="flex w-4 shrink-0 items-center justify-center">
+            {status === "waiting" ? <span className="size-2 rounded-full bg-warning" /> :
+              status === "working" && statusLabel ? <SessionDotMatrixLoader className="size-3" label={statusLabel} /> :
+              status === "error" ? <span className="size-2 rounded-full bg-destructive" /> : null}
+          </span>
+          <span title={title} className="min-w-0 flex-1 truncate text-[12px]">{title}</span>
+        </SidebarMenuSubButton>
+        {isFeed ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={false} hidden={false} /> : null}
+        <SessionActionsDropdown actions={actions} sessionId={session.id} compact
+          className={cn("absolute bottom-1 z-10", isFeed ? "end-3" : "end-2.5")} />
+      </ActionContextMenu>
+    </SidebarMenuSubItem>
+  );
+}
 
 function FeedArchiveButton({ sessionId, workspaceId, isArchived, hidden }: { sessionId: string; workspaceId: string; isArchived: boolean; hidden: boolean }) {
   const ctx = useSidebarContext();
@@ -2475,6 +2634,13 @@ export function SessionMenuItem({
   const accessibleState = isMultiSelected ? `${statusLabel}, ${t("session_management.selected_chat")}` : statusLabel;
 
   const rowButtonStyle = { paddingInlineStart: sidebarRowPaddingInlineStart(0) };
+  const disclosure = ctx.sideChatDisclosure;
+  const children = disclosure?.childrenOf(workspaceId, session.id) ?? [];
+  const hasSideChats = children.length > 0;
+  const sideChatsExpanded = hasSideChats && Boolean(disclosure?.isExpanded(workspaceId, session.id));
+  const disclosureStyle: React.CSSProperties & { "--session-metadata-width": string } = {
+    "--session-metadata-width": ctx.sessionNumberShortcutOs === "macos" ? "2rem" : "2.75rem",
+  };
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
   const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
@@ -2551,8 +2717,9 @@ export function SessionMenuItem({
               "w-full text-start",
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
               feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
+              hasSideChats && feedRow && "pe-14",
             )}
-            style={feedRow ? undefined : rowButtonStyle}
+            style={hasSideChats ? { ...(feedRow ? {} : rowButtonStyle), ...disclosureStyle } : feedRow ? undefined : rowButtonStyle}
           >
             {feedRow ? (
               <>
@@ -2576,6 +2743,7 @@ export function SessionMenuItem({
               <>
                 {leading}
                 <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
+                {hasSideChats ? <span aria-hidden="true" className="w-9 shrink-0" /> : null}
                 <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu>
                   {relativeTime ? (
                     <span className={cn(SESSION_ROW_METADATA_CLASS, "col-start-1 row-start-1 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0")}>
@@ -2586,6 +2754,10 @@ export function SessionMenuItem({
               </>
             )}
           </SidebarMenuSubButton>
+          {hasSideChats && disclosure ? (
+            <SideChatDisclosureButton sessionId={session.id} count={children.length} expanded={sideChatsExpanded}
+              feed={Boolean(feedRow)} onToggle={() => disclosure.toggle(workspaceId, session.id)} />
+          ) : null}
           {feedRow ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={isArchived} hidden={shortcutDigit !== undefined} /> : null}
           {menu}
         </div>
@@ -2594,12 +2766,18 @@ export function SessionMenuItem({
   );
 
   if (shouldHideAttachedSideChat(attachedAsSideChat, isSelected, sessionActivityStatus)) return null;
-  if (feedRow) return item;
-  if (workspaceName) return item;
+  const renderSideChats = sideChatsExpanded && !feedRow?.virtualized;
+  if (!renderSideChats && (feedRow || workspaceName)) return item;
   return (
     <>
       {item}
-      <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
+      {renderSideChats ? children.map((child, index) => (
+        <SideChatSubRow key={child.id} session={child} workspaceId={workspaceId} parentId={session.id}
+          workspaceName={workspaceName} connectToNext={index < children.length - 1} />
+      )) : null}
+      {!feedRow && !workspaceName ? (
+        <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
+      ) : null}
     </>
   );
 }
