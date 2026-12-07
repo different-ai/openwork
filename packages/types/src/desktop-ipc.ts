@@ -285,7 +285,7 @@ export type DesktopFetchInit = {
   redirect?: "error";
   method?: string;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array<ArrayBuffer>;
   timeoutMs?: number;
   agentContextDiagnostics?: {
     deadlineAtMs: number;
@@ -296,7 +296,7 @@ export type DesktopFetchResult = {
   status: number;
   statusText: string;
   headers: [string, string][];
-  body: string;
+  body: Uint8Array<ArrayBuffer> | ArrayBuffer | string | null;
 };
 
 /**
