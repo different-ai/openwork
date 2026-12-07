@@ -41,7 +41,7 @@ export const CHECKS = [
       "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS installer/manifest regression above.",
+    fix: "Fix the Electron main-process regression above, including Open With discovery, or repair the failing macOS installer/manifest check.",
   },
   {
     name: "desktop-update-policy-contract",
