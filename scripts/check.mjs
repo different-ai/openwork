@@ -37,9 +37,10 @@ export const CHECKS = [
       "apps/desktop/electron/client-certificates.test.mjs",
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "apps/desktop/electron/computer-diagnostics.test.mjs",
+      "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS installer/manifest regression above.",
   },
   {
     name: "desktop-update-policy-contract",

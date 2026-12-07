@@ -29,7 +29,9 @@ const identity = { name: "Developer ID Application: Fixture", hash: "fixture-has
 const keychainFile = "fixture.keychain";
 const sha512 = (bytes) => createHash("sha512").update(bytes).digest("base64");
 
-function fixture(t, environment = credentials, { notaryStatus = "Accepted", stapleStatus = () => 0, validate = () => {} } = {}) {
+function fixture(t, environment = credentials, {
+  notaryStatus = "Accepted", stapleStatus = () => 0, validate = () => {}, qualifier, identities,
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), "desktop-dmg-notarization-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const original = Buffer.alloc(40_000, 123);
@@ -42,10 +44,19 @@ function fixture(t, environment = credentials, { notaryStatus = "Accepted", stap
     writeFileSync(artifactPath, original);
     return true;
   });
-  t.mock.method(macSign, "findIdentity", async (...args) => {
-    assert.deepEqual(args, ["Developer ID Application", undefined, keychainFile]);
-    return identity;
-  });
+  if (identities) {
+    t.mock.method(appBuilder("builder-util"), "exec", async (command, args) => {
+      assert.equal(command, "/usr/bin/security");
+      assert.equal(args[0], "find-identity");
+      assert.equal(args.at(-1), keychainFile);
+      return identities.map(({ hash, name }, i) => `${i + 1}) ${hash} "${name}"`).join("\n");
+    });
+  } else {
+    t.mock.method(macSign, "findIdentity", async (...args) => {
+      assert.deepEqual(args, ["Developer ID Application", undefined, keychainFile]);
+      return identity;
+    });
+  }
   const emitter = new AsyncEventEmitter();
   const info = Object.create(Packager.prototype, { eventEmitter: { value: emitter } });
   const options = {
@@ -83,7 +94,7 @@ function fixture(t, environment = credentials, { notaryStatus = "Accepted", stap
       config: { dmg: { icon: null, backgroundColor: "white", writeUpdateInfo } },
       appInfo: { version: "1.2.3", productFilename: "OpenWork" },
       platform: Platform.MAC,
-      platformSpecificBuildOptions: {},
+      platformSpecificBuildOptions: { identity: qualifier },
       packagerOptions: {},
       codeSigningInfo: { value: Promise.resolve({ keychainFile }) },
       expandArtifactNamePattern: () => asset,
@@ -182,5 +193,41 @@ for (const [name, environment, settings, error, expectedOperations] of [
     await assert.rejects(f.build(), error);
     assert.deepEqual(f.published, []);
     assert.deepEqual(f.calls.map(([, operation]) => operation), expectedOperations);
+  });
+}
+
+test("explicitly disabling mac.identity refuses notarization without looking up an identity", async (t) => {
+  const f = fixture(t, credentials, { qualifier: null });
+  await assert.rejects(f.build(), /mac\.identity is null \(signing explicitly disabled\)/);
+  assert.equal(macSign.findIdentity.mock.callCount(), 0);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.published, []);
+});
+
+for (const [name, qualifier, cscName] of [
+  ["explicit mac.identity takes precedence over CSC_NAME", "Fixture", "Other"],
+  ["CSC_NAME is used when mac.identity is unset", undefined, "Fixture"],
+]) {
+  test(name, async (t) => {
+    const previous = process.env.CSC_NAME;
+    process.env.CSC_NAME = cscName;
+    t.after(() => {
+      if (previous === undefined) delete process.env.CSC_NAME;
+      else process.env.CSC_NAME = previous;
+    });
+    const f = fixture(t, credentials, {
+      qualifier, identities: [{ name: "Developer ID Application: Other", hash: "other-hash" }, identity],
+    });
+    const { file } = await f.build();
+    assert.deepEqual(f.calls[0], ["codesign", "--force", "--sign", identity.hash, "--timestamp", "--keychain", keychainFile, file]);
+  });
+}
+
+for (const name of ["Developer ID Installer: Fixture", "Fixture self-signed"]) {
+  test(`notarization refuses ${name} before signing or publication`, async (t) => {
+    const f = fixture(t, credentials, { qualifier: "Fixture", identities: [{ name, hash: "wrong-hash" }] });
+    await assert.rejects(f.build(), /Developer ID Application identity is required/);
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.published, []);
   });
 }

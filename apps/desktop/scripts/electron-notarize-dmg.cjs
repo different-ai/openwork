@@ -1,14 +1,19 @@
 const { createRequire } = require("node:module");
 const { notaryCredentials, run, runWithRetry, submitForNotarization } = require("./electron-after-sign.cjs");
 
+// The app-builder-lib/out helpers are internal to Electron Builder 26.18.0
+// (pinned by pnpm-lock.yaml); recheck these imports on builder upgrades.
 const builderRequire = createRequire(require.resolve("electron-builder/package.json"));
 const stapledUpdateInfo = new WeakMap();
 
 async function signDmg(file, packager, runCommand) {
-  const { findIdentity } = builderRequire("app-builder-lib/out/codeSign/macCodeSign.js");
   const { identity: qualifier } = packager.platformSpecificBuildOptions;
+  if (qualifier === null) {
+    throw new Error("mac.identity is null (signing explicitly disabled); cannot notarize the macOS DMG.");
+  }
+  const { findIdentity } = builderRequire("app-builder-lib/out/codeSign/macCodeSign.js");
   const { keychainFile } = await packager.codeSigningInfo.value;
-  const identity = qualifier === null ? null : await findIdentity("Developer ID Application", qualifier, keychainFile);
+  const identity = await findIdentity("Developer ID Application", qualifier, keychainFile);
   if (!identity?.name.startsWith("Developer ID Application:")) {
     throw new Error("A Developer ID Application identity is required to notarize the macOS DMG.");
   }
