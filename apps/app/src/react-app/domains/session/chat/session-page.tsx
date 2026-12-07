@@ -71,7 +71,7 @@ import { useSessionManagementStore } from "../sidebar/session-management-store";
 import { ActionMenuItems } from "@/components/ui/action-menu-items";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style";
-import { buildSessionMenuActions, captureSessionActionTarget, type SessionActionTarget } from "../sidebar/session-menu-actions";
+import { buildMoveToSidebarAction, buildSessionMenuActions, captureSessionActionTarget, type SessionActionTarget } from "../sidebar/session-menu-actions";
 import type { SessionArchiveToggle } from "../sidebar/use-session-archive";
 import { SessionSurface, type SessionSurfaceProps } from "../surface/session-surface";
 import { useSessionFindStore } from "../surface/find-store";
@@ -256,6 +256,7 @@ export type SessionPageProps = {
   ref?: Ref<HTMLDivElement>;
   currentSessionArchive?: SessionArchiveToggle;
   currentSessionMenuActions?: readonly MenuAction[];
+  sideChatActionsEnabled?: boolean;
   parentSideChatKeys?: ReadonlySet<string>;
   sideChatCreateDisabledReason?: string;
   archiveGuardOpen?: boolean;
@@ -561,8 +562,10 @@ export function SessionPage(props: SessionPageProps) {
   const [sessionActionTarget, setSessionActionTarget] = useState<SessionActionTarget | null>(null);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
   const parentSideChatsEnabled = props.parentSideChatKeys !== undefined;
-  const groupsByWorkspace = useSessionManagementStore(state => parentSideChatsEnabled ? state.groupsByWorkspace : undefined);
-  const pinnedSessionIds = useSessionManagementStore(state => parentSideChatsEnabled ? state.pinnedIds : undefined);
+  const sideChatActionsEnabled = props.sideChatActionsEnabled === true;
+  const sideChatDraftLifecycle = parentSideChatsEnabled || sideChatActionsEnabled;
+  const groupsByWorkspace = useSessionManagementStore(state => sideChatActionsEnabled ? state.groupsByWorkspace : undefined);
+  const pinnedSessionIds = useSessionManagementStore(state => sideChatActionsEnabled ? state.pinnedIds : undefined);
   const [narrowPane, setNarrowPane] = useState<NarrowSessionPane>("chat");
   const narrowPaneNavigationRef = useRef<HTMLElement>(null);
   const artifactSurfaceVisible = Boolean(props.retainedArtifactSlot?.active)
@@ -1281,12 +1284,13 @@ export function SessionPage(props: SessionPageProps) {
 
   const closeSplitPane = (pane: WorkbenchSessionTab) => closeSideChatPane(pane, {
     parentSideChats: parentSideChatsEnabled,
+    sideChatActions: sideChatActionsEnabled,
     owned: props.parentSideChatKeys?.has(workbenchSessionKey(pane)),
     draftScope: props.newTaskComposer?.draftScope,
   });
 
   const maximizeMain = () => {
-    markFeatureUsed("parentSideChats");
+    markFeatureUsed("sideChatActions");
     const workbench = useWorkbenchStore.getState();
     let keptDraft = false;
     for (const pane of workbenchSideChatsOf(workbench, workbench.primary)) {
@@ -1323,16 +1327,17 @@ export function SessionPage(props: SessionPageProps) {
     const panePending = pane.pendingConversationId ? pendingConversations[pane.pendingConversationId] : undefined;
     const archived = Boolean(archivedInWorkspace(pane.workspaceId, pane.sessionId));
     const owned = props.parentSideChatKeys?.has(workbenchSessionKey(pane));
-    const archive = parentSideChatsEnabled && !pane.draftDestination && props.onArchiveSession && !props.archiveDisabledReason
+    const archive = sideChatActionsEnabled && !pane.draftDestination && props.onArchiveSession && !props.archiveDisabledReason
       ? () => {
-        markFeatureUsed("parentSideChats");
+        markFeatureUsed("sideChatActions");
         void props.onArchiveSession?.(pane.sessionId, !archived, pane.workspaceId);
       } : undefined;
     const groups = groupsByWorkspace?.[pane.workspaceId];
     const isPinned = Boolean(pinnedSessionIds?.includes(pane.sessionId));
     const listed = props.sidebar.workspaceSessionGroups.some(group => group.workspace.id === pane.workspaceId
       && group.sessions.some(session => session.id === pane.sessionId));
-    const actions = parentSideChatsEnabled && !pane.draftDestination ? buildSessionMenuActions({
+    const moveToSidebar = owned ? () => props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId) : undefined;
+    const actions = sideChatActionsEnabled && !pane.draftDestination ? buildSessionMenuActions({
       isPinned, isArchived: archived,
       groups: groups?.groups ?? [], assignedGroupId: groups?.assignments[pane.sessionId] ?? null,
       onAssignGroup: groupId => {
@@ -1345,14 +1350,14 @@ export function SessionPage(props: SessionPageProps) {
         useSessionManagementStore.getState().togglePin(pane.sessionId);
       },
       onRename: listed && props.onRenameSession ? () => openRenameModal(pane.sessionId, pane.workspaceId) : undefined,
-      onMoveToSidebar: owned ? () => props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId) : undefined,
+      onMoveToSidebar: moveToSidebar,
       onOpenAsMain: () => expandSideChat(pane),
       onArchive: listed ? archive : undefined,
       onDelete: listed && props.onDeleteSession ? () => openDeleteModal(pane.sessionId, pane.workspaceId) : undefined,
-    }) : undefined;
+    }) : moveToSidebar ? [buildMoveToSidebarAction(moveToSidebar)] : undefined;
     const focusPane = () => {
       focusSideChat(pane);
-      if (parentSideChatsEnabled && !pane.draftDestination) useSessionFindStore.getState().setLastFocused(pane.sessionId);
+      if (sideChatActionsEnabled && !pane.draftDestination) useSessionFindStore.getState().setLastFocused(pane.sessionId);
     };
     return (
       <Fragment key={sideChatPanelId(pane)}>
@@ -1378,9 +1383,10 @@ export function SessionPage(props: SessionPageProps) {
                               onClose={() => closeSplitPane(pane)}
                               parentSideChats={parentSideChatsEnabled}
                               actions={actions}
-                              canFind={paneRuntime.status === "ready"}
+                              canFind={sideChatActionsEnabled && paneRuntime.status === "ready"}
+                              onOpenMenu={sideChatActionsEnabled ? () => markFeatureUsed("sideChatActions") : undefined}
                               onArchive={!archived && listed ? archive : undefined}
-                              closeDisabled={!canCloseSideChatPane(pane, parentSideChatsEnabled)}
+                              closeDisabled={!canCloseSideChatPane(pane, sideChatDraftLifecycle)}
                               onExpand={pane.draftDestination ? undefined : () => expandSideChat(pane)}
                               status={props.sidebar.sessionStatusById[pane.sessionId]}
                               attentionLabel={props.sidebar.sessionAttentionLabelById?.[pane.sessionId]}
@@ -1396,7 +1402,7 @@ export function SessionPage(props: SessionPageProps) {
                                   onOpenProviderAuth={props.onOpenProviderAuth}
                                   composer={{
                                     ...props.newTaskComposer,
-                                    ...(parentSideChatsEnabled ? { workspaceId: pane.workspaceId } : {}),
+                                    ...(sideChatDraftLifecycle ? { workspaceId: pane.workspaceId } : {}),
                                     draftOwnerKey: newSessionDraftOwnerKey(props.newTaskComposer.draftScope, pane.draftDestination),
                                     draftSessionId: pane.sessionId,
                                     destination: pane.draftDestination,
@@ -1423,6 +1429,7 @@ export function SessionPage(props: SessionPageProps) {
                                   onRestoreSession={async () => { await props.onArchiveSession?.(pane.sessionId, false, pane.workspaceId); }}
                                   isControlTarget={paneFocused}
                                   chatPane="secondary"
+                                  onFindShortcut={sideChatActionsEnabled ? () => markFeatureUsed("sideChatActions") : undefined}
                                   opencodeBaseUrl={paneRuntime.opencodeBaseUrl}
                                   openworkToken={paneRuntime.openworkToken}
                                   onOpenTarget={(target, options, sourceSessionId) => openTargetForRuntime({
@@ -1642,15 +1649,16 @@ export function SessionPage(props: SessionPageProps) {
       await props.onDeleteSession(target.sessionId, target.workspaceId);
       setDeleteOpen(false);
     } catch (error) {
-      if (!parentSideChatsEnabled) throw error;
+      if (!sideChatDraftLifecycle) throw error;
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setDeleteBusy(false);
     }
   };
 
-  const showOwnedSideChatMenu = parentSideChatsEnabled && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
+  const showStartSideChat = sideChatDraftLifecycle && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
     && !hasMainContentTakeover && !archivedInWorkspace(props.selectedWorkspaceId, props.selectedSessionId));
+  const showOwnedSideChatMenu = parentSideChatsEnabled && showStartSideChat;
   const ownedSideChats: ParentSideChatRow[] = showOwnedSideChatMenu && workbenchPrimary ? (props.sidebar.workspaceSessionGroups
     .find(group => group.workspace.id === workbenchPrimary.workspaceId)?.sessions ?? []).filter(session =>
       session.openworkSessionLink?.parentID === workbenchPrimary.sessionId
@@ -1854,10 +1862,17 @@ export function SessionPage(props: SessionPageProps) {
             {props.mainContentHeaderActionsRef ? (
               <div ref={props.mainContentHeaderActionsRef} className="shrink-0 titlebar-no-drag" />
             ) : <div className="flex shrink-0 items-center gap-1.5 text-gray-10 titlebar-no-drag">
-              {parentSideChatsEnabled && canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? (
+              {sideChatActionsEnabled && canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? (
                 <Button variant="ghost" size="icon-sm" aria-label={t("session_management.maximize_main_chat")} title={t("session_management.maximize_main_chat")}
                   disabled={sidePanes.some(pane => !canCloseSideChatPane(pane, true))} onClick={maximizeMain}>
                   <PanelRightClose size={16} strokeWidth={1.5} />
+                </Button>
+              ) : null}
+              {showStartSideChat && !parentSideChatsEnabled ? (
+                <Button variant="ghost" size="icon-sm" className="hidden rounded-xl lg:inline-flex"
+                  aria-label={t("session_management.start_side_chat")} title={sideChatCreateDisabledReason ?? t("session_management.start_side_chat")}
+                  disabled={Boolean(sideChatCreateDisabledReason)} onClick={startSideChat}>
+                  <Columns2 size={16} strokeWidth={1.5} />
                 </Button>
               ) : null}
               <DesktopUpdateButton />
@@ -1926,7 +1941,7 @@ export function SessionPage(props: SessionPageProps) {
                   }
                 />
                 <DropdownMenuContent align="end" className="w-56">
-                  {showOwnedSideChatMenu && ownedSideChats.length === 0 ? (
+                  {showStartSideChat && ownedSideChats.length === 0 ? (
                     <DropdownMenuItem disabled={Boolean(sideChatCreateDisabledReason)} title={sideChatCreateDisabledReason} onClick={startSideChat}>
                       <Columns2 size={16} strokeWidth={1.5} />{t("session_management.start_side_chat")}
                     </DropdownMenuItem>
@@ -2012,10 +2027,11 @@ export function SessionPage(props: SessionPageProps) {
       >
         <AppSidebar
           sessionNumberShortcuts={props.sessionNumberShortcuts}
+          sideChatActionsEnabled={sideChatActionsEnabled}
           parentSideChatKeys={props.parentSideChatKeys}
           sideChatCreateDisabledReason={sideChatCreateDisabledReason}
           onPromoteSideChat={props.onPromoteSideChat}
-          onCloseSidePane={parentSideChatsEnabled ? closeSplitPane : undefined}
+          onCloseSidePane={sideChatDraftLifecycle ? closeSplitPane : undefined}
           workspaceSessionGroups={sidebarSessionGroups}
           selectedWorkspaceId={props.sidebar.selectedWorkspaceId}
           developerMode={props.sidebar.developerMode}

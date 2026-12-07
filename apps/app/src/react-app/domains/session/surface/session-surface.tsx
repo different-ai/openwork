@@ -741,6 +741,7 @@ function createImageLightboxEvalMessages(sessionId: string): UIMessage[] {
 }
 
 export type SessionSurfaceProps = {
+  onFindShortcut?: () => void;
   client: OpenworkServerClient;
   environmentClient?: OpenworkServerClient | null;
   workspaceId: string;
@@ -3414,6 +3415,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
     event.preventDefault();
     if (resolveFindOwnerSessionId() === props.sessionId) {
+      props.onFindShortcut?.();
       useSessionFindStore.getState().openFind({ sessionId: props.sessionId });
     }
   });

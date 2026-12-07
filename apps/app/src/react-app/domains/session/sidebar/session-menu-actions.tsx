@@ -37,6 +37,10 @@ export function buildSessionGroupActions(options: GroupActionsOptions): MenuActi
   ];
 }
 
+export function buildMoveToSidebarAction(onSelect: () => void): MenuAction {
+  return { type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />, onSelect };
+}
+
 export function buildSessionMenuActions(options: GroupActionsOptions & {
   isPinned: boolean;
   isArchived: boolean;
@@ -75,10 +79,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
     type: "item", id: "move-to-group", label: t("session_management.move_to_group"), icon: <Tag className="size-4" />,
     submenu: buildSessionGroupActions(options), submenuClassName: { dropdown: "w-52" },
   });
-  if (options.onMoveToSidebar) actions.push({
-    type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />,
-    onSelect: options.onMoveToSidebar,
-  });
+  if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
   if (options.onOpenAsMain) actions.push({
     type: "item", id: "open-as-main", label: t("session_management.expand_side_chat"), icon: <Maximize2 className="size-4" />,
     onSelect: options.onOpenAsMain,
