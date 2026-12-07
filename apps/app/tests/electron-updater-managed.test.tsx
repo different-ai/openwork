@@ -355,7 +355,7 @@ describe("IT-managed desktop updates UI and state", () => {
     ]);
   });
 
-  test("does not replay a recovery when storage reads succeed but writes fail", () => {
+  test("does not dispatch or replay a recovery across reload when storage writes fail", () => {
     const events: unknown[] = [];
     const storage = {
       getItem: (key: string) => window.localStorage.getItem(key),
@@ -365,9 +365,18 @@ describe("IT-managed desktop updates UI and state", () => {
     const incident = { id: crypto.randomUUID(), reason: "timeout", phase: "poll", recovered: false };
     createUpdateAnalytics(() => window.localStorage, (_event, props) => events.push(props.recovered), () => true)
       .observePolicyRead({ policyReadIncident: incident });
-    const analytics = createUpdateAnalytics(() => storage, (_event, props) => events.push(props.recovered), () => true);
-    analytics.observePolicyRead({ policyReadIncident: { ...incident, recovered: true } });
-    analytics.observePolicyRead({ policyReadIncident: { ...incident, recovered: true } });
+    const buildAnalytics = () => createUpdateAnalytics(() => storage, (_event, props) => events.push(props.recovered), () => true);
+    const recovered = { policyReadIncident: { ...incident, recovered: true } };
+    const analytics = buildAnalytics();
+    analytics.observePolicyRead(recovered);
+    analytics.observePolicyRead(recovered);
+    buildAnalytics().observePolicyRead(recovered);
+    expect(events).toEqual([0]);
+
+    // Once durable writes work again, the recovery can be reported once.
+    createUpdateAnalytics(() => window.localStorage, (_event, props) => events.push(props.recovered), () => true)
+      .observePolicyRead(recovered);
+    buildAnalytics().observePolicyRead(recovered);
     expect(events).toEqual([0, 1]);
   });
 

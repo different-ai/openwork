@@ -68,7 +68,14 @@ export function createUpdateAnalytics(
   };
   const setPolicyState = (key: string, value: string) => {
     policyReportingState.set(key, value);
-    try { storage()?.setItem(key, value); } catch { }
+    try {
+      const store = storage();
+      if (!store) return false;
+      store.setItem(key, value);
+      return store.getItem(key) === value;
+    } catch {
+      return false;
+    }
   };
   const attempt = (trigger: UpdateTrigger): UpdateAttempt => ({ id: crypto.randomUUID(), trigger });
   const attemptProps = (current: string | null, context: UpdateAttempt, target: unknown): Properties => ({
@@ -169,12 +176,14 @@ export function createUpdateAnalytics(
         return;
       }
       if (prior !== reported) {
+        if (!setPolicyState(POLICY_READ_KEY, reported)) {
+          policyReportingState.set(POLICY_READ_KEY, closed);
+          return;
+        }
         send("update_policy_read", { reason, phase, recovered: 0 });
-        setPolicyState(POLICY_READ_KEY, reported);
       }
-      if (incident.recovered === true) {
+      if (incident.recovered === true && setPolicyState(POLICY_READ_KEY, closed)) {
         send("update_policy_read", { reason, phase, recovered: 1 });
-        setPolicyState(POLICY_READ_KEY, closed);
       }
     },
     cancelPolicyReadRecovery() {

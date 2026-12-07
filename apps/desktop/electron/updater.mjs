@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
-import { lstatSync, readFileSync } from "node:fs";
+import { linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -586,7 +586,12 @@ export function registerUpdaterIpc({
     return { ...policy, reason: policy.managed ? MANAGED_UPDATES_REASON : "policy-pending" };
   }
 
-  async function disarmManagedUpdater() {
+  function shipItRequestPath() {
+    // ShipIt runs outside Electron's environment and uses the OS account home.
+    return path.join(app.getPath("home"), "Library", "Caches", shipItDefaultsDomain, "ShipItState.plist");
+  }
+
+  async function disarmManagedUpdater(cancelNativeRequest = nativeMacStageStarted) {
     checkedUpdateVersion = null;
     checkedUpdateTargetVersion = null;
     checkedUpdateChannel = null;
@@ -601,10 +606,8 @@ export function registerUpdaterIpc({
     } catch {
       // Best-effort cleanup of any loopback Squirrel proxy server.
     }
-    if (nativeMacStageStarted) {
-      // ShipIt is launched outside the app's environment and rereads its request after quit.
-      const nativeCache = path.join(app.getPath("home"), "Library", "Caches", shipItDefaultsDomain);
-      await rm(path.join(nativeCache, "ShipItState.plist"), { force: true }).catch(error => {
+    if (cancelNativeRequest) {
+      await rm(shipItRequestPath(), { force: true }).catch(error => {
         console.warn("[updater] failed to cancel the native ShipIt request", error?.message);
       });
     }
@@ -1361,6 +1364,32 @@ export function registerUpdaterIpc({
     preventPendingUpdaterInstall(autoUpdaterInstance);
   }
 
+  async function verifyInheritedShipItRequest(canArm) {
+    const request = shipItRequestPath();
+    const held = `${request}.${randomUUID()}.held`;
+    try {
+      // An earlier process may have left an install request without a JS stage.
+      // ShipIt must not see it while this process is verifying policy.
+      renameSync(request, held);
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      console.warn("[updater] failed to hold the native ShipIt request", error?.message);
+      await disarmManagedUpdater(true);
+      await blockedUpdate(false, true);
+      return;
+    }
+    try {
+      // Restore only this request; do not replace one published by another process.
+      if (!(await blockedUpdate(false, true)) && canArm()) linkSync(held, request);
+    } finally {
+      try {
+        unlinkSync(held);
+      } catch (error) {
+        if (error?.code !== "ENOENT") console.warn("[updater] failed to remove the held ShipIt request", error?.message);
+      }
+    }
+  }
+
   async function prepareForQuit(canArm = () => true) {
     quitting = true;
     const updater = autoUpdaterInstance;
@@ -1375,6 +1404,10 @@ export function registerUpdaterIpc({
       // A previous candidate can still be recorded while Squirrel replaces it.
       // Cancel an incomplete handoff without waiting for Squirrel to settle.
       await disarmManagedUpdater();
+      return;
+    }
+    if (!hadDownload && platform === "darwin" && app.isPackaged) {
+      await verifyInheritedShipItRequest(canArm);
       return;
     }
     if (!hadDownload || sessionEnding) return;

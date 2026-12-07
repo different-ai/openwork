@@ -1061,6 +1061,62 @@ describe("enableSquirrelDirectContentsWrite", () => {
 });
 
 describe("macOS native staging", () => {
+  it("skips the quit-time read when there is no stage or ShipIt request", async t => {
+    let reads = 0;
+    const { controls, tempDir } = await registerFakeUpdaterIpc({
+      version: "0.18.0", platform: "darwin",
+      readManagedUpdatePolicy: async () => {
+        reads++;
+        return { managed: false, mode: "self", source: null };
+      },
+    });
+    t.after(() => rm(tempDir, { recursive: true, force: true }));
+    assert.ok(await controls.ensureAutoUpdater());
+    const before = reads;
+    await controls.prepareForQuit();
+    assert.equal(reads, before);
+  });
+
+  for (const decision of ["managed", "unreadable", "timeout", "allowed", "expired"]) {
+    it(`verifies a ShipIt request inherited at startup before quitting (${decision})`, { timeout: 2_500 }, async t => {
+      const allowed = /** @type {const} */ ({ managed: false, mode: "self", source: null });
+      const managed = /** @type {const} */ ({ managed: true, mode: "managed", source: "device" });
+      const started = Promise.withResolvers();
+      const policy = Promise.withResolvers();
+      let reads = 0;
+      let read = async () => allowed;
+      const { controls, shipItCacheDir, tempDir, updater } = await registerFakeUpdaterIpc({
+        version: "0.18.0", platform: "darwin", env: {},
+        readManagedUpdatePolicy: () => { reads++; return read(); },
+      });
+      t.after(() => rm(tempDir, { recursive: true, force: true }));
+      await mkdir(shipItCacheDir, { recursive: true });
+      const request = path.join(shipItCacheDir, "ShipItState.plist");
+      await writeFile(request, "inherited request");
+      assert.ok(await controls.ensureAutoUpdater());
+      assert.equal(existsSync(request), true);
+      const before = reads;
+      let canArm = true;
+      if (decision === "expired") {
+        read = () => { started.resolve(); return policy.promise; };
+        const quitting = controls.prepareForQuit(() => canArm);
+        assert.equal(existsSync(request), false, "ShipIt cannot act while policy is unverified");
+        await started.promise;
+        canArm = false;
+        policy.resolve(allowed);
+        await quitting;
+      } else {
+        read = async () => decision === "allowed" ? allowed : decision === "managed" ? managed
+          : { ...managed, source: null, policyReadError: decision };
+        await controls.prepareForQuit();
+      }
+      assert.equal(reads - before, 1);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      if (decision === "allowed") assert.equal(await readFile(request, "utf8"), "inherited request");
+      else assert.equal(existsSync(request), false);
+    });
+  }
+
   it("cancels a replacement handoff on quit even with an older stage recorded", { timeout: 1000 }, async t => {
     let unreadable = false;
     const readError = /** @type {const} */ ({ managed: true, mode: "managed", source: null, policyReadError: "unreadable" });
