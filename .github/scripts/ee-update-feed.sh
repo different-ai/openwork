@@ -17,7 +17,7 @@ set -euo pipefail
 # The first Differently release with `differently feed` (different-ai/differently#335).
 DIFFERENTLY_VERSION="v0.1.0-rc.6"
 # sha256 of differently_${DIFFERENTLY_VERSION}_linux_amd64.tar.gz, from that release's checksums.txt.
-DIFFERENTLY_SHA256="REPLACE_WITH_THE_SHA256_FROM_THE_RELEASE_CHECKSUMS"
+DIFFERENTLY_SHA256="f677f8a6b298fc8ce0a5bd238a2604019e9c9e96870333316306057fd62067d1"
 CHART="oci://ghcr.io/different-ai/charts/openwork-ee"
 # Installations stop trusting a feed when it expires; the weekly re-sign keeps
 # three weeks of margin.
