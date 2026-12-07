@@ -7,7 +7,7 @@ runs:
     # cache hit skips ~25s of rebuilding on every journey job.
     - name: Restore Den package builds
       id: cache
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       with:
         path: |
           packages/types/dist
