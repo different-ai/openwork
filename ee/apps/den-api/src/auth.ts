@@ -367,22 +367,18 @@ async function cleanupMemberGatewayUsageOnDelete(input: {
   const userId = input.userId ? normalizeDenTypeId("user", input.userId) : null;
   const now = new Date();
   await db.transaction(async (tx) => {
-    const [user] = userId
-      ? await tx
-          .select({ name: schema.AuthUserTable.name, email: schema.AuthUserTable.email })
-          .from(schema.AuthUserTable)
-          .where(eq(schema.AuthUserTable.id, userId))
-          .limit(1)
-      : [];
-    const removedMemberLabels = user
-      ? new Map<typeof schema.MemberTable.$inferSelect.id, ReadonlyArray<string | null | undefined>>([
-          [memberId, [user.name, user.email]],
-        ])
-      : undefined;
     await withGatewayUsageEntitlementMutation(
       tx,
       organizationId,
       async () => {
+        const [user] = userId
+          ? await tx
+              .select({ name: schema.AuthUserTable.name, email: schema.AuthUserTable.email })
+              .from(schema.AuthUserTable)
+              .where(eq(schema.AuthUserTable.id, userId))
+              .limit(1)
+          : [];
+        const removedMemberLabels = user ? new Map([[memberId, [user.name, user.email]]]) : undefined;
         await removeMemberUsageAssignments(tx, {
           organizationId,
           memberIds: [memberId],

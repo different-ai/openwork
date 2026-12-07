@@ -78,9 +78,9 @@ async function runOrganizationBackfill(
 }
 
 export async function backfillGatewayUsageRemovedMembers(
-  options: { dryRun?: boolean; now?: Date } = {},
+  options: { apply?: boolean; now?: Date } = {},
 ): Promise<BackfillGatewayUsageRemovedMembersResult> {
-  const dryRun = options.dryRun === true
+  const dryRun = options.apply !== true
   const now = options.now ?? new Date()
   const staleRows = await findStaleMemberUsageAssignments(db.$primary)
 
@@ -144,12 +144,21 @@ export async function backfillGatewayUsageRemovedMembers(
   }
 }
 
+export function parseBackfillArgs(args: readonly string[]): { apply: boolean } {
+  const flags = args[0] === "--" ? args.slice(1) : args
+  if (flags.length === 0 || (flags.length === 1 && flags[0] === "--dry-run")) return { apply: false }
+  if (flags.length === 1 && flags[0] === "--apply") return { apply: true }
+  throw new Error("Expected no flags, --dry-run, or --apply.")
+}
+
 export function formatBackfillReport(result: BackfillGatewayUsageRemovedMembersResult): string {
+  const mode = result.dryRun ? "DRY RUN — no changes committed" : "APPLIED"
   if (result.staleAssignments === 0) {
-    return "No stale Gateway usage limit member assignments found.\n"
+    return `${mode}\nNo stale Gateway usage limit member assignments found.\n`
   }
-  const verb = result.dryRun ? "Dry run: would clean up" : "Cleaned up"
+  const verb = result.dryRun ? "Would clean up" : "Cleaned up"
   const lines = [
+    mode,
     `${verb} ${result.deletedAssignments} stale assignments for ${result.staleMembers} removed/deleted members across ${result.organizations} organizations (archive ${result.archivedPolicies} policies, rename ${result.renamedPolicies} policies).`,
   ]
   for (const org of result.organizationDetails) {
@@ -171,8 +180,7 @@ const invokedDirectly =
   pathToFileURL(resolve(process.argv[1])).href === import.meta.url
 
 if (invokedDirectly) {
-  const dryRun = process.argv.includes("--dry-run")
-  const result = await backfillGatewayUsageRemovedMembers({ dryRun })
+  const result = await backfillGatewayUsageRemovedMembers(parseBackfillArgs(process.argv.slice(2)))
   process.stdout.write(formatBackfillReport(result))
   process.exit(0)
 }
