@@ -5,8 +5,9 @@ import { promisify } from "node:util";
 const runIconCommand = promisify(execFile);
 const ICON_SIZE = 32;
 const MAX_PNG_BASE64_LENGTH = 8 * 1024;
-const BATCH_SIZE = 128;
+const BATCH_SIZE = 32;
 const CACHE_SIZE = 256;
+const BATCH_TIMEOUT_MS = 750;
 const LOOKUP_BUDGET_MS = 2_000;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
@@ -24,7 +25,8 @@ function run(paths) {
       const isDirectory = Ref();
       if (!files.fileExistsAtPathIsDirectory(appPath, isDirectory) || !isDirectory[0]) return null;
 
-      const icon = workspace.iconForFile(appPath);
+      // Use the target bundle's icon, without Finder's alias badge on symlinks.
+      const icon = workspace.iconForFile($(appPath).stringByResolvingSymlinksInPath);
       const bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, ${ICON_SIZE}, ${ICON_SIZE}, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
       const context = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap);
       $.NSGraphicsContext.saveGraphicsState;
@@ -88,7 +90,8 @@ export function createMacAppIconResolver({ run = runIconCommand, now = () => per
   /** @param {string[]} paths @param {Map<string, string | null>} icons @param {number} deadline */
   async function loadMissing(paths, icons, deadline) {
     for (let offset = 0; offset < paths.length; offset += BATCH_SIZE) {
-      const timeout = Math.floor(deadline - now());
+      // A hung batch should not spend the entire lookup budget by itself.
+      const timeout = Math.min(BATCH_TIMEOUT_MS, Math.floor(deadline - now()));
       if (timeout <= 0) break;
       const batch = paths.slice(offset, offset + BATCH_SIZE);
       let payloads = [];
@@ -98,7 +101,8 @@ export function createMacAppIconResolver({ run = runIconCommand, now = () => per
           shell: false,
           timeout,
           killSignal: "SIGKILL",
-          maxBuffer: batch.length * (MAX_PNG_BASE64_LENGTH + 3) + 3,
+          // Leave room to reject an oversized PNG per item instead of losing the batch.
+          maxBuffer: Math.max(64 * 1024, batch.length * 2 * (MAX_PNG_BASE64_LENGTH + 3)),
         });
         const parsed = JSON.parse(stdout);
         // Reject mismatched arrays rather than attaching an icon to the wrong path.

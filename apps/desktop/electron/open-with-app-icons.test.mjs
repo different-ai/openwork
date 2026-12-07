@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createMacAppIconResolver } from "./open-with-app-icons.mjs";
 
@@ -52,6 +55,15 @@ test("invalid or empty PNG output falls back to null without affecting other ico
   assert.equal(icons.get(paths.at(-1)), URL_PREFIX + RED);
 });
 
+test("stdout headroom lets an oversized icon fail without losing a neighboring icon", async () => {
+  const { resolve } = mockResolver((_paths, _script, opts) => {
+    const stdout = JSON.stringify(["A".repeat(24 * 1024), BLUE]);
+    assert.ok(Buffer.byteLength(stdout) < opts.maxBuffer);
+    return stdout;
+  });
+  assert.deepEqual(await resolve([ALPHA, BETA]), new Map([[ALPHA, null], [BETA, URL_PREFIX + BLUE]]));
+});
+
 test("bad stdout, wrong-length arrays and subprocess failures fall back to null", async () => {
   for (const output of [() => "not JSON", () => JSON.stringify([RED]), () => { throw new Error("timeout"); }]) {
     const { resolve } = mockResolver(output);
@@ -78,22 +90,42 @@ test("splits large sets into bounded batches and evicts the least recently used 
   await resolve([paths[0]]); // touch the oldest icon, making paths[1] next to evict
   await resolve([ALPHA]);
   await resolve([paths[0], paths[1]]);
-  assert.deepEqual(calls, [paths.slice(0, 128), paths.slice(128), [ALPHA], [paths[1]]]);
+  assert.equal(calls.length, 10);
+  assert.ok(calls.slice(0, 8).every((batch) => batch.length === 32));
+  assert.deepEqual(calls.slice(0, 8).flat(), paths);
+  assert.deepEqual(calls.slice(8), [[ALPHA], [paths[1]]]);
+});
+
+test("a timed-out batch leaves icons from earlier and later batches intact", async () => {
+  let now = 0;
+  const paths = Array.from({ length: 65 }, (_, i) => `/Applications/${i}.app`);
+  const { resolve, calls } = mockResolver((batch, _script, opts) => {
+    if (batch[0] === paths[32]) {
+      now += opts.timeout;
+      throw new Error("AppKit subprocess timed out");
+    }
+    return JSON.stringify(batch.map(() => RED));
+  }, { now: () => now });
+  const icons = await resolve(paths);
+  assert.deepEqual(calls.map((batch) => batch.length), [32, 32, 1]);
+  for (const [index, path] of paths.entries()) {
+    assert.equal(icons.get(path), index >= 32 && index < 64 ? null : URL_PREFIX + RED);
+  }
 });
 
 test("later batches only get the remaining lookup budget", async () => {
   let now = 0;
-  const paths = Array.from({ length: 257 }, (_, i) => `/Applications/${i}.app`);
+  const paths = Array.from({ length: 97 }, (_, i) => `/Applications/${i}.app`);
   const timeouts = [];
   const { resolve } = mockResolver((batch, _script, opts) => {
     timeouts.push(opts.timeout);
-    now += 1_000;
+    now += opts.timeout;
     return JSON.stringify(batch.map(() => RED));
   }, { now: () => now });
   const icons = await resolve(paths);
-  assert.deepEqual(timeouts, [2_000, 1_000]);
-  assert.equal(icons.size, 256);
-  assert.equal(icons.get(paths[256]) ?? null, null);
+  assert.deepEqual(timeouts, [750, 750, 500]);
+  assert.equal(icons.size, 96);
+  assert.equal(icons.get(paths[96]) ?? null, null);
 });
 
 test("overlapping concurrent requests reuse the first batch and load only new misses", async () => {
@@ -127,4 +159,19 @@ test("AppKit renders different 32x32 PNGs for real macOS bundles", { skip: proce
   });
   assert.notDeepEqual(pngs[0], pngs[1]);
   assert.equal(icons.get(missing), null);
+});
+
+test("AppKit renders the same icon for a symlink and its bundle, but none for a broken symlink", { skip: process.platform !== "darwin" }, async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), "openwork-app-icons-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = "/System/Applications/TextEdit.app";
+  const linked = join(temp, "Linked TextEdit.app");
+  const broken = join(temp, "Broken.app");
+  await symlink(target, linked);
+  await symlink(join(temp, "Missing.app"), broken);
+
+  const icons = await createMacAppIconResolver()([linked, broken, target]);
+  assert.ok(icons.get(target)?.startsWith(URL_PREFIX));
+  assert.equal(icons.get(linked), icons.get(target));
+  assert.equal(icons.get(broken), null);
 });
