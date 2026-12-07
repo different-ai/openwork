@@ -609,7 +609,6 @@ export function useSessionArchive(input: {
     archiveSession,
     archiveSessionInWorkspace,
     archiveSessionsInWorkspaces,
-    archiveGuardOpen: target !== null,
     archiveDialog: (
       <AlertDialog open={target !== null} onOpenChange={open => { if (!open && !busy.current) closeDialog(settle("cancelled")); }}>
         <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">

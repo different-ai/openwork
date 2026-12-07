@@ -4,9 +4,9 @@
 - Deployments: cloud and self-hosted; off by default
 - Owner: `yomgui`
 
-Use the split icon beside the right panel toggle to start a new side chat. The pane starts as a draft; OpenWork creates the conversation when you send the first message. The icon shows a count once you have a side chat. Open it to see, reopen, archive, or discard side chats. A tucked side chat can show activity or an input request on its parent. Session search still finds the side chat directly.
+Use the split icon beside the right panel toggle to start a new side chat. The pane starts as a draft; OpenWork creates the conversation when you send the first message. The disclosure beside the parent shows a count once you have a side chat. Expand it in Workspaces or Feed, then choose a child to reopen it beside the parent. Feed sub-rows also have a quick Archive button. A tucked side chat can show activity or an input request on its parent. Session search still finds the side chat directly.
 
-![Parent-owned side chats popover beside an open split side chat](parent-side-chats.png)
+![Parent-owned side chats listed below their parent](parent-side-chats.png)
 
 Turning the flag on leaves existing linked side chats in the sidebar: their links record where they started, not ownership. Only new side chats started with the feature on, without a group, get the ownership marker. Pins and group assignments remain standalone, even if a session has an ownership marker. Opening an existing chat in split view does not change its ownership.
 
@@ -16,7 +16,9 @@ Archiving a parent also archives its active owned side chats, with one Undo for 
 
 ## Try it
 
-Enable the feature for a test member or organization in **Admin → Features**. Use a workspace running OpenCode v2. Start a side chat from the header icon, send a message, close the pane, then reopen it from the counted icon. Try the same with a standalone conversation via **Open as side chat**: it should remain in the sidebar. Archive a parent with a side chat and verify Undo restores both.
+Enable the feature for a test member or organization in **Admin → Features**. Use a workspace running OpenCode v2. Start a side chat from the header icon, send a message, close the pane, then reopen it from the parent's sidebar disclosure. Try the same with a standalone conversation via **Open as side chat**: it should remain in the sidebar. Archive a parent with a side chat and verify Undo restores both.
+
+`sideChatActions` and `singleSlotSidePane` are independent. With `sideChatActions` off, an owned chat can still be moved to the sidebar. With `singleSlotSidePane` on, opening a child reuses the side pane by default; Option/Alt or **Open in additional pane** keeps the current pane open. With it off, opening a child appends a pane.
 
 `sideQuestions` remains independent. Its `/btw` command still opens the side-question panel. With both flags on, **Start a side chat** and the text-selection action start a side-chat draft instead of opening the side-question panel.
 

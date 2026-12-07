@@ -190,7 +190,8 @@ test.each([
   { sideChatActions: true, parentSideChats: false },
   { sideChatActions: false, parentSideChats: true },
   { sideChatActions: true, parentSideChats: true },
-])("side pane actions and ownership are independent: $sideChatActions / $parentSideChats", async ({ sideChatActions, parentSideChats }) => {
+  { sideChatActions: true, parentSideChats: true, singleSlot: true },
+])("side pane actions and ownership are independent: $sideChatActions / $parentSideChats", async ({ sideChatActions, parentSideChats, singleSlot }) => {
   const { mock, spyOn } = await import("bun:test");
   const { createRoot } = await import("react-dom/client");
   const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
@@ -208,6 +209,13 @@ test.each([
   const main = { workspaceId: workspace.id, sessionId: "primary-fixture", title: "Weekly notes" };
   const side = { workspaceId: workspace.id, sessionId: "side-fixture", title: "Side research" };
   const draft = { workspaceId: workspace.id, sessionId: "draft-fixture", draftDestination: { workspaceId: workspace.id, parent: main } };
+  const other = { workspaceId: workspace.id, sessionId: "other-side", title: "Side notes" };
+  const inventory = [{ workspace, status: "ready" as const, sessions: [
+    { id: main.sessionId, title: main.title },
+    ...[side, other].map(tab => ({ id: tab.sessionId, title: tab.title, openworkSessionLink: { kind: "side" as const, parentID: main.sessionId, owned: true as const } })),
+  ] }];
+  const { buildParentSideChatIndex } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
+  const createSide = mock(() => {});
   const tabs = [main, side];
   const originalWorkbench = useWorkbenchStore.getState();
   const originalManagement = useSessionManagementStore.getState();
@@ -224,28 +232,26 @@ test.each([
   const surface = { draftScope: "fixture", workspaceRoot: workspace.path } as NonNullable<SessionPageProps["surface"]>;
 
   function Chat() {
-    const promoted = useSessionManagementStore(state => state.promotedSideChatIdsByWorkspace[workspace.id]?.includes(side.sessionId));
-    const keys = new Set(promoted ? [] : [workbenchSessionKey(side)]);
+    const promoted = useSessionManagementStore(state => state.promotedSideChatIdsByWorkspace);
+    const index = buildParentSideChatIndex(inventory, { promoted });
     useShellShortcuts({ onToggleArchiveSession: () => toggleWorkbenchArchive({
       sideChatActions, main, toggleMain: () => archive(main.sessionId, true, workspace.id),
       archivedInWorkspace: (_workspaceId, id) => id === side.sessionId ? false : undefined, archiveSide: archive,
     }) });
-    return <SessionPage {...initial} sideChatActionsEnabled={sideChatActions} parentSideChatKeys={parentSideChats ? keys : undefined} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
+    return <SessionPage {...initial} sideChatActionsEnabled={sideChatActions} parentSideChatIndex={parentSideChats ? index : undefined} singleSlotSidePaneEnabled={singleSlot} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
       openworkServerToken="fixture" openworkServerClient={client} surface={surface}
       currentSessionArchive={{ archived: false, toggle: () => archive(main.sessionId, true, workspace.id) }}
       onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote}
       resolvePaneRuntime={pane => ({ status: "unavailable", workspaceId: pane.workspaceId, workspaceTitle: workspace.name, message: "Fixture pane" })}
-      sidebar={{ ...initial.sidebar, workspaceSessionGroups: [{ workspace, status: "ready", sessions: [
-        { id: main.sessionId, title: main.title },
-        { id: side.sessionId, title: side.title, openworkSessionLink: { kind: "side", parentID: main.sessionId, owned: true } },
-      ] }] }} />;
+      sidebar={{ ...initial.sidebar, workspaceSessionGroups: inventory, onCreateSplitTaskInWorkspace: createSide }} />;
   }
   const platform = { ...createDefaultPlatform(), os: "macos" as const };
-  const click = async (selector: string, name?: string, key?: string) => {
+  const click = async (selector: string, name?: string, key?: string, altKey = false) => {
     const element = [...document.querySelectorAll<HTMLElement>(selector)].find(node => !name || (node.getAttribute("aria-label") ?? node.textContent ?? "").includes(name));
     if (!element) throw new Error(`Missing ${selector}: ${name}`);
     await act(async () => {
       if (key) { element.focus(); element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }
+      else if (altKey) element.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey }));
       else element.click();
     });
   };
@@ -268,7 +274,31 @@ test.each([
       const sideMenu = '[aria-label="Side research: Session menu"]';
       expect(Boolean(document.querySelector(sideMenu))).toBe(sideChatActions || parentSideChats);
       expect(Boolean(document.querySelector('[aria-label="Show only the main chat"]'))).toBe(sideChatActions);
-      expect(Boolean(document.querySelector('[data-parent-side-chat-menu]'))).toBe(parentSideChats);
+      expect(Boolean(document.querySelector('[data-start-side-chat-button]'))).toBe(parentSideChats || sideChatActions);
+      if (parentSideChats || sideChatActions) {
+        await click('[data-start-side-chat-button]', undefined, undefined, true);
+        expect(createSide).toHaveBeenCalledWith(workspace.id, true);
+      }
+      if (parentSideChats) {
+        const toggle = '[data-parent-side-chats-toggle="primary-fixture"]';
+        const child = '[data-sidebar-side-chat-id="other-side"] button';
+        expect(document.querySelector(toggle)?.getAttribute("aria-expanded")).toBe("true");
+        await click(toggle);
+        expect(document.querySelector(child)).toBeNull();
+        await click(toggle);
+        await click(child, other.title);
+        const panes = () => useWorkbenchStore.getState().sideChats[workbenchSessionKey(main)]?.map(tab => tab.sessionId);
+        expect(panes()).toEqual(singleSlot ? [other.sessionId] : [side.sessionId, other.sessionId]);
+        if (singleSlot) {
+          await click('[data-sidebar-side-chat-id="side-fixture"] button', side.title, undefined, true);
+          expect(panes()).toEqual([other.sessionId, side.sessionId]);
+        }
+        await act(async () => {
+          const store = useWorkbenchStore.getState();
+          store.removeSideChat(other);
+          store.setSideChat(main, side);
+        });
+      }
       if (sideChatActions) {
         await click(sideButtons, "Side research: Session menu");
         await click("[role=menuitem]", "Rename");
