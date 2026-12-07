@@ -6,6 +6,26 @@
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> }
 export type ToolImage = { mediaType: string; data: string }
 export type ToolDocument = { mediaType: "application/pdf"; data: string; name: string }
+
+export type SiteLogin = { name: string; origin: string; username: string; version: number; usable: boolean }
+export type SiteLoginReleaseInput = { sessionId: string; origin: string; publicKey: string }
+export type SiteLoginRelease = {
+  sealed: string | null
+  logins: { name: string; username: string; version: number; label: string }[]
+  waiting: { name: string }[]
+}
+export type SiteLoginFailure =
+  | { ok: false; code: "invalid_request"; status: 400 }
+  | { ok: false; code: "unauthorized"; status: 401 }
+  | { ok: false; code: "token_invalid" | "read_only" | "agent_unavailable"; status: 403 }
+  | { ok: false; code: "not_found" | "feature_disabled"; status: 404 }
+  | { ok: false; code: "den_unreachable" }
+  | { ok: false; code: "invalid_response" | "den_http_error"; status: number }
+export type SiteLoginSource = {
+  list(): Promise<{ ok: true; logins: SiteLogin[] } | SiteLoginFailure>
+  release(input: SiteLoginReleaseInput): Promise<({ ok: true } & SiteLoginRelease) | SiteLoginFailure>
+}
+export type DesktopRunPolicy = { browserRecovery: boolean; siteLogins?: SiteLoginSource }
 export type ToolResult = { output: string; isError: boolean; images?: ToolImage[]; documents?: ToolDocument[] }
 
 /** A file kept for the person (an upload, or something the agent handed back). */

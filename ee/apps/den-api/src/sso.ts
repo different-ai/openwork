@@ -63,10 +63,6 @@ export function getOrganizationSsoSignInPath(organizationSlug: string) {
   return `/sso/${encodeURIComponent(organizationSlug)}`
 }
 
-function authCallbackBaseUrl() {
-  return env.apiPublicUrl ?? env.betterAuthUrl
-}
-
 export function getSsoAcsUrl(providerId: string) {
   return `${env.betterAuthUrl}/api/auth/sso/saml2/sp/acs/${encodeURIComponent(providerId)}`
 }
@@ -76,7 +72,7 @@ export function getSsoMetadataUrl(providerId: string) {
 }
 
 export function getSsoOidcRedirectUrl(providerId: string) {
-  return `${authCallbackBaseUrl()}/api/auth/sso/callback/${encodeURIComponent(providerId)}`
+  return `${env.betterAuthUrl}/api/auth/sso/callback/${encodeURIComponent(providerId)}`
 }
 
 function isDevLoopbackIssuer(issuer: string) {

@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto"
-import type { Env, Hono } from "hono"
+import type { Context, Env, Hono } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
@@ -10,6 +10,7 @@ import { getOrganizationFeatures } from "../features.js"
 import { tokenRoute } from "../middleware/index.js"
 import { appLogger } from "../observability/logger.js"
 import { jsonResponse } from "../openapi.js"
+import { authenticateSiteLoginCaller, listSiteLogins, parseSiteLoginOrigin, prepareSiteLoginSeal, releaseSiteLogins } from "../secrets/site-logins.js"
 import { activeHeadlessResumeGrantMember, exchangeHeadlessResumeGrant, findHeadlessResumeGrant } from "./resume-grants.js"
 import { HEADLESS_INDEX_MAX_UPDATES, HEADLESS_INDEX_ROUTE, headlessIndexRequestSchema, ingestHeadlessIndexUpdates } from "./session-index.js"
 
@@ -52,6 +53,43 @@ const indexResultSchema = z.object({
 })
 const indexResponseSchema = z.object({ results: z.array(indexResultSchema) })
 const indexErrorSchema = z.object({ error: z.enum(["not_found", "unauthorized", "invalid_request", "index_failed"]) })
+
+const siteLoginListBodySchema = z.object({ mcpToken: z.string().optional().default("") }).strict()
+const siteLoginReleaseBodySchema = siteLoginListBodySchema.extend({
+  sessionId: z.string().min(1).max(256),
+  origin: z.string(),
+  publicKey: z.string(),
+})
+const siteLoginMetadataSchema = z.object({ name: z.string(), username: z.string(), version: z.number().int() })
+const siteLoginListResponseSchema = z.object({
+  logins: z.array(siteLoginMetadataSchema.extend({ origin: z.string(), usable: z.boolean() })),
+})
+const siteLoginReleaseResponseSchema = z.object({
+  sealed: z.string().nullable(),
+  logins: z.array(siteLoginMetadataSchema.extend({ label: z.string() })),
+  waiting: z.array(siteLoginMetadataSchema.pick({ name: true })),
+})
+const siteLoginErrorSchema = z.object({
+  error: z.enum(["invalid_request", "unauthorized", "token_invalid", "read_only", "agent_unavailable", "not_found", "feature_disabled"]),
+})
+const siteLoginErrors = {
+  400: jsonResponse("Invalid request.", siteLoginErrorSchema),
+  401: jsonResponse("Missing or wrong callback token.", siteLoginErrorSchema),
+  403: jsonResponse("The MCP credential is invalid, read only, or for an unavailable agent.", siteLoginErrorSchema),
+  404: jsonResponse("Runner callbacks or organization secrets are disabled.", siteLoginErrorSchema),
+}
+
+async function siteLoginRequest(c: Context, mcpToken: string) {
+  const auth = await authenticateSiteLoginCaller(c.req.raw, mcpToken)
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status)
+  const audited = await attributeAuditRequest(c, {
+    organizationId: auth.caller.organizationId,
+    ...auditServiceAttribution("headless-runner", null, { memberId: auth.caller.actingMemberId }),
+  })
+  if (!audited.ok) return audited.response
+  c.header("Cache-Control", "no-store")
+  return auth.caller
+}
 
 function sameSecret(presented: string, expected: string) {
   const left = new Uint8Array(crypto.createHash("sha256").update(presented).digest())
@@ -137,6 +175,55 @@ export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
     },
   )
 
+
+  app.post(
+    "/v1/headless/site-logins/list",
+    describeHeadlessRoute({
+      tags: ["Internal"],
+      "x-mcp": false,
+      operationId: "listHeadlessSiteLogins",
+      security: [{ headlessRunnerCallbackToken: [] }],
+      summary: "List the website logins available to a headless turn",
+      description: "For the headless runner only. Body `{ mcpToken }`. Returns metadata and indicates which logins can be used without approval.",
+      responses: { 200: jsonResponse("Available website login metadata.", siteLoginListResponseSchema), ...siteLoginErrors },
+    }),
+    tokenRoute,
+    async (c) => {
+      const refused = callbackRefusal(c.req.header("authorization"))
+      if (refused) return c.json({ error: refused.error }, refused.status)
+      const body = siteLoginListBodySchema.safeParse(await c.req.json().catch(() => null))
+      if (!body.success) return c.json({ error: "invalid_request" }, 400)
+      const caller = await siteLoginRequest(c, body.data.mcpToken)
+      if (caller instanceof Response) return caller
+      return c.json({ logins: await listSiteLogins(caller) })
+    },
+  )
+
+  app.post(
+    "/v1/headless/site-logins/release",
+    describeHeadlessRoute({
+      tags: ["Internal"],
+      "x-mcp": false,
+      operationId: "releaseHeadlessSiteLogins",
+      security: [{ headlessRunnerCallbackToken: [] }],
+      summary: "Seal a headless turn's allowed website logins to a browser guest",
+      description: "For the headless runner only. Body `{ mcpToken, sessionId, origin, publicKey }`. The origin must be HTTPS without a port or path. The public key is 32 raw X25519 bytes encoded as unpadded base64url.",
+      responses: { 200: jsonResponse("Sealed logins and names of logins waiting for approval.", siteLoginReleaseResponseSchema), ...siteLoginErrors },
+    }),
+    tokenRoute,
+    async (c) => {
+      const refused = callbackRefusal(c.req.header("authorization"))
+      if (refused) return c.json({ error: refused.error }, refused.status)
+      const body = siteLoginReleaseBodySchema.safeParse(await c.req.json().catch(() => null))
+      if (!body.success) return c.json({ error: "invalid_request" }, 400)
+      const seal = prepareSiteLoginSeal(body.data.publicKey)
+      const target = parseSiteLoginOrigin(body.data.origin)
+      if (!seal || !target) return c.json({ error: "invalid_request" }, 400)
+      const caller = await siteLoginRequest(c, body.data.mcpToken)
+      if (caller instanceof Response) return caller
+      return c.json(await releaseSiteLogins(caller, { ...target, sessionId: body.data.sessionId, seal }))
+    },
+  )
 
   app.post(
     "/v1/headless/resume-token",

@@ -4,7 +4,7 @@ import { t } from "@/i18n"
 
 import { latestUserMessageId, type RemoteTranscriptPage } from "@/lib/remote-session-thread"
 import { remoteTranscriptToUIMessages } from "@/lib/remote-transcript-messages"
-import { readRemoteThread, sendRemoteFollowUp, stopRemoteThread } from "./remote-thread-actions"
+import { readRemoteThread, REMOTE_THREAD_PAGE_SIZE, sendRemoteFollowUp, stopRemoteThread } from "./remote-thread-actions"
 import {
   fetchRemoteSessionTail,
   useRemoteThreadStore,
@@ -21,7 +21,7 @@ import {
   remoteFollowUpDraftMessageId,
 } from "./remote-draft-message-id"
 
-export const REMOTE_THREAD_PAGE_SIZE = 30
+export { REMOTE_THREAD_PAGE_SIZE }
 export const REMOTE_THREAD_PAGE_MAX = 100
 const READ_GAP_MS = 3_000
 const LIVE_FALLBACK_POLL_MS = 10_000
@@ -71,7 +71,8 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry) {
   const [now, setNow] = useState(() => Date.now())
   const [stoppedHere, setStoppedHere] = useState(false)
   const view = remoteThreadView(entry.start, entry, now, stoppedHere)
-  const streamedTail = useRemoteThreadTail(liveSyncEnabled ? entry.start.key : null)
+  const useTail = liveSyncEnabled || entry.answerAttempt?.failure?.code === "stale_request"
+  const streamedTail = useRemoteThreadTail(useTail ? entry.start.key : null)
   const [page, setPage] = useState<RemoteTranscriptPage | null>(null)
   const [pageFetchedAt, setPageFetchedAt] = useState(0)
   const [readError, setReadError] = useState<string | null>(null)
@@ -83,7 +84,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry) {
   const draftRevision = useRef(0)
   const sendInFlight = useRef(false)
   const tailIsFresher = Boolean(streamedTail) && (!page || (entry.tailUpdatedAt ?? 0) >= pageFetchedAt)
-  const activePage = liveSyncEnabled && limit <= REMOTE_THREAD_PAGE_SIZE
+  const activePage = useTail && limit <= REMOTE_THREAD_PAGE_SIZE
     ? (tailIsFresher ? streamedTail : (page ?? streamedTail))
     : (page ?? streamedTail)
 

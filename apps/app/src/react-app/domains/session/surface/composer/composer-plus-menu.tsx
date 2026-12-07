@@ -42,6 +42,7 @@ type ComposerPlusMenuProps = Omit<PlusMenuInput, "view" | "query" | "recentIds">
   open: boolean;
   onOpenChange: (open: boolean) => void;
   loading: boolean;
+  disabled?: boolean;
   attachmentsEnabled: boolean;
   attachmentsDisabledReason: string | null;
   onAttach: () => void;
@@ -226,6 +227,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
         view,
         query,
         recentIds,
+        sections: props.sections,
         skills: props.skills,
         connectors: props.connectors,
         plugins: props.plugins,
@@ -233,7 +235,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
         commands: props.commands,
         files: props.files,
       }),
-    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files],
+    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files, props.sections],
   );
   const itemIds = useMemo(() => model.groups.flatMap((group) => group.items.map((item) => item.id)), [model]);
 
@@ -362,6 +364,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     >
       <PopoverTrigger
         type="button"
+        disabled={props.disabled}
         data-composer-plus-trigger=""
         title={t("composer.plus_label")}
         aria-label={t("composer.plus_label")}

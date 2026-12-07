@@ -50,6 +50,7 @@ type UseSessionControlActionsInput = {
   reloadWorkspaceSessions: (workspaceId: string) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean, options?: ArchiveSessionOptions) => Promise<ArchiveSessionOutcome>;
   sessionTreeEnabled?: boolean;
+  onPinSession?: (workspaceId: string, sessionId: string) => void;
 };
 
 const ARCHIVE_TARGET_WORKING_HINT = "This session is still working. If the user wants it closed, ask them to stop it in the app (or wait until session.list_sessions reports working=false), then archive. If not, leave it running.";
@@ -98,6 +99,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
     workspaces,
     archiveSession,
     sessionTreeEnabled,
+    onPinSession,
   } = input;
   const pinnedIds = useSessionManagementStore((s) => s.pinnedIds);
   const checkDesktopRestriction = useCheckDesktopRestriction();
@@ -448,14 +450,15 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
       if (!store.getState().pinnedIds.includes(sessionId)) {
         const workspace = findSessionWorkspace(workspaces, sessionsByWorkspaceId, sessionId);
         const session = workspace && sessionsByWorkspaceId[workspace.id]?.find(session => session.id === sessionId);
-        if (!session) return { ok: false, error: "Session was not found in the current session list" };
+        if (!workspace || !session) return { ok: false, error: "Session was not found in the current session list" };
         if ((session.time?.archived ?? 0) > 0) return { ok: false, error: "Archived sessions cannot be pinned. Unarchive the session first." };
+        onPinSession?.(workspace.id, sessionId);
       }
       store.getState().togglePin(sessionId);
       const pinned = store.getState().pinnedIds.includes(sessionId);
       return { ok: true, sessionId, pinned };
     },
-  }), [sessionsByWorkspaceId, workspaces]);
+  }), [onPinSession, sessionsByWorkspaceId, workspaces]);
   useControlAction(pinControlAction);
 
   const archiveControlAction = useMemo<OpenworkControlAction>(() => ({

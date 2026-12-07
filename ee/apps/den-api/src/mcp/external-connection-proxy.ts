@@ -354,6 +354,7 @@ export function createExternalConnectionProxyServer(input: {
         organizationId: connection.organizationId,
         orgMembershipId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId,
         connectionId: connection.id,
+        toolName: request.params.name,
         source: input.appHostClient === true ? "app" : "agent",
       }, "proxy", execute, connectorToolResultFailure, (error) => blocked ? "policy_block" : connectorExceptionFailure(error))
     })

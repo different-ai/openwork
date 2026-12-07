@@ -37,6 +37,14 @@ function isDuplicate(error: unknown): boolean {
   return false
 }
 
+const MEMBER_LIMIT_CODES = new Set(["anonymous_limit_exceeded", "free_org_budget_exhausted", "free_founder_budget_exhausted", "free_desktop_budget_exhausted"])
+
+export function freeLimitObservationWindow(principal: FreePrincipal, result: { personalLimit: Pick<FreeWindow, "start"> | null; code: string | null; now: Date }) {
+  if (result.personalLimit) return { start: result.personalLimit.start }
+  if (principal.kind === "member" && result.code && MEMBER_LIMIT_CODES.has(result.code)) return { start: freeInferenceWindow(result.now).start }
+  return null
+}
+
 let sharedCapacity: FreeCapacity | undefined
 function processCapacity(config: AutoConfig) {
   sharedCapacity ??= createFreeCapacity({ maxActive: config.maxConcurrent, maxQueued: config.maxQueued })
@@ -117,8 +125,8 @@ export function createFreeAllowanceStore(config: AutoConfig, family: FreeAllowan
     return { windows: all, allowance, code, personalLimit, now }
   }
 
-  async function observeLimit(principal: FreePrincipal, result: Awaited<ReturnType<typeof check>>) {
-    const window = result.personalLimit
+  async function observeLimit(principal: FreePrincipal, result: { personalLimit: Pick<FreeWindow, "start"> | null; code: string | null; now: Date }) {
+    const window = freeLimitObservationWindow(principal, result)
     if (!window) return
     const subjectHash = principal.kind === "member" ? freePrincipalHash(principal) : principal.journeyHash ?? (!principal.deviceless ? freePrincipalHash(principal) : null)
     if (!subjectHash) return
@@ -200,12 +208,14 @@ export function createFreeAllowanceStore(config: AutoConfig, family: FreeAllowan
       if (principal.kind === "member") {
         const cost = maximumCompletionCost(config, choices)
         if (cost === null) return { ok: false, code: "free_request_outside_budget" }
-        return capacity.run(() => database.transaction(async (tx): Promise<FreeAdmission> => {
+        const admission = await capacity.run(() => database.transaction(async (tx): Promise<FreeAdmission> => {
           const code = await reserveMemberBudget(tx, principal, config, requestId, cost, { desktopHash })
           if (code) return { ok: false, code }
           if (!await memberFreePrincipalAllowed(principal, tx)) throw new Error("Member eligibility changed")
           return { ok: true, windows: [], reserved: true }
         }))
+        if (!admission.ok) await observeLimit(principal, { personalLimit: null, code: admission.code, now: new Date() })
+        return admission
       }
       const result = await capacity.run(() => database.transaction(async (tx) => {
         if (!await memberFreePrincipalAllowed(principal, tx)) return null

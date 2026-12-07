@@ -5,10 +5,12 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  cross-spawn@>=7.0.0 <7.1.1: 7.1.1
   fast-uri@>=3.0.0 <3.1.9: 3.1.9
   postcss-selector-parser@<7.1.6: 7.1.6
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
   vite@>=6.0.0 <6.4.5: 6.4.5
+  ws@>=8.0.0 <8.23.1: 8.23.1
   zod@<4.6.6: 4.6.7
 
 importers:
@@ -165,9 +167,6 @@ importers:
       '@openwork/evidence-provider':
         specifier: link:../../../packages/evidence-provider
         version: link:../../../packages/evidence-provider
-      '@openwork/world-freestyle':
-        specifier: link:../../../packages/world-freestyle
-        version: link:../../../packages/world-freestyle
       '@openwork/hosts':
         specifier: workspace:*
         version: link:../hosts
@@ -177,6 +176,9 @@ importers:
       '@openwork/world':
         specifier: link:../../../packages/world
         version: link:../../../packages/world
+      '@openwork/world-freestyle':
+        specifier: link:../../../packages/world-freestyle
+        version: link:../../../packages/world-freestyle
       mysql2:
         specifier: ^3.11.3
         version: 3.23.2(@types/node@26.1.2)
@@ -225,12 +227,12 @@ importers:
       '@openwork/evidence-provider':
         specifier: link:../../../packages/evidence-provider
         version: link:../../../packages/evidence-provider
-      '@openwork/world-freestyle':
-        specifier: link:../../../packages/world-freestyle
-        version: link:../../../packages/world-freestyle
       '@openwork/timeline':
         specifier: workspace:*
         version: link:../timeline
+      '@openwork/world-freestyle':
+        specifier: link:../../../packages/world-freestyle
+        version: link:../../../packages/world-freestyle
 
   packages/testkit:
     dependencies:
@@ -1247,8 +1249,8 @@ packages:
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.1:
+    resolution: {integrity: sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==}
     engines: {node: '>= 8'}
 
   css-loader@7.1.4:
@@ -1998,8 +2000,8 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2384,7 +2386,7 @@ snapshots:
       react-dom: 19.2.8(react@19.2.8)
       remotion: 4.0.520(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       source-map: 0.8.0
-      ws: 8.21.0
+      ws: 8.23.1
     optionalDependencies:
       '@remotion/compositor-darwin-arm64': 4.0.520
       '@remotion/compositor-darwin-x64': 4.0.520
@@ -2888,7 +2890,7 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.1:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -3035,7 +3037,7 @@ snapshots:
 
   execa@5.1.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.1
       get-stream: 6.0.1
       human-signals: 2.1.0
       is-stream: 2.0.1
@@ -3585,7 +3587,7 @@ snapshots:
       siginfo: 2.0.0
       stackback: 0.0.2
 
-  ws@8.21.0: {}
+  ws@8.23.1: {}
 
   xml-crypto@6.1.2:
     dependencies:

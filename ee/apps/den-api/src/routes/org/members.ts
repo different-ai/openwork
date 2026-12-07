@@ -181,7 +181,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
         peopleMemberCondition(),
       )
       const [target] = await db.$primary
-        .select({ id: MemberTable.id, openworkWeb: MemberTable.openworkWeb })
+        .select({ id: MemberTable.id, userId: MemberTable.userId, openworkWeb: MemberTable.openworkWeb })
         .from(MemberTable)
         .where(memberCondition)
         .limit(1)
@@ -199,6 +199,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
         }
         await db.update(MemberTable).set({ openworkWeb: enabled }).where(memberCondition)
         await cache.org.deleteMemberList(organizationId)
+        if (target.userId) await cache.org.deleteMembership({ organizationId, userId: target.userId })
         try {
           await syncOrganizationBillingQuantities({ organizationId })
         } catch (error) {

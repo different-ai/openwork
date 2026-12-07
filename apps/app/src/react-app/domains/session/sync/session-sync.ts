@@ -33,7 +33,7 @@ import {
   presentOpencodeSessionError,
   taskRunErrorAnalytics,
 } from "./session-error";
-import { observeTaskTurnSnapshot, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
+import { observeTaskTurnSnapshot, observeTaskTurnTool, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
 import {
   parseDynamicToolUIPart,
   parseStructuredOutputUIPart,
@@ -75,6 +75,7 @@ import {
   SHELL_CREATED_EVENT,
   SHELL_DELETED_EVENT,
   SHELL_EXITED_EVENT,
+  SESSION_JOB_UPDATED,
   backgroundShellIdFromToolMetadata,
   readEngineShell,
   type EngineShell,
@@ -339,6 +340,16 @@ export function sessionHistoryCredential(token?: string | null) {
 
 export const sessionMetadataKey = (input: Pick<SyncOptions, "workspaceId" | "baseUrl" | "openworkToken">, sessionId: string) =>
   ["react-session-metadata", input.workspaceId, input.baseUrl, sessionHistoryCredential(input.openworkToken), sessionId] as const;
+
+export const sessionJobsKey = (workspaceId: string, sessionId?: string) =>
+  sessionId ? ["react-session-jobs", workspaceId, sessionId] : ["react-session-jobs", workspaceId];
+
+async function refreshSessionJobs(workspaceId: string, sessionId?: string) {
+  const client = getReactQueryClient();
+  const queryKey = sessionJobsKey(workspaceId, sessionId);
+  await client.cancelQueries({ queryKey, fetchStatus: "fetching" });
+  await client.invalidateQueries({ queryKey });
+}
 
 export const snapshotKey = (workspaceId: string, sessionId: string) =>
   ["react-session-snapshot", workspaceId, sessionId] as const;
@@ -1122,6 +1133,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   const queryClient = getReactQueryClient();
   const input = entry.input;
 
+  if (event.type === SESSION_JOB_UPDATED) {
+    const sessionId = sessionIdFromProperties(event.properties);
+    if (sessionId) void refreshSessionJobs(workspaceId, sessionId);
+    return;
+  }
+
   if (event.type === "openwork.message.refresh") {
     const sessionId = sessionIdFromProperties(event.properties);
     const props = event.properties;
@@ -1539,7 +1556,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { part?: Part };
     const part = props.part;
     if (!part?.sessionID || !part.messageID) return;
-    if (part.type === "tool") taskTurns.tool(taskTurnScope(entry.input.baseUrl, part.sessionID), part.messageID, part.callID);
+    if (part.type === "tool") observeTaskTurnTool(taskTurnScope(entry.input.baseUrl, part.sessionID), part);
     if (partHasVisibleAssistantOutput(part)) {
       observeAnalyticsOutput(entry.input.baseUrl, part.sessionID, part.messageID, part.type === "text");
       clearSessionRetry(entry, workspaceId, part.sessionID);
@@ -1714,6 +1731,7 @@ function startSync(input: SyncOptions, entry: SyncEntry) {
     },
     onConnected: (signal) => {
       if (isOpencodeV2BaseUrl(input.baseUrl)) {
+        void refreshSessionJobs(input.workspaceId);
         for (const sessionId of new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
           reconcileSessionMessages(entry, sessionId);
         }

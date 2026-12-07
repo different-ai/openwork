@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { HeadlessResumeGrantTable, HeadlessResumeRevocationTable } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
 
 export type ResumeTable = "headless_resume_grant" | "headless_resume_revocation"
@@ -63,4 +64,17 @@ export async function revokeHeadlessResumeGrantsForMember(input: { organizationI
   }
   if (watermarkError) throw watermarkError
   return revoked
+}
+
+export async function revokeHeadlessResumeGrantsForTurn(input: { organizationId: string; userId: string; sessionId: string; messageId: string; now?: Date }): Promise<void> {
+  await unlessResumeTableMissing("headless_resume_grant", () => db
+    .update(HeadlessResumeGrantTable)
+    .set({ revokedAt: input.now ?? new Date() })
+    .where(and(
+      eq(HeadlessResumeGrantTable.userId, normalizeDenTypeId("user", input.userId)),
+      eq(HeadlessResumeGrantTable.organizationId, normalizeDenTypeId("organization", input.organizationId)),
+      eq(HeadlessResumeGrantTable.sessionId, input.sessionId),
+      eq(HeadlessResumeGrantTable.messageId, input.messageId),
+      isNull(HeadlessResumeGrantTable.revokedAt),
+    )))
 }

@@ -279,3 +279,54 @@ test("an earlier helper that finishes mid-turn stays listed until the next turn"
   await view.rerender([...messages, { id: "u2", role: "user", parts: [{ type: "text", text: "Next." }] }])
   expect(view.listed()).toBe("")
 })
+
+test("an idle parent's hidden tracker reappears when a child starts or needs attention", async () => {
+  const child = "ses_late"
+  const messages = turn([taskPart("late", "general", "Review notes", "done", child)])
+  const container = await render(messages, { parentActive: false })
+  const visible = () => container.querySelector("[data-subagent-tracker]:not([hidden])")
+  expect(visible()).toBeNull()
+  await act(async () => store.getState().setRunStatus(WORKSPACE, child, { type: "busy" }))
+  expect(visible()?.querySelector("[data-subagent-tracker-summary]")?.textContent).toBe("1 working")
+  await act(async () => store.getState().setWaitingRequest(WORKSPACE, child, "question", "q_late", true))
+  expect(visible()?.querySelector("[data-subagent-tracker-summary]")?.textContent).toBe("1 need you")
+})
+
+test("an open chat shows its engine jobs alongside remote agents even with partial history", async () => {
+  const { ComposerBackgroundTasks, composerBackgroundTasks } = await import("../src/react-app/domains/session/surface/composer/composer-background-tasks")
+  const startedAt = Date.now() - 12_000
+  const jobs = [
+    { id: "job_known", kind: "subagent", childSessionId: "ses_known", agent: "general", label: "Existing helper", startedAt },
+    { id: "job_missing", kind: "subagent", childSessionId: "ses_missing", agent: "general", label: "Recovered helper", startedAt },
+    { id: "sh_export", kind: "shell", shellId: "sh_export", label: "export report", startedAt },
+    { id: "cm_script", kind: "codemode", label: "Code Mode script", startedAt },
+  ] as const
+  const messages = turn([], [taskPart("known", "general", "Existing helper", "done", "ses_known")])
+  const remote = remoteEntry("other_computer", "running")
+  remoteStore.setState({ threads: { [remote.start.key]: remote } })
+  const shells = [{ id: "sh_export", sessionId: "parent", command: "export report", startedAt, observedAt: startedAt }]
+  function ComposerActivity({ running }: { running: boolean }) {
+    const activeJobs = running ? jobs : []
+    const parts = tracker.useComposerSubagentParts(messages, WORKSPACE, { enabled: true, keepEarlier: true, jobs: activeJobs })
+    return <>
+      <tracker.ComposerSubagentTracker messages={messages} parts={parts} jobs={activeJobs} workspaceId={WORKSPACE}
+        parentActive={false} syncDegraded={false} onStopSubagentSession={() => {}}
+        remote={{ owner, tasks: [{ start: remote.start, startedAt }] }} />
+      <ComposerBackgroundTasks tasks={composerBackgroundTasks(running ? shells : [], activeJobs)} syncDegraded={false} />
+    </>
+  }
+  const container = document.createElement("div")
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root?.render(<ComposerActivity running />))
+  const agents = container.querySelector("[data-subagent-tracker]:not([hidden])")
+  expect(agents?.querySelector("[data-subagent-tracker-summary]")?.textContent).toBe("3 working")
+  expect(agents?.querySelectorAll("[data-subagent-session-id]")).toHaveLength(2)
+  expect(agents?.querySelector("[data-subagent-session-id='ses_missing']")?.textContent).toContain("Recovered helper")
+  expect(agents?.querySelectorAll("[data-subagent-tracker-remote]")).toHaveLength(1)
+  expect([...container.querySelectorAll("[data-background-task-command]")].map(node => node.textContent).sort())
+    .toEqual(["Code Mode script", "export report"])
+  await act(async () => root?.render(<ComposerActivity running={false} />))
+  expect(container.querySelectorAll("[data-subagent-session-id], [data-background-task]")).toHaveLength(0)
+  expect(container.querySelector("[data-subagent-tracker-summary]")?.textContent).toBe("1 working")
+})

@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto"
 import { posix } from "node:path"
 import { ensureRunning, isSandboxError, shellQuote, SCOPE_LABEL, withBlocks, type RunSpec, type SandboxHandle, type SandboxProvider, type SandboxSpec, type SandboxState } from "@openwork/sandbox"
 import { z } from "zod"
-import type { ComputerFile, ComputerFiles, FileReader, ToolResult, ToolSpec } from "./types.js"
+import type { ComputerFile, ComputerFiles, DesktopRunPolicy, FileReader, ToolResult, ToolSpec } from "./types.js"
+import { BrowserSiteLogins } from "./site-logins.js"
 import { demonstrationReplySchema, type DemonstrationCommand } from "@openwork/types/browser-demonstration"
 import { Desktop, DesktopError, type CarriedState, type DesktopState, type DesktopView } from "./desktop.js"
 import { DESKTOP_TOOL } from "./desktop-tool.js"
@@ -86,6 +87,7 @@ export class Computers {
   private readonly recovering = new Map<string, Promise<{ replacement: Promise<SandboxHandle | null> } | null>>()
   private readonly recovered = new Map<string, number>()
   private readonly seen = new SeenRunning()
+  private readonly siteLogins = new BrowserSiteLogins()
 
   private readonly snapshot: string
   private readonly files?: ComputerFiles
@@ -107,11 +109,11 @@ export class Computers {
     this.desktopTools = this.desktop ? [DESKTOP_TOOL] : []
   }
 
-  desktopRun(sessionId: string, input: Record<string, unknown>, signal?: AbortSignal, policy?: { browserRecovery: boolean }): Promise<ToolResult> {
+  desktopRun(sessionId: string, input: Record<string, unknown>, signal?: AbortSignal, policy?: DesktopRunPolicy): Promise<ToolResult> {
     return this.holding(sessionId, () => this.runDesktop(sessionId, input, signal, policy))
   }
 
-  private async runDesktop(sessionId: string, input: Record<string, unknown>, signal?: AbortSignal, policy?: { browserRecovery: boolean }): Promise<ToolResult> {
+  private async runDesktop(sessionId: string, input: Record<string, unknown>, signal?: AbortSignal, policy?: DesktopRunPolicy): Promise<ToolResult> {
     const parsed = z.object({ view: z.enum(["browser", "computer"]), operation: z.string().max(64), args: z.record(z.string(), z.unknown()), description: z.string().optional(), show: z.boolean().optional() }).strict().parse(input)
     const desktop = this.desktop
     if (!desktop) throw new Error("Desktop access is not configured.")
@@ -140,7 +142,11 @@ export class Computers {
       if (result.image) images.push({ mediaType: result.image.mediaType ?? result.image.mimeType ?? "image/png", data: result.image.data })
       for (const image of result.images ?? []) images.push({ mediaType: image.mimeType, data: image.data })
       const { image, images: programImages, content, ...text } = result
-      return { output: content ? content.filter(part => part.type === "text").map(part => part.text ?? "").join("\n") : JSON.stringify(text), isError: result.isError === true || result.ok === false, ...(images.length ? { images } : {}) }
+      const page = !content && policy?.siteLogins && parsed.view === "browser" && (parsed.operation === "observe" || parsed.operation === "act")
+        ? await this.siteLogins.afterPage(sessionId, text, parsed.operation, policy.siteLogins, siteLogins => desktop.call(box, "/browser/task", { sessionId, siteLogins }))
+        : text
+      signal?.throwIfAborted()
+      return { output: content ? content.filter(part => part.type === "text").map(part => part.text ?? "").join("\n") : JSON.stringify(page), isError: result.isError === true || result.ok === false, ...(images.length ? { images } : {}) }
     } finally {
       signal?.removeEventListener("abort", stop)
       try { if (stopping) await stopping }
@@ -639,6 +645,7 @@ export class Computers {
     this.vms.delete(sessionId)
     this.copied.delete(sessionId)
     this.desktops.delete(sessionId)
+    this.siteLogins.delete(sessionId)
     if (this.options.providerManagedLifecycle) await pending?.catch(() => undefined)
     const box = await this.find(sessionId)
     if (box) await this.provider.destroy(box, { timeoutMs: 30_000 }).catch((error: unknown) => {

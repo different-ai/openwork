@@ -1,7 +1,9 @@
 import type { AuditCategory } from "@openwork/types/den/audit"
 import type { ScimProviderTable } from "@openwork-ee/den-db/schema"
-import type { AuditChangeCapture, AuditChangeEventInput } from "../request-capture.js"
-import { auditChangeEvent, auditText, auditTime, organizationParent, targetResource, type AuditSnapshot } from "./snapshot.js"
+import { appendDomainChanges } from "./legacy.js"
+import type { AuditTx } from "@openwork-ee/den-db/audit-log"
+import { currentAuditChangeCapture, type AuditChangeCapture, type AuditChangeEventInput } from "../request-capture.js"
+import { auditChangeEvent, auditText, auditTime, organizationParent, relatedResource, targetResource, type AuditSnapshot } from "./snapshot.js"
 
 export type ScimConnectionAuditRow = Pick<typeof ScimProviderTable.$inferSelect, "id" | "providerId" | "groupMappingMode" | "createdAt">
 export type ScimReconciliationResult = Readonly<{ checked: number; repaired: number; failures: number }>
@@ -39,4 +41,18 @@ export function scimReconciledEvent(capture: AuditChangeCapture, connection: Sci
     resources: [connection ? targetResource("scim_connection", connection.id) : targetResource("scim_connection", `collection:scim_connection`), organizationParent(capture.context.organizationId)],
     before: null, after: { checked: result.checked, repaired: result.repaired, failures: result.failures },
   })
+}
+
+export async function recordScimGroupTeamLink(
+  tx: AuditTx, organizationId: typeof ScimProviderTable.$inferSelect.organizationId,
+  groupId: string, teamId: string, outcome: "created" | "created_with_suffix" | "linked_existing",
+) {
+  const capture = currentAuditChangeCapture(organizationId)
+  if (!capture) return
+  await appendDomainChanges(tx, capture, [auditChangeEvent({
+    action: "scim_group.team_linked",
+    resources: [targetResource("scim_group", groupId), relatedResource("team", teamId), organizationParent(organizationId)],
+    before: null,
+    after: { groupId, teamId, outcome },
+  })])
 }

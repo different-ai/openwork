@@ -27,8 +27,16 @@ export type TextComposerConversationMentions = {
 };
 
 export type TextComposerProps = {
+  scope?: string;
+  tools?: {
+    loading: boolean;
+    skills: readonly { title: string; description: string; granted: boolean }[];
+    connections: readonly { name: string; blocked: boolean; lockedByOrganization: boolean }[];
+    onManage: (section: "skills" | "connectors") => void;
+  };
   label: string;
   draft: string;
+  focusRequest?: number;
   onDraftChange: (draft: string) => void;
   onSend: () => void | Promise<void>;
   disabled: boolean;

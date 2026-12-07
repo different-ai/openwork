@@ -142,7 +142,8 @@ import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
 import { ComposerSubagentTracker, useComposerRemoteTasks, useComposerSubagentParts } from "@/react-app/domains/session/surface/composer/composer-subagent-tracker";
-import { ComposerBackgroundTasks } from "@/react-app/domains/session/surface/composer/composer-background-tasks";
+import { NO_RUNNING_JOBS } from "@/app/lib/background-shell-tasks";
+import { composerBackgroundTasks, ComposerBackgroundTasks } from "@/react-app/domains/session/surface/composer/composer-background-tasks";
 import { sessionBackgroundShells, settleBackgroundShell, useBackgroundShellStore } from "@/react-app/domains/session/status/background-shell-store";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { useFollowUpDeliveryStore } from "@/react-app/domains/session/status/follow-up-delivery-store";
@@ -158,6 +159,8 @@ import {
   reconcileFailureDegradedThreshold,
   seedSessionState,
   seedSessionStatus,
+  sessionHistoryCredential,
+  sessionJobsKey,
   statusKey as reactStatusKey,
   transcriptKey as reactTranscriptKey,
   useWorkspaceSyncStreamStore,
@@ -2179,9 +2182,22 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [admissionOutcome, admissionOutcomeUnresolved, autoSending, evalThreadStatus, liveStatus, queuedDrainState.phase.kind, sending]);
   const composerBusy = chatStreaming || status === "submitted";
   const subagentTrackerParentActive = status === "streaming" || status === "retrying" || status === "submitted";
+  const jobsQueryKey = [...sessionJobsKey(props.workspaceId, props.sessionId), runtimeOwner, sessionHistoryCredential(props.openworkToken)];
+  const jobsQuery = useQuery({
+    queryKey: jobsQueryKey,
+    enabled: !archived && isOpencodeV2Client(opencodeClient),
+    queryFn: async ({ signal }) => isOpencodeV2Client(opencodeClient)
+      ? unwrap(await opencodeClient.listRunningJobs(props.sessionId, { signal })) : NO_RUNNING_JOBS,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnMount: "always",
+    refetchInterval: query => query.state.data?.length ? 10_000 : false,
+  });
+  const runningJobs = jobsQuery.data ?? NO_RUNNING_JOBS;
   const subagentTrackerParts = useComposerSubagentParts(visibleMessages, props.workspaceId, {
     enabled: snapshotEngine === "v2",
     keepEarlier: !archived,
+    jobs: runningJobs,
   });
   const subagentTrackerToolCallIds = useMemo<ReadonlySet<string>>(
     () => new Set(subagentTrackerParts.map((part) => part.toolCallId)),
@@ -2194,7 +2210,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     subagentTrackerParentActive,
   );
   const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
-  const runningShells = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]?.running);
+  const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
+  const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
     state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
@@ -2207,7 +2224,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     settled: !composerBusy && !error && !props.activePermission && !props.activeQuestion && queuedItems.length === 0,
     model: sessionModel.selectedModel,
   });
-  const backgroundTasksShown = backgroundShells.length > 0 && !archived;
+  const backgroundTasks = useMemo(() => composerBackgroundTasks(backgroundShells, runningJobs, shellBook?.settled), [backgroundShells, runningJobs, shellBook?.settled]);
+  const backgroundTasksShown = backgroundTasks.length > 0 && !archived;
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
     && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
   const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
@@ -2789,14 +2807,23 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setCloudQueueRetryVersion((version) => version + 1);
   }, [attachments.length, draft, handleSend, props.sessionId, sendQueuedDraftNow, sessionOwner]);
 
-  const handleStopBackgroundTask = useCallback(async (shellID: string) => {
-    if (snapshotEngine !== "v2" || archived) throw new Error("Background tasks cannot be stopped here.");
-    const shell = useBackgroundShellStore.getState().booksByWorkspaceId[props.workspaceId]?.running[shellID];
-    if (!shell || shell.sessionId !== props.sessionId) throw new Error("Background task is no longer available.");
-    const client = createClientV2(props.opencodeBaseUrl, props.workspaceRoot.trim() || undefined, { token: props.openworkToken });
-    unwrap(await client.removeBackgroundShell({ shellID, sessionID: props.sessionId }));
-    useBackgroundShellStore.getState().update(props.workspaceId, (book) => settleBackgroundShell(book, shellID));
-  }, [snapshotEngine, archived, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot, props.openworkToken]);
+  const cancelJob = useCallback(async (jobId: string) => {
+    if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
+    const result = await opencodeClient.cancelRunningJob(props.sessionId, jobId);
+    if (result.error !== undefined) unwrap(result);
+    await queryClient.invalidateQueries({ queryKey: sessionJobsKey(props.workspaceId, props.sessionId) });
+  }, [archived, opencodeClient, props.sessionId, props.workspaceId, queryClient]);
+
+  const handleStopBackgroundTask = useCallback(async (id: string) => {
+    if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
+    const task = backgroundTasks.find(task => task.id === id);
+    if (!task) throw new Error("Background task is no longer available.");
+    if (task.kind !== "shell") return cancelJob(id);
+    const result = await opencodeClient.removeBackgroundShell({ shellID: id, sessionID: props.sessionId });
+    if (result.error !== undefined) unwrap(result);
+    useBackgroundShellStore.getState().update(props.workspaceId, book => settleBackgroundShell(book, id));
+    await queryClient.invalidateQueries({ queryKey: sessionJobsKey(props.workspaceId, props.sessionId) });
+  }, [opencodeClient, archived, backgroundTasks, cancelJob, props.workspaceId, props.sessionId, queryClient]);
 
   const handleStopSubagentSession = useCallback(async (childSessionId: string) => {
     const stopClient = interruptionClient;
@@ -4182,7 +4209,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     parentActive={subagentTrackerParentActive}
                     syncDegraded={runSyncHealth.degraded}
                     onOpenSubagentSession={openChild}
-                    onStopSubagentSession={handleStopSubagentSession}
+                    onStopSubagentSession={childId => {
+                      const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
+                      return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
+                    }}
+                    jobs={runningJobs}
                     includeLocal={subagentTrackerToolCallIds.size > 0}
                     parts={subagentTrackerParts}
                     remote={remoteTrackerTasks.length > 0 ? {
@@ -4194,7 +4225,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 ) : null}
                 {backgroundTasksShown ? (
                   <ComposerBackgroundTasks
-                    shells={backgroundShells}
+                    tasks={backgroundTasks}
                     syncDegraded={runSyncHealth.degraded}
                     belowAgents={subagentTrackerShown}
                     onStop={snapshotEngine === "v2" ? handleStopBackgroundTask : undefined}

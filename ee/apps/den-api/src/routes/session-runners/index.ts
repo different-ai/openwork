@@ -31,9 +31,11 @@ import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContext
 import { invalidRequestSchema, jsonResponse, textResponse } from "../../openapi.js"
 import type { AutomationService } from "../../automations/service.js"
 import { automationRunnerComputerIds } from "../../automations/repository.js"
-import { automationRunnerAudienceFromRequest, automationRunnerAuth } from "../../automations/runner-auth.js"
+import { automationOwnerUserId } from "../../automations/authority.js"
+import { automationRunnerAudienceFromRequest, automationRunnerAuth, type AutomationRunnerIdentity } from "../../automations/runner-auth.js"
 import { computerDisconnectedBody, dropDisconnectedRunner, findDisconnection, reconnectIfSignedInAgain, signInSessionOf, type SignInSession } from "../../computer-disconnect.js"
 import { env } from "../../env.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import {
   readRemoteSessionAccessPolicy,
   runnerAccessCapabilities,
@@ -54,7 +56,7 @@ import {
 } from "../../automations/runner-notification-poll.js"
 import { appLogger } from "../../observability/logger.js"
 import { readOrganizationEnginePolicy } from "../engine-policy.js"
-import { hasRemoteSessionSignalPubSub, onAutomationRunnerNotification, onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
+import { createSignalWaiter, hasRemoteSessionSignalPubSub, onAutomationRunnerNotification, onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 
 const REMOTE_SESSION_PUSH_HEADER = "x-openwork-remote-session-push"
@@ -190,12 +192,12 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         let lastPushCheckAt = 0
         let lastRemoteActivityAt = 0
         let announced = new Set<string>()
+        const wantsNotifications = Boolean(options.automationService) && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
         let woken = false
-        let notificationWoken = true
+        let notificationWoken = wantsNotifications
         let wake: (() => void) | null = null
         const normalizedOrgId = normalizeDenTypeId("organization", identity.organizationId)
         const normalizedOwnerMemberId = normalizeDenTypeId("member", identity.ownerMemberId)
-        const wantsNotifications = Boolean(options.automationService) && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
         const unsubscribeWork = wantsPush
           ? onRemoteSessionWork(normalizedOrgId, normalizedOwnerMemberId, () => { woken = true; wake?.() })
           : () => undefined
@@ -275,7 +277,7 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
                   : REMOTE_SESSION_PUSH_IDLE_CHECK_MS
               delayMs = Math.min(delayMs, Math.max(0, nextPushMs - (nowAfterWork - lastPushCheckAt)))
             }
-            if (woken || notificationWoken) continue
+            if ((wantsPush && woken) || (wantsNotifications && notificationWoken)) continue
             await Promise.race([stream.sleep(delayMs), new Promise<void>((resolve) => { wake = resolve })])
             wake = null
           }
@@ -286,6 +288,42 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       })
     },
   )
+
+  const heldWorkCalls = new Map<string, number>()
+  async function listWithWorkWait<T extends { items: unknown[] }>(
+    identity: AutomationRunnerIdentity, waitMs: number, signal: AbortSignal, list: () => Promise<T>, onWait: () => void,
+  ): Promise<T> {
+    const userId = await automationOwnerUserId(identity)
+    if (!userId || !await organizationFeatureEnabled(identity.organizationId, "remoteSessionLiveSync", { userId })) return list()
+    const org = normalizeDenTypeId("organization", identity.organizationId)
+    const owner = normalizeDenTypeId("member", identity.ownerMemberId)
+    const key = `${org}\0${owner}\0${identity.runnerId}`
+    const held = heldWorkCalls.get(key) ?? 0
+    if (held >= 2) return list()
+
+    let signalled = false
+    const waiter = createSignalWaiter((wake) => onRemoteSessionWork(org, owner, () => { signalled = true; wake() }))
+    heldWorkCalls.set(key, held + 1)
+    try {
+      onWait()
+      const deadline = Date.now() + waitMs
+      let work = await list()
+      while (work.items.length === 0 && !signal.aborted) {
+        const fallback = !hasRemoteSessionSignalPubSub()
+        await waiter.wait(Math.min(3_000, deadline - Date.now()), signal)
+        if (signal.aborted) break
+        const done = signalled || Date.now() >= deadline
+        if (done || fallback || !hasRemoteSessionSignalPubSub()) work = await list()
+        if (done) break
+      }
+      return work
+    } finally {
+      waiter.dispose()
+      const remaining = (heldWorkCalls.get(key) ?? 1) - 1
+      if (remaining > 0) heldWorkCalls.set(key, remaining)
+      else heldWorkCalls.delete(key)
+    }
+  }
 
   const registerWorkRoute = (path: string, includeAutomations: boolean) => app.get(
     path,
@@ -304,37 +342,45 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       } catch (error) {
         appLogger.warn("session runner presence update failed", { error, organization_id: identity.organizationId, owner_member_id: identity.ownerMemberId })
       }
-      const automationItems = includeAutomations && options.automationService
-        && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
-        ? await options.automationService.discoverDesktopRunnerWork(identity) : []
-      const requestItems = await pendingRequestItems(identity)
-      const items: Array<
-        | (typeof automationItems)[number]
-        | { kind: "remote_session_create"; commandId: string }
-        | { kind: "remote_session_request"; requestId: string }
-        | { kind: "remote_session_attach"; commandId: string }
-      > = [...requestItems, ...automationItems]
-      const sessionAccess = await sessionAccessFor(identity)
-      if (identity.capabilities.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY)) {
-        const input = { organizationId: identity.organizationId, ownerMemberId: identity.ownerMemberId,
-          runnerId: identity.runnerId, now: Date.now(), limit: 5 }
-        const recovers = identity.capabilities.includes(REMOTE_SESSION_RECOVERY_RUNNER_CAPABILITY)
-        const recoverable = recovers ? await commandStore.listRecoverableForRunner(input) : []
-        const pending = recoverable.length < 5
-          ? await commandStore.listPendingForRunner({ ...input, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverable.length }) : []
-        for (const command of [...recoverable, ...pending]) {
-          items.push({ kind: "remote_session_create", commandId: command.id })
-        }
-        if (attachesAllowed(identity, sessionAccess)) {
-          const attach = { ...input, kinds: ["attach"] as const }
-          const recoverableAttaches = recovers ? await commandStore.listRecoverableForRunner(attach) : []
-          const pendingAttaches = recoverableAttaches.length < 5
-            ? await commandStore.listPendingForRunner({ ...attach, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverableAttaches.length }) : []
-          for (const command of [...recoverableAttaches, ...pendingAttaches]) {
-            items.push({ kind: "remote_session_attach", commandId: command.id })
+      const list = async () => {
+        const automationItems = includeAutomations && options.automationService
+          && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
+          ? await options.automationService.discoverDesktopRunnerWork(identity) : []
+        const requestItems = await pendingRequestItems(identity)
+        const items: Array<
+          | (typeof automationItems)[number]
+          | { kind: "remote_session_create"; commandId: string }
+          | { kind: "remote_session_request"; requestId: string }
+          | { kind: "remote_session_attach"; commandId: string }
+        > = [...requestItems, ...automationItems]
+        const sessionAccess = await sessionAccessFor(identity)
+        if (identity.capabilities.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY)) {
+          const input = { organizationId: identity.organizationId, ownerMemberId: identity.ownerMemberId,
+            runnerId: identity.runnerId, now: Date.now(), limit: 5 }
+          const recovers = identity.capabilities.includes(REMOTE_SESSION_RECOVERY_RUNNER_CAPABILITY)
+          const recoverable = recovers ? await commandStore.listRecoverableForRunner(input) : []
+          const pending = recoverable.length < 5
+            ? await commandStore.listPendingForRunner({ ...input, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverable.length }) : []
+          for (const command of [...recoverable, ...pending]) {
+            items.push({ kind: "remote_session_create", commandId: command.id })
+          }
+          if (attachesAllowed(identity, sessionAccess)) {
+            const attach = { ...input, kinds: ["attach"] as const }
+            const recoverableAttaches = recovers ? await commandStore.listRecoverableForRunner(attach) : []
+            const pendingAttaches = recoverableAttaches.length < 5
+              ? await commandStore.listPendingForRunner({ ...attach, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverableAttaches.length }) : []
+            for (const command of [...recoverableAttaches, ...pendingAttaches]) {
+              items.push({ kind: "remote_session_attach", commandId: command.id })
+            }
           }
         }
+        return { items, sessionAccess }
       }
+      const rawWait = !includeAutomations && c.req.query("waitMs")
+      const waitMs = rawWait && /^\d+$/.test(rawWait) ? Math.min(20_000, Number(rawWait)) : 0
+      const { items, sessionAccess } = waitMs > 0
+        ? await listWithWorkWait(identity, waitMs, c.req.raw.signal, list, () => c.header("X-OpenWork-Work-Wait", "1"))
+        : await list()
       const enginePolicy = await (options.readEnginePolicy ?? readOrganizationEnginePolicy)(identity.organizationId, identity.ownerMemberId)
       c.header("Cache-Control", "no-store")
       return c.json(automationRunnerWorkResponseSchema.parse({

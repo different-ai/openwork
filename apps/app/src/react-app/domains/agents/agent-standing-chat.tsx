@@ -60,6 +60,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const paused = Boolean(agent?.agent.pausedAt);
   const sendInProgress = useRef(false);
   const [text, setText] = useState("");
+  const [starterSelection, setStarterSelection] = useState(0);
   const [references, setReferences] = useState<ConversationReference[]>([]);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [queued, setQueued] = useState<ThreadSend | null>(null);
@@ -284,7 +285,10 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
           </div> : !thread.isError && timeline.length === 0 ?
             <div className={`${AGENT_ROW_INSET} flex flex-col gap-3`}>
               <p className="w-fit max-w-[92%] rounded-3xl border border-dls-border bg-dls-surface px-4 py-2.5 text-sm leading-6 text-dls-text">{agent?.routines.length === 0 ? t("agents.greeting") : t("agents.chat_empty", { name: displayName })}</p>
-              {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && <AgentStarterChoices onSelect={setText} />}
+              {agent?.role === "owner" && agent.routines.length === 0 && !disabled && !draft.trim() && starterSelection === 0 && <AgentStarterChoices onSelect={(prompt) => {
+                setText(prompt);
+                setStarterSelection((current) => current + 1);
+              }} />}
             </div> : null}
           {rows.map((row, index) => {
             if (row.kind === "receipts") {
@@ -326,8 +330,12 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
         </div>
         <JumpToLatestOverlay visible={scroll.showJumpToLatest} onJumpToLatest={scroll.jumpToLatest} />
       </div>
-      <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText}
+      <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText} focusRequest={starterSelection}
         onSend={submit} disabled={disabled} sending={false}
+        onStop={running ? async () => {
+          await runtime.client.stopPersonalAgentThread(runtime.organizationId, agentId);
+          await queryClient.invalidateQueries({ queryKey });
+        } : undefined}
         onApprovalAllowed={continueAfterApproval}
         conversationMentions={conversationMentions}
         notice={<>

@@ -4,7 +4,7 @@ import { HeadlessResumeGrantTable, HeadlessResumeRevocationTable, MemberTable, R
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
 import { mintHeadlessRunMcpToken, revokeHeadlessRunMcpToken } from "../mcp/headless-run-token-mint.js"
-import { isWorkbotTurnLimitScope } from "../mcp/workbot-turn-limits.js"
+import { isWorkbotTurnLimitScope, personalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { appLogger } from "../observability/logger.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
 import type { HeadlessModelAccess } from "@openwork-ee/headless-protocol"
@@ -54,13 +54,14 @@ export async function mintHeadlessResumeGrant(input: {
   messageId: string
   readOnly?: boolean
   scopes?: readonly string[]
+  ttlMs?: number
   now?: Date
 }): Promise<{ grant: string; grantId: string; expiresAt: Date }> {
   const now = input.now ?? new Date()
   await pruneExpiredHeadlessResumeGrants(now)
   const grant = `${HEADLESS_RESUME_GRANT_PREFIX}${crypto.randomBytes(32).toString("base64url")}`
   const grantId = createDenTypeId("headlessResumeGrant")
-  const expiresAt = new Date(now.getTime() + HEADLESS_RESUME_GRANT_TTL_MS)
+  const expiresAt = new Date(now.getTime() + Math.min(input.ttlMs ?? HEADLESS_RESUME_GRANT_TTL_MS, HEADLESS_RESUME_GRANT_TTL_MS))
   await db.insert(HeadlessResumeGrantTable).values({
     id: grantId,
     organizationId: normalizeDenTypeId("organization", input.organizationId),
@@ -86,13 +87,14 @@ function boundId(value: string | undefined): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_BOUND_ID_LENGTH
 }
 
-async function resumeGrantForTurn(input: {
+export async function resumeGrantForTurn(input: {
   userId: string
   organizationId: string
   sessionId?: string
   messageId?: string
   readOnly?: boolean
   scopes?: readonly string[]
+  ttlMs?: number
   authorizedAt: Date
 }): Promise<Awaited<ReturnType<typeof mintHeadlessResumeGrant>> | undefined> {
   const { sessionId, messageId } = input
@@ -182,6 +184,13 @@ async function headlessResumeGrantRevokedNow(row: GrantRow) {
   return headlessResumeGrantAuthorizedBeforeRevocation(row)
 }
 
+async function agentChatTurnStillRunning(row: GrantRow, memberId: string) {
+  const execution = personalAgentExecution(new Set(row.scopes ?? []))
+  if (execution?.kind !== "chat") return true
+  const { personalAgentChatDispatchContext } = await import("../personal-agents/permissions-dispatch.js")
+  return (await personalAgentChatDispatchContext(execution.id, row.organizationId, memberId, row.userId)) !== null
+}
+
 export type HeadlessResumeExchange =
   | { ok: true; mcpToken: string; expiresAt: Date; readOnly: boolean; modelAccess?: HeadlessModelAccess }
   | { ok: false; status: 403; error: HeadlessResumeGrantError }
@@ -204,6 +213,7 @@ export async function exchangeHeadlessResumeGrant(
   if (row.expiresAt.getTime() <= now.getTime()) return { ok: false, status: 403, error: "grant_expired" }
   if (!headlessResumeGrantCovers(row, input)) return { ok: false, status: 403, error: "grant_mismatch" }
   if (!input.memberId) return { ok: false, status: 403, error: "membership_inactive" }
+  if (!(await agentChatTurnStillRunning(row, input.memberId))) return { ok: false, status: 403, error: "grant_revoked" }
   const retryAfterSeconds = await checkRateLimit(
     headlessResumeGrantRateLimitKey(row.id),
     HEADLESS_RESUME_GRANT_EXCHANGES_PER_WINDOW,

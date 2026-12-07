@@ -4,7 +4,7 @@ import { formatRelativeTime } from "@/app/utils"
 import { t } from "@/i18n"
 import type { RemoteThreadStart } from "@/lib/remote-session-thread"
 import { formatElapsedSeconds } from "@/lib/tool-call-duration"
-import { remoteThreadAwaitingFollowUp, type RemoteThreadEntry } from "./remote-thread-store"
+import { optimisticRemoteAnswer, remoteThreadAwaitingFollowUp, type RemoteThreadEntry } from "./remote-thread-store"
 
 export type RemoteThreadView = {
   title: string
@@ -24,7 +24,7 @@ const STOPPED = /abort|interrupt|cancel/i
 
 export function remoteThreadView(start: RemoteThreadStart, entry: RemoteThreadEntry | null, now: number, stoppedHere = false): RemoteThreadView {
   const status = entry?.status ?? null
-  const state: RemoteSessionThreadState = entry && remoteThreadAwaitingFollowUp(entry, now) ? "running"
+  const state: RemoteSessionThreadState = entry && (remoteThreadAwaitingFollowUp(entry, now) || optimisticRemoteAnswer(entry, now)) ? "running"
     : status?.state ?? (start.target === "cloud" ? "running" : "starting")
   const computer = start.target === "cloud"
     ? t("session.remote_task_cloud")

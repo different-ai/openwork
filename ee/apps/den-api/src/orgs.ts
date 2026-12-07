@@ -1395,7 +1395,7 @@ export async function updateOrganizationSettings(input: {
     return null
   }
 
-  return db.transaction(async (tx) => {
+  const organization = await db.transaction(async (tx) => {
     const updates: Partial<typeof OrganizationTable.$inferInsert> = {}
     if (nextName) {
       updates.name = nextName
@@ -1523,6 +1523,8 @@ export async function updateOrganizationSettings(input: {
 
     return rows[0] ?? null
   })
+  if (organization) await cache.inventory.bump([input.organizationId])
+  return organization
 }
 
 export async function setSessionActiveOrganization(sessionId: SessionId, organizationId: OrgId | null) {

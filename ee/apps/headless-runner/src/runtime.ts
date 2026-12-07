@@ -22,11 +22,15 @@ import { workbotTelemetryReporter } from "./workbot-telemetry.js"
 import type { Store } from "./store.js"
 import { grantVault } from "./resume-grants.js"
 import { SelfResume } from "./self-resume.js"
+import { denSiteLoginsClient } from "./site-logins.js"
 import { SessionStorage } from "./storage/index.js"
 import { readToolFile } from "./tool-files.js"
 import type { SessionComputer } from "./types.js"
 import type { CellsStore } from "./cells-store.js"
 import type { MemoryResolver } from "./memory.js"
+import { TraceJournal } from "./trace/journal.js"
+
+const TRACE_FAILURE_REPORT_MS = 10 * 60_000
 
 export type StepHost = { stepAlarm: true; wake: () => void }
 
@@ -42,6 +46,20 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     await errors.report({ code: "store_migration_failed", error: store.migrationError })
     throw store.migrationError
   }
+  let traceFailureReported = 0
+  const trace = new TraceJournal(store.db, {
+    enabled: config.trace.enabled,
+    limits: { retentionMs: config.trace.retentionMs },
+    transaction: (fn) => store.transaction(fn),
+    onError: (operation, error) => {
+      const now = Date.now()
+      if (now - traceFailureReported < TRACE_FAILURE_REPORT_MS) return
+      traceFailureReported = now
+      console.warn(`[headless-runner] trace not written ${JSON.stringify({ operation })}`)
+      void errors.report({ code: "trace_write_failed", level: "warning", tags: { operation }, error })
+    },
+  })
+  if (trace.enabled) store.trace = trace
   let recovered: number
   try {
     recovered = store.recoverInterruptedTurns()
@@ -179,12 +197,14 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     errors,
     workbotTelemetry: workbotTelemetryReporter(config),
     resume,
+    siteLogins: denSiteLoginsClient(config.selfResume),
     storage,
     ...(cellsHost.memory ? { memory: cellsHost.memory } : {}),
     ...(stepHost ? { stepAlarm: stepHost.stepAlarm, wake: stepHost.wake } : {}),
+    ...(trace.enabled ? { trace, ...(config.trace.runnerVersion ? { runnerVersion: config.trace.runnerVersion } : {}) } : {}),
   })
   const steps = runner.recoverSteps()
-  const app = createApp({ store, runner, apiToken: config.apiToken, healthConfig: config, computerFleet: config, models: gatewayModelCatalog(config), modelProbe: createModelProbe(config, modelFetch), events, files, computer, errors, cells: cellsHost.cells, memory: cellsHost.memory, storage })
+  const app = createApp({ store, runner, apiToken: config.apiToken, healthConfig: config, computerFleet: config, models: gatewayModelCatalog(config), modelProbe: createModelProbe(config, modelFetch), events, files, computer, errors, cells: cellsHost.cells, memory: cellsHost.memory, storage, trace })
   return {
     app,
     runner,

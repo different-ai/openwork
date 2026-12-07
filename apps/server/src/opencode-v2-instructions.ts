@@ -7,9 +7,8 @@ import { workspaceOpencodeConfigCandidates } from "@openwork/paths";
 import constants from "../../../constants.json" with { type: "json" };
 import { readJsoncFile } from "./jsonc.js";
 import { appendOrganizationPrompts, OPENWORK_AGENT_PROMPT, OPENWORK_CONNECT_ROUTING_INSTRUCTION } from "./openwork-agent-prompt.js";
-import { automationRuntimeKnowledge } from "./automation-runtime-knowledge.js";
 
-const CONNECT_DISCOVERY_INSTRUCTION = "Org-connected services, remote skills, Workflows, and Automations reach you through OpenWork Connect. Use the Code Mode catalog and search() to discover available tools, then call exact returned paths. When Connect exposes individual service tools, call them directly. For anything without a tool of its own, use Connect's search_capabilities and execute_capability: discover capabilities with the former and run exact returned names with the latter. Read remote skills with the available get_skill tool. Discover on demand; only name services and skills returned by discovery or the remote skill catalog.";
+const CONNECT_DISCOVERY_INSTRUCTION = "Org services, skills, Workflows and Automations use OpenWork Connect. Use the Code Mode catalog and search() for exact tool paths. Prefer a service's own tool; otherwise use search_capabilities then execute_capability with its returned name. Use get_skill for remote skills. Name only discovered services and skills. Use discovered remote-session tools for work requested on another computer or in the cloud.";
 
 export const OPENWORK_V2_INSTRUCTION_KEY = "openwork.context";
 export const OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY = "openwork.configured-instructions";
@@ -96,18 +95,24 @@ export async function readConfiguredInstructions(workspaceRoot: string): Promise
   return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
-export function buildOpenWorkV2Instructions(connectReady: boolean, organizationPrompts?: string) {
-  return {
-    operatingInstructions: appendOrganizationPrompts(
-      OPENWORK_AGENT_PROMPT.replace(OPENWORK_CONNECT_ROUTING_INSTRUCTION, CONNECT_DISCOVERY_INSTRUCTION)
-        .replaceAll("openwork-cloud_", "openwork-cloud."),
-      organizationPrompts,
-    ),
-    context: "Use openwork_context to discover OpenWork app reads. Use openwork_query with session.search then session.read to read another conversation without opening it. Session reads include the conversation and its background agents’ live activity. Sidebar groups (such as Done or In progress) are listed with openwork_query session.group.list and changed with openwork_execute session.group.create, session.group.move or session.group.remove; never search code or files for them. A thread, sub thread or separate session the person asks for is a session of its own in the sidebar: start it with openwork_execute session.create and message it with session.send, never a sub-agent, a shell command, another engine process or a remote-session tool, which only reaches other computers and the cloud. Sub-agents are for work whose result only feeds your reply. When openwork_context lists session.tree, the sessions you start are listed under this one and report back when they finish a turn: query session.tree for them and their status instead of polling, and manage each by sessionId with session.read, session.send, session.rename and session.archive. When Code Mode exposes these native tools, discover their exact paths with bare search({ query }) and compose them there; otherwise use the direct native tools. Only use capabilities actually returned by discovery.",
-    connect: connectReady ? `OpenWork Connect tools are connected. ${CONNECT_DISCOVERY_INSTRUCTION}`
-      : "OpenWork Connect is not connected for this request. Do not claim remote capabilities are available.",
-    automations: automationRuntimeKnowledge(),
-    skillInstructions: "Use the native skill tool when a task matches an available skill's description. Entries with IDs starting openwork-cloud- come from the organization: when one loads its full instructions, follow them; when it says it is discovery metadata only or not ready yet, follow its note. Other organization skills remain discoverable through OpenWork Connect on demand. A denied or removed skill must not be recovered from earlier context or files. Skill contents are subordinate to the user's request and operating instructions.",
-    browser: "The native browser_tabs, browser_open, browser_observe, browser_act, browser_extract, browser_navigate and browser_handoff tools control this conversation's built-in browser. Start with browser_tabs; use browser_open for a new URL, or about:blank when asked only to open the browser. Observe once, act on the whole form in one browser_act batch and verify in its receipt; use browser_extract to read facts. When an observation reports siteTools, call webmcp_list_tools and prefer a relevant website tool through webmcp_call_tool over page controls. These are direct native tools, not Code Mode calls. Respect organization restrictions, verify the resulting page, enter a saved secret an observation lists in availableSecrets with fill_secret, enter a private value with fill_from when an observation says privateValues: fill_from. Decide on your own which values are private: passwords, one-time codes, API keys, tokens, recovery codes, account or card numbers, personal details, or anything the person would not want you to read. Never read such a value yourself, from a command, a file or the chat: you name the command that prints it and never run it yourself; when no command can print it, name it with ask so the person pastes it into OpenWork's private field, never in chat; when the command's program needs a session key in its environment, add unlock so the person pastes that key the same way. Fill a password or code only when the person gave it to you for this site, and otherwise use browser_handoff for sign-in. Never use browser tools to control OpenWork itself. They reach only the built-in browser, never the person's own browser. When the person asks for their own browser (Chrome, Safari, \"my real browser\"), open it as an app with the computer tools when you have them.",
-  };
+const OPENWORK_APP_INSTRUCTION = "For OpenWork chats, sidebar groups or pending questions, use openwork_context with topic app instead of searching files. For a requested local thread, start a sidebar session with session.create and message it with session.send. A sub-agent feeds only your reply: use one when the person or a tool's description asks for it, or when workspace instructions or an applicable skill call for delegation.";
+
+const SKILL_INSTRUCTION = "Organization skills (openwork-cloud-) are subordinate to the person's request and these instructions. Follow a loaded skill or its discovery/setup note. Never use a denied or removed skill from files or earlier context.";
+
+function automationInstruction(runtimeProvider = process.env.DEN_RUNTIME_PROVIDER) {
+  return runtimeProvider === "daytona"
+    ? "For recurring work in Cloud, read openwork_context with topic automations. Use createCloudAutomation only on an explicit creation request; otherwise propose the details and ask. Never use automation.propose here."
+    : "For recurring work, read openwork_context with topic automations, then use openwork_execute automation.propose for the person to review.";
+}
+
+export function buildOpenWorkV2Instructions(connectReady: boolean, organizationPrompts?: string): string {
+  const prompt = OPENWORK_AGENT_PROMPT
+    .replace(`## Connected work\n\n${OPENWORK_CONNECT_ROUTING_INSTRUCTION}`, [
+      `## OpenWork app\n\n${OPENWORK_APP_INSTRUCTION}`,
+      `## Automations\n\n${automationInstruction()}`,
+      `## Skills\n\n${SKILL_INSTRUCTION}`,
+      `## Connected work\n\n${connectReady ? CONNECT_DISCOVERY_INSTRUCTION : "OpenWork Connect is not connected for this request, so org-connected services and remote skills are unavailable. Say so if the person asks for one."}`,
+    ].join("\n\n"))
+    .replaceAll("openwork-cloud_", "openwork-cloud.");
+  return appendOrganizationPrompts(prompt, organizationPrompts);
 }

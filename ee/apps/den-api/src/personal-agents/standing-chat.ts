@@ -13,7 +13,9 @@ import type {
 import { db } from "../db.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { organizationFeatureEnabled } from "../features.js"
-import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps } from "../headless-runner/client.js"
+import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps, type RunnerResult } from "../headless-runner/client.js"
+import { revokeHeadlessResumeGrantsForTurn } from "../headless-runner/resume-grant-revocation.js"
+import { resumeGrantForTurn } from "../headless-runner/resume-grants.js"
 import { mintHeadlessRunMcpToken } from "../mcp/headless-run-token-mint.js"
 import { readOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
 import { cloudAgentGatewayAccess } from "../workbot/gateway-model.js"
@@ -22,7 +24,7 @@ import { organizationCloudModelSelection } from "../workbot/model.js"
 import type { PersonalAgentAccess, PersonalAgentCaller } from "./access.js"
 import { personalAgentComputerEnabledForAgent, personalAgentComputerOn } from "./connector-access.js"
 import { readPersonalAgentNotes } from "./memory.js"
-import { PERSONAL_AGENT_CHAT_TIMEOUT_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
+import { PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
 import { standingChatDesktopActivity } from "./standing-chat-desktop.js"
 import { handBackStandingChatDesktop, openStandingChatDesktopSession, viewerStopsTurn } from "./standing-chat-desktop-control.js"
 import { standingChatOutputs } from "./standing-chat-outputs.js"
@@ -71,10 +73,15 @@ function runnerOwner(actor: Actor) {
   return `agent-chat:${actor.organizationId}:${actor.memberId}`
 }
 
-async function settle(turn: ChatTurn, outcome: { status: "failed" | "succeeded"; reply: string | null; error: string | null }) {
+async function settle(actor: Actor, turn: ChatTurn, outcome: { status: "failed" | "succeeded"; reply: string | null; error: string | null }) {
   await db.update(turns).set({ ...outcome, finished_at: new Date() }).where(and(eq(turns.id, turn.id), eq(turns.status, "running")))
+  await revokeHeadlessResumeGrantsForTurn({ ...actor, sessionId: sessionId(turn.conversation_id), messageId: turn.id })
   const [stored] = await db.$primary.select().from(turns).where(eq(turns.id, turn.id)).limit(1)
   return stored ?? turn
+}
+
+function runnerRefusedResumeGrant(sent: RunnerResult<unknown>) {
+  return !sent.ok && sent.status === 400 && sent.error === "invalid_agent_chat_turn"
 }
 
 async function refresh(actor: Actor, turn: ChatTurn) {
@@ -84,14 +91,14 @@ async function refresh(actor: Actor, turn: ChatTurn) {
   const read = await client?.readSession(session, { messageId: turn.id, limit: 1, outputs: "none", expectedOwner: runnerOwner(actor) }).catch(() => null)
   if (read?.ok) {
     const status = read.value.turns.find((entry) => entry.messageId === turn.id)?.status
-    if (status === "completed") return settle(turn, { status: "succeeded", reply: read.value.finalAssistantText, error: null })
+    if (status === "completed") return settle(actor, turn, { status: "succeeded", reply: read.value.finalAssistantText, error: null })
     if (status === "failed" || status === "aborted" || status === "interrupted") {
-      return settle(turn, { status: "failed", reply: null, error: failed })
+      return settle(actor, turn, { status: "failed", reply: null, error: failed })
     }
   }
-  if (Date.now() - turn.created_at.getTime() < PERSONAL_AGENT_CHAT_TIMEOUT_MS) return turn
+  if (Date.now() - turn.created_at.getTime() < PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS) return turn
   await client?.abort(session, turn.id).catch(() => null)
-  return settle(turn, { status: "failed", reply: null, error: unavailable })
+  return settle(actor, turn, { status: "failed", reply: null, error: unavailable })
 }
 
 async function refreshActive(actor: Actor, agent: PersonalAgentAccess) {
@@ -163,7 +170,7 @@ export async function stopStandingChatTurn(actor: Actor, agent: PersonalAgentAcc
     .innerJoin(turns, eq(turns.conversation_id, conversations.id))
     .where(and(conversationScope(actor, agent), eq(turns.status, "running"))).limit(1)
   await client.abort(session, active?.turn.id).catch(() => null)
-  if (active) await settle(active.turn, { status: "failed", reply: null, error: "stopped" })
+  if (active) await settle(actor, active.turn, { status: "failed", reply: null, error: "stopped" })
   return true
 }
 
@@ -303,7 +310,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
   }
   const { turn } = admitted
   const client = runner(actor)
-  if (!client) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+  if (!client) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
   let dispatched = false
   try {
     const session = sessionId(turn.conversation_id)
@@ -315,7 +322,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       readOrganizationWrittenToolRules(actor.organizationId, { fresh: true }),
       readPersonalAgentNotes(agent),
     ])
-    if (!definition || !model) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!definition || !model) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     const mentionGuidance = conversationMentionsEnabled ? `\n\n${conversationReferenceInstructions({ personalAgent: true })}` : ""
     const artifactGuidance = artifactsEnabled
       ? "\n\nFiles and interactive artifacts: to hand the person a file (report, CSV, Markdown note, standalone HTML page), write it with write_file and call save_file, or write files to /workspace/out when Computer is on. To build or update a reusable interactive OpenWork artifact, use prepare_app, create_app, read_app, and update_app (or open an existing artifact found via search_capabilities). Files and artifacts appear as preview cards directly under your reply and open beside the chat."
@@ -333,18 +340,23 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       strict: true,
     })
     const context = prepared.ok && await personalAgentChatDispatchContext(turn.id, actor.organizationId, actor.memberId, actor.userId)
-    if (!context || context.paused) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!context || context.paused) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     const modelAccess = await cloudAgentGatewayAccess(actor, model)
-    if (!modelAccess) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!modelAccess) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     if (input.handBack && desktopOn) await handBackStandingChatDesktop(client, session)
-    const { token } = await mintHeadlessRunMcpToken({ ...actor, ttlMs: PERSONAL_AGENT_CHAT_TIMEOUT_MS, scopes: [personalAgentChatTurnScope(turn.id)] })
+    const scopes = [personalAgentChatTurnScope(turn.id)]
+    const { token } = await mintHeadlessRunMcpToken({ ...actor, scopes })
+    const resume = await resumeGrantForTurn({ ...actor, sessionId: session, messageId: turn.id, scopes, ttlMs: PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, authorizedAt: new Date() })
     dispatched = true
-    const sent = await client.sendAgentChatTurn({
-      sessionId: session, messageId: turn.id, prompt: turn.message, model, modelAccess, agentChatToken: token,
-    })
-    if (!sent.ok && sent.status < 500) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    const chatTurn = { sessionId: session, messageId: turn.id, prompt: turn.message, model, modelAccess, agentChatToken: token }
+    let sent = await client.sendAgentChatTurn({ ...chatTurn, ...(resume ? { resumeGrant: resume.grant } : {}) })
+    if (resume && runnerRefusedResumeGrant(sent)) {
+      await revokeHeadlessResumeGrantsForTurn({ ...actor, sessionId: session, messageId: turn.id })
+      sent = await client.sendAgentChatTurn(chatTurn)
+    }
+    if (!sent.ok && sent.status < 500) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
   } catch {
-    if (!dispatched) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!dispatched) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
   }
   return { turn: view(turn) }
 }

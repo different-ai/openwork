@@ -611,9 +611,10 @@ export class DenAutomationRepository implements AutomationRepository {
     actingMemberId?: string
     listenerDelivery?: boolean
   }): Promise<AutomationClaimResult> {
+    const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
+    const organizationId = normalizeOrganizationId(input.automation.organizationId)
+    let notificationInserted = false
     const result = await db.transaction<AutomationClaimResult | "automation_owner_inactive">(async (tx) => {
-      const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
-      const organizationId = normalizeOrganizationId(input.automation.organizationId)
       const actingMemberId = input.actingMemberId ? normalizeMemberId(input.actingMemberId) : ownerMemberId
       const background = input.trigger !== "manual" || input.listenerDelivery === true
       const ownerBound = input.automation.agentId && (background || actingMemberId === ownerMemberId)
@@ -707,16 +708,14 @@ export class DenAutomationRepository implements AutomationRepository {
         updated_at: createdAt,
       })
       if (!overlap && (revision.executionTarget ?? "desktop") === "desktop") {
-        const orgId = normalizeOrganizationId(input.automation.organizationId)
-        const ownerId = normalizeMemberId(input.automation.ownerMemberId)
         await tx.insert(AutomationRunnerNotificationTable).values({
-          organization_id: orgId,
-          owner_member_id: ownerId,
+          organization_id: organizationId,
+          owner_member_id: ownerMemberId,
           event_type: "work_available",
           run_id: newRunId,
           created_at: new Date(input.now),
         })
-        signalAutomationRunnerNotification(orgId, ownerId)
+        notificationInserted = true
       }
       await tx.update(AutomationTable).set({
         ...(input.trigger === "manual" ? {} : { next_due_at: date(nextDueAt) }),
@@ -730,6 +729,7 @@ export class DenAutomationRepository implements AutomationRepository {
         : { kind: "claimed", run: mapRun(runRows[0]), revision }
     })
     if (typeof result === "string") throw new Error(result)
+    if (notificationInserted) signalAutomationRunnerNotification(organizationId, ownerMemberId)
     if (result.kind === "overlap") emitScheduledOutcome({ trigger: result.run.trigger, executionTarget: result.run.executionTarget, result: "skipped", reason: "overlap" })
     return result
   }

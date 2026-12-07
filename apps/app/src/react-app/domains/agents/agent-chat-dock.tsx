@@ -7,12 +7,14 @@ import { TextComposerSlot, type ComposerQuestion, type TextComposerConversationM
 import { agentChatFor, agentChatKey, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import { AgentToolDecision, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
 import { useAgentsRuntime } from "./agents-runtime";
+import { useAgentToolsQuery } from "./use-agent-permissions";
 import { agentRunQueueMessage, isActiveRun, useAgentActions, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
 
 export type AgentChatDockProps = {
   sessionId: string;
   name: string;
   draft: string;
+  focusRequest?: number;
   onDraftChange: (draft: string) => void;
   onSend: () => void | Promise<void>;
   disabled: boolean;
@@ -26,15 +28,26 @@ export type AgentChatDockProps = {
 
 const MESSAGE_LIMIT = 16_000;
 
-export function AgentChatDock({ sessionId, name, draft, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
+export function AgentChatDock({ sessionId, name, draft, focusRequest, onDraftChange, onSend, disabled, sending, question, notice, onStop, onApprovalAllowed, conversationMentions }: AgentChatDockProps) {
   const TextComposer = useContext(TextComposerSlot);
+  const runtime = useAgentsRuntime();
+  const chat = useAgentChatStore((state) => agentChatFor(state.chats, runtime, sessionId));
+  const catalog = useAgentToolsQuery(runtime, chat?.agentId ?? "", Boolean(runtime && chat?.agentId));
   const tooLong = draft.trim().length > MESSAGE_LIMIT;
   return (
     <div data-agent-chat-dock className="mx-auto w-full max-w-[800px] shrink-0 px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 max-lg:px-3 lg:px-8">
       {notice}
       {TextComposer && <TextComposer
+        scope={runtime ? agentChatKey(runtime, sessionId) : sessionId}
+        tools={runtime && chat?.agentId ? {
+          loading: catalog.isPending,
+          skills: catalog.data?.skills ?? [],
+          connections: catalog.data?.connections ?? [],
+          onManage: (section) => useAgentChatStore.getState().setPanel(agentChatKey(chat, sessionId), "settings", section),
+        } : undefined}
         label={t("agents.placeholder_message", { name })}
         draft={draft}
+        focusRequest={focusRequest}
         onDraftChange={onDraftChange}
         onSend={onSend}
         disabled={disabled || tooLong}

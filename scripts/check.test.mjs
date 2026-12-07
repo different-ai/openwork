@@ -96,3 +96,12 @@ test("the API contract check skips without local MySQL and lints like the API Co
   assert.ok(workflow.includes("pnpm api:lint"), "api-contract.yml no longer runs the Spectral lint");
   assert.ok(readFileSync(resolve(root, "scripts/check-api-contract.mjs"), "utf8").includes("scripts/api-lint.mjs"));
 });
+
+// This file is already run by quick-static; no workflow change is needed.
+await import("./check-repository-policy.test.mjs");
+const { checkRepositoryPolicy } = await import("./check-repository-policy.mjs");
+test("tracked files obey package manager and generated contract policy", () => {
+  assert.deepEqual(checkRepositoryPolicy(), []);
+});
+await import("./instructions/inventory.test.mjs");
+await import("./instructions/protocol.test.mjs");

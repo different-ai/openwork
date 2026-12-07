@@ -9,12 +9,14 @@ import {
   remotePendingRequestId,
   type RemoteReadOutcome,
 } from "@/lib/remote-session-thread"
-import { useRemoteThreadStore, type RemoteThreadEntry } from "./remote-thread-store"
+import { remoteAnswerFailure, type RemoteAnswerFailure as Failure } from "@/lib/remote-session-answers"
+import { beginRemoteAnswer, refreshRemoteThreadStatus, settleRemoteAnswer, useRemoteThreadStore, type RemoteThreadEntry } from "./remote-thread-store"
+import { remoteThreadView } from "./remote-thread-view"
 
 const REQUEST_POLL_MS = 1_500
 const REQUEST_WAIT_MS = 40_000
 
-type Failure = { code: string; message: string; retryable: boolean }
+export const REMOTE_THREAD_PAGE_SIZE = 30
 
 function context() {
   const settings = readDenSettings()
@@ -80,19 +82,36 @@ export async function sendRemoteFollowUp(entry: RemoteThreadEntry, prompt: strin
   }
 }
 
-export async function answerRemoteThread(entry: RemoteThreadEntry, answer: RemoteSessionAnswerInput): Promise<Failure | null> {
+async function deliverAnswer(entry: RemoteThreadEntry, answer: RemoteSessionAnswerInput): Promise<Failure | null> {
   const location = remoteThreadLocation(entry)
   if (!location) return { code: "not_started", message: "The task hasn't started yet.", retryable: true }
   try {
     const payload = await call("answer", { ...location, ...answer })
     if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: "The computer hasn't confirmed your answer yet. Check the task before answering again.", retryable: false }
-    const error = remoteActionError(payload)
-    if (error) return error
-    useRemoteThreadStore.getState().followedUp(entry.start.key)
-    return null
+    return remoteActionError(payload)
   } catch (error) {
     return failure(error)
   }
+}
+
+async function refreshStaleAnswer(entry: RemoteThreadEntry) {
+  const key = entry.start.key
+  const staleAttempt = useRemoteThreadStore.getState().threads[key]?.answerAttempt
+  refreshRemoteThreadStatus(key)
+  const outcome = await readRemoteThread(entry, { limit: REMOTE_THREAD_PAGE_SIZE })
+  const store = useRemoteThreadStore.getState()
+  if (outcome.kind === "page" && staleAttempt && store.threads[key]?.answerAttempt === staleAttempt) {
+    store.setTail(key, outcome.page, Date.now())
+  }
+}
+
+export async function answerRemoteThread(entry: RemoteThreadEntry, answer: RemoteSessionAnswerInput): Promise<Failure | null> {
+  const sending = beginRemoteAnswer(entry, answer)
+  if (!sending) return null
+  const result = await deliverAnswer(entry, answer)
+  const error = result && remoteAnswerFailure(result, remoteThreadView(entry.start, entry, Date.now()).computer)
+  if (settleRemoteAnswer(entry.start.key, sending, error) && error?.code === "stale_request") void refreshStaleAnswer(entry)
+  return error
 }
 
 export async function stopRemoteThread(entry: RemoteThreadEntry, latestUserId?: string | null): Promise<Failure | null> {
