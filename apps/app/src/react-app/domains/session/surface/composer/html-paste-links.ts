@@ -46,6 +46,13 @@ function sameUrl(label: string, url: string) {
   return normalize(label) === normalize(url);
 }
 
+function validMarkdownLinkBoundary(text: string, start: number, label: string): boolean {
+  if (text[start - 1] === "!" || /\n\s*\n/.test(label)) return false;
+  let slashes = 0;
+  for (let index = start - 1; index >= 0 && text[index] === "\\"; index--) slashes++;
+  return slashes % 2 === 0;
+}
+
 export function restoreHtmlPasteLinks({ plainText, html }: { plainText: string; html: string }) {
   const fallback = { text: plainText, restoredLinkCount: 0 };
   if (!plainText || !html || html.length > MAX_PASTE_LENGTH || plainText.length > MAX_PASTE_LENGTH || typeof DOMParser === "undefined") return fallback;
@@ -91,6 +98,7 @@ export function restoreHtmlPasteLinks({ plainText, html }: { plainText: string; 
       const start = positions[span.start];
       const end = positions[span.end - 1] + 1;
       const label = plainText.slice(start, end);
+      if (start < cursor || !validMarkdownLinkBoundary(plainText, start, label)) continue;
       if (!/[\p{L}\p{N}]/u.test(label) || sameUrl(label, url)) continue;
       parts.push(plainText.slice(cursor, start), `[${escapeLabel(label)}](${escapePasteUrl(url)})`);
       cursor = end;
@@ -130,7 +138,7 @@ export function parseUserMarkdownLinks(text: string) {
   for (const match of text.matchAll(pattern)) {
     const start = match.index;
     const url = safePasteLink(match[2]);
-    if (!url || isPasteInsideCode(text, start)) continue;
+    if (!url || !validMarkdownLinkBoundary(text, start, match[1]) || isPasteInsideCode(text, start)) continue;
     links.push({ start, end: start + match[0].length, label: match[1].replace(/\\([\\[\]])/g, "$1"), url });
   }
   return links;

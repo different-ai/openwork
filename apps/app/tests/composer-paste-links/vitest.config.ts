@@ -18,6 +18,7 @@ export default {
   },
   test: {
     include: ["tests/composer-paste-links/*.test.ts"],
+    exclude: ["**/*.e2e.test.ts"],
     setupFiles: ["tests/composer-paste-links/setup.ts"],
     environment: "node",
     fileParallelism: false,

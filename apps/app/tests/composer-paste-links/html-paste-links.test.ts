@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { test } from "@openwork/testkit";
-import { isOfficeTextPaste, isPasteInsideCode, restoreHtmlPasteLinks } from "../../src/react-app/domains/session/surface/composer/html-paste-links";
+import { isOfficeTextPaste, isPasteInsideCode, parseUserMarkdownLinks, restoreHtmlPasteLinks } from "../../src/react-app/domains/session/surface/composer/html-paste-links";
 import { createPastedTextChip, shouldCollapsePastedText } from "../../src/react-app/domains/session/surface/composer/pasted-text";
 import { FEATURES } from "../../../../packages/features/src/registry";
 
@@ -111,6 +111,25 @@ test("Office companion images require RTF plus actual text, not browser image co
   expect(isOfficeTextPaste(clipboard)).toBe(true);
   clipboard.items.add(new File(["doc"], "source.doc", { type: "application/msword" }));
   expect(isOfficeTextPaste(clipboard)).toBe(false);
+});
+
+test("nested SVG anchors never duplicate or reorder the authoritative plain text", () => {
+  expect(restore("Out In tail", '<a href="https://x.example">Out <svg><a href="https://y.example"><text>In</text></a></svg> tail</a>')).toEqual({
+    text: "[Out In tail](https://x.example)", restoredLinkCount: 1,
+  });
+});
+
+test("restoration and sent parsing agree on image syntax, escaped openers and blank-line labels", () => {
+  for (const prefix of ["Wow!", "C:\\"]) {
+    const plain = `${prefix}Guide`;
+    const html = `${prefix}<a href="https://example.com">Guide</a>`;
+    expect(restore(plain, html)).toEqual({ text: plain, restoredLinkCount: 0 });
+    expect(parseUserMarkdownLinks(`${prefix}[Guide](https://example.com)`)).toEqual([]);
+  }
+  expect(restore("Card title\n\nDescription", '<a href="https://example.com"><div>Card title</div><p>Description</p></a>')).toEqual({ text: "Card title\n\nDescription", restoredLinkCount: 0 });
+  expect(parseUserMarkdownLinks("[Card title\n\nDescription](https://example.com)")).toEqual([]);
+  expect(restore("Read Guide", 'Read <a href="https://example.com">Guide</a>').restoredLinkCount).toBe(1);
+  expect(parseUserMarkdownLinks("Read [Guide](https://example.com)")).toHaveLength(1);
 });
 
 test("folded metadata counts only restored links and leaves legacy labels alone", () => {

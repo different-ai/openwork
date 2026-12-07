@@ -1700,7 +1700,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   if (!part) return;
                   const token = `[pasted text ${part.label}]`;
                   if (!current.draft.includes(token)) return;
-                  const draft = current.draft.replace(token, plainText);
+                  const draft = current.draft.replace(token, () => plainText);
                   current.onRemovePastedText(part.id);
                   current.onDraftChange(draft);
                 };

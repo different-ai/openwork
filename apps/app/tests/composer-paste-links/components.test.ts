@@ -262,6 +262,20 @@ test("folded restored paste shows link count, preserves payload, and can revert 
   expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
 });
 
+for (const kind of ["session", "new-task"] satisfies ("session" | "new-task")[]) {
+  test(`${kind}: folded-paste plain-text recovery treats dollar replacement patterns literally`, async () => {
+    state.enabled = true;
+    const view = await composer(kind, "Before ");
+    overflow();
+    const plain = "Cost $$5, $& and $` and $' with Guide";
+    await paste(view.element, clipboard(plain, "Cost $$5, $& and $` and $' with <a href=\"https://example.com\">Guide</a>"));
+    expect(view.host.textContent).toContain("1 line · 1 link");
+    await act(async () => { revert(); });
+    expect(view.value()).toBe(`Before ${plain}`);
+    expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
+  });
+}
+
 test("short prose with long restored destinations is measured before URL expansion", async () => {
   state.enabled = true;
   const view = await composer();
