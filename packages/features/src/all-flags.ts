@@ -33,6 +33,7 @@ export { default as personalAgents } from "@openwork/features/flags/personal-age
 export { default as privateValues } from "@openwork/features/flags/private-values"
 export { default as remoteDesktopDeviceLogin } from "@openwork/features/flags/remote-desktop-device-login"
 export { default as remoteSessionLiveSync } from "@openwork/features/flags/remote-session-live-sync"
+export { default as runnerDurableEngine } from "@openwork/features/flags/runner-durable-engine"
 export { default as sideQuestions } from "@openwork/features/flags/side-questions"
 export { default as slackRichMessages } from "@openwork/features/flags/slack-rich-messages"
 export { default as ssoModelSignIn } from "@openwork/features/flags/sso-model-sign-in"

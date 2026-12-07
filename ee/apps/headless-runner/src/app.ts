@@ -14,22 +14,24 @@ import { demonstrationCommandSchema } from "@openwork/types/browser-demonstratio
 import { desktopViewerOriginSchema } from "@openwork/types/den/personal-agents"
 import { FILE_LIMITS, isMemoryPath, normalizePath } from "./files.js"
 import { localMemory, MemoryUnavailableError, type MemoryResolver } from "./memory.js"
-import type { Runner } from "./runner.js"
+import type { Runner, SendResult } from "./runner.js"
 import { scopedCatalogResponse } from "./model-catalog.js"
 import { agentChatProfileSchema, HEADLESS_MAX_PROMPT_CHARS, type HeadlessModelAccess } from "@openwork-ee/headless-protocol"
 import { modelProbeResponse, type ModelProbe } from "./model-probe.js"
-import { CONVERSATION_TABLES, sqlRow, type SessionInput, type StoredMessage, type Store, type Turn } from "./store.js"
+import { engineSchema, PI_ENGINE, type Engine } from "./pi/contract.js"
+import { CONVERSATION_TABLES, sqlRow, storedEngineOf, type Session, type SessionInput, type StoredMessage, type Store, type Turn } from "./store.js"
 import { LargeBodyUnavailableError, SegmentError, SessionStorage } from "./storage/index.js"
 import { TRACE_SCHEMA_VERSION } from "./trace/events.js"
 import type { TraceJournal } from "./trace/journal.js"
 import { summarizeTrace } from "./trace/summary.js"
 import { DifferentlyComputerError } from "./workbot-computers.js"
 import { CellsStore } from "./cells-store.js"
-import { ACTIVE, DESKTOP_VIEWS, desktopViewSchema, executionSchema, repeatLimitsSchema, turnCredentialsSchema, turnStatusSchema, type DesktopView, type SessionComputer } from "./types.js"
+import { ACTIVE, DESKTOP_VIEWS, SESSION_ID, desktopViewSchema, executionSchema, repeatLimitsSchema, turnCredentialsSchema, turnStatusSchema, type DesktopView, type SessionComputer } from "./types.js"
 
 const createSessionBody = z
   .object({
     profile: agentChatProfileSchema.optional(),
+    engine: engineSchema.optional(),
     title: z.string().max(200).optional(),
     instructions: z.string().max(20_000).optional(),
     repeats: repeatLimitsSchema.optional(),
@@ -49,13 +51,14 @@ const createSessionBody = z
     ref: z.string().min(1).max(200).optional(),
     timeZone: z.string().min(1).max(64).refine(isTimeZone, "unknown time zone").optional(),
     autoTitle: z.boolean().optional(),
-    memoryOf: z.string().regex(/^hs_[A-Za-z0-9_-]{8,96}$/).optional(),
+    memoryOf: z.string().regex(SESSION_ID).optional(),
     memoryScope: z.enum(["owner"]).optional(),
   })
   .strict()
+  .refine((body) => !body.engine || body.profile === "agent_chat", { path: ["engine"], message: "engine requires the agent_chat profile" })
   .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.differentlyOrganizationId, body.differentlyUserId, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
 const messageIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
-const sessionIdSchema = z.string().regex(/^hs_[A-Za-z0-9_-]{8,96}$/)
+const sessionIdSchema = z.string().regex(SESSION_ID)
 const listQuery = z.object({ owner: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(200).default(50) })
 
 function isTimeZone(zone: string) {
@@ -122,6 +125,7 @@ export type ModelCatalog = { defaultModel: string; models: Array<{ id: string; n
 export function createApp(input: {
   store: Store
   runner: Runner
+  engine?: Engine
   apiToken: string
   healthConfig?: ServiceHealthConfig
   computerFleet?: ComputerFleetConfig
@@ -137,6 +141,10 @@ export function createApp(input: {
   trace?: TraceJournal
 }) {
   const { store, runner } = input
+  const engineFor = (session: Session | null): Engine | null | undefined => {
+    if (session?.engine !== PI_ENGINE) return undefined
+    return input.engine?.owns(session.id) ? input.engine : null
+  }
   const storage = input.storage ?? new SessionStorage(store, input.files?.blobs ?? null)
   const cells = input.cells ?? CellsStore.of(store)
   const memoryOf = input.memory ?? localMemory(store, cells)
@@ -271,6 +279,7 @@ export function createApp(input: {
   app.post("/v1/sessions", async (c) => {
     const body = createSessionBody.safeParse(await c.req.json().catch(() => ({})))
     if (!body.success) return c.json({ error: "invalid_request", issues: body.error.issues }, 400)
+    if (body.data.engine && !input.engine) return c.json({ error: "engine_unavailable" }, 400)
     const resolved = withMemory(null, body.data)
     if (!resolved.ok) return c.json({ error: resolved.error }, 400)
     return c.json(store.createSession(resolved.input), 201)
@@ -297,10 +306,18 @@ export function createApp(input: {
     if (existing && (existing.profile !== body.data.profile || (existing.profile === "agent_chat" && existing.owner !== body.data.owner))) {
       return c.json({ error: "session_profile_mismatch" }, 409)
     }
+    if (store.piDeletionInProgress(id.data)) return c.json({ error: "session_busy" }, 409)
+    if (engineFor(existing) === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (body.data.engine && !input.engine) return c.json({ error: "engine_unavailable" }, 400)
     const resolved = withMemory(id.data, body.data)
     if (!resolved.ok) return c.json({ error: resolved.error }, 400)
-    const { session, created } = store.putSession(id.data, resolved.input)
-    return c.json(session, created ? 201 : 200)
+    try {
+      const { session, created } = store.putSession(id.data, resolved.input)
+      return c.json(session, created ? 201 : 200)
+    } catch (error) {
+      if (error instanceof Error && error.message === "engine_cleanup_pending") return c.json({ error: error.message }, 409)
+      throw error
+    }
   })
 
   app.get("/v1/sessions/:id", async (c) => {
@@ -404,17 +421,21 @@ export function createApp(input: {
 
   app.get("/v1/sessions/:id/export", async (c) => {
     const id = sessionIdSchema.safeParse(c.req.param("id"))
-    if (!id.success || !store.getSession(id.data)) return c.json({ error: "unknown_session" }, 404)
-    if (store.activeTurn(id.data)) return c.json({ error: "session_busy" }, 409)
+    const session = id.success ? store.getSession(id.data) : null
+    if (!session) return c.json({ error: "unknown_session" }, 404)
+    const engine = engineFor(session)
+    if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (engine) return c.json({ error: "engine_export_unsupported" }, 409)
+    if (store.activeTurn(session.id)) return c.json({ error: "session_busy" }, 409)
     let conversation: Awaited<ReturnType<SessionStorage["exportConversation"]>>
     try {
-      conversation = await storage.exportConversation(id.data)
+      conversation = await storage.exportConversation(session.id)
     } catch (error) {
       if (error instanceof SegmentError || error instanceof LargeBodyUnavailableError) return c.json({ error: "history_unavailable" }, 503)
       throw error
     }
     if (!conversation) return c.json({ error: "unknown_session" }, 404)
-    const shared = ownerMemory(id.data)
+    const shared = ownerMemory(session.id)
     let ownerFiles: Array<{ path: string; content: string; updated_at: number }> | undefined
     try {
       ownerFiles = shared ? (await shared.list()).map((file) => ({ path: file.path, content: file.content, updated_at: file.updatedAt ?? 0 })) : undefined
@@ -428,10 +449,19 @@ export function createApp(input: {
   app.post("/v1/sessions/:id/import", async (c) => {
     const id = sessionIdSchema.safeParse(c.req.param("id"))
     if (!id.success) return c.json({ error: "invalid_session_id" }, 400)
-    if (store.getSession(id.data)) return c.json({ error: "session_exists" }, 409)
+    const existing = store.getSession(id.data)
+    const engine = engineFor(existing)
+    if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (engine) return c.json({ error: "engine_import_unsupported" }, 409)
+    if (existing) return c.json({ error: "session_exists" }, 409)
     const parsed = exportedConversation.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: "invalid_import", issues: parsed.error.issues }, 400)
+    if (store.piDeletionInProgress(id.data)) return c.json({ error: "session_busy" }, 409)
+    if (store.piDeletionPending(id.data)) return c.json({ error: "engine_cleanup_pending" }, 409)
     const { session, turns, messages, files, saved_files, owner_memory: ownerFiles } = parsed.data
+    if (storedEngineOf(session.options) === PI_ENGINE) {
+      return input.engine ? c.json({ error: "engine_import_unsupported" }, 409) : c.json({ error: "engine_unavailable" }, 503)
+    }
     const conversation = { session, turns, messages, files, saved_files }
     const owner = typeof session.owner === "string" && session.owner ? session.owner : null
     if (ownerFiles && (!owner || ownerFiles.some((file) => normalizePath(file.path) !== file.path || !isMemoryPath(file.path)))) {
@@ -464,21 +494,42 @@ export function createApp(input: {
 
   app.delete("/v1/sessions/:id", async (c) => {
     const id = c.req.param("id")
-    if (store.activeTurn(id)) return c.json({ error: "session_busy" }, 409)
+    const session = store.getSession(id)
+    const engine = engineFor(session)
+    if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (store.activeTurn(id) || store.piDeletionInProgress(id)) return c.json({ error: "session_busy" }, 409)
+    const finishPiDeletion = async (owner: Engine) => {
+      try {
+        await store.completePiDeletion(id, () => owner.deleteSession(id))
+        return c.body(null, 204)
+      } catch {
+        return c.json({ error: "engine_cleanup_pending" }, 503)
+      }
+    }
+    if (!session && store.piDeletionPending(id)) {
+      return input.engine ? finishPiDeletion(input.engine) : c.json({ error: "engine_unavailable" }, 503)
+    }
     const differently = store.workbotComputerBinding(id)?.startsWith("differently:")
     const workspace = store.differentlyWorkspace(id)
     if (workspace.pending || workspace.creating) return c.json({ error: "differently_workspace_pending" }, 409)
     if (differently && !input.computer) return c.json({ error: "differently_connection" }, 409)
+    if (engine && !store.beginPiDeletion(id)) return c.json({ error: "session_busy" }, 409)
     try {
-      await input.computer?.delete(id)
-    } catch (error) {
-      if (differently) return c.json({ error: "differently_connection" }, 409)
-      console.error("[headless-runner] computer delete failed", { sessionId: id, error: error instanceof Error ? error.message : "unknown" })
+      try {
+        await input.computer?.delete(id)
+      } catch (error) {
+        if (differently) return c.json({ error: "differently_connection" }, 409)
+        console.error("[headless-runner] computer delete failed", { sessionId: id, error: error instanceof Error ? error.message : "unknown" })
+      }
+      if (engine && store.activeTurn(id)) return c.json({ error: "session_busy" }, 409)
+      if (!engine && store.getSession(id)?.engine === PI_ENGINE) return c.json({ error: "session_engine_mismatch" }, 409)
+      const savedKeys = store.savedFileKeys(id)
+      if (!(await storage.deleteSession(id))) return c.json({ error: "unknown_session" }, 404)
+      await input.files?.deleteSession(id, savedKeys)
+      return engine ? await finishPiDeletion(engine) : c.body(null, 204)
+    } finally {
+      if (engine) store.endPiDeletion(id)
     }
-    const savedKeys = store.savedFileKeys(id)
-    if (!(await storage.deleteSession(id))) return c.json({ error: "unknown_session" }, 404)
-    await input.files?.deleteSession(id, savedKeys)
-    return c.body(null, 204)
   })
 
   app.delete("/v1/sessions/:id/computer", async (c) => {
@@ -577,26 +628,45 @@ export function createApp(input: {
   app.post("/v1/sessions/:id/turns", async (c) => {
     const body = sendBody.safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: "invalid_request", issues: body.error.issues }, 400)
-    const result = runner.send({ sessionId: c.req.param("id"), ...body.data })
+    const sessionId = c.req.param("id")
+    const session = store.getSession(sessionId)
+    const engine = engineFor(session)
+    if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (engine && store.piDeletionInProgress(sessionId)) return c.json({ error: "session_busy" }, 409)
+    const send = { sessionId, ...body.data }
+    const result: SendResult = !engine ? runner.send(send)
+      : send.execution || (send.attachments?.length && (!session?.files || !input.files)) ? { ok: false, error: "invalid_agent_chat_turn" }
+        : await store.withPiOperation(sessionId, () => engine.send(send))
     if (!result.ok) return c.json({ error: result.error }, result.error === "unknown_session" ? 404 : result.error === "unknown_file" || result.error === "model_required" || result.error === "invalid_agent_chat_turn" ? 400 : result.error === "model_mismatch" ? 409 : result.error === "agent_chat_unavailable" ? 503 : 429)
     return c.json({ state: result.state, turn: result.turn }, 202)
   })
 
   app.delete("/v1/sessions/:id/turns/:messageId", async (c) => {
     const sessionId = c.req.param("id")
-    if (!store.getSession(sessionId)) return c.json({ error: "unknown_session" }, 404)
+    const session = store.getSession(sessionId)
+    if (!session) return c.json({ error: "unknown_session" }, 404)
     const messageId = messageIdSchema.safeParse(c.req.param("messageId"))
     if (!messageId.success) return c.json({ error: "invalid_request" }, 400)
+    const engine = engineFor(session)
+    if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (engine) return c.json({ error: "engine_turn_deletion_unsupported" }, 409)
     const removed = await storage.deleteTurns(sessionId, messageId.data, { andAfter: c.req.query("after") === "1" })
     if (removed === null) return c.json({ error: "turn_busy" }, 409)
     return c.json({ removed })
   })
 
   app.post("/v1/sessions/:id/abort", async (c) => {
-    if (!store.getSession(c.req.param("id"))) return c.json({ error: "unknown_session" }, 404)
+    const sessionId = c.req.param("id")
+    if (!store.getSession(sessionId)) return c.json({ error: "unknown_session" }, 404)
     const body = abortBody.safeParse(await c.req.json().catch(() => ({})))
     if (!body.success) return c.json({ error: "invalid_request", issues: body.error.issues }, 400)
-    return c.json({ accepted: runner.abort(c.req.param("id"), body.data.messageId) })
+    const session = store.getSession(sessionId)
+    if (!session) return c.json({ error: "unknown_session" }, 404)
+    const engine = engineFor(session)
+    if (engine === null) return c.json({ error: "engine_unavailable" }, 503)
+    if (engine && store.piDeletionInProgress(sessionId)) return c.json({ error: "session_busy" }, 409)
+    const accepted = engine ? await store.withPiOperation(sessionId, () => engine.abort(sessionId, body.data.messageId)) : runner.abort(sessionId, body.data.messageId)
+    return c.json({ accepted })
   })
 
   app.get("/v1/sessions/:id/trace", (c) => {
