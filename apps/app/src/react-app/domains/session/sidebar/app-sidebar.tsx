@@ -130,6 +130,7 @@ import {
   getRootSessions,
   groupSessionRows,
   isActiveWorkSessionStatus,
+  isNewUnreadSessionResult,
   isNeedsAttentionSessionStatus,
   isSessionArchived,
   partitionArchivedSessions,
@@ -748,11 +749,7 @@ export function AppSidebar(props: AppSidebarProps) {
     for (const [sessionId, status] of Object.entries(statuses)) {
       const prior = previous[sessionId];
       if (isActiveWorkSessionStatus(status) !== isActiveWorkSessionStatus(prior)) store.noteActivity(sessionId);
-      if (sessionId === selectedId) {
-        store.clearUnread(sessionId);
-        continue;
-      }
-      if (isActiveWorkSessionStatus(prior) && status === "idle") {
+      if (isNewUnreadSessionResult(prior, status, sessionId === selectedId)) {
         store.markUnread(sessionId);
       }
     }
