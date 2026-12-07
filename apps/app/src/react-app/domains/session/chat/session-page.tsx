@@ -1312,10 +1312,9 @@ export function SessionPage(props: SessionPageProps) {
   const expandSideChat = useCallback((pane: WorkbenchSessionTab) => {
     if (pane.draftDestination) return;
     if (parentSideChatsEnabled) markFeatureUsed("parentSideChats");
-    props.onPromoteSideChat?.(pane.workspaceId, pane.sessionId, { showUndo: false });
     removeSideChat(pane);
     openSessionTab(pane.workspaceId, pane.sessionId);
-  }, [openSessionTab, parentSideChatsEnabled, props.onPromoteSideChat, removeSideChat]);
+  }, [openSessionTab, parentSideChatsEnabled, removeSideChat]);
 
   const closePrimaryWorkbenchPane = useCallback(() => {
     if (splitSession) expandSideChat(splitSession);
@@ -1364,6 +1363,7 @@ export function SessionPage(props: SessionPageProps) {
       onMoveToSidebar: moveToSidebar,
       ...returnToParentMenuProps(returnEligibility, props.onReturnSideChatToParent ? () => props.onReturnSideChatToParent?.(pane.workspaceId, pane.sessionId) : undefined),
       onOpenAsMain: () => expandSideChat(pane),
+      openAsMainLabel: parentSideChatsEnabled ? t("session_management.open_side_chat_full_screen") : undefined,
       onArchive: listed ? archive : undefined,
       onDelete: listed && props.onDeleteSession ? () => openDeleteModal(pane.sessionId, pane.workspaceId) : undefined,
     }) : moveToSidebar ? [buildMoveToSidebarAction(moveToSidebar)] : undefined;
@@ -1668,7 +1668,8 @@ export function SessionPage(props: SessionPageProps) {
     }
   };
 
-  const showStartSideChat = sideChatDraftLifecycle && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
+  const primaryIsOwnedSideChat = workbenchPrimary && ownedSideChatKeys?.has(workbenchSessionKey(workbenchPrimary));
+  const showStartSideChat = sideChatDraftLifecycle && !primaryIsOwnedSideChat && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
     && !hasMainContentTakeover && !archivedInWorkspace(props.selectedWorkspaceId, props.selectedSessionId));
   const openSideChatPanes = useMemo(() => parentSideChatsEnabled ? new Map(
     (canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? visibleSidePanes : [])
@@ -2273,7 +2274,7 @@ export function SessionPage(props: SessionPageProps) {
                           />
                         ) : null}
                         <div className="min-h-0 flex-1" ref={setPrimaryChatElement}>
-                          {props.onStartSideChatWithQuote ? (
+                          {props.onStartSideChatWithQuote && !primaryIsOwnedSideChat ? (
                             <SelectionSideChat scope={primaryChatElement} onStart={props.onStartSideChatWithQuote} />
                           ) : null}
                           <SessionSurface

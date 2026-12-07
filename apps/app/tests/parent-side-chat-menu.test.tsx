@@ -50,7 +50,7 @@ test("the side title and quick controls invoke side actions, never the main chat
   const actions = buildSessionMenuActions({
     isPinned: false, isArchived: false, groups: [], assignedGroupId: null, onAssignGroup: () => {}, onTogglePin: () => {},
     onRename: () => rename(target.sessionId, target.workspaceId), onDelete: () => remove(target.sessionId, target.workspaceId),
-    onArchive, onMoveToSidebar: moveToSidebar, onOpenAsMain: openAsMain,
+    onArchive, onMoveToSidebar: moveToSidebar, onOpenAsMain: openAsMain, openAsMainLabel: "Open full screen",
   });
   await render(<WorkbenchPaneHeader pane="secondary" session={target} workspaceTitle="Other" showWorkspace={false} focused canFind
     actions={actions} parentSideChats onArchive={onArchive} onFocus={() => {}} onClose={close} onExpand={openAsMain} />);
@@ -65,12 +65,12 @@ test("the side title and quick controls invoke side actions, never the main chat
   await press("[role=menuitem]", "Delete");
   expect(remove).toHaveBeenCalledWith("side", "other");
   await openMenu();
-  await press("[role=menuitem]", "Move to sidebar");
+  await press("[role=menuitem]", "Make top-level chat");
   expect(moveToSidebar).toHaveBeenCalledTimes(1);
   expect(openAsMain).not.toHaveBeenCalled();
   await openMenu();
-  await press("[role=menuitem]", "Open as main chat");
-  await press("button", "Open as main chat");
+  await press("[role=menuitem]", "Open full screen");
+  await press("button", "Open full screen");
   expect(openAsMain).toHaveBeenCalledTimes(2);
   await press("button", "Archive session");
   expect(archive).toHaveBeenCalledWith("side", "other");
@@ -83,7 +83,7 @@ test("a draft has no archive or title menu and cannot be opened as main", async 
     showWorkspace={false} focused onFocus={() => {}} onClose={() => {}} parentSideChats />);
   expect(document.querySelector('[aria-label="Archive session"]')).toBeNull();
   expect(document.querySelector('[aria-haspopup="menu"]')).toBeNull();
-  expect(document.querySelector('[aria-label="Open as main chat"]')).toHaveProperty("disabled", true);
+  expect(document.querySelector('[aria-label="Open full screen"]')).toHaveProperty("disabled", true);
 });
 
 
@@ -92,5 +92,6 @@ test("owned sub-row menu exposes the useful pane actions without pinning or grou
   const items = buildOwnedSideChatMenuActions({ onOpenAdditionalPane: action, onCloseSidePane: action, onOpenAsMain: action,
     onMoveToSidebar: action, onRename: action, onArchive: action, onDelete: action }).filter(item => item.type === "item");
   expect(items.map(item => item.id)).toEqual(["open-additional-pane", "close-split", "open-as-main", "move-to-sidebar", "rename", "archive", "delete"]);
+  expect(items.find(item => item.id === "open-as-main")?.label).toBe("Open full screen");
   expect(items[0]?.shortcutHint).toMatch(/^(⌥|Alt)$/);
 });
