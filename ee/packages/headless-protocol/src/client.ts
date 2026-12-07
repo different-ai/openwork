@@ -410,18 +410,27 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       id: string,
       input: { title?: string; instructions?: string; repeats?: RunnerRepeatLimits } & RunnerCapabilities & RunnerSessionSettings & {
         strict?: boolean
-      } & ({ profile?: undefined } | { profile: AgentChatProfile; owner: string }) = {},
-    ): Promise<RunnerResult<{ id: string; created: boolean }>> {
+      } & ({ profile?: undefined } | { profile: AgentChatProfile; owner: string; engine?: "pi-durable" }) = {},
+    ): Promise<RunnerResult<{ id: string; created: boolean; engine?: "pi-durable" }>> {
       const base = {
         ...(input.title ? { title: input.title.slice(0, 200) } : {}),
         ...(input.instructions !== undefined ? { instructions: input.instructions.slice(0, 20_000) } : {}),
       }
       const extras = { ...(input.repeats ? { repeats: input.repeats } : {}), ...capabilityFields(input) }
       if (input.profile === "agent_chat") {
-        const { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras, profile: input.profile })
-        const saved = z.object({ id: z.literal(id), profile: agentChatProfileSchema }).safeParse(payload)
+        const path = sessionPath(id)
+        const body = { ...base, ...extras, profile: input.profile }
+        let { status, payload } = await request(deps, "PUT", path, input.engine ? { ...body, engine: input.engine } : body)
+        if (input.engine && status === 400) {
+          const error = errorCode(payload, "")
+          if (error === "engine_unavailable" || error === "invalid_request") {
+            ({ status, payload } = await request(deps, "PUT", path, body))
+          }
+        }
+        const saved = z.object({ id: z.literal(id), profile: agentChatProfileSchema, engine: z.literal("pi-durable").optional() }).safeParse(payload)
         if ((status !== 200 && status !== 201) || !saved.success) return { ok: false, status, error: errorCode(payload, "headless_agent_chat_unavailable") }
-        return { ok: true, value: { id: saved.data.id, created: status === 201 } }
+        const { engine } = saved.data
+        return { ok: true, value: { id: saved.data.id, created: status === 201, ...(engine ? { engine } : {}) } }
       }
       let { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras })
       let compatible: Record<string, unknown> = extras

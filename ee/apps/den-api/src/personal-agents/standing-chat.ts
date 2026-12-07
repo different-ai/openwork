@@ -14,7 +14,7 @@ import { personalAgentImageSchema } from "@openwork/types/den/personal-agents"
 import { readStandingChatInput, storeStandingChatInput } from "./standing-chat-input.js"
 import { db } from "../db.js"
 import { markFeaturesUsed } from "../feature-usage.js"
-import { organizationFeatureEnabled } from "../features.js"
+import { getOrganizationFeatures, organizationFeatureEnabled } from "../features.js"
 import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps, type RunnerResult } from "../headless-runner/client.js"
 import { revokeHeadlessResumeGrantsForTurn } from "../headless-runner/resume-grant-revocation.js"
 import { resumeGrantForTurn } from "../headless-runner/resume-grants.js"
@@ -203,14 +203,15 @@ export async function openStandingChatDesktopViewer(
   if (!client) return { ok: false, status: 409, error: "desktop_unavailable" }
   const session = await ensureStandingChatConversation(actor, agent)
   if (!session) return { ok: false, status: 409, error: "desktop_unavailable" }
-  const artifactsEnabled = await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })
+  const { personalAgents, runnerDurableEngine } = await getOrganizationFeatures(actor.organizationId, { userId: actor.userId })
   const prepared = await client.putSession(session, {
     profile: "agent_chat",
+    ...(personalAgents && runnerDurableEngine ? { engine: "pi-durable" } : {}),
     owner: runnerOwner(actor),
     computer: true,
     desktop: true,
     desktopViews: [...DESKTOP_VIEWS],
-    ...(artifactsEnabled ? { files: true } : {}),
+    ...(personalAgents ? { files: true } : {}),
     strict: true,
   })
   if (!prepared.ok) return { ok: false, status: 409, error: prepared.error }
@@ -290,12 +291,10 @@ export async function listStandingChat(actor: Actor, agent: PersonalAgentAccess)
 
 export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess, input: SendPersonalAgentChatMessage) {
   await refreshActive(actor, agent)
-  const [conversationMentionsEnabled, personalAgentsEnabled] = await Promise.all([
-    organizationFeatureEnabled(actor.organizationId, "conversationMentions", { userId: actor.userId }),
-    organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId }),
-  ])
-  const artifactsEnabled = personalAgentsEnabled
-  const desktopEnabled = personalAgentsEnabled
+  const { conversationMentions: conversationMentionsEnabled, personalAgents, runnerDurableEngine } = await getOrganizationFeatures(actor.organizationId, { userId: actor.userId })
+  const artifactsEnabled = personalAgents
+  const desktopEnabled = personalAgents
+  const durableEngineEnabled = personalAgents && runnerDurableEngine
   const references = conversationMentionsEnabled && input.references?.length ? input.references : []
   const attachments = input.attachments ?? []
   if (attachments.length) {
@@ -359,6 +358,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       title: definition.name,
       instructions: `You are ${definition.name}. You are speaking privately with the current member. Follow the organization rules and then the agent brief below. Never claim a connector action completed unless the tool confirms it. Speak in plain words: name apps, tools and skills by their human titles (for example "List issues" in Linear or "Sales overview"), never raw identifiers like linear_list_issues, plugin:..., or skill:.... If a tool or skill needs approval, say in one short sentence what you asked to use; OpenWork continues automatically as soon as the person approves.\n\nYour agent id is ${agent.agentId}. Your routines and requests are OpenWork tools that take it as the path id: a routine is what you do on a schedule, so when the member asks you to do something regularly, add or change a routine with those tools rather than describing one. You can have several routines. Before you add one, list the routines you already have so you do not repeat one, and search for the connected apps it needs; ask for access to any that are off, so the routine can do its work. Skills are granted one by one under Skills: when a skill fits, search for it, and if it appears in offTools under Skills, ask for that exact skill with request_agent_connector_access. Your name and brief are yours to keep current: when the member tells you what you are for, or your brief says you have no job yet, change your own name and brief with agent_update_self so later chats and runs start from it. You do not need a routine to help: answer and do one-off work in this chat. Computer is a connector too: a Linux computer of your own for work that needs real programs, files or code. When it is on you have the bash and look tools; when it is off, ask for it like any other connector.${artifactGuidance}${mentionGuidance}\n\nOrganization rules:\n${organizationRules}\n\nAgent brief:\n${definition.brief}\n\n${personalAgentChatMemoryInstructions(notes)}`,
       profile: "agent_chat",
+      ...(durableEngineEnabled ? { engine: "pi-durable" } : {}),
       ...(artifactsEnabled ? { files: true } : {}),
       computer: computerOn,
       ...(desktopOn ? { desktop: true, desktopViews: [...DESKTOP_VIEWS] } : {}),
@@ -366,7 +366,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       strict: true,
     })
     const context = prepared.ok && await personalAgentChatDispatchContext(turn.id, actor.organizationId, actor.memberId, actor.userId)
-    if (!context || context.paused) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!prepared.ok || !context || context.paused) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     const modelAccess = await cloudAgentGatewayAccess(actor, model)
     if (!modelAccess) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     if (input.handBack && desktopOn) await handBackStandingChatDesktop(client, session)
@@ -381,6 +381,9 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       sent = await client.sendAgentChatTurn(chatTurn)
     }
     if (!sent.ok && sent.status < 500) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
+    if (sent.ok && durableEngineEnabled && prepared.value.engine === "pi-durable") {
+      markFeaturesUsed({ organizationId: actor.organizationId, memberId: actor.memberId, keys: ["runnerDurableEngine"] })
+    }
   } catch {
     if (!dispatched) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
   }
