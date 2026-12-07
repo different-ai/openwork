@@ -3906,6 +3906,12 @@ export function createDenClient(options: {
       return { ok: true };
     },
 
+    async uploadPersonalAgentThreadImage(orgId: string, agentId: string, input: { name: string; mediaType: string; data: string }) {
+      return requestJson<import("@openwork/types/den/personal-agents").PersonalAgentImage>(baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/images`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 120_000 });
+    },
+
     async stopPersonalAgentThread(orgId: string, agentId: string): Promise<void> {
       await requestJson<unknown>(
         baseUrls,

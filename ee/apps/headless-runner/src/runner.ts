@@ -592,7 +592,7 @@ export class Runner {
     if (existing && existing.profile !== session.profile) return { ok: false, error: "invalid_agent_chat_turn" }
     if (agentChat) {
       const { agentChatToken, modelAccess: _modelAccess, resumeGrant: _resumeGrant, ...other } = input.credentials
-      if (!agentChatToken || Object.values(other).some(value => value !== undefined) || input.attachments?.length || input.execution) {
+      if (!agentChatToken || Object.values(other).some(value => value !== undefined) || input.execution || (input.attachments?.length && !session.files)) {
         return { ok: false, error: "invalid_agent_chat_turn" }
       }
       if (!this.options.agentChatMcp) return { ok: false, error: "agent_chat_unavailable" }

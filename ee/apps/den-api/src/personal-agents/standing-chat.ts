@@ -10,6 +10,8 @@ import type {
   PersonalAgentDesktopViewerResponse,
   SendPersonalAgentChatMessage,
 } from "@openwork/types/den/personal-agents"
+import { personalAgentImageSchema } from "@openwork/types/den/personal-agents"
+import { readStandingChatInput, storeStandingChatInput } from "./standing-chat-input.js"
 import { db } from "../db.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { organizationFeatureEnabled } from "../features.js"
@@ -40,11 +42,13 @@ type ChatTurn = typeof turns.$inferSelect
 type Actor = PersonalAgentCaller & { userId: string }
 
 function view(turn: ChatTurn): PersonalAgentChatTurn {
-  const parsed = readConversationReferencesPrompt(turn.message)
+  const stored = readStandingChatInput(turn.message)
+  const parsed = readConversationReferencesPrompt(stored.text)
   return {
     id: turn.id,
     clientMessageId: turn.client_message_id,
     message: parsed.text,
+    ...(stored.attachments.length ? { attachments: stored.attachments } : {}),
     ...(parsed.references.length > 0 ? { references: parsed.references } : {}),
     status: turn.status,
     reply: turn.reply,
@@ -111,6 +115,19 @@ async function refreshActive(actor: Actor, agent: PersonalAgentAccess) {
 export async function standingChatSession(actor: Actor, agent: PersonalAgentAccess) {
   const [conversation] = await db.$primary.select({ id: conversations.id }).from(conversations).where(conversationScope(actor, agent)).limit(1)
   return conversation ? sessionId(conversation.id) : null
+}
+
+export async function uploadStandingChatImage(actor: Actor, agent: PersonalAgentAccess, input: { name: string; mediaType: string; bytes: ArrayBuffer }) {
+  const client = runner(actor)
+  if (!client || !await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })) return null
+  const session = await ensureStandingChatConversation(actor, agent)
+  if (!session) return null
+  const prepared = await client.putSession(session, { profile: "agent_chat", owner: runnerOwner(actor), files: true, strict: true })
+  if (!prepared.ok) return null
+  const uploaded = await client.uploadFile(session, input)
+  if (!uploaded.ok) return null
+  const parsed = personalAgentImageSchema.safeParse({ id: uploaded.value.id, name: uploaded.value.name, mediaType: uploaded.value.mediaType, size: uploaded.value.size })
+  return parsed.success ? parsed.data : null
 }
 
 export async function downloadStandingChatFile(actor: Actor, agent: PersonalAgentAccess, fileId: string) {
@@ -280,7 +297,16 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
   const artifactsEnabled = personalAgentsEnabled
   const desktopEnabled = personalAgentsEnabled
   const references = conversationMentionsEnabled && input.references?.length ? input.references : []
-  const storedMessage = conversationReferencesPrompt(input.message, references)
+  const attachments = input.attachments ?? []
+  if (attachments.length) {
+    const session = await standingChatSession(actor, agent)
+    const listed = session ? await runner(actor)?.listFiles(session) : null
+    if (!listed?.ok || attachments.some(image => !listed.value.some(file =>
+      file.source === "user" && file.id === image.id && file.name === image.name && file.mediaType === image.mediaType && file.size === image.size))) {
+      return { error: "personal_agent_chat_invalid_attachment" }
+    }
+  }
+  const storedMessage = storeStandingChatInput(conversationReferencesPrompt(input.message, references), attachments)
   const admitted = await db.transaction(async (tx) => {
     const id = createDenTypeId("personalAgentChat")
     await tx.insert(conversations).values({ id, organization_id: normalizeDenTypeId("organization", actor.organizationId),
@@ -348,7 +374,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     const { token } = await mintHeadlessRunMcpToken({ ...actor, scopes })
     const resume = await resumeGrantForTurn({ ...actor, sessionId: session, messageId: turn.id, scopes, ttlMs: PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, authorizedAt: new Date() })
     dispatched = true
-    const chatTurn = { sessionId: session, messageId: turn.id, prompt: turn.message, model, modelAccess, agentChatToken: token }
+    const chatTurn = { sessionId: session, messageId: turn.id, prompt: readStandingChatInput(turn.message).text, attachments: attachments.map(image => image.id), model, modelAccess, agentChatToken: token }
     let sent = await client.sendAgentChatTurn({ ...chatTurn, ...(resume ? { resumeGrant: resume.grant } : {}) })
     if (resume && runnerRefusedResumeGrant(sent)) {
       await revokeHeadlessResumeGrantsForTurn({ ...actor, sessionId: session, messageId: turn.id })

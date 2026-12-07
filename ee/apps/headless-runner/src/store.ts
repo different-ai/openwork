@@ -767,7 +767,7 @@ export class Store {
   }): Turn {
     const at = this.now()
     const profile = this.getSession(input.sessionId)?.profile
-    if (profile === "agent_chat" && (input.kind || input.parent || input.execution || input.attachments?.length)) throw new Error("invalid_agent_chat_turn")
+    if (profile === "agent_chat" && (input.kind || input.parent || input.execution)) throw new Error("invalid_agent_chat_turn")
     const attachments = input.attachments?.length ? JSON.stringify(input.attachments) : null
     this.transaction(() => {
       this.db

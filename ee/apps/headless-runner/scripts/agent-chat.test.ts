@@ -450,3 +450,44 @@ test("standing chat enables desktop browser/computer tools and viewer endpoints 
   assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "member", computer: true, desktop: false })).ok)
   assert.equal((await app.request(`${sessionPath}/desktop/viewer`, request("POST", { view: "browser", control: false, origin: "https://app.example.test" }))).status, 403)
 })
+
+test("agent image attachments reach the model and stay fenced to their conversation", async (t) => {
+  const store = new Store(nodeSqlite(":memory:"))
+  t.after(() => store.close())
+  const blobs = new Map<string, Uint8Array<ArrayBuffer>>()
+  const savedFiles = new SavedFiles(store, { kind: "disk", put: async (key, bytes) => { blobs.set(key, bytes) },
+    get: async key => blobs.get(key) ?? null, delete: async key => { blobs.delete(key) } }, { maxFileBytes: 1024 * 1024, maxSessionBytes: 5 * 1024 * 1024 })
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+  const handler = mcpHandler([])
+  t.after(() => handler.close())
+  const origin = await listen(t, incoming => handler.fetch(incoming))
+  let sawImage = false
+  const runner = new Runner({ ...basic, store, files: savedFiles,
+    agentChatMcp: agentChatMcpConnector(origin),
+    model: { complete: async input => {
+      const message = input.messages.find(message => message.role === "user")
+      assert.ok(message?.role === "user")
+      assert.equal(message.images?.[0]?.mediaType, "image/png")
+      assert.equal(message.images?.[0]?.data, data)
+      sawImage = true
+      return { text: "I can see your image.", toolCalls: [], usage }
+    } },
+  })
+  const app = createApp({ store, runner, apiToken, files: savedFiles })
+  const client = createHeadlessRunnerClient({ config: { url: "https://runner.example.test", token: apiToken }, maxTokenTtlMs: 1000,
+    mintToken: async () => assert.fail("not a generic chat"), fetch: (url, init) => app.request(String(url), init) })
+  assert.ok((await client.putSession(sessionId, { profile: "agent_chat", owner: "member", files: true })).ok)
+  const image = await client.uploadFile(sessionId, { name: "screenshot.png", mediaType: "image/png", bytes: Uint8Array.from(Buffer.from(data, "base64")).buffer })
+  assert.ok(image.ok)
+  assert.ok((await client.sendAgentChatTurn({ sessionId, messageId: "image-only", prompt: "", attachments: [image.value.id], agentChatToken })).ok)
+  await runner.idle()
+  assert.equal(store.getTurn(sessionId, "image-only")?.status, "completed")
+  assert.ok(sawImage)
+  const snapshot = await client.readSession(sessionId, { expectedOwner: "member" })
+  assert.ok(snapshot.ok)
+  assert.ok(snapshot.value.messages.some(message => message.role === "user" && message.attachments?.[0]?.id === image.value.id))
+  assert.ok((await client.putSession("hs_agent_other", { profile: "agent_chat", owner: "other", files: true })).ok)
+  const refused = await client.sendAgentChatTurn({ sessionId: "hs_agent_other", messageId: "foreign-image", prompt: "See this", attachments: [image.value.id], agentChatToken })
+  assert.ok(!refused.ok)
+  assert.equal(refused.error, "unknown_file")
+})
