@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { PRIMARY_PANEL_ID, replacementWorkbenchLayout } from "../src/react-app/domains/session/chat/workbench-panel-group";
 import { panelSessionForChatItem, panelSessionForWorkbench } from "../src/react-app/domains/session/chat/workbench-panel-session";
 
 const base = {
@@ -59,4 +60,14 @@ describe("panelSessionForChatItem", () => {
   test("keeps a file from another workspace with its own chat", () => {
     expect(panelSessionForChatItem({ ...link, split: { workspaceId: "other", sessionId: "side" } })).toBe("side");
   });
+});
+
+
+test("an in-place pane swap transfers the exact widths by position", () => {
+  expect(replacementWorkbenchLayout({ [PRIMARY_PANEL_ID]: 63, old: 37 }, [PRIMARY_PANEL_ID, "old"], [PRIMARY_PANEL_ID, "new"]))
+    .toEqual({ [PRIMARY_PANEL_ID]: 63, new: 37 });
+  expect(replacementWorkbenchLayout({ [PRIMARY_PANEL_ID]: 45, old: 30, other: 25 }, [PRIMARY_PANEL_ID, "old", "other"], [PRIMARY_PANEL_ID, "new", "other"]))
+    .toEqual({ [PRIMARY_PANEL_ID]: 45, new: 30, other: 25 });
+  expect(replacementWorkbenchLayout({ [PRIMARY_PANEL_ID]: 63, old: 37 }, [PRIMARY_PANEL_ID, "old"], [PRIMARY_PANEL_ID, "old", "new"]))
+    .toBeUndefined();
 });

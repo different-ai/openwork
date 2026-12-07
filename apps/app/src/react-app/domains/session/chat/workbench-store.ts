@@ -269,6 +269,30 @@ export function setWorkbenchSideChat(
   return withSideChats(current, sideChats, ownsVisibleSession ? { secondary: chat, pane: "secondary" } : {});
 }
 
+export type OpenSideChatOptions = {
+  singleSlot?: boolean;
+  additionalPane?: boolean;
+  preservePane?: (pane: WorkbenchSessionTab) => boolean;
+};
+
+export function openWorkbenchSideChatForOwner(
+  current: WorkbenchSnapshot,
+  owner: WorkbenchSessionTab,
+  sideChat: WorkbenchSessionTab,
+  options: OpenSideChatOptions = {},
+): WorkbenchSnapshot {
+  if (isSameWorkbenchSession(owner, sideChat)) return current;
+  const chats = workbenchSideChatsOf(current, owner);
+  const active = (isSameWorkbenchSession(current.primary, owner) && current.focusedPane === "secondary" && current.secondary
+    ? findTab(chats, current.secondary) : undefined) ?? chats.at(-1);
+  const withTabs = openWorkbenchTab(openWorkbenchTab(current, owner), sideChat);
+  if (!options.singleSlot || findTab(chats, sideChat) || !active || options.additionalPane || options.preservePane?.(active)) {
+    return setWorkbenchSideChat(withTabs, owner, sideChat);
+  }
+  const replaced = replaceWorkbenchSideChat(withTabs, active, sideChat);
+  return isSameWorkbenchSession(current.primary, owner) ? focusWorkbenchSideChat(replaced, sideChat) : replaced;
+}
+
 export function replaceWorkbenchSideChat(
   current: WorkbenchSnapshot,
   from: SessionKey,
@@ -353,6 +377,7 @@ type WorkbenchStore = WorkbenchSnapshot & {
   setSplit: (session: SessionKey | null) => void;
   navigateSplit: (session: SessionKey) => void;
   setSideChat: (owner: WorkbenchSessionTab, session: WorkbenchSessionTab) => void;
+  openSideChatForOwner: (owner: WorkbenchSessionTab, sideChat: WorkbenchSessionTab, options?: OpenSideChatOptions) => void;
   replaceSideChat: (from: SessionKey, to: SessionKey) => void;
   removeSideChat: (session: SessionKey) => void;
   focusSideChat: (session: SessionKey) => void;
@@ -381,6 +406,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(persist((set) => ({
   setSplit: (session) => set((state) => setWorkbenchSplit(state, session)),
   navigateSplit: (session) => set((state) => navigateWorkbenchSideChat(state, session)),
   setSideChat: (owner, session) => set((state) => setWorkbenchSideChat(state, owner, session)),
+  openSideChatForOwner: (owner, sideChat, options) => set((state) => openWorkbenchSideChatForOwner(state, owner, sideChat, options)),
   replaceSideChat: (from, to) => set((state) => replaceWorkbenchSideChat(state, from, to)),
   removeSideChat: (session) => set((state) => removeWorkbenchSideChat(state, session)),
   focusSideChat: (session) => set((state) => focusWorkbenchSideChat(state, session)),

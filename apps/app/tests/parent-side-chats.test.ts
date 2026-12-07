@@ -9,7 +9,7 @@ afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 const { buildParentSideChats, parentSideChatKeys, rollUpParentSideChatAttention, hideParentSideChat } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
 const { buildSessionFeed } = await import("../src/react-app/domains/session/sidebar/session-feed");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
-const { closeSideChatPane, hasSideChatDraftContent } = await import("../src/react-app/domains/session/chat/close-side-chat-pane");
+const { closeSideChatPane, hasSideChatDraftContent, sidePaneOpenOptions } = await import("../src/react-app/domains/session/chat/close-side-chat-pane");
 const { newSessionDraftOwnerKey, openNewSessionDraft } = await import("../src/react-app/domains/session/chat/new-session-destination");
 const { beginPendingConversation, usePendingConversationStore } = await import("../src/react-app/domains/session/chat/pending-conversation-store");
 const { useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf } = await import("../src/react-app/domains/session/chat/workbench-store");
@@ -210,6 +210,28 @@ describe("closing split panes", () => {
     expect(useComposerStateStore.getState().sessions[owner]).toBeUndefined();
     expect(useWorkbenchStore.getState().tabs).toEqual([main]);
     expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([]);
+  });
+
+  test("starting a draft replaces a saved pane, but a dirty or creating draft is retained", () => {
+    useWorkbenchStore.setState({ tabs: [main, standalone], primary: main });
+    const store = useWorkbenchStore.getState();
+    store.setSideChat(main, standalone);
+    const destination = { workspaceId: "ws", parent: main };
+    const options = sidePaneOpenOptions(true, "local");
+    openNewSessionDraft(destination, () => {}, options);
+    const draft = useWorkbenchStore.getState().secondary!;
+    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([draft]);
+    expect(draft.draftDestination).toEqual(destination);
+    saveSessionDraft("local", "ws", draft.sessionId, { text: "Unfinished", mode: "prompt" });
+    store.openSideChatForOwner(main, standalone, options);
+    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([draft, standalone]);
+    expect(getSessionDraft("local", "ws", draft.sessionId)?.text).toBe("Unfinished");
+    closeSideChatPane(draft, { parentSideChats: false, sideChatActions: true, draftScope: "local" });
+    const pending = beginPendingConversation({ scope: "local", destination, submitted: { draft: "Send", attachments: [], mentions: {}, pasteParts: [], revertMessageId: null } });
+    const creating = { ...draft, pendingConversationId: pending.id };
+    store.openSideChatForOwner(main, creating, options);
+    store.openSideChatForOwner(main, standalone, options);
+    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([creating, standalone]);
   });
 
   test("a submitted side chat cannot be discarded mid-creation", () => {
