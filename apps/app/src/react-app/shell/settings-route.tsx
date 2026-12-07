@@ -2929,6 +2929,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       />
       <ConnectionsModals
         client={activeClient}
+        chatEngineClient={chatEngine.client}
         projectDir={selectedWorkspaceRoot}
         reloadBlocked={activeReloadBlockingSessions.length > 0}
         activeSessions={activeReloadBlockingSessions}

@@ -1154,6 +1154,7 @@ export default {
   "mcp.auth.force_stopping": "Stopping...",
   "mcp.auth.im_done": "I'm done",
   "mcp.auth.invalid_refresh_token": "The OAuth refresh token is invalid or expired. Reauthorize to continue.",
+  "mcp.auth.not_connected_in_chats": "Signed in, but {server} is still not connected in chats. Retry to sign in again.",
   "mcp.auth.oauth_completed_reload": "OAuth completed. Reload the engine to activate the MCP.",
   "mcp.auth.oauth_failed": "OAuth authentication failed.",
   "mcp.auth.oauth_not_supported_hint": "This could mean:\n• The MCP server doesn't advertise OAuth capabilities\n• The engine needs to reload to discover server capabilities\n• Try: opencode mcp auth {server} from the CLI",
