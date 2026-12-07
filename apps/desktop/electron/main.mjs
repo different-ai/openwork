@@ -78,7 +78,9 @@ import { openExternalUrl } from "./open-external.mjs";
 import { chatOutputFolder, listChatOutputFiles, openChatWorkspaceFile, opensFromChatOutput, readChatOutputImage, resolveChatFilePath, resolveWorkspaceFileLaunch } from "./workspace-file-access.mjs";
 import { createOpenWithApplications, installedApplicationCommand } from "./open-with-applications.mjs";
 import { discoverOpenWithApplications } from "./open-with-discovery.mjs";
+import { createMacAppIconResolver } from "./open-with-app-icons.mjs";
 const openWithApplications = createOpenWithApplications();
+const resolveMacAppIcons = createMacAppIconResolver();
 import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
@@ -2811,13 +2813,18 @@ const desktopCommandHandlers = {
       if (!target) return [];
       const canonicalTarget = await realpath(target).catch(() => null);
       if (!canonicalTarget) return [];
+      const discovered = await discoverOpenWithApplications(canonicalTarget);
+      const isMac = process.platform === "darwin";
+      const macIcons = isMac ? await resolveMacAppIcons(discovered.map(({ appPath }) => appPath)).catch(() => null) : null;
       const results = [];
-      for (const { name, appPath } of await discoverOpenWithApplications(canonicalTarget)) {
-        let icon = null;
-        try {
-          const img = await app.getFileIcon(appPath, { size: "small" });
-          icon = img.isEmpty() ? null : img.toDataURL();
-        } catch {}
+      for (const { name, appPath } of discovered) {
+        let icon = macIcons?.get(appPath) ?? null;
+        if (!isMac) {
+          try {
+            const img = await app.getFileIcon(appPath, { size: "small" });
+            icon = img.isEmpty() ? null : img.toDataURL();
+          } catch {}
+        }
         results.push({ name, appPath, icon });
       }
 
