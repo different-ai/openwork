@@ -53,6 +53,8 @@ import { memberPermissionsForOrganizationContext } from "../../middleware/member
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { forbiddenSchema, htmlResponse, invalidRequestSchema, jsonResponse, okSchema, unauthorizedSchema } from "../../openapi.js"
 import { createOAuthStateToken, verifyOAuthStateToken } from "../../capability-sources/generic-oauth.js"
+import { createExternalMcpOAuthState, resolveExternalMcpOAuthState } from "../../capability-sources/external-mcp-oauth-state.js"
+import { externalMcpOAuthStateStore } from "../../capability-sources/external-mcp-oauth-state-store.js"
 import { matchesLegacyExternalMcpOAuthStateIdentityBinding } from "../../capability-sources/external-mcp-oauth-state-identity.js"
 import { externalMcpUrlCredentialProblems } from "../../capability-sources/external-mcp-url-credentials.js"
 import {
@@ -1620,7 +1622,8 @@ async function completeExternalMcpOAuthCallback(
     return invalidMcpOAuthCallback("Missing state.")
   }
 
-  const statePayload = verifyOAuthStateToken({ token: state, secret: env.betterAuthSecret })
+  const signedState = await resolveExternalMcpOAuthState(state, externalMcpOAuthStateStore)
+  const statePayload = signedState ? verifyOAuthStateToken({ token: signedState, secret: env.betterAuthSecret }) : null
   if (!statePayload) {
     return invalidMcpOAuthCallback("Invalid or expired state.")
   }
@@ -4142,7 +4145,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
         const beginAuthorization = async (target: ExternalMcpConnectionRow) => {
           const callbackMode = target.oauthConfiguration?.callbackMode ?? "legacy-v1"
           const responseIssuerRequired = authorizationResponseIssuerRequired(target)
-          const signedState = createOAuthStateToken({
+          const signedState = await createExternalMcpOAuthState(createOAuthStateToken({
             organizationId: payload.organization.id,
             orgMembershipId: payload.currentMember.id,
             providerId: connectionId,
@@ -4153,7 +4156,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
             authorizationResponseIssuerRequired: responseIssuerRequired,
             workbotReturn: workbotConnectReturn(c.req.raw),
             secret: env.betterAuthSecret,
-          })
+          }), externalMcpOAuthStateStore)
           const result = await connectExternalMcp(
             target,
             await callbackRedirectUri(target),
