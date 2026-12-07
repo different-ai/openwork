@@ -421,8 +421,15 @@ export function registerUpdaterIpc({
   let quitting = false;
   let previousPolicyReadError = null;
   let startupPolicyReadError = null;
-  /** @type {{ id: string, reason: "timeout" | "unreadable", phase: "startup" | "poll" | "operation", recovered: boolean } | undefined} */
+  // Startup can read policy before the renderer sends its first analytics configuration.
+  let policyReadReportingEnabled = true;
+  // Undefined means no incident yet; null means the first incident was suppressed.
+  /** @type {{ id: string, reason: "timeout" | "unreadable", phase: "startup" | "poll" | "operation", recovered: boolean } | null | undefined} */
   let policyReadIncident;
+  function setPolicyReadReportingEnabled(enabled) {
+    policyReadReportingEnabled = enabled;
+    if (!enabled && policyReadIncident) policyReadIncident = null;
+  }
   let channelRead = null;
   const evalTimeouts = new Set(evalPolicyTimeoutEnabled ? env.OPENWORK_EVAL_UPDATE_POLICY_TIMEOUT?.split(",") : []);
   if (evalTimeouts.size) console.info("[updater] packaged policy timeout fixture enabled");
@@ -549,14 +556,14 @@ export function registerUpdaterIpc({
       console.info("[updater] device policy verification recovered", { reason: previousPolicyReadError, platform, phase, allowed: !policy.managed && !policy.pending });
     }
     if (!atQuit) {
-      if (policy.policyReadError) {
-        policyReadIncident ??= {
+      if (policy.policyReadError && policyReadIncident === undefined) {
+        policyReadIncident = policyReadReportingEnabled ? {
           id: randomUUID(),
           reason: policy.policyReadError,
           phase: operation === "startup" ? "startup" : operation === "channel" ? "poll" : "operation",
           recovered: false,
-        };
-      } else if (policyReadIncident && !policyReadIncident.recovered) {
+        } : null;
+      } else if (!policy.policyReadError && policyReadIncident && !policyReadIncident.recovered) {
         policyReadIncident = { ...policyReadIncident, recovered: true };
       }
     }
@@ -677,8 +684,12 @@ export function registerUpdaterIpc({
     return identity ? { file, identity } : false;
   }
 
+  function artifactStillPresent(artifact) {
+    return artifact !== null && artifactIdentity(artifact.file) === artifact.identity;
+  }
+
   function stageStillPresent(staged) {
-    if (staged?.artifact && artifactIdentity(staged.artifact.file) !== staged.artifact.identity) {
+    if (staged?.artifact && !artifactStillPresent(staged.artifact)) {
       if (stagedUpdate === staged) {
         preventPendingUpdaterInstall(autoUpdaterInstance);
         updateDownloaded = false;
@@ -690,7 +701,8 @@ export function registerUpdaterIpc({
     return stagedUpdate === staged;
   }
 
-  async function downloadAndStageUpdate(updater, version, onDownloaded = (_artifact = null) => {}) {
+  /** @param {(artifact: { file: string, identity: string } | null) => void} onDownloaded */
+  async function downloadAndStageUpdate(updater, version, onDownloaded) {
     const policy = await blockedUpdate();
     if (policy) return policy;
     if (platform !== "darwin") {
@@ -706,8 +718,11 @@ export function registerUpdaterIpc({
       const afterDownload = await blockedUpdate(false, false, null, "after-download");
       if (afterDownload) return afterDownload;
       if (quitting) return stopping;
-      if (!stageStillPresent(stagedUpdate)) throw updateError("OPENWORK_STAGED_FILE_MISSING", "The downloaded update file is unavailable.");
-      armPendingUpdaterInstall(updater, sessionEnding);
+      // Recovery owns its separate artifact and only requests an explicit install.
+      if (stagedUpdate) {
+        if (!stageStillPresent(stagedUpdate)) throw updateError("OPENWORK_STAGED_FILE_MISSING", "The downloaded update file is unavailable.");
+        armPendingUpdaterInstall(updater, sessionEnding);
+      }
       return null;
     }
 
@@ -988,9 +1003,13 @@ export function registerUpdaterIpc({
         if (compareStableVersions(release.version, currentVersion) === null) {
           throw new Error("Installed version could not be validated.");
         }
-        const stagingBlock = await downloadAndStageUpdate(updater, release.version);
+        let recoveryArtifact = null;
+        const stagingBlock = await downloadAndStageUpdate(updater, release.version, (artifact) => { recoveryArtifact = artifact; });
         if (stagingBlock) return recoveryBlocked(stagingBlock);
         if (quitting || sessionEnding) return recoveryBlocked(stopping);
+        if (platform !== "darwin" && !artifactStillPresent(recoveryArtifact)) {
+          throw updateError("OPENWORK_STAGED_FILE_MISSING", "The downloaded update file is unavailable.");
+        }
         const install = installStagedPackage(updater, release.version, "recovery");
         if (!install.ok) throw new Error(install.reason);
         return { ok: true, action: "install" };
@@ -1054,7 +1073,7 @@ export function registerUpdaterIpc({
         : {};
     }
     return { ...updaterChannelState(app, channel, null, manifestChannel), ...previousInstall, ...previousDeferred,
-      ...policy, ...blocked, policyReadIncident,
+      ...policy, ...blocked, policyReadIncident: policyReadIncident ?? undefined,
       ...(!blocked && startupError ? { policyReadError: startupError } : {}),
       stagedVersion: updateDownloaded && stagedUpdate?.channel === channel ? stagedUpdate.version : null,
     };
@@ -1376,5 +1395,5 @@ export function registerUpdaterIpc({
     const { updater, blocked } = await loadAllowedUpdater("startup");
     startupPolicyReadError = blocked?.policyReadError ?? null;
     return updater;
-  }), holdInstallForSessionEnd, prepareForQuit };
+  }), holdInstallForSessionEnd, prepareForQuit, setPolicyReadReportingEnabled };
 }

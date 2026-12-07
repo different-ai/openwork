@@ -61,9 +61,9 @@ export function createUpdateAnalytics(
   const policyReportingState = new Map<string, string>();
   const getPolicyState = (key: string) => {
     try {
-      return storage()?.getItem(key) ?? policyReportingState.get(key);
+      return policyReportingState.get(key) ?? storage()?.getItem(key);
     } catch {
-      return policyReportingState.get(key);
+      return undefined;
     }
   };
   const setPolicyState = (key: string, value: string) => {

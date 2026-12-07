@@ -2282,6 +2282,65 @@ describe("Windows update policy read recovery", () => {
     assert.deepEqual(deferred.details, { policyReadError: "timeout" });
   });
 
+  it("does not expose the first policy incident after analytics are re-enabled", async t => {
+    const { state, controls, run } = await fixture(t);
+    controls.setPolicyReadReportingEnabled(false);
+    state.read = async () => timeout;
+    assert.equal(await controls.ensureAutoUpdater(), null);
+    state.read = async () => allowed;
+    // Recover in main without any renderer status observation.
+    assert.equal((await run("check")).available, true);
+    controls.setPolicyReadReportingEnabled(true);
+    const channel = await run("getChannel");
+    assert.equal(channel.policyReadError, "timeout", "the startup notice is independent of reporting");
+    assert.equal(channel.policyReadIncident, undefined);
+    assert.equal((await run("getChannel")).policyReadIncident, undefined);
+  });
+
+  it("drops an unobserved startup incident if initial analytics configuration is off", async t => {
+    const { state, controls, run } = await fixture(t);
+    state.read = async () => timeout;
+    assert.equal(await controls.ensureAutoUpdater(), null);
+    controls.setPolicyReadReportingEnabled(false);
+    controls.setPolicyReadReportingEnabled(true);
+    state.read = async () => allowed;
+    assert.equal((await run("getChannel")).policyReadIncident, undefined);
+  });
+
+  for (const [platform, filename] of [["win32", "openwork-win-x64-0.18.0.exe"], ["linux", "openwork-linux-x86_64-0.18.0.AppImage"]]) {
+    for (const remove of [true, false]) {
+      it(`${platform} recovery ${remove ? "rejects a file removed during final policy verification" : "installs an unchanged file"}`, { timeout: 5_000 }, async t => {
+        const started = Promise.withResolvers();
+        const policy = Promise.withResolvers();
+        let downloaded = false;
+        const manifest = `version: 0.18.0\nfiles:\n  - url: ${filename}\n    sha512: aaa`;
+        const { tempDir, handlers, updater, calls } = await registerFakeUpdaterIpc({
+          version: "0.18.0", platform,
+          electronNet: { fetch: async () => ({ ok: true, text: async () => manifest }) },
+          readManagedUpdatePolicy: () => downloaded
+            ? (started.resolve(), policy.promise) : Promise.resolve(allowed),
+        }, { arch: "x64" });
+        t.after(() => rm(tempDir, { recursive: true, force: true }));
+        const file = path.join(tempDir, filename);
+        await writeFile(file, "installer fixture");
+        updater.downloadUpdate = async () => {
+          downloaded = true;
+          return [file];
+        };
+        await handlers.get("openwork:recovery:list")(null, { versions: ["0.18.0"] });
+        const installing = handlers.get("openwork:recovery:use")(null, "0.18.0");
+        await Promise.race([started.promise, installing.then(result => assert.fail(JSON.stringify(result)))]);
+        if (remove) await rm(file);
+        policy.resolve(allowed);
+        assert.deepEqual(await installing, remove
+          ? { ok: false, reason: "The downloaded update file is unavailable." }
+          : { ok: true, action: "install" });
+        assert.deepEqual(calls, remove ? [] : ["quitAndInstall"]);
+        assert.equal(updater.autoInstallOnAppQuit, false);
+      });
+    }
+  }
+
   it("does not restore a retained stage whose package disappeared during a timeout", async t => {
     const { state, run, updater, tempDir } = await fixture(t);
     const file = path.join(tempDir, "update.exe");

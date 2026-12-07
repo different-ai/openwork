@@ -355,6 +355,22 @@ describe("IT-managed desktop updates UI and state", () => {
     ]);
   });
 
+  test("does not replay a recovery when storage reads succeed but writes fail", () => {
+    const events: unknown[] = [];
+    const storage = {
+      getItem: (key: string) => window.localStorage.getItem(key),
+      setItem: () => { throw new Error("storage full"); },
+      removeItem: (key: string) => window.localStorage.removeItem(key),
+    };
+    const incident = { id: crypto.randomUUID(), reason: "timeout", phase: "poll", recovered: false };
+    createUpdateAnalytics(() => window.localStorage, (_event, props) => events.push(props.recovered), () => true)
+      .observePolicyRead({ policyReadIncident: incident });
+    const analytics = createUpdateAnalytics(() => storage, (_event, props) => events.push(props.recovered), () => true);
+    analytics.observePolicyRead({ policyReadIncident: { ...incident, recovered: true } });
+    analytics.observePolicyRead({ policyReadIncident: { ...incident, recovered: true } });
+    expect(events).toEqual([0, 1]);
+  });
+
   test("does not send a recovery after the incident was suppressed or analytics were turned off", () => {
     const events: unknown[] = [];
     let enabled = false;

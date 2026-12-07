@@ -3332,6 +3332,7 @@ ipcMain.on("openwork:analytics:configure", (event, config) => {
   analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
     && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
     ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
+  setPolicyReadReportingEnabled(analyticsDestination !== null);
   event.returnValue = applyAnalyticsDestination() === true;
 });
 ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
@@ -3505,7 +3506,7 @@ const readDesktopUpdatePolicy = createUpdatePolicyReader({
     refresh,
   }),
 });
-const { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit } = registerUpdaterIpc({
+const { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit, setPolicyReadReportingEnabled } = registerUpdaterIpc({
   readUpdatePolicy: readDesktopUpdatePolicy,
   app,
   ipcMain,
