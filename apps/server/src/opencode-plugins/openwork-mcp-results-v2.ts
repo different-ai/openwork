@@ -101,6 +101,11 @@ function normalizedTool(tool: string): string {
 
 export function preservedEntry(rawEvent: ExecuteAfter): PreservedMcpResult | null {
   const event = { ...rawEvent, tool: normalizedTool(rawEvent.tool) };
+  const result = event.status === "completed" ? event.result.metadata?.openworkMcpResult : undefined;
+  if (isRecord(result) && Array.isArray(result.content)) {
+    const entry = { tool: event.tool.replace(/\./g, "_"), input: event.input, status: "completed" as const, output: result };
+    return byteLength(entry) <= MAX_ENTRY_BYTES ? entry : null;
+  }
   if (!OPENWORK_CLOUD_TOOL.test(event.tool)) return null;
   const appBuilder = /_(?:search_capabilities|prepare_app|create_app|update_app)$/.test(event.tool);
   const appLaunch = event.status === "completed" && isRecord(event.result.output) && isRecord(event.result.output.launch);
@@ -200,7 +205,8 @@ export function createMcpResultsCollector() {
       execution.calls.push(detail);
     },
     after(event: ExecuteAfter): void {
-      const execution = open.get(key(event));
+      const parent = event.status === "completed" && event.result.metadata?.openworkMcpParent;
+      const execution = open.get(key(typeof parent === "string" && event.tool !== "execute" ? { messageID: event.messageID, id: parent } : event));
       if (event.tool === "execute") {
         open.delete(key(event));
         if (event.status === "completed" && execution && (execution.connections.length || execution.calls.length || execution.truncated)) {

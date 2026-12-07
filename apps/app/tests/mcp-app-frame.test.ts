@@ -1949,6 +1949,29 @@ describe("MCP App resolution", () => {
     }
   }
 
+  test("a recorded external Code Mode App keeps its fallback text and opens its sandbox in chat", async () => {
+    const { codeModeConnectionParts } = await import("../src/app/lib/opencode-v2-adapter")
+    const { parseDynamicToolUIPart } = await import("../src/react-app/domains/session/sync/parse-tool-parts")
+    const result = { content: [{ type: "text", text: "3 items" }], structuredContent: { count: 3 }, _meta: { ui: { resourceUri: "ui://board/app.html" } } }
+    const [recorded] = codeModeConnectionParts({
+      id: "execute", callID: "execute", tool: "execute", type: "tool", sessionID: "session_fixture", messageID: "message_fixture",
+      metadata: { openworkV2CodeMode: true },
+      state: { status: "completed", title: "execute", input: {}, output: "3", time: { start: 1, end: 2 },
+        metadata: { openworkMcpResults: [{ tool: "board_open_app", input: {}, status: "completed", output: result }] } },
+    })
+    const part = parseDynamicToolUIPart(recorded)
+    if (!part) throw new Error("Expected an external App tool part")
+    expect(part.output).toBe("3 items")
+    expect(hasPreservedMcpAppResult(part)).toBe(true)
+    const host = resolutionFixture(false)
+    host.resolveSpy.mockResolvedValue({ app: fixture({ serverName: "board", toolName: "open_app", resourceUri: "ui://board/app.html" }) })
+    try {
+      await host.render(part)
+      expect(host.resolveSpy.mock.calls[0]?.[1]).toBe("board_open_app")
+      expect(host.container.querySelector('[data-mcp-app-resource="ui://board/app.html"] iframe')).not.toBeNull()
+    } finally { await host.dispose() }
+  })
+
   test("connection status without launch metadata stays ordinary text without a native card", async () => {
     const part: DynamicToolUIPart = {
       type: "dynamic-tool", toolName: "openwork-cloud_execute_capability", toolCallId: "status-probe",
