@@ -16,6 +16,28 @@ export type FeedEntry = {
   group: WorkspaceSessionGroup;
   session: SessionListItem;
 };
+export type VisibleFeedRow =
+  | { key: string; kind: "session"; entry: FeedEntry }
+  | { key: string; kind: "side-chat"; parent: FeedEntry; session: SessionListItem; connectToNext: boolean };
+
+export function flattenVisibleFeedRows(
+  entries: readonly FeedEntry[],
+  childrenOf?: (workspaceId: string, parentId: string) => readonly SessionListItem[],
+): VisibleFeedRow[] {
+  return entries.flatMap((entry): VisibleFeedRow[] => {
+    const workspaceId = entry.group.workspace.id;
+    const parentId = entry.session.id;
+    const children = childrenOf?.(workspaceId, parentId) ?? [];
+    return [
+      { key: workbenchSessionKey({ workspaceId, sessionId: parentId }), kind: "session", entry },
+      ...children.map((session, index): VisibleFeedRow => ({
+        key: JSON.stringify([workspaceId, parentId, session.id]), kind: "side-chat", parent: entry, session,
+        connectToNext: index < children.length - 1,
+      })),
+    ];
+  });
+}
+
 export type FeedSection = "today" | "yesterday" | "earlier" | "active" | "inactive" | "all";
 const SECTION_ORDER: Record<FeedGroupBy, FeedSection[]> = {
   day: ["today", "yesterday", "earlier"],

@@ -37,8 +37,12 @@ export function buildParentSideChats(sessions: readonly SessionListItem[], exclu
     children.push(session);
     byParent.set(parent.sessionId, children);
   }
+  for (const children of byParent.values()) {
+    children.sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0) || a.id.localeCompare(b.id));
+  }
   return {
     parentById,
+
     childrenOf: (id: string): readonly SessionListItem[] => byParent.get(id) ?? [],
     archiveOrder(id: string): string[] {
       const result: string[] = [];
@@ -54,14 +58,23 @@ export function buildParentSideChats(sessions: readonly SessionListItem[], exclu
   };
 }
 
-export function parentSideChatKeys(groups: readonly WorkspaceSessionGroup[], exclusions: SideChatExclusions) {
+export function buildParentSideChatIndex(groups: readonly WorkspaceSessionGroup[], exclusions: SideChatExclusions) {
   const keys = new Set<string>();
+  const byWorkspace = new Map<string, ReturnType<typeof buildParentSideChats>>();
   for (const { workspace, sessions } of groups) {
-    for (const sessionId of buildParentSideChats(sessions, sideChatExclusionsFor(workspace.id, exclusions)).parentById.keys()) {
+    const owned = buildParentSideChats(sessions, sideChatExclusionsFor(workspace.id, exclusions));
+    byWorkspace.set(workspace.id, owned);
+    for (const sessionId of owned.parentById.keys()) {
       keys.add(workbenchSessionKey({ workspaceId: workspace.id, sessionId }));
     }
   }
-  return keys;
+  return { byWorkspace, keys };
+}
+
+export type ParentSideChatIndex = ReturnType<typeof buildParentSideChatIndex>;
+
+export function parentSideChatKeys(groups: readonly WorkspaceSessionGroup[], exclusions: SideChatExclusions) {
+  return buildParentSideChatIndex(groups, exclusions).keys;
 }
 
 export function hideParentSideChat(keys: ReadonlySet<string>, workspaceId: string, sessionId: string, selected: { workspaceId: string; sessionId: string | null }) {
