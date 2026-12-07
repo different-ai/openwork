@@ -165,6 +165,7 @@ import {
   sidebarRowPaddingInlineStart,
 } from "./sidebar-lanes";
 import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
+import { sidePaneOpenOptions } from "../chat/close-side-chat-pane";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { hideParentSideChat } from "./parent-side-chats";
@@ -404,7 +405,7 @@ function useSessionMenuActions({
   const canOpenInSplit = Boolean(primary)
     && !isSameWorkbenchSession(sessionRef, primary)
     && !isSameWorkbenchSession(sessionRef, secondary);
-  const openInSplitView = () => {
+  const openInSplitView = (additionalPane = false) => {
     const tab = {
       workspaceId,
       workspaceTitle: workspaceTitle?.trim() || workspaceId,
@@ -412,8 +413,8 @@ function useSessionMenuActions({
       title: sessionTitle,
     };
     const workbench = useWorkbenchStore.getState();
-    workbench.openTab(tab);
-    workbench.setSplit(tab);
+    if (workbench.primary) workbench.openSideChatForOwner(workbench.primary, tab,
+      sidePaneOpenOptions(Boolean(ctx.singleSlotSidePaneEnabled), ctx.draftScope, additionalPane));
   };
   const closeSplitView = () => {
     if (ctx.onCloseSidePane && secondary) ctx.onCloseSidePane(secondary);
@@ -436,7 +437,8 @@ function useSessionMenuActions({
       store.getState().assignGroup(workspaceId, sessionId, groupId);
     },
     onCreateGroup: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
-    onOpenSplit: canOpenInSplit ? openInSplitView : undefined,
+    onOpenSplit: canOpenInSplit ? () => openInSplitView() : undefined,
+    onOpenAdditionalPane: ctx.singleSlotSidePaneEnabled && canOpenInSplit && secondary ? () => openInSplitView(true) : undefined,
     onCloseSplit: isInSplit ? closeSplitView : undefined,
     onRename: ctx.onOpenRenameSession ? () => ctx.onOpenRenameSession?.(sessionId, workspaceId) : undefined,
     onArchive: ctx.onArchiveSession && !ctx.archiveDisabledReason ? () => ctx.onArchiveSession?.(sessionId, !isArchived, workspaceId) : undefined,
@@ -666,6 +668,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
 
 export type AppSidebarProps = {
   sideChatActionsEnabled?: boolean;
+  singleSlotSidePaneEnabled?: boolean;
   parentSideChatKeys?: ReadonlySet<string>;
   onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
   onCloseSidePane?: SidebarContextValue["onCloseSidePane"];
@@ -689,7 +692,7 @@ export type AppSidebarProps = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
-  onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
+  onCreateSplitTaskInWorkspace: (workspaceId: string, additionalPane?: boolean) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean, workspaceId: string) => void;
@@ -798,6 +801,7 @@ export function AppSidebar(props: AppSidebarProps) {
     draftScope: props.draftScope,
     parentSideChats: props.parentSideChatKeys !== undefined,
     sideChatActionsEnabled: props.sideChatActionsEnabled,
+    singleSlotSidePaneEnabled: props.singleSlotSidePaneEnabled,
     onPromoteSideChat: props.onPromoteSideChat,
     onCloseSidePane: props.onCloseSidePane,
     selectedWorkspaceId: props.selectedWorkspaceId,
@@ -2426,6 +2430,14 @@ export function SessionMenuItem({
     selection.clear();
     commitPrefetch();
     useSessionManagementStore.getState().clearUnread(session.id);
+    if (event.altKey && ctx.singleSlotSidePaneEnabled && !isArchived) {
+      const workbench = useWorkbenchStore.getState();
+      if (workbench.primary && !isSameWorkbenchSession(workbench.primary, rowRef)) {
+        workbench.openSideChatForOwner(workbench.primary, { ...rowRef, title: displayTitle, workspaceTitle: workspaceName ?? workspaceId },
+          sidePaneOpenOptions(true, ctx.draftScope, true));
+        return;
+      }
+    }
     ctx.onOpenSession(workspaceId, session.id);
   };
 

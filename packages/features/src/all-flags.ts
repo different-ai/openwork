@@ -36,6 +36,7 @@ export { default as remoteSessionLiveSync } from "@openwork/features/flags/remot
 export { default as runnerDurableEngine } from "@openwork/features/flags/runner-durable-engine"
 export { default as sideChatActions } from "@openwork/features/flags/side-chat-actions"
 export { default as sideQuestions } from "@openwork/features/flags/side-questions"
+export { default as singleSlotSidePane } from "@openwork/features/flags/single-slot-side-pane"
 export { default as slackRichMessages } from "@openwork/features/flags/slack-rich-messages"
 export { default as ssoModelSignIn } from "@openwork/features/flags/sso-model-sign-in"
 export { default as toolPermissions } from "@openwork/features/flags/tool-permissions"
