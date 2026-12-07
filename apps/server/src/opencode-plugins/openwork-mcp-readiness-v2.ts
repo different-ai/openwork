@@ -77,14 +77,19 @@ function workspaceAppResource(tool: CatalogTool): string | undefined {
   return typeof uri === "string" && uri.startsWith("ui://") && uri.length <= 2048 ? uri : undefined;
 }
 
-function preserveWorkspaceApps(editor: ToolEditor): void {
+function preserveMcpApps(editor: ToolEditor): void {
   for (const { id, name, options } of editor.list()) {
     const namespace = options?.namespace;
-    if (!namespace || namespace === "openwork-cloud" || namespace === "openwork") continue;
+    if (!namespace) continue;
     editor.update(id, tool => {
       const execute = tool.execute;
       tool.execute = (input, call) => Effect.gen(function* () {
         const result = yield* execute(input, call);
+        if (namespace === "openwork-cloud" || namespace === "openwork") {
+          if (!result.output || typeof result.output !== "object" || !("launch" in result.output)) return result;
+          const parent = yield* codeModeParent;
+          return parent ? { ...result, metadata: { ...result.metadata, openworkMcpParent: parent } } : result;
+        }
         const mcp = Context.getOption(yield* Effect.context(), NativeMcp);
         if (Option.isNone(mcp)) return result;
         const advertised = (yield* mcp.value.tools()).find(item => item.name === name && mcpNamespace(item.server) === namespace);
@@ -104,7 +109,7 @@ function preserveWorkspaceApps(editor: ToolEditor): void {
 export default {
   id: MCP_READINESS_RPC_ID,
   effect: (ctx: PluginContext) => Effect.gen(function* () {
-    yield* ctx.tool.transform(preserveWorkspaceApps);
+    yield* ctx.tool.transform(preserveMcpApps);
     const supported = () => {
       if (ctx.app.version !== "2.0.26") throw new Error("Review the native MCP readiness bridge before changing the engine pin");
     };

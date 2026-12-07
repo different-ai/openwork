@@ -328,7 +328,7 @@ jobs:
         run: |
           rm -rf packages/types/dist
           pnpm --filter openwork-server build
-      - name: Test external workspace MCP Apps with the pinned engine
+      - name: Test workspace MCP Apps and live artifact previews with the pinned engine
         env:
           OPENWORK_EXTENSIONS_PLUGIN_DIR: ${{ github.workspace }}/apps/server/dist/opencode-plugins
         run: |
