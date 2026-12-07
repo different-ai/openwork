@@ -63,6 +63,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   returnToParentLabel?: string;
   returnToParentDisabledReason?: string;
   onOpenAsMain?: () => void;
+  openAsMainLabel?: string;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -99,7 +100,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
     onSelect: options.onReturnToParent,
   });
   if (options.onOpenAsMain) actions.push({
-    type: "item", id: "open-as-main", label: t("session_management.expand_side_chat"), icon: <Maximize2 className="size-4" />,
+    type: "item", id: "open-as-main", label: options.openAsMainLabel ?? t("session_management.expand_side_chat"), icon: <Maximize2 className="size-4" />,
     onSelect: options.onOpenAsMain,
   });
   if (options.onArchive) actions.push({
@@ -129,7 +130,7 @@ export function buildOwnedSideChatMenuActions(options: {
     icon: <X className="size-4" />, onSelect: options.onCloseSidePane,
   });
   actions.push({
-    type: "item", id: "open-as-main", label: t("session_management.expand_side_chat"),
+    type: "item", id: "open-as-main", label: t("session_management.open_side_chat_full_screen"),
     icon: <Maximize2 className="size-4" />, onSelect: options.onOpenAsMain,
   });
   if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
