@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import * as React from "react";
-import type { WorkspaceConnectionState } from "../../../../app/types";
+import type { WorkbenchSessionTab } from "../chat/workbench-store";
+import type { SidebarSessionItem, WorkspaceConnectionState } from "../../../../app/types";
 import type { SessionNumberShortcutOs } from "../../../shell/session-number-shortcuts";
 import type { SessionWaitingKind } from "../status/session-activity-store";
 
@@ -9,6 +10,15 @@ export type SidebarContextValue = {
   parentSideChats?: boolean;
   sideChatActionsEnabled?: boolean;
   singleSlotSidePaneEnabled?: boolean;
+  sideChatStatusById?: Record<string, string>;
+  sideChatDisclosure?: {
+    childrenOf: (workspaceId: string, parentId: string) => readonly SidebarSessionItem[];
+    isExpanded: (workspaceId: string, parentId: string) => boolean;
+    toggle: (workspaceId: string, parentId: string) => void;
+    openPanes: ReadonlyMap<string, WorkbenchSessionTab>;
+    onOpen: (workspaceId: string, parentId: string, sideChat: SidebarSessionItem, additionalPane?: boolean) => void;
+    onOpenAsMain: (pane: WorkbenchSessionTab) => void;
+  };
   onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
   onCloseSidePane?: (pane: { workspaceId: string; sessionId: string }) => void;
   selectedWorkspaceId: string;

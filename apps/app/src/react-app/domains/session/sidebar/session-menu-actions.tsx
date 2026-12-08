@@ -105,6 +105,42 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   return actions;
 }
 
+export function buildOwnedSideChatMenuActions(options: {
+  onOpenAdditionalPane?: () => void;
+  onCloseSidePane?: () => void;
+  onOpenAsMain: () => void;
+  onMoveToSidebar?: () => void;
+  onRename?: () => void;
+  onArchive?: () => void;
+  onDelete?: () => void;
+}): MenuAction[] {
+  const actions: MenuAction[] = [];
+  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
+  if (options.onCloseSidePane) actions.push({
+    type: "item", id: "close-split", label: t("session_management.close_owned_side_pane"),
+    icon: <X className="size-4" />, onSelect: options.onCloseSidePane,
+  });
+  actions.push({
+    type: "item", id: "open-as-main", label: t("session_management.expand_side_chat"),
+    icon: <Maximize2 className="size-4" />, onSelect: options.onOpenAsMain,
+  });
+  if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
+  if (options.onRename || options.onArchive) actions.push({ type: "separator" });
+  if (options.onRename) actions.push({
+    type: "item", id: "rename", label: t("session_management.rename_side_chat"),
+    icon: <Pencil className="size-4" />, onSelect: options.onRename,
+  });
+  if (options.onArchive) actions.push({
+    type: "item", id: "archive", label: t("session_management.archive_side_chat"),
+    icon: <Archive className="size-4" />, onSelect: options.onArchive,
+  });
+  if (options.onDelete) actions.push({ type: "separator" }, {
+    type: "item", id: "delete", label: t("session.delete"), icon: <Trash2 className="size-4" />,
+    variant: "destructive", onSelect: options.onDelete,
+  });
+  return actions;
+}
+
 export function buildSelectedSessionsMenuActions(options: {
   count: number;
   archivedCount: number;
