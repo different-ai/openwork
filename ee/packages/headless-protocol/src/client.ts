@@ -355,6 +355,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.memoryScope ? { memoryScope: input.memoryScope } : {}),
 })
 
+const ENGINE_REFUSALS: ReadonlySet<string> = new Set(["invalid_request", "engine_unavailable"])
 const unknownSetting = (status: number, payload: unknown) => status === 400 && errorCode(payload, "invalid_request") === "invalid_request"
 
 const runnerLiveEventSchema = z.looseObject({ type: z.string() })
@@ -421,7 +422,7 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
         const path = sessionPath(id)
         const body = { ...base, ...extras, profile: input.profile }
         let { status, payload } = await request(deps, "PUT", path, input.engine ? { ...body, engine: input.engine } : body)
-        if (input.engine && status === 400 && errorCode(payload, "") === "invalid_request") {
+        if (input.engine && status === 400 && ENGINE_REFUSALS.has(errorCode(payload, ""))) {
           ({ status, payload } = await request(deps, "PUT", path, body))
         }
         const saved = z.object({ id: z.literal(id), profile: agentChatProfileSchema, engine: z.literal("pi-durable").optional() }).safeParse(payload)

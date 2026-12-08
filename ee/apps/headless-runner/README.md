@@ -273,7 +273,8 @@ only when the `runnerDurableEngine` feature is on ([feature notes](../../../docs
 - **Choosing it.** `engine` is a preference for a new session or one with no turns yet. A session that has turns
   keeps the engine it was created with whatever a later `PUT` says, and a `PUT` without the field keeps the stored
   value. Asking for the engine without the `agent_chat` profile returns `400 engine_requires_agent_chat` and does
-  not retry. If a runner predates the field, its `400 invalid_request` prompts the client to retry once without it.
+  not retry. If a runner predates the field, its `400 invalid_request` prompts the client to retry once without it, and so does the
+  `400 engine_unavailable` of a runner from the first release of the engine with its setting off.
 - **When it loads.** Node imports Pi and its storage adapter on first use. A cell bundles the code but does not
   evaluate it until the cell needs it. Creating or reading a durable session alone does not load Pi. Startup
   loads it only for recoverable interrupted or queued durable turns, or to finish a pending durable session deletion.

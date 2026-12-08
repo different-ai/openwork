@@ -49,6 +49,12 @@ test("putSession retries once when an older runner does not recognize the engine
   assert.deepEqual(bodies, [durableBody, classicBody])
 })
 
+test("putSession retries once when a runner from the first engine release has its engine setting off", async () => {
+  const { client, bodies } = fixture([{ status: 400, body: { error: "engine_unavailable" } }, { status: 201, body: saved }])
+  assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: true, value: { id, created: true } })
+  assert.deepEqual(bodies, [durableBody, classicBody])
+})
+
 test("putSession returns a failed retry without trying again", async () => {
   const { client, bodies } = fixture([{ status: 400, body: olderRunnerRefusal }, { status: 400, body: { error: "invalid_request" } }])
   assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: false, status: 400, error: "invalid_request" })
