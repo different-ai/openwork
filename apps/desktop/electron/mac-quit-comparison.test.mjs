@@ -72,19 +72,26 @@ async function fixture(t, register, scenario, decision) {
   const timers = new Map();
   const readStarted = Promise.withResolvers();
   const quitPolicy = Promise.withResolvers();
+  const stagePolicy = Promise.withResolvers();
+  const stageReadStarted = Promise.withResolvers();
+  let holdStageRead = false;
   let reads = 0;
   let quitReads = 0;
   let preparing;
   let atQuit;
-  const result = decision === "allowed" ? allowed : decision === "managed" || register === registerDev
-    ? managed : { ...allowed, policyReadError: decision };
+  const result = decision === "allowed" ? allowed : decision === "pending" ? { ...allowed, pending: true }
+    : decision === "managed" || register === registerDev ? managed : { ...allowed, policyReadError: decision };
   const controls = register({
     app, ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     platform: "darwin", arch: "x64", env: { HOME: home },
     readUpdatePolicy: async (refresh) => {
       reads++;
       if (quitReads !== 0) return result;
-      if (!preparing && sequence.phase() === "idle") return allowed;
+      if (!preparing && sequence.phase() === "idle") {
+        if (!holdStageRead) return allowed;
+        stageReadStarted.resolve();
+        return stagePolicy.promise;
+      }
       quitReads++;
       readStarted.resolve(refresh);
       return quitPolicy.promise;
@@ -105,23 +112,25 @@ async function fixture(t, register, scenario, decision) {
   assert.ok(await controls.ensureAutoUpdater());
   if (scenario === "recovery") await handlers.get("openwork:recovery:list")(null, { versions: ["0.18.0"] });
   let operation;
-  if (["staged", "staging", "recovery"].includes(scenario)) {
+  if (["staged", "staging", "recovery", "stage-policy"].includes(scenario)) {
     const staging = once(native, "checking-for-update");
     operation = scenario === "recovery" ? handlers.get("openwork:recovery:use")(null, "0.18.0")
       : handlers.get("openwork:updater:download")();
     await staging;
     if (scenario !== "staging") {
+      holdStageRead = scenario === "stage-policy";
       await complete();
-      assert.equal((await operation).ok, true);
+      if (holdStageRead) await stageReadStarted.promise;
+      else assert.equal((await operation).ok, true);
     }
   }
   if (scenario !== "recovery") app.quit();
   assert.ok(preparing, "before-quit started updater preparation");
   const refresh = await Promise.race([readStarted.promise, preparing.then(() => assert.fail("quit skipped policy verification"))]);
   assert.equal(updater.autoInstallOnAppQuit, false);
-  assert.equal(existsSync(request), ["staged", "inherited", "recovery"].includes(scenario));
+  assert.equal(existsSync(request), ["staged", "inherited", "recovery", "stage-policy"].includes(scenario));
   const beforeResult = reads;
-  return { request, controls, updater, refresh, quitPolicy, result, timers, preparing, complete, operation,
+  return { request, controls, updater, refresh, quitPolicy, stagePolicy, result, timers, preparing, complete, operation,
     observation: () => atQuit, extraReads: () => reads - beforeResult };
 }
 
@@ -154,6 +163,25 @@ for (const scenario of ["empty", "staged", "inherited", "recovery", "staging"]) 
       assert.deepEqual(outcomes[0], outcomes[1]);
     });
   }
+}
+
+for (const decision of ["managed", "unreadable", "timeout", "pending", "allowed"]) {
+  test(`macOS post-stage read settles during teardown: ${decision}`, { timeout: 3000 }, async t => {
+    for (const register of [registerDev, registerUpdaterIpc]) {
+      const f = await fixture(t, register, "stage-policy", decision);
+      f.quitPolicy.resolve(allowed);
+      await f.preparing;
+      assert.equal(existsSync(f.request), true);
+      assert.equal(f.updater.autoInstallOnAppQuit, false);
+      f.stagePolicy.resolve(f.result);
+      const operation = await f.operation;
+      const devLateAllow = register === registerDev && decision === "allowed";
+      assert.equal(operation.ok, devLateAllow);
+      assert.equal(f.updater.autoInstallOnAppQuit, devLateAllow);
+      f.timers.get(0)();
+      assert.equal(f.observation().request, decision === "allowed");
+    }
+  });
 }
 
 for (const scenario of ["staged", "inherited"]) {

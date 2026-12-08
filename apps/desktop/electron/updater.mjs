@@ -543,7 +543,7 @@ export function registerUpdaterIpc({
     } catch {
       policy = { managed: false, pending: false, policySource: null, policyReadError: "unreadable" };
     }
-    if (quitting && !atQuit) return stopping;
+    if (quitting && !atQuit) return policy.managed || policy.pending || policy.policyReadError ? policy : stopping;
     if (evalTimeouts.delete(operation) && !policy.managed && !policy.pending && !policy.policyReadError) {
       policy = { ...policy, policySource: null, policyReadError: "timeout" };
     }
@@ -572,14 +572,13 @@ export function registerUpdaterIpc({
   async function blockedUpdate(refresh = false, atQuit = false, resolvedPolicy = null, operation = undefined) {
     const policy = resolvedPolicy ?? await updatePolicy(refresh, atQuit, operation);
     if (policy === stopping) return stopping;
-    if (quitting && !atQuit) return stopping;
     if (policy.policyReadError) {
       preventPendingUpdaterInstall(autoUpdaterInstance);
       // A native macOS request can install independently, unlike a cached Windows/Linux package.
       if (platform === "darwin") await disarmManagedUpdater();
       return { ...policy, reason: "policy-read-error" };
     }
-    if (!policy.managed && !policy.pending) return null;
+    if (!policy.managed && !policy.pending) return quitting && !atQuit ? stopping : null;
     await disarmManagedUpdater();
     return { ...policy, reason: policy.managed ? MANAGED_UPDATES_REASON : "policy-pending" };
   }
