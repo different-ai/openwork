@@ -7,6 +7,9 @@ export type OpenTargetOptions = {
   external?: boolean;
   reveal?: boolean;
   appPath?: string;
+  appName?: string;
+  nativePath?: string;
+  intent?: "preview";
   sessionTargets?: OpenTarget[];
 };
 

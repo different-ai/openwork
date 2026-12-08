@@ -51,6 +51,11 @@ export const CHECKS = [
     fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
   },
   {
+    name: "file-action-parity",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/browser-bounds-sync.test.ts"],
+    fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
+  },
+  {
     name: "desktop-update-policy-contract",
     command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
