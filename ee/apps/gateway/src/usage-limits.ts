@@ -35,7 +35,7 @@ export function isGatewayUsageAccountable(
     input.upstreamOrigin === "https://openrouter.ai" &&
     input.upstreamPath === "/api/v1/chat/completions"
 
-  return reportsCost || input.priced === true || pricing?.getModelPrice(input.providerId, input.modelId) != null
+  return reportsCost || (input.priced ?? (pricing?.getModelPrice(input.providerId, input.modelId) != null))
 }
 
 export type CheckGatewayUsage = (

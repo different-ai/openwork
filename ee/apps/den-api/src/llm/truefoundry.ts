@@ -160,7 +160,10 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     let total: number | undefined
     do {
       const { status, body } = await request(offset ? `${path}&offset=${offset}` : path, adminKey, { signal })
-      if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) return new Map()
+      if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) {
+        console.warn("[truefoundry] Virtual route discovery unavailable", { status })
+        return new Map()
+      }
       if (offset === 0 && body.pagination == null) {
         addVirtualModelTargets(aliases, body.data)
         return aliases
@@ -287,7 +290,10 @@ function addVirtualModelTargets(aliases: Map<string, readonly string[]>, rows: r
       return target ? [target] : []
     })
     for (const id of new Set([account && name ? `${account}/${name}` : null, slug])) {
-      if (id) aliases.set(id, aliases.has(id) || targets.length !== entries.length ? [] : targets)
+      if (!id) continue
+      const duplicate = aliases.has(id)
+      if (duplicate) console.warn("[truefoundry] Duplicate virtual route identifier; target pricing unavailable")
+      aliases.set(id, duplicate || targets.length !== entries.length ? [] : targets)
     }
   }
 }
@@ -304,7 +310,10 @@ export async function planTrueFoundryCatalog(
   const [catalog, aliases] = await Promise.all([
     loadCatalog().catch((): readonly ModelsDevProvider[] => []),
     listed.some(({ virtual }) => virtual)
-      ? client.listVirtualModelTargets(adminKey).catch(() => new Map<string, readonly string[]>())
+      ? client.listVirtualModelTargets(adminKey).catch(() => {
+        console.warn("[truefoundry] Could not complete virtual route discovery")
+        return new Map<string, readonly string[]>()
+      })
       : new Map<string, readonly string[]>(),
   ])
   return listed.map(({ id, virtual }) => {

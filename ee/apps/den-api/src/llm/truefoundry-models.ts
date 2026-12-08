@@ -92,23 +92,35 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
 
 export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
-  const matches = targets.map((target) => {
+  const matches = [...new Set(targets)].map((target) => {
     const { model } = splitTrueFoundryModelId(target)
-    return providers.flatMap((provider) =>
-      provider.models.filter((entry) => entry.id === model).map((entry) => entry.config),
+    const candidates = providers.flatMap((provider) =>
+      provider.models.filter((entry) => entry.id === model).map((entry) => ({ provider: provider.id, model: entry })),
     )
+    return { target, candidates }
   })
-  const configs = matches.flat()
-  const first = matches.every((group) => group.length > 0) ? configs[0] : undefined
+  const configs = matches.flatMap(({ candidates }) => candidates.map(({ model }) => model.config))
+  const first = matches.every(({ candidates }) => candidates.length > 0) ? configs[0] : undefined
   const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
     const value = first?.[key]
     return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
   }))
-  return { ...base, ...common, tool_call: !configs.some((config) => config.tool_call === false) }
+  const pricingTargets = matches.map(({ target, candidates }) => {
+    const cost = candidates[0]?.model.config.cost
+    const agreed = cost != null && candidates.every(({ model }) => isDeepStrictEqual(model.config.cost, cost))
+    return {
+      target,
+      sources: candidates.map(({ provider, model }) => ({ provider, model: model.id })),
+      cost: agreed ? cost : null,
+    }
+  })
+  const cost = pricingTargets[0]?.cost
+  const uniform = cost != null && pricingTargets.every((entry) => isDeepStrictEqual(entry.cost, cost))
+  return { ...base, ...common, ...(uniform ? { cost } : {}), pricingTargets, tool_call: !configs.some((config) => config.tool_call === false) }
 }
 
 export function servedTrueFoundryModel<T extends { config: JsonRecord }>(model: T, trackUsageCosts: boolean): T {
-  if (trackUsageCosts) return model
-  const config = Object.fromEntries(Object.entries(model.config).filter(([key]) => !PRICE_FACTS.some((price) => price === key)))
+  const { pricingTargets: _targets, ...served } = model.config
+  const config = trackUsageCosts ? served : Object.fromEntries(Object.entries(served).filter(([key]) => key !== "cost"))
   return { ...model, config }
 }
