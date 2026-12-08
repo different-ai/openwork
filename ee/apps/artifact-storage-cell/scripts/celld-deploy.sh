@@ -38,6 +38,10 @@ if (token.length < 24) {
 }
 const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8").replace(/^\s*\/\/.*$/gm, ""))
 config.vars = { ...config.vars, ARTIFACT_STORAGE_TOKEN: token }
+if (process.env.CELL_TRANSFER_TOKEN) {
+  if (process.env.CELL_TRANSFER_TOKEN.length < 32) throw new Error("CELL_TRANSFER_TOKEN must have at least 32 characters.")
+  config.vars.CELL_TRANSFER_TOKEN = process.env.CELL_TRANSFER_TOKEN
+}
 fs.writeFileSync(process.argv[3], JSON.stringify(config))
 console.error(`Deploying ${config.name} (${config.durable_objects.bindings.map((binding) => binding.class_name).join(", ")})`)
 JS

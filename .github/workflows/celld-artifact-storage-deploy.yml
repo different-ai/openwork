@@ -191,6 +191,7 @@ jobs:
       - name: Bundle the Worker
         id: bundle
         env:
+          CELL_TRANSFER_TOKEN: ${{ secrets.CELLD_ARTIFACT_TRANSFER_TOKEN }}
           LIVE_VERSION: ${{ steps.live.outputs.version }}
         run: |
           set -euo pipefail
@@ -217,6 +218,7 @@ jobs:
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
+          CELL_TRANSFER_TOKEN: ${{ secrets.CELLD_ARTIFACT_TRANSFER_TOKEN }}
           LIVE_VERSION: ${{ steps.live.outputs.version }}
         run: |
           set -euo pipefail

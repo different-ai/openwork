@@ -1,7 +1,8 @@
 import type { McpAppStorage } from "@openwork/types/mcp-app"
-import { MCP_APP_STORAGE_TABLE, McpAppStorageBackendError, type StorageDatabaseRef } from "./backend.js"
+import { MCP_APP_STORAGE_TABLE, type StorageDatabaseRef } from "./backend.js"
 import { buildMcpAppStorageCsv, csvRowSchema, type CsvRow } from "./csv.js"
-import { getMcpAppStorageBackend } from "./index.js"
+import { getMcpAppStorageHosts } from "./index.js"
+import { resolveStorageBackend } from "./placement.js"
 import { readMcpAppStorageRecord } from "./registry.js"
 
 const PAGE_SIZE = 500
@@ -11,22 +12,21 @@ export { buildMcpAppStorageCsv } from "./csv.js"
 
 export class McpAppStorageCsvLimitError extends Error {}
 
-function storageBackend() {
-  const backend = getMcpAppStorageBackend()
-  if (!backend) throw new McpAppStorageBackendError("The artifact storage backend is not configured.")
-  return backend
+async function liveDatabase(ref: StorageDatabaseRef) {
+  const record = await readMcpAppStorageRecord(ref)
+  if (!record || record.deletedAt) return null
+  return { backend: resolveStorageBackend(getMcpAppStorageHosts(), ref, record.backend), record }
 }
 
 export async function exportMcpAppStorageSqlite(ref: StorageDatabaseRef): Promise<Uint8Array | null> {
-  const record = await readMcpAppStorageRecord(ref)
-  if (!record || ("deletedAt" in record && record.deletedAt)) return null
-  const backend = storageBackend()
-  if (record.backend !== backend.kind) throw new McpAppStorageBackendError("The artifact storage backend has changed.")
-  return backend.export(ref)
+  const live = await liveDatabase(ref)
+  return live ? live.backend.export(ref) : null
 }
 
-export async function exportMcpAppStorageCsv(ref: StorageDatabaseRef, input: { collection: string; fields: readonly string[] }): Promise<string> {
-  const backend = storageBackend()
+export async function exportMcpAppStorageCsv(ref: StorageDatabaseRef, input: { collection: string; fields: readonly string[] }): Promise<string | null> {
+  const live = await liveDatabase(ref)
+  if (!live) return null
+  const { backend } = live
   const rows: CsvRow[] = []
   let last: CsvRow | undefined
   while (true) {
@@ -47,13 +47,13 @@ export async function exportMcpAppStorageCsv(ref: StorageDatabaseRef, input: { c
 }
 
 export async function readMcpAppStorageSummary(ref: StorageDatabaseRef, declaration: McpAppStorage | undefined) {
-  const record = await readMcpAppStorageRecord(ref)
-  if (!record || ("deletedAt" in record && record.deletedAt)) return null
-  const backend = storageBackend()
-  if (record.backend !== backend.kind) throw new McpAppStorageBackendError("The artifact storage backend has changed.")
+  const live = await liveDatabase(ref)
+  if (!live) return null
+  const { backend, record } = live
   const result = await backend.query(ref, {
     sql: `SELECT collection, COUNT(*) AS rows FROM ${MCP_APP_STORAGE_TABLE} GROUP BY collection ORDER BY collection`,
   })
+  if (!result.rows.length && record.rowCount === 0 && record.sizeBytes === 0) return null
   const counts = new Map<string, number>(declaration?.collections.map(({ name }) => [name, 0]))
   for (const row of result.rows) {
     if (typeof row.collection === "string" && typeof row.rows === "number") counts.set(row.collection, row.rows)
