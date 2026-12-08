@@ -399,6 +399,7 @@
             "group": "Overview",
             "pages": [
               "start-here/self-host",
+              "self-host/rollout-in-two-phases",
               "self-host/evaluate-with-docker-compose"
             ]
           },
