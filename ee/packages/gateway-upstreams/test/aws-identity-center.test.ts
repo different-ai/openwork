@@ -26,6 +26,8 @@ for (const [description, url] of [
   ["a China portal hostname", "https://login.awsapps.cn/start/#/device"],
   ["the aws.amazon.com hostname", "https://aws.amazon.com:443/activate#/device"],
   ["an allowlisted apex hostname", "https://awsapps.com/start/#/device"],
+  ["the dual-stack AWS device hostname", "https://device.sso.us-west-2.api.aws/"],
+  ["a regional AWS sign-in hostname", "https://us-east-1.signin.aws/platform/device?user_code=ABCD-EFGH"],
 ] as const) {
   test(`accepts ${description} as the base verification URI`, async () => {
     assert.deepEqual(await startDevice({ ...authorization, verificationUri: url }), {
@@ -54,6 +56,8 @@ for (const [description, url] of [
   ["a lookalike without a label boundary", "https://evilawsapps.com/start/#/device"],
   ["a lookalike China hostname", "https://login.amazonaws.com.cn.evil.com/start/#/device"],
   ["a lookalike app.aws hostname", "https://portal.notapp.aws/start/#/device"],
+  ["a lookalike signin.aws hostname", "https://us-east-1.notsignin.aws/platform/device"],
+  ["a lookalike api.aws hostname", "https://device.sso.notapi.aws/"],
   ["the broader amazon.com domain", "https://www.amazon.com/start/#/device"],
   ["a non-HTTPS URL", "http://login.awsapps.com/start/#/device"],
   ["credentials in the URL", "https://account:password@login.awsapps.com/start/#/device"],

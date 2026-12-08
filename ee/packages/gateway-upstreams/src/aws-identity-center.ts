@@ -136,7 +136,7 @@ function parseVerificationUrl(value: unknown): URL | null {
 export function isAwsSsoVerificationUrl(value: string): boolean {
   const url = parseVerificationUrl(value)
   return !!url && url.protocol === "https:" && !url.username && !url.password && !url.port
-    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|aws\.amazon\.com)$/i.test(url.hostname)
+    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|api\.aws|signin\.aws|aws\.amazon\.com)$/i.test(url.hostname)
 }
 
 export type AwsSsoDeviceAuthorizationRejection =
