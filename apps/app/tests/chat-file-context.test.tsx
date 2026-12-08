@@ -835,32 +835,53 @@ describe("unified artifact header", () => {
   });
 
   for (const verification of ["unverified", "verification-error"] as const) {
-    test(`an ${verification} panel file without scope flushes the exact workspace draft before download`, async () => {
+    test(`an ${verification} chat-folder file without scope loads and flushes before download`, async () => {
       const fixture = panelFixture(verification);
       const target = file("notes.txt", { verification });
-      const pickedFile = verified(target.value);
-      const pending = deferred<Awaited<ReturnType<typeof fixture.client.writeWorkspaceFile>>>();
-      fixture.client.writeWorkspaceFile.mockReturnValueOnce(pending.promise);
-      const resolveFile = spyOn(fixture.client, "resolveArtifacts").mockResolvedValue({ items: [pickedFile] });
+      const pending = deferred<void>();
+      let persistedContent = "Only in the chat folder";
+      function requireChatFolderFallback(path: string, sessionId?: string, fileScope?: string) {
+        if (path !== target.value || sessionId !== "chat" || fileScope !== undefined) throw new Error("File not found");
+      }
+      fixture.client.readWorkspaceFile.mockImplementation(async (_workspace, path, options) => {
+        requireChatFolderFallback(path, options?.sessionId, options?.fileScope);
+        return { path, content: persistedContent, bytes: persistedContent.length, updatedAt: 10 };
+      });
+      fixture.client.writeWorkspaceFile.mockImplementation(async (_workspace, payload) => {
+        requireChatFolderFallback(payload.path, payload.sessionId, payload.fileScope);
+        await pending.promise;
+        persistedContent = payload.content;
+        return { ok: true, path: payload.path, bytes: payload.content.length, updatedAt: 11 };
+      });
+      fixture.client.downloadWorkspaceFile.mockImplementation(async (_workspace, path, options) => {
+        requireChatFolderFallback(path, options?.sessionId, options?.fileScope);
+        return { data: new TextEncoder().encode(persistedContent).buffer, contentType: "text/plain", filename: path };
+      });
+      const resolveFile = spyOn(fixture.client, "resolveArtifacts").mockRejectedValue(new Error("Header actions must use the open file"));
       const triggerDownload = spyOn(window.HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const blob = spyOn(URL, "createObjectURL");
       const identity = { runtimeKey: verification, workspaceId: "work", scope: "workspace", path: target.value } as const;
       try {
         await fixture.renderPanel(target);
+        await waitFor(() => expect(host.querySelector(".cm-content")?.textContent).toBe("Only in the chat folder"));
+        expect(fixture.client.readWorkspaceFile).toHaveBeenCalledWith("work", target.value, { sessionId: "chat", fileScope: undefined });
         await replaceEditorText("Unpersisted draft");
         expect(getFileEditorState(identity)?.status).toBe("dirty");
-        expect(fixture.client.readWorkspaceFile).toHaveBeenCalledWith("work", target.value, { sessionId: "chat", fileScope: "workspace" });
         await click(button("File actions for notes.txt"));
         await click(menuItem("Download"));
-        expect(resolveFile).toHaveBeenCalledWith("work", [expect.objectContaining({ value: target.value, fileScope: "workspace" })], { sessionId: "chat", search: false });
-        expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledWith("work", { path: target.value, content: "Unpersisted draft", baseUpdatedAt: 10, sessionId: "chat", fileScope: "workspace" });
+        expect(resolveFile).not.toHaveBeenCalled();
+        expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledWith("work", { path: target.value, content: "Unpersisted draft", baseUpdatedAt: 10, sessionId: "chat", fileScope: undefined });
         expect(getFileEditorState(identity)?.status).toBe("saving");
         expect(fixture.client.downloadWorkspaceFile).not.toHaveBeenCalled();
-        await act(async () => { pending.resolve({ ok: true, path: target.value, bytes: 17, updatedAt: 11 }); });
-        expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", target.value, { sessionId: "chat", fileScope: "workspace" });
+        await act(async () => { pending.resolve(); });
+        expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", target.value, { sessionId: "chat", fileScope: undefined });
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+        expect(await required(blob.mock.calls[0]?.[0]).text()).toBe("Unpersisted draft");
         expect(getFileEditorState(identity)).toBeUndefined();
       } finally {
         resolveFile.mockRestore();
         triggerDownload.mockRestore();
+        blob.mockRestore();
         fixture.queries.clear();
       }
     });

@@ -11,7 +11,7 @@ import type { OpenTargetFileActionController } from "@/lib/target-provider";
 import type { OpenTarget } from "../open-target";
 import { fileOriginForRuntime, nativeFileActionForAbsolutePath, openTargetFromLocalPath, planFileOpen, resolveCollectibleOpenTarget } from "../resolve-open-target";
 import { copyFilePath } from "./copy-file-path";
-import { getFileEditorState, useFileEditorState } from "./file-editor-state";
+import { getFileEditorState, useFileEditorState, type FileEditorIdentity } from "./file-editor-state";
 import { isFileActionUrl, normalizeFileActionTarget } from "./normalize-file-action-target";
 
 type FileTarget = Extract<FileActionTarget, { kind: "reference" | "scoped-file" }>;
@@ -47,6 +47,41 @@ function downloadBlob(blob: Blob, name: string) {
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+}
+
+async function downloadWorkspaceArtifact(client: Pick<OpenworkServerClient, "downloadWorkspaceFile">, workspaceId: string, target: Pick<OpenTarget, "value" | "fileScope">, name: string, sessionId?: string) {
+  const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope: target.fileScope });
+  downloadBlob(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }), name);
+}
+
+async function flushEditorBeforePersistedAction(identity: FileEditorIdentity) {
+  const state = getFileEditorState(identity);
+  const blocked = persistedFileActionDisabled(state);
+  if (blocked) throw new Error(t(blocked));
+  if (state?.editor === "text" && (state.status === "dirty" || state.status === "saving")) {
+    const saved = await state.flushSave().catch(() => false);
+    if (!saved) throw new Error(t("file_actions.save_failed"));
+  }
+}
+
+export function bindArtifactHeaderController(controller: FileActionController, client: Pick<OpenworkServerClient, "downloadWorkspaceFile">, target: OpenTarget, editorIdentity: FileEditorIdentity, sessionId: string): FileActionController {
+  return {
+    ...controller,
+    async execute(actionTarget, intent) {
+      if (intent.kind !== "save-or-download" || target.kind !== "file") return controller.execute(actionTarget, intent);
+      if (actionTarget.kind !== "reference" && actionTarget.kind !== "scoped-file") return false;
+      try {
+        if (actionTarget.verification === "verified-missing") throw new Error(t("file_actions.file_not_found"));
+        if (controller.runtime.origin === "local" && isUnservableOutsideWorkspaceFile(actionTarget)) throw new Error(t("file_actions.action_failed"));
+        await flushEditorBeforePersistedAction(editorIdentity);
+        await downloadWorkspaceArtifact(client, editorIdentity.workspaceId, target, target.name, sessionId);
+        return true;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t("file_actions.action_failed"));
+        return false;
+      }
+    },
+  };
 }
 
 async function downloadInline(target: Extract<FileActionTarget, { kind: "inline-download" }>) {
@@ -127,13 +162,7 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
 
   const flushPersistedAction = async (target: FileTarget, sessionId?: string) => {
     if (target.kind !== "scoped-file" || !workspaceId) return;
-    const state = getFileEditorState({ runtimeKey: runtime.runtimeKey, workspaceId, path: target.path, scope: target.scope, conversationSessionId: sessionId });
-    const blocked = persistedFileActionDisabled(state);
-    if (blocked) throw new Error(t(blocked));
-    if (state?.editor === "text" && (state.status === "dirty" || state.status === "saving")) {
-      const saved = await state.flushSave().catch(() => false);
-      if (!saved) throw new Error(t("file_actions.save_failed"));
-    }
+    await flushEditorBeforePersistedAction({ runtimeKey: runtime.runtimeKey, workspaceId, path: target.path, scope: target.scope, conversationSessionId: sessionId });
   };
 
   const execute: FileActionController["execute"] = async (target, intent) => {
@@ -180,8 +209,7 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
           await onPreview(file, sessionId);
         } else {
           await flushPersistedAction({ ...target, kind: "scoped-file", path: file.value, scope: file.fileScope ?? "workspace" }, sessionId);
-          const result = await client.downloadWorkspaceFile(workspaceId, file.value, { sessionId, fileScope: file.fileScope });
-          downloadBlob(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }), target.name);
+          await downloadWorkspaceArtifact(client, workspaceId, file, target.name, sessionId);
         }
         return true;
       }

@@ -11,6 +11,7 @@ import { t } from "@/i18n";
 import { OpenworkServerError, type OpenworkServerClient, type OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
 import type { OpenTargetFileActions, OpenTargetOptions } from "@/lib/target-provider";
 import { fileEditorStateKey, useFileEditorState, type FileEditorIdentity } from "./file-actions/file-editor-state";
+import { bindArtifactHeaderController } from "./file-actions/run-file-action";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -105,12 +106,14 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const [actionsOpen, setActionsOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const controller = unifiedFileActionsEnabled ? fileActionController : undefined;
-  const fileScope = controller && target.kind === "file" ? target.fileScope ?? "workspace" : target.fileScope;
-  const actionTarget = controller?.normalizeTarget({ ...target, fileScope });
-  const editorIdentity: FileEditorIdentity | undefined = controller && target.kind === "file" && fileScope ? {
-    runtimeKey: controller.runtime.runtimeKey, workspaceId, path: target.value, scope: fileScope,
+  const { fileScope } = target;
+  const actionTarget = controller?.normalizeTarget(target);
+  const editorScope = fileScope ?? "workspace";
+  const editorIdentity: FileEditorIdentity | undefined = controller && target.kind === "file" ? {
+    runtimeKey: controller.runtime.runtimeKey, workspaceId, path: target.value, scope: editorScope,
     conversationSessionId: sessionId,
   } : undefined;
+  const headerController = controller && editorIdentity ? bindArtifactHeaderController(controller, client, target, editorIdentity, sessionId) : controller;
   const editorKey = editorIdentity ? fileEditorStateKey(editorIdentity) : undefined;
   const editorState = useFileEditorState((state) => editorKey ? state.entries.get(editorKey) : undefined);
   const actions = controller && actionTarget ? buildFileActions({ target: actionTarget, runtime: controller.runtime, surface: "artifact-header", editorState }) : [];
@@ -440,11 +443,11 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                 <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
               </Tooltip>
             ) : null}
-            {controller && actionTarget && actions.length > 0 ? (
+            {headerController && actionTarget && actions.length > 0 ? (
               <FileActionMenu
                 open={actionsOpen}
                 onOpenChange={setActionsOpen}
-                controller={controller}
+                controller={headerController}
                 target={actionTarget}
                 actions={actions}
                 contentProps={{ align: "end", anchor: menuTriggerRef, finalFocus: menuTriggerRef }}
