@@ -23,6 +23,8 @@ import type { ChatConnectionDecisionBinding } from "@/react-app/domains/session/
 import type { SentMessageDraft } from "@/react-app/domains/session/surface/composer/sent-message-tokens"
 
 export type RenderedMessageProse = { element: HTMLElement; source: string }
+export type UserMessageLink = { start: number; end: number; label: string; url: string }
+export type UserMessageLinkParser = (text: string) => readonly UserMessageLink[]
 
 export type MessageCopyRequest = {
   markdown: string
@@ -48,6 +50,7 @@ interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
   assistantBubbles: boolean
+  userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
   waitingFollowUpIds: readonly string[]
   workspaceId: string
@@ -97,6 +100,7 @@ interface MessageListProviderProps {
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
   assistantBubbles?: boolean
+  userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
   waitingFollowUpIds?: readonly string[]
   children: React.ReactNode
@@ -152,6 +156,7 @@ export function MessageListProvider({
   mcpAppEngine,
   readOnly = false,
   assistantBubbles = false,
+  userLinkParser,
   portableReplyCopy,
   waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
   children,
@@ -284,6 +289,7 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
+      userLinkParser,
       portableReplyCopy,
       waitingFollowUpIds,
       workspaceId,
@@ -326,6 +332,7 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
+      userLinkParser,
       portableReplyCopy,
       waitingFollowUpIds,
       workspaceId,

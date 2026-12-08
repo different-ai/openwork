@@ -64,7 +64,7 @@ import { SkillTool } from "@/components/tools/skill"
 import { TodoWriteTool } from "@/components/tools/todowrite"
 import { WebfetchTool } from "@/components/tools/webfetch"
 import { WebsearchTool } from "@/components/tools/websearch"
-import { useMessageList, useSessionErrorMessage, type MessageCopyRequest } from "@/components/chat/message-list-provider"
+import { useMessageList, useSessionErrorMessage, type MessageCopyRequest, type UserMessageLink } from "@/components/chat/message-list-provider"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { useSessionReferencesMaybe, type SessionReferences } from "@/components/chat/session-reference-context"
 import { SessionReferenceLink } from "@/components/chat/session-reference-link"
@@ -793,14 +793,14 @@ function fileBytes(part: FileUIPart) {
   return typeof bytes === "number" ? bytes : undefined
 }
 
-function renderSentTokenChip(part: UIMessage["parts"][number], key: string) {
+function renderSentTokenChip(part: UIMessage["parts"][number], key: string, renderPastedText?: (text: string) => React.ReactNode) {
   const token = sentTextPartToken(part)
   if (!token) return null
   switch (token.kind) {
     case "pill":
       return <ComposerPillChip key={key} pill={token.pill} />
     case "pasted":
-      return part.type === "text" ? <PastedTextChip key={key} text={part.text} /> : null
+      return part.type === "text" ? <PastedTextChip key={key} text={part.text} renderText={renderPastedText} /> : null
     case "agent":
       return <ComposerBadgeChip key={key} badge={agentBadge(token.name)} />
     case "file":
@@ -1001,6 +1001,25 @@ function renderUserText(text: string, highlightQuery: string | undefined, refere
   return nodes
 }
 
+function renderUserPasteLinks(text: string, links: readonly UserMessageLink[], highlightQuery?: string, references?: SessionReferences) {
+  const nodes: React.ReactNode[] = []
+  let cursor = 0
+  for (const { start, end, label, url } of links) {
+    const favicon = faviconUrlForHref(url)
+    nodes.push(
+      <React.Fragment key={`paste:pre:${start}`}>{renderUserText(text.slice(cursor, start), highlightQuery, references)}</React.Fragment>,
+      <a key={`paste:link:${start}`} href={url} title={url} target="_blank" rel="noreferrer noopener"
+        className="text-indigo-10 transition-colors hover:text-indigo-8 break-all">
+        {favicon ? <img src={favicon} alt="" aria-hidden="true" loading="lazy" decoding="async" className="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" /> : null}
+        {renderPlainTextWithSearchHighlights(label, highlightQuery, `paste:label:${start}`)}
+      </a>,
+    )
+    cursor = end
+  }
+  nodes.push(<React.Fragment key="paste:tail">{renderUserText(text.slice(cursor), highlightQuery, references)}</React.Fragment>)
+  return nodes
+}
+
 const FOLLOW_UP_WAITING_DELAY_MS = 600
 
 function FollowUpWaitingStatus() {
@@ -1019,6 +1038,7 @@ function FollowUpWaitingStatus() {
 const UserMessage = React.memo(
   ({ message }: UserMessageProps) => {
     const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly, waitingFollowUpIds } = useMessageList()
+    const { userLinkParser } = useMessageList()
     const references = useSessionReferencesMaybe()
     const wall = messageAutoAccessWall(message.metadata)
     const { sessionId, workspaceId } = useMessageList()
@@ -1075,12 +1095,14 @@ const UserMessage = React.memo(
                     onClick={openLink}
                   >
                     {inlineParts.map((part, index) => {
-                      const chip = renderSentTokenChip(part, `chip-${index}`)
+                      const chip = renderSentTokenChip(part, `chip-${index}`, userLinkParser
+                        ? (text) => renderUserPasteLinks(text, userLinkParser(text), highlightQuery, references)
+                        : undefined)
                       if (chip) return chip
                       if (part.type === "text") {
                         return (
                           <span key={`text-${index}`} className="whitespace-pre-wrap">
-                            {renderUserText(part.text, highlightQuery, references)}
+                            {userLinkParser ? renderUserPasteLinks(part.text, userLinkParser(part.text), highlightQuery, references) : renderUserText(part.text, highlightQuery, references)}
                           </span>
                         )
                       }
