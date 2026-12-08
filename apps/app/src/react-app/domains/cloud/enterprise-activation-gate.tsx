@@ -101,6 +101,10 @@ function EnterpriseActivationPage() {
         setAuthError(result.error);
         return;
       }
+      if (enterpriseActivationRequired(readDesktopDistributionInfo(), readDenBootstrapConfig())) {
+        setStatusMessage(null);
+        setAuthError("Unable to activate OpenWork Enterprise for this organization.");
+      }
     } catch (error) {
       setStatusMessage(null);
       setAuthError(
