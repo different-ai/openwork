@@ -1,8 +1,19 @@
-import type { DenBootstrapConfig } from "./den";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies";
+import { denOriginComparisonKey, HOSTED_DEFAULT_DEN_BASE_URL, type DenBootstrapConfig } from "./den";
 import type { DesktopDistributionInfo } from "./desktop";
+import { normalizeOrganizationServerInput } from "./organization-server-input";
 
 type ActivationBootstrap = Pick<DenBootstrapConfig, "requireActivation" | "enterpriseActivation">;
+
+export function resolvePrefilledEnterpriseServer(bootstrap: Pick<DenBootstrapConfig, "source" | "baseUrl">): string | null {
+  if (bootstrap.source !== "file") return null;
+  const origin = normalizeOrganizationServerInput(bootstrap.baseUrl);
+  if (!origin) return null;
+  const key = denOriginComparisonKey(origin);
+  if (key === denOriginComparisonKey(HOSTED_DEFAULT_DEN_BASE_URL)
+    || key === denOriginComparisonKey("https://api.openworklabs.com")) return null;
+  return origin;
+}
 
 function activationRequirement(distribution: DesktopDistributionInfo, bootstrap: ActivationBootstrap) {
   return distribution.flavor === "enterprise"

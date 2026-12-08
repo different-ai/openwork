@@ -1,15 +1,16 @@
 /** @jsxImportSource react */
-import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 
 import {
   buildDenAuthUrl,
   readDenBootstrapConfig,
   setDenBootstrapConfig,
+  type DenBootstrapConfig,
 } from "@/app/lib/den";
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff";
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { markDesktopSignInInitiated } from "@/app/lib/den-sign-in-intent";
-import { enterpriseActivationRequired } from "@/app/lib/enterprise-activation";
+import { enterpriseActivationRequired, resolvePrefilledEnterpriseServer } from "@/app/lib/enterprise-activation";
 import { readDesktopDistributionInfo } from "@/app/lib/desktop";
 import { parseManualAuthInput } from "@/app/lib/manual-auth-input";
 import { normalizeOrganizationServerInput } from "@/app/lib/organization-server-input";
@@ -30,18 +31,21 @@ type PendingServerConfirmation =
   | { kind: "browser"; baseUrl: string }
   | { kind: "manual"; baseUrl: string; grant: string; pasted: string };
 
-export function useEnterpriseActivationRequired() {
-  const bootstrap = useSyncExternalStore(
-    subscribeToBootstrap,
-    readDenBootstrapConfig,
-    readDenBootstrapConfig,
-  );
-  return enterpriseActivationRequired(readDesktopDistributionInfo(), bootstrap);
+function useActivationBootstrap() {
+  return useSyncExternalStore(subscribeToBootstrap, readDenBootstrapConfig, readDenBootstrapConfig);
 }
 
-function EnterpriseActivationPage() {
-  const [serverInput, setServerInput] = useState("");
-  const [pendingConfirmation, setPendingConfirmation] = useState<PendingServerConfirmation | null>(null);
+export function useEnterpriseActivationRequired() {
+  return enterpriseActivationRequired(readDesktopDistributionInfo(), useActivationBootstrap());
+}
+
+function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig }) {
+  const seededServer = resolvePrefilledEnterpriseServer(bootstrap);
+  const userInteracted = useRef(false);
+  const [serverInput, setServerInput] = useState(seededServer ?? "");
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingServerConfirmation | null>(
+    seededServer ? { kind: "browser", baseUrl: seededServer } : null,
+  );
   const [serverError, setServerError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [browserBusy, setBrowserBusy] = useState(false);
@@ -50,8 +54,16 @@ function EnterpriseActivationPage() {
   const [browserHandoff, setBrowserHandoff] = useState<{ url: string; status: BrowserAuthOpenStatus } | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
 
+  useEffect(() => {
+    // A late file read can prefill an untouched form, never replace user input or a handoff.
+    if (userInteracted.current) return;
+    setServerInput(seededServer ?? "");
+    setPendingConfirmation(seededServer ? { kind: "browser", baseUrl: seededServer } : null);
+  }, [seededServer]);
+
   const submitServer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    userInteracted.current = true;
 
     const pastedLink = parseManualAuthInput(serverInput);
     if (pastedLink?.baseUrl && pastedLink.grant) {
@@ -119,6 +131,7 @@ function EnterpriseActivationPage() {
     const pending = pendingConfirmation;
     if (!pending || browserBusy || authBusy) return;
 
+    userInteracted.current = true;
     setPendingConfirmation(null);
     if (pending.kind === "manual") {
       setServerInput(pending.pasted);
@@ -218,7 +231,10 @@ function EnterpriseActivationPage() {
                     id="organization-server-input"
                     data-testid="organization-server-input"
                     value={serverInput}
-                    onChange={(event) => setServerInput(event.currentTarget.value)}
+                    onChange={(event) => {
+                      userInteracted.current = true;
+                      setServerInput(event.currentTarget.value);
+                    }}
                     placeholder={browserHandoff ? "Paste the sign-in code from your browser" : "openwork.acme.com"}
                     autoCapitalize="none"
                     autoCorrect="off"
@@ -267,6 +283,7 @@ function EnterpriseActivationPage() {
                     type="button"
                     variant="outline"
                     onClick={() => {
+                      userInteracted.current = true;
                       setPendingConfirmation(null);
                       setStatusMessage(null);
                     }}
@@ -304,7 +321,8 @@ function EnterpriseActivationPage() {
 }
 
 export function EnterpriseActivationGate({ children }: { children: ReactNode }) {
-  return useEnterpriseActivationRequired()
-    ? <EnterpriseActivationPage />
+  const bootstrap = useActivationBootstrap();
+  return enterpriseActivationRequired(readDesktopDistributionInfo(), bootstrap)
+    ? <EnterpriseActivationPage bootstrap={bootstrap} />
     : children;
 }
