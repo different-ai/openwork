@@ -1,4 +1,4 @@
-import { importMode, markerKey, nextMarker, readMarker, readOnly, type MigrationAction } from "./migration.js"
+import { importMode, markerKey, nextMarker, readMarker, readOnly, migrationAction } from "./migration.js"
 import { cellTransfer, dropUserObjects } from "@openwork-ee/cell-host/transfer"
 import { DurableObject } from "cloudflare:workers"
 import { createHash, timingSafeEqual } from "node:crypto"
@@ -119,17 +119,16 @@ export class ArtifactDatabase extends DurableObject<Env> {
     const migration = /^\/migration\/(freeze|release|activate|retire|discard|staged)\/([1-9][0-9]*)$/u.exec(new URL(request.url).pathname)
     const locked = () => error(409, "artifact_migrating", "Saved data is temporarily read-only during migration. Try saving again shortly.")
     if (migration) {
-      const action = migration[1] as MigrationAction
       return this.ctx.blockConcurrencyWhile(async () => storage.transactionSync(() => {
         const current = readMarker(storage.kv.get(markerKey))
         if (migration[1] === "staged") {
           return current?.phase === "frozen" && current.attempt === Number(migration[2])
             ? Response.json({ id: this.ctx.id.toString() }) : locked()
         }
+        const action = migrationAction.parse(migration[1])
         const next = nextMarker(current, action, Number(migration[2]))
         if (!next) return locked()
         if (next !== current && (action === "retire" || action === "discard")) {
-          // Never erase an unmarked destination. A conflicting database remains available for inspection.
           if (action === "discard" && !current) {
             const keys = Array.from(storage.kv.list({ limit: 1 }))
             const tables = storage.sql.exec("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB '_cf_*' AND name NOT GLOB '_litestream_*' AND name NOT GLOB 'sqlite_*' LIMIT 1").toArray()

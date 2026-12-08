@@ -1,18 +1,16 @@
-// The marker travels with the verified snapshot. A staged copy stays read-only
-// until Den has committed the binding, including across process restarts.
+import { z } from "zod"
+
 export const markerKey = "artifact-host-migration-v1"
-type Phase = "frozen" | "released" | "active" | "retired" | "discarded"
-type Marker = { attempt: number; phase: Phase }
-export type MigrationAction = "freeze" | "release" | "activate" | "retire" | "discard"
+const marker = z.object({
+  attempt: z.number().int().positive(),
+  phase: z.enum(["frozen", "released", "active", "retired", "discarded"]),
+})
+type Marker = z.infer<typeof marker>
+export const migrationAction = z.enum(["freeze", "release", "activate", "retire", "discard"])
+type MigrationAction = z.infer<typeof migrationAction>
 
 export function readMarker(value: unknown): Marker | undefined {
-  if (value === undefined) return undefined
-  const m = value as Marker
-  if (!m || !Number.isSafeInteger(m.attempt) || m.attempt <= 0 ||
-      !["frozen", "released", "active", "retired", "discarded"].includes(m.phase)) {
-    throw new Error("Invalid migration marker")
-  }
-  return m
+  return value === undefined ? undefined : marker.parse(value)
 }
 
 export function readOnly(marker?: Marker) {
@@ -31,8 +29,6 @@ export function nextMarker(current: Marker | undefined, action: MigrationAction,
   return { attempt, phase }
 }
 
-// Return whether replacing an earlier migration's staging copy is permitted.
-// A fresh destination still passes the transfer library's empty-cell check.
 export function importMode(current: Marker | undefined, snapshot: unknown, attempt: number): "empty" | "replace" | "reject" {
   const source = readMarker(snapshot)
   if (!source || source.phase !== "frozen" || source.attempt !== attempt) return "reject"

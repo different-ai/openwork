@@ -18,8 +18,6 @@ export const McpAppStorageTable = mysqlTable(
     configObjectId: denTypeIdColumn("configObject", "config_object_id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
     backend: varchar("backend", { length: 32 }).notNull(),
-    // Keep migration history until workerdCellHost retirement. A workerd row with
-    // zero attempts was created there. Only a verified cutover sets migratedAt.
     migrationState: mysqlEnum("migration_state", ["pending", "copying", "releasing", "activating", "failed", "migrated"]).notNull().default("pending"),
     migrationAttempts: int("migration_attempts").notNull().default(0),
     migrationNextAt: timestamp("migration_next_at", { fsp: 3 }),

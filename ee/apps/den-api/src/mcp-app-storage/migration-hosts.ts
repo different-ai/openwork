@@ -46,7 +46,6 @@ export function migrationHosts(source: Host, target: Host) {
           before.id !== id || after.id !== id || before.digest !== digest || after.digest !== digest) {
         throw new MigrationFailure("verification_failed")
       }
-      // Older worker versions may understand the transfer format but cannot activate a staged artifact.
       const staged = await control(target, move, "staged")
       if (staged.id !== id) throw new MigrationFailure("target_not_staged")
       return digest

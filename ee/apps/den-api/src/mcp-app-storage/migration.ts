@@ -1,3 +1,4 @@
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { automationAffectedRows } from "../automations/update-result.js"
 import { and, asc, eq, inArray, isNull, lte, or, sql } from "@openwork-ee/den-db/drizzle"
 import { McpAppStorageTable as storage, OrganizationFeatureTable as flags, OrganizationTable } from "@openwork-ee/den-db/schema"
@@ -15,8 +16,6 @@ const due = () => or(isNull(storage.migrationNextAt), lte(storage.migrationNextA
 const lease = sql`DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 5 MINUTE)`
 const retry = sql`DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 5 MINUTE)`
 
-// Use the committed organization override as the durable request. No process-local
-// event is needed, and an artifact bound by a racing first write is found on a later pass.
 async function claim(): Promise<Claim | null> {
   const running = inArray(storage.migrationState, [...active])
   const [recovery] = await db.$primary.select().from(storage).where(and(running, due())).orderBy(storage.migrationNextAt).limit(1)
@@ -32,7 +31,6 @@ async function claim(): Promise<Claim | null> {
   if (!row) return null
   const { organizationId, configObjectId: appId } = row
   return db.transaction(async tx => {
-    // Every claimant takes the same org lock before choosing the active item.
     await tx.select({ id: OrganizationTable.id }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).for("update")
     const [current] = await tx.select().from(storage).where(and(eq(storage.configObjectId, appId), due())).for("update")
     if (!current) return null
@@ -55,13 +53,11 @@ async function claim(): Promise<Claim | null> {
 
 type Hosts = ReturnType<typeof migrationHosts>
 async function processMove(move: Claim, hosts: Hosts) {
-  const guard = and(eq(storage.configObjectId, move.appId as Store["configObjectId"]),
+  const guard = and(eq(storage.configObjectId, normalizeDenTypeId("configObject", move.appId)),
     eq(storage.migrationState, move.phase), eq(storage.migrationAttempts, move.attempt))
   if (move.phase === "copying") {
     try {
       const digest = await hosts.copy(move)
-      // A delete requested during the copy wins. The caller records the verified binding
-      // and the digest together, or releases the source if the delete came first.
       const updated = await db.update(storage).set({ backend: "workerd", migrationState: "activating", migrationNextAt: null,
         migrationDigest: digest, migratedAt: new Date(), migrationError: null }).where(and(guard, isNull(storage.deletedAt)))
       if (automationAffectedRows(updated)) return
