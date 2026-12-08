@@ -330,20 +330,38 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
     const queued = await create(other)
     await insert(queued, "celld", "waiting")
     await den.setFeature(other.orgId, "workerdCellHost", true)
-    const enter = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
-    const moving = advanceArtifactMigration({ ...drivers, async copy(move) {
-      const digest = await drivers.copy(move)
-      enter.resolve()
-      await resume.promise
-      return digest
-    } })
+    const worker = spawn(process.execPath, ["--conditions=development", "--import", "tsx", "--input-type=module", "-e", `
+      import { once } from 'node:events'
+      import { advanceArtifactMigration } from './src/mcp-app-storage/migration.ts'
+      import { migrationHosts } from './src/mcp-app-storage/migration-hosts.ts'
+      const drivers = migrationHosts(
+        { url: process.env.FIXTURE_SOURCE, token: process.env.FIXTURE_SOURCE_TRANSFER },
+        { url: process.env.FIXTURE_TARGET, token: process.env.FIXTURE_TARGET_TRANSFER },
+      )
+      await advanceArtifactMigration({ ...drivers, async copy(move) {
+        const digest = await drivers.copy(move)
+        process.send(move.appId)
+        await once(process, 'disconnect')
+        return digest
+      } })
+    `], { cwd: api, env: { ...process.env, FIXTURE_SOURCE: hosts.celld.origin, FIXTURE_SOURCE_TRANSFER: hosts.celld.transferToken,
+      FIXTURE_TARGET: hosts.workerd.origin, FIXTURE_TARGET_TRANSFER: hosts.workerd.transferToken }, stdio: ["ignore", "ignore", "inherit", "ipc"] })
+    const exited = once(worker, "exit")
     try {
-      await Promise.race([enter.promise, moving.then(() => { throw new Error("Expected a paused copy") })])
+      const [staged] = await Promise.race([once(worker, "message"), exited.then(() => { throw new Error("Worker exited before staging") })])
+      assert.equal(staged, primary.appId)
       assert.equal(await advanceArtifactMigration(drivers), false)
       assert.equal((await write(primary, "late")).error, "artifact_migrating")
       assert.equal((await read(primary)).total, 1)
       await den.setFeature(other.orgId, "workerdCellHost", false)
-    } finally { resume.resolve(); await moving }
+    } finally {
+      worker.kill("SIGKILL")
+      await exited
+    }
+    assert.equal((await readMcpAppStorageRecord(primary))?.migrationState, "copying")
+    // Expire the abandoned lease in this disposable database so recovery can run immediately.
+    await client.execute("UPDATE mcp_app_storage SET migration_next_at=CURRENT_TIMESTAMP(3) WHERE config_object_id=? AND migration_state='copying'", [primary.appId])
+    assert.equal(await advanceArtifactMigration(drivers), true)
     assert.equal(await advanceArtifactMigration(drivers), true)
     assert.equal(await advanceArtifactMigration(drivers), false)
     assert.equal((await readMcpAppStorageRecord(primary))?.migrationState, "migrated")
