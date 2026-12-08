@@ -29,7 +29,7 @@ export function OnboardingFirstTaskEmail({ openLink, unsubscribeLink }: Onboardi
         Read the notes in this folder, pull out the decisions and who owns each next step, and save them in action-plan.md.
       </Text>
       <Button href={openLink ?? "https://openworklabs.com/download"} style={styles.button}>
-        {openLink ? "Open OpenWork" : "Download OpenWork"}
+        {openLink ? "Go to your workspace" : "Download OpenWork"}
       </Button>
     </ReminderLayout>
   )

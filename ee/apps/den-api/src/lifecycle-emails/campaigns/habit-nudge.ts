@@ -1,8 +1,9 @@
-import { and, asc, countDistinct, eq, gt, gte, isNotNull, isNull, lte, min, or, sql } from "@openwork-ee/den-db/drizzle"
+import { and, asc, countDistinct, eq, gt, gte, inArray, isNotNull, isNull, lte, min, notExists, or, sql } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
   ExternalMcpConnectionAccessGrantTable as Grant,
   ExternalMcpConnectionTable as Connection,
+  LifecycleEmailTable,
   MemberTable,
   OrganizationTable,
   TELEMETRY_EVENT_PLATFORM_WINDOW_INDEX,
@@ -13,7 +14,7 @@ import { db } from "../../db.js"
 import { ORGANIZATION_OWNER_ROLE } from "../../organization-role-hierarchy.js"
 import { sendEmail } from "../../utils/email/send-email.js"
 import { emailDeliveryConfigured } from "../ledger.js"
-import { LIFECYCLE_EMAIL_KINDS, ONBOARDING_WINDOW_MS } from "../policy.js"
+import { LIFECYCLE_EMAIL_KINDS, ONBOARDING_WINDOW_MS, unsubscribeKindFor } from "../policy.js"
 import { deliverLifecycleEmail } from "./deliver.js"
 import type { LifecycleCampaign } from "./types.js"
 
@@ -40,7 +41,6 @@ export const habitNudgeCampaign: LifecycleCampaign = {
     const duplicates = db.$primary.select({
       organizationId: Connection.organizationId,
       connectorId: min(Connection.id).as("connector_id"),
-      connectorName: min(Connection.name).as("connector_name"),
       memberCount: memberCount.as("member_count"),
     })
       .from(Event, { forceIndex: TELEMETRY_EVENT_PLATFORM_WINDOW_INDEX })
@@ -78,12 +78,13 @@ export const habitNudgeCampaign: LifecycleCampaign = {
         eq(Connection.credentialMode, "per_member"),
         sql`exists (
           select 1 from ${Grant} as own
-          where own.external_mcp_connection_id = ${Connection.id}
+          where own.external_mcp_connection_id = ${Connection.id} and own.organization_id = ${Connection.organizationId}
             and own.org_membership_id = ${Connection.createdByOrgMembershipId} and own.source_key = 'direct'
         )`,
         sql`not exists (
           select 1 from ${Connection} as existing
           join ${Grant} as access_grant on access_grant.external_mcp_connection_id = existing.id
+            and access_grant.organization_id = existing.organization_id
           where existing.organization_id = ${Connection.organizationId} and existing.kind = 'external_mcp'
             and binary existing.url = binary ${Connection.url}
             and (access_grant.org_wide = true or access_grant.team_id is not null
@@ -102,7 +103,6 @@ export const habitNudgeCampaign: LifecycleCampaign = {
       organizationId: duplicates.organizationId,
       organizationName: OrganizationTable.name,
       connectorId: duplicates.connectorId,
-      connectorName: duplicates.connectorName,
       memberCount: duplicates.memberCount,
     })
       .from(duplicates)
@@ -119,6 +119,14 @@ export const habitNudgeCampaign: LifecycleCampaign = {
         eq(AuthUserTable.emailVerified, true),
         sql`lower(${AuthUserTable.email}) not like '%@example.com'`,
         lte(AuthUserTable.createdAt, onboardingCutoff),
+        notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+          eq(LifecycleEmailTable.kind, kind),
+          eq(LifecycleEmailTable.subjectKey, sql`concat(${HABIT_NUDGE_TRIGGER}, ':', ${AuthUserTable.id})`),
+        ))),
+        notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+          inArray(LifecycleEmailTable.kind, [LIFECYCLE_EMAIL_KINDS.unsubscribe, unsubscribeKindFor(topic)]),
+          eq(LifecycleEmailTable.subjectKey, sql`lower(trim(${AuthUserTable.email}))`),
+        ))),
         afterCandidate && or(
           gt(MemberTable.id, afterCandidate.ownerId),
           and(eq(MemberTable.id, afterCandidate.ownerId), gt(duplicates.connectorId, afterCandidate.connectorId)),
@@ -133,8 +141,6 @@ export const habitNudgeCampaign: LifecycleCampaign = {
       : undefined
     let sent = 0
     for (const row of rows) {
-      const connectorName = row.connectorName
-      if (connectorName === null) continue
       const outcome = await deliverLifecycleEmail({
         kind,
         topic,
@@ -150,7 +156,6 @@ export const habitNudgeCampaign: LifecycleCampaign = {
           props: {
             trigger: HABIT_NUDGE_TRIGGER,
             organizationName: row.organizationName,
-            connectorName,
             memberCount: row.memberCount,
             lookbackDays: HABIT_NUDGE_LOOKBACK_DAYS,
             docsLink: DOCS_URL,

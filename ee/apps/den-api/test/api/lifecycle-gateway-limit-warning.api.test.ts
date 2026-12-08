@@ -96,7 +96,7 @@ test("warns a new member at 80% despite a recent lifecycle email, once per perio
   const now = new Date("2027-01-04T12:00:00Z")
   const org = await workspace("Studio", now)
   const member = await org.member("near limit")
-  await org.limit("Everyone’s allowance", { organization: true })
+  const policy = await org.limit("Everyone’s allowance", { organization: true })
   await db.insert(LifecycleEmailTable).values({
     kind: "onboarding_first_task", subjectKey: member.userId, recipient: member.email, status: "sent", createdAt: now, sentAt: now,
   })
@@ -118,6 +118,22 @@ test("warns a new member at 80% despite a recent lifecycle email, once per perio
   assert.equal(record.subjectKey, `${org.orgId}::week:${member.userId}:${gatewayUsagePeriod("week", now).start.toISOString()}`)
   assert.ok(record.subjectKey.length < 255)
   assert.equal(await campaign.run({ now, budget: 25 }), 0)
+  assert.equal(emailsTo(member).length, 1)
+
+  const editedAt = new Date(+now + 3 * 86_400_000)
+  // Move below 80%, then cross again under an edited limit in a fresh
+  // throttle slot. The original weekly send still owns this subject key.
+  const resize = async (revision: number, costUsd: string) => {
+    const result = await org.call("PATCH", `${POLICIES}/${policy}`, {
+      revision, name: "Revised allowance", hardLimit: true, limits: [{ timeframe: "week", costUsd }],
+    })
+    assert.equal(result.status, 200, summary(result))
+  }
+  await resize(1, "55")
+  await spend(org.orgId, member, 1, editedAt)
+  assert.equal(await campaign.run({ now: editedAt, budget: 25 }), 0)
+  await resize(2, "50")
+  assert.equal(await campaign.run({ now: editedAt, budget: 25 }), 0)
   assert.equal(emailsTo(member).length, 1)
 
   const nextWeek = gatewayUsagePeriod("week", now).end
@@ -162,27 +178,41 @@ test("uses the effective provider-specific team limit and respects the send budg
   assert.equal(created.status, 201, summary(created))
   const providerId = text(field(created.body, "inferenceProvider", "id"), "provider id")
   await org.limit("Fallback daily policy", { organization: true }, { timeframe: "day", providerId, costUsd: "45" })
-  await org.limit("Engineering daily policy", { teamId: team }, { timeframe: "day", providerId })
+  const policyId = await org.limit("Engineering daily policy", { teamId: team }, { timeframe: "day", providerId })
+  const anotherTeam = await den.createTeam(org.owner, org.orgId, "Operations", [teamMember.memberId])
+  const assignment = await org.call("POST", `${POLICIES}/${policyId}/assignments`, { teamId: anotherTeam })
+  assert.ok(assignment.status < 300, summary(assignment))
   await org.limit("Reporting only", { organization: true }, { hardLimit: false })
   await spend(org.orgId, teamMember, 40_000_000, now, providerId)
   await spend(org.orgId, peer, 40_000_000, now, providerId)
   await spend(org.orgId, peer, 40_000_000, now)
+  const anotherOrg = await workspace("Another scope", now)
+  const samePeer = await den.join(anotherOrg.owner, anotherOrg.orgId, peer)
+  await anotherOrg.limit("Another workspace monthly policy", { organization: true }, { timeframe: "month" })
+  await spend(anotherOrg.orgId, samePeer, 40_000_000, now)
 
   const delivered = []
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     assert.equal(await campaign.run({ now, budget: 1 }), 1)
     delivered.push(lastWarning())
   }
   assert.equal(await campaign.run({ now, budget: 25 }), 0)
   const [teamEmail] = delivered.filter(email => email.to === teamMember.email)
-  const peerEmails = delivered.filter(email => email.to === peer.email)
+  const [peerEmail] = delivered.filter(email => email.to === peer.email)
   assert.equal(emailsTo(teamMember).length, 1)
-  assert.equal(peerEmails.length, 2)
+  assert.equal(emailsTo(peer).length, 1)
   assert.match(teamEmail.html, /Engineering daily policy for Work models/)
   assert.equal(teamEmail.subject, "You’ve used 80% of your AI Gateway limit")
-  assert.match(peerEmails[0].html, /Fallback daily policy for Work models/)
-  assert.match(peerEmails[1].html, /Reporting only/)
-  assert.match(peerEmails[1].html, /This limit doesn’t stop requests/)
+  assert.match(peerEmail.html, /Fallback daily policy for Work models/)
+
+  // A later slot can warn about the still-active weekly limit. An earlier
+  // daily warning must not mark the weekly limit as delivered.
+  const later = new Date(+now + 2 * 86_400_000)
+  await spend(org.orgId, peer, 1, later)
+  assert.equal(await campaign.run({ now: later, budget: 25 }), 1)
+  assert.match(lastWarning().html, /Reporting only/)
+  assert.match(lastWarning().html, /This limit doesn’t stop requests/)
+  assert.equal(await campaign.run({ now: later, budget: 25 }), 0)
 })
 
 test("uses the current policy and counts an approved increase in the allowance", async () => {

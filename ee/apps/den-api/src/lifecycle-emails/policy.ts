@@ -48,8 +48,10 @@ export function isOnboarding(input: { userCreatedAt: Date; now: Date }): boolean
 export const CLAIM_REMINDER_MIN_AGE_MS = 20 * HOUR_MS
 export const CLAIM_REMINDER_MIN_REMAINING_MS = 3 * HOUR_MS
 
-export const TEAM_NUDGE_MIN_AGE_MS = 2 * DAY_MS
+export const TEAM_NUDGE_MIN_AGE_MS = 4 * DAY_MS
 export const TEAM_NUDGE_MAX_AGE_MS = 14 * DAY_MS
+// The connect tip is due one day after the task; give it a full cap window.
+export const TEAM_NUDGE_TASK_DELAY_MS = 3 * DAY_MS
 
 export const SANDBOX_TRIAL_ENDED_MAX_AGE_MS = DAY_MS
 

@@ -16,9 +16,12 @@ import { formatGatewayMoney, gatewayBucketExhausted } from "@openwork/types/den/
 import { gatewayUsagePeriod, gatewayUsageTimeframes, type GatewayUsageBucket, type GatewayUsageTimeframe } from "@openwork/types/den/gateway-usage-limits"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
+import { organizationFeatureEnabled } from "../../features.js"
+import { automationAffectedRows } from "../../automations/update-result.js"
+import { withPrimaryReads } from "../../read-routing.js"
 import { sendEmail } from "../../utils/email/send-email.js"
 import { emailDeliveryConfigured } from "../ledger.js"
-import { formatExpiryLabel, LIFECYCLE_EMAIL_KINDS, unsubscribeKindFor } from "../policy.js"
+import { formatExpiryLabel, LIFECYCLE_EMAIL_KINDS, normalizeEmailAddress, unsubscribeKindFor } from "../policy.js"
 import { deliverLifecycleEmail } from "./deliver.js"
 import type { LifecycleCampaign } from "./types.js"
 
@@ -27,6 +30,10 @@ const topic = "usage_alerts" as const
 const feature = "usageAlertEmails" as const
 export const GATEWAY_LIMIT_WARNING_PERCENT = 80
 export const GATEWAY_LIMIT_WARNING_LOOKBACK_MS = 24 * 60 * 60 * 1_000
+// Keep the urgent bypass, but cap Gateway warnings across every provider and org.
+// The ledger's unique key also enforces the slot across workers.
+const throttleKind = "gateway_limit_warning_throttle"
+const THROTTLE_MS = 2 * 24 * 60 * 60 * 1_000
 const periodLabels: Record<GatewayUsageTimeframe, string> = { day: "daily", week: "weekly", month: "monthly" }
 // Keep scanning past candidates that cannot deliver (e.g. feature off) on
 // the next sweep rather than letting them occupy the front of every batch.
@@ -43,7 +50,7 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
   topic,
   feature,
   async run({ now, budget }) {
-    if (budget <= 0 || !emailDeliveryConfigured()) return 0
+    if (budget <= 0 || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
 
     // Logs only nominate active spenders (started_at is indexed). The limit
     // accounting buckets, not the request log amounts, determine actual spend.
@@ -62,8 +69,10 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
     // not repeat a warning. Three <=64-char ids plus timeframe, start and
     // separators fit the ledger's 255 characters.
     const subjectKey = sql<string>`concat(${Bucket.organizationId}, ':', ${Bucket.providerScope}, ':', ${Bucket.timeframe}, ':', ${AuthUserTable.id}, ':', ${periodStart})`
+    const throttleSlot = Math.floor(now.getTime() / THROTTLE_MS)
     const candidateLimit = budget * 4
-    const rows = await db.select({
+    const rows = await db.$primary.select({
+      userId: AuthUserTable.id,
       resetAt: Bucket.resetAt,
       organizationId: Bucket.organizationId,
       organizationName: OrganizationTable.name,
@@ -107,8 +116,9 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
                 eq(TeamMemberTable.orgMembershipId, Bucket.memberId),
               ))})`),
           ))})`,
-        notExists(db.select({ one: sql`1` }).from(Ledger).where(and(
-          eq(Ledger.kind, kind), eq(Ledger.subjectKey, subjectKey),
+        notExists(db.select({ one: sql`1` }).from(Ledger).where(or(
+          and(eq(Ledger.kind, kind), eq(Ledger.subjectKey, subjectKey)),
+          and(eq(Ledger.kind, throttleKind), eq(Ledger.subjectKey, sql`concat(${AuthUserTable.id}, ':', ${throttleSlot})`)),
         ))),
         notExists(db.select({ one: sql`1` }).from(Ledger).where(and(
           inArray(Ledger.kind, [LIFECYCLE_EMAIL_KINDS.unsubscribe, unsubscribeKindFor(topic)]),
@@ -126,10 +136,11 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
     for (const row of rows) {
       examined += 1
       cursor = { resetAt: row.resetAt, bucketId: row.bucketId }
+      if (!(await organizationFeatureEnabled(row.organizationId, feature))) continue
       let status = statusByMember.get(row.memberId)
       if (status === undefined) {
         try {
-          status = await limits.getStatus({ organizationId: row.organizationId, memberId: row.memberId })
+          status = await withPrimaryReads(() => limits.getStatus({ organizationId: row.organizationId, memberId: row.memberId }))
         } catch (error) {
           // The member may have left since the candidate query.
           if (!(error instanceof GatewayUsageError) || error.code !== "member_not_found") throw error
@@ -143,6 +154,14 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
       if (!bucket) continue
       const percentUsed = gatewayLimitWarningPercent(bucket)
       if (percentUsed === null) continue
+
+      const slot = await db.insert(Ledger).ignore().values({
+        kind: throttleKind,
+        subjectKey: `${row.userId}:${throttleSlot}`,
+        recipient: normalizeEmailAddress(row.email),
+        status: "recorded",
+      })
+      if (automationAffectedRows(slot) === 0) continue
 
       const outcome = await deliverLifecycleEmail({
         kind, topic, feature, now,

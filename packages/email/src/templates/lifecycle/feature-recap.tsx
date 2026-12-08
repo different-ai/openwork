@@ -5,14 +5,13 @@ import { ReminderLayout, reminderStyles as styles } from "../lifecycle-reminders
 export type FeatureRecapEmailProps = {
   featureName: string
   organizationName: string
-  subject: string
   whatChanges: string
   docsUrl: string
   stats: readonly { label: string; value: string }[]
   unsubscribeLink: string
 }
 
-export const featureRecapSubject = (props: FeatureRecapEmailProps) => props.subject
+export const featureRecapSubject = ({ featureName }: FeatureRecapEmailProps) => `Your ${featureName} usage recap`
 
 export function FeatureRecapEmail(props: FeatureRecapEmailProps) {
   return (
@@ -25,13 +24,12 @@ export function FeatureRecapEmail(props: FeatureRecapEmailProps) {
         </>
       }
     >
-      <Heading style={styles.heading}>{props.featureName} is out of beta</Heading>
-      <Text style={styles.text}>{props.whatChanges}</Text>
+      <Heading style={styles.heading}>{featureRecapSubject(props)}</Heading>
       <Text style={styles.text}>
-        <strong style={styles.strong}>Your organization in the last 30 days</strong>
-        <br />{props.organizationName}
+        <strong style={styles.strong}>{props.organizationName}, last 30 UTC calendar days</strong>
         {props.stats.map(({ label, value }) => <React.Fragment key={label}><br />{`${label}: ${value}`}</React.Fragment>)}
       </Text>
+      <Text style={styles.text}>{props.whatChanges}</Text>
       <Button href={props.docsUrl} style={styles.button}>Read the docs</Button>
     </ReminderLayout>
   )

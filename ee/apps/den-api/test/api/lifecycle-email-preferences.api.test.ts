@@ -5,7 +5,7 @@ import { LIFECYCLE_EMAIL_TOPICS, type LifecycleEmailTopic } from "../../src/life
 
 const den = await bootDen()
 after(() => den.close())
-const { isLifecycleUnsubscribed, lifecycleUnsubscribeUrl } = await import("../../src/lifecycle-emails/ledger.js")
+const { isLifecycleUnsubscribed, lifecycleUnsubscribeUrl, recordLifecycleUnsubscribe } = await import("../../src/lifecycle-emails/ledger.js")
 const PREFERENCES = "/v1/email/preferences"
 const FORM_HEADERS = { "content-type": "application/x-www-form-urlencoded" }
 
@@ -42,7 +42,7 @@ async function assertStillSubscribed(email: string) {
   for (const topic of LIFECYCLE_EMAIL_TOPICS) assert.equal(await isLifecycleUnsubscribed(email, topic), false)
 }
 
-test("a topic link only opts out of that topic and offers signed links to manage preferences or opt out of everything", async () => {
+test("a topic link only opts out of that topic and links to read-only preferences", async () => {
   const email = "topic-link@example.test"
   const { unsubscribe, preferences } = createLinks(email, "onboarding")
   const response = await den.request(null, "GET", unsubscribe)
@@ -51,8 +51,8 @@ test("a topic link only opts out of that topic and offers signed links to manage
   assert.match(response.text, /How to set up OpenWork/)
   assert.match(response.text, /Invitations and sign-in emails still arrive/)
   assert.ok(response.text.includes(`href="${preferences.replaceAll("&", "&amp;")}">Manage email preferences</a>`))
-  const all = createLinks(email).unsubscribe.replaceAll("&", "&amp;")
-  assert.ok(response.text.includes(`href="${all}">Unsubscribe from all OpenWork emails instead</a>`))
+  assert.doesNotMatch(response.text, /href="\/v1\/email\/unsubscribe/)
+  assertHtml(await den.request(null, "GET", `${preferences}&topic=all&state=on`))
   assert.equal(await isLifecycleUnsubscribed(email, "onboarding"), true)
   assert.equal(await isLifecycleUnsubscribed(email, "usage_alerts"), false)
   assert.equal(await isLifecycleUnsubscribed(email), false)
@@ -79,6 +79,53 @@ test("one-click POST with a topic returns JSON and opts out of only that topic",
   assert.equal(await isLifecycleUnsubscribed(email, "usage_alerts"), true)
   assert.equal(await isLifecycleUnsubscribed(email, "product_updates"), false)
   assert.equal(await isLifecycleUnsubscribed(email), false)
+})
+
+test("HEAD probes and non-one-click POST bodies do not unsubscribe; multipart one-click works", async () => {
+  const email = "scanner@example.test"
+  const { unsubscribe } = createLinks(email, "onboarding")
+  const probe = await den.request(null, "HEAD", unsubscribe)
+  assert.equal(probe.status, 200, probe.text)
+  assert.equal(probe.text, "")
+  const invalid = await den.request(null, "POST", unsubscribe, { headers: FORM_HEADERS, rawBody: "List-Unsubscribe=Not-One-Click" })
+  assert.equal(invalid.status, 400, invalid.text)
+  await assertStillSubscribed(email)
+
+  const response = await den.request(null, "POST", unsubscribe, {
+    headers: { "content-type": "multipart/form-data; boundary=lifecycle-test" },
+    rawBody: '--lifecycle-test\r\nContent-Disposition: form-data; name="List-Unsubscribe"\r\n\r\nOne-Click\r\n--lifecycle-test--\r\n',
+  })
+  assert.equal(response.status, 200, response.text)
+  assert.equal(await isLifecycleUnsubscribed(email, "onboarding"), true)
+  assert.equal(await isLifecycleUnsubscribed(email), false)
+})
+
+test("the preference token authenticates only its normalized address", async () => {
+  const email = "cafe+tag@example.test"
+  const { token, unsubscribe } = createLinks(email)
+  assertHtml(await setPreference("  CAFE+TAG@EXAMPLE.TEST  ", token, "all", "off"))
+  assert.equal(await isLifecycleUnsubscribed(email), true)
+
+  for (const other of ["cafe@example.test", "cafe+other@example.test", "café+tag@example.test", "cafe\u0301+tag@example.test"]) {
+    assertHtml(await setPreference(other, token, "all", "on"), 400)
+    const path = unsubscribe.replace(encodeURIComponent(email), encodeURIComponent(other))
+    assertHtml(await den.request(null, "GET", path), 400)
+  }
+  const unsigned = await den.request(null, "POST", PREFERENCES, {
+    headers: { ...FORM_HEADERS, origin: "https://outside.example.test" },
+    rawBody: new URLSearchParams({ email, topic: "all", state: "on" }).toString(),
+  })
+  assert.equal(unsigned.status, 400, unsigned.text)
+  assert.equal(await isLifecycleUnsubscribed(email), true)
+})
+
+test("an ASCII preference token cannot clear a legacy opt-out that collates to the same key", async () => {
+  const ascii = "legacy-cafe@example.test"
+  const accented = "legacy-café@example.test"
+  await recordLifecycleUnsubscribe(accented)
+  assert.equal(await isLifecycleUnsubscribed(ascii), false)
+  assertHtml(await setPreference(ascii, createLinks(ascii).token, "all", "on"))
+  assert.equal(await isLifecycleUnsubscribed(accented), true)
 })
 
 test("preferences show topic states, support topic changes, and restore prior choices after a global opt-out", async () => {

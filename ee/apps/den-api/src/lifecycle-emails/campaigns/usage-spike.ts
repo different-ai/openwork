@@ -1,10 +1,13 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, notExists, or, sql } from "@openwork-ee/den-db/drizzle"
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayRequestLogTable, GatewayUsageRollupTable, LifecycleEmailTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { formatGatewaySpend } from "@openwork/types/den/gateway-member-usage"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
+import { resolvePermissionsForMember } from "../../permissions/resolve.js"
+import { withPrimaryReads } from "../../read-routing.js"
 import { sendEmail } from "../../utils/email/send-email.js"
-import { LIFECYCLE_EMAIL_KINDS } from "../policy.js"
+import { emailDeliveryConfigured } from "../ledger.js"
+import { LIFECYCLE_EMAIL_KINDS, ONBOARDING_WINDOW_MS, unsubscribeKindFor } from "../policy.js"
 import { deliverLifecycleEmail } from "./deliver.js"
 import type { LifecycleCampaign, LifecycleCampaignContext } from "./types.js"
 
@@ -22,6 +25,7 @@ export const USAGE_SPIKE_MULTIPLIER = 3
 export const USAGE_SPIKE_MIN_MICRO_USD = 20_000_000
 
 type ModelSpend = { model: string; current: number; earlier: number }
+let cursor: { organizationId: typeof OrganizationTable.$inferSelect.id; memberId: typeof MemberTable.$inferSelect.id } | undefined
 
 function findCandidates(now: Date, budget: number) {
   // The gateway folds recent raw logs into UTC-hour buckets, deleting the raw
@@ -34,7 +38,8 @@ function findCandidates(now: Date, budget: number) {
   const rollup = GatewayUsageRollupTable
   const model = (column: typeof raw.upstream_model | typeof rollup.upstream_model) => sql<string>`coalesce(nullif(${column}, ''), 'Unidentified model')`.as("model")
   // Buckets 0–6 are the baseline; bucket 7 is the most recent 24 hours.
-  // Match the UTC timestamp string format Drizzle uses for the range bounds.
+  // The writer serializes UTC wall timestamps. Compare the same representation
+  // as Drizzle's range bounds even on MySQL sessions configured for local time.
   const startTimestamp = start.toISOString().slice(0, 19).replace("T", " ")
   const day = (column: typeof raw.started_at | typeof rollup.bucket_start) => sql<number>`floor(timestampdiff(second, ${startTimestamp}, ${column}) / 86400)`.as("spend_day")
   const recentSpend = db.$with("spike_recent_spend").as(db.select({
@@ -61,16 +66,7 @@ function findCandidates(now: Date, budget: number) {
     organizationId: recentSpend.organizationId,
     current: current.as("current_cost"),
     earlier: earlier.as("earlier_cost"),
-  }).from(recentSpend).where(notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
-    eq(LifecycleEmailTable.kind, KIND),
-    sql`substring_index(${LifecycleEmailTable.subjectKey}, ':', 1) = ${recentSpend.organizationId}`,
-    inArray(LifecycleEmailTable.status, ["sending", "sent"]),
-    or(
-      sql`substring_index(${LifecycleEmailTable.subjectKey}, ':', 2) = concat(${recentSpend.organizationId}, ':', ${date})`,
-      gte(LifecycleEmailTable.sentAt, cooldownStart),
-      and(isNull(LifecycleEmailTable.sentAt), gte(LifecycleEmailTable.createdAt, cooldownStart)),
-    ),
-  )))).groupBy(recentSpend.organizationId).having(and(
+  }).from(recentSpend).groupBy(recentSpend.organizationId).having(and(
     sql`count(distinct case when ${recentSpend.day} < ${BASELINE_DAYS} then ${recentSpend.day} end) >= ${MIN_BASELINE_SPEND_DAYS}`,
     gte(current, USAGE_SPIKE_MIN_MICRO_USD),
     sql`${current} * ${BASELINE_DAYS} >= ${earlier} * ${USAGE_SPIKE_MULTIPLIER}`,
@@ -89,9 +85,10 @@ function findCandidates(now: Date, budget: number) {
     models: sql<string>`cast(json_arrayagg(json_object('model', ${rankedModels.model}, 'current', ${rankedModels.current}, 'earlier', ${rankedModels.earlier})) as char)`.as("top_models"),
   }).from(rankedModels).where(sql`${rankedModels.rank} <= 3`).groupBy(rankedModels.organizationId))
 
-  return db.with(recentSpend, spikes, rankedModels, contributors).select({
+  return db.$primary.with(recentSpend, spikes, rankedModels, contributors).select({
     organizationId: spikes.organizationId,
     organizationName: OrganizationTable.name,
+    memberId: MemberTable.id,
     userId: AuthUserTable.id,
     email: AuthUserTable.email,
     userCreatedAt: AuthUserTable.createdAt,
@@ -107,19 +104,48 @@ function findCandidates(now: Date, budget: number) {
     ))
     .innerJoin(AuthUserTable, and(eq(AuthUserTable.id, MemberTable.userId), eq(AuthUserTable.emailVerified, true)))
     .leftJoin(contributors, eq(contributors.organizationId, spikes.organizationId))
-    .where(sql`lower(${AuthUserTable.email}) not like '%@example.com'`)
-    .orderBy(desc(spikes.current), asc(spikes.organizationId), asc(AuthUserTable.id))
-    .limit(Math.min(100, budget * 4))
+    .where(and(
+      sql`lower(${AuthUserTable.email}) not like '%@example.com'`,
+      lte(AuthUserTable.createdAt, new Date(now.getTime() - ONBOARDING_WINDOW_MS)),
+      cursor && or(
+        gt(OrganizationTable.id, cursor.organizationId),
+        and(eq(OrganizationTable.id, cursor.organizationId), gt(MemberTable.id, cursor.memberId)),
+      ),
+      notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+        eq(LifecycleEmailTable.kind, KIND),
+        or(
+          eq(LifecycleEmailTable.subjectKey, sql`concat(${spikes.organizationId}, ':', ${date}, ':', ${AuthUserTable.id})`),
+          // Cool down this recipient, not every admin of the workspace. A
+          // budget-limited sweep can pick up other admins on the next pass.
+          and(
+            eq(LifecycleEmailTable.recipient, sql`lower(trim(${AuthUserTable.email}))`),
+            sql`substring_index(${LifecycleEmailTable.subjectKey}, ':', 1) = ${spikes.organizationId}`,
+            or(gte(LifecycleEmailTable.sentAt, cooldownStart),
+              and(eq(LifecycleEmailTable.status, "sending"), gte(LifecycleEmailTable.createdAt, cooldownStart))),
+          ),
+        ),
+      ))),
+      notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+        inArray(LifecycleEmailTable.kind, [LIFECYCLE_EMAIL_KINDS.unsubscribe, unsubscribeKindFor(TOPIC)]),
+        eq(LifecycleEmailTable.subjectKey, sql`lower(trim(${AuthUserTable.email}))`),
+      ))),
+    ))
+    .orderBy(asc(OrganizationTable.id), asc(MemberTable.id))
+    .limit(budget)
 }
 
 async function run({ now, budget }: LifecycleCampaignContext) {
-  if (budget <= 0) return 0
-  const rows = await findCandidates(now, budget)
+  if (budget <= 0 || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
+  const rows = await findCandidates(now, Math.min(100, budget * 4))
   const date = now.toISOString().slice(0, 10)
   const usageLink = new URL("/dashboard/ai-gateway?tab=overview", env.betterAuthUrl).href
   let sent = 0
   for (const row of rows) {
-    if (sent >= budget) break
+    cursor = { organizationId: row.organizationId, memberId: row.memberId }
+    const permissions = await withPrimaryReads(() => resolvePermissionsForMember(row))
+    // The Overview UI requires both permissions; a role string alone does not
+    // guarantee either (the organization can edit the default permission set).
+    if (!permissions.has("gateway_usage.view") || !permissions.has("gateway_providers.view")) continue
     const average = Number(row.earlier) / BASELINE_DAYS
     const models: ModelSpend[] = row.models ? JSON.parse(row.models) : []
     const increase = (model: ModelSpend) => model.current - model.earlier / BASELINE_DAYS
@@ -153,8 +179,9 @@ async function run({ now, budget }: LifecycleCampaignContext) {
         headers,
       }),
     })
-    if (outcome === "sent") sent += 1
+    if (outcome === "sent" && ++sent >= budget) return sent
   }
+  if (rows.length < Math.min(100, budget * 4)) cursor = undefined
   return sent
 }
 

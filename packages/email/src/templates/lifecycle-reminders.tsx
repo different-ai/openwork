@@ -49,13 +49,13 @@ export function TeamNudgeEmail({ organizationName, membersLink, mcpUrl, mcpDocsL
       preview={`Share ${organizationName} with your team`}
       footer={
         <>
-          You received this because you created {organizationName} on OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from these reminders</Link>
+          You received this because you own {organizationName} on OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from these reminders</Link>
         </>
       }
     >
       <Heading style={styles.heading}>Bring your team into {organizationName}</Heading>
       <Text style={styles.text}>
-        You&apos;re the only member so far. Invite teammates and everyone gets the same skills, in the OpenWork app and in the AI tools they already use.
+        You&apos;re the only member so far. Invite teammates and everyone gets the skills you share, in the OpenWork app and in the AI tools they already use.
       </Text>
       <Button href={membersLink} style={styles.button}>Invite teammates</Button>
       <Hr style={styles.hr} />

@@ -18,12 +18,12 @@ export function UsageSpikeEmail(props: UsageSpikeEmailProps) {
   const { organizationName, spend, dailyAverage, percentIncrease, contributors, usageLink, unsubscribeLink } = props
   return (
     <ReminderLayout
-      preview={`${organizationName} spent ${spend} through AI Gateway in 24 hours`}
+      preview={`${organizationName} recorded ${spend} in estimated AI Gateway spend in 24 hours`}
       footer={<>You received this because you administer {organizationName} on OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from usage alerts</Link></>}
     >
       <Heading style={styles.heading}>{usageSpikeSubject(props)}</Heading>
       <Text style={styles.text}>
-        {organizationName} spent {spend} through AI Gateway in 24 hours, up {percentIncrease}% from the previous seven-day average of {dailyAverage} a day.
+        {organizationName} recorded {spend} in estimated AI Gateway spend in 24 hours, up {percentIncrease}% from the previous seven-day average of {dailyAverage} a day.
       </Text>
       {contributors.length > 0 && (
         <Text style={styles.text}>
@@ -33,7 +33,7 @@ export function UsageSpikeEmail(props: UsageSpikeEmailProps) {
           ))}
         </Text>
       )}
-      <Text style={styles.text}>Open AI Gateway and select {organizationName} to review the spend. You can set a spending limit on the Limits tab.</Text>
+      <Text style={styles.text}>Select {organizationName} in AI Gateway to review which models drove the increase.</Text>
       <Button href={usageLink} style={styles.button}>Review Gateway spend</Button>
     </ReminderLayout>
   )

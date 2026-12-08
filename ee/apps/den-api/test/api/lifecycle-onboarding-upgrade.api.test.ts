@@ -27,6 +27,7 @@ async function team(label: string, { age = 10, enabled = true, recordTasks = tru
   const id = normalizeDenTypeId("organization", orgId)
   const teammate = await den.newMember(owner, orgId, `${label} Admin`, "admin")
   await db.update(OrganizationTable).set({ createdAt: daysAgo(age) }).where(eq(OrganizationTable.id, id))
+  await db.update(MemberTable).set({ joinedAt: daysAgo(age) }).where(eq(MemberTable.organizationId, id))
   await db.update(AuthUserTable).set({ emailVerified: true })
     .where(inArray(AuthUserTable.id, [owner, teammate].map(member => normalizeDenTypeId("user", member.userId))))
   const feature = await den.setFeature(orgId, "onboardingEmails", enabled)
@@ -63,7 +64,8 @@ test("only the verified owner gets the Team offer with the exact recent headcoun
   const email = getLastDevEmail("onboardingUpgrade")
   assert.equal(email?.subject, `The Team plan for ${ready.name}`)
   assert.match(email?.html ?? "", /<p[^>]*>2 people in Ready Workspace ran tasks in OpenWork in the last two weeks\./)
-  assert.ok(email?.html.includes("$10 per person per month"))
+  assert.match(email?.html ?? "", /add seats for \$10 per person per month/)
+  assert.doesNotMatch(email?.html ?? "", /schedule tasks/)
   assert.ok(email?.html.includes(`${env.betterAuthUrl}/dashboard/billing?workbotOrganizationId=${ready.id}`))
   assert.match(email?.html ?? "", /\/v1\/email\/unsubscribe\?email=.*?topic=onboarding/)
 
@@ -90,8 +92,10 @@ test("a paid tier, a live subscription, an enterprise tier, or a sandbox makes a
   assert.equal(await run(), 0)
   await db.update(OrgSubscriptionTable).set({ status: "trialing" }).where(eq(OrgSubscriptionTable.id, subscriptionId))
   assert.equal(await run(), 0)
-  await db.update(OrgSubscriptionTable).set({ status: "past_due" }).where(eq(OrgSubscriptionTable.id, subscriptionId))
-  assert.equal(await run(), 0)
+  for (const status of ["past_due", "unpaid", "paused"] as const) {
+    await db.update(OrgSubscriptionTable).set({ status }).where(eq(OrgSubscriptionTable.id, subscriptionId))
+    assert.equal(await run(), 0)
+  }
   await db.update(OrgSubscriptionTable).set({ status: "canceled" }).where(eq(OrgSubscriptionTable.id, subscriptionId))
   const sandboxId = createDenTypeId("sandboxOrganization")
   await db.insert(SandboxOrganizationTable).values({
@@ -105,7 +109,7 @@ test("a paid tier, a live subscription, an enterprise tier, or a sandbox makes a
 })
 
 test("old events, worker events, sessionless events, and removed or setup members do not count", async () => {
-  const ready = await team("Task Signals", { recordTasks: false })
+  const ready = await team("Task Signals", { age: 15, recordTasks: false })
   await ready.event(ready.owner)
   await ready.event(ready.owner)
   await ready.event(ready.teammate, { event_timestamp: daysAgo(15) })
@@ -119,7 +123,11 @@ test("old events, worker events, sessionless events, and removed or setup member
   assert.equal(await run(), 0)
   await db.update(MemberTable).set({ removedAt: null, isSetupAgent: true }).where(eq(MemberTable.id, memberId))
   assert.equal(await run(), 0)
-  await db.update(MemberTable).set({ isSetupAgent: false }).where(eq(MemberTable.id, memberId))
+  await db.update(MemberTable).set({ isSetupAgent: false, joinedAt: null }).where(eq(MemberTable.id, memberId))
+  assert.equal(await run(), 0)
+  await db.update(MemberTable).set({ joinedAt: daysAgo(13) }).where(eq(MemberTable.id, memberId))
+  assert.equal(await run(), 0)
+  await db.update(MemberTable).set({ joinedAt: daysAgo(14) }).where(eq(MemberTable.id, memberId))
   assert.equal(await run(), 1)
 })
 
@@ -170,4 +178,20 @@ test("a different lifecycle email delays this onboarding step for two days", asy
   assert.equal(sentTo(ready.owner), 0)
   assert.equal(await run(new Date(now.getTime() + 2 * DAY_MS)), 1)
   assert.equal(sentTo(ready.owner), 1)
+})
+
+test("pagination reaches the next owner of the same workspace when the first is capped", async () => {
+  const ready = await team("Co-owners", { age: 60 })
+  const teammateId = normalizeDenTypeId("member", ready.teammate.memberId)
+  await db.update(MemberTable).set({ role: "owner" }).where(eq(MemberTable.id, teammateId))
+  const first = normalizeDenTypeId("member", ready.owner.memberId) < teammateId ? ready.owner : ready.teammate
+  const second = first === ready.owner ? ready.teammate : ready.owner
+  await db.insert(LifecycleEmailTable).values({
+    kind: LIFECYCLE_EMAIL_KINDS.onboardingConnect, subjectKey: first.userId, recipient: first.email,
+    status: "sent", createdAt: daysAgo(1), sentAt: daysAgo(1),
+  })
+  assert.equal(await run(now, 1), 0)
+  assert.equal(await run(now, 1), 1)
+  assert.equal(sentTo(first), 0)
+  assert.equal(sentTo(second), 1)
 })

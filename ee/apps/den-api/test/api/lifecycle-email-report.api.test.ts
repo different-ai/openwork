@@ -65,7 +65,7 @@ test("a read-scoped platform admin can read both windows and the five campaign o
   const [priorUser, lateUser, oauthUser, firstPartyUser] = await Promise.all([
     den.signUp("Prior task"), den.signUp("Too late"), den.signUp("MCP authorized"), den.signUp("Desktop token only"),
   ])
-  const prior = member(priorUser.userId, 20)
+  const prior = member(priorUser.userId, 40)
   const late = member(lateUser.userId, 20)
   const oauth = member(oauthUser.userId, 20)
   const firstParty = member(firstPartyUser.userId, 20)
@@ -73,7 +73,7 @@ test("a read-scoped platform admin can read both windows and the five campaign o
   await db.insert(MemberTable).values([prior, late, oauth, firstParty])
   await db.insert(TelemetryEventTable).values([
     task(ownerMemberId, 5, "worker"), task(ownerMemberId, 3), task(ownerMemberId, 2),
-    task(prior.id, 6), task(prior.id, 3), task(late.id, 1),
+    task(prior.id, 31), task(prior.id, 3), task(late.id, 1),
   ])
   const connector = (orgMembershipId: typeof ownerMemberId, providerId: string) => ({
     id: createDenTypeId("connectedAccount"), organizationId, orgMembershipId, providerId, connectedAt: ago(2),
@@ -91,6 +91,7 @@ test("a read-scoped platform admin can read both windows and the five campaign o
     email: "invitee@example.test", role: "member", createdAt: ago(2), expiresAt: ago(-7),
   })
   const secondOrg = normalizeDenTypeId("organization", (await den.createOrg(owner, "Second member example")).orgId)
+  await db.insert(TelemetryEventTable).values({ ...task(late.id, 3), org_id: secondOrg })
   const otherOwner = (await db.select({ id: MemberTable.id }).from(MemberTable).where(eq(MemberTable.organizationId, secondOrg)))[0]
   assert.ok(otherOwner)
   await db.update(MemberTable).set({ joinedAt: ago(20) }).where(eq(MemberTable.id, otherOwner.id))
@@ -127,11 +128,13 @@ test("a read-scoped platform admin can read both windows and the five campaign o
     optOut(unsubscribeKindFor("onboarding"), owner.email, 14),
     optOut(unsubscribeKindFor("usage_alerts"), owner.email, 1),
     optOut(unsubscribeKindFor("product_updates"), owner.email, 31),
+    sent(unsubscribeKindFor("product_updates"), "misclassified-opt-out", 1),
   ])
 
   const result = await call(adminToken)
   assert.equal(result.isError, false, result.raw)
-  assert.ok(!result.text.includes(owner.email), "the aggregate does not include recipients")
+  assert.ok(!result.text.includes(owner.email), "the aggregate does not include recipient addresses")
+  assert.ok(!result.text.includes("Workspace owner"), "the aggregate does not include recipient names")
   assert.equal(list(field(result.body, "windows", "7d", "campaigns")).length, Object.keys(KINDS).length - 1)
   expectCampaign(result.body, "7d", KINDS.onboardingFirstTask, { sent: 2, failed: 0, converted: 1, awaiting: 2 })
   expectCampaign(result.body, "30d", KINDS.onboardingFirstTask, { sent: 3, failed: 0, converted: 1, awaiting: 2 })

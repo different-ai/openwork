@@ -6,6 +6,7 @@ import {
   lifecycleEmailRecorded,
   lifecycleUnsubscribeUrl,
   recentlyEmailed,
+  releaseLifecycleEmail,
   reserveLifecycleEmail,
   settleLifecycleEmail,
 } from "../ledger.js"
@@ -25,7 +26,8 @@ export type LifecycleDelivery = {
   topic: LifecycleEmailTopic
   recipient: string
   organizationId: string
-  feature: FeatureKey
+  /** Left out, the email is not behind a feature: only for emails that were already live before features gated them. */
+  feature?: FeatureKey
   now: Date
   /**
    * When the recipient signed up. Given, a behavioral email waits until the
@@ -53,7 +55,7 @@ export type LifecycleDelivery = {
 export async function deliverLifecycleEmail(delivery: LifecycleDelivery): Promise<LifecycleDeliveryOutcome> {
   const recipient = normalizeEmailAddress(delivery.recipient)
   if (!recipient) return "skipped_unsubscribed"
-  if (!(await organizationFeatureEnabled(delivery.organizationId, delivery.feature))) return "skipped_feature_off"
+  if (delivery.feature && !(await organizationFeatureEnabled(delivery.organizationId, delivery.feature))) return "skipped_feature_off"
   if (await isLifecycleUnsubscribed(recipient, delivery.topic)) return "skipped_unsubscribed"
   if (await lifecycleEmailRecorded(delivery.kind, delivery.subjectKey)) return "skipped_already_sent"
   if (
@@ -65,6 +67,21 @@ export async function deliverLifecycleEmail(delivery: LifecycleDelivery): Promis
   if (!delivery.bypassFrequencyCap && await recentlyEmailed(recipient, delivery.now)) return "skipped_frequency_cap"
   if (!(await reserveLifecycleEmail(delivery.kind, delivery.subjectKey, recipient))) return "skipped_already_sent"
 
+  let skip: "skipped_unsubscribed" | "skipped_frequency_cap" | undefined
+  try {
+    if (await isLifecycleUnsubscribed(recipient, delivery.topic)) skip = "skipped_unsubscribed"
+    else if (!delivery.bypassFrequencyCap && await recentlyEmailed(recipient, delivery.now, undefined, delivery)) {
+      skip = "skipped_frequency_cap"
+    }
+  } catch (error) {
+    await releaseLifecycleEmail(delivery.kind, delivery.subjectKey)
+    throw error
+  }
+  if (skip) {
+    await releaseLifecycleEmail(delivery.kind, delivery.subjectKey)
+    return skip
+  }
+
   try {
     const unsubscribeLink = lifecycleUnsubscribeUrl(recipient, delivery.topic)
     await delivery.send({
@@ -74,11 +91,11 @@ export async function deliverLifecycleEmail(delivery: LifecycleDelivery): Promis
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
       },
     })
-    await settleLifecycleEmail(delivery.kind, delivery.subjectKey, { ok: true })
-    return "sent"
   } catch (error) {
     await settleLifecycleEmail(delivery.kind, delivery.subjectKey, { ok: false, error })
     logger.warn("lifecycle email failed", { kind: delivery.kind, subject_key: delivery.subjectKey, error })
     return "failed"
   }
+  await settleLifecycleEmail(delivery.kind, delivery.subjectKey, { ok: true })
+  return "sent"
 }

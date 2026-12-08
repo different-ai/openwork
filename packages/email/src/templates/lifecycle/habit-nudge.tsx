@@ -5,7 +5,6 @@ import { ReminderLayout, reminderStyles as styles } from "../lifecycle-reminders
 export type HabitNudgeEmailProps = {
   trigger: "duplicate_personal_connector"
   organizationName: string
-  connectorName: string
   memberCount: number
   lookbackDays: number
   docsLink: string
@@ -15,8 +14,8 @@ export type HabitNudgeEmailProps = {
 export const habitNudgeSubject = (_props: HabitNudgeEmailProps) => "Set up one connector for your team"
 
 export function HabitNudgeEmail(props: HabitNudgeEmailProps) {
-  const { organizationName, connectorName, memberCount, lookbackDays, docsLink, unsubscribeLink } = props
-  const firstLine = `In the last ${lookbackDays} days, ${memberCount} people in ${organizationName} each added and signed in to ${connectorName} separately.`
+  const { organizationName, memberCount, lookbackDays, docsLink, unsubscribeLink } = props
+  const firstLine = `In the last ${lookbackDays} days, ${memberCount} people in ${organizationName} added and signed in to separate connectors for the same service.`
   return (
     <ReminderLayout
       preview={firstLine}

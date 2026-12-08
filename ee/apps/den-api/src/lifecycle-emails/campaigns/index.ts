@@ -1,3 +1,4 @@
+import { env } from "../../env.js"
 import { appLogger } from "../../observability/logger.js"
 import { captureException } from "../../observability/runtime.js"
 import { onboardingFirstTaskCampaign } from "./onboarding-first-task.js"
@@ -35,17 +36,29 @@ export const LIFECYCLE_CAMPAIGNS: readonly LifecycleCampaign[] = [
   featureRecapCampaign,
 ]
 
-/** Runs every campaign once. One campaign failing never stops the others. */
-export async function runLifecycleCampaigns(now = new Date()): Promise<Record<string, number>> {
+/**
+ * Runs every campaign once. One campaign failing never stops the others.
+ * `afterOnboardingConnect` runs the older team nudge at its place in the
+ * onboarding order, on every deployment, so it cannot take the two-day slot
+ * from the connect email.
+ */
+export async function runLifecycleCampaigns(
+  now = new Date(),
+  hooks: { afterOnboardingConnect?: () => Promise<void> } = {},
+): Promise<Record<string, number>> {
+  const cloud = env.features.deployment === "cloud"
   const sent: Record<string, number> = {}
   for (const campaign of LIFECYCLE_CAMPAIGNS) {
-    try {
-      sent[campaign.kind] = await campaign.run({ now, budget: CAMPAIGN_BATCH_SIZE })
-    } catch (error) {
-      sent[campaign.kind] = 0
-      logger.error("lifecycle campaign failed", { kind: campaign.kind, error })
-      captureException(error, { component: "lifecycle_emails", kind: campaign.kind })
+    if (cloud) {
+      try {
+        sent[campaign.kind] = await campaign.run({ now, budget: CAMPAIGN_BATCH_SIZE })
+      } catch (error) {
+        sent[campaign.kind] = 0
+        logger.error("lifecycle campaign failed", { kind: campaign.kind, error })
+        captureException(error, { component: "lifecycle_emails", kind: campaign.kind })
+      }
     }
+    if (campaign === onboardingConnectCampaign) await hooks.afterOnboardingConnect?.()
   }
   return sent
 }

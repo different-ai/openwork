@@ -24,7 +24,7 @@ export function OnboardingUpgradeEmail({ organizationName, taskUsers, billingLin
     >
       <Text style={styles.text}>{activity}</Text>
       <Text style={styles.text}>
-        If you need to invite more people or schedule tasks to run in the cloud, the Team plan adds both for $10 per person per month.
+        If you need to invite more people, the Team plan lets you add seats for $10 per person per month.
       </Text>
       <Button href={billingLink} style={styles.button}>View Team in Billing</Button>
     </ReminderLayout>

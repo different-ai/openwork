@@ -8,6 +8,7 @@ import { organizationFeatureEnabled } from "../../features.js"
 import { getMemberInferenceAccess } from "../../inference.js"
 import { withPrimaryReads } from "../../read-routing.js"
 import { sendEmail } from "../../utils/email/send-email.js"
+import { emailDeliveryConfigured } from "../ledger.js"
 import { formatExpiryLabel, LIFECYCLE_EMAIL_KINDS, unsubscribeKindFor } from "../policy.js"
 import { deliverLifecycleEmail } from "./deliver.js"
 import type { LifecycleCampaign } from "./types.js"
@@ -37,7 +38,7 @@ export const autoAllowanceWarningCampaign: LifecycleCampaign = {
   feature,
   async run({ now, budget }) {
     const config = env.inferenceFree
-    if (budget <= 0 || !config.enabled || !config.weeklyLimitAmount || !featureAvailableOn(feature, env.features.deployment)) return 0
+    if (budget <= 0 || !config.enabled || !config.weeklyLimitAmount || !emailDeliveryConfigured() || !featureAvailableOn(feature, env.features.deployment)) return 0
 
     const window = freeInferenceWindow(now)
     const periodStart = window.start.getTime()

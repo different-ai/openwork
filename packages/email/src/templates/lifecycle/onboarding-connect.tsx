@@ -25,7 +25,7 @@ export function OnboardingConnectEmail({ connectLink, mcpUrl, mcpDocsLink, unsub
       <Text style={styles.text}>
         Connect Slack, Gmail, or Linear so your agent can work in the apps you already use, not just with local files.
       </Text>
-      <Button href={connectLink} style={styles.button}>Connect an app</Button>
+      <Button href={connectLink} style={styles.button}>Browse connectors</Button>
       <Hr style={styles.hr} />
       <Text style={styles.fallback}>
         Use Claude Code? Run <code style={styles.code}>{`claude mcp add --transport http openwork ${mcpUrl}`}</code> to use OpenWork there. <Link href={mcpDocsLink} style={styles.inlineLink}>Read the setup guide</Link>

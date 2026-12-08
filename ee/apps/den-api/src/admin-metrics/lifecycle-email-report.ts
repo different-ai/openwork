@@ -8,6 +8,7 @@ import {
 } from "../lifecycle-emails/policy.js"
 import { DEN_MCP_HEADLESS_RUN_CLIENT_ID } from "../mcp/headless-run-token.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "../mcp/scopes.js"
+import { WORKBOT_OAUTH_CLIENT_ID } from "../workbot/config.js"
 import { DAY_MS, num } from "./definitions.js"
 import { inList, TASK_EVENT, type Rows } from "./sql.js"
 
@@ -15,14 +16,12 @@ const CAMPAIGN_KINDS = Object.values(KINDS).filter((kind) => kind !== KINDS.unsu
 const OPT_OUT_KINDS = [unsubscribeKindFor(), ...LIFECYCLE_EMAIL_TOPICS.map(unsubscribeKindFor)]
 type OutcomeWindow = (timestamp: SQL) => SQL
 
-function firstTask(inWindow: OutcomeWindow, from: SQL) {
-  const task = sql`SELECT 1 FROM member m JOIN telemetry_event t ON t.member_id = m.id
+function firstTask(inWindow: OutcomeWindow) {
+  const task = sql`SELECT 1 FROM member m JOIN telemetry_event t ON t.member_id = m.id AND t.org_id = m.organization_id
     WHERE m.user_id = l.subject_key AND m.is_setup_agent = 0
       AND t.event_timestamp >= m.joined_at AND ${TASK_EVENT}`
-  // The campaign sends only to users without a task. Also ignore a subsequent
-  // task if one appeared before delivery (e.g. between selection and send).
   return sql`EXISTS (${task} AND ${inWindow(sql`t.event_timestamp`)})
-    AND NOT EXISTS (${task} AND t.event_timestamp >= ${from} AND t.event_timestamp <= l.sent_at)`
+    AND NOT EXISTS (${task} AND t.event_timestamp <= l.sent_at)`
 }
 
 function externalMcpAuthorization(
@@ -32,7 +31,7 @@ function externalMcpAuthorization(
   const mcpScope = `(^|[[:space:]\"])(${DEN_MCP_READ_SCOPE}|${DEN_MCP_WRITE_SCOPE})([[:space:]\"]|$)`
   return sql`EXISTS (SELECT 1 FROM ${table}
     WHERE ${table.userId} = l.subject_key
-      AND ${table.clientId} NOT IN (${DEN_MCP_FIRST_PARTY_CLIENT_ID}, ${DEN_MCP_HEADLESS_RUN_CLIENT_ID})
+      AND ${table.clientId} NOT IN (${DEN_MCP_FIRST_PARTY_CLIENT_ID}, ${DEN_MCP_HEADLESS_RUN_CLIENT_ID}, ${WORKBOT_OAUTH_CLIENT_ID})
       AND ${table.scopes} REGEXP ${mcpScope}
       AND ${inWindow(sql`${table.createdAt}`)})`
 }
@@ -101,7 +100,7 @@ export async function readLifecycleEmailReport(now: Date, rows: Rows) {
   const inOutcomeWindow: OutcomeWindow = (time) => sql`${time} > l.sent_at
     AND ${time} <= l.sent_at + INTERVAL 7 DAY AND ${time} <= ${asOf}`
   const outcomes = sql.join(Object.entries(OUTCOMES).map(([kind, outcome]) =>
-    sql`WHEN l.kind = ${kind} THEN (${outcome.matches(inOutcomeWindow, from)})`,
+    sql`WHEN l.kind = ${kind} THEN (${outcome.matches(inOutcomeWindow)})`,
   ), sql` `)
   const in7d = sql`CASE WHEN l.status = 'sent' THEN l.sent_at ELSE l.created_at END >= ${week}`
   // Restrict the leading primary-key column to known kinds. The ledger has
@@ -148,7 +147,7 @@ export async function readLifecycleEmailReport(now: Date, rows: Rows) {
     asOf: now.toISOString(),
     windows: { "7d": window(7), "30d": window(30) },
     notes: [
-      "Windows are rolling. Sent uses sent_at; failed sends and opt-outs use created_at. Opt-outs count recorded rows by scope, not unique people across scopes.",
+      "Windows are rolling. Sent uses sent_at; failed sends and opt-outs use created_at. Opt-outs count rows still recorded by scope, not opt-out events or unique people across scopes.",
       "Converted counts sent emails with a matching product event after delivery and within 7 days, observed as of this report. AwaitingFullWindow counts all sends less than 7 days old, including any that already converted. These are observed outcomes, not proof the email caused them.",
       "Third-party MCP OAuth issuance measures authorization, not tool use. Active paid plans use first paid invoice evidence when recorded, otherwise subscription creation; historical activation and deleted connector records may be missed.",
     ],

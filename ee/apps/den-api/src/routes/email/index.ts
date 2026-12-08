@@ -1,4 +1,5 @@
 import type { Hono, MiddlewareHandler } from "hono"
+import { bodyLimit } from "hono/body-limit"
 import { html } from "hono/html"
 import { describeRoute, validator } from "hono-openapi"
 import { z } from "zod"
@@ -34,8 +35,11 @@ type SignedAddress = z.infer<typeof signedAddressSchema>
 const privateEmailPage: MiddlewareHandler = async (c, next) => {
   c.header("Cache-Control", "no-store")
   c.header("Referrer-Policy", "no-referrer")
+  c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
   await next()
 }
+
+const smallEmailForm = bodyLimit({ maxSize: 4096 })
 
 function page(title: string, body: ReturnType<typeof html>) {
   return html`<!doctype html>
@@ -125,6 +129,7 @@ export function registerEmailRoutes<T extends { Variables: AuthContextVariables 
   app.get(UNSUBSCRIBE_PATH, unsubscribeRoute, publicRoute, privateEmailPage, htmlUnsubscribeQuery, async (c) => {
     const { email, token, topic } = c.req.valid("query")
     if (!validToken({ email, token })) return c.html(invalidLinkPage(), 400)
+    if (c.req.raw.method === "HEAD") return c.body(null, 200)
     await recordLifecycleUnsubscribe(email, topic)
 
     const signedQuery = new URLSearchParams({ email, token })
@@ -135,14 +140,16 @@ export function registerEmailRoutes<T extends { Variables: AuthContextVariables 
         : html`<p>You won't get OpenWork reminder or update emails anymore.</p>`}
       <p>${TRANSACTIONAL_NOTICE}</p>
       <nav>
-        ${topic ? html`<p><a href="${UNSUBSCRIBE_PATH}?${signedQuery.toString()}">Unsubscribe from all OpenWork emails instead</a></p>` : ""}
         <p><a href="${PREFERENCES_PATH}?${signedQuery.toString()}">Manage email preferences</a></p>
       </nav>`))
   })
 
-  app.post(UNSUBSCRIBE_PATH, unsubscribeRoute, publicRoute, privateEmailPage, queryValidator(unsubscribeQuerySchema), async (c) => {
+  app.post(UNSUBSCRIBE_PATH, unsubscribeRoute, publicRoute, privateEmailPage, queryValidator(unsubscribeQuerySchema), smallEmailForm, async (c) => {
     const { email, token, topic } = c.req.valid("query")
     if (!validToken({ email, token })) return c.json({ error: "invalid_unsubscribe_token" }, 400)
+    const form = await c.req.formData().catch(() => null)
+    const values = form?.getAll("List-Unsubscribe")
+    if (values?.length !== 1 || values[0] !== "One-Click") return c.json({ error: "invalid_one_click_form" }, 400)
     await recordLifecycleUnsubscribe(email, topic)
     return c.json({ ok: true })
   })
@@ -153,7 +160,7 @@ export function registerEmailRoutes<T extends { Variables: AuthContextVariables 
     return c.html(await preferencesPage(address))
   })
 
-  app.post(PREFERENCES_PATH, preferencesRoute, publicRoute, privateEmailPage, htmlPreferencesForm, async (c) => {
+  app.post(PREFERENCES_PATH, preferencesRoute, publicRoute, privateEmailPage, smallEmailForm, htmlPreferencesForm, async (c) => {
     const { email, token, topic, state } = c.req.valid("form")
     if (!validToken({ email, token })) return c.html(invalidLinkPage(), 400)
 

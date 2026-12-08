@@ -2,7 +2,7 @@ import { defineFeature } from "@openwork/features/define"
 
 export default defineFeature({
   label: "Feature recap emails",
-  description: "When a feature leaves beta, a platform admin can send each organization's admins a recap of how their own organization used it.",
+  description: "Sends eligible owners and admins a recap of their organization's use of a feature when a recap is queued in a Den API deploy.",
   category: "experience",
   added: "2026-12-07",
   since: "2026-12",

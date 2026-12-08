@@ -3,9 +3,10 @@ import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayRequestLogTable, GatewayUsageRollupTable, LifecycleEmailTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { bootDen, type Session } from "./harness.js"
+import { gatewayFixtureEnv } from "./gateway-fixture.js"
+import { bootDen, field, list, summary, text, type Session } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { usageSpikeCampaign } = await import("../../src/lifecycle-emails/campaigns/usage-spike.js")
@@ -81,14 +82,17 @@ test("one org alert goes to each verified, active owner or admin, with the three
   await org.spend("outside-window", 1000, new Date(NOW.getTime() - 9 * DAY))
   await org.spend("incomplete", 1000, anHourBefore(NOW), false)
 
-  assert.equal(await run(), 3)
+  // A budget-limited pass must not cool down other admins of this workspace.
+  assert.equal(await run(NOW, 1), 1)
+  assert.equal(await run(NOW, 1), 1)
+  assert.equal(await run(NOW, 1), 1)
   for (const person of [org.owner, admin, superAdmin]) assert.equal(sentTo(person).length, 1)
   for (const person of [member, similar, unverified, removed, setup]) assert.equal(sentTo(person).length, 0)
   const email = getLastDevEmail("usageSpike")
   assert.ok(email)
   assert.equal(email.subject, "Your AI Gateway spend jumped")
   const html = email.html.replaceAll("<!-- -->", "")
-  assert.match(html, /Spike Labs spent \$44\.00 through AI Gateway in 24 hours, up 1,367%/)
+  assert.match(html, /Spike Labs recorded \$44\.00 in estimated AI Gateway spend in 24 hours, up 1,367%/)
   assert.match(html, /average of \$3\.00 a day/)
   assert.match(html, /model-a: \$30\.00, up \$28\.00/)
   assert.match(html, /model-b: \$10\.00, up \$9\.00/)
@@ -108,6 +112,30 @@ test("one org alert goes to each verified, active owner or admin, with the three
   assert.equal(await run(third, 1), 1)
 })
 
+test("an admin denied Gateway usage cannot receive organization spend or model names", async () => {
+  const org = await organization("Restricted models")
+  const admin = await org.member("restricted admin", "admin")
+  const call = den.as(org.owner, org.organizationId)
+  const sets = await call("GET", "/v1/permissions/sets")
+  assert.equal(sets.status, 200, summary(sets))
+  const adminSet = list(field(sets.body, "sets"))
+    .find(set => field(set, "appliesTo", "kind") === "admins")
+  const setId = text(field(adminSet, "id"), "admin permission set ID")
+  const denied = await call("PUT", `/v1/permissions/sets/${setId}/permissions`, {
+    changes: [{ key: "gateway_usage.view", status: "deny" }],
+  })
+  assert.equal(denied.status, 200, summary(denied))
+  const usage = await den.as(admin, org.organizationId)("GET", "/v1/inference-providers/usage")
+  assert.equal(usage.status, 403, summary(usage))
+  await org.baseline(["private-model", "private-model", "private-model"])
+  await org.spend("private-model", 75)
+  assert.equal(await run(), 1)
+  assert.equal(sentTo(admin).length, 0)
+  const email = getLastDevEmail("usageSpike")
+  assert.equal(email?.to, org.owner.email)
+  assert.match(email?.html ?? "", /private-model/)
+})
+
 test("no alert below either threshold or with fewer than three baseline spend days", async () => {
   const small = await organization("Below floor")
   await small.baseline(["model-a", "model-a", "model-a"], 0.1)
@@ -121,6 +149,20 @@ test("no alert below either threshold or with fewer than three baseline spend da
 
   assert.equal(await run(), 0)
   for (const org of [small, steady, sparse]) assert.equal(sentTo(org.owner).length, 0)
+})
+
+test("a page of ineligible high-spend workspaces does not starve later workspaces", async () => {
+  for (const suffix of ["A", "B", "C", "D"]) {
+    const off = await organization(`Disabled high spend ${suffix}`, { enabled: false })
+    await off.baseline(["model", "model", "model"])
+    await off.spend("model", 1_000)
+  }
+  const due = await organization("Next page")
+  await due.baseline(["model", "model", "model"])
+  await due.spend("model", 75)
+  assert.equal(await run(NOW, 1), 0)
+  assert.equal(await run(NOW, 1), 1)
+  assert.equal(sentTo(due.owner).length, 1)
 })
 
 test("feature-off, topic opt-out, onboarding, and the two-day cap suppress delivery", async () => {

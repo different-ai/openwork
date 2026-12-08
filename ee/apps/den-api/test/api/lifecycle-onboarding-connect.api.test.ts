@@ -73,7 +73,7 @@ test("sends at 24 hours, even with a pending app sign-in or first-party MCP toke
   const email = getLastDevEmail("onboardingConnect")
   assert.equal(email?.to, candidate.person.email)
   assert.equal(email?.subject, "Connect an app to OpenWork")
-  assert.ok(email.html.includes(new URL("/dashboard/library/connectors/new", env.betterAuthUrl).href))
+  assert.ok(email.html.includes(`${env.betterAuthUrl}/dashboard/library?show=connectors&amp;workbotOrganizationId=${candidate.organizationId}`))
   assert.match(email.html, /Slack, Gmail, or Linear/)
   assert.ok(email.html.includes(`claude mcp add --transport http openwork ${env.apiPublicUrl}/mcp/agent`))
   assert.ok(email.html.includes("https://openworklabs.com/docs/start-here/connect-openwork-mcp"))
@@ -90,6 +90,14 @@ test("ignores signups outside the window, unverified email and events that are n
   await task(notActivated, { session_id: null })
   await task(notActivated, { source: "agent" })
   await task(notActivated, { event_timestamp: ago(4 * DAY_MS) })
+  await task(notActivated, { org_id: createDenTypeId("organization") })
+  const removed = await fixture("Task from former workspace")
+  await task(removed)
+  await db.update(MemberTable).set({ removedAt: now }).where(eq(MemberTable.id, removed.memberId))
+  await den.createOrg(removed.person, "Current workspace")
+  const pending = await fixture("Pending membership")
+  await task(pending)
+  await db.update(MemberTable).set({ joinedAt: null }).where(eq(MemberTable.id, pending.memberId))
   assert.equal(await run(), 0)
 })
 
@@ -115,6 +123,13 @@ test("skips people who already connected an app or authorized a third-party MCP 
     id: createDenTypeId("oauthRefreshToken"), userId: gateway.userId, clientId: "test-third-party-client",
     token: "refresh-test-token", scopes: JSON.stringify(["openid", "mcp:write"]), expiresAt: new Date(now.getTime() + DAY_MS),
   })
+  // Losing access to the former workspace does not mean they never learned how to connect.
+  const current = await den.createOrg(signedIn.person, "Current signed-in workspace")
+  await db.update(MemberTable).set({ removedAt: now }).where(eq(MemberTable.id, signedIn.memberId))
+  const memberId = normalizeDenTypeId("member", current.owner.memberId)
+  await db.update(MemberTable).set({ joinedAt: ago(2 * DAY_MS) }).where(eq(MemberTable.id, memberId))
+  assert.equal((await den.setFeature(current.orgId, "onboardingEmails", true)).status, 200)
+  await task({ memberId, organizationId: normalizeDenTypeId("organization", current.orgId) })
   assert.equal(await run(), 0)
 })
 
@@ -158,4 +173,15 @@ test("a full flag-off page does not block later candidates when the budget is sm
   assert.equal(await run(now, 1), 1)
   assert.equal(sentTo(eligible.person.email), 1)
   assert.equal(sentTo(off.person.email), 0)
+})
+
+test("an already delivered later step does not send the owner backwards in that workspace", async () => {
+  const candidate = await fixture("Missed the connect window")
+  await task(candidate)
+  await db.insert(LifecycleEmailTable).values({
+    kind: LIFECYCLE_EMAIL_KINDS.teamNudge, subjectKey: candidate.organizationId,
+    recipient: candidate.person.email, status: "sent", createdAt: ago(3 * DAY_MS), sentAt: ago(3 * DAY_MS),
+  })
+  await run()
+  assert.equal(sentTo(candidate.person.email), 0)
 })
