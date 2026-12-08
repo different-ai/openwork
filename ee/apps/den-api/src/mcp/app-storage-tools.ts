@@ -20,7 +20,6 @@ import { db } from "../db.js"
 import { env } from "../env.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { getMcpAppStorageHosts } from "../mcp-app-storage/index.js"
-import { eligibleForWorkerdPlacement } from "../mcp-app-storage/eligibility.js"
 import { claimMcpAppStorage, readMcpAppStorageRecord, recordMcpAppStorageUsage } from "../mcp-app-storage/registry.js"
 import { McpAppStorageError, readMcpAppStorage, writeMcpAppStorage, type McpAppStorageAccess } from "../mcp-app-storage/service.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
@@ -153,8 +152,7 @@ export function bindMcpAppStorage(input: {
       storage: input.storage,
       actor: await (actor ??= memberName(input.memberId).then((name) => ({ memberId: input.memberId, name }))),
       backend: hosts.primary,
-      workerd: hosts.workerd,
-      workerdEligible: eligibleForWorkerdPlacement,
+      legacyCelld: hosts.legacyCelld,
       limits: { maxRows: env.artifactStorage.maxRows, maxBytes: env.artifactStorage.maxBytes },
       registry: { read: readMcpAppStorageRecord, claim: claimMcpAppStorage, record: recordMcpAppStorageUsage },
     }),
