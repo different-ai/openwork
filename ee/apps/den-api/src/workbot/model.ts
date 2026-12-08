@@ -67,12 +67,14 @@ export async function organizationCloudModelSelection(actor: CloudModelActor, fa
   return chosen ?? fallback ?? (await cloudAgentGatewayCatalog(actor)).defaultModel
 }
 
-export async function organizationCloudModel(actor: CloudModelActor, fallback: string | null = null): Promise<string | null> {
-  const catalog = await cloudAgentGatewayCatalog(actor)
-  const chosen = await readActorDefaultModel(actor)
-  const model = chosen ?? fallback ?? catalog.defaultModel
-  if (!model || !catalog.models.some((entry) => entry.id === model)) throw new Error("cloud_model_unavailable")
-  return model
+export async function selectCloudDefaultModel(actor: CloudModelActor, gatewayDefault: string): Promise<{
+  model: string
+  source: "organization" | "team" | "gateway"
+}> {
+  const settings = await resolveMemberWorkbotSettings(actor)
+  return settings.model === null
+    ? { model: gatewayDefault, source: "gateway" }
+    : { model: settings.model, source: settings.modelFrom.kind }
 }
 
 export function servableModel(chosen: string | null, catalog: HeadlessModelCatalog | null): string | null {

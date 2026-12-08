@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { after, test, type TestContext } from "node:test"
 import { createHeadlessRunnerClient } from "@openwork-ee/headless-protocol"
+import { AUTOMATION_CLOUD_DEFAULT_MODEL } from "@openwork/types/automations"
 import type { CloudAgentExecutorInput } from "../src/automations/cloud-agent-executor.js"
+import type { HeadlessAgentExecutorDeps } from "../src/automations/headless-agent-executor.js"
 
 import { bootDen } from "./api/harness.js"
 
@@ -9,10 +11,11 @@ const den = await bootDen()
 after(() => den.close())
 await den.signUp("Executor fixture")
 const { executeHeadlessAgent } = await import("../src/automations/headless-agent-executor.js")
+const { CloudAgentGatewayAccessError } = await import("../src/workbot/gateway-model.js")
 const HOUR = 3_600_000
 const messageIds: string[] = []
 
-function fixture(t: TestContext, ticks: number[], statuses: string[]) {
+function fixture(t: TestContext, ticks: number[], statuses: string[], turnError: string | null = null) {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   let aborted = 0
   let polls = 0
@@ -37,7 +40,7 @@ function fixture(t: TestContext, ticks: number[], statuses: string[]) {
       }
       if (url.pathname.endsWith("/abort")) { aborted += 1; return Response.json({ accepted: true }) }
       const status = aborted ? "aborted" : statuses[polls++] ?? "running"
-      return Response.json({ turns: [{ messageId, status, model: "fixture", error: null }], messages: [], finalAssistantText: "Completed.", status: "idle" })
+      return Response.json({ turns: [{ messageId, status, model: "fixture", error: turnError }], messages: [], finalAssistantText: "Completed.", status: "idle" })
     },
   })
   const input: CloudAgentExecutorInput = {
@@ -46,11 +49,12 @@ function fixture(t: TestContext, ticks: number[], statuses: string[]) {
     maximumRuntimeMs: HOUR, previousReceipt: null, signal: new AbortController().signal, onAdmitted: async () => {},
   }
   let sleeps = 0
-  const run = () => executeHeadlessAgent(input, {
+  const run = (overrides?: Partial<HeadlessAgentExecutorDeps>) => executeHeadlessAgent(input, {
     client, ownerUserId: async () => "usr_fixture", stillHeadless: async () => true,
-    cloudModel: async () => "fixture", gatewayCatalog: async () => ({ defaultModel: "fixture", models: [{ id: "fixture", name: "Fixture", provider: "fixture" }], verified: true }),
+    gatewayCatalog: async () => ({ defaultModel: "fixture", models: [{ id: "fixture", name: "Fixture", provider: "fixture" }], verified: true }),
     stepTurns: async () => true, pollIntervalMs: 1,
     sleep: async (_ms, signal) => { t.mock.timers.tick(ticks[sleeps++] ?? HOUR); signal.throwIfAborted() },
+    ...overrides,
   })
   return { run, input, ttls, aborted: () => aborted, sleeps: () => sleeps, mints: () => mints }
 }
@@ -86,4 +90,50 @@ test("the existing 15-minute budget is still enforced when no one changes it", a
   if (result.ok) throw new Error("Expected the saved deadline")
   assert.equal(result.code, "execution_timed_out")
   assert.equal(runtime.aborted(), 1)
+})
+
+test("a failed or unverified catalog lookup can retry without asking the owner to change models", async (t) => {
+  const runtime = fixture(t, [], [])
+  runtime.input.action.model = AUTOMATION_CLOUD_DEFAULT_MODEL
+  const rejectedLookup = async () => { throw new Error("synthetic catalog failure") }
+  for (const gatewayCatalog of [rejectedLookup, async () => ({ defaultModel: "fixture", models: [], verified: false })]) {
+    const result = await runtime.run({
+      gatewayCatalog,
+      cloudDefaultModel: async () => ({ model: "fixture", source: "organization" }),
+    })
+    assert.deepEqual(result, {
+      ok: false,
+      status: "failed",
+      code: "execution_failed",
+      message: "OpenWork couldn't check cloud model availability. Try again in a moment.",
+      retryable: true,
+    })
+  }
+  assert.equal(runtime.mints(), 0)
+})
+
+test("a provider outage after selecting the default remains retryable", async (t) => {
+  const runtime = fixture(t, [1], ["failed"], "model_http_503")
+  runtime.input.action.model = AUTOMATION_CLOUD_DEFAULT_MODEL
+  const result = await runtime.run({ cloudDefaultModel: async () => ({ model: "fixture", source: "organization" }) })
+  assert.equal(result.ok, false)
+  if (result.ok) throw new Error("Expected a provider outage")
+  assert.equal(result.code, "execution_failed")
+  assert.match(result.message, /cloud model was briefly unavailable/i)
+  assert.equal(result.retryable, true)
+  assert.equal(result.needsAttention, undefined)
+  assert.equal(runtime.mints(), 1, "the assigned default made it through to execution")
+})
+
+test("a deployment without AI Gateway needs setup, not a retry", async (t) => {
+  const runtime = fixture(t, [], [])
+  runtime.input.action.model = AUTOMATION_CLOUD_DEFAULT_MODEL
+  const result = await runtime.run({ gatewayCatalog: async () => { throw new CloudAgentGatewayAccessError("gateway_not_configured") } })
+  assert.equal(result.ok, false)
+  if (result.ok) throw new Error("Expected missing deployment setup")
+  assert.equal(result.code, "execution_runtime_unavailable")
+  assert.match(result.message, /AI Gateway is not configured for this deployment/)
+  assert.equal(result.retryable, false)
+  assert.equal(result.needsAttention, true)
+  assert.equal(runtime.mints(), 0)
 })

@@ -163,7 +163,6 @@ test("cloudCoding + personalAgents gates Cloud coding on personal agents while k
     {
       client: fakeRunnerClient,
       stillHeadless: async () => true,
-      cloudModel: async () => "fixture-model",
       gatewayCatalog: async () => ({ defaultModel: "fixture-model", models: [{ id: "fixture-model", name: "Fixture", provider: "fixture" }], verified: true }),
       stepTurns: async () => false,
       sleep: async () => {},
