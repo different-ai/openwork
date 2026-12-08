@@ -69,21 +69,6 @@ export function isClaimReminderDue(input: { createdAt: Date; expiresAt: Date; no
   return age >= CLAIM_REMINDER_MIN_AGE_MS && remaining >= CLAIM_REMINDER_MIN_REMAINING_MS
 }
 
-export function isTeamNudgeDue(input: {
-  organizationCreatedAt: Date
-  now: Date
-  activeMemberCount: number
-  invitationCount: number
-}): boolean {
-  const age = input.now.getTime() - input.organizationCreatedAt.getTime()
-  return (
-    age >= TEAM_NUDGE_MIN_AGE_MS
-    && age <= TEAM_NUDGE_MAX_AGE_MS
-    && input.activeMemberCount === 1
-    && input.invitationCount === 0
-  )
-}
-
 export function normalizeEmailAddress(email: string): string {
   return email.trim().toLowerCase()
 }

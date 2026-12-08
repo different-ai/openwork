@@ -28,6 +28,7 @@ import { assertReadOnlySql, isDatabaseTimeLimitError, withDatabaseTimeLimit } fr
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { normalizeRuleValue, readWorkspaceLimitSettings, removeWorkspaceLimitRule, setWorkspaceLimitRule } from "../workspace-create-limit.js"
 import { buildRetentionCohorts } from "../admin-metrics/definitions.js"
+import { readLifecycleEmailReport } from "../admin-metrics/lifecycle-email-report.js"
 import { readTaskUserWindows } from "../admin-metrics/metrics.js"
 import { normalizeRows } from "../admin-metrics/sql.js"
 
@@ -706,6 +707,21 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
       run(async () => {
         if (!admin) throw new Error("Workbot adoption reports require an authenticated platform admin.")
         return readWorkbotAdoptionReport(input, rows)
+      }),
+  )
+
+  server.registerTool(
+    "den_lifecycle_emails",
+    {
+      description:
+        "Platform-admin read-only lifecycle email report: sent, failed, and observed product outcomes within 7 days of delivery by campaign, plus global and per-topic opt-outs. Returns rolling 7- and 30-day totals without recipient data, opens, or clicks.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async () =>
+      run(async () => {
+        if (!admin) throw new Error("Lifecycle email reports require an authenticated platform admin.")
+        return readLifecycleEmailReport(new Date(), rows)
       }),
   )
 

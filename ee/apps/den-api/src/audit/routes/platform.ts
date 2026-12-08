@@ -121,6 +121,8 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   platform("GET", "/v1/auth/device/:userCode", "auth.device_code.lookup", "platform.auth", "device_code", null, ":userCode is the device-flow verification code (a short-lived secret) and is deliberately not used as the resource id."),
   platform("GET", "/v1/email/unsubscribe", "email_preference.unsubscribe_link", "platform.user", "email_preference", null, "HMAC token link; performs the unsubscribe (not a read). User-level."),
   platform("POST", "/v1/email/unsubscribe", "email_preference.unsubscribe", "platform.user", "email_preference", null, "HMAC token; user-level."),
+  readOnly("/v1/email/preferences", "email_preference.read", "platform.user", "email_preference", null, "HMAC token; reads preferences for the signed address. Neither the token nor the address is recorded."),
+  platform("POST", "/v1/email/preferences", "email_preference.update", "platform.user", "email_preference", null, "HMAC token; sets a topic or global preference for the signed address. Neither the token nor the address is recorded."),
   platform("GET", "/v1/dev/emails", "dev_email.list", "platform.dev", "dev_email", null, "devMode only (404 otherwise); exposes OTP codes and links."),
   platform("GET", "/v1/dev/emails/last", "dev_email.last.read", "platform.dev", "dev_email", null, "devMode only (404 otherwise)."),
 

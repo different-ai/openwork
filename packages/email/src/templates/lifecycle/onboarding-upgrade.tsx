@@ -1,22 +1,32 @@
 import React from "react"
-import { Heading, Link, Text } from "@react-email/components"
+import { Button, Link, Text } from "@react-email/components"
 import { ReminderLayout, reminderStyles as styles } from "../lifecycle-reminders.js"
 
-// Placeholder copy until the campaign is implemented.
 export type OnboardingUpgradeEmailProps = {
+  organizationName: string
+  taskUsers: number
+  billingLink: string
   unsubscribeLink: string
 }
 
-export const onboardingUpgradeSubject = (_props: OnboardingUpgradeEmailProps) => "OpenWork"
+export const onboardingUpgradeSubject = ({ organizationName }: OnboardingUpgradeEmailProps) => `The Team plan for ${organizationName}`
 
-export function OnboardingUpgradeEmail({ unsubscribeLink }: OnboardingUpgradeEmailProps) {
+export function OnboardingUpgradeEmail({ organizationName, taskUsers, billingLink, unsubscribeLink }: OnboardingUpgradeEmailProps) {
+  const activity = `${taskUsers} people in ${organizationName} ran tasks in OpenWork in the last two weeks.`
   return (
     <ReminderLayout
-      preview="OpenWork"
-      footer={<><Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe</Link></>}
+      preview={activity}
+      footer={
+        <>
+          You received this because you own {organizationName} in OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from onboarding emails</Link>
+        </>
+      }
     >
-      <Heading style={styles.heading}>OpenWork</Heading>
-      <Text style={styles.text}>OpenWork</Text>
+      <Text style={styles.text}>{activity}</Text>
+      <Text style={styles.text}>
+        If you need to invite more people or schedule tasks to run in the cloud, the Team plan adds both for $10 per person per month.
+      </Text>
+      <Button href={billingLink} style={styles.button}>View Team in Billing</Button>
     </ReminderLayout>
   )
 }

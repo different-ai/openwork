@@ -1,15 +1,17 @@
 import { createHash, randomBytes } from "node:crypto"
-import { and, eq, gte, isNotNull, isNull, lte, notExists, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, gte, inArray, isNotNull, isNull, lte, notExists, sql } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
   InvitationTable,
   LifecycleEmailTable,
   MemberTable,
   OrganizationTable,
+  TelemetryEventTable,
   WorkspaceBootstrapTable,
   WorkspaceClaimTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils"
+import { TASK_EVENT } from "../admin-metrics/sql.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
@@ -17,17 +19,25 @@ import { captureException } from "../observability/runtime.js"
 import { claimUrl } from "../routes/bootstrap/index.js"
 import { sendEmail } from "../utils/email/send-email.js"
 import { runLifecycleCampaigns } from "./campaigns/index.js"
-import { emailDeliveryConfigured, lifecycleUnsubscribeUrl, notUnsubscribed, reserveLifecycleEmail, settleLifecycleEmail } from "./ledger.js"
+import {
+  emailDeliveryConfigured,
+  isLifecycleUnsubscribed,
+  lifecycleUnsubscribeUrl,
+  notUnsubscribed,
+  recentlyEmailed,
+  reserveLifecycleEmail,
+  settleLifecycleEmail,
+} from "./ledger.js"
 import {
   CLAIM_REMINDER_MIN_AGE_MS,
   CLAIM_REMINDER_MIN_REMAINING_MS,
   formatExpiryLabel,
   isClaimReminderDue,
-  isTeamNudgeDue,
   LIFECYCLE_EMAIL_KINDS,
   normalizeEmailAddress,
   TEAM_NUDGE_MAX_AGE_MS,
   TEAM_NUDGE_MIN_AGE_MS,
+  unsubscribeKindFor,
 } from "./policy.js"
 
 export {
@@ -119,16 +129,14 @@ async function sendClaimReminders(now: Date) {
   return sent
 }
 
-async function sendTeamNudges(now: Date) {
+export async function sendTeamNudges(now: Date) {
   const kind = LIFECYCLE_EMAIL_KINDS.teamNudge
+  const topic = "onboarding"
   const rows = await db
     .select({
       organizationId: OrganizationTable.id,
       organizationName: OrganizationTable.name,
-      organizationCreatedAt: OrganizationTable.createdAt,
       ownerEmail: AuthUserTable.email,
-      activeMemberCount: sql<number>`(select count(*) from ${MemberTable} as m where m.organization_id = ${OrganizationTable.id} and m.removed_at is null and m.is_setup_agent = false and m.user_id is not null)`,
-      invitationCount: sql<number>`(select count(*) from ${InvitationTable} as i where i.organization_id = ${OrganizationTable.id})`,
     })
     .from(OrganizationTable)
     .innerJoin(MemberTable, and(
@@ -145,8 +153,25 @@ async function sendTeamNudges(now: Date) {
         eq(WorkspaceBootstrapTable.organizationId, OrganizationTable.id),
         eq(WorkspaceBootstrapTable.status, "provisional"),
       ))),
+      sql`exists (
+        select 1 from ${TelemetryEventTable} as t
+        where t.member_id = ${MemberTable.id}
+          and t.org_id = ${OrganizationTable.id}
+          and t.event_timestamp >= ${MemberTable.joinedAt}
+          and t.event_timestamp <= ${sql.param(now, TelemetryEventTable.event_timestamp)}
+          and ${TASK_EVENT}
+      )`,
+      sql`not exists (
+        select 1 from ${MemberTable} as m
+        where m.organization_id = ${OrganizationTable.id} and m.id <> ${MemberTable.id}
+          and m.removed_at is null and m.is_setup_agent = false and m.user_id is not null
+      )`,
+      notExists(db.select({ one: sql`1` }).from(InvitationTable).where(eq(InvitationTable.organizationId, OrganizationTable.id))),
       notYetSent(kind, OrganizationTable.id),
-      notUnsubscribed(AuthUserTable.email),
+      notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+        inArray(LifecycleEmailTable.kind, [unsubscribeKindFor(), unsubscribeKindFor(topic)]),
+        eq(LifecycleEmailTable.subjectKey, sql`lower(trim(${AuthUserTable.email}))`),
+      ))),
     ))
     .limit(BATCH_SIZE)
 
@@ -154,17 +179,11 @@ async function sendTeamNudges(now: Date) {
   let sent = 0
   for (const row of rows) {
     const email = normalizeEmailAddress(row.ownerEmail)
-    const due = isTeamNudgeDue({
-      organizationCreatedAt: row.organizationCreatedAt,
-      now,
-      activeMemberCount: Number(row.activeMemberCount),
-      invitationCount: Number(row.invitationCount),
-    })
-    if (!email || !due) continue
+    if (!email || await isLifecycleUnsubscribed(email, topic) || await recentlyEmailed(email, now)) continue
     if (!(await reserveLifecycleEmail(kind, row.organizationId, email))) continue
 
     try {
-      const unsubscribeLink = lifecycleUnsubscribeUrl(email)
+      const unsubscribeLink = lifecycleUnsubscribeUrl(email, topic)
       await sendEmail({
         to: email,
         template: "teamNudge",
