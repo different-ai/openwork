@@ -5,6 +5,7 @@ export const AWS_SSO_SCOPE = "sso:account:access"
 export const AWS_SSO_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 const REQUEST_TIMEOUT_MS = 15_000
 const tokenMaterial = /^[\x21-\x7e]+$/
+const userCodePattern = /^[A-Za-z0-9-]{1,64}$/
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
 
@@ -127,15 +128,20 @@ export type AwsSsoDeviceAuthorization = {
 export function isAwsSsoVerificationUrl(value: string): boolean {
   try {
     const url = new URL(value)
-    return url.protocol === "https:" && !url.username && !url.password && !url.port && !url.hash
-      && /(?:^|\.)(?:amazonaws\.com|awsapps\.com|app\.aws|aws\.amazon\.com)$/i.test(url.hostname)
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return false
+    if (!url.hash) return /(?:^|\.)(?:amazonaws\.com|awsapps\.com|app\.aws|aws\.amazon\.com)$/i.test(url.hostname)
+
+    const accessPortalDeviceRoute = "#/device?user_code="
+    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.awsapps\.com$/.test(url.hostname)
+      && url.pathname === "/start/" && !url.search
+      && url.hash.startsWith(accessPortalDeviceRoute) && userCodePattern.test(url.hash.slice(accessPortalDeviceRoute.length))
   } catch { return false }
 }
 
 export async function startAwsSsoDeviceAuthorization(input: { region: string; client: AwsSsoClient; startUrl: string; fetchImpl: FetchLike; signal?: AbortSignal }): Promise<AwsSsoDeviceAuthorization> {
   const body = await oidc(input.fetchImpl, input.region, "/device_authorization", { clientId: input.client.clientId, clientSecret: input.client.clientSecret, startUrl: input.startUrl }, input.signal)
   const deviceCode = readToken(body.deviceCode)
-  const userCode = typeof body.userCode === "string" && /^[A-Za-z0-9-]{1,64}$/.test(body.userCode) ? body.userCode : null
+  const userCode = typeof body.userCode === "string" && userCodePattern.test(body.userCode) ? body.userCode : null
   const verificationUri = typeof body.verificationUri === "string" && isAwsSsoVerificationUrl(body.verificationUri) ? body.verificationUri : null
   const complete = typeof body.verificationUriComplete === "string" && isAwsSsoVerificationUrl(body.verificationUriComplete) ? body.verificationUriComplete : verificationUri
   const expiresIn = readPositiveInt(body.expiresIn)
