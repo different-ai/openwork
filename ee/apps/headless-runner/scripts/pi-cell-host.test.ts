@@ -108,7 +108,7 @@ test("the runtime uses the Pi wake job only when work has a time, and includes t
   const store = new Store(nodeSqlite(":memory:"))
   t.after(() => store.close())
   const config = loadConfig({
-    HEADLESS_PI_ENGINE: "on", HEADLESS_API_TOKEN: "r".repeat(32), HEADLESS_FILES: "off",
+    HEADLESS_API_TOKEN: "r".repeat(32), HEADLESS_FILES: "off",
     HEADLESS_MODEL_PROTOCOL: "openai", HEADLESS_MODEL_BASE_URL: "http://127.0.0.1:44599", HEADLESS_MODEL: "test-model",
     HEADLESS_DEN_API_URL: "http://127.0.0.1:44599", HEADLESS_DEN_CALLBACK_TOKEN: "c".repeat(32), HEADLESS_GRANT_KEY: "g".repeat(32),
   })

@@ -41,16 +41,22 @@ test("putSession sends and reports the requested engine", async () => {
   assert.deepEqual(bodies, [durableBody])
 })
 
-for (const body of [{ error: "engine_unavailable" }, { error: "invalid_request", issues: [{ code: "unrecognized_keys", keys: ["engine"], path: [] }] }]) {
-  test(`putSession retries once without the engine after 400 ${body.error}`, async () => {
-    const { client, bodies } = fixture([{ status: 400, body }, { status: 201, body: saved }])
-    assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: true, value: { id, created: true } })
-    assert.deepEqual(bodies, [durableBody, classicBody])
-  })
-}
+const olderRunnerRefusal = { error: "invalid_request", issues: [{ code: "unrecognized_keys", keys: ["engine"], path: [] }] }
+
+test("putSession retries once when an older runner does not recognize the engine field", async () => {
+  const { client, bodies } = fixture([{ status: 400, body: olderRunnerRefusal }, { status: 201, body: saved }])
+  assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: true, value: { id, created: true } })
+  assert.deepEqual(bodies, [durableBody, classicBody])
+})
+
+test("putSession retries once when a runner from the first engine release has its engine setting off", async () => {
+  const { client, bodies } = fixture([{ status: 400, body: { error: "engine_unavailable" } }, { status: 201, body: saved }])
+  assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: true, value: { id, created: true } })
+  assert.deepEqual(bodies, [durableBody, classicBody])
+})
 
 test("putSession returns a failed retry without trying again", async () => {
-  const { client, bodies } = fixture([{ status: 400, body: { error: "engine_unavailable" } }, { status: 400, body: { error: "invalid_request" } }])
+  const { client, bodies } = fixture([{ status: 400, body: olderRunnerRefusal }, { status: 400, body: { error: "invalid_request" } }])
   assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: false, status: 400, error: "invalid_request" })
   assert.deepEqual(bodies, [durableBody, classicBody])
 })
@@ -59,7 +65,8 @@ test("putSession does not retry unrelated errors or a request without the engine
   for (const response of [
     { status: 400, body: { error: "invalid_session_id" }, error: "invalid_session_id" },
     { status: 400, body: {}, error: "headless_agent_chat_unavailable" },
-    { status: 503, body: { error: "engine_unavailable" }, error: "engine_unavailable" },
+    { status: 400, body: { error: "engine_requires_agent_chat" }, error: "engine_requires_agent_chat" },
+    { status: 500, body: { error: "internal_error" }, error: "internal_error" },
   ]) {
     const { client, bodies } = fixture([response])
     assert.deepEqual(await client.putSession(id, { ...chat, engine: "pi-durable" }), { ok: false, status: response.status, error: response.error })

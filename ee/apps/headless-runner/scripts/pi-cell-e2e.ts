@@ -22,7 +22,7 @@ mkdirSync(root, { recursive: true })
 const output = mkdtempSync(join(root, `${runtime}-`))
 const project = join(output, "project")
 const runtimeLog = join(output, "runtime.log")
-const port = runtime === "wrangler" ? 44510 : 44520
+const port = z.coerce.number().int().min(1024).max(65531).parse(process.env.PI_CELL_PORT_BASE ?? (runtime === "wrangler" ? 44510 : 44520))
 const origin = `http://127.0.0.1:${port}`
 const mockOrigin = `http://127.0.0.1:${port + 1}`
 const apiToken = `test_api_${randomBytes(24).toString("hex")}`
@@ -70,19 +70,24 @@ function patchWranglerBuiltinRequire(path: string) {
 
 function bundle() {
   const settings = {
-    HEADLESS_API_TOKEN: apiToken, HEADLESS_PI_ENGINE: "on", HEADLESS_FILES: "off",
+    HEADLESS_API_TOKEN: apiToken, HEADLESS_FILES: "off",
     HEADLESS_MCP_URL: `${mockOrigin}/mcp/agent`,
     HEADLESS_DEN_API_URL: mockOrigin, HEADLESS_DEN_CALLBACK_TOKEN: callbackToken, HEADLESS_GRANT_KEY: grantKey,
     HEADLESS_MODEL_PROTOCOL: "openai", HEADLESS_MODEL_BASE_URL: `${mockOrigin}/v1`, HEADLESS_MODEL: "test-model", HEADLESS_MODEL_API_KEY: modelKey,
   }
-  for (const flag of ["off", "on"]) {
-    const dest = flag === "on" ? project : join(output, "engine-off")
-    const vars = join(output, `vars-${flag}.json`)
-    writeFileSync(vars, JSON.stringify({ ...settings, ...(flag === "off" ? { HEADLESS_PI_ENGINE: undefined } : {}) }), { mode: 0o600 })
-    execFileSync("pnpm", ["exec", "tsx", "scripts/celld-bundle.ts", dest, vars], { cwd: runner, stdio: "inherit" })
-    const bundle = readFileSync(join(dest, "index.js"))
-    print(`bundle engine=${flag} raw=${bundle.length} gzip=${gzipSync(bundle).length}`)
+  const vars = join(output, "vars.json")
+  writeFileSync(vars, JSON.stringify(settings), { mode: 0o600 })
+  execFileSync("pnpm", ["exec", "tsx", "scripts/celld-bundle.ts", project, vars], { cwd: runner, stdio: "inherit" })
+  const bundle = readFileSync(join(project, "index.js"))
+  print(`cell bundle raw=${bundle.length} gzip=${gzipSync(bundle).length}`)
+  const source = bundle.toString()
+  for (const name of ["engine", "pi_host", "harness", "models", "compaction", "cloudflare"]) {
+    assert.ok(source.includes(`var init_${name} = __esm(`), `${name} has a lazy initializer`)
+    assert.ok(!source.includes(`\ninit_${name}()`), `${name} is not initialized at the top level`)
   }
+  assert.match(source, /\.then\(\(\) => \(init_engine\(\), engine_exports\)\)/)
+  assert.match(source, /\.then\(\(\) => \(init_pi_host\(\), pi_host_exports\)\)/)
+  print("bundle check: engine and cell storage are initialized only by dynamic import")
   if (runtime === "wrangler") {
     patchWranglerMcpRedirect(join(project, "index.js"))
     patchWranglerBuiltinRequire(join(project, "index.js"))
@@ -101,8 +106,9 @@ function withOverrides(target, overrides) {
 }
 export class HeadlessCell extends ProductCell {
   constructor(ctx, env) {
-    const fault = { armed: false }
+    const fault = { armed: false, alarmClears: 0 }
     const storage = withOverrides(ctx.storage, {
+      deleteAlarm: () => { fault.alarmClears += 1; return ctx.storage.deleteAlarm() },
       transaction: callback => ctx.storage.transaction(async (...args) => {
         const reject = fault.armed
         fault.armed = false
@@ -127,7 +133,7 @@ export class HeadlessCell extends ProductCell {
       return new Response(null, { status: 204 })
     }
     const objects = this.testStorage.sql.exec("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table','index') ORDER BY name").toArray()
-    return Response.json({ objects, alarm: await this.testStorage.getAlarm(), instance: this.testInstance })
+    return Response.json({ objects, alarm: await this.testStorage.getAlarm(), instance: this.testInstance, piLoaded: Boolean(this.piStorageQueue), alarmClears: this.testFault.alarmClears })
   }
 }
 export default {
@@ -311,7 +317,7 @@ const viewSchema = z.object({
   turns: z.array(z.object({ messageId: z.string(), status: z.string(), error: z.string().nullable() })),
   messages: z.array(z.object({ role: z.string(), messageId: z.string(), text: z.string().optional(), output: z.string().optional(), toolCalls: z.array(z.object({ name: z.string() })).optional() })),
 })
-const inspectSchema = z.object({ alarm: z.number().nullable(), instance: z.string(), objects: z.array(z.object({ type: z.string(), name: z.string(), tbl_name: z.string() })) })
+const inspectSchema = z.object({ piLoaded: z.boolean(), alarmClears: z.number(), alarm: z.number().nullable(), instance: z.string(), objects: z.array(z.object({ type: z.string(), name: z.string(), tbl_name: z.string() })) })
 const dedicated = () => `hs_c_${randomBytes(16).toString("hex")}`
 const legacy = () => `hs_pi_${randomBytes(12).toString("hex")}`
 const sessionPath = (id: string) => `/v1/sessions/${id}`
@@ -383,8 +389,9 @@ async function main() {
   const normal = dedicated()
   await step("Pi turn, tool transcript, heartbeat, and ordered follow-up", async () => {
     await create(normal)
-    await idle(normal)
+    assert.equal((await idle(normal)).piLoaded, false)
     await send(normal, "first")
+    assert.equal((await inspect(normal)).piLoaded, true)
     await eventually("held first tool", () => heldTools.has("first"))
     const alarm = (await inspect(normal)).alarm
     assert.ok(alarm !== null && alarm > Date.now() && alarm <= Date.now() + 10_500, "heartbeat must be armed during the tool call")
@@ -410,8 +417,11 @@ async function main() {
     const result = await completed(id, "default")
     assert.equal(result.session.engine, undefined)
     assert.equal(result.finalAssistantText, "Answer default.")
-    assert.deepEqual((await idle(id)).objects.filter(object => object.name.startsWith("pi_")), [])
-    return "completed in another cell with no engine option or Pi tables"
+    const cold = await inspect(id)
+    assert.equal(cold.piLoaded, false)
+    assert.equal(cold.alarmClears, 0)
+    assert.deepEqual(cold.objects.filter(object => object.name.startsWith("pi_")), [])
+    return "completed in another cell with no Pi evaluation, tables or alarm clearing"
   })
   await step("Pi deadline", async () => {
     const id = dedicated()

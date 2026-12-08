@@ -2,22 +2,17 @@ import { serve } from "@hono/node-server"
 import { loadConfig } from "./config.js"
 import { Store } from "./store.js"
 import { nodeSqlite } from "./node-sqlite.js"
-import { createRuntime, type EngineFactory } from "./runtime.js"
+import { createRuntime } from "./runtime.js"
+import { LazyEngine } from "./pi/lazy.js"
 
 const SELF_RESUME_INTERVAL_MS = 60_000
 const BACKGROUND_INTERVAL_MS = 5_000
 
-function nodeEngineFactory(enabled: boolean, dbPath: string): EngineFactory | undefined {
-  if (!enabled) return undefined
-  return async (options) => {
-    const [{ PiEngine }, { nodePiStorageHost }] = await Promise.all([import("./pi/engine.js"), import("./pi/node-host.js")])
-    return new PiEngine({ ...options, host: nodePiStorageHost(dbPath) })
-  }
-}
-
 const config = loadConfig()
 const store = new Store(nodeSqlite(config.dbPath))
-const { app, shutdown, recovered, steps, blobKind, computer, selfResume, background } = await createRuntime(config, store, undefined, { createEngine: nodeEngineFactory(config.piEngine, config.dbPath) })
+const { app, shutdown, recovered, steps, blobKind, computer, selfResume, background } = await createRuntime(config, store, undefined, {
+  createEngine: (options) => new LazyEngine(options, async () => (await import("./pi/node-host.js")).nodePiStorageHost(config.dbPath)),
+})
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(
     `[headless-runner] listening on :${info.port} (${recovered} interrupted turn(s) recovered, ${steps.continued} step-mode turn(s) continued, files: ${blobKind}, computer: ${config.computer && computer ? `${config.computer.kind} ${computer.image}` : "off"}, self-resume: ${selfResume ? "on" : "off"})`,

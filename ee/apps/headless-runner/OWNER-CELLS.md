@@ -370,16 +370,18 @@ Verified against celld v0.6.2 and v0.6.3 (`crates/celld/storage.rs` `authorize_s
 
 ## The durable engine in a cell
 
-With `HEADLESS_PI_ENGINE=on` in the bundle's settings, a cell serves agent chat sessions that ask for the
-[durable engine](./README.md#durable-engine-optional). Off (the default), cells behave as before; the bundle carries
-the engine's code either way (about 9.2 MB against 8.1 MB before, 3.43 MB against 3.21 MB gzipped).
+A cell serves agent chats that ask for the [durable engine](./README.md#durable-engine-optional). The single-file
+bundle includes the engine. It is about 9.22 MB (3.43 MB gzipped), compared with 8.22 MB (3.21 MB gzipped) before the
+engine was added. The cell only evaluates it and starts its storage queue when it has durable work. Until then it
+uses the original alarm policy and waits only for the default runner.
 
 - **Storage.** Pi Durable's tables live in the cell's own database, next to the runner's, under a prefix per
   session: `pi_<hex of the session id>_`. They are opened with Pi's stock Durable Object adapter. celld v0.6.3 and
   wrangler accept every statement it issues: it keeps its schema version in a table and uses the storage
   transaction API, never `PRAGMA user_version` or SQL `BEGIN`. Deleting the session drops exactly its tables and
   indexes in one transaction; the cell's owner claim and directory rows stay, as for any chat.
-- **Alarms.** While a turn can run, the cell keeps a heartbeat alarm 10 seconds out, so a cell that dies mid-turn
+- **Alarms.** Once the cell has loaded Pi, it keeps a heartbeat alarm 10 seconds out while a durable turn can run.
+  A cell that dies mid-turn
   wakes on another node, gets fresh credentials from the turn's resume grant and continues with no request. A Pi
   sleep with a deadline (a retry backoff) sets the alarm to that time. An idle session asks for no alarm, and the
   alarm is cleared when nothing is due, so the cell can leave memory
@@ -395,14 +397,16 @@ the engine's code either way (about 9.2 MB against 8.1 MB before, 3.43 MB agains
   cell holds a session on the engine: the split copies the runner's rows only and would leave the transcript behind.
 - **Memory.** Measured locally on celld v0.6.3 with a harness open in every cell: about 1.94 MB in use per resident
   cell against 1.70 MB before. The engine opens a harness only for a session with work and closes it when idle.
-- **Order of deploys.** Deploy the runner with the setting on, wait for the deploy workflow to be green, then turn
-  the `runnerDurableEngine` feature on in `/admin`. A Den that asks a runner without the engine gets
-  `400 engine_unavailable` and creates the chat on the default engine. Keep the setting on while such chats exist.
+- **Order of deploys.** Deploy the runner that supports the durable engine, then turn the `runnerDurableEngine`
+  feature on in `/admin`. An older runner rejects the unknown field with `400 invalid_request`, and Den retries
+  without it. Turning off the flag leaves existing durable chats on the same engine and only affects new chats.
 
 ```sh
 pnpm exec tsx scripts/pi-cell-e2e.ts --runtime wrangler                       # Cloudflare's local runtime
 CELLD_BIN=/path/to/celld pnpm exec tsx scripts/pi-cell-e2e.ts --runtime celld  # celld
 ```
+
+Set `PI_CELL_PORT_BASE` to run the tests on a different range of local ports.
 
 `pi-cell-e2e.ts` runs a turn with a tool call, a follow-up, a kill in the middle of a tool call and of a streamed
 answer (each continues from the alarm with no request and never runs the tool twice), a failed storage transaction,

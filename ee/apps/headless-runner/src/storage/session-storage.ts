@@ -318,9 +318,9 @@ export class SessionStorage {
     )
   }
 
-  async deleteSession(id: string): Promise<boolean> {
+  async deleteSession(id: string, session = this.store.getSession(id)): Promise<boolean> {
     const { store } = this
-    if (!store.getSession(id)) return false
+    if (!session) return false
     const db = store.db
     const keys = [
       ...manifestOf(db, id).map((entry) => entry.storageKey),
@@ -329,6 +329,7 @@ export class SessionStorage {
     ]
     const now = this.now()
     const removed = store.deleteSession(id, {
+      session,
       inTransaction: () => {
         scrubSession(store, id)
         for (const key of keys) this.queueDeletion(key, "object", now)

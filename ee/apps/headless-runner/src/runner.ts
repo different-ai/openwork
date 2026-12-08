@@ -584,20 +584,22 @@ export class Runner {
     }
   }
 
-  send(input: SendInput): SendResult {
-    return this.accept(input, true)
+  send(input: SendInput, session = this.options.store.getSession(input.sessionId)): SendResult {
+    return this.accept(input, true, session)
   }
 
-  selfResume(route?: (input: Parameters<ResumeSend>[0]) => ReturnType<ResumeSend> | undefined): Promise<SweepResult> {
+  selfResume(route?: (input: Parameters<ResumeSend>[0], session: Session | null) => ReturnType<ResumeSend> | undefined): Promise<SweepResult> {
     const resume = this.options.resume
     if (!resume) return Promise.resolve({ resumed: 0, waiting: 0, failed: 0 })
-    return resume.sweep((input) => route?.(input) ?? this.accept({ sessionId: input.sessionId, messageId: input.messageId, prompt: "", credentials: input.credentials }, false))
+    return resume.sweep((input) => {
+      const session = this.options.store.getSession(input.sessionId)
+      return route?.(input, session) ?? this.accept({ ...input, prompt: "" }, false, session)
+    })
   }
 
-  private accept(input: SendInput, rememberGrant: boolean): SendResult {
+  private accept(input: SendInput, rememberGrant: boolean, session: Session | null): SendResult {
     const { store } = this.options
-    const session = store.getSession(input.sessionId)
-    if (!session) return { ok: false, error: "unknown_session" }
+    if (!session || session.engine) return { ok: false, error: "unknown_session" }
     const existing = store.getTurn(input.sessionId, input.messageId)
     const agentChat = session.profile === "agent_chat"
     if (existing && existing.profile !== session.profile) return { ok: false, error: "invalid_agent_chat_turn" }

@@ -26,7 +26,7 @@ headless-runner (one Node process, SQLite file)
 | **Cheap** | One process serves many sessions, and an idle session is just rows. Anthropic prompt caching sits on the system prompt, the ends of the two newest earlier turns and the newest message, so each agent step, and each new turn, reuses the previous prefix. In the smoke test, 123k of 167k input tokens were cache reads. Tool output, file sizes and context are capped. A long turn drops its oldest large tool outputs in blocks, so the cached prefix survives most steps. |
 | **Reliable** | Every step is written to SQLite (WAL) before the next one starts. Sends are idempotent on `messageId`. Follow-ups sent while a turn runs are queued per conversation and answered in order, each seeing the earlier answers; the caller never has to retry "busy". After a crash or restart, turns are marked `interrupted`; sending the same `messageId` again resumes them. A tool call whose result was never recorded is **not re-run**: it is recorded as an error so the model can check its effect instead of repeating a possible write. Model calls retry on 408/409/425/429/5xx with backoff. Turns have no time or step limit by default (both are optional settings); every model and tool call has its own timeout, and a step that repeats the previous one (same calls, same results) is treated as waiting: each repeat first waits longer (5, 10, 20, then 30 seconds), so checking back on a desktop, CI, or a job is cheap. When the same failure has come back `maxIdenticalFailures` times, or the same answer has kept coming back for `maxWaitingMs`, the model is told (in the system prompt, not the transcript) to stop and report what it was waiting for; a model that still repeats the step ends as `stuck_repeating`. Each caller sets both limits per session in `repeats` (defaults: 10 minutes, 3 failures). A turn using a caller's MCP token pauses itself between steps every 50 minutes (`interrupted`, `credentials_refresh`) so the caller can resume it with a fresh token; no tool call is cut off. There is a global concurrency limit. Each turn logs one line when it starts and one when it ends (status, error code, steps, tool calls, elapsed time, tokens), never content or credentials. |
 | **Safe** | No shell, no host filesystem, no child processes. Network access goes only to the operator-configured URLs: the model and MCP (https, or http on loopback), and Den for [self-resume](#self-resume). Callers can't redirect it. Model keys and MCP tokens are supplied per turn, held in memory only, and never written to disk or logs (a test checks this); a turn's resume grant is kept only encrypted. File paths are normalized so they can't escape the session. A service bearer token (≥32 chars) guards every `/v1` route. `HEADLESS_MCP_TOOL_ALLOWLIST` can narrow the MCP tools. The default system prompt asks the model to read and draft, and to change data only when explicitly asked. |
-| **Simple** | About 4,600 lines of source and five third-party runtime deps: `hono`, `@hono/node-server`, `@modelcontextprotocol/client` and `zod`, plus `aws4fetch` for S3 files. From the workspace: `@openwork/workbook` for Office files and `@openwork-ee/headless-computer` (loaded only when a computer is configured). SQLite is `node:sqlite`. No agent framework, no model provider SDKs. The optional [durable engine](#durable-engine-optional) adds `@earendil-works/pi-durable` with `pi-ai`, `chord` and `pi-schema`; the Node server loads them only when `HEADLESS_PI_ENGINE=on`, and model calls still go through the runner's own adapters. The build bundles `@openwork/workbook` and `aws4fetch` into `dist/server.js` with esbuild, so it runs on plain Node. |
+| **Simple** | About 4,600 lines of source and five third-party runtime deps: `hono`, `@hono/node-server`, `@modelcontextprotocol/client` and `zod`, plus `aws4fetch` for S3 files. From the workspace: `@openwork/workbook` for Office files and `@openwork-ee/headless-computer` (loaded only when a computer is configured). SQLite is `node:sqlite`. No agent framework, no model provider SDKs. The optional [durable engine](#durable-engine-optional) adds `@earendil-works/pi-durable` with `pi-ai`, `chord` and `pi-schema`; the Node server loads them only when a durable session needs them, and model calls still go through the runner's own adapters. The build bundles `@openwork/workbook` and `aws4fetch` with esbuild, so `dist/server.js` and its adjacent chunks run on plain Node. |
 
 ## API
 
@@ -264,27 +264,32 @@ Saved steps are generally available; there is no organization rollout switch. De
 
 ## Durable engine (optional)
 
-`HEADLESS_PI_ENGINE=on` adds a second engine next to the loop described above, built on
+The runner has a second engine next to the loop described above, built on
 [`@earendil-works/pi-durable`](https://github.com/earendil-works/pi/tree/main/packages/durable) 1.8.0, which its
-authors mark experimental. A session runs on it when its creator sends `engine: "pi-durable"` with
-`profile: "agent_chat"`. Every other session, and every session on a runner with the setting off, runs on the default
-engine exactly as before. Den sends the field for Personal Agent chats only when the `runnerDurableEngine` feature is
-on ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
+authors mark experimental. A session uses it when its creator sends `engine: "pi-durable"` with
+`profile: "agent_chat"`. Every other session uses the default engine. Den sends the field for Personal Agent chats
+only when the `runnerDurableEngine` feature is on ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
 
 - **Choosing it.** `engine` is a preference for a new session or one with no turns yet. A session that has turns
   keeps the engine it was created with whatever a later `PUT` says, and a `PUT` without the field keeps the stored
-  value. With the setting off, a body that carries `engine` is answered `400 engine_unavailable` and nothing is
-  written. Callers then send the same request without the field, and treat the `400 invalid_request` of a runner from
-  before the field the same way. A session stored with the engine fails closed on a runner whose setting is off:
-  `503 engine_unavailable` on turns, abort, `PUT` and delete. Reading it still works.
+  value. Asking for the engine without the `agent_chat` profile returns `400 engine_requires_agent_chat` and does
+  not retry. If a runner predates the field, its `400 invalid_request` prompts the client to retry once without it, and so does the
+  `400 engine_unavailable` of a runner from the first release of the engine with its setting off.
+- **When it loads.** Node imports Pi and its storage adapter on first use. A cell bundles the code but does not
+  evaluate it until the cell needs it. Creating or reading a durable session alone does not load Pi. Startup
+  loads it only for recoverable interrupted or queued durable turns, or to finish a pending durable session deletion.
 - **Same API.** Turns, follow-ups, `interrupt`, abort, events, reads and delete behave as described under
   [API](#api). The engine writes each turn and its messages into the same `turns` and `messages` tables the default
   engine uses, so reads, `changed` events and Den's session index are the same code.
-- **What it adds.** Pi commits the transcript before anything is shown. A turn cut off by a restart continues from
+- **What it adds.** Pi persists the transcript as it goes. A turn cut off by a restart continues from
   it once it has credentials again: from the turn's resume grant ([Self-resume](#self-resume)), or when the caller
   sends the same `messageId` again (`resumed`). A tool call that was running at the restart is not run again; the
   model gets an error result for it. A long conversation is compacted (older messages are summarized) instead of
-  losing its oldest turns.
+  losing its oldest turns. In a 48-turn fixture with a 24,000-character budget, the default engine cut history four
+  times and lost the first-turn fact from its context. Pi made 14 summaries in 14 extra model calls and kept the fact
+  through the fake summarizer's checkpoint. Real summary quality, latency and spend were not measured.
+- **Compaction usage.** Summary text is not streamed or returned as the reply. Summary token usage stays in Pi's
+  `pi.usage` document and is not included in individual turn usage.
 - **Where it keeps state.** One Pi storage per session, so deleting the session deletes its transcript. On Node it
   is `pi/<hex of the session id>.sqlite` next to `HEADLESS_DB_PATH`. In a cell it is a set of tables prefixed
   `pi_<hex of the session id>_` in the cell's own database ([OWNER-CELLS.md](./OWNER-CELLS.md#the-durable-engine-in-a-cell)).
@@ -391,7 +396,6 @@ Nothing on celld changes, so pointing the URLs back is the rollback.
 | `HEADLESS_COMPUTER_SNAPSHOT` | built from the package | Snapshot id or slug new computers boot from |
 | `HEADLESS_COMPUTER_PAUSE_SECONDS` | `300` | Pause a computer this long after its last turn, unless a `background` job runs |
 | `HEADLESS_COMPUTER_KEEP_DAYS` | `14` | Freestyle deletes a computer unused this long |
-| `HEADLESS_PI_ENGINE` | `off` | `on` makes the [durable engine](#durable-engine-optional) available to agent chat sessions that ask for it. Off, the field is refused with `400 engine_unavailable`. Keep it on while sessions that use the engine exist |
 | `HEADLESS_SENTRY_DSN` | unset | Optional Sentry error reports (both hosts, posted over `fetch`): failed turns by error code, startup recovery errors and 500s. Codes, ids and counts only, never content or credentials. Unset sends nothing |
 | `HEADLESS_SENTRY_ENVIRONMENT`, `HEADLESS_SENTRY_RELEASE` | unset, `headless-runner@<HEADLESS_RUNNER_VERSION>` | Tags on those reports |
 | `HEADLESS_RUNNER_VERSION` | set by the image | Tagged `runnerVersion` on reports |

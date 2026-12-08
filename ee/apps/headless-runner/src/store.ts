@@ -323,6 +323,15 @@ export function toTurn(row: unknown): Turn {
 export const TURN_COLUMNS =
   "session_id, message_id, status, model, model_access_required, error, input_tokens, cached_input_tokens, output_tokens, created_at, updated_at, kind, parent, title, error_detail, execution, profile"
 
+const storedPiOption = "CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END"
+
+function piRecoveryWhere(errors: readonly string[]) {
+  const recoverable = errors.length ? ` OR (status = 'interrupted' AND error IN (${errors.map(() => "?").join(", ")}))` : ""
+  return `(status = 'queued'${recoverable}) AND session_id IN (
+    SELECT id FROM sessions WHERE ${storedPiOption} = ?
+  )`
+}
+
 const CONVERSATION_ROWS = "message_id NOT IN (SELECT message_id FROM turns WHERE session_id = ? AND kind = 'task')"
 
 export class Store {
@@ -510,8 +519,8 @@ export class Store {
 
   private putSessionRow(id: string, input: SessionInput): { session: Session; created: boolean } {
     if (input.engine && input.profile !== "agent_chat") throw new Error("invalid_request")
-    if (this.piDeletionPending(id)) throw new Error("engine_cleanup_pending")
     const existing = this.getSession(id)
+    if (!existing && this.piDeletionPending(id)) throw new Error("engine_cleanup_pending")
     if (existing && (input.profile !== existing.profile || (existing.profile === "agent_chat" && input.owner !== undefined && input.owner !== existing.owner))) {
       throw new Error("session_profile_mismatch")
     }
@@ -551,6 +560,11 @@ export class Store {
     const session = this.getSession(id)
     if (!session) throw new Error("session_missing_after_put")
     return { session, created: !existing }
+  }
+
+  sessionEngine(id: string): EngineName | undefined {
+    const row = this.db.prepare(`SELECT ${storedPiOption} AS engine FROM sessions WHERE id = ?`).get(id)
+    return z.object({ engine: engineSchema }).safeParse(row).data?.engine
   }
 
   getSession(id: string): Session | null {
@@ -702,9 +716,9 @@ export class Store {
     return deletion
   }
 
-  deleteSession(id: string, options: { inTransaction?: () => void } = {}) {
+  deleteSession(id: string, options: { inTransaction?: () => void; session?: Session } = {}) {
     return this.transaction(() => {
-      if (this.getSession(id)?.engine === PI_ENGINE) {
+      if ((options.session ? options.session.engine : this.sessionEngine(id)) === PI_ENGINE) {
         this.db.prepare("INSERT INTO cells_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(`${PI_DELETION_PREFIX}${id}`, id)
       }
       enqueueIndexUpdate(this.db, id, this.now(), { deleted: true })
@@ -956,19 +970,18 @@ export class Store {
   }
 
   setResumeGrant(sessionId: string, messageId: string, sealed: string | null) {
-    if (sealed) {
-      const session = this.getSession(sessionId)
-      if (session?.profile === "agent_chat" && session.engine !== PI_ENGINE) return
-    }
-    this.db.prepare(`UPDATE turns SET ${RESUME_GRANT_COLUMN} = ? WHERE session_id = ? AND message_id = ?`).run(sealed, sessionId, messageId)
+    this.db.prepare(`UPDATE turns SET ${RESUME_GRANT_COLUMN} = ? WHERE session_id = ? AND message_id = ?
+      AND (? IS NULL OR NOT EXISTS (
+        SELECT 1 FROM sessions WHERE id = turns.session_id AND profile = 'agent_chat' AND ${storedPiOption} IS NOT ?
+      ))`).run(sealed, sessionId, messageId, sealed, PI_ENGINE)
   }
 
   resumeGrantOf(sessionId: string, messageId: string): { sealed: string; holder: string } | null {
-    const session = this.getSession(sessionId)
-    if (session?.profile === "agent_chat" && session.engine !== PI_ENGINE) return null
     let id = messageId
     for (let hop = 0; hop < 3; hop += 1) {
-      const row = this.db.prepare(`SELECT ${RESUME_GRANT_COLUMN}, kind, parent FROM turns WHERE session_id = ? AND message_id = ?`).get(sessionId, id)
+      const row = this.db.prepare(`SELECT ${RESUME_GRANT_COLUMN}, kind, parent FROM turns WHERE session_id = ? AND message_id = ?
+        AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = turns.session_id AND profile = 'agent_chat' AND ${storedPiOption} IS NOT ?)`)
+        .get(sessionId, id, PI_ENGINE)
       if (!row) return null
       const value = grantRow.parse(row)
       if (value.resume_grant) return { sealed: value.resume_grant, holder: id }
@@ -984,6 +997,16 @@ export class Store {
       .prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE status = 'interrupted' AND error IN (${errors.map(() => "?").join(", ")}) ORDER BY created_at, rowid`)
       .all(...errors)
       .map(toTurn)
+  }
+
+  hasPiRecovery(errors: readonly string[]): boolean {
+    return this.db.prepare(`SELECT 1 FROM turns WHERE ${piRecoveryWhere(errors)}
+      UNION ALL SELECT 1 FROM cells_meta WHERE key GLOB ? LIMIT 1`).get(...errors, PI_ENGINE, `${PI_DELETION_PREFIX}*`) !== undefined
+  }
+
+  piRecoveryTurns(errors: readonly string[]): Turn[] {
+    return this.db.prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE ${piRecoveryWhere(errors)} ORDER BY created_at, rowid`)
+      .all(...errors, PI_ENGINE).map(toTurn)
   }
 
   hasActiveTurns(): boolean {
