@@ -81,7 +81,7 @@ All routes need Manage Gateway providers and enabled Gateway management.
 
 | Route | What it does |
 |---|---|
-| `POST /v1/inference-providers/custom/discover-models` | Calls `/models` with a typed key, or a saved provider's key (same host only). `detailed`, `basic` or `unavailable`. |
+| `POST /v1/inference-providers/custom/discover-models` | Lists models via `/models` (Unity Catalog for Databricks MLflow chat) with a typed key, or a saved provider's key (same host only). `detailed`, `basic` or `unavailable`. |
 | `POST /v1/inference-providers/custom/test-connection` | One test prompt through AI Gateway (`providerId: "openwork-custom"`, `customModel`). Adds `step` to failures. |
 | `POST /v1/inference-providers/custom` | Creates the provider, models, "All Allowed Models" group, organization key and grants. |
 | `PATCH /v1/inference-providers/:id/custom` | Name, address, key, models. An address on another host needs the key again. |
@@ -121,3 +121,13 @@ to `settings.upstreamBaseUrl` + `/chat/completions`.
 `[gateway-provider-test]` warnings in den-api logs (AI Gateway unreachable),
 request logs for `/v1/inference-providers/custom/*` 4xx rates, and gateway
 upstream errors for providers with `provider_id = "openwork-custom"`.
+
+### Databricks AI Gateway
+
+Select **Databricks AI Gateway**, enter the workspace HTTPS URL and key, then
+choose **Fetch models**. OpenWork lists model services in Unity Catalog's
+`system.ai` schema and offers those supporting `mlflow/v1/chat/completions`.
+Inference uses the workspace's `/ai-gateway/mlflow/v1` base URL. Existing
+custom providers saved with that base URL use the same discovery on refresh.
+A key with inference access alone can still be used with a manually entered
+model ID when catalog access is unavailable.

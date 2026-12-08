@@ -2,6 +2,7 @@ import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 import {
   GATEWAY_CUSTOM_MATCH_PROVIDER_ID,
   GATEWAY_CUSTOM_MAX_MODELS,
+  databricksChatBaseUrl,
   gatewayCustomModelSchema,
   gatewayCustomReasoningOptionSchema,
   type GatewayCustomDiscoverResponse,
@@ -18,6 +19,7 @@ type JsonRecord = Record<string, unknown>
 
 export const CUSTOM_DISCOVERY_TIMEOUT_MS = 10_000
 export const CUSTOM_DISCOVERY_MAX_BYTES = 5 * 1024 * 1024
+const MAX_CATALOG_PAGES = 100
 export const CUSTOM_DEFAULT_CONTEXT = 128_000
 export const CUSTOM_DEFAULT_OUTPUT = 8_192
 
@@ -251,13 +253,13 @@ function upstreamStatusReason(status: number): string {
   return `The provider answered with HTTP ${status}.`
 }
 
-async function readCappedText(response: Response, maxBytes: number): Promise<string | null> {
+async function readCappedBody(response: Response, maxBytes: number): Promise<Buffer | null> {
   const length = Number(response.headers.get("content-length"))
   if (Number.isFinite(length) && length > maxBytes) {
     await response.body?.cancel().catch(() => {})
     return null
   }
-  if (!response.body) return ""
+  if (!response.body) return Buffer.alloc(0)
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -271,19 +273,19 @@ async function readCappedText(response: Response, maxBytes: number): Promise<str
     }
     chunks.push(value)
   }
-  return Buffer.concat(chunks).toString("utf8")
+  return Buffer.concat(chunks, total)
 }
 
-export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey: string }, deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchOutcome> {
-  const fetcher = deps.fetch ?? createInferenceEgressFetch()
-  const maxBytes = deps.maxBytes ?? CUSTOM_DISCOVERY_MAX_BYTES
+type PageOutcome = (Extract<FetchOutcome, { status: "ok" }> & { bytes: number }) | Extract<FetchOutcome, { status: "unavailable" }>
+
+async function fetchModelsPage(url: string, fetcher: typeof fetch, apiKey: string, signal: AbortSignal, maxBytes: number): Promise<PageOutcome> {
   let response: Response
   try {
-    response = await fetcher(`${input.baseUrl.replace(/\/+$/, "")}/models`, {
+    response = await fetcher(url, {
       method: "GET",
-      headers: { authorization: `Bearer ${input.apiKey}`, accept: "application/json" },
+      headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(deps.timeoutMs ?? CUSTOM_DISCOVERY_TIMEOUT_MS),
+      signal,
     })
   } catch (error) {
     const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
@@ -293,15 +295,78 @@ export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey
     await response.body?.cancel().catch(() => {})
     return { status: "unavailable", upstreamStatus: response.status, reason: upstreamStatusReason(response.status) }
   }
-  let text: string | null
-  try { text = await readCappedText(response, maxBytes) } catch {
+  let body: Buffer | null
+  try { body = await readCappedBody(response, maxBytes) } catch {
     return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list could not be read." }
   }
-  if (text === null) return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list is too large." }
+  if (body === null) return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list is too large." }
   try {
-    return { status: "ok", upstreamStatus: response.status, body: JSON.parse(text) }
+    return { status: "ok", upstreamStatus: response.status, body: JSON.parse(body.toString("utf8")), bytes: body.byteLength }
   } catch {
     return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list is not JSON." }
+  }
+}
+
+function databricksChatModel(service: unknown) {
+  if (!isRecord(service) || !readStringList(service.supported_api_types)?.includes("mlflow/v1/chat/completions")) return null
+  const name = readString(service.name)
+  if (!name?.startsWith("model-services/system.ai.")) return null
+  const id = name.slice("model-services/".length)
+  if (id === "system.ai." || id.length > 255) return null
+  const capabilities = isRecord(service.capabilities) ? service.capabilities : {}
+  return {
+    id,
+    architecture: { input_modalities: capabilities.image_input === true ? ["text", "image"] : ["text"] },
+    supported_parameters: [
+      ...(capabilities.function_calling === true ? ["tools"] : []),
+      ...(capabilities.reasoning === true ? ["reasoning"] : []),
+    ],
+  }
+}
+
+export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey: string }, deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchOutcome> {
+  const fetcher = deps.fetch ?? createInferenceEgressFetch()
+  const signal = AbortSignal.timeout(deps.timeoutMs ?? CUSTOM_DISCOVERY_TIMEOUT_MS)
+  let remainingBytes = deps.maxBytes ?? CUSTOM_DISCOVERY_MAX_BYTES
+  const baseUrl = input.baseUrl.replace(/\/+$/, "")
+  const databricksBase = databricksChatBaseUrl(baseUrl)
+  if (!databricksBase || new URL(baseUrl).pathname === "/") {
+    return fetchModelsPage(`${baseUrl}/models`, fetcher, input.apiKey, signal, remainingBytes)
+  }
+
+  const url = new URL("/api/2.1/unity-catalog/model-services", databricksBase)
+  url.searchParams.set("parent", "schemas/system.ai")
+  url.searchParams.set("page_size", "100")
+  const models = new Map<string, NonNullable<ReturnType<typeof databricksChatModel>>>()
+  const cursors = new Set<string>()
+  for (;;) {
+    const page = await fetchModelsPage(url.href, fetcher, input.apiKey, signal, remainingBytes)
+    if (page.status === "unavailable") {
+      if (page.upstreamStatus === 403) return { ...page, reason: "This key cannot list model services in Unity Catalog." }
+      if (page.upstreamStatus === 404) return { ...page, reason: "This workspace does not expose the Unity Catalog model service list." }
+      return page
+    }
+    remainingBytes -= page.bytes
+    const body = page.body
+    if (!isRecord(body) || (body.model_services !== undefined && !Array.isArray(body.model_services))
+      || (body.next_page_token != null && typeof body.next_page_token !== "string")) {
+      return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "Databricks returned an invalid model service list." }
+    }
+    for (const service of body.model_services ?? []) {
+      const model = databricksChatModel(service)
+      if (model) models.set(model.id, model)
+      if (models.size >= GATEWAY_CUSTOM_MAX_MODELS) break
+    }
+    const token = body.next_page_token
+    if (!token || models.size >= GATEWAY_CUSTOM_MAX_MODELS) {
+      if (!models.size) return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "No chat models were listed in system.ai." }
+      return { status: "ok", upstreamStatus: page.upstreamStatus, body: { data: [...models.values()] } }
+    }
+    if (cursors.has(token) || cursors.size + 1 >= MAX_CATALOG_PAGES) {
+      return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "Databricks could not finish paging through its model service list." }
+    }
+    cursors.add(token)
+    url.searchParams.set("page_token", token)
   }
 }
 

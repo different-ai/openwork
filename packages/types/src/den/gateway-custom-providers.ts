@@ -30,6 +30,19 @@ export function normalizeGatewayCustomBaseUrl(input: string): string | null {
   return value
 }
 
+const DATABRICKS_MLFLOW_PATH = "/ai-gateway/mlflow/v1"
+
+/** Resolve a Databricks workspace URL for the preset. Other custom providers keep their own base URL. */
+export function databricksChatBaseUrl(input: string): string | null {
+  const normalized = normalizeGatewayCustomBaseUrl(input)
+  if (!normalized) return null
+  const url = new URL(normalized)
+  const workspaceHost = /^(?:[a-z0-9-]+\.)+(?:(?:cloud|gcp)\.databricks\.com|azuredatabricks\.net)$/i
+  if (url.protocol !== "https:" || url.port || !workspaceHost.test(url.hostname)) return null
+  if (url.pathname !== "/" && url.pathname !== DATABRICKS_MLFLOW_PATH) return null
+  return url.origin + DATABRICKS_MLFLOW_PATH
+}
+
 export const gatewayCustomModalitySchema = z.enum(["text", "image", "audio", "video", "pdf"])
 export type GatewayCustomModality = z.infer<typeof gatewayCustomModalitySchema>
 
