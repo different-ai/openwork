@@ -16,12 +16,21 @@ function equal(value: string, expected: string): boolean {
   return one.length === two.length && timingSafeEqual(one, two);
 }
 
-export function createProviderSecretRedactor(secrets: readonly string[]) {
+function bedrockOperation(suffix: string): string | undefined {
+  const match = /^model\/([^/]+)\/(converse|converse-stream|invoke|invoke-with-response-stream)$/.exec(suffix);
+  if (!match) return;
+  try {
+    const model = decodeURIComponent(match[1]);
+    if (model && !/[^A-Za-z0-9._~:-]/.test(model) && model !== "." && model !== "..") return match[2];
+  } catch { return; }
+}
+
+export function createProviderSecretRedactor(secrets: readonly string[], replace = () => "[redacted]") {
   const values = [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length);
   let pending = "";
   return (text: string, done = false): string => {
     pending += text;
-    for (const value of values) pending = pending.replaceAll(value, "[redacted]");
+    for (const value of values) pending = pending.replaceAll(value, replace);
     let keep = 0;
     if (!done) for (const value of values) {
       for (let size = Math.min(value.length - 1, pending.length); size > keep; size--) {
@@ -47,7 +56,9 @@ export async function proxyV2ProviderInference(input: {
   const route = /^\/api\/v1\/providers\/(ipr_[a-z0-9]{1,128})\/(.+)$/.exec(url.pathname);
   if (request.method !== "POST" || request.headers.has("origin") || !route) return fail(404, "not_found");
   const [, providerId, suffix] = route;
-  if (!/^(?:(?:v1|v1beta)\/)?(?:chat\/completions|responses|messages|models\/[A-Za-z0-9._~-]+:(?:generateContent|streamGenerateContent))$/.test(suffix)) return fail(404, "not_found");
+  const bedrock = bedrockOperation(suffix);
+  const azureDeployment = /^deployments\/[A-Za-z0-9._-]+\/responses$/.test(suffix);
+  if (!bedrock && !azureDeployment && !/^(?:(?:v1|v1beta)\/)?(?:chat\/completions|responses|messages|models\/[A-Za-z0-9._~-]+:(?:generateContent|streamGenerateContent))$/.test(suffix)) return fail(404, "not_found");
   if (!session || !current()) return fail(401, "provider_identity_changed");
   const credentials = [request.headers.get("authorization")?.replace(/^Bearer /i, ""), request.headers.get("x-api-key"), request.headers.get("api-key"), request.headers.get("x-goog-api-key"), url.searchParams.get("key")].filter((value): value is string => value !== null && value !== undefined);
   if (!credentials.length || credentials.some(value => !equal(value, input.expectedKey))) return fail(401, "provider_inference_unauthorized");
@@ -55,7 +66,8 @@ export async function proxyV2ProviderInference(input: {
   for (const [key, value] of url.searchParams) {
     if (url.searchParams.getAll(key).length !== 1) return fail(404, "not_found");
     if (key === "key") continue;
-    if ((key === "alt" && value === "sse") || (key === "api-version" && /^[A-Za-z0-9.-]{1,80}$/.test(value))) query.set(key, value);
+    const anthropicBeta = key === "beta" && value === "true" && /^(?:(?:v1|v1beta)\/)?messages$/.test(suffix);
+    if (anthropicBeta || (key === "alt" && value === "sse") || (key === "api-version" && /^[A-Za-z0-9.-]{1,80}$/.test(value))) query.set(key, value);
     else return fail(404, "not_found");
   }
   if (!providerProxyBaseAllowed(session.baseUrl)) return fail(502, "provider_inference_unavailable");
@@ -93,6 +105,11 @@ export async function proxyV2ProviderInference(input: {
     const key = provider?.apiKey;
     if (!provider || provider.id !== providerId || typeof key !== "string" || !/^ow_gw_[A-Za-z0-9_-]+$/.test(key)
       || !base || !providerProxyBaseAllowed(base.href)) { release(); return fail(502, "provider_inference_unavailable"); }
+    const npm = config?.npm;
+    if ((azureDeployment && npm !== "@ai-sdk/azure")
+      || (query.has("beta") && npm !== "@ai-sdk/anthropic" && npm !== "@ai-sdk/google-vertex/anthropic")) {
+      release(); return fail(404, "not_found");
+    }
     const headers = new Headers();
     for (const name of ["content-type", "accept", "anthropic-version", "anthropic-beta", "openai-beta", "x-goog-api-client", "x-openwork-gateway-request-model"]) {
       const value = request.headers.get(name);
@@ -113,8 +130,13 @@ export async function proxyV2ProviderInference(input: {
     }
     if (!response.body) { release(); return new Response(null, { status: response.status, headers: safeHeaders }); }
     const upstream = response.body.getReader();
+    const binary = (bedrock === "converse-stream" || bedrock === "invoke-with-response-stream")
+      && /^application\/vnd\.amazon\.eventstream\s*(?:;|$)/i.test(response.headers.get("content-type") ?? "");
     const decoder = new TextDecoder(); const encoder = new TextEncoder();
-    const redact = createProviderSecretRedactor(secrets);
+    const rejectCredentialInBinaryFrame = () => { throw new Error("Unsafe inference stream"); };
+    const redact = binary
+      ? createProviderSecretRedactor(secrets.map(secret => Buffer.from(secret).toString("latin1")), rejectCredentialInBinaryFrame)
+      : createProviderSecretRedactor(secrets);
     const body = new ReadableStream<Uint8Array>({
       start(output) {
         void (async () => {
@@ -122,8 +144,11 @@ export async function proxyV2ProviderInference(input: {
             while (!signal.aborted && current()) {
               const chunk = await upstream.read();
               if (signal.aborted || !current()) break;
-              const safe = redact(chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true }), chunk.done);
-              if (safe) output.enqueue(encoder.encode(safe));
+              const text = binary
+                ? (chunk.done ? "" : Buffer.from(chunk.value).toString("latin1"))
+                : decoder.decode(chunk.value, { stream: !chunk.done });
+              const safe = redact(text, chunk.done);
+              if (safe) output.enqueue(binary ? Buffer.from(safe, "latin1") : encoder.encode(safe));
               if (chunk.done) break;
             }
             output.close();
