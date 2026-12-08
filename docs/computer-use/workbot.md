@@ -153,14 +153,16 @@ Keep `DAYTONA_API_KEY` in the runner's existing secret configuration and set
 be in the `CELLD_RUNNER_VARS` secret of the `celld-production` GitHub environment:
 Render service variables alone are not Worker bindings. Deploy with the existing
 runner workflow and wait for every node to adopt the bundle. Keep its compatibility
-and real-turn checks enabled.
+and real-turn checks enabled. On workerd, put the settings in `WORKERD_RUNNER_VARS`
+under `workerd-production`. Publish and roll each node as described in
+[Operating workerd fleets](../operations/workerd-fleets.md).
 
 A computer has two identities (`scripts/desktop-identity.mjs`). The image's
 covers the files the image installs, including the root-owned bridge; it names
 the snapshot. The guest's covers the files esbuild bundles into the guest and
 the versions of the packages it bundles. The rest of the lockfile, Mac-only code
 and tests change neither. The headless computer build embeds both, and the
-compressed guest, in the runner bundle, so celld needs no local package asset
+compressed guest, in the runner bundle, so neither cell host needs local package asset
 files.
 
 New runner builds reach existing computers without erasing them:
@@ -224,7 +226,8 @@ installs its guest, as it does into every computer that already exists.
 The plain `HEADLESS_COMPUTER_SNAPSHOT` variable in the `celld-production`
 GitHub environment overrides the same field in `CELLD_RUNNER_VARS`; set it to a
 slug not named by the builder to choose a snapshot by hand, which the deploy
-then uses without checking.
+then uses without checking. On workerd, build the snapshot before publishing and
+put its slug in `WORKERD_RUNNER_VARS`; that workflow does not provision computers.
 
 Keep `FREESTYLE_API_KEY` in the runner's secrets. Each desktop computer
 publishes only its viewer port, at a random host under that domain; the guest's

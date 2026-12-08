@@ -19,6 +19,11 @@
     "worker:compat": "tsx scripts/compat-check.ts",
     "worker:e2e": "pnpm --filter @openwork-ee/headless-protocol build && tsx scripts/owner-cells-e2e.ts",
     "worker:e2e:celld": "pnpm --filter @openwork-ee/headless-protocol build && tsx scripts/owner-cells-e2e.ts --celld",
+    "worker:dev:workerd": "sh scripts/workerd-dev.sh",
+    "worker:e2e:workerd": "pnpm --filter @openwork-ee/headless-protocol build && tsx scripts/owner-cells-e2e.ts --workerd",
+    "worker:e2e:workerd:cluster": "tsx scripts/workerd-cluster-e2e.ts",
+    "worker:e2e:cell-move": "tsx --conditions=development scripts/cell-move-e2e.ts",
+    "worker:preflight:workerd": "tsx scripts/workerd-preflight.ts",
     "test:conversation": "tsx --test scripts/model-responses.test.ts",
     "test:storage": "tsx --test scripts/storage-migrations.test.ts scripts/storage-seal.test.ts scripts/storage-bodies.test.ts scripts/storage-outbox.test.ts",
     "session": "tsx scripts/session-cli.ts",
@@ -53,6 +58,7 @@
     "axios": "1.20.0"
   },
   "devDependencies": {
+    "@openwork-ee/cell-host": "workspace:*",
     "@modelcontextprotocol/server": "^2.3.1",
     "@types/node": "^24.0.0",
     "esbuild": "0.25.12",

@@ -18,6 +18,19 @@ headless-runner (one Node process, SQLite file)
    └── files  → per-session rows in SQLite (no host FS, no shell)
 ```
 
+### Local cell hosts
+
+celld is the default self-hosted cell runtime. For workerd 1.20261202.1, from `ee/apps/headless-runner`:
+
+```sh
+pnpm --filter '@openwork-ee/headless-runner^...' --if-present run build
+WORKERD_BIN=/path/to/workerd pnpm worker:dev:workerd --port 8787
+```
+
+`GET /health` needs no settings. For conversations, put `HEADLESS_API_TOKEN` (at least 32 characters), `HEADLESS_MODEL_PROTOCOL`, `HEADLESS_MODEL_BASE_URL`, and `HEADLESS_MODEL` in `.dev.vars`. Provide `HEADLESS_MODEL_API_KEY` or send model credentials with each turn. `HEADLESS_FILES` defaults to `off`; cells also support `s3`, not disk. As with `celld dev`, `.dev.vars` takes precedence over `.env` and `.env.local`. Stop and rerun the command to pick up source or setting changes. Local workerd state lives in `.cell-host/dev`; it does not use `.celld/dev` or need a bucket.
+
+`pnpm worker:e2e:workerd` runs the app with local model, Den and files fixtures. For an already running host, `scripts/celld-smoke.ts` works against either runtime: set `SMOKE_BASE` and `HEADLESS_API_TOKEN`, then run `pnpm exec tsx scripts/celld-smoke.ts`. See [running a workerd fleet and moving runner cells](./OWNER-CELLS.md#workerd-fleet) for deployment, preflight and rollback.
+
 ## Goals and how they're met
 
 | Goal | How |

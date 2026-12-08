@@ -19,7 +19,7 @@ import { DenSegmented } from "../../../app/(den)/_components/ui/segmented";
 import { AdminAccessScreen } from "../admin-access-screen";
 import { useRunnerFleet, useRunnerFleetHistory, type FleetConnection } from "./runner-fleet-data";
 import { CellDistribution, HistoryGrids, STATE_FILL } from "./runner-fleet-grids";
-import { cellNamesNotice, formatMegabytes, formatPercent, NODE_STATE_LABEL, type HistoryMetric } from "./runner-fleet-model";
+import { cellNamesNotice, formatMegabytes, formatPercent, NODE_STATE_LABEL, READINESS_LABEL, type HistoryMetric } from "./runner-fleet-model";
 
 const STATE_TONE: Record<RunnerFleetNodeState, DenBadgeTone> = { open: "success", no_headroom: "warning", closed: "danger", draining: "neutral", unreachable: "neutral" };
 const RANGE_OPTIONS: Array<{ value: RunnerFleetHistoryRange; label: string }> = [{ value: "24h", label: "24 hours" }, { value: "7d", label: "7 days" }, { value: "30d", label: "30 days" }];
@@ -46,10 +46,19 @@ function LiveStatus({ connection, receivedAt, now }: { connection: FleetConnecti
 
 function fleetNotice(fleet: AdminRunnerFleet): { tone: "error" | "warning" | "info"; message: string } | null {
   if (fleet.status === "not_configured") {
+    if (fleet.host === "workerd") return { tone: "info", message: "Set DEN_HEADLESS_FLEET_STATE_HOST on Den API to the runner nodes’ private cluster addresses or their discovery name." };
     return { tone: "info", message: "This deployment does not say where the runner's nodes answer. Set DEN_HEADLESS_FLEET_STATE_HOST on Den API to the name that resolves to every node (on Render, the runner service's discovery name), and DEN_HEADLESS_FLEET_NODE_MEMORY_MB to a node's memory." };
   }
   if (fleet.status === "unreachable") {
+    if (fleet.host === "workerd" && fleet.nodes.length > 0) return { tone: "error", message: "No runner node reported whether it is serving. Check the private cluster addresses." };
     return { tone: "error", message: fleet.discoveryError === "dns_failed" ? "The name configured for the runner's nodes does not resolve from Den API." : fleet.nodes.length === 0 ? "No runner node was found behind the configured name." : "No runner node answered its state endpoint." };
+  }
+  if (fleet.host === "workerd") {
+    const serving = fleet.nodes.filter((node) => node.state === "serving").length;
+    if (serving === 0) return { tone: "warning", message: "No node is serving requests yet." };
+    if (serving === 1) return { tone: "warning", message: "Only one node is serving requests." };
+    if (serving !== fleet.nodes.length) return { tone: "warning", message: `${count(serving)} of ${count(fleet.nodes.length)} nodes are serving requests.` };
+    return null;
   }
   const closed = fleet.nodes.filter((node) => node.state === "closed");
   if (closed.length > 0) {
@@ -158,7 +167,11 @@ function NodeCard({ node, fleetPeak }: { node: RunnerFleetNode; fleetPeak: numbe
 }
 
 export function RunnerFleetPage() {
-  const { state, connection, receivedAt, retry } = useRunnerFleet();
+  const reading = useRunnerFleet();
+  return <RunnerFleetReading {...reading} />;
+}
+
+export function RunnerFleetReading({ state, connection, receivedAt, retry }: ReturnType<typeof useRunnerFleet>) {
   const [range, setRange] = useState<RunnerFleetHistoryRange>("24h");
   const [metric, setMetric] = useState<HistoryMetric>("memory");
   const [now, setNow] = useState(() => Date.now());
@@ -168,7 +181,7 @@ export function RunnerFleetPage() {
   }, []);
   const fleet = state.fleet;
   const configured = fleet !== null && fleet.status !== "not_configured";
-  const history = useRunnerFleetHistory(range, configured);
+  const history = useRunnerFleetHistory(range, configured && fleet?.host === "celld");
   const liveIds = useMemo(() => fleet?.nodes.map((node) => node.id) ?? [], [fleet]);
   const gridNow = Math.floor(now / 60_000) * 60_000;
 
@@ -177,13 +190,14 @@ export function RunnerFleetPage() {
   if (!fleet) return <AdminAccessScreen state="error" message={state.message} onRetry={retry} />;
 
   const notice = fleetNotice(fleet);
-  const fleetPeak = fleet.nodes.reduce((highest, node) => Math.max(highest, node.memory.usedBytes), 0);
-  const limit = fleet.nodes.find((node) => node.memory.limitBytes !== null)?.memory.limitBytes ?? null;
-  const fullest = fleet.nodes.find((node) => node.state !== "unreachable");
+  const measured = fleet.host === "celld" ? fleet.nodes : [];
+  const fleetPeak = measured.reduce((highest, node) => Math.max(highest, node.memory.usedBytes), 0);
+  const limit = measured.find((node) => node.memory.limitBytes !== null)?.memory.limitBytes ?? null;
+  const fullest = measured.find((node) => node.state !== "unreachable");
   return (
     <div className="flex flex-col gap-8" data-testid="runner-fleet-page" data-status={fleet.status}>
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <DenPageHeader title="Runner fleet" description="The cloud runner's nodes as each one reports itself: whether it takes new cells, how close its memory is to the cell host's ceiling, and where every cell lives. Workbot, Slack and Automation chats each run in a cell." />
+        <DenPageHeader title="Runner fleet" state={fleet.host === "workerd" ? "This host reports whether each node is serving, but does not report memory or cells." : undefined} description={fleet.host === "celld" ? "The cloud runner's nodes as each one reports itself: whether it takes new cells, how close its memory is to the cell host's ceiling, and where every cell lives. Workbot, Slack and Automation chats each run in a cell." : undefined} />
         <div className="flex flex-wrap items-center gap-3">
           {configured ? <LiveStatus connection={connection} receivedAt={receivedAt} now={now} /> : null}
           <DenButton variant="secondary" size="sm" icon={RefreshCw} onClick={retry}>Refresh</DenButton>
@@ -193,7 +207,19 @@ export function RunnerFleetPage() {
       {state.status === "error" ? <DenNotice tone="warning" message={<span>The last reading did not load. {state.message} <button type="button" className="underline underline-offset-2" onClick={retry}>Try again</button></span>} /> : null}
       {notice ? <DenNotice tone={notice.tone} message={notice.message} /> : null}
 
-      {configured ? (
+      {configured && fleet.host === "workerd" && fleet.nodes.length > 0 ? (
+        <DenCard className="!rounded-lg">
+          <ul aria-label="Nodes" className="divide-y divide-gray-100">
+            {fleet.nodes.map((node) => (
+              <li key={node.id} className="flex min-h-10 items-center justify-between gap-4" data-testid={`runner-fleet-node-${node.id}`} data-state={node.state}>
+                <span className="font-mono text-sm">{node.id}</span>
+                <DenBadge size="sm" tone={node.state === "serving" ? "neutral" : "warning"}>{READINESS_LABEL[node.state]}</DenBadge>
+              </li>
+            ))}
+          </ul>
+        </DenCard>
+      ) : null}
+      {configured && fleet.host === "celld" ? (
         <>
           <DenCard className="!rounded-lg" data-testid="runner-fleet-totals">
             <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5">
@@ -234,7 +260,7 @@ export function RunnerFleetPage() {
               </div>
             </div>
             <DenCard className="!rounded-lg" data-testid="runner-fleet-history">
-              {history.history ? <HistoryGrids history={history.history} metric={metric} liveIds={liveIds} now={gridNow} />
+              {history.history && history.history.host !== "workerd" ? <HistoryGrids history={history.history} metric={metric} liveIds={liveIds} now={gridNow} />
                 : history.status === "error" ? <DenNotice tone="warning" message={`The history did not load. ${history.message}`} />
                 : <p role="status" aria-busy="true" className="text-[13px] text-gray-600">Loading the history…</p>}
             </DenCard>

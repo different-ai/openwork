@@ -22,6 +22,16 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "cell-host",
+    command: ["pnpm", "--filter", "@openwork-ee/cell-host", "test"],
+    fix: "Fix the cell host or transfer contract reported by the failing test.",
+  },
+  {
+    name: "workerd-workflows",
+    command: ["node", "--test", ".github/scripts/workerd-backup.test.mjs", ".github/scripts/workerd-deploy.test.mjs", ".github/scripts/workerd-fleet-health.test.mjs"],
+    fix: "Fix the backup, rollout or lease decision before operating the fleet.",
+  },
+  {
     name: "desktop-packaging-order",
     command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs", "apps/desktop/scripts/electron-notarize-dmg.test.mjs"],
     fix: "Build runtime dependencies before staging them and refresh macOS updater metadata after DMG stapling.",

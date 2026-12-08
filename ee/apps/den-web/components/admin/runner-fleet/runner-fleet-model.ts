@@ -6,6 +6,7 @@ import {
   type RunnerFleetHistoryRange,
   type RunnerFleetNode,
   type RunnerFleetNodeState,
+  type WorkerdFleetNode,
 } from "@openwork/types/den/admin-runner-fleet";
 
 const MB = 1024 * 1024;
@@ -18,6 +19,12 @@ export const NODE_STATE_LABEL: Record<RunnerFleetNodeState, string> = {
   closed: "Closed to new cells",
   draining: "Shutting down",
   unreachable: "No answer",
+};
+
+export const READINESS_LABEL: Record<WorkerdFleetNode["state"], string> = {
+  serving: "Serving",
+  not_ready: "Starting or stopping",
+  unreachable: "Not answering",
 };
 
 export function formatMegabytes(bytes: number): string {

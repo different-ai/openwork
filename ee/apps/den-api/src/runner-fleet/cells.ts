@@ -1,5 +1,5 @@
 import { workbotPersonKey } from "@openwork-ee/headless-protocol/workbot-routing"
-import { RUNNER_FLEET_CELL_LIMIT, type AdminRunnerFleet, type RunnerFleetCell } from "@openwork/types/den/admin-runner-fleet"
+import { RUNNER_FLEET_CELL_LIMIT, type CelldRunnerFleet, type RunnerFleetCell } from "@openwork/types/den/admin-runner-fleet"
 
 export type IndexedConversation = {
   sessionId: string
@@ -48,7 +48,7 @@ export function knownCellNames(rows: readonly IndexedConversation[]): Map<string
 export const residentKey = (nodeId: string, cellId: string) => `${nodeId}|${cellId}`
 export const RESIDENT_SEEN_LIMIT = 5_000
 
-export function nextSeen(fleet: Pick<AdminRunnerFleet, "nodes">, previous: Readonly<Record<string, number>>, now: number, also: Readonly<Record<string, number>> = {}): Record<string, number> {
+export function nextSeen(fleet: Pick<CelldRunnerFleet, "nodes">, previous: Readonly<Record<string, number>>, now: number, also: Readonly<Record<string, number>> = {}): Record<string, number> {
   const seen: Record<string, number> = {}
   let kept = 0
   for (const node of fleet.nodes) {
@@ -80,7 +80,7 @@ export type CellDirectory = {
 
 export const emptyDirectory = (error: string | null): CellDirectory => ({ byId: new Map(), organizations: new Map(), error })
 
-export function describeCells(fleet: AdminRunnerFleet, directory: CellDirectory, seen: Readonly<Record<string, number>>): AdminRunnerFleet {
+export function describeCells(fleet: CelldRunnerFleet, directory: CellDirectory, seen: Readonly<Record<string, number>>): CelldRunnerFleet {
   const iso = (value: number | null | undefined) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null)
   return {
     ...fleet,

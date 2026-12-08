@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RunnerFleetCell, RunnerFleetHistoryBucket, RunnerFleetNode } from "@openwork/types/den/admin-runner-fleet";
-import { bucketLevel, bucketTitle, cellAge, cellFacts, cellName, cellNamesNotice, cellNote, cellSummary, createEventStreamParser, fleetBuckets, formatDuration, formatMegabytes, historyGrid, ownershipShares, type StreamEvent } from "./runner-fleet-model";
+import { bucketLevel, bucketTitle, cellAge, cellFacts, cellName, cellNamesNotice, cellNote, cellSummary, createEventStreamParser, fleetBuckets, formatDuration, formatMegabytes, historyGrid, ownershipShares, READINESS_LABEL, type StreamEvent } from "./runner-fleet-model";
 
 const MB = 1024 * 1024;
 const HOUR = 60 * 60_000;
 const bucket = (at: number, overrides: Partial<RunnerFleetHistoryBucket> = {}): RunnerFleetHistoryBucket => ({ at, usedBytes: 900 * MB, ratio: 0.22, resident: 12, owned: 2000, waitingForRoom: 0, closed: false, unreachable: false, ...overrides });
+
+test("readiness labels do not mistake a 503 for a confirmed shutdown", () => {
+  assert.deepEqual(READINESS_LABEL, { serving: "Serving", not_ready: "Starting or stopping", unreachable: "Not answering" });
+});
 
 test("memory is shaded against the cell host's lines, and a closed node is always the darkest", () => {
   const level = (overrides: Partial<RunnerFleetHistoryBucket>) => bucketLevel(bucket(0, overrides), "memory", 4096 * MB);

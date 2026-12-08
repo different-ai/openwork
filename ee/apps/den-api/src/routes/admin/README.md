@@ -29,7 +29,7 @@ This folder owns admin-only Den API surfaces.
 - `GET /v1/admin/feature-usage?range=7d|30d`: every feature with organizations on, members using it, last use, a health state and, for background features, run outcomes and a per-day series
 - `GET /v1/admin/feature-usage/:key?range=7d|30d`: one feature with failed and skipped runs by reason and one row per organization
 
-- `GET /v1/admin/runner-fleet`: every runner node now (open or closed to new cells, memory, cells in memory and owned, cells waiting for room); `status` is `not_configured` without `DEN_HEADLESS_FLEET_STATE_HOST`
+- `GET /v1/admin/runner-fleet`: every runner node now (workerd: readiness; celld: open or closed to new cells, memory, cells in memory and owned, cells waiting for room); `status` is `not_configured` without `DEN_HEADLESS_FLEET_STATE_HOST`
 - `GET /v1/admin/runner-fleet/history?range=24h|7d|30d`: per node, the worst reading in each 10 minutes (24h) or hour (7d, 30d)
 - `GET /v1/admin/runner-fleet/events`: the same reading as a server-sent event stream, every five seconds; ends itself after two and a half minutes, and the page reconnects
 - `GET /v1/admin/computer-fleet?organization=`: every computer now (state, gateway pool or direct provider, size, times, image, what needs a look, whose it is); `status` is `not_configured` without a headless runner or when the runner has no computers. `organization` (an id, or `unknown`) lists only that organization's computers; totals, sources and the status stay the whole fleet's
@@ -118,7 +118,15 @@ This area is intentionally small for now, but it is its own folder so future adm
 
 ## Runner fleet
 
-`/admin › Runner fleet` reads the cloud runner's celld nodes directly (`src/runner-fleet/`):
+`/admin › Runner fleet` reads the cloud runner's nodes directly (`src/runner-fleet/`).
+`DEN_HEADLESS_FLEET_HOST` selects `celld` (default) or `workerd`. For workerd, set
+`DEN_HEADLESS_FLEET_STATE_HOST` to the private cluster addresses or their discovery name. Den uses port 7000
+unless `DEN_HEADLESS_FLEET_STATE_PORT` or a target's `host:port` overrides it. Den reads only `GET /ready`:
+200 means serving, 503 means starting or stopping. workerd reports no memory or cells. Den skips the cell-name
+lookup and records only whether each node answered. History reads the current host's samples only; both hosts'
+samples expire after 31 days.
+
+For celld:
 
 - `config.ts`: where the nodes answer, from `DEN_HEADLESS_FLEET_STATE_HOST` (a name that resolves to every node),
   `DEN_HEADLESS_FLEET_STATE_PORT` (default 8081) and `DEN_HEADLESS_FLEET_NODE_MEMORY_MB`. Unset, nothing is contacted.

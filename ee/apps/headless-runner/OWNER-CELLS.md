@@ -498,6 +498,44 @@ opened and continued by the new one. It also fails if `wrangler.jsonc` renames t
   pnpm exec tsx scripts/compat-check.ts --base origin/dev --runtime wrangler  # Cloudflare's local runtime
   ```
 
+## Workerd fleet
+
+Use the [cell-host CLI](../../packages/cell-host/README.md) with workerd **1.20261202.1**. The same bundle serves on either host. Keep the script `openwork-headless-runner`, class `HeadlessCell` and binding `HEADLESS_CELL`. Set `WORKERD_BIN` or put `workerd` on `PATH`. Each fleet needs a private bucket prefix (`CELL_HOST_BUCKET=s3://bucket/prefix`), bucket access (`AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL` for a custom endpoint), and a shared `WORKERD_CLUSTER_KEY` or `WORKERD_CLUSTER_KEY_FILE`. This is not the runner's `HEADLESS_S3_BUCKET` for files. Keep worker vars, bundles, cluster traffic and both buckets private.
+
+From `ee/apps/headless-runner`:
+
+```sh
+pnpm exec tsx scripts/celld-bundle.ts ./bundle ./vars.json
+pnpm worker:compat --runtime workerd --base "$PREVIOUS_RUNNER_COMMIT"
+CELL_HOST_BUCKET="$DISPOSABLE_BUCKET_PREFIX" pnpm worker:preflight:workerd ./bundle
+pnpm exec cell-host deploy ./bundle --bucket "$CELL_HOST_BUCKET"
+pnpm exec cell-host node --service openwork-headless-runner --bucket "$CELL_HOST_BUCKET" \
+  --listen "$HTTP_ADDRESS" --cluster-addr "$PRIVATE_PEER_ADDRESS" --data-dir "$NODE_DIR"
+```
+
+Preflight runs the smoke against the configured model, writes a session, kills the only node and removes its disk. It requires a replacement node to read back the acknowledged session ID and title. Remove the printed disposable prefix afterwards. Preflight and fleet nodes default to public outbound addresses; for a loopback test model pass `--outbound public,127.0.0.1/32`. Grant only the private ranges the runner needs for Den, models, tools or the files bucket. Run at least two supervised fleet nodes with separate disk directories and private peer addresses. Check both listeners with `pnpm exec cell-host ready --cluster-addr "$PRIVATE_PEER_ADDRESS" --url "$LOCAL_RUNNER_ORIGIN"`.
+
+Publishing does not change running nodes. Switch versions by sending SIGTERM, restarting and waiting for readiness **one node at a time**. Workerd has no celld `/reload` or `/state`; use the peer listener's `/ready`. Event sockets close on handoff: reconnect and read the session for events missed during the gap. A step cut off by a restart can repeat its in-flight model call once for that restart. Acknowledged writes wait for the bucket. A crash can leave the cell unavailable until lease expiry (about 20 seconds); retry a turn with the **same** message ID, not a fresh one. This is not an availability guarantee during a bucket outage. To roll back code, publish the earlier compatible bundle and roll the nodes again. Do not roll back to code that cannot read sealed or split chats.
+
+From a fresh workspace install, build the runner dependencies with `pnpm --filter '@openwork-ee/headless-runner^...' --if-present run build`. For a local two-node crash, handoff and rolling-update check, set `WORKERD_BIN` and `RUSTFS_BIN` and run `pnpm worker:e2e:workerd:cluster`. Also set `CELLD_BIN` and run `pnpm worker:e2e:cell-move` to copy real conversations to both workerd configurations and back. These checks start their own loopback services and disposable buckets.
+
+### Moving runner cells between hosts
+
+1. Use the same app/schema version, service token, files bucket and keys (including the resume grant key) on both hosts. Back up both sides, including the files bucket. In each bundle set a **separate** high-entropy `CELL_TRANSFER_TOKEN` of at least 32 characters. Its bearer can read and replace every cell. Use private HTTPS endpoints. Leave the destination out of Den and other client routes.
+2. Fence **both** fleets: stop admissions from Den, Workbot, Slack, automations and direct clients; disconnect streams and wait for in-flight turns and cross-cell calls. An ingress fence alone does not stop alarms, steps, self-resume, splits, directory/index updates, sealing, file deletion or computer jobs. If alarm execution cannot be fenced independently, drain all such work and confirm each manifest's `alarm` is `null` before copying. Stop if you cannot quiesce both sides. Transfer preserves deadlines; two live copies can both run the same job.
+3. Inventory every `HeadlessCell`: owner cells, session cells (including forwarded legacy IDs), and `service` if present. Use the source fleet's `celld cell list` or `pnpm exec cell-host cells --bucket "$CELL_HOST_BUCKET" --script openwork-headless-runner --class HeadlessCell`. Keep one bare ID or `HeadlessCell:<id>` per line in `cells.txt`. `POST /v1/cells/ids` and `cell-host ids` resolve known names; they are not an inventory. Set `SOURCE_TOKEN` and `DEST_TOKEN` in the operator environment. Use origins without embedded credentials for `SOURCE` and `DEST`.
+
+   ```sh
+   pnpm exec cell-transfer copy --from "$SOURCE" --from-token-env SOURCE_TOKEN --to "$DEST" --to-token-env DEST_TOKEN --ids-file cells.txt --dry-run
+   pnpm exec cell-transfer copy --from "$SOURCE" --from-token-env SOURCE_TOKEN --to "$DEST" --to-token-env DEST_TOKEN --ids-file cells.txt
+   pnpm exec cell-transfer verify --from "$SOURCE" --from-token-env SOURCE_TOKEN --to "$DEST" --to-token-env DEST_TOKEN --ids-file cells.txt
+   ```
+
+4. Require every digest to match. A lost PUT response is ambiguous: verify that ID before retrying. The copy includes SQL, the cell name in KV, and the alarm. It does **not** copy sealed segments, large outputs, kept files or a computer. Keep their original stores reachable. Check an imported chat and memory with a read, then switch Den's `DEN_HEADLESS_RUNNER_URL`. Unfence only the destination; keep the source stopped or fenced. Disable transfer and retire temporary credentials when finished.
+5. To go back after the destination has served writes, fence both fleets again, back up both, inventory **the current writer** (it may have new cells), reverse the URLs/token names, dry-run and copy with `--replace`, then verify before switching Den back. Switching only the URL discards newer work. [Archive/restore and failure handling](../../packages/cell-host/src/transfer/README.md).
+
+The transfer ceiling is **64 MiB of uncompressed NDJSON per cell**, not SQLite file size. This allows for row framing and base64 above the default 32 MiB hot-data target without unbounded buffering. With sealing on, old eligible turns move to the files bucket; the newest 30 turns, model context, and active turns stay hot. Owner memory, scratch files, or unsealed sessions can exceed the target. A local 49-turn owner chat with a memory file and 48 four-kilobyte replies exported to about 500 KiB. Dry-run against the actual inventory. `413 cell_too_large` stops the move; do not skip that ID or delete conversation rows. Plan sealing/splitting where applicable and remeasure. This is a per-cell move, not a whole-fleet live migration. Real computer-provider integration and production-scale restore times are not covered by the local checks.
+
 ## Check it
 
 ```sh
