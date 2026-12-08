@@ -77,7 +77,6 @@ export function resolveArtifactStorageConfig(input: {
     if (!url || !token) throw new Error("Artifact storage needs DEN_ARTIFACT_STORAGE_WORKERD_URL and DEN_ARTIFACT_STORAGE_WORKERD_TOKEN.")
     const backend = httpHost("workerd", url, token, "DEN_ARTIFACT_STORAGE_WORKERD_URL", "DEN_ARTIFACT_STORAGE_WORKERD_TOKEN")
     if (kind !== "celld") return { ...settings, backend }
-    // Existing dual-host installations can finish a verified handoff during the rolling upgrade.
     const sourceUrl = cellSetting("URL", input.cellUrl, input.celldUrl)
     const sourceToken = cellSetting("TOKEN", input.cellToken, input.celldToken)
     if (!sourceUrl.value || !sourceToken.value) throw new Error("The legacy celld drain needs its source URL and token.")
