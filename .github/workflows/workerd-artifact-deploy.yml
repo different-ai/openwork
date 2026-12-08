@@ -1,0 +1,134 @@
+name: Deploy artifact storage to workerd
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      publish_only:
+        description: Publish the initial catalog before provisioning the service
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    if: github.repository == 'different-ai/openwork' && github.ref == 'refs/heads/dev' && (github.event_name == 'workflow_dispatch' || vars.WORKERD_ARTIFACT_DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    outputs:
+      affected: ${{ steps.classify.outputs.affected }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.1
+      - id: classify
+        env:
+          BUILD_BASE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BUILD_BASE" && ! "$BUILD_BASE" =~ ^0+$ ]] && git diff --name-only "$BUILD_BASE" "$GITHUB_SHA" -- .github/workflows/workerd-artifact-deploy.yml | grep -q .; then
+            echo 'affected=true' >> "$GITHUB_OUTPUT"
+          else
+            node .github/scripts/build-inputs.mjs --target artifact-storage-cell --base "${BUILD_BASE:-0000000000000000000000000000000000000000}" --head "$GITHUB_SHA"
+          fi
+
+  publish:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.affected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: celld-production
+    concurrency:
+      group: workerd-artifact-deploy
+      cancel-in-progress: false
+    env:
+      CELL_HOST_BUCKET: ${{ vars.WORKERD_ARTIFACT_BUCKET }}
+      AWS_ENDPOINT_URL: ${{ vars.WORKERD_R2_ENDPOINT }}
+      AWS_REGION: auto
+      SERVICE_ID: ${{ vars.WORKERD_ARTIFACT_RENDER_SERVICE_ID }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          # A queued older push must not roll a newer published bundle back.
+          ref: dev
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.4.0
+      - name: Prepare the publisher
+        env:
+          PUBLISH_ONLY: ${{ inputs.publish_only }}
+        run: |
+          set -euo pipefail
+          : "${CELL_HOST_BUCKET:?}" "${AWS_ENDPOINT_URL:?}"
+          if [[ "$PUBLISH_ONLY" != true ]]; then : "${SERVICE_ID:?}"; fi
+          bash ee/apps/artifact-storage-cell/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
+          pnpm install --frozen-lockfile --filter '@openwork-ee/artifact-storage-cell...'
+      - name: Verify writes survive an empty-disk restart on R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
+          prefix="${CELL_HOST_BUCKET%/*}/ci/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "$prefix" == s3://*/ci/run-* && "$CELL_HOST_BUCKET" == s3://*/artifact-storage ]]
+          trap 'aws s3 rm "$prefix/" --recursive --only-show-errors --endpoint-url "$AWS_ENDPOINT_URL"' EXIT
+          CELL_HOST_BUCKET="$prefix" pnpm --filter @openwork-ee/artifact-storage-cell preflight:workerd
+      - name: Publish the artifact Worker
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+          ARTIFACT_STORAGE_TOKEN: ${{ secrets.WORKERD_ARTIFACT_STORAGE_TOKEN }}
+          CELL_TRANSFER_TOKEN: ${{ secrets.WORKERD_ARTIFACT_TRANSFER_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${ARTIFACT_STORAGE_TOKEN:?}" "${CELL_TRANSFER_TOKEN:?}"
+          pnpm --filter @openwork-ee/artifact-storage-cell deploy:workerd
+      - name: Roll Render to the published source and wait for it to go live
+        if: inputs.publish_only != true
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          : "${RENDER_API_KEY:?}"
+          endpoint="https://api.render.com/v1/services/$SERVICE_ID/deploys"
+          auth=(-H "Authorization: Bearer $RENDER_API_KEY")
+          commit=$(git rev-parse HEAD)
+          deploy=$(curl -fsS "${auth[@]}" -H 'Content-Type: application/json' \
+            --data "$(jq -nc --arg commit "$commit" '{commitId:$commit}')" "$endpoint" | jq -er '.id')
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS --retry 3 "${auth[@]}" "$endpoint/$deploy" | jq -er '.status')
+            case "$status" in
+              live) echo "Render serves $commit"; exit 0 ;;
+              build_failed|update_failed|pre_deploy_failed|canceled|deactivated) echo "::error::Render deploy $status"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for Render deploy"; exit 1
+      - name: Confirm the bucket sees two serving peers
+        if: inputs.publish_only != true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          # Let retired instances' leases expire before counting live addresses.
+          sleep 25
+          for _ in $(seq 1 12); do
+            if node ee/packages/cell-host/bin/cell-host.mjs nodes --bucket "$CELL_HOST_BUCKET" --json \
+              | jq -e '[.[] | select(.fresh and (.draining | not)) | .address] | unique | length >= 2' >/dev/null; then
+              echo 'Two independent workerd peer addresses hold fresh leases.'
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Expected two live workerd peers in the artifact bucket"; exit 1
