@@ -30,16 +30,6 @@ const clientlessController: FileActionController = {
         await copyText(target.reference);
         return true;
       }
-      if (target.kind === "url" && ["http:", "https:"].includes(new URL(target.url).protocol)) {
-        if (intent.kind === "open-url") {
-          window.open(target.url, "_blank", "noopener,noreferrer");
-          return true;
-        }
-        if (intent.kind === "copy-link") {
-          await copyText(target.url);
-          return true;
-        }
-      }
     } catch {
       toast.error(t("file_actions.action_failed"));
     }
@@ -49,9 +39,7 @@ const clientlessController: FileActionController = {
 
 export function markdownFileActionTarget(controller: OpenTargetFileActionController | undefined, target: OpenTarget, reference?: string): FileActionTarget {
   if (controller) return controller.normalizeTarget(target, reference);
-  return target.kind === "url"
-    ? { kind: "url", url: target.value, name: target.name }
-    : { kind: "reference", reference: reference ?? target.value, name: target.name, preview: target.preview, verification: "unverified" };
+  return { kind: "reference", reference: reference ?? target.value, name: target.name, preview: target.preview, verification: "unverified" };
 }
 
 export type MarkdownFileMenuState = {

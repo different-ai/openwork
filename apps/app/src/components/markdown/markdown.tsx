@@ -126,6 +126,7 @@ function MarkdownBlockInner({
   const menuOwner = unifiedFileActionsEnabled ? JSON.stringify([workspaceId, workspaceRoot, sessionId, fileActionController?.runtime.runtimeKey]) : undefined;
   if (linkMenu?.kind === "unified" && linkMenu.owner !== menuOwner) setLinkMenu(null);
   const openLinkMenu = useCallback((target: OpenTarget, element: HTMLElement, reference?: string) => {
+    if (target.kind !== "file") return;
     if (menuOwner === undefined) {
       setLinkMenu({ kind: "legacy", target, anchor: element });
       return;
@@ -154,7 +155,8 @@ function MarkdownBlockInner({
   const [expandedTableMarkdown, setExpandedTableMarkdown] = useState<string | null>(null);
   const references = useSessionReferencesMaybe();
   const untrusted = useUntrustedMarkdown();
-  const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote") : "chat";
+  const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote")
+    : !unifiedFileActionsEnabled ? "chat" : fileActionController ? "chat-file-actions" : "chat-clientless-file-actions";
   const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
   const resolveReference = sessionReferences && !untrusted ? references?.resolve : undefined;
   const streamingRenderer = useMemo(() => createStreamingMarkdownRenderer(presentation, resolveReference), [presentation, resolveReference]);
@@ -555,7 +557,7 @@ function MarkdownBlockInner({
       const href = occurrenceHref(link);
       const decode = link.dataset.openworkInlineCodePath === undefined || link.dataset.openworkPathDecode === "true";
       const target = targetAt(href, link, decode);
-      if (!target || (target.kind !== "file" && !unifiedFileActionsEnabled)) return;
+      if (target?.kind !== "file") return;
       event.preventDefault();
       event.stopPropagation();
       openLinkMenu(target, link, openTargetFromLocalPath(href, { decode })?.value);

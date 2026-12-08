@@ -22,7 +22,7 @@ import { markdownMath } from "./markdown-math";
 import { parseSessionReference } from "@/components/chat/session-reference";
 import { containsInlineHtml, markUnsafeReferenceTokens, stripSessionReferenceAttributes, renderSessionReferenceText, sessionReferenceHtml, type ResolveSessionReference } from "./session-reference-html";
 
-export type MarkdownPresentation = "chat" | "surface" | "remote" | "remote-file-actions";
+export type MarkdownPresentation = "chat" | "chat-file-actions" | "chat-clientless-file-actions" | "surface" | "remote" | "remote-file-actions";
 type RawHtmlMode = "passthrough" | "shiki-only";
 type ShikiThemeConfig =
   | { kind: "single"; theme: string }
@@ -36,6 +36,8 @@ type MarkdownProfile = {
   codeBlockHtml: (text: string, lang: string | undefined) => string;
   codeSpanClassName: string;
   linkPresentation: "chat" | "simple";
+  fileChips: "none" | "legacy" | "unified";
+  inlineCodeMenu?: boolean;
   imagePresentation: "chat" | "simple" | "link";
   tableHeaderClassName: string;
   tableCellClassName: string;
@@ -339,7 +341,11 @@ function sanitizeMarkdownHtml(value: string) {
 
 function markdownProfileForPresentation(presentation: MarkdownPresentation): MarkdownProfile {
   if (presentation === "remote" || presentation === "remote-file-actions") {
-    return { ...markdownProfileForPresentation("chat"), rawHtmlMode: "shiki-only", linkPresentation: presentation === "remote" ? "simple" : "chat", imagePresentation: "link" };
+    const fileActions = presentation === "remote-file-actions";
+    return {
+      ...markdownProfileForPresentation("chat"), rawHtmlMode: "shiki-only", linkPresentation: "simple", imagePresentation: "link",
+      fileChips: fileActions ? "unified" : "none", inlineCodeMenu: fileActions,
+    };
   }
   if (presentation === "surface") {
     return {
@@ -354,6 +360,7 @@ function markdownProfileForPresentation(presentation: MarkdownPresentation): Mar
       codeBlockHtml: surfaceCodeBlockHtml,
       codeSpanClassName: "rounded-md bg-gray-2/70 px-1.5 py-0.5 font-mono text-sm text-foreground",
       linkPresentation: "simple",
+      fileChips: "none",
       imagePresentation: "simple",
       tableHeaderClassName: "border border-dls-border bg-dls-hover p-2 text-left",
       tableCellClassName: "border border-dls-border p-2 align-top",
@@ -375,6 +382,8 @@ function markdownProfileForPresentation(presentation: MarkdownPresentation): Mar
     codeBlockHtml: chatCodeBlockHtml,
     codeSpanClassName: "rounded-md bg-gray-2/70 px-1.5 py-0.5 font-mono text-sm text-foreground",
     linkPresentation: "chat",
+    fileChips: presentation === "chat" ? "legacy" : "unified",
+    inlineCodeMenu: presentation === "chat-clientless-file-actions",
     imagePresentation: "chat",
     tableHeaderClassName: "border border-border p-2 bg-muted text-left",
     tableCellClassName: "border border-border p-2 align-top",
@@ -396,17 +405,25 @@ function renderVideo(href: string, label: string, fallbackHtml: string, decode =
   return `<span data-openwork-video="" class="mt-3 mb-3 flex w-full max-w-lg flex-col items-start gap-1.5"><video data-openwork-video-path="${escapeAttribute(href)}" data-openwork-path-decode="${decode}"${source} controls playsinline preload="metadata" aria-label="${escapeAttribute(label)}" class="block max-h-80 w-full rounded-lg border border-border/70 bg-black"></video><a ${fileLink} class="text-sm text-indigo-10">${escapeHtml(label)}</a><span data-openwork-video-fallback="" hidden>${fallbackHtml}</span></span>`;
 }
 
+function fileActionsLabel(path: string) {
+  return escapeAttribute(t("file_actions.actions_for_file", { name: localPathName(path) }));
+}
+
+function rendersChatMedia(profile: MarkdownProfile) {
+  return profile.linkPresentation === "chat" && profile.imagePresentation === "chat";
+}
+
 function renderLink(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   const html = renderLinkHtml(profile, href, title, text);
-  return (profile.linkPresentation === "chat" ? renderVideo(href, href, html) : null) ?? html;
+  return (rendersChatMedia(profile) ? renderVideo(href, href, html) : null) ?? html;
 }
 
 function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
 
-  if (profile.linkPresentation === "chat") {
-    const originalHref = escapeAttribute(href);
+  const originalHref = escapeAttribute(href);
+  if (profile.fileChips !== "none") {
     const isFilePath = !/^(https?|wss?|ftp|mailto|tel):/i.test(href);
 
     const fileReference = isFilePath && !href.trim().startsWith("#") ? parseLocalPathReference(href, { decode: true }) : null;
@@ -417,14 +434,16 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
     }
 
     if (isFilePath && fileReference) {
-      const fileLabel = escapeAttribute(t("file_actions.actions_for_file", { name: localPathName(fileReference.path) }));
+      const fileLabel = profile.fileChips === "legacy" ? "Open with" : fileActionsLabel(fileReference.path);
       const fileHref = profile.imagePresentation === "link" ? "#" : safe;
       const fileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="select-none shrink-0 text-muted-foreground"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/></svg>`;
       const chevron = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-muted-foreground"><path d="m6 9 6 6 6-6"/></svg>`;
 
       return `<span class="inline-flex items-stretch overflow-hidden rounded-md border border-border/60 bg-muted/40 text-xs font-medium text-foreground align-middle"><a href="${fileHref}" data-openwork-link-href="${originalHref}"${titleAttr} target="_blank" rel="noreferrer noopener" class="inline-flex items-center gap-1 px-1.5 py-0.5 no-underline transition-colors hover:bg-muted">${fileIcon}${text}</a><button type="button" data-openwork-link-chevron="${originalHref}" class="select-none inline-flex items-center border-l border-border/60 px-1 transition-colors hover:bg-muted" aria-label="${fileLabel}">${chevron}</button></span>`;
     }
+  }
 
+  if (rendersChatMedia(profile)) {
     const favicon = faviconUrlForHref(href);
     const faviconHtml = favicon
       ? `<img src="${escapeAttribute(favicon)}" alt="" aria-hidden="true" loading="lazy" decoding="async" class="select-none me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" />`
@@ -438,7 +457,7 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
 
 function renderImage(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   if (profile.imagePresentation === "link") return renderLinkHtml(profile, href, title, escapeHtml(text || href));
-  const video = profile.imagePresentation === "chat" ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
+  const video = rendersChatMedia(profile) ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
   if (video) return video;
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
@@ -516,13 +535,15 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
         const { text } = token;
         const reference = !suppressReferences && !unsafeReferenceTokens.has(token) ? resolveReference?.(text) : undefined;
         if (reference) return sessionReferenceHtml(reference);
-        const path = profile.linkPresentation === "chat" && !suppressReferences ? inlineCodeArtifactPath(text) : null;
+        const path = profile.fileChips !== "none" && !suppressReferences ? inlineCodeArtifactPath(text) : null;
         const pathAttributes = path
-          ? ` data-openwork-inline-code-path="${escapeAttribute(path)}" role="button" tabindex="0" aria-label="Open ${escapeAttribute(path)}"`
+          ? ` data-openwork-inline-code-path="${escapeAttribute(path)}" role="button" tabindex="0"${profile.inlineCodeMenu
+            ? ` aria-haspopup="menu" aria-label="${fileActionsLabel(path)}"`
+            : ` aria-label="Open ${escapeAttribute(path)}"`}`
           : "";
         const pathClassName = path ? " cursor-pointer transition-colors hover:bg-gray-3/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : "";
         const html = `<code${pathAttributes} class="${profile.codeSpanClassName}${pathClassName}">${escapeHtml(text)}</code>`;
-        return (path && profile.imagePresentation === "chat" ? renderVideo(path, path, html, false) : null) ?? html;
+        return (path && !profile.inlineCodeMenu && rendersChatMedia(profile) ? renderVideo(path, path, html, false) : null) ?? html;
       },
       del({ raw, tokens }) {
         if (!raw.startsWith("~~")) {
@@ -639,21 +660,30 @@ function createMarkdownParsers(presentation: MarkdownPresentation, resolveRefere
   return { markdownParser, highlightedMarkdownParser, unsafeReferenceTokens };
 }
 
-const chatParsers = createMarkdownParsers("chat");
+const chatParsers = {
+  chat: createMarkdownParsers("chat"),
+  "chat-file-actions": createMarkdownParsers("chat-file-actions"),
+  "chat-clientless-file-actions": createMarkdownParsers("chat-clientless-file-actions"),
+};
 const surfaceParsers = createMarkdownParsers("surface");
 const remoteParsers = createMarkdownParsers("remote");
 const remoteFileActionParsers = createMarkdownParsers("remote-file-actions");
 
-const referenceParsers = new WeakMap<ResolveSessionReference, ReturnType<typeof createMarkdownParsers>>();
+const referenceParsers = new WeakMap<ResolveSessionReference, Map<MarkdownPresentation, ReturnType<typeof createMarkdownParsers>>>();
 function parsersForPresentation(presentation: MarkdownPresentation, resolveReference?: ResolveSessionReference) {
   if (presentation === "surface") return surfaceParsers;
   if (presentation === "remote") return remoteParsers;
   if (presentation === "remote-file-actions") return remoteFileActionParsers;
-  if (!resolveReference) return chatParsers;
-  let parsers = referenceParsers.get(resolveReference);
+  if (!resolveReference) return chatParsers[presentation];
+  let variants = referenceParsers.get(resolveReference);
+  if (!variants) {
+    variants = new Map();
+    referenceParsers.set(resolveReference, variants);
+  }
+  let parsers = variants.get(presentation);
   if (!parsers) {
-    parsers = createMarkdownParsers("chat", resolveReference);
-    referenceParsers.set(resolveReference, parsers);
+    parsers = createMarkdownParsers(presentation, resolveReference);
+    variants.set(presentation, parsers);
   }
   return parsers;
 }

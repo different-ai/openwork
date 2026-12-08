@@ -68,7 +68,7 @@ type ArtifactQueryState =
   | (TextData & { updatedAt: number | null })
   | (BinaryData & { contentType: string | null; updatedAt: number | null });
 
-type SaveArtifactInput = Data & { baseUpdatedAt: number | null };
+type SaveArtifactInput = Data & { baseUpdatedAt: number | null; textEditor?: boolean };
 
 function isTextContent(target: OpenTarget): boolean {
   return ["markdown", "code", "text", "sheet", "html"].includes(target.preview) && !/\.(xlsx|xls|ods)$/i.test(target.value);
@@ -101,19 +101,25 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
 }
 
 function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, onOpenTarget, isLocalWorkspace, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelViewProps) {
-  const [failure, setFailure] = useState<{ owner: string; title: string; details: string } | null>(null);
+  const [failure, setFailure] = useState<{ owner: string; title: string; details: string; textSave: boolean } | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const controller = unifiedFileActionsEnabled ? fileActionController : undefined;
-  const actionTarget = controller?.normalizeTarget(target);
-  const editorIdentity: FileEditorIdentity | undefined = controller && actionTarget?.kind === "scoped-file" ? {
-    runtimeKey: controller.runtime.runtimeKey, workspaceId, path: actionTarget.path, scope: actionTarget.scope,
-    conversationSessionId: actionTarget.sourceSessionId ?? sessionId,
+  const fileScope = controller && target.kind === "file" ? target.fileScope ?? "workspace" : target.fileScope;
+  const actionTarget = controller?.normalizeTarget({ ...target, fileScope });
+  const editorIdentity: FileEditorIdentity | undefined = controller && target.kind === "file" && fileScope ? {
+    runtimeKey: controller.runtime.runtimeKey, workspaceId, path: target.value, scope: fileScope,
+    conversationSessionId: sessionId,
   } : undefined;
   const editorKey = editorIdentity ? fileEditorStateKey(editorIdentity) : undefined;
   const editorState = useFileEditorState((state) => editorKey ? state.entries.get(editorKey) : undefined);
+  const actions = controller && actionTarget ? buildFileActions({ target: actionTarget, runtime: controller.runtime, surface: "artifact-header", editorState }) : [];
   const owner = JSON.stringify([sessionId, workspaceId, target.id]);
-  const reportFailure = (title: string, error: unknown) => setFailure({ owner, title, details: error instanceof Error ? error.message : String(error) });
+  const reportFailure = (title: string, error: unknown, textSave = false) => setFailure({ owner, title, details: error instanceof Error ? error.message : String(error), textSave });
+  const clearTextSaveFailure = () => {
+    failedDraftRef.current = null;
+    setFailure((current) => current?.owner === owner && current.textSave ? null : current);
+  };
   const platform = usePlatform();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -152,7 +158,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     });
   };
 
-  const queryKey = ["artifact-panel", workspaceId, sessionId, target.fileScope ?? null, target.id, target.updatedAt ?? null];
+  const queryKey = ["artifact-panel", workspaceId, sessionId, fileScope ?? null, target.id, target.updatedAt ?? null];
   const { data, error, isError, isLoading } = useQuery<ArtifactQueryState>({
     queryKey,
     queryFn: async () => {
@@ -164,12 +170,12 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
       }
 
       if (isTextContent(target)) {
-        const result = await client.readWorkspaceFile(workspaceId, target.value, { sessionId, fileScope: target.fileScope });
+        const result = await client.readWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
 
         return { kind: "text", data: result.content, updatedAt: result.updatedAt ?? null };
       }
 
-      const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope: target.fileScope });
+      const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
 
       return { kind: "binary", data: result.data, contentType: result.contentType, updatedAt: target.updatedAt ?? null };
     },
@@ -218,10 +224,14 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   }, [target.id, workspaceId, editorKey]);
 
   useEffect(() => {
-    if (data?.kind === "text" && data.data !== lastSyncedRef.current) {
+    if (data?.kind === "text" && (data.data !== lastSyncedRef.current || (editorIdentity && failedDraftRef.current !== null))) {
       lastSyncedRef.current = data.data;
       draftRef.current = data.data;
       setDraft(data.data);
+      if (editorIdentity && (editing || isDirectTextEdit || isDirectCodeEdit || failedDraftRef.current !== null)) {
+        clearTextSaveFailure();
+        publishEditorState({ editor: "text", status: "clean" });
+      }
     }
   }, [data]);
 
@@ -233,10 +243,10 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
       }
 
       if (input.kind === "text") {
-        return client.writeWorkspaceFile(workspaceId, { path: target.value, content: input.data, baseUpdatedAt: input.baseUpdatedAt, sessionId, fileScope: target.fileScope });
+        return client.writeWorkspaceFile(workspaceId, { path: target.value, content: input.data, baseUpdatedAt: input.baseUpdatedAt, sessionId, fileScope });
       }
 
-      return client.writeWorkspaceBinaryFile(workspaceId, { path: target.value, data: input.data, baseUpdatedAt: input.baseUpdatedAt, sessionId, fileScope: target.fileScope });
+      return client.writeWorkspaceBinaryFile(workspaceId, { path: target.value, data: input.data, baseUpdatedAt: input.baseUpdatedAt, sessionId, fileScope });
     },
     onSuccess: (result, input, context) => {
       featureAnalytics.fileEdited(context?.fileType ?? target.preview);
@@ -256,24 +266,28 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     },
     onError: (cause, input, context) => {
       if (context?.owner !== owner) return;
-      if (input.kind === "text") {
+      if (input.kind === "text" && (!controller || input.textEditor)) {
         failedDraftRef.current = input.data;
       }
 
-      reportFailure("Could not save changes. Check the file before saving again.", cause);
+      reportFailure("Could not save changes. Check the file before saving again.", cause, Boolean(input.textEditor));
     },
   });
 
   function flushTextSave(): Promise<boolean> {
     if (pendingTextSave.current) return pendingTextSave.current;
     if (!activeEditor.current) return Promise.resolve(false);
-    if (draftRef.current === lastSyncedRef.current) return Promise.resolve(true);
+    if (draftRef.current === lastSyncedRef.current) {
+      clearTextSaveFailure();
+      publishTextDraftState();
+      return Promise.resolve(true);
+    }
     const pending = Promise.resolve().then(async () => {
       try {
         while (activeEditor.current && draftRef.current !== lastSyncedRef.current) {
           const latest = queryClient.getQueryData<ArtifactQueryState>(queryKey);
           if (latest?.kind !== "text") return false;
-          await mutateAsync({ kind: "text", data: draftRef.current, baseUpdatedAt: latest.updatedAt });
+          await mutateAsync({ kind: "text", data: draftRef.current, baseUpdatedAt: latest.updatedAt, textEditor: true });
         }
         return activeEditor.current;
       } catch {
@@ -303,7 +317,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   };
 
   const downloadFile = async (path: string, name: string) => {
-    const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: path === target.value ? target.fileScope : "workspace" });
+    const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: path === target.value ? fileScope : "workspace" });
     const url = URL.createObjectURL(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }));
     const anchor = document.createElement("a");
 
@@ -426,13 +440,13 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                 <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
               </Tooltip>
             ) : null}
-            {controller && actionTarget ? (
+            {controller && actionTarget && actions.length > 0 ? (
               <FileActionMenu
                 open={actionsOpen}
                 onOpenChange={setActionsOpen}
                 controller={controller}
                 target={actionTarget}
-                actions={buildFileActions({ target: actionTarget, runtime: controller.runtime, surface: "artifact-header", editorState })}
+                actions={actions}
                 contentProps={{ align: "end", anchor: menuTriggerRef, finalFocus: menuTriggerRef }}
                 trigger={<DropdownMenuTrigger render={<Button ref={menuTriggerRef} variant="ghost" size="icon-sm" aria-label={t("file_actions.actions_for_file", { name: target.name })}>
                   <Ellipsis />
@@ -447,7 +461,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                   setActionsOpen(true);
                 }} />}
               />
-            ) : target.kind === "file" || target.kind === "url" ? (
+            ) : !controller && (target.kind === "file" || target.kind === "url") ? (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={(

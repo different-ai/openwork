@@ -560,9 +560,10 @@ async function renderUnified(text: string, controller: OpenTargetFileActionContr
   streaming?: boolean;
   queries?: QueryClient;
   onParentMenu?: () => void;
+  onOpenTarget?: (target: OpenTarget) => void;
 } = {}) {
   const contents = <div onContextMenu={options.onParentMenu} onKeyDown={options.onParentMenu}>
-    <OpenTargetProvider unifiedFileActionsEnabled fileActionController={controller} workspaceRoot={ROOT} sessionId="chat" openTargets={options.targets}>
+    <OpenTargetProvider unifiedFileActionsEnabled fileActionController={controller} workspaceRoot={ROOT} sessionId="chat" openTargets={options.targets} onOpenTarget={options.onOpenTarget}>
       <MarkdownBlock text={text} streaming={options.streaming} />
     </OpenTargetProvider>
   </div>;
@@ -570,6 +571,35 @@ async function renderUnified(text: string, controller: OpenTargetFileActionContr
 }
 
 describe("unified Markdown file actions", () => {
+  test("untrusted file action markup never embeds linked videos, favicons, or Markdown images", () => {
+    const html = renderMarkdownHtml("[clip](https://tracker.example/a.mp4) [site](https://evil.example/x) ![image](https://tracker.example/a.png) [file](report.txt)", "remote-file-actions");
+    expect(html).not.toContain("<video");
+    expect(html).not.toContain("<img");
+    expect(html).toContain('href="https://tracker.example/a.mp4"');
+    expect(html).toContain('href="https://evil.example/x"');
+    expect(html).toContain('data-openwork-link-chevron="report.txt"');
+  });
+
+  test("flag off preserves the legacy chevron label and inline code still announces Open", async () => {
+    await render("[report](report.txt) and `report.txt`", () => {});
+    expect(button("Open with").dataset.openworkLinkChevron).toBe("report.txt");
+    expect(inline().getAttribute("aria-label")).toBe("Open report.txt");
+    expect(inline().hasAttribute("aria-haspopup")).toBe(false);
+  });
+
+  test("ordinary chat web links defer context gestures to the message and preserve the primary open handler", async () => {
+    const onParentMenu = mock();
+    const onOpenTarget = mock();
+    const controller = createFileActionController({ runtimeKey: "web-link", desktop: true });
+    const url = "https://example.test/report";
+    await renderUnified(`[report](${url})`, controller, { onParentMenu, onOpenTarget });
+    expect((await contextMenu(link())).defaultPrevented).toBe(false);
+    expect((await press(link(), "F10", true)).defaultPrevented).toBe(false);
+    expect(onParentMenu).toHaveBeenCalledTimes(2);
+    expect(menuItems()).toHaveLength(0);
+    await click(link());
+    expect(onOpenTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: "url", value: url }));
+  });
   test("the chevron, file right-click and both inline-code shortcuts stay occurrence-aware without a query provider", async () => {
     const expected = verified(`benchmarks/${FILE}`, "conversation");
     const unrelated = verified(FILE);
@@ -680,27 +710,32 @@ describe("unified Markdown file actions", () => {
     }
   });
 
-  test("Automation Run Details is clientless: it copies literal paths and offers only browser actions for URLs", async () => {
+  test("Automation Run Details keeps URLs as ordinary links and exposes a copy menu for linked and inline-code files", async () => {
     const copy = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const opened = spyOn(window, "open").mockReturnValue(null);
     const url = "https://example.test/report";
+    const codePath = "folder/notes & 'draft'.txt";
     try {
       await act(async () => root?.render(
         <ClientlessFileActionsEnabled.Provider value={true}>
-          <AutomationRunDetails events={[]} result={`[file](notes%2520v1.txt) and [site](${url})`} />
+          <AutomationRunDetails events={[]} result={`[file](notes%2520v1.txt) and \`${codePath}\` and [site](${url})`} />
         </ClientlessFileActionsEnabled.Provider>,
       ));
       await click(button("File actions for notes%20v1.txt"));
       expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Copy path"]);
       await click(menuItem("Copy path"));
       expect(copy).toHaveBeenCalledWith("notes%20v1.txt");
-      await contextMenu(link(1));
-      expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Open in browser", "Copy link"]);
-      await click(menuItem("Open in browser"));
-      expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+      expect(inline().getAttribute("aria-haspopup")).toBe("menu");
+      expect(inline().getAttribute("aria-label")).toBe("File actions for notes & 'draft'.txt");
+      expect((await press(inline(), "Enter")).defaultPrevented).toBe(true);
+      expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Copy path"]);
+      await click(menuItem("Copy path"));
+      expect(copy).toHaveBeenCalledWith(codePath);
+      const site = required(host.querySelector(`a[href="${url}"]`));
+      expect(site.hasAttribute("data-openwork-link-href")).toBe(false);
+      expect((await contextMenu(site)).defaultPrevented).toBe(false);
+      expect(menuItems()).toHaveLength(0);
     } finally {
       copy.mockRestore();
-      opened.mockRestore();
     }
   });
 });
@@ -784,6 +819,53 @@ describe("unified artifact header", () => {
     }
   });
 
+  test("unsupported targets have no artifact actions trigger", async () => {
+    const fixture = panelFixture("unsupported");
+    const url = "mailto:example@example.test";
+    const target: OpenTarget = { id: "unsupported", kind: "url", value: url, name: url, preview: "browser", confidence: 100, reason: "fixture" };
+    try {
+      await fixture.renderPanel(target);
+      await waitFor(() => expect(host.textContent).toContain("URLs open in browser tabs."));
+      expect(host.querySelector('[aria-label="Artifact actions"]')).toBeNull();
+      expect(host.querySelector(`[aria-label="File actions for ${url}"]`)).toBeNull();
+      expect(menuItems()).toHaveLength(0);
+    } finally {
+      fixture.queries.clear();
+    }
+  });
+
+  for (const verification of ["unverified", "verification-error"] as const) {
+    test(`an ${verification} panel file without scope flushes the exact workspace draft before download`, async () => {
+      const fixture = panelFixture(verification);
+      const target = file("notes.txt", { verification });
+      const pickedFile = verified(target.value);
+      const pending = deferred<Awaited<ReturnType<typeof fixture.client.writeWorkspaceFile>>>();
+      fixture.client.writeWorkspaceFile.mockReturnValueOnce(pending.promise);
+      const resolveFile = spyOn(fixture.client, "resolveArtifacts").mockResolvedValue({ items: [pickedFile] });
+      const triggerDownload = spyOn(window.HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const identity = { runtimeKey: verification, workspaceId: "work", scope: "workspace", path: target.value } as const;
+      try {
+        await fixture.renderPanel(target);
+        await replaceEditorText("Unpersisted draft");
+        expect(getFileEditorState(identity)?.status).toBe("dirty");
+        expect(fixture.client.readWorkspaceFile).toHaveBeenCalledWith("work", target.value, { sessionId: "chat", fileScope: "workspace" });
+        await click(button("File actions for notes.txt"));
+        await click(menuItem("Download"));
+        expect(resolveFile).toHaveBeenCalledWith("work", [expect.objectContaining({ value: target.value, fileScope: "workspace" })], { sessionId: "chat", search: false });
+        expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledWith("work", { path: target.value, content: "Unpersisted draft", baseUpdatedAt: 10, sessionId: "chat", fileScope: "workspace" });
+        expect(getFileEditorState(identity)?.status).toBe("saving");
+        expect(fixture.client.downloadWorkspaceFile).not.toHaveBeenCalled();
+        await act(async () => { pending.resolve({ ok: true, path: target.value, bytes: 17, updatedAt: 11 }); });
+        expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", target.value, { sessionId: "chat", fileScope: "workspace" });
+        expect(getFileEditorState(identity)).toBeUndefined();
+      } finally {
+        resolveFile.mockRestore();
+        triggerDownload.mockRestore();
+        fixture.queries.clear();
+      }
+    });
+  }
+
   test("a scoped header flushes and awaits text autosave before byte-exact download", async () => {
     const fixture = panelFixture("text-flush");
     const target = verified("notes.txt", "conversation");
@@ -840,6 +922,36 @@ describe("unified artifact header", () => {
       expect(menuItem("Download").getAttribute("aria-disabled")).toBeNull();
       await click(menuItem("Download"));
       expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledTimes(1);
+    } finally {
+      triggerDownload.mockRestore();
+      fixture.queries.clear();
+    }
+  });
+
+  test("reloading persisted text clears a failed draft, banner, and disabled Download", async () => {
+    const fixture = panelFixture("text-reload");
+    const target = verified("notes.txt");
+    fixture.client.writeWorkspaceFile.mockRejectedValueOnce(new Error("Conflict"));
+    const triggerDownload = spyOn(window.HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await fixture.renderPanel(target);
+      await replaceEditorText("Failed draft");
+      await click(button("File actions for notes.txt"));
+      await click(menuItem("Download"));
+      const identity = fixture.controller.normalizeTarget(target);
+      await waitFor(() => expect(fixture.controller.getEditorState(identity)?.status).toBe("save-failed"));
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Could not save changes");
+      await click(button("File actions for notes.txt"));
+      expectDisabled(menuItem("Download"), "Couldn't save your changes");
+      fixture.client.readWorkspaceFile.mockResolvedValueOnce({ path: target.value, content: "Reloaded text", bytes: 13, updatedAt: 12 });
+      await act(async () => { await fixture.queries.invalidateQueries({ queryKey: ["artifact-panel"] }); });
+      await waitFor(() => expect(host.querySelector(".cm-content")?.textContent).toBe("Reloaded text"));
+      expect(fixture.controller.getEditorState(identity)).toBeUndefined();
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(menuItem("Download").getAttribute("aria-disabled")).toBeNull();
+      await click(menuItem("Download"));
+      expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledTimes(1);
+      expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledTimes(1);
     } finally {
       triggerDownload.mockRestore();
       fixture.queries.clear();
