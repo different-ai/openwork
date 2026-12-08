@@ -40,7 +40,7 @@ import {
   type SlashTrigger,
 } from "./slash-command";
 import { encodeConnectSkillToken } from "./connect-skill-token";
-import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip } from "./pasted-text";
+import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip, type PasteTextOptions } from "./pasted-text";
 import { loadSessionConnectCapabilities } from "@/react-app/domains/connections/cloud-inventory-cache";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
 import {
@@ -151,7 +151,7 @@ type ComposerProps = {
   inputHistory?: string[];
   followUpSuggestion?: string | null;
   pasteLinks?: boolean;
-  onPasteText: (text: string, draftOffset?: number, restoredLinkCount?: number) => PastedTextChip | void;
+  onPasteText: (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => PastedTextChip | void;
   onUnsupportedFileLinks: (links: string[]) => void;
   pastedText: PastedTextChip[];
   onExpandPastedText: (id: string) => void;
@@ -1691,20 +1691,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               onExpandAttachment={setExpandedAttachmentId}
               onRemoveAttachment={props.onRemoveAttachment}
               pasteLinks={pasteLinks}
-              onPasteText={!pasteLinks ? props.onPasteText : (text, offset, links, plainText) => {
-                const pasted = props.onPasteText(text, offset, links);
-                if (!links || plainText === undefined || !pasted) return;
-                return () => {
-                  const current = latestProps.current;
-                  const part = current.pastedText.find((item) => item.id === pasted.id && item.text === text);
-                  if (!part) return;
-                  const token = `[pasted text ${part.label}]`;
-                  if (!current.draft.includes(token)) return;
-                  const draft = current.draft.replace(token, () => plainText);
-                  current.onRemovePastedText(part.id);
-                  current.onDraftChange(draft);
-                };
-              }}
+              onPasteText={props.onPasteText}
               onPaste={(event) => {
                 const officeText = pasteLinks && isOfficeTextPaste(event.clipboardData);
                 const files = Array.from(event.clipboardData?.files ?? []);

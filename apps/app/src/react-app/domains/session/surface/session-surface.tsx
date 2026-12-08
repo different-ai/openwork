@@ -87,7 +87,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
-import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders } from "./composer/pasted-text";
+import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders, type PasteTextOptions } from "./composer/pasted-text";
 import { parseUserMarkdownLinks } from "./composer/html-paste-links";
 import {
   canAdmitNextQueuedItem,
@@ -3088,10 +3088,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setComposerMentions(props.sessionId, { ...mentions, [value]: kind });
   }, [draft, mentions, sessionAgent.setAgent, props.sessionId, setComposerDraft, setComposerMentions]);
 
-  const handlePasteText = useCallback((text: string, draftOffset?: number, restoredLinkCount?: number) => {
+  const handlePasteText = useCallback((text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => {
     const pasted = createPastedTextChip(text, restoredLinkCount);
     setComposerPasteParts(props.sessionId, [...pasteParts, pasted]);
-    setComposerDraft(props.sessionId, insertDraftToken(draft, `[pasted text ${pasted.label}]`, draftOffset));
+    if (!options?.editorOwnsDraft) setComposerDraft(props.sessionId, insertDraftToken(draft, `[pasted text ${pasted.label}]`, draftOffset));
     return pasted;
   }, [draft, pasteParts, props.sessionId, setComposerDraft, setComposerPasteParts]);
 

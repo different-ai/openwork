@@ -3,7 +3,7 @@ import { test } from "@openwork/testkit";
 import { act, createElement, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { $getRoot, getNearestEditorFromDOMNode, SKIP_DOM_SELECTION_TAG } from "lexical";
+import { $getRoot, $getSelection, $isRangeSelection, getNearestEditorFromDOMNode, SKIP_DOM_SELECTION_TAG, UNDO_COMMAND, REDO_COMMAND } from "lexical";
 import type { UIMessage } from "ai";
 import { parseUserMarkdownLinks } from "../../src/react-app/domains/session/surface/composer/html-paste-links";
 import { createPastedTextChip, insertDraftToken, type PastedTextChip } from "../../src/react-app/domains/session/surface/composer/pasted-text";
@@ -76,10 +76,10 @@ async function composer(kind: "session" | "new-task" = "session", initial = "", 
       ...composerProps(draft, setDraft),
       pasteLinks: state.enabled,
       pastedText: parts,
-      onPasteText: (text, offset, count) => {
+      onPasteText: (text, offset, count, options) => {
         const part = createPastedTextChip(text, count);
         setParts((items) => [...items, part]);
-        setDraft((current) => insertDraftToken(current, `[pasted text ${part.label}]`, offset));
+        if (!options?.editorOwnsDraft) setDraft((current) => insertDraftToken(current, `[pasted text ${part.label}]`, offset));
         return part;
       },
       onRemovePastedText: (id) => {
@@ -121,10 +121,15 @@ async function paste(element: HTMLElement, data = clipboard()) {
   return event;
 }
 function revert() {
-  const args = notices.success.mock.lastCall;
-  if (!args) throw new Error("No restoration notice");
-  expect(args[1].action.label).toBe("Paste as plain text");
-  return args[1].action.onClick();
+  const element = document.querySelector<HTMLElement>("[data-composer-editor]");
+  if (!element) throw new Error("Missing composer editor");
+  return getNearestEditorFromDOMNode(element).dispatchCommand(UNDO_COMMAND, undefined);
+}
+async function expandPlainChip(host: HTMLElement) {
+  const button = host.querySelector<HTMLButtonElement>("[data-pasted-expand-label]");
+  if (!button) throw new Error("Missing plain paste chip");
+  expect(button.parentElement?.textContent).not.toContain("link");
+  await act(async () => button.click());
 }
 function overflow() {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 480, 60));
@@ -148,10 +153,12 @@ test("flag on: the shared session editor restores links and reverts exactly to o
   const view = await composer("session", "Before ");
   await paste(view.element);
   expect(view.value()).toBe("Before Read [Guide](https://example.com/guide)");
-  expect(notices.success.mock.lastCall?.[0]).toBe("Kept 1 link");
+  expect(notices.success).not.toHaveBeenCalled();
   await act(async () => { revert(); });
   expect(view.value()).toBe("Before Read Guide");
   expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
+  await act(async () => { revert(); });
+  expect(view.value()).toBe("Before ");
 });
 
 test("plain-text revert preserves the actual replaced selection, not a previously committed caret", async () => {
@@ -170,16 +177,26 @@ test("plain-text revert preserves the actual replaced selection, not a previousl
   expect(view.value()).toBe("Before Read [Guide](https://example.com/guide) After");
   await act(async () => { revert(); });
   expect(view.value()).toBe("Before Read Guide After");
+  await act(async () => { revert(); });
+  expect(view.value()).toBe("Before replace After");
+  const restored = view.editor.getEditorState().read(() => {
+    const selection = $getSelection();
+    return $isRangeSelection(selection) ? [selection.anchor.offset, selection.focus.offset, selection.getTextContent()] : null;
+  });
+  expect(restored).toEqual([7, 14, "replace"]);
 });
 
-test("inline revert refuses to replace subsequently edited text", async () => {
+test("editing after a linked paste resumes normal Undo instead of stripping its links", async () => {
   state.enabled = true;
   const view = await composer();
   await paste(view.element);
-  await view.change(`${view.value()} new work`);
-  const expected = view.value();
+  const rich = view.value();
+  await act(async () => view.editor.update(() => { $getRoot().selectEnd().insertText(" new work"); }, { discrete: true }));
+  expect(view.value()).toBe(`${rich} new work`);
   await act(async () => { revert(); });
-  expect(view.value()).toBe(expected);
+  expect(view.value()).toBe(rich);
+  await act(async () => { revert(); });
+  expect(view.value()).toBe("");
 });
 
 test("new-task composer uses the same flag, conversion, and plain-text revert", async () => {
@@ -257,7 +274,9 @@ test("folded restored paste shows link count, preserves payload, and can revert 
   expect(view.value()).toMatch(/^Before \[pasted text .* · 1 lines · 1 links\]$/);
   const chip = view.host.querySelector("[data-pasted-expand-label]")?.parentElement;
   expect(chip?.textContent).toContain("1 line · 1 link");
+  expect(notices.success).not.toHaveBeenCalled();
   await act(async () => { revert(); });
+  await expandPlainChip(view.host);
   expect(view.value()).toBe("Before Read Guide");
   expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
 });
@@ -271,6 +290,7 @@ for (const kind of ["session", "new-task"] satisfies ("session" | "new-task")[])
     await paste(view.element, clipboard(plain, "Cost $$5, $& and $` and $' with <a href=\"https://example.com\">Guide</a>"));
     expect(view.host.textContent).toContain("1 line · 1 link");
     await act(async () => { revert(); });
+    await expandPlainChip(view.host);
     expect(view.value()).toBe(`Before ${plain}`);
     expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
   });
@@ -295,18 +315,21 @@ test("new-task folded paste shows link count and reverts just its chip", async (
   await paste(view.element);
   expect(view.host.textContent).toContain("1 line · 1 link");
   await act(async () => { revert(); });
+  await expandPlainChip(view.host);
   expect(view.value()).toBe("Before Read Guide");
   expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
 });
 
-test("stale folded-paste revert does not replace a chip already removed by the person", async () => {
+test("editing after a folded paste resumes normal Undo instead of invoking plain-text recovery", async () => {
   state.enabled = true;
   const view = await composer();
   overflow();
   await paste(view.element);
+  const rich = view.value();
   await view.change("new work");
   await act(async () => { revert(); });
-  expect(view.value()).toBe("new work");
+  expect(view.value()).toBe(rich);
+  expect(view.host.textContent).toContain("1 line · 1 link");
 });
 
 test("Office RTF plus companion PNG uses text only when enabled; image-only copies still attach", async () => {
@@ -336,6 +359,94 @@ test("flag off: Office companion image still follows the original attachment-fir
   expect(view.value()).toBe("Read Guide");
   expect(notices.success).not.toHaveBeenCalled();
 });
+
+for (const kind of ["session", "new-task"] satisfies ("session" | "new-task")[]) {
+  for (const folded of [false, true]) {
+    test(`${kind}: ${folded ? "folded" : "inline"} linked paste has two native Undo steps and faithful Redo`, async () => {
+      state.enabled = true;
+      const before = "Before replace After";
+      const plain = "Cost $$5, $& and $` and $' with Guide";
+      const view = await composer(kind, before);
+      if (folded) overflow();
+      const node = document.createTreeWalker(view.element, NodeFilter.SHOW_TEXT).nextNode();
+      if (!(node instanceof Text)) throw new Error("Missing selection text");
+      await act(async () => {
+        const range = document.createRange();
+        range.setStart(node, 7);
+        range.setEnd(node, 14);
+        document.getSelection()?.removeAllRanges();
+        document.getSelection()?.addRange(range);
+        view.element.dispatchEvent(new ClipboardEvent("paste", {
+          clipboardData: clipboard(plain, "Cost $$5, $& and $` and $' with <a href=\"https://example.com\">Guide</a>"),
+          bubbles: true, cancelable: true,
+        }));
+      });
+      const rich = view.value();
+      if (folded) {
+        expect(rich).toMatch(/^Before \[pasted text .* · 1 lines · 1 links\] After$/);
+        expect(view.host.textContent).toContain("1 line · 1 link");
+      } else {
+        expect(rich).toBe(`Before ${plain.replace("Guide", "[Guide](https://example.com)")} After`);
+      }
+      expect(notices.success).not.toHaveBeenCalled();
+      await act(async () => { revert(); });
+      const recovered = view.value();
+      if (folded) {
+        expect(recovered).toMatch(/^Before \[pasted text .* · 1 lines\] After$/);
+        expect(view.host.querySelector("[data-pasted-expand-label]")?.parentElement?.textContent).not.toContain("link");
+      } else {
+        expect(recovered).toBe(`Before ${plain} After`);
+      }
+      await act(async () => { revert(); });
+      expect(view.value()).toBe(before);
+      expect(view.host.querySelector("[data-pasted-expand-label]")).toBeNull();
+      const selection = view.editor.getEditorState().read(() => $getSelection()?.getTextContent());
+      expect(selection).toBe("replace");
+      await act(async () => { view.editor.dispatchCommand(REDO_COMMAND, undefined); });
+      expect(view.value()).toBe(recovered);
+      await act(async () => { view.editor.dispatchCommand(REDO_COMMAND, undefined); });
+      expect(view.value()).toBe(rich);
+      await act(async () => { revert(); });
+      expect(view.value()).toBe(recovered);
+      if (folded) {
+        await expandPlainChip(view.host);
+        expect(view.value()).toBe(`Before ${plain} After`);
+      }
+      expect(notices.success).not.toHaveBeenCalled();
+    });
+  }
+}
+
+for (const kind of ["session", "new-task"] satisfies ("session" | "new-task")[]) {
+  test(`${kind}: an ordinary paste keeps one-step native Undo when no links were restored`, async () => {
+    state.enabled = true;
+    const view = await composer(kind, "Before ");
+    await paste(view.element, clipboard("plain text", ""));
+    expect(view.value()).toBe("Before plain text");
+    await act(async () => { revert(); });
+    expect(view.value()).toBe("Before ");
+    expect(notices.success).not.toHaveBeenCalled();
+  });
+  test(`${kind}: typing after a folded linked paste uses normal history and preserves chip payload on Redo`, async () => {
+    state.enabled = true;
+    const view = await composer(kind, "Before ");
+    overflow();
+    await paste(view.element);
+    const rich = view.value();
+    await act(async () => view.editor.update(() => { $getRoot().selectEnd().insertText(" typed"); }, { discrete: true }));
+    expect(view.value()).toBe(`${rich} typed`);
+    await act(async () => { revert(); });
+    expect(view.value()).toBe(rich);
+    expect(view.host.textContent).toContain("1 line · 1 link");
+    await act(async () => { revert(); });
+    expect(view.value()).toBe("Before ");
+    await act(async () => { view.editor.dispatchCommand(REDO_COMMAND, undefined); });
+    expect(view.value()).toBe(rich);
+    await act(async () => view.host.querySelector<HTMLButtonElement>("[data-pasted-expand-label]")?.click());
+    expect(view.value()).toBe("Before Read [Guide](https://example.com/guide)");
+    expect(notices.success).not.toHaveBeenCalled();
+  });
+}
 
 async function message(text: string, highlightQuery = "", pasted = false) {
   const messages: UIMessage[] = [{ id: "user_fixture", role: "user", parts: [{ type: "text", text, ...(pasted ? { providerMetadata: { opencode: { pastedText: true } } } : {}) }] }];

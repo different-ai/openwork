@@ -25,6 +25,7 @@ import {
   insertDraftToken,
   resolvePastedTextPlaceholders,
   type PastedTextChip,
+  type PasteTextOptions,
 } from "@/react-app/domains/session/surface/composer/pasted-text";
 import {
   loadSessionConnectCapabilities,
@@ -329,10 +330,10 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     updateMentions({ ...continuationHolderRef.current.state.mentions, [value]: kind });
   };
 
-  const handlePasteText = (text: string, draftOffset?: number, restoredLinkCount?: number) => {
+  const handlePasteText = (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => {
     const pasted = createPastedTextChip(text, restoredLinkCount);
     updatePasteParts([...continuationHolderRef.current.state.pasteParts, pasted]);
-    updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, `[pasted text ${pasted.label}]`, draftOffset));
+    if (!options?.editorOwnsDraft) updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, `[pasted text ${pasted.label}]`, draftOffset));
     return pasted;
   };
 

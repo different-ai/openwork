@@ -23,6 +23,8 @@ export function shouldCollapsePastedText(text: string, wouldOverflowComposer: bo
   return wouldOverflowComposer && !isStandaloneHttpUrl(text);
 }
 
+export type PasteTextOptions = { editorOwnsDraft: true };
+
 export function createPastedTextChip(text: string, restoredLinkCount = 0): PastedTextChip {
   const id = `paste-${Math.random().toString(36).slice(2)}`;
   const lines = text.split(/\r?\n/).length;
