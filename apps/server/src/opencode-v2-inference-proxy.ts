@@ -1,3 +1,4 @@
+import { createChatStreamNormalizer } from "./chat-stream-content.js";
 import { timingSafeEqual } from "node:crypto";
 import { gatewayBase, record } from "./gateway-quota.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
@@ -132,6 +133,10 @@ export async function proxyV2ProviderInference(input: {
     const upstream = response.body.getReader();
     const binary = (bedrock === "converse-stream" || bedrock === "invoke-with-response-stream")
       && /^application\/vnd\.amazon\.eventstream\s*(?:;|$)/i.test(response.headers.get("content-type") ?? "");
+    const normalizeChat = response.ok && npm === "@ai-sdk/openai-compatible"
+      && /^(?:v1\/)?chat\/completions$/.test(suffix)
+      && /^text\/event-stream\s*(?:;|$)/i.test(response.headers.get("content-type") ?? "")
+      ? createChatStreamNormalizer() : undefined;
     const decoder = new TextDecoder(); const encoder = new TextEncoder();
     const rejectCredentialInBinaryFrame = () => { throw new Error("Unsafe inference stream"); };
     const redact = binary
@@ -147,7 +152,7 @@ export async function proxyV2ProviderInference(input: {
               const text = binary
                 ? (chunk.done ? "" : Buffer.from(chunk.value).toString("latin1"))
                 : decoder.decode(chunk.value, { stream: !chunk.done });
-              const safe = redact(text, chunk.done);
+              const safe = redact(normalizeChat ? normalizeChat(text, chunk.done) : text, chunk.done);
               if (safe) output.enqueue(binary ? Buffer.from(safe, "latin1") : encoder.encode(safe));
               if (chunk.done) break;
             }

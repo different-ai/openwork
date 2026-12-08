@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createChatStreamNormalizer } from "../src/chat-stream-content.js";
 import { createV2ProviderSessionBridge } from "../src/opencode-v2-provider-session.js";
 import { createProviderSecretRedactor, proxyV2ProviderInference } from "../src/opencode-v2-inference-proxy.js";
 
@@ -248,4 +249,52 @@ test("stream redaction spans arbitrary chunk boundaries without holding ordinary
   for (const character of den.token) result += redact(character);
   result += redact("", true);
   assert.equal(result, "[redacted]");
+});
+
+test("compatible chat streams deliver reasoning, tool calls and answer text to the desktop engine", async () => {
+  const localKey = "ow_local_fixture";
+  const chunk = (delta: unknown, finish_reason: string | null = null) =>
+    JSON.stringify({ choices: [{ index: 0, delta, finish_reason }], usage: {} });
+  const reasoning = { type: "reasoning", summary: [{ type: "summary_text", text: "Checking " }, { type: "summary_text", text: "SQL." }] };
+  const tool = { index: 0, id: "call_1", type: "function", function: { name: "execute_sql", arguments: '{"query":"SELECT 1"}' } };
+  const frames = [
+    ": keepalive",
+    "id: 1\r\ndata: " + chunk({ content: [reasoning] }).replace('"usage":', '\r\ndata: "usage":'),
+    "data: " + chunk({ content: [{ type: "text", text: "Vérifying" }, { type: "text", text: " SQL" }] }),
+    "data: " + chunk({ tool_calls: [tool] }, "tool_calls"),
+    "data: [DONE]",
+  ];
+  const bytes = new TextEncoder().encode(frames.join("\r\n\r\n") + "\r\n\r\n");
+  const response = await proxyV2ProviderInference({
+    request: new Request(`http://localhost/api/v1/providers/${providerId}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${localKey}` }, body: '{"stream":true}',
+    }),
+    session: den, expectedKey: localKey, current: () => true, active: new Set(),
+    fetch: async url => url.startsWith(den.baseUrl) ? connected("@ai-sdk/openai-compatible") : new Response(
+      new ReadableStream({ start(controller) {
+        for (let i = 0; i < bytes.length; i += 3) controller.enqueue(bytes.subarray(i, i + 3));
+        controller.close();
+      } }), { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+    ),
+  });
+  const events = (await response.text()).trimEnd().split(/\r?\n\r?\n/);
+  assert.equal(events[0], ": keepalive");
+  assert.match(events[1], /^id: 1\r?\n/);
+  const json = (frame: string) => JSON.parse(frame.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n"));
+  assert.deepEqual(json(events[1]), JSON.parse(chunk({ reasoning_content: "Checking SQL." })));
+  assert.deepEqual(json(events[2]), JSON.parse(chunk({ content: "Vérifying SQL" })));
+  assert.equal(events[3], frames[3]);
+  assert.equal(events[4], "data: [DONE]");
+});
+
+test("ordinary, unfamiliar and oversized events pass through, then normalization resumes", () => {
+  const normalize = createChatStreamNormalizer();
+  const frame = (content: unknown) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n';
+  for (const input of [frame("plain"), frame([{ type: "audio", data: "opaque" }]), "data: [DONE]\n\n"]) {
+    assert.equal(normalize(input, false), input);
+  }
+  const large = frame("a".repeat(2 * 1024 * 1024 + 1));
+  const split = large.length - 8;
+  assert.equal(normalize(large.slice(0, split), false) + normalize(large.slice(split), false), large);
+  assert.equal(normalize(frame([{ type: "text", text: "answer" }]), false), frame("answer"));
 });
