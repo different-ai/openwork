@@ -2159,11 +2159,17 @@ describe("staged org version policy at native handoff", () => {
   }
 
   it("uses the alpha one-patch rule and never re-arms after quit starts", async t => {
-    const { tempDir, handlers, controls, updater } = await registerFakeUpdaterIpc({ version: "0.18.1-alpha.1" });
+    // Channel normalization uses process.platform, not the updater's platform option.
+    const hostPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    t.after(() => Object.defineProperty(process, "platform", { value: hostPlatform }));
+    const { tempDir, handlers, controls, updater } = await registerFakeUpdaterIpc({ platform: "darwin", version: "0.18.1-alpha.1" });
     t.after(() => rm(tempDir, { recursive: true, force: true }));
     const policy = handlers.get("openwork:updater:setOrgVersionPolicy");
     policy(null, { allowedDesktopVersions: ["0.18.0"], allowAlphaUpdates: true });
-    assert.equal((await handlers.get("openwork:updater:check")(null, "alpha")).available, true);
+    const check = await handlers.get("openwork:updater:check")(null, "alpha");
+    assert.equal(check.channel, "alpha");
+    assert.equal(check.available, true);
     assert.equal((await handlers.get("openwork:updater:download")()).ok, true);
     assert.equal(updater.autoInstallOnAppQuit, true);
     const quitting = controls.prepareForQuit();
