@@ -400,17 +400,16 @@ export async function readGatewayUsage(organizationId: typeof GatewayProviderTab
 
   const seriesRows = db.select({
     kind: sql<string>`'series'`.as("kind"), id: daily.seriesId,
-    buckets: sql<z.infer<typeof bucketsSchema>>`json_arrayagg(json_object('date', ${daily.date}, 'requestCount', ${daily.requestCount}, 'successfulUnreportedRequests', ${daily.successfulUnreportedRequests}, 'upstreamErrorUnreportedRequests', ${daily.upstreamErrorUnreportedRequests}, 'unreachableUnreportedRequests', ${daily.unreachableUnreportedRequests}, 'abortedUnreportedRequests', ${daily.abortedUnreportedRequests}, 'rejectedUnreportedRequests', ${daily.rejectedUnreportedRequests}, 'totalTokens', ${daily.totalTokens}, 'unreportedRequests', ${daily.unreportedRequests}, 'totalCostMicroUsd', ${daily.totalCostMicroUsd}, 'unpricedRequests', ${daily.unpricedRequests}))`
-      .mapWith((value: unknown) => bucketsSchema.parse(typeof value === "string" ? JSON.parse(value) : value)).as("buckets"),
+    buckets: sql`json_arrayagg(json_object('date', ${daily.date}, 'requestCount', ${daily.requestCount}, 'successfulUnreportedRequests', ${daily.successfulUnreportedRequests}, 'upstreamErrorUnreportedRequests', ${daily.upstreamErrorUnreportedRequests}, 'unreachableUnreportedRequests', ${daily.unreachableUnreportedRequests}, 'abortedUnreportedRequests', ${daily.abortedUnreportedRequests}, 'rejectedUnreportedRequests', ${daily.rejectedUnreportedRequests}, 'totalTokens', ${daily.totalTokens}, 'unreportedRequests', ${daily.unreportedRequests}, 'totalCostMicroUsd', ${daily.totalCostMicroUsd}, 'unpricedRequests', ${daily.unpricedRequests}))`.as("buckets"),
     label: sql<string | null>`null`.as("option_label"),
   }).from(daily).groupBy(daily.seriesId).limit(MAX_SERIES + 1).as("usage_series")
   const optionRows = (query.groupBy === "team" ? db.select({
     kind: sql<string>`'option'`.as("kind"), id: sql<string>`${TeamTable.id}`.as("option_id"),
-    buckets: sql<z.infer<typeof bucketsSchema>>`json_array()`.as("buckets"),
+    buckets: sql`null`.as("buckets"),
     label: sql<string | null>`${TeamTable.name}`.as("option_label"),
   }).from(TeamTable).where(eq(TeamTable.organizationId, organizationId)).limit(MAX_OPTIONS + 1) : db.select({
     kind: sql<string>`'option'`.as("kind"), id: sql<string>`${sources.filterId}`.as("option_id"),
-    buckets: sql<z.infer<typeof bucketsSchema>>`json_array()`.as("buckets"),
+    buckets: sql`null`.as("buckets"),
     label: sql<string | null>`null`.as("option_label"),
   }).from(sources).where(isNotNull(sources.filterId)).groupBy(sources.filterId).limit(MAX_OPTIONS + 1)).as("usage_options")
   const rowsQuery = db.select({ kind: seriesRows.kind, id: seriesRows.id, buckets: seriesRows.buckets, label: seriesRows.label }).from(seriesRows)
@@ -496,8 +495,9 @@ export async function readGatewayUsage(organizationId: typeof GatewayProviderTab
     const label = query.groupBy === "model"
       ? usageModelLabel(row.id, modelLabels) ?? (modelHex === "~" ? "Unreported model" : Buffer.from(modelHex, "hex").toString("utf8"))
       : options.get(row.id) ?? removedLabel
-    if (row.buckets.some((bucket) => safeCount(bucket.totalTokens) > 0 || safeCount(bucket.totalCostMicroUsd) > 0)) seriesLabels.set(row.id, label)
-    for (const bucket of row.buckets) {
+    const buckets = bucketsSchema.parse(typeof row.buckets === "string" ? JSON.parse(row.buckets) : row.buckets)
+    if (buckets.some((bucket) => safeCount(bucket.totalTokens) > 0 || safeCount(bucket.totalCostMicroUsd) > 0)) seriesLabels.set(row.id, label)
+    for (const bucket of buckets) {
       const day = days.get(bucket.date)
       if (!day) throw new Error("Gateway usage date outside requested UTC range")
       requestCount = safeCount(requestCount + safeCount(bucket.requestCount))
