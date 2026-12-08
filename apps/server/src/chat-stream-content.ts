@@ -1,7 +1,6 @@
 import { record } from "./gateway-quota.js";
 
-// OpenCode's compatible-chat decoder has separate string channels for text and reasoning.
-function normalizeContent(delta: Record<string, unknown>): boolean {
+function normalizeChatDeltaContent(delta: Record<string, unknown>): boolean {
   if (!Array.isArray(delta.content)) return false;
   const text: string[] = [];
   const reasoning: string[] = [];
@@ -34,7 +33,7 @@ function normalizeFrame(frame: string): string {
   if (!record(event) || !Array.isArray(event.choices)) return frame;
   let changed = false;
   for (const choice of event.choices) {
-    if (record(choice) && record(choice.delta) && normalizeContent(choice.delta)) changed = true;
+    if (record(choice) && record(choice.delta) && normalizeChatDeltaContent(choice.delta)) changed = true;
   }
   if (!changed) return frame;
   const first = lines.findIndex(line => line.startsWith("data:"));
@@ -42,10 +41,8 @@ function normalizeFrame(frame: string): string {
   return lines.filter((line, i) => i === first || !line.startsWith("data:")).join("\n");
 }
 
-// Frame before normalizing: a network read can split either JSON or the blank line.
-// Oversized events pass through without imposing a new response size limit on providers.
 export function createChatStreamNormalizer() {
-  const limit = 2 * 1024 * 1024;
+  const maxFrameChars = 2 * 1024 * 1024;
   const separator = /(?:\r\n|\r(?!\n)|\n)(?:\r\n|\r(?!\n)|\n)/g;
   let pending = "";
   let scanFrom = 0;
@@ -58,7 +55,7 @@ export function createChatStreamNormalizer() {
     for (let match; (match = separator.exec(pending));) {
       if (!done && separator.lastIndex === pending.length && pending.endsWith("\r")) break;
       const frame = pending.slice(start, match.index);
-      out.push(passthrough || frame.length > limit ? frame : normalizeFrame(frame), match[0]);
+      out.push(passthrough || frame.length > maxFrameChars ? frame : normalizeFrame(frame), match[0]);
       start = separator.lastIndex;
       passthrough = false;
     }
@@ -67,7 +64,7 @@ export function createChatStreamNormalizer() {
     if (done) {
       out.push(pending);
       pending = "";
-    } else if (passthrough || pending.length > limit) {
+    } else if (passthrough || pending.length > maxFrameChars) {
       out.push(pending.slice(0, scanFrom));
       pending = pending.slice(scanFrom);
       scanFrom = 0;
