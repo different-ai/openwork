@@ -12,17 +12,11 @@ import {
   type LifecycleEmailTopic,
 } from "./policy.js"
 
-/**
- * The lifecycle_email ledger: who was sent what, and who opted out. Every
- * lifecycle email reserves its (kind, subject_key) row before sending, so a
- * send happens at most once across every Den API replica.
- */
 
 export function emailDeliveryConfigured() {
   return Boolean(env.email.from && (env.resend.apiKey || env.smtp.host)) || env.devMode
 }
 
-/** A signed opt-out link. With a topic it opts out of that topic only; without, of every lifecycle email. */
 export function lifecycleUnsubscribeUrl(email: string, topic?: LifecycleEmailTopic) {
   const base = env.apiPublicUrl ?? env.betterAuthUrl
   const address = normalizeEmailAddress(email)
@@ -41,7 +35,6 @@ export async function recordLifecycleUnsubscribe(email: string, topic?: Lifecycl
   })
 }
 
-/** Removes a topic opt-out (or the opt-out of everything when no topic is given). */
 export async function removeLifecycleUnsubscribe(email: string, topic?: LifecycleEmailTopic) {
   const address = normalizeEmailAddress(email)
   await db.delete(LifecycleEmailTable).where(and(
@@ -52,7 +45,6 @@ export async function removeLifecycleUnsubscribe(email: string, topic?: Lifecycl
   ))
 }
 
-/** True when the address opted out of every lifecycle email, or of this topic. */
 export async function isLifecycleUnsubscribed(email: string, topic?: LifecycleEmailTopic) {
   const address = normalizeEmailAddress(email)
   const kinds = topic ? [LIFECYCLE_EMAIL_KINDS.unsubscribe, unsubscribeKindFor(topic)] : [LIFECYCLE_EMAIL_KINDS.unsubscribe]
@@ -92,7 +84,6 @@ export async function settleLifecycleEmail(kind: string, subjectKey: string, out
     .where(and(eq(LifecycleEmailTable.kind, kind), eq(LifecycleEmailTable.subjectKey, subjectKey)))
 }
 
-/** True when a (kind, subject_key) row exists, whatever its status. */
 export async function lifecycleEmailRecorded(kind: string, subjectKey: string) {
   const rows = await db
     .select({ one: sql`1` })
@@ -102,7 +93,6 @@ export async function lifecycleEmailRecorded(kind: string, subjectKey: string) {
   return rows.length > 0
 }
 
-/** SQL filter: the address has not opted out of every lifecycle email. */
 export function notUnsubscribed(emailColumn: typeof AuthUserTable.email | typeof WorkspaceBootstrapTable.ownerEmail) {
   return notExists(
     db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
@@ -114,10 +104,6 @@ export function notUnsubscribed(emailColumn: typeof AuthUserTable.email | typeof
   )
 }
 
-/**
- * True when this address was sent (or is being sent) any lifecycle email
- * inside the frequency cap window. Opt-out rows are not emails and never count.
- */
 export async function recentlyEmailed(
   email: string,
   now: Date,

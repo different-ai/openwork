@@ -16,15 +16,8 @@ export { deliverLifecycleEmail, type LifecycleDelivery } from "./deliver.js"
 
 const logger = appLogger.child({ component: "lifecycle_emails" })
 
-/** The most emails one campaign sends in one sweep. */
 export const CAMPAIGN_BATCH_SIZE = 25
 
-/**
- * Every automated campaign, in the order a sweep runs them. Order matters:
- * with the two-day frequency cap, an earlier campaign wins when a person is
- * due for two emails at once. Warnings come first, then onboarding in the order
- * of its steps, then nudges and announcements.
- */
 export const LIFECYCLE_CAMPAIGNS: readonly LifecycleCampaign[] = [
   autoAllowanceWarningCampaign,
   gatewayLimitWarningCampaign,
@@ -36,12 +29,6 @@ export const LIFECYCLE_CAMPAIGNS: readonly LifecycleCampaign[] = [
   featureRecapCampaign,
 ]
 
-/**
- * Runs every campaign once. One campaign failing never stops the others.
- * `afterOnboardingConnect` runs the older team nudge at its place in the
- * onboarding order, on every deployment, so it cannot take the two-day slot
- * from the connect email.
- */
 export async function runLifecycleCampaigns(
   now = new Date(),
   hooks: { afterOnboardingConnect?: () => Promise<void> } = {},

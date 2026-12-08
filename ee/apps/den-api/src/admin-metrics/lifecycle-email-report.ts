@@ -37,8 +37,6 @@ function externalMcpAuthorization(
 }
 
 function connected(inWindow: OutcomeWindow) {
-  // Match the onboarding campaign's successful setup signals. Third-party
-  // token issuance shows authorization, not that the client called a tool.
   return sql`EXISTS (
     SELECT 1 FROM member m JOIN external_mcp_connection c
       ON c.organization_id = m.organization_id AND c.created_by_org_membership_id = m.id
@@ -69,8 +67,6 @@ function grewTeam(inWindow: OutcomeWindow) {
 }
 
 function upgraded(inWindow: OutcomeWindow) {
-  // Use first paid invoice evidence where available. Otherwise use the active
-  // plan row's creation time, not a mutable update time (e.g. a renewal).
   return sql`EXISTS (
     SELECT 1 FROM org_subscriptions s
     LEFT JOIN free_auto_purchases p ON p.subscription_id = s.stripe_subscription_id
@@ -79,8 +75,6 @@ function upgraded(inWindow: OutcomeWindow) {
   )`
 }
 
-// All measurable campaigns use a stable user, organization, or bootstrap ID
-// as their ledger subject. Match that ID to avoid ambiguous recipient/org joins.
 const OUTCOMES = {
   [KINDS.onboardingFirstTask]: { event: "first_task", matches: firstTask },
   [KINDS.onboardingConnect]: { event: "app_connected_or_third_party_mcp_authorized", matches: connected },
@@ -103,8 +97,6 @@ export async function readLifecycleEmailReport(now: Date, rows: Rows) {
     sql`WHEN l.kind = ${kind} THEN (${outcome.matches(inOutcomeWindow)})`,
   ), sql` `)
   const in7d = sql`CASE WHEN l.status = 'sent' THEN l.sent_at ELSE l.created_at END >= ${week}`
-  // Restrict the leading primary-key column to known kinds. The ledger has
-  // no timestamp index; the per-recipient index is for single-address reads.
   const facts = await rows(sql`SELECT /*+ MAX_EXECUTION_TIME(14000) */ /*vt+ QUERY_TIMEOUT_MS=14000 */
       l.kind, l.status, ${in7d} AS in7d, COUNT(*) AS total,
       SUM(CASE WHEN l.status = 'sent' THEN CASE ${outcomes} ELSE 0 END ELSE 0 END) AS converted,
@@ -125,8 +117,9 @@ export async function readLifecycleEmailReport(now: Date, rows: Rows) {
       campaigns: CAMPAIGN_KINDS.map((kind) => {
         const sent = count(kind, "sent")
         const counts = { kind, sent, failed: count(kind, "failed") }
-        if (!Object.hasOwn(OUTCOMES, kind)) return counts
-        const { event } = OUTCOMES[kind as keyof typeof OUTCOMES]
+        const outcome = Object.entries(OUTCOMES).find(([outcomeKind]) => outcomeKind === kind)?.[1]
+        if (!outcome) return counts
+        const { event } = outcome
         const sentRows = included.filter((row) => row.kind === kind && row.status === "sent")
         return {
           ...counts,

@@ -18,27 +18,19 @@ export const LIFECYCLE_EMAIL_KINDS = {
   unsubscribe: "unsubscribe",
 } as const
 
-/**
- * What a person can opt out of on its own. "onboarding" is getting-started
- * tips, "usage_alerts" is limit and spend warnings, "product_updates" is
- * announcements such as a feature leaving beta.
- */
 export const LIFECYCLE_EMAIL_TOPICS = ["onboarding", "usage_alerts", "product_updates"] as const
 export type LifecycleEmailTopic = (typeof LIFECYCLE_EMAIL_TOPICS)[number]
 
 export function isLifecycleEmailTopic(value: unknown): value is LifecycleEmailTopic {
-  return typeof value === "string" && (LIFECYCLE_EMAIL_TOPICS as readonly string[]).includes(value)
+  return LIFECYCLE_EMAIL_TOPICS.some((topic) => topic === value)
 }
 
-/** Ledger kind of an opt-out: "unsubscribe" for everything, "unsubscribe:<topic>" for one topic. */
 export function unsubscribeKindFor(topic?: LifecycleEmailTopic): string {
   return topic ? `${LIFECYCLE_EMAIL_KINDS.unsubscribe}:${topic}` : LIFECYCLE_EMAIL_KINDS.unsubscribe
 }
 
-/** One person gets at most one lifecycle email in this window, across every campaign. */
 export const LIFECYCLE_FREQUENCY_CAP_MS = 2 * DAY_MS
 
-/** How long after sign-up a person counts as onboarding. Behavioral nudges wait until it is over. */
 export const ONBOARDING_WINDOW_MS = 14 * DAY_MS
 
 export function isOnboarding(input: { userCreatedAt: Date; now: Date }): boolean {
@@ -50,7 +42,6 @@ export const CLAIM_REMINDER_MIN_REMAINING_MS = 3 * HOUR_MS
 
 export const TEAM_NUDGE_MIN_AGE_MS = 4 * DAY_MS
 export const TEAM_NUDGE_MAX_AGE_MS = 14 * DAY_MS
-// The connect tip is due one day after the task; give it a full cap window.
 export const TEAM_NUDGE_TASK_DELAY_MS = 3 * DAY_MS
 
 export const SANDBOX_TRIAL_ENDED_MAX_AGE_MS = DAY_MS

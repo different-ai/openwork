@@ -44,7 +44,6 @@ export function featureRecapActiveOrgs(metric: FeatureRecapMetric, since: Date, 
 }
 
 function utcDay(timestamp: SQL) {
-  // Use the UTC wall time serialized by the writers and used by the bounds.
   return sql<string>`date_format(${timestamp}, '%Y-%m-%d')`
 }
 
@@ -105,8 +104,6 @@ export async function readMcpGatewayRecap(organizationId: OrganizationId, since:
   const rows = await db.select({ day: usage.day, uses: sql`sum(${usage.uses})`.mapWith(Number) })
     .from(usage).groupBy(usage.day)
 
-  // Usage analytics permission allows totals. It does not grant access to the
-  // connector inventory, so never include a connector's name in this recap.
   const total = rows.reduce((sum, row) => sum + row.uses, 0)
   if (!total) return null
   return [

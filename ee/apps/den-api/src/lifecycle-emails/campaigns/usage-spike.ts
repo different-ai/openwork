@@ -28,8 +28,6 @@ type ModelSpend = { model: string; current: number; earlier: number }
 let cursor: { organizationId: typeof OrganizationTable.$inferSelect.id; memberId: typeof MemberTable.$inferSelect.id } | undefined
 
 function findCandidates(now: Date, budget: number) {
-  // The gateway folds recent raw logs into UTC-hour buckets, deleting the raw
-  // rows atomically. Use completed hours so neither window cuts a rollup in two.
   const end = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS)
   const start = new Date(end.getTime() - (BASELINE_DAYS + 1) * DAY_MS)
   const date = now.toISOString().slice(0, 10)
@@ -37,9 +35,6 @@ function findCandidates(now: Date, budget: number) {
   const raw = GatewayRequestLogTable
   const rollup = GatewayUsageRollupTable
   const model = (column: typeof raw.upstream_model | typeof rollup.upstream_model) => sql<string>`coalesce(nullif(${column}, ''), 'Unidentified model')`.as("model")
-  // Buckets 0–6 are the baseline; bucket 7 is the most recent 24 hours.
-  // The writer serializes UTC wall timestamps. Compare the same representation
-  // as Drizzle's range bounds even on MySQL sessions configured for local time.
   const startTimestamp = start.toISOString().slice(0, 19).replace("T", " ")
   const day = (column: typeof raw.started_at | typeof rollup.bucket_start) => sql<number>`floor(timestampdiff(second, ${startTimestamp}, ${column}) / 86400)`.as("spend_day")
   const recentSpend = db.$with("spike_recent_spend").as(db.select({
@@ -115,8 +110,6 @@ function findCandidates(now: Date, budget: number) {
         eq(LifecycleEmailTable.kind, KIND),
         or(
           eq(LifecycleEmailTable.subjectKey, sql`concat(${spikes.organizationId}, ':', ${date}, ':', ${AuthUserTable.id})`),
-          // Cool down this recipient, not every admin of the workspace. A
-          // budget-limited sweep can pick up other admins on the next pass.
           and(
             eq(LifecycleEmailTable.recipient, sql`lower(trim(${AuthUserTable.email}))`),
             sql`substring_index(${LifecycleEmailTable.subjectKey}, ':', 1) = ${spikes.organizationId}`,
@@ -143,8 +136,6 @@ async function run({ now, budget }: LifecycleCampaignContext) {
   for (const row of rows) {
     cursor = { organizationId: row.organizationId, memberId: row.memberId }
     const permissions = await withPrimaryReads(() => resolvePermissionsForMember(row))
-    // The Overview UI requires both permissions; a role string alone does not
-    // guarantee either (the organization can edit the default permission set).
     if (!permissions.has("gateway_usage.view") || !permissions.has("gateway_providers.view")) continue
     const average = Number(row.earlier) / BASELINE_DAYS
     const models: ModelSpend[] = row.models ? JSON.parse(row.models) : []
@@ -156,7 +147,6 @@ async function run({ now, budget }: LifecycleCampaignContext) {
     }))
     const outcome = await deliverLifecycleEmail({
       kind: KIND,
-      // The ledger reserves one row per recipient in this organization/day alert.
       subjectKey: `${row.organizationId}:${date}:${row.userId}`,
       topic: TOPIC,
       feature: FEATURE,

@@ -4,7 +4,6 @@ import { ReminderLayout, reminderStyles as styles } from "../lifecycle-reminders
 
 export type OnboardingFirstTaskEmailProps = {
   unsubscribeLink: string
-  /** Present when the person already signed in from OpenWork Desktop. */
   openLink?: string
 }
 

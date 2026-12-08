@@ -32,8 +32,6 @@ const feature = "onboardingEmails" as const
 const MCP_DOCS_URL = "https://openworklabs.com/docs/start-here/connect-openwork-mcp"
 const DEFAULT_MCP_URL = "https://api.openworklabs.com/mcp/agent"
 
-// Token issuance shows a third-party client completed MCP OAuth setup. Den's
-// request and connector-usage telemetry doesn't identify third-party clients.
 function noExternalMcpToken(table: typeof OAuthAccessTokenTable | typeof OAuthRefreshTokenTable) {
   const mcpScope = `(^|[[:space:]"])(${DEN_MCP_READ_SCOPE}|${DEN_MCP_WRITE_SCOPE})([[:space:]"]|$)`
   return notExists(db.select({ one: sql`1` }).from(table).where(and(
@@ -43,8 +41,6 @@ function noExternalMcpToken(table: typeof OAuthAccessTokenTable | typeof OAuthRe
   )))
 }
 
-// Advance past flag-off and frequency-capped candidates so they cannot block
-// everyone after them. Revisit the start of the indexed window after the last page.
 let afterUser: { userId: typeof AuthUserTable.$inferSelect.id; userCreatedAt: Date } | undefined
 
 export const onboardingConnectCampaign: LifecycleCampaign = {
@@ -78,8 +74,6 @@ export const onboardingConnectCampaign: LifecycleCampaign = {
           gt(AuthUserTable.createdAt, afterUser.userCreatedAt),
           and(eq(AuthUserTable.createdAt, afterUser.userCreatedAt), gt(AuthUserTable.id, afterUser.userId)),
         ),
-        // Equivalent to first_task <= cutoff in admin-metrics/metrics.ts
-        // (computeInvitations), across the person's active memberships.
         sql`exists (
           select 1 from ${MemberTable} as tm
           join ${TelemetryEventTable} as t on t.member_id = tm.id and t.org_id = tm.organization_id
@@ -87,8 +81,6 @@ export const onboardingConnectCampaign: LifecycleCampaign = {
             and t.event_timestamp >= tm.joined_at
             and t.event_timestamp <= ${sql.param(taskCutoff, TelemetryEventTable.event_timestamp)} and ${TASK_EVENT}
         )`,
-        // A successful shared connector setup records connected_at. A per-member
-        // OAuth start can create a connected_account row before tokens exist.
         sql`not exists (
           select 1 from ${MemberTable} as cm
           join ${ExternalMcpConnectionTable} as c on c.organization_id = cm.organization_id
@@ -104,7 +96,6 @@ export const onboardingConnectCampaign: LifecycleCampaign = {
         )`,
         noExternalMcpToken(OAuthAccessTokenTable),
         noExternalMcpToken(OAuthRefreshTokenTable),
-        // If a later step won the window, do not go backwards in this workspace.
         notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
           inArray(LifecycleEmailTable.kind, [LIFECYCLE_EMAIL_KINDS.teamNudge, LIFECYCLE_EMAIL_KINDS.onboardingUpgrade]),
           eq(LifecycleEmailTable.subjectKey, MemberTable.organizationId),

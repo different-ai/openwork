@@ -24,7 +24,6 @@ const RECAP_FEATURES = {
 export type FeatureRecapDefinition = {
   slug: string
   metric: FeatureRecapMetric
-  /** A plain, verified description of the change; never a pricing promise or subject line. */
   whatChanges: string
 }
 

@@ -30,13 +30,9 @@ const topic = "usage_alerts" as const
 const feature = "usageAlertEmails" as const
 export const GATEWAY_LIMIT_WARNING_PERCENT = 80
 export const GATEWAY_LIMIT_WARNING_LOOKBACK_MS = 24 * 60 * 60 * 1_000
-// Keep the urgent bypass, but cap Gateway warnings across every provider and org.
-// The ledger's unique key also enforces the slot across workers.
 const throttleKind = "gateway_limit_warning_throttle"
 const THROTTLE_MS = 2 * 24 * 60 * 60 * 1_000
 const periodLabels: Record<GatewayUsageTimeframe, string> = { day: "daily", week: "weekly", month: "monthly" }
-// Keep scanning past candidates that cannot deliver (e.g. feature off) on
-// the next sweep rather than letting them occupy the front of every batch.
 let cursor: { resetAt: Date; bucketId: string } | undefined
 
 export function gatewayLimitWarningPercent(bucket: GatewayUsageBucket): number | null {
@@ -52,8 +48,6 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
   async run({ now, budget }) {
     if (budget <= 0 || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
 
-    // Logs only nominate active spenders (started_at is indexed). The limit
-    // accounting buckets, not the request log amounts, determine actual spend.
     const recent = db.selectDistinct({ orgId: Log.organization_id, memberId: Log.org_membership_id })
       .from(Log)
       .where(and(
@@ -65,9 +59,6 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
 
     const periods = gatewayUsageTimeframes.map(timeframe => ({ timeframe, ...gatewayUsagePeriod(timeframe, now) }))
     const periodStart = sql`case ${Bucket.timeframe} ${sql.join(periods.map(({ timeframe, start }) => sql`when ${timeframe} then ${start.toISOString()}`), sql` `)} end`
-    // Use the limit scope so editing or replacing its policy mid-period does
-    // not repeat a warning. Three <=64-char ids plus timeframe, start and
-    // separators fit the ledger's 255 characters.
     const subjectKey = sql<string>`concat(${Bucket.organizationId}, ':', ${Bucket.providerScope}, ':', ${Bucket.timeframe}, ':', ${AuthUserTable.id}, ':', ${periodStart})`
     const throttleSlot = Math.floor(now.getTime() / THROTTLE_MS)
     const candidateLimit = budget * 4
@@ -98,8 +89,6 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
         eq(AuthUserTable.emailVerified, true),
         sql`lower(${AuthUserTable.email}) not like '%@example.com'`,
         or(...periods.map(({ timeframe, start }) => and(eq(Bucket.timeframe, timeframe), eq(Bucket.startAt, start)))),
-        // A coarse filter only: a matching active policy *could* warn. Below,
-        // getStatus applies the same winner selection and extensions as admission.
         sql`exists (${db.select({ one: sql`1` }).from(Policy)
           .innerJoin(Limit, and(eq(Limit.policyId, Policy.id), eq(Limit.timeframe, Bucket.timeframe)))
           .innerJoin(Assignment, and(eq(Assignment.policyId, Policy.id), eq(Assignment.organizationId, Policy.organizationId)))
@@ -142,7 +131,6 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
         try {
           status = await withPrimaryReads(() => limits.getStatus({ organizationId: row.organizationId, memberId: row.memberId }))
         } catch (error) {
-          // The member may have left since the candidate query.
           if (!(error instanceof GatewayUsageError) || error.code !== "member_not_found") throw error
           status = null
         }

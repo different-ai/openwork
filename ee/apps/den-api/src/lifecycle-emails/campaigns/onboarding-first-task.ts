@@ -10,15 +10,12 @@ import { deliverLifecycleEmail } from "./deliver.js"
 import type { LifecycleCampaign } from "./types.js"
 
 export const ONBOARDING_FIRST_TASK_MIN_AGE_MS = 60 * 60 * 1000
-// Leave time for the two-day frequency cap after a claim reminder.
 export const ONBOARDING_FIRST_TASK_MAX_AGE_MS = 7 * 24 * ONBOARDING_FIRST_TASK_MIN_AGE_MS
 
 export function storedPlanTier(metadata: typeof OrganizationTable.metadata | SQL) {
   return sql`json_unquote(json_extract(case when json_valid(json_unquote(${metadata})) then json_unquote(${metadata}) end, '$.plan.tier'))`
 }
 
-// Enterprise and identity-managed onboarding belongs to the workspace's admins.
-// Check all current memberships; a personal workspace must not mask a managed one.
 export function notInManagedOnboarding() {
   return sql`not exists (
     select 1 from ${MemberTable} as mm
@@ -55,8 +52,6 @@ export const onboardingFirstTaskCampaign: LifecycleCampaign = {
         email: AuthUserTable.email,
         userCreatedAt: AuthUserTable.createdAt,
         organizationId: MemberTable.organizationId,
-        // reportDesktopDevice records signed-in desktop presence. A web sign-in
-        // or a VM in the computer inventory does not qualify.
         hasDesktop: sql<number>`exists (
           select 1 from ${MemberTable} as dm
           join ${RemoteDeviceTable} as d on d.organization_id = dm.organization_id and d.owner_member_id = dm.id
@@ -80,8 +75,6 @@ export const onboardingFirstTaskCampaign: LifecycleCampaign = {
           lt(AuthUserTable.createdAt, afterUser.userCreatedAt),
           and(eq(AuthUserTable.createdAt, afterUser.userCreatedAt), lt(AuthUserTable.id, afterUser.userId)),
         ),
-        // Same first_task condition as admin-metrics/metrics.ts (computeInvitations),
-        // across the person's memberships, not just the org that controls the flag.
         sql`not exists (
           select 1 from ${MemberTable} as tm
           join ${TelemetryEventTable} as t on t.member_id = tm.id and t.org_id = tm.organization_id

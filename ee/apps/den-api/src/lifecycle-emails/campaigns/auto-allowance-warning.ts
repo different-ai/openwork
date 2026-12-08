@@ -28,8 +28,6 @@ export function autoAllowanceWarningPercent(used: number, limit: number): number
   return percent >= MIN_PERCENT ? percent : null
 }
 
-// Continue past a full page of skipped candidates next time, then cycle back so
-// new usage and policy changes behind the cursor can still be picked up.
 let cursor: { periodStart: number; memberId: typeof MemberTable.$inferSelect.id } | undefined
 
 export const autoAllowanceWarningCampaign: LifecycleCampaign = {
@@ -44,9 +42,6 @@ export const autoAllowanceWarningCampaign: LifecycleCampaign = {
     const periodStart = window.start.getTime()
     const after = cursor?.periodStart === periodStart ? cursor.memberId : undefined
     const pageSize = budget * 4
-    // Only signed-in Auto receipts in the indexed current week can lead to a
-    // candidate. Their hashes locate person-wide buckets; their memberships
-    // identify the actual workspaces in which the person used Auto.
     const active = db.selectDistinct({ memberId: Usage.org_membership_id, organizationId: Usage.organization_id })
       .from(Usage)
       .innerJoin(Bucket, and(eq(Bucket.identity_hash, Usage.principal_hash), eq(Bucket.window_start_at, window.start)))
@@ -88,8 +83,6 @@ export const autoAllowanceWarningCampaign: LifecycleCampaign = {
     const sentUsers = new Set<string>()
     for (const row of rows) {
       if (sentUsers.has(row.userId) || !(await organizationFeatureEnabled(row.organizationId, feature))) continue
-      // Re-read the real personal balance and eligibility just before sending:
-      // spend can change between candidate selection and delivery.
       const access = await withPrimaryReads(() => getMemberInferenceAccess(row))
       if (access.kind !== "free" || access.usedUsd === null || access.weeklyLimitUsd === null || access.resetsAt !== window.end.toISOString()) continue
       const used = Math.round(access.usedUsd * INFERENCE_USAGE_CONVERSION_FACTOR)
