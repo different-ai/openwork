@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { gatewayMemberUsageResponseSchema } from "@openwork/types/den/gateway-member-usage"
-import { bootDen, field, list, summary, type Member } from "./harness.js"
+import { bootDen, field, list, summary, text, type Member } from "./harness.js"
 import { gatewayFixtureEnv, grantGatewayModels } from "./gateway-fixture.js"
 
 // ARRANGE ONLY: the public catalog Den reads, with a price on one model and none on the other.
@@ -22,7 +22,7 @@ globalThis.fetch = async (input, init) => {
   })
 }
 
-const den = await bootDen({ env: gatewayFixtureEnv })
+const den = await bootDen({ env: gatewayFixtureEnv, http: true })
 after(async () => {
   globalThis.fetch = realFetch
   await den.close()
@@ -30,11 +30,16 @@ after(async () => {
 const { client } = await import("../../src/db.js")
 const { env } = await import("../../src/env.js")
 
-const owner = await den.signUp("Usage Owner")
-const { orgId } = await den.createOrg(owner, "Member usage workspace")
+const { orgId, owner } = await den.createOrg(await den.signUp("Usage Owner"), "Member usage workspace")
 const member = await den.newMember(owner, orgId, "Usage Member")
 const peer = await den.newMember(owner, orgId, "Usage Peer")
 await grantGatewayModels(den, owner, orgId, [member], ["gpt-6-luna", "gpt-fixture-other"])
+const asOwner = den.as(owner, orgId)
+const asMember = den.as(member, orgId)
+const asPeer = den.as(peer, orgId)
+const providers = await asMember("GET", "/v1/inference-providers?scope=usable")
+assert.equal(providers.status, 200, summary(providers))
+const providerId = text(list(field(providers.body, "inferenceProviders"))[0]?.id, "provider id")
 
 const today = new Date()
 const hoursAgo = (hours: number) => new Date(Math.floor(today.getTime() / 3_600_000) * 3_600_000 - hours * 3_600_000)
@@ -44,9 +49,9 @@ async function logRequest(person: Member, input: { model?: string; inputTokens: 
   const at = input.at ?? hoursAgo(1)
   const total = input.inputTokens === null || input.outputTokens === null ? null : input.inputTokens + input.outputTokens
   await client.execute(
-    `INSERT INTO gateway_request_logs (id, organization_id, org_membership_id, route, protocol, upstream_provider_id, upstream_host, upstream_path, method, upstream_model, stream, status, outcome, input_tokens, output_tokens, total_tokens, cache_read_tokens, usage_source, cost_micro_usd, openwork_request_id, started_at, completed_at)
-     VALUES (?, ?, ?, 'org_provider', 'openai_chat', 'openai', 'api.openai.com', '/v1/chat/completions', 'POST', ?, false, 200, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [createDenTypeId("inferenceRequestLog"), orgId, person.memberId, input.model ?? "gpt-6-luna", input.inputTokens, input.outputTokens, total, input.cacheRead ?? null,
+    `INSERT INTO gateway_request_logs (id, organization_id, org_membership_id, gateway_provider_id, route, protocol, upstream_provider_id, upstream_host, upstream_path, method, upstream_model, stream, status, outcome, input_tokens, output_tokens, total_tokens, cache_read_tokens, usage_source, cost_micro_usd, openwork_request_id, started_at, completed_at)
+     VALUES (?, ?, ?, ?, 'org_provider', 'openai_chat', 'openai', 'api.openai.com', '/v1/chat/completions', 'POST', ?, false, 200, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [createDenTypeId("inferenceRequestLog"), orgId, person.memberId, providerId, input.model ?? "gpt-6-luna", input.inputTokens, input.outputTokens, total, input.cacheRead ?? null,
       total === null ? "missing" : "json", input.costMicroUsd, createDenTypeId("inferenceRequestLog").slice(-32), at, at],
   )
 }
@@ -54,16 +59,13 @@ async function logRequest(person: Member, input: { model?: string; inputTokens: 
 /** ARRANGE ONLY: a retained hourly summary, as retention writes it after raw logs age out. */
 async function logRollup(person: Member, input: { requests: number; inputTokens: number; outputTokens: number; costMicroUsd: number; at: Date }) {
   await client.execute(
-    `INSERT INTO gateway_usage_rollups (id, granularity, bucket_start, dimension_key, organization_id, org_membership_id, route, protocol, upstream_provider_id, upstream_model, request_count, ok_count, input_tokens, output_tokens, total_tokens, cost_micro_usd, input_tokens_count, output_tokens_count, total_tokens_count, cost_count, uncountable_ok_count, uncountable_upstream_error_count, uncountable_upstream_unreachable_count, uncountable_client_aborted_count, uncountable_rejected_count)
-     VALUES (?, 'hour', ?, ?, ?, ?, 'org_provider', 'openai_chat', 'openai', 'gpt-6-luna', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)`,
-    [createDenTypeId("inferenceUsageRollup"), input.at, createDenTypeId("inferenceUsageRollup").slice(-32), orgId, person.memberId,
+    `INSERT INTO gateway_usage_rollups (id, granularity, bucket_start, dimension_key, organization_id, org_membership_id, gateway_provider_id, route, protocol, upstream_provider_id, upstream_model, request_count, ok_count, input_tokens, output_tokens, total_tokens, cost_micro_usd, input_tokens_count, output_tokens_count, total_tokens_count, cost_count, uncountable_ok_count, uncountable_upstream_error_count, uncountable_upstream_unreachable_count, uncountable_client_aborted_count, uncountable_rejected_count)
+     VALUES (?, 'hour', ?, ?, ?, ?, ?, 'org_provider', 'openai_chat', 'openai', 'gpt-6-luna', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)`,
+    [createDenTypeId("inferenceUsageRollup"), input.at, createDenTypeId("inferenceUsageRollup").slice(-32), orgId, person.memberId, providerId,
       input.requests, input.requests, input.inputTokens, input.outputTokens, input.inputTokens + input.outputTokens, input.costMicroUsd,
       input.requests, input.requests, input.requests, input.requests],
   )
 }
-
-const asMember = den.as(member, orgId)
-const asPeer = den.as(peer, orgId)
 
 test("a member with no Gateway permissions reads empty usage as zeros, not an error", async () => {
   const empty = await asPeer("GET", "/v1/gateway/usage/me")
@@ -138,6 +140,38 @@ test("a peer still sees only their own usage once both have requests", async () 
   assert.equal(usage.requestCount, 8)
   assert.equal(usage.totalCostMicroUsd, 16_000_000)
   assert.equal(list(field(result.body, "models")).length, 0)
+})
+
+test("organization usage and Insights report the same stored totals", async (t) => {
+  const insights = await den.asPlatformAdmin("GET", `/v1/admin/organizations/${orgId}/insights`)
+  assert.equal(insights.status, 200, summary(insights))
+  const current = field(insights.body, "insights", "current")
+  assert.equal(field(current, "requests"), 13)
+  assert.equal(field(current, "tokens"), 1200 + 600 + 330 + 2500 + 32_000_000)
+  assert.equal(field(current, "costMicroUsd"), 3000 + 1800 + 8000 + 16_000_000)
+
+  for (const [groupBy, optionId] of [["model", providerId], ["person", member.memberId]]) {
+    await t.test(groupBy, async () => {
+      const result = await asOwner("GET", `/v1/inference-providers/usage?groupBy=${groupBy}`)
+      assert.equal(result.status, 200, summary(result))
+      assert.equal(field(result.body, "usage", "requestCount"), field(current, "requests"))
+      assert.equal(field(result.body, "usage", "totalTokens"), field(current, "tokens"))
+      assert.equal(field(result.body, "usage", "totalCostMicroUsd"), field(current, "costMicroUsd"))
+      assert.equal(field(result.body, "usage", "unpricedRequests"), 1)
+      assert.ok(list(field(result.body, "usage", "filterOptions")).some((option) => option.id === optionId))
+    })
+  }
+})
+
+test("team usage includes its filter option and excludes people outside the team", async () => {
+  const teamId = await den.createTeam(owner, orgId, "Fixture Team", [member.memberId])
+  const result = await asOwner("GET", `/v1/inference-providers/usage?groupBy=team&filterIds=${teamId}`)
+  assert.equal(result.status, 200, summary(result))
+  assert.equal(field(result.body, "usage", "requestCount"), 5)
+  assert.equal(field(result.body, "usage", "totalTokens"), 1200 + 600 + 330 + 2500)
+  assert.equal(field(result.body, "usage", "totalCostMicroUsd"), 3000 + 1800 + 8000)
+  assert.equal(field(result.body, "usage", "unpricedRequests"), 1)
+  assert.ok(list(field(result.body, "usage", "filterOptions")).some((option) => option.id === teamId))
 })
 
 test("Gateway management off answers the usual gateway_not_enabled", async () => {
