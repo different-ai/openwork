@@ -1,6 +1,6 @@
 import { startupPhase } from "./startup-phase.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
-import { assertSandboxEngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
+import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { localSandboxRuntime } from "./local-sandbox-runtime.js";
 import { applySandboxSettings, readAppliedSandboxSettings, readSandboxSettings } from "./sandbox-settings-store.js";
 import { withEngineSwitchFence } from "./engine-switch-fence.js";
@@ -145,6 +145,7 @@ export interface EngineV2Preview {
   assertProjectConfigReady(): Promise<void>;
   ensureProjectIsolation(options?: { deferBusy?: boolean }): Promise<void>;
   projectIsolationStatus(): Promise<{ pending: boolean; effectiveAllowHostExecution: boolean }>;
+  reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
   syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
@@ -1159,6 +1160,26 @@ export function createEngineV2Preview(options: {
     void mirrorInFlight;
   }
 
+  async function reloadConfig(timeoutMs: number): Promise<void> {
+    await managedDesktopPolicy(config).assertHostExecution();
+    await assertProjectConfigReady();
+    await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
+      const active = sidecar;
+      if (!chatRouting || !running || !active) {
+        throw new ApiError(503, "engine_v2_preview_not_running", "OpenCode v2 is not ready to reload.");
+      }
+      const activity = await probeV2EngineIdle(active);
+      if (activity === "busy") throw new ApiError(409, "engine_busy", "Wait for current tasks to finish before reloading.");
+      if (activity === "unknown") {
+        throw new ApiError(409, "engine_activity_unavailable", "OpenWork could not check whether tasks have finished. The engine was not reloaded.");
+      }
+      const response = await active.fetchJson("/api/location/reload", { method: "POST", timeoutMs }).catch(() => undefined);
+      if (response?.status !== 204) throw new ApiError(502, "opencode_reload_failed", "OpenCode v2 reload did not complete.");
+      workspaceReadiness.clear();
+      await Promise.all(Array.from(mcpLocations, ([directory, location]) => syncWorkspaceMcp(location.workspaceId, directory)));
+    } });
+  }
+
   async function refreshProviders(): Promise<void> {
     if (!running || !sidecar) throw new Error("OpenCode v2 is not running");
     scheduleMirror();
@@ -1525,7 +1546,7 @@ export function createEngineV2Preview(options: {
     } else if (enabled && engineOrigin !== "reverted" && !(autoUpgradeEnabled && !chatRouting && !chosenV1Manually())) void start().catch(recordStartError);
   }
   if (!options.deferStart) startWhenReady();
-  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, refreshProviders,
+  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

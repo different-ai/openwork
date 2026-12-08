@@ -3933,6 +3933,12 @@ function createRoutes(
     requireClientScope,
     resolveWorkspace,
     reloadOpencodeEngine: async (routeConfig, workspace) => {
+      const { enabled, chatRouting } = engineV2Preview.status();
+      if (enabled && chatRouting) {
+        ensureWritable(routeConfig);
+        await engineV2Preview.reloadConfig(opencodeDisposeTimeoutMs());
+        return;
+      }
       await reloadOpencodeEngine(routeConfig, workspace, engineMcpServerState, { reason: "operation_route", manual: true });
     },
   });
