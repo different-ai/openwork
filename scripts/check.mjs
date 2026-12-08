@@ -38,10 +38,11 @@ export const CHECKS = [
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "apps/desktop/electron/computer-diagnostics.test.mjs",
       "apps/desktop/electron/open-with-discovery.test.mjs",
+      "apps/desktop/electron/open-with-app-icons.test.mjs",
       "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron main-process regression above, including Open With discovery, or repair the failing macOS installer/manifest check.",
+    fix: "Fix the Electron main-process regression above, including Open With discovery or icons, or repair the failing macOS installer/manifest check.",
   },
   {
     name: "desktop-update-policy-contract",
