@@ -25,11 +25,11 @@ Add Workbot to an existing OpenWork Kubernetes deployment so members can chat fr
    ```
 
    Set `headlessRunner.model.protocol` to match how OpenWork connects to that provider:
-   - `anthropic` for direct Anthropic providers (Messages API)
+   - `anthropic` for Anthropic Messages providers (direct Anthropic, Claude on Vertex AI, and Claude on Microsoft Foundry)
    - `openai-responses` for direct OpenAI providers (Responses API)
-   - `openai` (Chat Completions) for OpenAI-compatible providers in OpenWork (such as TrueFoundry, LiteLLM, OpenRouter and custom OpenAI-compatible endpoints)
+   - `openai` (Chat Completions) for OpenAI-compatible providers in OpenWork (such as TrueFoundry, LiteLLM, OpenRouter, Amazon Bedrock Mantle, and custom OpenAI-compatible endpoints)
 
-   Choose a different model if your provider does not support one of these runner protocols. The startup model ID does not grant anyone access. Workbot uses each signed-in member's Gateway permissions.
+   Check the **Workbot / cloud agents** column in [AI Gateway provider support](/ai-gateway/provider-support#supported-gateway-providers) to verify whether your provider is eligible before configuring `headlessRunner.model.alias`. Choose a different model if your provider does not support one of these runner protocols. The startup model ID does not grant anyone access. Workbot uses each signed-in member's Gateway permissions.
 
 ## Prepare Secrets, storage and HTTPS
 
