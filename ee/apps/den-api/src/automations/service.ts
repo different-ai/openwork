@@ -1185,6 +1185,7 @@ export class AutomationService {
         maximumRuntimeMs: claimed.revision.maximumRuntimeMs,
         previousReceipt: state?.receipt ?? null,
         workspaceId: runWorkspaceId(claimed.revision, "cloud"),
+        ...("timezone" in schedule ? { timeZone: schedule.timezone } : {}),
         ...(mcpScopes.length ? { mcpScopes } : {}),
         signal: controller.signal,
         ...(agentRun ? { forAgent: true, onModelResolved: (model: Parameters<typeof automationRepository.setCloudRunModel>[0]["model"]) => automationRepository.setCloudRunModel({ runId: claimed.run.id, leaseOwner, model }) } : {}),

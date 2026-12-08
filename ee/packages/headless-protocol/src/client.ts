@@ -393,7 +393,7 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       return { ok: status === 200, error: errorCode(payload, "desktop_unavailable") }
     },
     async createSession(
-      input: { title?: string; instructions?: string; repeats?: RunnerRepeatLimits; memoryScope?: "owner" } & RunnerCapabilities = {},
+      input: { title?: string; instructions?: string; repeats?: RunnerRepeatLimits } & RunnerCapabilities & Pick<RunnerSessionSettings, "timeZone" | "memoryScope"> = {},
     ): Promise<RunnerResult<{ id: string }>> {
       const base = {
         ...(input.title ? { title: input.title.slice(0, 200) } : {}),

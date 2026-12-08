@@ -249,6 +249,7 @@ export async function executeHeadlessAgent(
         title: `Automation: ${input.automationName}`,
         instructions: HEADLESS_AUTOMATION_INSTRUCTIONS,
         repeats: automationRepeatLimits(input.maximumRuntimeMs),
+        ...(input.timeZone ? { timeZone: input.timeZone } : {}),
         ...(computer ? { computer: true } : {}),
       })
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
