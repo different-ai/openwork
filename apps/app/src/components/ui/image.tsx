@@ -19,6 +19,8 @@ export type ImageProps = GeneratedImageLike &
     alt: string
     previewMaxHeight?: number
     previewMaxWidth?: number
+    lightboxToolbar?: React.ReactNode
+    previewActions?: Pick<React.ComponentProps<"button">, "onContextMenu" | "onKeyDown">
   }
 
 const DEFAULT_PREVIEW_MAX_HEIGHT = 160
@@ -45,6 +47,8 @@ export const Image = ({
   previewMaxWidth = DEFAULT_PREVIEW_MAX_WIDTH,
   onLoad,
   style,
+  lightboxToolbar,
+  previewActions,
   ...props
 }: ImageProps) => {
   const [objectUrl, setObjectUrl] = React.useState<string | undefined>(undefined)
@@ -117,12 +121,14 @@ export const Image = ({
         onClick={() => setOpen(true)}
         aria-label={`Expand ${alt}`}
         title={alt}
+        {...previewActions}
       >
         {image}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[95vh] w-auto max-w-[95vw] overflow-hidden border-none bg-transparent p-0 shadow-none ring-0 lg:w-max lg:max-w-[95vw]">
           <DialogTitle className="sr-only">{alt}</DialogTitle>
+          {lightboxToolbar ? <div className="absolute start-2 top-2 z-10 flex rounded-lg bg-background/90 p-1 shadow-sm">{lightboxToolbar}</div> : null}
           <img
             src={imageSrc}
             alt={alt}

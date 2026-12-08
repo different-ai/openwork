@@ -182,6 +182,7 @@ export function AttachmentFileChip(props: {
   onOpen?: () => void
   actions?: React.ReactNode
   className?: string
+  contextActions?: Pick<React.ComponentProps<"span">, "onContextMenu" | "onKeyDown">
 }) {
   const content = (
     <>
@@ -195,7 +196,7 @@ export function AttachmentFileChip(props: {
     </>
   )
   return (
-    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.filename} data-attachment-chip>
+    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.filename} data-attachment-chip {...props.contextActions}>
       {props.onOpen ? (
         <button
           type="button"

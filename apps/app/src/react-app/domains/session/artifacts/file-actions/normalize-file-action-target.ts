@@ -74,10 +74,10 @@ export function normalizeCompactFileActionTarget(row: OpenTarget, context: Norma
   return normalizeFileActionTarget(row, context);
 }
 
-export function normalizeAttachmentFileActionTarget(part: FileUIPart, context: NormalizeContext): FileActionTarget {
+export function normalizeAttachmentFileActionTarget(part: Pick<FileUIPart, "url" | "filename">, context: NormalizeContext): FileActionTarget {
   const { url } = part;
   const file = /^file:/i.test(url) ? openTargetFromLocalPath(url) : null;
-  const name = part.filename ?? file?.name ?? "Attachment";
+  const name = part.filename || file?.name || (url.startsWith("data:") ? "Attached file" : url || "File");
   if (/^(blob|data):/i.test(url)) return { kind: "inline-download", url, name };
   if (file && isChatAttachmentUrl(url)) {
     const marker = `/${workspaceInboxPath("chat-attachments")}/`;

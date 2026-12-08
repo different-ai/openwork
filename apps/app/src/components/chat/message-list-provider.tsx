@@ -9,6 +9,7 @@ import type {
 import * as React from "react"
 import type { GatewayModelAuthorization } from "@/app/types"
 import type { MenuAction } from "@/components/ui/action-menu-model"
+import type { AttachmentFileActionController } from "@/components/ui/file-actions/types"
 import type { DynamicToolUIPart } from "ai"
 import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
@@ -50,6 +51,8 @@ interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
   assistantBubbles: boolean
+  unifiedFileActionsEnabled: boolean
+  fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
   waitingFollowUpIds: readonly string[]
@@ -100,6 +103,8 @@ interface MessageListProviderProps {
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
   assistantBubbles?: boolean
+  unifiedFileActionsEnabled?: boolean
+  fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
   waitingFollowUpIds?: readonly string[]
@@ -156,6 +161,8 @@ export function MessageListProvider({
   mcpAppEngine,
   readOnly = false,
   assistantBubbles = false,
+  unifiedFileActionsEnabled = false,
+  fileActionController,
   userLinkParser,
   portableReplyCopy,
   waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
@@ -289,6 +296,8 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
+      unifiedFileActionsEnabled,
+      fileActionController,
       userLinkParser,
       portableReplyCopy,
       waitingFollowUpIds,
@@ -332,6 +341,8 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
+      unifiedFileActionsEnabled,
+      fileActionController,
       userLinkParser,
       portableReplyCopy,
       waitingFollowUpIds,

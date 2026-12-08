@@ -157,7 +157,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
       type: "artifact",
       label: nextTarget.name,
       preview: nextTarget.preview,
-      target: nextTarget,
+      target: controller ? { ...nextTarget, fileScope: "workspace" } : nextTarget,
     });
   };
 
@@ -512,9 +512,10 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               client={client}
               workspaceId={workspaceId}
               workspaceName={workspaceName}
-              selectedPath={target.value}
+              selectedPath={controller && target.fileScope === "conversation" ? "" : target.value}
               onOpenFile={openWorkspaceFile}
-              fileActions={[
+              unifiedMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
+              fileActions={controller ? undefined : [
                 { id: "download", label: "Download", run: (entry) => void downloadFile(entry.path, entry.path.split(/[/\\]/).pop() ?? entry.path) },
                 ...(canUseDesktopWorkspaceActions
                   ? [
