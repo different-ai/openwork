@@ -29,7 +29,7 @@ import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, readPromptAdmission, unwrap } from "@/app/lib/opencode";
-import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText, type UndeliveredInput } from "@/app/lib/opencode-v2-adapter";
 import * as opencodeSessionNative from "@/app/lib/opencode-session-native";
 import type { NativeSessionSnapshotTarget } from "@/app/lib/opencode-session-native";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -1063,6 +1063,17 @@ function restoreStoppedQueue(sessionId: string) {
   }
   composerState.clearQueuedDrafts(sessionId);
   dispatchQueuedDrain(sessionId, { type: "queue_cleared" });
+}
+
+function restoreUndeliveredInput(sessionId: string, owner: string, input: readonly UndeliveredInput[]) {
+  const withdrawn = new Set(input.map((item) => item.id));
+  const composerState = useComposerStateStore.getState();
+  composerState.setDraft(sessionId, [getComposerDraft(composerState, sessionId), ...input.map((item) => item.text)]
+    .filter((text) => text.trim().length > 0).join("\n\n"));
+  useComposerStateStore.setState((state) => ({ pendingMessages: {
+    ...state.pendingMessages,
+    [owner]: (state.pendingMessages[owner] ?? []).filter((item) => !withdrawn.has(item.serverMessageId ?? item.draft.messageId ?? "")),
+  } }));
 }
 
 function revokeAttachmentPreview(attachment: { previewUrl?: string | undefined }) {
@@ -2870,6 +2881,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
+            restoreUndeliveredInput: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
           }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
         await openingHistory.refreshFullSnapshot({ desktopTransport: "main" });

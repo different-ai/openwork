@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { interruptSessionTurn, sessionNeedsStop } from "../src/app/lib/opencode-interruption";
-import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
+import { createClientV2, type UndeliveredInput } from "../src/app/lib/opencode-v2-adapter";
+import { attachmentMarker, composeV2Prompt, wrapPastedText } from "../src/app/lib/v2-prompt-context";
 
 test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (child permission lookup: %s)", async childPermissionStatus => {
   const directory = "/tmp/v2-interruption";
@@ -62,5 +63,76 @@ test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (c
     ].sort());
   } finally {
     server.stop(true);
+  }
+});
+
+function serveStoppableSession(inbox: { status: number; items: unknown[] }) {
+  const directory = "/tmp/v2-undelivered-input";
+  const sessionID = "ses_steered";
+  const requests: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const path = new URL(request.url).pathname;
+    requests.push(`${request.method} ${path}`);
+    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.3" });
+    if (path === "/opencode2/api/session/active") return Response.json({});
+    if (path === `/opencode2/api/session/${sessionID}`) return Response.json({ id: sessionID, location: { directory } });
+    if (path === `/opencode2/api/session/${sessionID}/message`) return Response.json([]);
+    if (path === `/opencode2/api/session/${sessionID}/interrupt`) return Response.json({ interrupted: true });
+    if (path === `/opencode2/api/session/${sessionID}/form` || path === `/opencode2/api/session/${sessionID}/permission`) return Response.json([]);
+    if (path === `/opencode2/api/session/${sessionID}/inbox`) {
+      return inbox.status === 200 ? Response.json({ data: inbox.items }) : new Response(null, { status: inbox.status });
+    }
+    if (path.startsWith(`/opencode2/api/session/${sessionID}/inbox/`) && request.method === "DELETE") return new Response(null, { status: 204 });
+    return new Response(null, { status: 404 });
+  } });
+  const baseUrl = `http://127.0.0.1:${server.port}/opencode2`;
+  return { server, baseUrl, directory, sessionID, requests, client: createClientV2(baseUrl, directory, {}) };
+}
+
+test("Stop hands back follow-ups the engine had not yet given to the agent, in the person's own words", async () => {
+  const words = `Quick question: which file is ${wrapPastedText("the big one")} ${attachmentMarker("notes.txt")}`;
+  const engine = serveStoppableSession({ status: 200, items: [
+    { id: "msg_steered", type: "user", delivery: "steer", payload: { text: composeV2Prompt(words, ["Attached file: notes.txt"]) } },
+    { id: "cmp_pending", type: "compaction", delivery: "steer", payload: {} },
+  ] });
+  try {
+    const order: string[] = [];
+    let restored: UndeliveredInput[] = [];
+    await interruptSessionTurn(engine.baseUrl, engine.client, engine.sessionID, engine.directory, {
+      restoreUndeliveredInput: (input) => { restored = input; order.push("restored"); },
+      onStopped: () => order.push("stopped"),
+    });
+    expect(restored).toEqual([{ id: "msg_steered", text: "Quick question: which file is the big one" }]);
+    expect(order).toEqual(["restored", "stopped"]);
+    expect(engine.requests).toContain(`DELETE /opencode2/api/session/${engine.sessionID}/inbox/msg_steered`);
+    expect(engine.requests).not.toContain(`DELETE /opencode2/api/session/${engine.sessionID}/inbox/cmp_pending`);
+    expect(engine.requests.indexOf(`POST /opencode2/api/session/${engine.sessionID}/interrupt`))
+      .toBeLessThan(engine.requests.indexOf(`GET /opencode2/api/session/${engine.sessionID}/inbox`));
+  } finally {
+    engine.server.stop(true);
+  }
+});
+
+test("interruptions that do not restore input leave the engine's pending follow-ups for the next send", async () => {
+  const engine = serveStoppableSession({ status: 200, items: [{ id: "msg_steered", type: "user", delivery: "steer", payload: { text: "Keep me" } }] });
+  try {
+    await interruptSessionTurn(engine.baseUrl, engine.client, engine.sessionID, engine.directory);
+    expect(engine.requests.some((request) => request.includes("/inbox"))).toBe(false);
+  } finally {
+    engine.server.stop(true);
+  }
+});
+
+test("Stop still completes when the engine cannot list pending follow-ups", async () => {
+  const engine = serveStoppableSession({ status: 404, items: [] });
+  try {
+    let restored = false;
+    await interruptSessionTurn(engine.baseUrl, engine.client, engine.sessionID, engine.directory, {
+      restoreUndeliveredInput: () => { restored = true; },
+    });
+    expect(restored).toBe(false);
+    expect(sessionNeedsStop(engine.baseUrl, engine.sessionID)).toBe(false);
+  } finally {
+    engine.server.stop(true);
   }
 });
