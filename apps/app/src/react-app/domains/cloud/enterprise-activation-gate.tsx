@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 
 import {
   buildDenAuthUrl,
@@ -27,6 +27,45 @@ function subscribeToBootstrap(onStoreChange: () => void) {
   return () => window.removeEventListener(denSettingsChangedEvent, onStoreChange);
 }
 
+type SessionErrorSnapshot = {
+  seq: number;
+  message: string | null;
+};
+
+let latestSessionError: SessionErrorSnapshot = { seq: 0, message: null };
+const sessionErrorListeners = new Set<() => void>();
+let sessionErrorSubscribed = false;
+
+function handleSessionErrorEvent(event: WindowEventMap[typeof denSessionUpdatedEvent]) {
+  const detail = event.detail;
+  if (detail?.status !== "error") return;
+  latestSessionError = {
+    seq: latestSessionError.seq + 1,
+    message: detail.message || "Unable to finish OpenWork Enterprise sign-in.",
+  };
+  for (const listener of sessionErrorListeners) listener();
+}
+
+function subscribeToSessionErrors(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  sessionErrorListeners.add(onStoreChange);
+  if (!sessionErrorSubscribed) {
+    window.addEventListener(denSessionUpdatedEvent, handleSessionErrorEvent);
+    sessionErrorSubscribed = true;
+  }
+  return () => {
+    sessionErrorListeners.delete(onStoreChange);
+    if (sessionErrorListeners.size === 0 && sessionErrorSubscribed) {
+      window.removeEventListener(denSessionUpdatedEvent, handleSessionErrorEvent);
+      sessionErrorSubscribed = false;
+    }
+  };
+}
+
+function readSessionErrorSnapshot() {
+  return latestSessionError;
+}
+
 type PendingServerConfirmation =
   | { kind: "browser"; baseUrl: string }
   | { kind: "manual"; baseUrl: string; grant: string; pasted: string };
@@ -41,7 +80,7 @@ export function useEnterpriseActivationRequired() {
 
 function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig }) {
   const seededServer = resolvePrefilledEnterpriseServer(bootstrap);
-  const userInteracted = useRef(false);
+  const [userInteracted, setUserInteracted] = useState(false);
   const [serverInput, setServerInput] = useState(seededServer ?? "");
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingServerConfirmation | null>(
     seededServer ? { kind: "browser", baseUrl: seededServer } : null,
@@ -51,35 +90,33 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
   const [browserBusy, setBrowserBusy] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [acknowledgedErrorSeq, setAcknowledgedErrorSeq] = useState(() => readSessionErrorSnapshot().seq);
   const [browserHandoff, setBrowserHandoff] = useState<{ url: string; status: BrowserAuthOpenStatus } | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
 
-  useEffect(() => {
-    // A late file read can prefill an untouched form, never replace user input or a handoff.
-    if (userInteracted.current) return;
-    setServerInput(seededServer ?? "");
-    setPendingConfirmation(seededServer ? { kind: "browser", baseUrl: seededServer } : null);
-  }, [seededServer]);
-
-  useEffect(() => {
-    const handleSessionUpdate = (event: WindowEventMap[typeof denSessionUpdatedEvent]) => {
-      if (event.detail?.status !== "error") return;
-      setStatusMessage(null);
-      setAuthError(event.detail.message || "Unable to finish OpenWork Enterprise sign-in.");
-    };
-    window.addEventListener(denSessionUpdatedEvent, handleSessionUpdate);
-    return () => window.removeEventListener(denSessionUpdatedEvent, handleSessionUpdate);
-  }, []);
+  const sessionError = useSyncExternalStore(
+    subscribeToSessionErrors,
+    readSessionErrorSnapshot,
+    readSessionErrorSnapshot,
+  );
+  const activeServerInput = userInteracted ? serverInput : (seededServer ?? "");
+  const activePendingConfirmation: PendingServerConfirmation | null = userInteracted
+    ? pendingConfirmation
+    : (seededServer ? { kind: "browser", baseUrl: seededServer } : null);
+  const externalAuthError = sessionError.seq > acknowledgedErrorSeq ? sessionError.message : null;
+  const activeAuthError = authError ?? externalAuthError;
 
   const submitServer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    userInteracted.current = true;
+    setUserInteracted(true);
+    setAcknowledgedErrorSeq(sessionError.seq);
 
-    const pastedLink = parseManualAuthInput(serverInput);
+    const pastedLink = parseManualAuthInput(activeServerInput);
     if (pastedLink?.baseUrl && pastedLink.grant) {
       const linkBaseUrl = normalizeOrganizationServerInput(pastedLink.baseUrl);
       if (linkBaseUrl) {
-        setPendingConfirmation({ kind: "manual", baseUrl: linkBaseUrl, grant: pastedLink.grant, pasted: serverInput });
+        setServerInput(activeServerInput);
+        setPendingConfirmation({ kind: "manual", baseUrl: linkBaseUrl, grant: pastedLink.grant, pasted: activeServerInput });
         setServerError(null);
         setAuthError(null);
         setStatusMessage(`Confirm ${linkBaseUrl} before continuing.`);
@@ -87,8 +124,9 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
       }
     }
 
-    const baseUrl = normalizeOrganizationServerInput(serverInput);
+    const baseUrl = normalizeOrganizationServerInput(activeServerInput);
     if (!baseUrl) {
+      setServerInput(activeServerInput);
       setServerError("Enter a valid OpenWork server address.");
       return;
     }
@@ -138,10 +176,11 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
   };
 
   const confirmServer = async () => {
-    const pending = pendingConfirmation;
+    const pending = activePendingConfirmation;
     if (!pending || browserBusy || authBusy) return;
 
-    userInteracted.current = true;
+    setUserInteracted(true);
+    setAcknowledgedErrorSeq(sessionError.seq);
     setPendingConfirmation(null);
     if (pending.kind === "manual") {
       setServerInput(pending.pasted);
@@ -179,7 +218,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
     }
   };
 
-  const liveMessage = serverError ?? authError ?? (pendingConfirmation ? null : statusMessage);
+  const liveMessage = serverError ?? activeAuthError ?? (activePendingConfirmation ? null : statusMessage);
 
   return (
     <div
@@ -228,7 +267,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
           </div>
 
           <div className="mt-11 flex flex-col gap-4">
-            {pendingConfirmation ? null : (
+            {activePendingConfirmation ? null : (
               <form className="space-y-2" onSubmit={submitServer}>
                 <label
                   className="text-sm font-medium text-foreground"
@@ -240,9 +279,9 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                   <Input
                     id="organization-server-input"
                     data-testid="organization-server-input"
-                    value={serverInput}
+                    value={activeServerInput}
                     onChange={(event) => {
-                      userInteracted.current = true;
+                      setUserInteracted(true);
                       setServerInput(event.currentTarget.value);
                     }}
                     placeholder={browserHandoff ? "Paste the sign-in code from your browser" : "openwork.acme.com"}
@@ -283,17 +322,23 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
               </form>
             )}
 
-            {pendingConfirmation ? (
+            {activePendingConfirmation ? (
               <section className="space-y-3 rounded-xl border border-border bg-muted/30 p-4">
                 <p className="text-sm leading-6 text-foreground">
-                  Connect this app to <strong className="break-all font-semibold">{pendingConfirmation.baseUrl}</strong>? This signs you in with that organization and binds OpenWork Enterprise to it.
+                  Connect this app to <strong className="break-all font-semibold">{activePendingConfirmation.baseUrl}</strong>? This signs you in with that organization and binds OpenWork Enterprise to it.
                 </p>
                 <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                   <Button
                     type="button"
                     variant="outline"
                     onClick={() => {
-                      userInteracted.current = true;
+                      setUserInteracted(true);
+                      setAcknowledgedErrorSeq(sessionError.seq);
+                      setServerInput(
+                        activePendingConfirmation.kind === "manual"
+                          ? activePendingConfirmation.pasted
+                          : activePendingConfirmation.baseUrl,
+                      );
                       setPendingConfirmation(null);
                       setStatusMessage(null);
                     }}
@@ -307,7 +352,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                     disabled={browserBusy || authBusy}
                     data-testid="organization-server-confirm"
                   >
-                    {pendingConfirmation.kind === "browser"
+                    {activePendingConfirmation.kind === "browser"
                       ? "Continue in browser"
                       : "Confirm and finish sign-in"}
                   </Button>
@@ -317,7 +362,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
 
             <div className="min-h-5 text-xs leading-5" aria-live="polite" role="status">
               {liveMessage ? (
-                <span className={serverError || authError ? "text-destructive" : "text-muted-foreground"}>
+                <span className={serverError || activeAuthError ? "text-destructive" : "text-muted-foreground"}>
                   {liveMessage}
                 </span>
               ) : null}

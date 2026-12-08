@@ -8,7 +8,6 @@ export function resolveOrgOnboardingExit(input: {
   fetchedEmptyOrgList: boolean;
 }): "signed-out" | "no-organizations" | null {
   if (!input.hasToken) {
-    // Credentials can be withheld until Desktop proves the bootstrap origin.
     return !input.hasPreparedBootstrap && input.authStatus === "signed_out" ? "signed-out" : null;
   }
   return input.fetchedEmptyOrgList ? "no-organizations" : null;
