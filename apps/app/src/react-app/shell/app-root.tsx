@@ -86,6 +86,7 @@ type DenSigninGateProps = {
 };
 
 const readDenBootstrapSnapshot = () => readDenBootstrapConfig();
+const readDenHasActiveOrg = () => Boolean(readDenSettings().activeOrgId?.trim());
 
 const subscribeToDenBootstrap = (onStoreChange: () => void) => {
   if (typeof window === "undefined") return () => {};
@@ -106,6 +107,7 @@ function DenSigninGate({ children }: DenSigninGateProps) {
     readDenBootstrapSnapshot,
     readDenBootstrapSnapshot,
   );
+  const hasActiveOrg = useSyncExternalStore(subscribeToDenBootstrap, readDenHasActiveOrg, readDenHasActiveOrg);
   const requireSignin = bootstrap.requireSignin;
   const path = location.pathname.toLowerCase();
   const onSignin = path === "/signin" || path.startsWith("/signin/");
@@ -131,6 +133,7 @@ function DenSigninGate({ children }: DenSigninGateProps) {
       onSignin,
       onOnboarding,
       orgSelectionPending: denAuth.isSignedIn && readOrgSelectionPending().pending,
+      hasActiveOrg,
     });
     if (redirect === "signed-in-home") {
       navigate(
@@ -145,6 +148,7 @@ function DenSigninGate({ children }: DenSigninGateProps) {
   }, [
     denAuth.isSignedIn,
     denAuth.status,
+    hasActiveOrg,
     hasPreparedBootstrap,
     location,
     navigate,

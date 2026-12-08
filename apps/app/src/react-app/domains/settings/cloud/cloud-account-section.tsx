@@ -109,7 +109,14 @@ export function CloudAccountSection({
           <Loader2 size={14} className="animate-spin" />
           Loading organizations...
         </div>
-      ) : null}
+      ) : (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
+          <span className="text-sm text-dls-secondary">No organization is connected.</span>
+          <Button variant="outline" size="sm" onClick={() => navigate("/onboarding")} disabled={controlsDisabled}>
+            Choose organization
+          </Button>
+        </div>
+      )}
 
       {orgsError ? <SettingsNotice tone="error">{orgsError}</SettingsNotice> : null}
     </section>
