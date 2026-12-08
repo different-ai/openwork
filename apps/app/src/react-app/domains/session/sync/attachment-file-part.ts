@@ -4,6 +4,9 @@ import type { ComposerAttachment } from "../../../../app/types";
 import { attachmentNoteText } from "../../../../app/lib/v2-prompt-context";
 import { compressImageFile } from "./image-compression";
 import { joinWorkspaceRelativePath, toFileUrl } from "./prompt-file-parts";
+import { WORKSPACE_INBOX_ROOT } from "@/components/ui/file-actions/chat-attachment-url";
+
+export { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url";
 
 type AttachmentKind = "image" | "file";
 
@@ -44,7 +47,6 @@ type UploadedChatAttachment = {
   file: AttachmentFile;
 };
 
-const WORKSPACE_INBOX_ROOT = ".opencode/openwork/inbox";
 const MAX_PATH_COMPONENT_BYTES = 255;
 const UTF8_ENCODER = new TextEncoder();
 
@@ -267,10 +269,6 @@ export function buildChatAttachmentInboxPath(input: { sessionId: string; filenam
   const prefix = `${id}-`;
   const filename = safeAttachmentFilename(input.filename, MAX_PATH_COMPONENT_BYTES - utf8ByteLength(prefix));
   return `chat-attachments/${session}/${prefix}${filename}`;
-}
-
-export function isChatAttachmentUrl(url: string) {
-  return url.startsWith("file://") && url.includes(`/${WORKSPACE_INBOX_ROOT}/chat-attachments/`);
 }
 
 export function workspaceInboxPath(inboxRelativePath: string) {

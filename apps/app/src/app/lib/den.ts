@@ -808,7 +808,7 @@ function ensureDenApiBasePath(input: string | null | undefined): string | null {
 
 const HOSTED_DEN_APEX_HOST = "openworklabs.com";
 
-function isHostedDenHost(hostname: string): boolean {
+export function isHostedDenHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   return normalized === HOSTED_DEN_APEX_HOST || normalized.endsWith(`.${HOSTED_DEN_APEX_HOST}`);
 }

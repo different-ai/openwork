@@ -18,6 +18,8 @@ import { DesktopConfigProvider } from "@/react-app/domains/cloud/desktop-config-
 import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
 import { BootStateProvider } from "./boot-state";
@@ -61,6 +63,11 @@ function RunnerBridge() {
   return <AutomationRunnerBridge computersEnabled={computersEnabled} />;
 }
 
+function FileActionFeatureProvider({ children }: AppProvidersProps) {
+  const enabled = useDesktopFeature("unifiedFileActions");
+  return <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>;
+}
+
 export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
   return (
     <>
@@ -75,7 +82,7 @@ export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
                 <AutoRejectedTurnRecoveryBridge />
                 <FreeAutoAnalyticsBridge />
                 <KeepAwakeBridge />
-                <ReloadCoordinatorProvider>{children}</ReloadCoordinatorProvider>
+                <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
                 <LinkOpenDialog />
                 <Toaster />
               </LocalProvider>

@@ -283,8 +283,11 @@ Runs never overlap. GitHub keeps only the newest pending run, so pushes that
 land during a deploy go out together in the next one; that is why the plan
 compares with what is live rather than with the previous push.
 
-`den-api-env.yml` and `dev-daytona-snapshot.yml` redeploy the commit Den API
-already runs, never the dev head, so they cannot release an unchecked commit.
+`den-api-env.yml`, `managed-stable-release.yml`, `dev-daytona-snapshot.yml`, and
+`release-daytona-snapshot.yml` wait for any in-progress Render deploy to finish
+and redeploy the commit Den API already runs, never the dev head, so they
+neither cancel a running `production-deploy.yml` build nor release an unchecked
+commit.
 
 ### Rollout
 

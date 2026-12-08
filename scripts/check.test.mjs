@@ -21,6 +21,7 @@ test("the checks CI requires are the commands pnpm check runs", () => {
   const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
   for (const command of [
     "pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts",
+    "pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts",
     "node --test packages/types/test/desktop-update-policy.test.ts",
     "pnpm --dir apps/desktop test:updater",
     "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
@@ -47,7 +48,7 @@ test("the required desktop job runs updater, device policy, and activation grace
   assert.match(desktopJob, /uses: \.\/\.github\/actions\/setup-tests[\s\S]*pnpm --dir apps\/desktop test:updater/);
   const requiredJob = workflow.split("\n  openwork-tests-required:\n")[1];
   assert.match(requiredJob, /needs: \[[^\n]*\bdesktop-build\b/);
-  for (const check of CHECKS.filter(({ name }) => ["desktop-update-policy-contract", "desktop-updater", "desktop-update-cache", "desktop-updater-renderer"].includes(name))) {
+  for (const check of CHECKS.filter(({ name }) => ["file-action-parity", "desktop-update-policy-contract", "desktop-updater", "desktop-update-cache", "desktop-updater-renderer"].includes(name))) {
     assert.ok(desktopJob.includes(check.command.join(" ")), `${check.name} is not in the required desktop job`);
   }
   const desktop = JSON.parse(readFileSync(resolve(root, "apps/desktop/package.json"), "utf8"));

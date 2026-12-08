@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { z } from "zod"
 import { AwsSsoError, createAwsSsoTokenFromDevice, getAwsCallerIdentity, getAwsSsoRoleCredentials, logoutAwsSso, registerAwsSsoClient, startAwsSsoDeviceAuthorization, type AwsSsoClient, type FetchLike, createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 import type { GatewayAwsSsoSettings, InferenceAwsSsoSecret } from "@openwork/types/den/inference"
+import { appLogger } from "../observability/logger.js"
 
 const CLIENT_NAME = "OpenWork AI Gateway"
 
@@ -36,7 +37,10 @@ export function readAwsSsoAttempt(value: string): AwsSsoAttempt | null {
 export async function startAwsSsoSignIn(input: { sso: GatewayAwsSsoSettings; fetchImpl?: FetchLike; now?: number }) {
   const fetchImpl = input.fetchImpl ?? awsSsoFetch()
   const client = await registerAwsSsoClient({ region: input.sso.region, clientName: CLIENT_NAME, fetchImpl })
-  const device = await startAwsSsoDeviceAuthorization({ region: input.sso.region, client, startUrl: input.sso.startUrl, fetchImpl })
+  const device = await startAwsSsoDeviceAuthorization({
+    region: input.sso.region, client, startUrl: input.sso.startUrl, fetchImpl,
+    onRejected: (diagnostic) => appLogger.warn("gateway_sign_in_aws_device_authorization_rejected", diagnostic),
+  })
   const now = input.now ?? Date.now()
   return {
     device,

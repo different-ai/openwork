@@ -51,6 +51,11 @@ export const CHECKS = [
     fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
   },
   {
+    name: "file-action-parity",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/file-action-surfaces.test.tsx", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
+    fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
+  },
+  {
     name: "desktop-update-policy-contract",
     command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
@@ -104,6 +109,11 @@ export const CHECKS = [
     name: "node-source-imports",
     command: ["node", "scripts/check-node-source-imports.mjs"],
     fix: "Den API and the Gateway load this source in plain Node: import what Node can resolve, as the message says.",
+  },
+  {
+    name: "enterprise-docs-parity",
+    command: ["node", "scripts/check-enterprise-docs-parity.mjs"],
+    fix: "Update Enterprise deployment docs to match the actual bootstrap paths, fields and activation flow.",
   },
   {
     name: "outbound-access",

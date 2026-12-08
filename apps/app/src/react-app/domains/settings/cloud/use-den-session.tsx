@@ -104,6 +104,8 @@ export function useDenSession({
 
   const [activeOrgId, setActiveOrgId] = React.useState(initial.activeOrgId?.trim() || "");
   const [orgsBusy, setOrgsBusy] = React.useState(false);
+  const [orgsLoadedFor, setOrgsLoadedFor] = React.useState<typeof client | null>(null);
+  const orgRefreshSequence = React.useRef(0);
   const [orgs, setOrgs] = React.useState<DenOrgSummary[]>([]);
   const [orgsError, setOrgsError] = React.useState<string | null>(null);
   const activeOrg = React.useMemo(
@@ -113,23 +115,17 @@ export function useDenSession({
 
   const isSignedIn = Boolean(authToken.trim()) && (Boolean(user) || denAuth.isSignedIn);
 
-  const summaryTone = React.useMemo<SettingsTone>(() => {
-    if (authError || orgsError) {
-      return "error";
-    }
-    if (sessionBusy || orgsBusy) {
-      return "warning";
-    }
-    if (isSignedIn) return "ready";
-    return "neutral";
-  }, [authError, isSignedIn, orgsBusy, orgsError, sessionBusy]);
+  const orgsLoaded = orgsLoadedFor === client;
+  const orgsPending = isSignedIn && !orgsLoaded && !authError && !orgsError;
+  const noOrganization = isSignedIn && orgsLoaded && !orgsBusy && !activeOrgId;
 
-  const summaryLabel = React.useMemo(() => {
-    if (authError) return t("den.needs_attention");
-    if (sessionBusy) return t("den.checking_session");
-    if (isSignedIn) return t("dashboard.connected");
-    return t("den.signed_out");
-  }, [authError, isSignedIn, sessionBusy]);
+  const summaryTone: SettingsTone = authError || orgsError ? "error"
+    : sessionBusy || orgsBusy || orgsPending || noOrganization ? "warning"
+    : isSignedIn ? "ready" : "neutral";
+  const summaryLabel = authError || orgsError ? t("den.needs_attention")
+    : sessionBusy || orgsBusy || orgsPending ? t("den.checking_session")
+    : noOrganization ? t("den.no_organization")
+    : isSignedIn ? t("dashboard.connected") : t("den.signed_out");
 
   const syncCurrentDenSettings = React.useCallback(() => {
     const resolved = resolveDenBaseUrls(baseUrl);
@@ -165,7 +161,10 @@ export function useDenSession({
   }, [activeOrg, activeOrgId, isSignedIn, setActiveOrganization, setIsSignedIn]);
 
   const clearSessionState = React.useCallback(() => {
+    orgRefreshSequence.current++;
     setUser(null);
+    setOrgsLoadedFor(null);
+    setOrgsBusy(false);
     setOrgs([]);
     setActiveOrgId("");
     setOrgsError(null);
@@ -371,12 +370,15 @@ export function useDenSession({
       const snapshot = readDenSettings();
       if (snapshot.authToken !== authToken
         || denOriginComparisonKey(snapshot.baseUrl) !== denOriginComparisonKey(baseUrl)) return;
+      const sequence = ++orgRefreshSequence.current;
       setOrgsBusy(true);
       if (!quiet) setOrgsError(null);
 
       try {
         const response = await client.listOrgs();
-        if (!isDenSessionSnapshotCurrent(snapshot)) return;
+        if (sequence !== orgRefreshSequence.current || !isDenSessionSnapshotCurrent(snapshot)) return;
+        setOrgsLoadedFor(client);
+        setOrgsError(null);
         setOrgs((currentOrgs) => (
           currentOrgs.length === response.orgs.length
           && currentOrgs.every((org, index) => {
@@ -424,9 +426,11 @@ export function useDenSession({
           toast.info(t("den.status_loaded_orgs", { count: response.orgs.length }));
         }
       } catch (error) {
-        setOrgsError(error instanceof Error ? error.message : t("den.error_load_orgs"));
+        if (sequence === orgRefreshSequence.current && isDenSessionSnapshotCurrent(snapshot)) {
+          setOrgsError(error instanceof Error ? error.message : t("den.error_load_orgs"));
+        }
       } finally {
-        setOrgsBusy(false);
+        if (sequence === orgRefreshSequence.current) setOrgsBusy(false);
       }
     },
     [authToken, baseUrl, client, setActiveOrganization],
@@ -584,7 +588,7 @@ export function useDenSession({
     baseUrlError,
     needsOrgSelection,
     orgs,
-    orgsBusy,
+    orgsBusy: orgsBusy || orgsPending,
     orgsError,
     sessionBusy,
     signinFallbackUrl,

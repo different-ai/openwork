@@ -32,6 +32,7 @@ mock.module("../src/react-app/shell/control/control-provider", () => ({
   useControlAction: () => {},
 }));
 mock.module("../src/react-app/domains/cloud/desktop-config-provider", () => ({
+  useOrgRestrictions: () => ({}),
   useDesktopRestriction: (key: string) => key === "allowControlSettings" && controlSettingsBlocked,
 }));
 mock.module("../src/react-app/domains/cloud/use-gateway-usage", () => ({

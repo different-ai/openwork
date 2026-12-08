@@ -44,6 +44,7 @@ export { default as slackRichMessages } from "@openwork/features/flags/slack-ric
 export { default as ssoModelSignIn } from "@openwork/features/flags/sso-model-sign-in"
 export { default as toolPermissions } from "@openwork/features/flags/tool-permissions"
 export { default as usageAlertEmails } from "@openwork/features/flags/usage-alert-emails"
+export { default as unifiedFileActions } from "@openwork/features/flags/unified-file-actions"
 export { default as workbotConfiguredEntry } from "@openwork/features/flags/workbot-configured-entry"
 export { default as workbotDifferently } from "@openwork/features/flags/workbot-differently"
 export { default as workbotLitellmMemberModel } from "@openwork/features/flags/workbot-litellm-member-model"
