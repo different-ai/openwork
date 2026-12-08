@@ -2035,7 +2035,6 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
       }
       await tx.update(ExternalMcpConnectionTable).set({
         readinessCheck: { ...readinessCheck, fingerprint: fingerprintOrganizationReadinessIdentity(current) },
-        // A member verifying a key does not change the connection settings.
         updatedAt: current.updatedAt,
       }).where(eq(ExternalMcpConnectionTable.id, current.id))
     }

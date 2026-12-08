@@ -373,7 +373,6 @@ export async function listExternalMcpTools(
   })
 }
 
-/** Check the submitted key at the configured endpoint without reading or changing a stored key. */
 export async function verifyMemberApiKey(input: {
   connection: ExternalMcpConnectionRow
   candidateApiKey: string
