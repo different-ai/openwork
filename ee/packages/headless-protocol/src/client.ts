@@ -421,11 +421,8 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
         const path = sessionPath(id)
         const body = { ...base, ...extras, profile: input.profile }
         let { status, payload } = await request(deps, "PUT", path, input.engine ? { ...body, engine: input.engine } : body)
-        if (input.engine && status === 400) {
-          const error = errorCode(payload, "")
-          if (error === "engine_unavailable" || error === "invalid_request") {
-            ({ status, payload } = await request(deps, "PUT", path, body))
-          }
+        if (input.engine && status === 400 && errorCode(payload, "") === "invalid_request") {
+          ({ status, payload } = await request(deps, "PUT", path, body))
         }
         const saved = z.object({ id: z.literal(id), profile: agentChatProfileSchema, engine: z.literal("pi-durable").optional() }).safeParse(payload)
         if ((status !== 200 && status !== 201) || !saved.success) return { ok: false, status, error: errorCode(payload, "headless_agent_chat_unavailable") }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -32,18 +32,18 @@ const secrets = {
   resume: checker([{ key: grant, token: callbackToken }]),
   vault: checker([{ key: grantKey, token: apiToken }]),
 }
-const scenarios = ["tool", "stream", "manual", "classic", "fallback"] as const
+const scenarios = ["tool", "stream", "manual", "classic", "default", "lazy"] as const
 const scenarioSchema = z.enum(scenarios)
 type Scenario = z.infer<typeof scenarioSchema>
 const sessionId = (scenario: Scenario) => `hs_crash_fixture_${scenario}`
 const prompt = (scenario: Scenario) => `resume witness: ${scenario}`
 const final = (scenario: Scenario) => `Finished ${scenario}.`
 const origin = (port: number) => `http://127.0.0.1:${port}`
-const modelPort = 44810
-const mcpPort = 44811
-const denPort = 44812
-const resumePort = 44813
-const disabledPort = 44814
+const modelPort = Number(process.env.PI_NODE_TEST_PORT_BASE ?? 44810)
+const mcpPort = modelPort + 1
+const denPort = modelPort + 2
+const resumePort = modelPort + 3
+const lazyPort = modelPort + 4
 
 const requestSchema = z.object({ messages: z.array(z.object({ role: z.string(), content: z.unknown() })) })
 const turnSchema = z.object({ messageId: z.string(), status: z.string(), error: z.string().nullable() })
@@ -127,7 +127,7 @@ async function localServices(t: TestContext) {
     const tools = messages.slice(lastUser + 1).filter(message => message.role === "tool").map(message => message.content)
     const call = records.filter(record => record.scenario === scenario).length + 1
     records.push({ scenario, tools, call })
-    if (scenario === "fallback") return modelStream({ content: final(scenario) }, "stop")
+    if (scenario === "default" || scenario === "lazy") return modelStream({ content: final(scenario) }, "stop")
     if (scenario === "classic") return modelStream({ content: "Unfinished classic" })
     if (call === 1) {
       return modelStream({ content: "Checking.", tool_calls: [{
@@ -179,11 +179,20 @@ async function localServices(t: TestContext) {
   return { records, toolsCalled, exchanges, connections }
 }
 
-async function start(t: TestContext, dir: string, port: number, pi: boolean, instance: string) {
+async function start(t: TestContext, dir: string, port: number, instance: string, loadLog?: string) {
   const db = join(dir, "runner.sqlite")
   const log = join(dir, `server-${instance}.log`)
-  const child = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
-    cwd: join(import.meta.dirname, ".."),
+  const runner = join(import.meta.dirname, "..")
+  const args = ["--import", "tsx", "src/server.ts"]
+  if (loadLog) {
+    const bundle = join(dir, "bundle")
+    execFileSync(process.execPath, ["scripts/node-bundle.mjs", bundle], { cwd: runner, stdio: "inherit" })
+    symlinkSync(join(runner, "node_modules"), join(dir, "node_modules"), "dir")
+    writeFileSync(join(dir, "package.json"), '{"type":"module"}')
+    args.splice(0, args.length, "--import", "./scripts/fixtures/pi-module-loads.mjs", join(bundle, "server.js"))
+  }
+  const child = spawn(process.execPath, args, {
+    cwd: runner,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       PATH: process.env.PATH,
@@ -199,7 +208,7 @@ async function start(t: TestContext, dir: string, port: number, pi: boolean, ins
       HEADLESS_DEN_CALLBACK_TOKEN: callbackToken,
       HEADLESS_GRANT_KEY: grantKey,
       HEADLESS_TRACE: "on",
-      ...(pi ? { HEADLESS_PI_ENGINE: "on" } : {}),
+      ...(loadLog ? { PI_MODULE_LOAD_LOG: loadLog } : {}),
     },
   })
   child.stdout.on("data", chunk => appendFileSync(log, chunk))
@@ -324,7 +333,7 @@ test("Node recovers killed Pi tool and stream turns automatically and isolates m
   const dir = directory()
   t.diagnostic(`Node runner artifacts: ${dir}`)
   const { records, toolsCalled, exchanges, connections } = await localServices(t)
-  const first = await start(t, dir, resumePort, true, "first")
+  const first = await start(t, dir, resumePort, "first")
   const api = http(resumePort)
   for (const scenario of ["tool", "stream", "manual", "classic"] as const) {
     assert.equal((await api.put(scenario, scenario !== "classic")).status, 201)
@@ -340,7 +349,7 @@ test("Node recovers killed Pi tool and stream turns automatically and isolates m
   await first.stop("SIGKILL")
   scan(dir)
 
-  const restarted = await start(t, dir, resumePort, true, "restarted")
+  const restarted = await start(t, dir, resumePort, "restarted")
   for (const scenario of ["tool", "stream"] as const) {
     assertRecovered(await completed(api, scenario), scenario)
     const trace = await api.call(scenario, `/trace?expectedOwner=${owner}&messageId=${messageId}`)
@@ -391,22 +400,33 @@ test("Node recovers killed Pi tool and stream turns automatically and isolates m
   assert.deepEqual(namesOfLeakedSecrets(Buffer.from(hexControl)), Object.keys(secrets))
 })
 
-test("the Node server with HEADLESS_PI_ENGINE unset refuses the preference and accepts a default standing chat", { timeout: 15_000 }, async t => {
+test("the Node server does not load Pi until the first durable turn", { timeout: 15_000 }, async t => {
   const dir = directory()
-  t.diagnostic(`Node runner artifacts: ${dir}`)
+  const loadLog = join(dir, "pi-modules.log")
+  writeFileSync(loadLog, "")
+  const loads = () => readFileSync(loadLog, "utf8")
   const { records } = await localServices(t)
-  const server = await start(t, dir, disabledPort, false, "disabled")
-  const api = http(disabledPort)
-  const refused = await api.put("fallback", true)
-  assert.equal(refused.status, 400)
-  assert.deepEqual(await refused.json(), { error: "engine_unavailable" })
-  assert.equal((await api.call("fallback")).status, 404)
-  const classic = await api.put("fallback", false)
+  const server = await start(t, dir, lazyPort, "lazy", loadLog)
+  const api = http(lazyPort)
+  assert.equal(loads(), "")
+  const classic = await api.put("default", false)
   assert.equal(classic.status, 201)
   assert.equal("engine" in await classic.json(), false)
-  assert.equal((await api.send("fallback")).state, "accepted")
-  assert.equal((await completed(api, "fallback")).finalAssistantText, final("fallback"))
-  assert.equal(records.length, 1)
+  assert.equal((await api.send("default")).state, "accepted")
+  assert.equal((await completed(api, "default")).finalAssistantText, final("default"))
+  assert.equal(loads(), "")
+  assert.ok(!readdirSync(dir).includes("pi"))
+
+  const durable = await api.put("lazy", true)
+  assert.equal(durable.status, 201)
+  assert.equal((await api.read("lazy")).session.engine, PI_ENGINE)
+  assert.equal(loads(), "")
+  assert.equal((await api.send("lazy")).state, "accepted")
+  assert.equal((await completed(api, "lazy")).finalAssistantText, final("lazy"))
+  assert.match(loads(), /\/engine-[A-Z0-9]+\.js/)
+  assert.match(loads(), /\/node-host-[A-Z0-9]+\.js/)
+  assert.match(loads(), /\/@earendil-works\/pi-durable\//)
+  assert.deepEqual(records.map(({ scenario }) => scenario), ["default", "lazy"])
   await server.stop("SIGTERM")
-  assert.ok(!scan(dir).some(path => path.includes("/pi/")))
+  assert.equal(readdirSync(join(dir, "pi")).filter(path => path.endsWith(".sqlite")).length, 1)
 })

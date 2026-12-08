@@ -32,7 +32,7 @@ function fakeEngine(store: Store): Engine {
   }
 }
 
-function setup(t: TestContext, durable: boolean) {
+function setup(t: TestContext, olderRunner = false) {
   const store = new Store(nodeSqlite(":memory:"))
   const runner = new Runner({
     store, limits, defaultModel: "test", defaultModelApiKey: "test-model-key",
@@ -46,7 +46,7 @@ function setup(t: TestContext, durable: boolean) {
       }
     },
   })
-  const engine = durable ? fakeEngine(store) : undefined
+  const engine = olderRunner ? undefined : fakeEngine(store)
   const app = createApp({ store, runner, apiToken, engine })
   t.after(async () => {
     await engine?.shutdown()
@@ -59,23 +59,28 @@ function setup(t: TestContext, durable: boolean) {
     maxTokenTtlMs: 1000,
     mintToken: async () => assert.fail("no generic token should be minted"),
     fetch: async (url, init) => {
+      if (init?.method !== "PUT") return app.request(String(url), init)
+      if (olderRunner && typeof init.body === "string" && Object.hasOwn(JSON.parse(init.body), "engine")) {
+        puts.push(400)
+        return Response.json({ error: "invalid_request", issues: [{ code: "unrecognized_keys", keys: ["engine"], path: [] }] }, { status: 400 })
+      }
       const response = await app.request(String(url), init)
-      if (init?.method === "PUT") puts.push(response.status)
+      puts.push(response.status)
       return response
     },
   })
   return { client, store, runner, puts }
 }
 
-test("the client creates a durable standing chat when the runner has the engine", async (t) => {
-  const { client, store, puts } = setup(t, true)
+test("the client creates a durable standing chat when the runner supports the field", async (t) => {
+  const { client, store, puts } = setup(t)
   assert.deepEqual(await client.putSession(sessionId, { ...agentChat, engine: PI_ENGINE }), { ok: true, value: { id: sessionId, created: true, engine: PI_ENGINE } })
   assert.deepEqual(puts, [201])
   assert.equal(store.getSession(sessionId)?.engine, PI_ENGINE)
 })
 
-test("the client falls back without a durable engine and the default runner completes the turn", async (t) => {
-  const { client, store, runner, puts } = setup(t, false)
+test("the client falls back against an older runner and the default runner completes the turn", async (t) => {
+  const { client, store, runner, puts } = setup(t, true)
   assert.deepEqual(await client.putSession(sessionId, { ...agentChat, engine: PI_ENGINE }), { ok: true, value: { id: sessionId, created: true } })
   assert.deepEqual(puts, [400, 201])
   assert.equal(store.getSession(sessionId)?.profile, "agent_chat")
@@ -90,7 +95,7 @@ test("the client falls back without a durable engine and the default runner comp
 })
 
 test("existing standing chats keep their engine when the preference changes", async (t) => {
-  const { client, store, runner, puts } = setup(t, true)
+  const { client, store, runner, puts } = setup(t)
   assert.deepEqual(await client.putSession(sessionId, agentChat), { ok: true, value: { id: sessionId, created: true } })
   assert.ok((await client.sendAgentChatTurn({ sessionId, messageId: "before-enable", prompt: "Hello", agentChatToken })).ok)
   await runner.idle()

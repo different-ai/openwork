@@ -16,6 +16,7 @@ import { agentChatMcpConnector, remoteMcpConnector } from "./mcp.js"
 import { anthropicModel, createModelAdapter, openAIModel, openAIResponsesModel } from "./model.js"
 import type { HeadlessModelAccess } from "@openwork-ee/headless-protocol"
 import { PI_ENGINE, type Engine, type PiEngineOptions } from "./pi/contract.js"
+import { LazyEngine } from "./pi/lazy.js"
 import { gatewayModelCatalog } from "./model-catalog.js"
 import { createModelProbe } from "./model-probe.js"
 export { gatewayModelCatalog } from "./model-catalog.js"
@@ -218,7 +219,7 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     background.register({ name: "pi-engine-wake", nextAt: () => engine.nextWakeAt(), run: () => engine.wake() })
     background.register({
       name: "pi-session-deletion",
-      nextAt: () => store.pendingPiDeletions().length ? 0 : null,
+      nextAt: () => (!(engine instanceof LazyEngine) || engine.loaded) && store.pendingPiDeletions().length ? 0 : null,
       run: async () => {
         await Promise.all(store.pendingPiDeletions().map((id) => store.completePiDeletion(id, () => engine.deleteSession(id))))
       },
@@ -244,8 +245,8 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     selfResume: resume
       ? {
           sweep: () =>
-            runner.selfResume(({ sessionId, messageId, credentials }) => {
-              if (store.getSession(sessionId)?.engine !== PI_ENGINE) return undefined
+            runner.selfResume(({ sessionId, messageId, credentials }, session) => {
+              if (session?.engine !== PI_ENGINE) return undefined
               if (!engine?.owns(sessionId) || store.piDeletionInProgress(sessionId)) return { ok: false }
               if (credentials.readOnly) return { ok: false }
               const { mcpToken, modelAccess, resumeGrant } = credentials

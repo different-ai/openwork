@@ -59,7 +59,7 @@ function chatApp(t: TestContext, pi: boolean, options: RunnerOptions) {
   return { app, client, idle: () => (engine ?? runner).idle() }
 }
 
-let nextPort = 44840
+let nextPort = Number(process.env.AGENT_CHAT_TEST_PORT_BASE ?? 44840)
 async function listen(t: TestContext, fetch: (request: Request) => Promise<Response>) {
   const server = createServer(getRequestListener(fetch))
   await new Promise<void>((resolve, reject) => {

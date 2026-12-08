@@ -9,7 +9,7 @@ import { asAttachment } from "../saved-files.js"
 import { SELF_RESUMED_ERRORS } from "../self-resume.js"
 import type { Session, Turn } from "../store.js"
 import { attachmentSchema, type Attachment } from "../types.js"
-import { PI_ENGINE, type Engine, type PiCredentials, type PiEngineOptions, type PiModelCall, type PiWake } from "./contract.js"
+import { PI_ENGINE, type Engine, type PiCredentials, type PiEngineOptions, type PiModelCall, type PiModelFailure, type PiWake } from "./contract.js"
 import { createPiModels, PI_MODEL_RETRY } from "./model.js"
 import { isPending, PiProjection, readSubmissions } from "./projection.js"
 import { agentChatTools } from "./tools.js"
@@ -333,18 +333,25 @@ export class PiEngine implements Engine {
     const { limits, host } = this.options
     const contextWindow = Math.max(1, Math.floor(limits.contextCharBudget / 4))
     const maxOutputTokens = limits.maxOutputTokens ?? 16_384
-    const stream = createPiModels({
+    const modelOptions = {
       resolve: () => this.modelCall(lane), contextWindow, maxOutputTokens,
-      onFailure: failure => {
+      onFailure: (failure: PiModelFailure) => {
         if (lane.storageFault) return
         const job = currentJob(lane)
         if (job) lane.projection.noteFailure(job.turn.messageId, failure, { ...job.credentials, modelApiKey: this.options.defaultModelApiKey })
       },
+    }
+    const stream = createPiModels({
+      ...modelOptions,
       onText: delta => this.textEvent(lane, delta),
       onReset: () => this.textEvent(lane, "", true),
     })
+    const compaction = createPiModels({ ...modelOptions, onFailure: failure => {
+      if (lane.live?.compactions?.some(status => status.blocking)) modelOptions.onFailure(failure)
+    } })
+    const models = Object.assign(stream.models, { completeSimple: compaction.models.completeSimple.bind(compaction.models) })
     const harness = await Harness.open(lane.storage, {
-      models: stream.models, registry: gatedRegistry(lane), now: this.options.now,
+      models, registry: gatedRegistry(lane), now: this.options.now,
       ...(host.externalWake ? { onWake: wake => {
         const job = currentJob(lane)
         const state = job && !job.ready ? { ...wake, active: true } : wake
@@ -596,7 +603,7 @@ export class PiEngine implements Engine {
   async recover() {
     if (this.stopping) return
     const sessions = new Map<string, Turn[]>()
-    for (const turn of this.options.store.interruptedTurns(SELF_RESUMED_ERRORS)) {
+    for (const turn of this.options.store.piRecoveryTurns(SELF_RESUMED_ERRORS)) {
       const group = sessions.get(turn.sessionId) ?? []
       group.push(turn)
       sessions.set(turn.sessionId, group)

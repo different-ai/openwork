@@ -10,6 +10,7 @@ import { createApp } from "../src/app.js"
 import { loadConfig } from "../src/config.js"
 import { nodeSqlite } from "../src/node-sqlite.js"
 import { PI_ENGINE, type Engine, type PiStorageHost } from "../src/pi/contract.js"
+import { LazyEngine } from "../src/pi/lazy.js"
 import { nodePiStorageHost } from "../src/pi/node-host.js"
 import { Runner, type SendResult } from "../src/runner.js"
 import { createRuntime } from "../src/runtime.js"
@@ -94,7 +95,9 @@ function addTurn(store: Store, sessionId: string) {
 test("engine selection is optional, isolated, persisted in options and fenced after the first turn", async (t) => {
   const { app, store, calls } = setup(t)
   for (const [method, target] of [["POST", "/v1/sessions"], ["PUT", path]]) {
-    await expectError(await app.request(target, request(method, { engine: PI_ENGINE })), 400, "invalid_request")
+    for (const profile of [undefined, "standard"]) {
+      await expectError(await app.request(target, request(method, { profile, engine: PI_ENGINE })), 400, "engine_requires_agent_chat")
+    }
     await expectError(await app.request(target, request(method, { ...agentChat, engine: "unknown" })), 400, "invalid_request")
     await expectError(await app.request(target, request(method, { ...agentChat, engine: null })), 400, "invalid_request")
   }
@@ -204,20 +207,20 @@ test("stored Pi sessions fail closed when the engine is absent or declines owner
   const runnerAbort = t.mock.method(runner, "abort", () => { throw new Error("unexpected classic abort") })
   for (const owner of [undefined, { ...engine, owns: () => false }]) {
     const app = createApp({ store, runner, apiToken, engine: owner })
-    await expectError(await app.request(`${path}/turns`, request("POST", send)), 503, "engine_unavailable")
-    await expectError(await app.request(`${path}/abort`, request("POST", {})), 503, "engine_unavailable")
-    await expectError(await app.request(`${path}/turns/${messageId}`, request("DELETE")), 503, "engine_unavailable")
-    await expectError(await app.request(`${path}/export`, request("GET")), 503, "engine_unavailable")
-    await expectError(await app.request(`${path}/import`, request("POST", {})), 503, "engine_unavailable")
-    await expectError(await app.request(path, request("PUT", agentChat)), 503, "engine_unavailable")
-    await expectError(await app.request(path, request("DELETE")), 503, "engine_unavailable")
+    await expectError(await app.request(`${path}/turns`, request("POST", send)), 500, "internal_error")
+    await expectError(await app.request(`${path}/abort`, request("POST", {})), 500, "internal_error")
+    await expectError(await app.request(`${path}/turns/${messageId}`, request("DELETE")), 500, "internal_error")
+    await expectError(await app.request(`${path}/export`, request("GET")), 500, "internal_error")
+    await expectError(await app.request(`${path}/import`, request("POST", {})), 500, "internal_error")
+    await expectError(await app.request(path, request("PUT", agentChat)), 500, "internal_error")
+    await expectError(await app.request(path, request("DELETE")), 500, "internal_error")
     assert.equal((await app.request(path, request("GET"))).status, 200)
   }
-  const disabled = createApp({ store, runner, apiToken })
-  await expectError(await disabled.request("/v1/sessions", request("POST", { ...agentChat, engine: PI_ENGINE })), 400, "engine_unavailable")
-  await expectError(await disabled.request("/v1/sessions/hs_refused_engine", request("PUT", { ...agentChat, engine: PI_ENGINE })), 400, "engine_unavailable")
+  const noFactory = createApp({ store, runner, apiToken })
+  await expectError(await noFactory.request("/v1/sessions", request("POST", { ...agentChat, engine: PI_ENGINE })), 500, "internal_error")
+  await expectError(await noFactory.request("/v1/sessions/hs_refused_engine", request("PUT", { ...agentChat, engine: PI_ENGINE })), 500, "internal_error")
   assert.equal(store.getSession("hs_refused_engine"), null)
-  assert.equal((await disabled.request("/v1/sessions/hs_refused_engine", request("PUT", agentChat))).status, 201)
+  assert.equal((await noFactory.request("/v1/sessions/hs_refused_engine", request("PUT", agentChat))).status, 201)
   assert.equal(store.getSession("hs_refused_engine")?.engine, undefined)
   assert.equal(store.getSession(sessionId)?.engine, PI_ENGINE)
   assert.equal(runnerSend.mock.callCount(), 0)
@@ -307,6 +310,68 @@ test("runtime recovers before the engine and drains persisted Pi deletion after 
     reopened.close()
   }
   assert.deepEqual(calls, ["wake", `delete:${sessionId}`, "idle", "shutdown"])
+})
+
+function lazyEngine(store: Store, loadHost: () => Promise<PiStorageHost>) {
+  return new LazyEngine({ store, limits, defaultModel: "test", model: { complete: async () => assert.fail("unexpected model call") } }, loadHost)
+}
+
+test("lazy ownership and cold lifecycle do not load the host; concurrent first operations load it once", async (t) => {
+  const { store } = setup(t)
+  const classic = store.createSession(agentChat)
+  addTurn(store, classic.id)
+  store.recoverInterruptedTurns()
+  store.putSession(sessionId, { ...agentChat, engine: PI_ENGINE })
+  let loads = 0
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const lazy = lazyEngine(store, async () => {
+    loads += 1
+    started.resolve()
+    await release.promise
+    return nodePiStorageHost(":memory:")
+  })
+  assert.equal(lazy.owns(classic.id), false)
+  assert.equal(lazy.owns(sessionId), true)
+  await Promise.all([lazy.recover(), lazy.idle(), lazy.wake(), lazy.shutdown()])
+  assert.equal(lazy.nextWakeAt(), null)
+  assert.equal(lazy.loaded, false)
+  assert.equal(loads, 0)
+
+  const first = lazy.abort(sessionId)
+  const second = lazy.signal({ sessionId, callId: "not-registered", allow: false })
+  await started.promise
+  try {
+    assert.equal(lazy.loaded, false)
+    assert.equal(loads, 1)
+  } finally {
+    release.resolve()
+  }
+  assert.deepEqual(await Promise.all([first, second]), [false, "not_found"])
+  assert.equal(lazy.loaded, true)
+  assert.equal(loads, 1)
+  await lazy.shutdown()
+})
+
+test("queued and recoverable interrupted Pi turns and deletion markers each trigger a cold recovery load", async (t) => {
+  const { store } = setup(t)
+  for (const work of ["queued", "interrupted", "deletion"] as const) {
+    store.putSession(sessionId, { ...agentChat, engine: PI_ENGINE })
+    addTurn(store, sessionId)
+    if (work === "interrupted") store.recoverInterruptedTurns()
+    if (work === "deletion") store.deleteSession(sessionId)
+    let loads = 0
+    const lazy = lazyEngine(store, async () => {
+      loads += 1
+      return nodePiStorageHost(":memory:")
+    })
+    await lazy.recover()
+    assert.equal(lazy.loaded, true, work)
+    assert.equal(loads, 1, work)
+    await lazy.shutdown()
+    if (work !== "deletion") store.deleteSession(sessionId)
+    await store.completePiDeletion(sessionId, () => lazy.deleteSession(sessionId))
+  }
 })
 
 const context: Parameters<typeof Harness.open>[2] = {

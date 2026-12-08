@@ -10,6 +10,8 @@ import { READY_MESSAGE } from "../events.js"
 import { scopedCatalogResponse } from "../model-catalog.js"
 import { createRuntime, gatewayModelCatalog, type StepHost } from "../runtime.js"
 import { PI_ENGINE, type PiWake } from "../pi/contract.js"
+import { LazyEngine } from "../pi/lazy.js"
+import type { SqlDriver } from "../sql.js"
 import { createModelProbe, modelProbeResponse, type ModelProbe } from "../model-probe.js"
 import { Store } from "../store.js"
 import { CellsStore } from "../cells-store.js"
@@ -82,9 +84,14 @@ function closeSocket(socket: WebSocket, code: number) {
 }
 
 class CellStore extends Store {
+  constructor(db: SqlDriver, private readonly hasLoadedEngine: () => boolean) {
+    super(db)
+  }
+
   override hasActiveTurns(): boolean {
+    if (!this.hasLoadedEngine()) return super.hasActiveTurns()
     return this.db.prepare(`SELECT 1 FROM turns JOIN sessions ON sessions.id = turns.session_id
-      WHERE turns.status IN ('queued', 'running') AND json_extract(sessions.options, '$.engine') IS NOT ? LIMIT 1`).get(PI_ENGINE) !== undefined
+      WHERE turns.status IN ('queued', 'running') AND (CASE WHEN json_valid(sessions.options) THEN json_extract(sessions.options, '$.engine') END) IS NOT ? LIMIT 1`).get(PI_ENGINE) !== undefined
   }
 }
 
@@ -94,16 +101,12 @@ export class HeadlessCell {
   private readonly store: Store
   private readonly cells: CellsStore
   private readonly sessionCells: SessionCells
-  private readonly piEnabled: boolean
-  private readonly piWakes = new Map<string, PiWake>()
+  private piWakes: Map<string, PiWake> | undefined
   private piStorageQueue: PiCellStorageQueue | undefined
   private runtime: Runtime | undefined
 
   constructor(private readonly ctx: DurableObjectState, private readonly env: CellEnv) {
-    const config = configFor(env)
-    this.piEnabled = config.piEngine
-    const db = durableObjectSql(ctx.storage)
-    const store = config.piEngine ? new CellStore(db) : new Store(db)
+    const store = new CellStore(durableObjectSql(ctx.storage), () => this.piStorageQueue !== undefined)
     this.store = store
     this.cells = CellsStore.of(store)
     const pause = Number(typeof env[SPLIT_PAUSE_VAR] === "string" ? env[SPLIT_PAUSE_VAR] : 0)
@@ -122,22 +125,22 @@ export class HeadlessCell {
       ...(Number.isFinite(pause) && pause > 0 ? { pauseMs: pause } : {}),
     })
     this.ready = ctx.blockConcurrencyWhile(async () => {
-      const runtime = await createRuntime(config, store, this.stepHost(), {
+      const runtime = await createRuntime(configFor(env), store, this.stepHost(), {
         memory: this.sessionCells.memoryResolver(localMemory(store, this.cells)),
         cells: this.cells,
         indexHeld: () => this.cells.meta("index_hold") !== null,
-        createEngine: config.piEngine ? async (options) => {
-          const [{ PiEngine }, { durableObjectPiStorageHost, PiCellStorageQueue }] = await Promise.all([import("../pi/engine.js"), import("./pi-host.js")])
+        createEngine: (options) => new LazyEngine(options, async () => {
+          const { durableObjectPiStorageHost, PiCellStorageQueue } = await import("./pi-host.js")
           const queue = this.piStorageQueue = new PiCellStorageQueue()
-          const host = durableObjectPiStorageHost(ctx, (sessionId, wake) => {
-            if (wake.active || wake.at !== undefined) this.piWakes.set(sessionId, wake)
-            else this.piWakes.delete(sessionId)
+          const wakes = this.piWakes = new Map<string, PiWake>()
+          return durableObjectPiStorageHost(ctx, (sessionId, wake) => {
+            if (wake.active || wake.at !== undefined) wakes.set(sessionId, wake)
+            else wakes.delete(sessionId)
             const armed = this.armPiResume(false)
             this.ctx.waitUntil(armed)
             return armed
           }, queue)
-          return new PiEngine({ ...options, host })
-        } : undefined,
+        }),
       })
       runtime.background.register(this.sessionCells.directoryJob())
       const split = this.sessionCells.splitJob()
@@ -239,7 +242,7 @@ export class HeadlessCell {
   }
 
   private hasOwnerPiSessions(owner: string) {
-    return this.store.db.prepare("SELECT 1 FROM sessions WHERE owner = ? AND json_extract(options, '$.engine') = ? LIMIT 1").get(owner, PI_ENGINE) !== undefined
+    return this.store.db.prepare("SELECT 1 FROM sessions WHERE owner = ? AND (CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END) = ? LIMIT 1").get(owner, PI_ENGINE) !== undefined
   }
 
   async fetch(request: Request) {
@@ -310,13 +313,16 @@ export class HeadlessCell {
     const runtime = await this.ready
     const response = await runtime.app.fetch(request)
     const turnAccepted = request.method === "POST" && url.pathname.endsWith("/turns") && response.status === 202
-    const piTurnAccepted = turnAccepted && sessionId !== undefined && runtime.engine?.owns(sessionId)
-    const idle = () => piTurnAccepted ? runtime.idle() : runtime.runner.idle()
+    const durableTurn = turnAccepted && this.piStorageQueue !== undefined && sessionId !== undefined && runtime.engine?.owns(sessionId)
+    if (turnAccepted && (!durableTurn || owned === null)) {
+      this.ctx.waitUntil(durableTurn ? runtime.idle().then(() => this.armResume(runtime, false)) : runtime.runner.idle())
+    }
     if (owned !== null && request.method !== "GET") {
       if ((creating && response.status === 201) || (request.method === "DELETE" && response.ok)) await this.sessionCells.syncDirectory()
-      else this.ctx.waitUntil(idle().then(() => this.sessionCells.syncDirectory()).then(() => this.armResume(runtime, false)))
-    } else if (turnAccepted) {
-      this.ctx.waitUntil(piTurnAccepted ? idle().then(() => this.armResume(runtime, false)) : idle())
+      else {
+        const idle = durableTurn ? runtime.idle() : runtime.runner.idle()
+        this.ctx.waitUntil(idle.then(() => this.sessionCells.syncDirectory()).then(() => this.armResume(runtime, false)))
+      }
     }
     await this.armResume(runtime, false)
     return response
@@ -330,9 +336,9 @@ export class HeadlessCell {
     await runtime.runner.runDueSteps()
     this.sessionCells.refreshDirectory()
     if (runtime.selfResume) await runtime.selfResume.sweep()
-    if (this.hasDuePiDeadline()) await runtime.engine?.wake()
+    if (this.piWakes && this.hasDuePiDeadline(this.piWakes)) await runtime.engine?.wake()
     await runtime.background.runDue()
-    this.ctx.waitUntil(this.piEnabled ? runtime.idle().then(() => this.armResume(runtime, false)) : runtime.runner.idle())
+    this.ctx.waitUntil(this.piStorageQueue ? runtime.idle().then(() => this.armResume(runtime, false)) : runtime.runner.idle())
     await this.armResume(runtime, true)
   }
 
@@ -343,9 +349,10 @@ export class HeadlessCell {
     }
   }
 
-  private hasDuePiDeadline() {
+  private hasDuePiDeadline(wakes: ReadonlyMap<string, PiWake>) {
     const now = Date.now()
-    return [...this.piWakes.values()].some(wake => wake.at !== undefined && wake.at <= now)
+    for (const wake of wakes.values()) if (wake.at !== undefined && wake.at <= now) return true
+    return false
   }
 
   private alarmTimes(runtime?: Runtime) {
@@ -360,7 +367,7 @@ export class HeadlessCell {
   }
 
   private async armResume(runtime: Runtime, replace: boolean) {
-    if (this.piEnabled) return this.armPiResume(replace)
+    if (this.piStorageQueue) return this.armPiResume(replace)
     const due = this.alarmTimes(runtime)
     if (due.length === 0) return
     const at = Math.min(...due)
@@ -374,7 +381,7 @@ export class HeadlessCell {
       const current = await this.ctx.storage.getAlarm()
       const due = this.alarmTimes(this.runtime)
       const heartbeat = Date.now() + PI_HEARTBEAT_MS
-      for (const wake of this.piWakes.values()) {
+      for (const wake of this.piWakes?.values() ?? []) {
         if (wake.active) due.push(heartbeat)
         if (wake.at !== undefined) due.push(wake.at)
       }
