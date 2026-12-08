@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Copy, ExternalLink, Eye, FolderOpen, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { canPreviewInPanel } from "@/components/ui/file-actions/can-preview-in-panel";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 
 import type { DesktopApplication } from "@/app/lib/desktop";
@@ -11,8 +12,6 @@ import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-targ
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useOpenTargets, type OpenTargetOptions } from "@/lib/target-provider";
 import { filePathForCopy, nativeFileAction, resolveCollectibleOpenTarget } from "@/react-app/domains/session/artifacts/resolve-open-target";
-
-const SUPPORTED_PANEL_PREVIEWS = new Set(["markdown", "code", "sheet", "slides", "image", "pdf", "html", "text"]);
 
 type LinkActionMenuProps = {
   target: OpenTarget;
@@ -45,7 +44,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
     return () => { cancelled = true; };
   }, [target, client, workspaceId, sessionId]);
   const effectiveTarget = resolvedTarget ?? target;
-  const canOpenInPanel = effectiveTarget.kind === "file" && SUPPORTED_PANEL_PREVIEWS.has(effectiveTarget.preview);
+  const canOpenInPanel = effectiveTarget.kind === "file" && canPreviewInPanel({ preview: effectiveTarget.preview, path: effectiveTarget.value });
   const native = isLocalWorkspace && platform.capabilities.revealInFileManager && effectiveTarget.kind === "file"
     ? nativeFileAction(workspaceRoot, effectiveTarget.resolvedPath ?? effectiveTarget.value, { homeDir }) : null;
   const canOpenExternally = native !== null;

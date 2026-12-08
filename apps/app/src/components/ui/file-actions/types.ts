@@ -48,6 +48,7 @@ export const FILE_ACTION_LABEL_KEYS = [
   "file_actions.save_changes_first",
   "file_actions.file_not_found",
   "file_actions.preview_unavailable",
+  "file_actions.revealed_outside_workspace",
   "file_actions.verify_failed",
   "file_actions.loading_apps",
   "file_actions.no_other_apps",
@@ -78,5 +79,6 @@ export type FileActionController = {
 };
 
 export type FileEditorSaveState =
-  | { editor: "text"; status: "clean" | "dirty" | "saving" | "save-failed"; flushSave?: () => Promise<boolean> }
+  | { editor: "text"; status: "dirty" | "saving"; flushSave: () => Promise<boolean> }
+  | { editor: "text"; status: "clean" | "save-failed" }
   | { editor: "spreadsheet"; status: "clean" | "dirty" | "saving" | "save-failed" };

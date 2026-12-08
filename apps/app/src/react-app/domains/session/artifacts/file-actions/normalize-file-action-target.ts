@@ -9,7 +9,7 @@ import { nativeFileActionForAbsolutePath, openTargetFromLocalPath, type FileOrig
 type NormalizeContext = LocalPathContext & { origin: FileOrigin; sourceSessionId?: string; literalReference?: string };
 
 function workspaceRelative(path: string) {
-  return !/^[\\/]|[:\u0000-\u001f]/.test(path) && path.split(/[/\\]/).every((segment) => segment !== "" && !/^\.{1,2}\s*$/.test(segment));
+  return !/^(?:[\\/]|~[\\/]|[A-Za-z]:)|[\u0000-\u001f\u007f]/.test(path) && path.split(/[/\\]/).every((segment) => segment !== "" && !/^\.{1,2}\s*$/.test(segment));
 }
 
 export function isFileActionUrl(url: string): boolean {
@@ -21,13 +21,16 @@ export function isFileActionUrl(url: string): boolean {
 }
 
 function getNativeTarget(target: OpenTarget, context: NormalizeContext): FileActionNativeTarget | undefined {
-  if (context.origin !== "local" || openTargetVerification(target) !== "verified-present") return undefined;
+  if (context.origin !== "local") return undefined;
+  const verified = openTargetVerification(target) === "verified-present";
   const reference = workspaceRelative(target.value)
     ? { path: target.value, anchor: "relative", bare: false } as const
     : parseLocalPathReference(target.value);
-  const absolute = target.resolvedPath ?? (reference && target.fileScope !== "conversation" ? resolveLocalPath(reference, context) : null);
+  const referencedPath = reference && target.fileScope !== "conversation" && (verified || reference.anchor !== "relative")
+    ? resolveLocalPath(reference, context) : null;
+  const absolute = (verified ? target.resolvedPath : undefined) ?? referencedPath;
   const native = absolute ? nativeFileActionForAbsolutePath(context.workspaceRoot, absolute) : null;
-  return native ? { path: native.path, access: native.action } : undefined;
+  return native && (verified || native.action === "reveal") ? { path: native.path, access: native.action } : undefined;
 }
 
 export function normalizeFileActionTarget(target: OpenTarget, context: NormalizeContext): FileActionTarget {
@@ -83,7 +86,7 @@ export function normalizeAttachmentFileActionTarget(part: FileUIPart, context: N
       const path = file.value.slice(index + 1);
       if (workspaceRelative(path)) {
         return normalizeFileActionTarget({
-          ...file, name, value: path, resolvedPath: file.value, fileScope: "workspace", verification: "verified-present",
+          ...file, name, value: path, fileScope: "workspace", verification: "unverified",
         }, context);
       }
     }

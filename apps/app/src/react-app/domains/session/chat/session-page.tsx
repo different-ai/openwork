@@ -22,7 +22,7 @@ import { useCloudSignIn } from "../../cloud/sign-in-return";
 import { type OpenworkServerClient, type OpenworkServerStatus } from "../../../../app/lib/openwork-server";
 import { getDisplaySessionTitle } from "../../../../app/lib/session-title";
 import type { BootPhase } from "../../../../app/lib/startup-boot";
-import { getCachedDesktopHomeDir, resolveDesktopChatFilePath, openDesktopUrl, openDesktopWithApp, openDesktopWorkspaceFile, type WorkspaceInfo } from "../../../../app/lib/desktop";
+import { openDesktopUrl, type WorkspaceInfo } from "../../../../app/lib/desktop";
 import type {
   ComposerAttachment,
   PendingPermission,
@@ -100,7 +100,8 @@ import {
 
 import { isElectronRuntime, isMacPlatform } from "../../../../app/utils";
 import { isCollectibleArtifactTarget, isLocalhostBrowserTarget, isOpenableFileTarget, type OpenTarget } from "../artifacts/open-target";
-import { fileOriginForRuntime, nativeFileAction, planFileOpen, resolveCollectibleOpenTarget, unavailableFileMessage } from "../artifacts/resolve-open-target";
+import { openSessionFile } from "../artifacts/open-session-file";
+import { fileOriginForRuntime } from "../artifacts/resolve-open-target";
 import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
 import { SidePanel } from "../panel/side-panel";
 import { getSidePanelSessionKey } from "../panel/side-panel-session";
@@ -792,54 +793,8 @@ export function SessionPage(props: SessionPageProps) {
       return;
     }
 
-    const origin = fileOriginForRuntime({ desktop: isElectronRuntime(), serverUrl: runtime.client?.baseUrl, sandboxBackend: runtime.sandboxBackend });
-    const showUnavailable = (message = unavailableFileMessage(origin)) => {
-      toast.info(message, {
-        action: {
-          label: "Copy path",
-          onClick: () => {
-            void navigator.clipboard.writeText(target.value).catch(() => toast.info("Select the path in the message to copy it."));
-          },
-        },
-      });
-    };
-    const reportOpenError = (error: unknown) => {
-      if (!namedApp) { showUnavailable(); return; }
-      const description = error instanceof Error ? error.message : String(error);
-      toast.error(t("file_actions.named_app_failed", { file: target.name, app: options?.appName ?? appPath }), {
-        description,
-        action: { label: t("file_actions.copy_path"), onClick: () => {
-          void navigator.clipboard.writeText(target.value).catch(() => toast.info("Select the path in the message to copy it."));
-        } },
-      });
-    };
-    const canOpenLocally = isElectronRuntime() && origin === "local";
-    const sessionId = sourceSessionId ?? panelSessionId;
-
-    const openNative = (path: string, action: "open" | "reveal") => {
-      if (appPath !== undefined) {
-        if (!canOpenLocally || action !== "open") return Promise.reject(new Error(unavailableFileMessage(origin)));
-        return openDesktopWithApp(path, appPath, runtime.workspaceRoot);
-      }
-      if (!canOpenLocally) { showUnavailable(); return Promise.resolve(); }
-      return openDesktopWorkspaceFile(runtime.workspaceRoot, path, { reveal: action === "reveal" }).then((result) => {
-        if (result === "unavailable") showUnavailable();
-        else if (result === "revealed" && action !== "reveal") toast.info("This file points outside the workspace, so it was shown in its folder instead.");
-      });
-    };
-
-    const openWorkspaceFile = (fileTarget: OpenTarget) => {
-      if (namedApp || (options?.intent !== "preview" && (options?.external || !isCollectibleArtifactTarget(fileTarget)))) {
-        if (!canOpenLocally || !isOpenableFileTarget(fileTarget)) { reportOpenError(unavailableFileMessage(origin)); return; }
-        const native = nativeFileAction(runtime.workspaceRoot, fileTarget.resolvedPath ?? fileTarget.value, options);
-        if (!native) {
-          reportOpenError(unavailableFileMessage(origin));
-          return;
-        }
-        void openNative(native.path, native.action).catch(reportOpenError);
-        return;
-      }
-
+    const sessionId = sourceSessionId ?? panelSessionId ?? undefined;
+    void openSessionFile({ ...runtime, desktop: isElectronRuntime() }, target, options, sessionId, (fileTarget) => {
       const tabSessionId = panelSessionForItemFrom(sessionId ?? null);
       if (!tabSessionId) return;
       openTab(tabSessionId, {
@@ -850,42 +805,7 @@ export function SessionPage(props: SessionPageProps) {
         target: fileTarget,
       });
       openOwnerSidePanel(tabSessionId);
-    };
-
-    const { client, runtimeWorkspaceId } = runtime;
-    void (async () => {
-      if (namedApp && options?.nativePath) {
-        await openNative(options.nativePath, "open");
-        return;
-      }
-      const plan = await planFileOpen(target, {
-        origin,
-        workspaceRoot: runtime.workspaceRoot,
-        homeDir: canOpenLocally ? await getCachedDesktopHomeDir() : null,
-        canOpenLocally,
-        reveal: options?.reveal,
-        intent: namedApp ? undefined : options?.intent,
-        sessionTargets: options?.sessionTargets,
-        findOnComputer: canOpenLocally ? resolveDesktopChatFilePath : undefined,
-        findInWorkspace: client && runtimeWorkspaceId
-          ? (lookup, lookupOptions) => resolveCollectibleOpenTarget(client, runtimeWorkspaceId, lookup, sessionId, { search: lookupOptions?.search ?? true })
-          : undefined,
-      });
-      if (plan.kind === "workspace") {
-        openWorkspaceFile(plan.target);
-        return;
-      }
-      if (plan.kind === "unavailable") {
-        if (namedApp) reportOpenError(plan.message);
-        else showUnavailable(plan.message);
-        return;
-      }
-      if (!namedApp && options?.intent === "preview") {
-        showUnavailable(t("file_actions.preview_unavailable"));
-        return;
-      }
-      await openNative(plan.path, plan.action);
-    })().catch(reportOpenError);
+    });
   }, [browserUrlForTarget, createBrowserTab, openOwnerSidePanel, openTab, panelSessionForItemFrom, panelSessionId]);
   const openTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions, sourceSessionId?: string) => {
     openTargetForRuntime({

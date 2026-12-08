@@ -218,7 +218,7 @@ import {
 } from "./mcp-chat-reconnect";
 import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
 import { RAN_COMMAND_NOTE_SOURCE, ranCommandNote, runCommandPrompt } from "./run-command-prompt";
-import { fileOriginForRuntime } from "../artifacts/resolve-open-target";
+import { fileOriginForRuntime, verifySessionOpenTargets } from "../artifacts/resolve-open-target";
 import type { ThreadStatus } from "@/lib/messages";
 import {
   EnvironmentVariableProvider,
@@ -2134,21 +2134,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         updateVerifiedOpenTargets([]);
         return;
       }
-      try {
-        const response = await props.client.resolveArtifacts(props.workspaceId, openTargets, { sessionId: props.sessionId });
-        if (!cancelled) {
-          const nextTargets = response.items.map((target): OpenTarget => ({
-            ...target,
-            verification: target.exists === true ? "verified-present" : target.exists === false ? "verified-missing" : "unverified",
-          }));
-          updateVerifiedOpenTargets(nextTargets);
-        }
-      } catch {
-        if (!cancelled) {
-          const nextTargets = openTargets.map((target): OpenTarget => target.kind === "url" ? { ...target, exists: true } : { ...target, exists: undefined, verification: "verification-error" });
-          updateVerifiedOpenTargets(nextTargets);
-        }
-      }
+      const nextTargets = await verifySessionOpenTargets(props.client, props.workspaceId, openTargets, props.sessionId);
+      if (!cancelled) updateVerifiedOpenTargets(nextTargets);
     }
     void verifyTargets();
     return () => { cancelled = true; };

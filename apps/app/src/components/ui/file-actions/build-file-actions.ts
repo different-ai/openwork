@@ -35,21 +35,23 @@ export function buildFileActions({ target, runtime, surface, editorState }: {
   const view: ActionItem[] = [];
   const obtain: ActionItem[] = [];
   const local = runtime.desktop && runtime.origin === "local";
-  const native = local && runtime.os && target.verification === "verified-present" ? target.native : undefined;
-  const outside = target.native?.access === "reveal";
+  const native = local ? target.native : undefined;
+  const outside = native?.access === "reveal";
   const missing = target.verification === "verified-missing" ? "file_actions.file_not_found" : undefined;
   const persistedDisabled = missing ?? persistedFileActionDisabled(editorState);
   const path = target.kind === "scoped-file" ? target.path : target.reference;
   if (runtime.workspaceAvailable && surface !== "artifact-header" && !outside && canPreviewInPanel({ preview: target.preview, path })) {
     view.push(item("open-in-panel", "file_actions.open_in_panel", missing));
   }
-  if (native?.access === "open") {
+  if (native?.access === "open" && runtime.os && target.verification === "verified-present") {
     view.push(item("open-default", "file_actions.open_default", persistedDisabled));
     if (runtime.os === "macos" || runtime.os === "linux") {
       view.push({ ...item("open-with", "file_actions.open_with", persistedDisabled), nativePath: native.path });
     }
   }
-  if (native && runtime.os) obtain.push(item("reveal", revealFileLabel(runtime.os)));
+  if (runtime.os && native && (outside || target.verification === "verified-present")) {
+    obtain.push(item("reveal", revealFileLabel(runtime.os), missing));
+  }
   if (runtime.workspaceAvailable && !outside) {
     obtain.push(item("save-or-download", local ? "file_actions.save_copy" : "file_actions.download", persistedDisabled));
   }
@@ -87,9 +89,8 @@ export function toMenuActions(actions: readonly FileActionDescriptor[], translat
     const { id, label, disabledReason, hint } = action;
     if (id === "open-with") return [];
     return [{
-      type: "item", id, label: translate(label), disabled: Boolean(disabledReason),
+      type: "item", id, label: hint ? `${translate(label)} (${translate(hint)})` : translate(label), disabled: Boolean(disabledReason),
       disabledReason: disabledReason ? translate(disabledReason) : undefined,
-      shortcutHint: hint ? translate(hint) : undefined,
       onSelect: async () => { await execute(fileActionIntent(id)); },
     }];
   });

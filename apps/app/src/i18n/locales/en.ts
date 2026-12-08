@@ -15,6 +15,7 @@ export default {
   "file_actions.save_failed": "Couldn't save your changes",
   "file_actions.save_changes_first": "Save changes first",
   "file_actions.file_not_found": "File not found",
+  "file_actions.revealed_outside_workspace": "This file points outside the workspace, so it was shown in its folder instead.",
   "file_actions.preview_unavailable": "This file can't be opened in the panel.",
   "file_actions.verify_failed": "Couldn't verify this file. Check your connection and try again.",
   "file_actions.loading_apps": "Loading apps…",

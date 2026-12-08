@@ -98,7 +98,7 @@ export function createFileActionController(binding: FileActionBinding): FileActi
     const blocked = persistedFileActionDisabled(state);
     if (blocked) throw new Error(t(blocked));
     if (state?.editor === "text" && (state.status === "dirty" || state.status === "saving")) {
-      const saved = await state.flushSave?.().catch(() => false);
+      const saved = await state.flushSave().catch(() => false);
       if (!saved) throw new Error(t("file_actions.save_failed"));
     }
   };
@@ -126,7 +126,7 @@ export function createFileActionController(binding: FileActionBinding): FileActi
       const sessionId = target.sourceSessionId ?? binding.sessionId;
 
       if (intent.kind === "preview" || intent.kind === "save-or-download") {
-        if (!client || !workspaceId || target.native?.access === "reveal") throw new Error(t("file_actions.action_failed"));
+        if (!client || !workspaceId || (local && target.native?.access === "reveal")) throw new Error(t("file_actions.action_failed"));
         if (target.kind === "scoped-file" && target.scope === "conversation" && !sessionId) throw new Error(t("file_actions.verify_failed"));
         const candidate = openTargetForFileAction(target);
         if (!candidate) throw new Error(t("file_actions.file_not_found"));
@@ -162,14 +162,15 @@ export function createFileActionController(binding: FileActionBinding): FileActi
         await openDesktopWithApp(intent.nativePath, intent.app.appPath, workspaceRoot);
         return true;
       }
-      if (!local || !binding.os || !workspaceRoot || target.verification !== "verified-present" || !target.native) return false;
+      if (!local || !binding.os || !workspaceRoot || !target.native) return false;
       const { path, access } = target.native;
-      if (intent.kind === "reveal" || (intent.kind === "default" && access === "open")) {
-        const reveal = intent.kind === "reveal";
-        if (!reveal) {
-          await flushPersistedAction(target, sessionId);
-          const canonical = await resolveDesktopChatFilePath(path);
-          if (!canonical) throw new Error(t("file_actions.file_not_found"));
+      const reveal = intent.kind === "reveal" && (access === "reveal" || target.verification === "verified-present");
+      const openDefault = intent.kind === "default" && access === "open" && target.verification === "verified-present";
+      if (reveal || openDefault) {
+        if (openDefault) await flushPersistedAction(target, sessionId);
+        const canonical = await resolveDesktopChatFilePath(path);
+        if (!canonical) throw new Error(t("file_actions.file_not_found"));
+        if (openDefault) {
           if (nativeFileActionForAbsolutePath(workspaceRoot, canonical)?.action !== "open") {
             const canonicalRoot = await resolveDesktopChatFilePath(workspaceRoot);
             if (!canonicalRoot || nativeFileActionForAbsolutePath(canonicalRoot, canonical)?.action !== "open") throw new Error(t("file_actions.action_failed"));
@@ -177,6 +178,10 @@ export function createFileActionController(binding: FileActionBinding): FileActi
         }
         const result = await openDesktopWorkspaceFile(workspaceRoot, path, { reveal });
         if (result === "unavailable") throw new Error(t("file_actions.file_not_found"));
+        if (openDefault && result === "revealed") {
+          toast.info(t("file_actions.revealed_outside_workspace"));
+          return true;
+        }
         if (result !== (reveal ? "revealed" : "opened")) throw new Error(t("file_actions.action_failed"));
         return true;
       }

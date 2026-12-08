@@ -43,6 +43,17 @@ export function openTargetForHref(href: string, targets: OpenTarget[], root?: st
 
 type ArtifactTargetResolver = Pick<OpenworkServerClient, "resolveArtifacts">;
 
+export async function verifySessionOpenTargets(client: ArtifactTargetResolver, workspaceId: string, targets: OpenTarget[], sessionId: string): Promise<OpenTarget[]> {
+  if (!targets.length) return [];
+  try {
+    const { items } = await client.resolveArtifacts(workspaceId, targets, { sessionId });
+    return items.map((target): OpenTarget => ({ ...target, verification: openTargetVerification(target) }));
+  } catch {
+    return targets.map((target): OpenTarget => target.kind === "url"
+      ? { ...target, exists: true } : { ...target, exists: undefined, verification: "verification-error" });
+  }
+}
+
 export function isWorkspaceContainedArtifactTarget(target: OpenTarget) {
   if (!isOpenableFileTarget(target)) return false;
 

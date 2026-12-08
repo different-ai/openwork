@@ -3,6 +3,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
+import { serializeMenuActions } from "../src/components/ui/action-menu-model";
 import { buildFileActions, toMenuActions } from "../src/components/ui/file-actions/build-file-actions";
 import { canPreviewInPanel } from "../src/components/ui/file-actions/can-preview-in-panel";
 import { FILE_ACTION_LABEL_KEYS, type FileActionController, type FileActionDescriptor, type FileActionPreview, type FileActionRuntime, type FileActionSurface, type FileActionTarget, type FileEditorSaveState } from "../src/components/ui/file-actions/types";
@@ -11,7 +13,7 @@ import { copyFilePath } from "../src/react-app/domains/session/artifacts/file-ac
 import { getFileEditorState, useFileEditorState } from "../src/react-app/domains/session/artifacts/file-actions/file-editor-state";
 import { normalizeAttachmentFileActionTarget, normalizeCompactFileActionTarget, normalizeFileActionTarget, normalizeMarkdownFileActionTarget, normalizeWorkspaceTreeFileActionTarget } from "../src/react-app/domains/session/artifacts/file-actions/normalize-file-action-target";
 import { sameOpenTargets, type OpenTarget } from "../src/react-app/domains/session/artifacts/open-target";
-import { fileOriginForRuntime, openTargetFromLocalPath, planFileOpen } from "../src/react-app/domains/session/artifacts/resolve-open-target";
+import { fileOriginForRuntime, openTargetFromLocalPath, planFileOpen, verifySessionOpenTargets } from "../src/react-app/domains/session/artifacts/resolve-open-target";
 
 function required<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error("Missing fixture");
@@ -35,8 +37,8 @@ const link = { kind: "url", url: "https://example.com/", name: "Example" } as co
 const blob = { kind: "inline-download", url: "blob:sample", name: "sample.bin" } as const satisfies FileActionTarget;
 const data = { kind: "inline-download", url: "data:text/plain,hello", name: "sample.txt" } as const satisfies FileActionTarget;
 const unsupported = { kind: "unsupported", name: "unavailable" } as const satisfies FileActionTarget;
-const textDirty = { editor: "text", status: "dirty" } as const satisfies FileEditorSaveState;
-const textSaving = { editor: "text", status: "saving" } as const satisfies FileEditorSaveState;
+const textDirty = { editor: "text", status: "dirty", flushSave: async () => true } as const satisfies FileEditorSaveState;
+const textSaving = { editor: "text", status: "saving", flushSave: async () => true } as const satisfies FileEditorSaveState;
 const textFailed = { editor: "text", status: "save-failed" } as const satisfies FileEditorSaveState;
 const sheetDirty = { editor: "spreadsheet", status: "dirty" } as const satisfies FileEditorSaveState;
 const sheetSaving = { editor: "spreadsheet", status: "saving" } as const satisfies FileEditorSaveState;
@@ -130,6 +132,16 @@ describe("file action policy", () => {
     expect(execute).toHaveBeenCalledWith({ kind: "copy-path" });
   });
 
+  test("native Copy relative path renders the description in its label, not as a shortcut", () => {
+    const menu = toMenuActions(actions(conversation, remote), (key) => en[key], async () => true);
+    const copy = menu.find((item) => item.type === "item" && item.id === "copy-path");
+    expect(copy).toBeDefined();
+    if (copy?.type !== "item") throw new Error("Missing Copy relative path");
+    expect(copy.shortcutHint).toBeUndefined();
+    expect(copy.label).toBe("Copy relative path (Relative to this chat's folder)");
+    expect(serializeMenuActions(menu)).toContainEqual(expect.objectContaining({ id: "copy-path", label: copy.label }));
+  });
+
   test("every pair of policy dimensions participates in the cross-surface parity invariant", () => {
     const runtimes = [mac, linux, windows, web, remote, unknown, clientless];
     const targets = [scoped, conversation, outside, unverified, missing, verificationError, link, data, blob, unsupported];
@@ -181,6 +193,33 @@ test("workspace tree, compact rows, resolved Markdown, and OpenTarget agree on s
   });
 });
 
+test("local outside-workspace Markdown paths offer Finder reveal and Copy path before verification", () => {
+  const context = { ...localContext, workspaceRoot: "/Users/me/workspace", homeDir: "/Users/me" };
+  for (const [href, path] of [
+    ["/Users/me/Downloads/report.pdf", "/Users/me/Downloads/report.pdf"],
+    ["~/Downloads/report.pdf", "/Users/me/Downloads/report.pdf"],
+    ["file:///Users/me/Desktop/a.txt", "/Users/me/Desktop/a.txt"],
+  ] as const) {
+    const target = normalizeMarkdownFileActionTarget({ href }, context);
+    expect(target).toMatchObject({ kind: "reference", verification: "unverified", native: { path, access: "reveal" } });
+    expect(signature(actions(target, mac))).toBe("reveal_finder | copy_path");
+  }
+  const inWorkspace = normalizeMarkdownFileActionTarget({ href: "~/workspace/report.pdf" }, context);
+  expect(signature(actions(inWorkspace, mac))).toBe("open_in_panel | save_copy | copy_path");
+});
+
+test("tree entries and resolved Markdown retain non-drive colons in workspace filenames", () => {
+  const path = "notes 10:30.md";
+  const tree = normalizeWorkspaceTreeFileActionTarget({ path }, localContext);
+  const markdown = normalizeMarkdownFileActionTarget({ href: path, target: openTarget(path, { fileScope: "workspace", exists: true }) }, localContext);
+  for (const target of [tree, markdown]) {
+    expect(target).toMatchObject({ kind: "scoped-file", scope: "workspace", path, native: { path: `/workspace/${path}`, access: "open" } });
+  }
+  expect(actions(tree, mac)).toEqual(actions(markdown, mac));
+  expect(normalizeWorkspaceTreeFileActionTarget({ path: "C:notes.md" }, localContext).kind).toBe("unsupported");
+  expect(normalizeWorkspaceTreeFileActionTarget({ path: "notes\u007f.md" }, localContext).kind).toBe("unsupported");
+});
+
 test("copy uses only local resolved absolute paths and preserves verified remote relative identities verbatim", () => {
   const path = "deliverables/my%20report.md";
   const absolute = `/srv/workspace/session/${path}`;
@@ -203,7 +242,7 @@ test("remote file attachments recover the inbox path, while inline and URL attac
   const path = ".opencode/openwork/inbox/chat-attachments/chat-42/key-my%20file.txt";
   const part = { type: "file", mediaType: "text/plain", filename: "my%20file.txt", url: `file:///srv/private/${path.replace("%", "%25")}` } as const;
   const inbox = normalizeAttachmentFileActionTarget(part, remoteContext);
-  expect(inbox).toMatchObject({ kind: "scoped-file", path, scope: "workspace" });
+  expect(inbox).toMatchObject({ kind: "scoped-file", path, scope: "workspace", verification: "unverified" });
   expect(JSON.stringify(inbox)).not.toContain("/srv/private");
   expect(signature(actions(inbox, remote))).toBe("open_in_panel | download | copy_path");
   expect(normalizeAttachmentFileActionTarget({ ...part, url: "blob:fixture" }, localContext).kind).toBe("inline-download");
@@ -224,6 +263,20 @@ test("a verification error changes target equality and does not claim a file is 
   expect(await planFileOpen(file, { origin: "local", canOpenLocally: true, findInWorkspace: async () => { throw new Error("offline"); }, findOnComputer: async () => null })).toMatchObject({ kind: "unavailable", reason: "verification-error" });
 });
 
+test("bulk session verification keeps links and does not mark files missing on connection failure", async () => {
+  const file = openTarget("report.md", { exists: true, verification: "verified-present" });
+  const url: OpenTarget = { id: "url", kind: "url", name: link.name, value: link.url, preview: "browser", confidence: 100, reason: "link" };
+  const resolveArtifacts = mock(async () => { throw new Error("offline"); });
+  const input = [file, url];
+  expect(await verifySessionOpenTargets({ resolveArtifacts }, "worker", input, "chat")).toEqual([
+    { ...file, exists: undefined, verification: "verification-error" }, { ...url, exists: true },
+  ]);
+  expect(resolveArtifacts).toHaveBeenCalledWith("worker", input, { sessionId: "chat" });
+  const present = mock(async () => ({ items: [openTarget("report.md", { exists: false })] }));
+  expect(await verifySessionOpenTargets({ resolveArtifacts: present }, "worker", [file], "chat"))
+    .toEqual([{ ...file, exists: false, verification: "verified-missing" }]);
+});
+
 test("explicit preview rejects both native-only resolution and unsupported workspace files", async () => {
   const target = openTarget("/work/report.txt");
   const plan = await planFileOpen(target, {
@@ -240,6 +293,9 @@ const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+const { LinkActionMenu } = await import("../src/components/markdown/link-action-menu");
+const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
+const { openSessionFile } = await import("../src/react-app/domains/session/artifacts/open-session-file");
 const { FileActionMenu } = await import("../src/components/ui/file-actions/file-action-menu");
 const { DropdownMenuTrigger } = await import("../src/components/ui/dropdown-menu");
 const { createFileActionController } = await import("../src/react-app/domains/session/artifacts/file-actions/run-file-action");
@@ -268,6 +324,79 @@ function client(baseUrl: string, file = openTarget("report.md", { exists: true, 
   };
 }
 
+test("legacy session preview reports native-only files without invoking desktop open or reveal", async () => {
+  const nativePath = "/home/user/outside/report.md";
+  const invokeDesktop = mock(async (command: string) => {
+    if (command === "__homeDir") return "/home/user";
+    if (command === "__resolveChatFilePath") return nativePath;
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  Object.defineProperty(window, "__OPENWORK_ELECTRON__", { configurable: true, writable: true, value: { invokeDesktop } });
+  const info = spyOn(toast, "info").mockReturnValue("preview-fixture");
+  const onPreview = mock(() => {});
+  const boundClient = client("http://localhost:8765");
+  boundClient.resolveArtifacts.mockResolvedValueOnce({ items: [] });
+  try {
+    await openSessionFile({ desktop: true, client: boundClient, runtimeWorkspaceId: "work", workspaceRoot: "/workspace" }, openTarget(nativePath), { intent: "preview" }, "chat", onPreview);
+    expect(invokeDesktop.mock.calls.map(([command]) => command)).toContain("__resolveChatFilePath");
+    expect(invokeDesktop.mock.calls.every(([command]) => command === "__resolveChatFilePath" || command === "__homeDir")).toBe(true);
+    expect(info).toHaveBeenCalledWith("This file can't be opened in the panel.", expect.objectContaining({ action: expect.any(Object) }));
+    expect(onPreview).not.toHaveBeenCalled();
+  } finally {
+    info.mockRestore();
+  }
+});
+
+test("legacy named-app failure invokes only the named-app IPC and copies the discovered path on recovery", async () => {
+  const nativePath = "/workspace/nested/report.md";
+  const invokeDesktop = mock(async (command: string, ..._args: unknown[]) => {
+    if (command === "__openWithApp") return "The selected app declined the file.";
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  Object.defineProperty(window, "__OPENWORK_ELECTRON__", { configurable: true, writable: true, value: { invokeDesktop } });
+  const error = spyOn(toast, "error").mockReturnValue("named-app-fixture");
+  const copy = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const boundClient = client("http://localhost:8765");
+  const onPreview = mock(() => {});
+  try {
+    await openSessionFile({ desktop: true, client: boundClient, runtimeWorkspaceId: "work", workspaceRoot: "/workspace" }, openTarget("report.md"), { appName: app.name, appPath: app.appPath, nativePath }, "chat", onPreview);
+    expect(invokeDesktop.mock.calls).toEqual([["__openWithApp", nativePath, app.appPath, "/workspace"]]);
+    expect(boundClient.resolveArtifacts).not.toHaveBeenCalled();
+    expect(onPreview).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith("Couldn't open report.md with Example Editor", { description: "The selected app declined the file.", action: { label: "Copy path", onClick: expect.any(Function) } });
+    const action = required(error.mock.calls[0]?.[1]?.action);
+    if (typeof action !== "object" || !("onClick" in action)) throw new Error("Missing copy recovery");
+    Reflect.apply(action.onClick, undefined, []);
+    expect(copy).toHaveBeenCalledWith(nativePath);
+  } finally {
+    error.mockRestore();
+    copy.mockRestore();
+  }
+});
+
+test("unverified local Reveal probes the exact path first and cannot reveal a missing file", async () => {
+  const nativePath = "/Users/me/Downloads/report.pdf";
+  let available = false;
+  const invokeDesktop = mock(async (command: string, ..._args: unknown[]) => {
+    if (command === "__resolveChatFilePath") return available ? nativePath : null;
+    if (command === "__openWorkspaceFile") return { ok: true, action: "revealed" };
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  Object.defineProperty(window, "__OPENWORK_ELECTRON__", { configurable: true, writable: true, value: { invokeDesktop } });
+  const onError = mock(() => {});
+  const controller = createFileActionController({ runtimeKey: "local", desktop: true, os: "macos", workspaceId: "work", workspaceRoot: "/workspace", client: client("http://localhost:8765"), onError });
+  const target = normalizeMarkdownFileActionTarget({ href: nativePath }, localContext);
+  expect(await controller.execute(target, { kind: "reveal" })).toBe(false);
+  expect(onError).toHaveBeenCalledWith({ title: "File not found" });
+  expect(invokeDesktop.mock.calls).toEqual([["__resolveChatFilePath", nativePath]]);
+  available = true;
+  expect(await controller.execute(target, { kind: "reveal" })).toBe(true);
+  expect(invokeDesktop.mock.calls).toEqual([
+    ["__resolveChatFilePath", nativePath], ["__resolveChatFilePath", nativePath],
+    ["__openWorkspaceFile", "/workspace", nativePath, { reveal: true }],
+  ]);
+});
+
 test("split chats dispatch to their own runtime, workspace, file scope, and conversation", async () => {
   const localClient = client("http://127.0.0.1:8765");
   const remoteClient = client("http://127.0.0.1:8766", openTarget("report.md", { exists: true, fileScope: "conversation" }));
@@ -289,20 +418,33 @@ test("Save a copy and remote inbox Download keep exact scoped paths, binary byte
   const urls = spyOn(URL, "createObjectURL").mockReturnValue("blob:download-fixture");
   const clicks: string[] = [];
   const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicks.push(this.download); });
-  const localClient = client("http://127.0.0.1:8765");
-  const remoteClient = client("https://worker.example");
-  const local = createFileActionController({ runtimeKey: "local", desktop: true, os: "macos", workspaceId: "local", workspaceRoot: "/workspace", client: localClient });
-  const remoteController = createFileActionController({ runtimeKey: "remote", desktop: true, workspaceId: "remote", client: remoteClient });
   const path = ".opencode/openwork/inbox/chat-attachments/chat-1/id-my%20report.txt";
-  const attachment = normalizeAttachmentFileActionTarget({
-    type: "file", filename: "my%20report.txt", mediaType: "text/plain", url: `file:///srv/private/${path.replace("%", "%25")}`,
-  }, remoteContext);
+  const part = { type: "file", filename: "my%20report.txt", mediaType: "text/plain", url: `file:///srv/private/${path.replace("%", "%25")}` } as const;
+  const inboxFile = openTarget(path, { exists: true, fileScope: "workspace" });
+  const localClient = client("http://127.0.0.1:8765", inboxFile);
+  const remoteClient = client("https://worker.example", inboxFile);
+  const copyText = mock(async () => {});
+  const local = createFileActionController({ runtimeKey: "local", desktop: true, os: "macos", workspaceId: "local", workspaceRoot: "/workspace", client: localClient, copyText });
+  const remoteController = createFileActionController({ runtimeKey: "remote", desktop: true, workspaceId: "remote", client: remoteClient, copyText });
   try {
-    expect(await local.execute(scoped, { kind: "save-or-download" })).toBe(true);
-    expect(await remoteController.execute(attachment, { kind: "save-or-download" })).toBe(true);
-    expect(localClient.downloadWorkspaceFile).toHaveBeenCalledWith("local", "report.md", { fileScope: "workspace", sessionId: undefined });
-    expect(remoteClient.downloadWorkspaceFile).toHaveBeenCalledWith("remote", path, { fileScope: "workspace", sessionId: "chat-1" });
-    expect(clicks).toEqual(["report.md", "my%20report.txt"]);
+    for (const [controller, context, boundClient, workspaceId, label] of [
+      [local, localContext, localClient, "local", "save_copy"],
+      [remoteController, remoteContext, remoteClient, "remote", "download"],
+    ] as const) {
+      const attachment = normalizeAttachmentFileActionTarget(part, context);
+      expect(attachment).toMatchObject({ verification: "unverified", native: undefined });
+      expect(signature(actions(attachment, controller.runtime))).toBe(`open_in_panel | ${label} | copy_path`);
+      expect(await controller.execute(attachment, { kind: "copy-path" })).toBe(true);
+      expect(copyText).toHaveBeenLastCalledWith(path);
+      expect(boundClient.resolveArtifacts).not.toHaveBeenCalled();
+      expect(await controller.execute(attachment, { kind: "save-or-download" })).toBe(true);
+      expect(boundClient.resolveArtifacts).toHaveBeenCalledWith(workspaceId, [expect.objectContaining({ value: path, fileScope: "workspace" })], { search: false, sessionId: "chat-1" });
+      expect(boundClient.downloadWorkspaceFile).toHaveBeenCalledWith(workspaceId, path, { fileScope: "workspace", sessionId: "chat-1" });
+      boundClient.resolveArtifacts.mockResolvedValueOnce({ items: [{ ...inboxFile, exists: false }] });
+      expect(await controller.execute(attachment, { kind: "save-or-download" })).toBe(false);
+      expect(boundClient.downloadWorkspaceFile).toHaveBeenCalledTimes(1);
+    }
+    expect(clicks).toEqual(["my%20report.txt", "my%20report.txt"]);
     expect(analytics).toHaveBeenCalledTimes(2);
     for (const [bytes] of urls.mock.calls) {
       expect([...new Uint8Array(await bytes.arrayBuffer())]).toEqual([0, 255, 128, 42]);
@@ -377,6 +519,37 @@ test("default open waits for a dirty text save and only launches a file inside t
   expect(calls).toEqual(["flush", "__resolveChatFilePath:/workspace/report.md", "__resolveChatFilePath:/workspace"]);
 });
 
+test("default open reports main-process reveal fallback as an informational success", async () => {
+  const invokeDesktop = mock(async (command: string) => {
+    if (command === "__resolveChatFilePath") return scoped.native.path;
+    if (command === "__openWorkspaceFile") return { ok: true, action: "revealed" };
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  Object.defineProperty(window, "__OPENWORK_ELECTRON__", { configurable: true, writable: true, value: { invokeDesktop } });
+  const onError = mock(() => {});
+  const info = spyOn(toast, "info").mockReturnValue("revealed-fixture");
+  try {
+    const controller = createFileActionController({ runtimeKey: "local", desktop: true, os: "macos", workspaceId: "work", workspaceRoot: "/workspace", client: client("http://localhost:8765"), onError });
+    expect(await controller.execute(scoped, { kind: "default" })).toBe(true);
+    expect(info).toHaveBeenCalledWith("This file points outside the workspace, so it was shown in its folder instead.");
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    info.mockRestore();
+  }
+});
+
+test("dirty and saving text states always register a flush callback before dispatch", () => {
+  const callbackRequired = { dirty: true, saving: true } satisfies {
+    [Status in "dirty" | "saving"]: { editor: "text"; status: Status } extends FileEditorSaveState ? never : true;
+  };
+  const identity = { runtimeKey: "local", workspaceId: "work", scope: "workspace", path: scoped.path } as const;
+  for (const state of [textDirty, textSaving]) {
+    expect(callbackRequired[state.status]).toBe(true);
+    useFileEditorState.getState().setFileState(identity, state);
+    expect(getFileEditorState(identity)).toEqual({ editor: "text", status: state.status, flushSave: expect.any(Function) });
+  }
+});
+
 test("dirty-state identity isolates same names across workspaces, runtimes, scope, and conversation", async () => {
   const identity = { runtimeKey: "local", workspaceId: "left", scope: "conversation", path: scoped.path, conversationSessionId: "chat-1" } as const;
   const { setFileState } = useFileEditorState.getState();
@@ -437,6 +610,23 @@ function menu(controller: FileActionController, open: boolean, editorState?: Fil
     trigger: createElement(DropdownMenuTrigger, { children: "File actions" }),
   });
 }
+
+test("flag-off Markdown link menu offers panel preview only for supported file formats", async () => {
+  const anchor = document.body.appendChild(document.createElement("button"));
+  const onOpenTarget = mock(() => {});
+  const platform = createDefaultPlatform();
+  try {
+    for (const [extension, supported] of [["ppt", false], ["key", false], ["odp", false], ["xls", false], ["doc", false], ["pptx", true], ["docx", true], ["xlsx", true]] as const) {
+      const target = openTarget(`report.${extension}`);
+      await render(createElement(PlatformProvider, { value: platform, children: createElement(LinkActionMenu, { target, anchor, onOpenTarget, onClose: () => {} }) }));
+      const buttons = [...document.querySelectorAll("button")];
+      expect(buttons.some((button) => button.textContent?.trim() === "Copy path")).toBe(true);
+      expect(buttons.some((button) => button.textContent?.trim() === "Open in panel")).toBe(supported);
+    }
+  } finally {
+    anchor.remove();
+  }
+});
 
 test("an opened top-level FileActionMenu never needs a QueryClientProvider", async () => {
   const controller = menuController();
