@@ -6,7 +6,8 @@ import { useMemo, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { RefreshCw } from "lucide-react";
 import { createAuditOperationContext } from "@openwork/types/den/audit";
-import { normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoveryStatus, type GatewayCustomTestResponse, type GatewayCustomUpdateRequest } from "@openwork/types/den/gateway-custom-providers";
+import { gatewayCustomDiscoverySourceSchema, type GatewayCustomDiscoverySource, normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoveryStatus, type GatewayCustomTestResponse, type GatewayCustomUpdateRequest } from "@openwork/types/den/gateway-custom-providers";
+import { CustomProviderDiscoveryFields } from "./custom-provider-discovery-fields";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
@@ -65,6 +66,9 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
   const [access, setAccess] = useState<AccessDraft>(initialAccess);
   const [discoveryStatus, setDiscoveryStatus] = useState<GatewayCustomDiscoveryStatus | null>(null);
   const [listedModelIds, setListedModelIds] = useState<string[]>(() => custom?.discovery.listedModelIds ?? []);
+  const [discoverySource, setDiscoverySource] = useState<GatewayCustomDiscoverySource | null>(custom?.discoverySource ?? null);
+  const sourceChanged = JSON.stringify(discoverySource) !== JSON.stringify(custom?.discoverySource ?? null);
+  const validSource = !discoverySource || gatewayCustomDiscoverySourceSchema.safeParse(discoverySource).success;
   const [refetching, setRefetching] = useState(false);
   const [refetchNotice, setRefetchNotice] = useState<{ tone: "info" | "neutral" | "error"; message: string } | null>(null);
   const [testModelChoice, setTestModelChoice] = useState<string | null>(null);
@@ -88,7 +92,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
   const modelsChanged = custom !== null && (!check.ok || JSON.stringify(check.models) !== JSON.stringify(custom.models));
   const accessChanged = JSON.stringify(access) !== JSON.stringify(initialAccess);
   const normalizedBaseUrl = normalizeGatewayCustomBaseUrl(baseUrl);
-  const dirty = name.trim() !== provider.name || (normalizedBaseUrl ?? baseUrl) !== (custom?.baseUrl ?? "") || Boolean(apiKey.trim()) || modelsChanged || accessChanged;
+  const dirty = sourceChanged || name.trim() !== provider.name || (normalizedBaseUrl ?? baseUrl) !== (custom?.baseUrl ?? "") || Boolean(apiKey.trim()) || modelsChanged || accessChanged;
   const selected = drafts.filter((draft) => draft.selected);
   const endpoint = chatCompletionsUrl(baseUrl);
   const busy = saving || removing || refetching;
@@ -102,6 +106,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
 
   async function refetch() {
     if (!custom) return;
+    if (!validSource) { setRefetchNotice({ tone: "error", message: "Check the model discovery settings." }); return; }
     const problem = normalizedBaseUrl ? connectionProblem() : null;
     if (problem) { setFieldError(problem); if (problem.field === "apiKey") setReplacingKey(true); return; }
     setRefetching(true);
@@ -110,8 +115,8 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
       await runReauthableAction("refetch-custom-provider-models", async () => {
         const urlChanged = normalizedBaseUrl !== null && normalizedBaseUrl !== custom.baseUrl;
         const response = apiKey.trim() && normalizedBaseUrl
-          ? await discoverCustomProviderModels({ baseUrl: normalizedBaseUrl, apiKey: apiKey.trim() })
-          : await discoverCustomProviderModels({ inferenceProviderId: provider.id, ...(urlChanged ? { baseUrl: normalizedBaseUrl } : {}) });
+          ? await discoverCustomProviderModels({ baseUrl: normalizedBaseUrl, apiKey: apiKey.trim(), discoverySource })
+          : await discoverCustomProviderModels({ inferenceProviderId: provider.id, ...(sourceChanged ? { discoverySource } : {}), ...(urlChanged ? { baseUrl: normalizedBaseUrl } : {}) });
         const current = draftsRef.current;
         const merged = mergeDiscoveredModels(current, response.models, response.status, { selectMatched: false, makeKey, previouslyListed: new Set(listedModelIds) });
         const added = merged.length - current.length;
@@ -171,6 +176,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
   async function save() {
     if (!custom) return;
     setError(null);
+    if (!validSource) { setError("Check the model discovery settings."); return; }
     const problem = connectionProblem();
     if (problem) { setFieldError(problem); if (problem.field === "apiKey") setReplacingKey(true); return; }
     if (!check.ok) {
@@ -181,6 +187,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
     }
     if (needsTest && !passed) { setError(`Test ${name.trim() || provider.name} before saving. A new URL, key or model ID must answer first.`); return; }
     const body: GatewayCustomUpdateRequest = {
+      ...(sourceChanged ? { discoverySource } : {}),
       ...(name.trim() !== provider.name ? { name: name.trim() } : {}),
       ...(normalizedBaseUrl && normalizedBaseUrl !== custom.baseUrl ? { baseUrl: normalizedBaseUrl } : {}),
       ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
@@ -259,6 +266,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
             <p className="mt-1.5 text-[12px] text-gray-500" data-testid="custom-provider-endpoint">
               {endpoint ? <>Requests go to <span className="break-all font-mono text-gray-700">{endpoint}</span>. </> : null}Public HTTPS addresses only; private networks such as localhost or 10.x need your OpenWork operator&apos;s approval.
             </p>
+            <CustomProviderDiscoveryFields value={discoverySource} onChange={(source) => { setDiscoverySource(source); setDiscoveryStatus(null); setRefetchNotice(null); }} disabled={!editable || busy} />
             <label className={LABEL}>API key
               <DenSecretInput className={`mt-1.5 font-mono text-[12px] ${fieldInvalid("apiKey") ? INVALID : ""}`} value={apiKey} disabled={!editable || busy} autoComplete="new-password" placeholder="Paste the new key"
                 saved={custom.hasKey} replacing={replacingKey} onReplacingChange={setReplacingKey} replaceTestId="custom-provider-replace-key" aria-invalid={fieldInvalid("apiKey")} data-testid="custom-provider-api-key"
