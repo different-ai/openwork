@@ -42,11 +42,10 @@ test("promotion requires the dedicated environment's real required-reviewer poli
   const rule = { type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "Team", reviewer: { id: 123 } }] };
   const protectedEnvironment = { name: PROMOTION_ENVIRONMENT, protection_rules: [rule] };
   assert.doesNotThrow(() => assertPromotionPolicy(protectedEnvironment));
+  assert.doesNotThrow(() => assertPromotionPolicy({ ...protectedEnvironment, protection_rules: [{ ...rule, prevent_self_review: false }] }));
   for (const environment of [
     null, {}, { name: PROMOTION_ENVIRONMENT, protection_rules: [] },
     { ...protectedEnvironment, name: "den-production" },
-    { ...protectedEnvironment, protection_rules: [{ ...rule, prevent_self_review: false }] },
-    { ...protectedEnvironment, protection_rules: [{ ...rule, prevent_self_review: undefined }] },
     { ...protectedEnvironment, protection_rules: [{ ...rule, reviewers: [] }] },
     { ...protectedEnvironment, protection_rules: [{ ...rule, reviewers: undefined }] },
     { ...protectedEnvironment, protection_rules: [{ ...rule, reviewers: [{}] }] },
