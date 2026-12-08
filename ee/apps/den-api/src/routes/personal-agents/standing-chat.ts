@@ -96,6 +96,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   app.post(`${path}/images`, describeRoute({
     "x-mcp": false, tags: ["Agents"], operationId: "uploadPersonalAgentStandingChatImage",
     summary: "Attach an image to your private agent chat",
+    description: "Uploads a base64-encoded image to the signed-in member's private chat with the agent. Include the returned attachment in a subsequent sendPersonalAgentStandingChatMessage request to send it to the agent.",
     responses: { 201: jsonResponse("Image kept for this member's chat.", personalAgentImageSchema), 400: jsonResponse("Invalid image.", invalidRequestSchema) },
   }), orgMemberRoute(), gate, paramValidator(params), bodyLimit({ maxSize: 4 * Math.ceil(PERSONAL_AGENT_IMAGE_MAX_BYTES / 3) + 4096 }),
   jsonValidator(personalAgentImageUploadSchema), async (c) => {
