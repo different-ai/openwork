@@ -322,16 +322,12 @@ function isAbortError(error: unknown): boolean {
   return isRecord(error) && (error.name === "AbortError" || error.code === "ABORT_ERR");
 }
 
-// Tool-deny diagnostics are best effort: a config layer that cannot be read
-// (for example a Windows file lock or an offline cloud placeholder surfacing as
-// `UNKNOWN: unknown error, read`) must not fail the MCP health/reconcile request.
-// The failure is still reported so unreadable configs remain visible.
 async function readDiagnosticConfigLayer(
   path: string,
   layer: McpToolDenySource,
 ): Promise<Record<string, unknown>> {
   try {
-    const { data } = await readJsoncFile(path, {} as Record<string, unknown>, { allowInvalid: true });
+    const { data } = await readJsoncFile<Record<string, unknown>>(path, {}, { allowInvalid: true });
     return data;
   } catch (error) {
     if (isAbortError(error)) throw error;

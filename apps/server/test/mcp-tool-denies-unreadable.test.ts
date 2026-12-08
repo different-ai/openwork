@@ -20,7 +20,6 @@ describe("diagnoseMcpToolDenies", () => {
   test("treats an unreadable config layer as empty and reports it", async () => {
     const root = await mkdtemp(join(tmpdir(), "openwork-mcp-denies-"));
     process.env.OPENCODE_CONFIG_DIR = await mkdtemp(join(tmpdir(), "openwork-mcp-global-"));
-    // A directory at the config path passes the exists() check but fails the read itself.
     await mkdir(opencodeConfigPath(root), { recursive: true });
 
     const captured: { error: unknown; context?: ServerTelemetryContext }[] = [];
