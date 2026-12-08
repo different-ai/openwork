@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ContextMenuOpenContext } from "@pierre/trees";
 import { FileTree, useFileTree, useFileTreeSearch } from "@pierre/trees/react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Search } from "lucide-react";
@@ -9,6 +10,11 @@ import { Button } from "@/components/ui/button";
 import { useNativeContextMenu } from "@/components/ui/action-context-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { cn } from "@/lib/utils";
+import { buildFileActions } from "@/components/ui/file-actions/build-file-actions";
+import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
+import type { FileActionTarget } from "@/components/ui/file-actions/types";
+import { useFileActionEditorState } from "@/components/ui/file-actions/use-file-action-editor-state";
+import type { OpenTargetFileActionController } from "@/lib/target-provider";
 
 const TREE_CSS = `
   :host {
@@ -35,6 +41,7 @@ type WorkspaceFileTreeProps = {
   selectedPath: string;
   onOpenFile: (entry: OpenworkWorkspaceCatalogEntry) => void;
   fileActions?: readonly WorkspaceFileAction[];
+  unifiedMenu?: { surface: "viewer-tree" | "working-folder-tree"; controller: OpenTargetFileActionController };
   className?: string;
 };
 
@@ -65,31 +72,88 @@ function treePath(entry: OpenworkWorkspaceCatalogEntry) {
   return entry.kind === "dir" ? `${entry.path}/` : entry.path;
 }
 
-export function WorkspaceFileTree({ client, workspaceId, workspaceName, selectedPath, onOpenFile, fileActions, className }: WorkspaceFileTreeProps) {
+const NO_ENTRIES: OpenworkWorkspaceCatalogEntry[] = [];
+
+type TreeMenu = {
+  path: string;
+  target: FileActionTarget;
+  root: Node & ParentNode;
+  anchor: { contextElement: HTMLElement; getBoundingClientRect: () => DOMRect };
+  cleanup: () => void;
+  owner: object;
+  config: NonNullable<WorkspaceFileTreeProps["unifiedMenu"]>;
+  open: boolean;
+};
+
+export function WorkspaceFileTree({ client, workspaceId, workspaceName, selectedPath, onOpenFile, fileActions, unifiedMenu, className }: WorkspaceFileTreeProps) {
   const showNativeMenu = useNativeContextMenu();
   const showNativeMenuRef = useRef(showNativeMenu);
   showNativeMenuRef.current = showNativeMenu;
   const query = useQuery({
-    queryKey: ["workspace-file-tree", workspaceId] as const,
+    queryKey: unifiedMenu
+      ? ["workspace-file-tree", workspaceId, unifiedMenu.controller.runtime.runtimeKey] as const
+      : ["workspace-file-tree", workspaceId] as const,
     queryFn: () => client.listWorkspaceFiles(workspaceId),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
-  const entries = query.data?.items ?? [];
+  const entries = query.data?.items ?? NO_ENTRIES;
   const entriesByPath = useMemo(() => new Map(entries.map((entry) => [entry.path, entry])), [entries]);
   const entriesByPathRef = useRef(entriesByPath);
   entriesByPathRef.current = entriesByPath;
   const fileActionsRef = useRef(fileActions);
-  fileActionsRef.current = fileActions;
+  fileActionsRef.current = unifiedMenu ? undefined : fileActions;
   const onOpenFileRef = useRef(onOpenFile);
   onOpenFileRef.current = onOpenFile;
   const paths = useMemo(() => entries.map(treePath), [entries]);
+  const enabled = Boolean(unifiedMenu);
+  const owner = useMemo(() => ({}), [workspaceId, selectedPath, paths, enabled, query.isError, unifiedMenu?.controller.runtime.runtimeKey]);
+  const [menu, setMenu] = useState<TreeMenu>();
+  const removeScrollListener = useRef<() => void>(undefined);
+  const closeReason = useRef<string>(undefined);
+  const syncingSelection = useRef(false);
+  const unifiedOpen = useRef<(entry: OpenworkWorkspaceCatalogEntry | undefined, path: string, context: ContextMenuOpenContext) => boolean>(() => false);
+  unifiedOpen.current = (entry, path, context) => {
+    if (!unifiedMenu) return false;
+    context.close({ restoreFocus: false });
+    if (entry?.kind !== "file") {
+      removeScrollListener.current?.();
+      closeReason.current = "outside-press";
+      setMenu(current => current?.open ? { ...current, open: false } : current);
+      return true;
+    }
+    const root = context.anchorElement.getRootNode();
+    if (!(root instanceof ShadowRoot || root instanceof Document)) return true;
+    const rect = DOMRect.fromRect(context.anchorRect);
+    const anchor = { contextElement: context.anchorElement, getBoundingClientRect: () => rect };
+    const target = unifiedMenu.controller.normalizeWorkspaceTreeEntry(entry);
+    if (target.kind === "unsupported") return true;
+    removeScrollListener.current?.();
+    closeReason.current = undefined;
+    const onScroll = () => {
+      cleanup();
+      setMenu(current => current?.anchor === anchor ? { ...current, open: false } : current);
+    };
+    const cleanup = () => {
+      if (root instanceof ShadowRoot) root.removeEventListener("scroll", onScroll, true);
+      if (removeScrollListener.current === cleanup) removeScrollListener.current = undefined;
+    };
+    if (root instanceof ShadowRoot) root.addEventListener("scroll", onScroll, true);
+    removeScrollListener.current = cleanup;
+    setMenu({ target, path, root, anchor, cleanup, config: unifiedMenu, owner, open: true });
+    return true;
+  };
+  const releaseTree = useCallback((element: HTMLElement | null) => {
+    if (element === null) removeScrollListener.current?.();
+  }, []);
   const { model } = useFileTree({
     composition: {
       contextMenu: {
         triggerMode: "both",
         buttonVisibility: "when-needed",
         onOpen: (item, context) => {
+          const path = item.path;
+          if (unifiedOpen.current(entriesByPathRef.current.get(path), path, context)) return;
           const show = showNativeMenuRef.current;
           if (!show) return;
           context.close();
@@ -118,7 +182,7 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
     onSelectionChange: (selectedPaths) => {
       const path = selectedPaths.at(-1)?.replace(/\/$/, "");
       const entry = path ? entriesByPathRef.current.get(path) : undefined;
-      if (entry?.kind === "file") onOpenFileRef.current(entry);
+      if (entry?.kind === "file" && !syncingSelection.current) onOpenFileRef.current(entry);
     },
     paths: [],
     search: false,
@@ -131,12 +195,21 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
   useEffect(() => {
     const selected = model.getItem(selectedPath);
     if (!selected) return;
-    for (const path of model.getSelectedPaths()) model.getItem(path)?.deselect();
-    selected.select();
-  }, [model, paths, selectedPath]);
+    syncingSelection.current = enabled;
+    try {
+      for (const path of model.getSelectedPaths()) model.getItem(path)?.deselect();
+      selected.select();
+    } finally {
+      syncingSelection.current = false;
+    }
+  }, [model, paths, selectedPath, enabled]);
+
+  const menuConfig = unifiedMenu ?? menu?.config;
+  const editorState = useFileActionEditorState(menuConfig?.controller, menu?.target);
 
   return (
     <aside
+      ref={releaseTree}
       className={cn("flex h-full min-h-0 w-40 shrink-0 flex-col border-r border-border bg-muted/20", className)}
       data-workspace-file-tree
       data-workspace-file-count={entries.length}
@@ -174,6 +247,31 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
           style={{ ["--trees-fg-override" as string]: "var(--foreground)" }}
         />
       )}
+      {menu && menuConfig ? (
+        <FileActionMenu
+          open={menu.open && menu.owner === owner}
+          modal={false}
+          target={menu.target}
+          controller={menuConfig.controller}
+          actions={buildFileActions({ target: menu.target, runtime: menuConfig.controller.runtime, surface: menuConfig.surface, editorState })}
+          contentProps={{ anchor: menu.anchor, finalFocus: false }}
+          onOpenChange={(open, details) => {
+            closeReason.current = details.reason;
+            if (!open) menu.cleanup();
+            setMenu(current => current?.anchor === menu.anchor ? { ...current, open } : current);
+          }}
+          onOpenChangeComplete={(open) => {
+            if (open) return;
+            menu.cleanup();
+            if (menu.owner === owner && closeReason.current !== "outside-press" && closeReason.current !== "focus-out") {
+              model.getItem(menu.path)?.focus();
+              const row = menu.root.querySelector<HTMLElement>(`[data-item-path="${CSS.escape(menu.path)}"]`);
+              if (row?.isConnected) row.focus({ preventScroll: true });
+            }
+            setMenu(current => current?.anchor === menu.anchor ? undefined : current);
+          }}
+        />
+      ) : null}
       {query.data?.incomplete ? (
         <p role="status" className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">Some folders could not be read. Check their permissions and refresh.</p>
       ) : null}

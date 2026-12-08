@@ -43,7 +43,7 @@ const textFailed = { editor: "text", status: "save-failed" } as const satisfies 
 const sheetDirty = { editor: "spreadsheet", status: "dirty" } as const satisfies FileEditorSaveState;
 const sheetSaving = { editor: "spreadsheet", status: "saving" } as const satisfies FileEditorSaveState;
 const sheetFailed = { editor: "spreadsheet", status: "save-failed" } as const satisfies FileEditorSaveState;
-const surfaces = ["markdown", "artifact-header", "workspace-tree", "working-folder-tree", "compact-files", "attachment", "readonly-transcript"] as const satisfies readonly FileActionSurface[];
+const surfaces = ["markdown", "artifact-header", "viewer-tree", "working-folder-tree", "session-file-row", "workspace-file-row", "attachment", "readonly-transcript"] as const satisfies readonly FileActionSurface[];
 
 function actions(target: FileActionTarget, runtime: FileActionRuntime, surface: FileActionSurface = "markdown", editorState?: FileEditorSaveState) {
   return buildFileActions({ target, runtime, surface, editorState });

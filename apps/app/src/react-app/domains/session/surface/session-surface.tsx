@@ -3981,6 +3981,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onApplyChanges={props.onApplyEnvironmentChanges}
                   >
                     <MessageListProvider
+                      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+                      fileActionController={fileActionController}
                       uiStateOwner={props.draftScope ? sessionOwner : null}
                       client={props.client}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}

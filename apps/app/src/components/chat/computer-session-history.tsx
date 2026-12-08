@@ -5,6 +5,10 @@ import type { DynamicToolUIPart } from "ai"
 import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, Monitor, MoreHorizontal, Paperclip, Pause, PictureInPicture2, Play } from "lucide-react"
 
 import { desktopBridge } from "@/app/lib/desktop"
+import { isMacPlatform, isWindowsPlatform } from "@/app/utils"
+import { revealFileLabel } from "@/components/ui/file-actions/build-file-actions"
+import type { FileActionOs } from "@/components/ui/file-actions/types"
+import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -40,7 +44,7 @@ export function desktopSavedFileActions(sessionId: string): SavedFileActions {
   const show = (path: string, reveal: boolean) => void desktopBridge.computerOpenSavedFile({ sessionId, path, ...(reveal ? { reveal } : {}) }).then(result => {
     if (!result.ok) toast.error(result.error || "Could not open this file.")
     else if (result.action === "unavailable") toast.error("This file is no longer on this computer.")
-    else if (result.action === "revealed" && !reveal) toast.info("Shown in Finder: only files this chat made open directly.")
+    else if (result.action === "revealed" && !reveal) toast.info("Only files this chat made open directly. The containing folder was opened instead.")
   }, () => toast.error("Could not reach this file."))
   return { open: path => show(path, false), reveal: path => show(path, true), attach: path => attachFileToComposer(sessionId, path),
     list: () => desktopBridge.computerChatFiles({ sessionId }).then(result => result.files) }
@@ -50,12 +54,13 @@ const FILES_SHOWN = 2
 
 const SPEEDS = [1, 2, 4, 0.5] as const
 
-export function ComputerSessionHistory({ history, active, renderAction, live, fileActions, turnEndedAt = null, turnStartedAt = null, crew }: {
+export function ComputerSessionHistory({ history, active, renderAction, live, fileActions, turnEndedAt = null, turnStartedAt = null, crew, os = isMacPlatform() ? "macos" : isWindowsPlatform() ? "windows" : "linux" }: {
   history: History
   active: boolean
   renderAction: (part: DynamicToolUIPart) => ReactNode
   live?: { watching: boolean; onWatch: (watching: boolean) => void }
   fileActions?: SavedFileActions
+  os?: FileActionOs
   turnEndedAt?: number | null
   turnStartedAt?: number | null
   crew?: { members: readonly ComputerCrewMember[]; onOpen: (member: ComputerCrewMember) => void }
@@ -155,7 +160,7 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-40">
                 <DropdownMenuItem onClick={() => fileActions.open(file.path)}><ExternalLink aria-hidden="true" />Open</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />Show in Finder</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />{t(revealFileLabel(os))}</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => fileActions.attach(file.path)}><Paperclip aria-hidden="true" />Attach to chat</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu> : null}

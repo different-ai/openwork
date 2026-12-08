@@ -9,6 +9,8 @@ type ImageAttachmentBadgeProps = {
   alt: string
   onRemove?: () => void
   className?: string
+  actions?: React.ReactNode
+  previewActions?: Pick<React.ComponentProps<"button">, "onContextMenu" | "onKeyDown">
 }
 
 export function ImageAttachmentBadge({
@@ -16,17 +18,20 @@ export function ImageAttachmentBadge({
   alt,
   onRemove,
   className,
+  actions,
+  previewActions,
 }: ImageAttachmentBadgeProps) {
   const [open, setOpen] = React.useState(false)
 
   return (
-    <div className={cn("relative inline-flex shrink-0", className)}>
+    <div className={cn("relative inline-flex shrink-0", actions && "group/attachment", className)}>
       <button
         type="button"
         className="h-10 w-10 overflow-hidden rounded-xl border border-border/70 bg-background/50 transition-opacity hover:opacity-90"
         onClick={() => setOpen(true)}
         aria-label={`Expand ${alt}`}
         title={alt}
+        {...previewActions}
       >
         <img
           src={src}
@@ -50,6 +55,7 @@ export function ImageAttachmentBadge({
           <X className="size-3" />
         </button>
       ) : null}
+      {actions}
       <ImageLightbox src={src} alt={alt} open={open} onOpenChange={setOpen} />
     </div>
   )

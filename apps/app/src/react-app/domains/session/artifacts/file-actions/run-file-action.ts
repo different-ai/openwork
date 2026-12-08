@@ -12,7 +12,7 @@ import type { OpenTarget } from "../open-target";
 import { fileOriginForRuntime, nativeFileActionForAbsolutePath, openTargetFromLocalPath, planFileOpen, resolveCollectibleOpenTarget } from "../resolve-open-target";
 import { copyFilePath } from "./copy-file-path";
 import { getFileEditorState, useFileEditorState, type FileEditorIdentity } from "./file-editor-state";
-import { isFileActionUrl, normalizeFileActionTarget } from "./normalize-file-action-target";
+import { isFileActionUrl, normalizeAttachmentFileActionTarget, normalizeFileActionTarget, normalizeWorkspaceTreeFileActionTarget } from "./normalize-file-action-target";
 
 type FileTarget = Extract<FileActionTarget, { kind: "reference" | "scoped-file" }>;
 type FileActionError = { title: string; description?: string; action?: { label: string; onClick: () => void } };
@@ -134,7 +134,7 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
   const normalizeTarget = (target: OpenTarget, reference?: string, sourceSessionId = binding.sessionId) =>
     normalizeFileActionTarget(target, { ...pathContext, literalReference: reference, sourceSessionId });
   const resolveReference: OpenTargetFileActionController["resolveReference"] = async (target) => {
-    if (target.kind !== "reference" || target.verification === "verified-missing" || target.verification === "verified-present" || !client || !workspaceId) return target;
+    if ((target.kind !== "reference" && target.kind !== "scoped-file") || target.verification === "verified-missing" || target.verification === "verified-present" || !client || !workspaceId) return target;
     const candidate = openTargetForFileAction(target);
     if (!candidate) return target;
     const sessionId = target.sourceSessionId ?? binding.sessionId;
@@ -253,7 +253,12 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
     }
   };
 
-  return { runtime, loadCompatibleApps, copyText, execute, normalizeTarget, resolveReference, getEditorState, subscribeEditorState: useFileEditorState.subscribe };
+  return {
+    runtime, loadCompatibleApps, copyText, execute, normalizeTarget, resolveReference, getEditorState,
+    normalizeWorkspaceTreeEntry: (entry) => normalizeWorkspaceTreeFileActionTarget(entry, pathContext),
+    normalizeAttachment: (part) => normalizeAttachmentFileActionTarget(part, { ...pathContext, sourceSessionId: binding.sessionId }),
+    subscribeEditorState: useFileEditorState.subscribe,
+  };
 }
 
 function reportFileActionError(target: FileActionTarget, intent: FileActionIntent, error: unknown, report: (error: FileActionError) => void, copy: (target: FileTarget) => Promise<void>) {

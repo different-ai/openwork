@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import type { FileActionController, FileActionTarget, FileEditorSaveState } from "@/components/ui/file-actions/types";
+import type { AttachmentFileActionController, FileActionTarget } from "@/components/ui/file-actions/types";
 
 import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 
@@ -16,11 +16,9 @@ export type OpenTargetOptions = {
 
 type OpenTargetHandler = (target: OpenTarget, options?: OpenTargetOptions) => void;
 
-export type OpenTargetFileActionController = FileActionController & {
+export type OpenTargetFileActionController = AttachmentFileActionController & {
   normalizeTarget: (target: OpenTarget, reference?: string) => FileActionTarget;
-  resolveReference: (target: FileActionTarget) => Promise<FileActionTarget>;
-  getEditorState: (target: FileActionTarget) => FileEditorSaveState | undefined;
-  subscribeEditorState: (listener: () => void) => () => void;
+  normalizeWorkspaceTreeEntry: (entry: { path: string }) => FileActionTarget;
 };
 
 export type OpenTargetFileActions = {

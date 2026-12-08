@@ -869,6 +869,7 @@ export function SidePanel({
             compact={compactChrome}
             files={files}
             onOpenFile={onOpenFile}
+            fileActionController={unifiedFileActionsEnabled ? fileActionController : undefined}
             workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
               <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
                 <WorkspaceFileTree
@@ -876,10 +877,11 @@ export function SidePanel({
                   workspaceId={workspaceId}
                   workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
                   selectedPath=""
+                  unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                   className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
                   onOpenFile={(entry) => {
                     const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
-                    if (target) onOpenFile(target);
+                    if (target) onOpenFile(unifiedFileActionsEnabled ? { ...target, fileScope: "workspace" } : target);
                   }}
                 />
               </React.Suspense>

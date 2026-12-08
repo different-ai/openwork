@@ -1,5 +1,6 @@
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ToolUIPart, type UIMessage } from "ai"
 import type { ThreadStatus } from "@/lib/messages"
+import type { FileActionTarget } from "@/components/ui/file-actions/types"
 import { isAggregatableToolPart, type AggregateThought } from "../../lib/tool-aggregate"
 import { reasoningDurationMs } from "../../lib/text-activity"
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../app/types"
@@ -38,7 +39,8 @@ export function getLastTextPart(message: UIMessage): UIMessage | null {
   return lastTextPart ? { ...message, parts: [lastTextPart] } : null
 }
 
-export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">) {
+export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">, actionTarget?: FileActionTarget) {
+  if (actionTarget?.kind !== "unsupported" && actionTarget?.name) return actionTarget.name
   if (part.filename) {
     return part.filename
   }

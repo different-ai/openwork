@@ -1,6 +1,6 @@
 export type FileActionPreview = "browser" | "markdown" | "code" | "sheet" | "slides" | "document" | "image" | "pdf" | "html" | "text" | "external";
 export type FileActionOs = "macos" | "windows" | "linux";
-export type FileActionSurface = "markdown" | "artifact-header" | "workspace-tree" | "working-folder-tree" | "compact-files" | "attachment" | "readonly-transcript";
+export type FileActionSurface = "markdown" | "artifact-header" | "viewer-tree" | "working-folder-tree" | "session-file-row" | "workspace-file-row" | "attachment" | "readonly-transcript";
 export type FileVerification = "verified-present" | "verified-missing" | "unverified" | "verification-error";
 export type FileActionScope = "workspace" | "conversation";
 
@@ -70,6 +70,13 @@ export type FileActionAppOption = { name: string; appPath: string; icon: string 
 export type FileActionIntent =
   | { kind: "preview" | "default" | "reveal" | "save-or-download" | "copy-path" | "open-url" | "copy-link" }
   | { kind: "with-app"; app: FileActionAppOption; nativePath: string };
+
+export type AttachmentFileActionController = FileActionController & {
+  normalizeAttachment: (part: { url: string; filename?: string }) => FileActionTarget;
+  resolveReference: (target: FileActionTarget) => Promise<FileActionTarget>;
+  getEditorState: (target: FileActionTarget) => FileEditorSaveState | undefined;
+  subscribeEditorState: (listener: () => void) => () => void;
+};
 
 export type FileActionController = {
   runtime: FileActionRuntime;

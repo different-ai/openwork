@@ -22,6 +22,7 @@ import {
   addInitScript,
   attachFiles,
   callFunction, connect, debuggerUrlFor, listTargets,
+  clickAt,
   clickTarget,
   dumpScreenState,
   evaluateOnSurface,
@@ -835,6 +836,14 @@ export class UserChannel implements User {
     return this.#runtime.call("user", "rightClick", `rightClick(${targetDetail(target)}${hitTestDetail})`, surface, async () => {
       if (this.#runtime.adapters.user?.click) return this.#runtime.adapters.user.click(surface, target, 1);
       await clickTarget(surface, target, { mustHitTest: options.hitTest !== false, button: "right" });
+    });
+  }
+
+  rightClickAt(point: { x: number; y: number }): Promise<void> {
+    const surface = requireSurface(this.#surface);
+    return this.#runtime.call("user", "rightClickAt", `rightClickAt(${point.x}, ${point.y})`, surface, async () => {
+      if (![point.x, point.y].every(Number.isFinite)) throw new Error("Click coordinates must be finite");
+      await clickAt(surface, point, { button: "right" });
     });
   }
 

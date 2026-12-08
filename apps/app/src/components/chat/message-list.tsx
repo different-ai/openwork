@@ -92,7 +92,10 @@ import {
 import { ImageAttachmentBadge } from "@/components/chat/image-attachment-badge"
 import { AttachmentFileChip, ComposerBadgeChip, ComposerPillChip, PastedTextChip } from "@/components/chat/composer-pill"
 import { agentBadge, fileMentionBadge } from "@/react-app/domains/session/surface/composer/composer-chips"
-import { isChatAttachmentUrl } from "@/react-app/domains/session/sync/attachment-file-part"
+import { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url"
+import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu"
+import { fileActionOverflow } from "@/components/ui/file-actions/file-action-trigger"
+import { useAttachmentActionMenu } from "@/components/ui/file-actions/use-attachment-action-menu"
 import { splitComposerPillText } from "@/react-app/domains/session/surface/composer/composer-pills"
 import { composerDraftFromSentParts, sentTextPartToken } from "@/react-app/domains/session/surface/composer/sent-message-tokens"
 import { Image } from "@/components/ui/image"
@@ -477,9 +480,12 @@ interface FileMessageProps {
   tone: "user" | "assistant"
 }
 
-function FileMessage({ part, tone }: FileMessageProps) {
+export function FileMessage({ part, tone }: FileMessageProps) {
   const openArtifactPath = useOpenArtifactPath()
-  const title = getFileTitle(part)
+  const { unifiedFileActionsEnabled, fileActionController } = useMessageList()
+  const controller = unifiedFileActionsEnabled ? fileActionController : undefined
+  const { target, actions: descriptors, handlers, menu, boundController } = useAttachmentActionMenu(part, controller)
+  const title = getFileTitle(part, target)
   const badge = getMediaBadge(part)
   const revealPath = getSafeFileRevealPath(part)
   const isImage = part.mediaType.startsWith("image/") && Boolean(part.url) && !revealPath
@@ -519,7 +525,10 @@ function FileMessage({ part, tone }: FileMessageProps) {
     </>
   )
 
-  const actions = downloadUrl || canReveal ? (
+  const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
+    <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
+  ) : null
+  const actions = controller ? renderActions(true) : downloadUrl || canReveal ? (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
@@ -551,14 +560,17 @@ function FileMessage({ part, tone }: FileMessageProps) {
   ) : null
 
   if (isImage && tone === "user" && !revealPath) {
-    return <ImageAttachmentBadge src={part.url} alt={title} />
+    return <ImageAttachmentBadge src={part.url} alt={title} previewActions={handlers} actions={renderActions(true, "absolute end-0 top-0 size-5 bg-background/90 opacity-0 group-hover/attachment:opacity-100 group-focus-within/attachment:opacity-100 aria-expanded:opacity-100")} />
   }
 
   if (tone === "user" && revealPath && !isChatAttachmentUrl(part.url)) {
     return (
-      <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={`Open ${title} in Artifacts`}>
-        <ComposerBadgeChip badge={fileMentionBadge(revealPath)} className="mx-0" />
-      </button>
+      <>
+        <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={`Open ${title} in Artifacts`} {...handlers}>
+          <ComposerBadgeChip badge={fileMentionBadge(revealPath)} className="mx-0" />
+        </button>
+        {renderActions(false)}
+      </>
     )
   }
 
@@ -570,26 +582,34 @@ function FileMessage({ part, tone }: FileMessageProps) {
         bytes={fileBytes(part)}
         onOpen={revealPath ? () => openArtifactPath(revealPath) : undefined}
         actions={actions}
+        contextActions={handlers}
       />
     )
   }
 
   if (isImage) {
     return (
-      <Image
-        src={part.url}
-        alt={title}
-        loading="lazy"
-        decoding="async"
-        previewMaxWidth={280}
-        previewMaxHeight={160}
-        className="rounded-xl border border-border/70"
-      />
+      <>
+        <Image
+          src={part.url}
+          alt={title}
+          loading="lazy"
+          decoding="async"
+          previewMaxWidth={280}
+          previewMaxHeight={160}
+          className="rounded-xl border border-border/70"
+          previewActions={handlers}
+          lightboxToolbar={controller && target && descriptors.length ? (
+            <FileActionMenu modal={false} controller={controller} target={target} actions={descriptors} trigger={fileActionOverflow(target)} />
+          ) : undefined}
+        />
+        {renderActions(false)}
+      </>
     )
   }
 
   return (
-    <div className="flex h-auto w-fit min-w-0 max-w-full shrink items-center justify-start gap-2 rounded-xl border border-border/70 bg-background/40 ps-2 pe-2 py-1 text-left text-sm font-medium whitespace-normal">
+    <div className="flex h-auto w-fit min-w-0 max-w-full shrink items-center justify-start gap-2 rounded-xl border border-border/70 bg-background/40 ps-2 pe-2 py-1 text-left text-sm font-medium whitespace-normal" {...handlers}>
       {revealPath ? (
         <button
           type="button"
