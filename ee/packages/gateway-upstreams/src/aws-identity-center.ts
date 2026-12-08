@@ -1,5 +1,6 @@
 import { signAwsRequest, type AwsCredentials } from "@openwork-ee/gateway-upstreams/aws-sigv4"
 import { isAwsRegion } from "@openwork-ee/gateway-upstreams/egress"
+import { isAwsSsoVerificationUrl } from "@openwork/types/den/inference"
 
 export const AWS_SSO_SCOPE = "sso:account:access"
 export const AWS_SSO_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
@@ -132,12 +133,7 @@ function parseVerificationUrl(value: unknown): URL | null {
   try { return new URL(value) } catch { return null }
 }
 
-/** Only HTTPS links on AWS-owned hosts may be shown as the place to approve. */
-export function isAwsSsoVerificationUrl(value: string): boolean {
-  const url = parseVerificationUrl(value)
-  return !!url && url.protocol === "https:" && !url.username && !url.password && !url.port
-    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|api\.aws|signin\.aws|aws\.amazon\.com)$/i.test(url.hostname)
-}
+export { isAwsSsoVerificationUrl }
 
 export type AwsSsoDeviceAuthorizationRejection =
   | { field: "body" | "deviceCode" | "userCode" | "expiresIn" }
