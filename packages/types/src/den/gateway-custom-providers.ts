@@ -90,7 +90,6 @@ export type GatewayCustomDiscoveryStatus = z.infer<typeof gatewayCustomDiscovery
 
 const listedModelIdsSchema = z.array(z.string().min(1).max(255)).max(GATEWAY_CUSTOM_MAX_MODELS)
 
-/** Dot-separated own JSON properties, or $ for the value itself. */
 const fieldPath = z.string().trim().min(1).max(255).regex(/^(?:\$|[\w-]+(?:\.[\w-]+)*)$/, "Use a dot-separated field path or $ for the whole value.")
 
 function validDiscoveryEndpoint(value: string) {
